@@ -1,9 +1,11 @@
 use super::*;
-use crate::test_support::fixtures;
-use crate::wallet::shielded::activity::{
-    ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection,
+use crate::{
+    test_support::fixtures,
+    wallet::shielded::{
+        activity::{ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection},
+        store::InMemoryShieldedStore,
+    },
 };
-use crate::wallet::shielded::store::InMemoryShieldedStore;
 
 fn sub() -> SubwalletId {
     SubwalletId::new([0xCC; 32], 0)

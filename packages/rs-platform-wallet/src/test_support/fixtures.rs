@@ -1,10 +1,60 @@
-use crate::wallet::identity::ManagedIdentity;
+use super::{funded_wallet_manager, WalletSigner};
+use crate::changeset::PlatformWalletPersistence;
+use crate::wallet::core::WalletGeneration;
+use crate::wallet::identity::{ContactRequest, ManagedIdentity};
+use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use dashcore::{Transaction, TxIn, TxOut};
 use dpp::identity::{v0::IdentityV0, Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
+use dpp::version::PlatformVersion;
+use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::bip32::ChildIndex;
 use key_wallet_manager::WalletManager;
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use tokio::sync::RwLock;
+
+pub(crate) const BIP44: AccountType = AccountType::Standard {
+    index: ChildIndex::ZERO,
+    standard_account_type: StandardAccountType::BIP44Account,
+};
+
+pub(crate) async fn funded_bip44() -> (
+    Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    WalletId,
+    Arc<WalletGeneration>,
+    WalletSigner,
+) {
+    funded_wallet_manager(StandardAccountType::BIP44Account).await
+}
+
+pub(crate) fn latest_sdk() -> dash_sdk::Sdk {
+    dash_sdk::SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap()
+}
+
+pub(crate) fn mock_sdk() -> Arc<dash_sdk::Sdk> {
+    Arc::new(dash_sdk::Sdk::new_mock())
+}
+
+pub(crate) fn writer<P: PlatformWalletPersistence + 'static>(
+    id: WalletId,
+    store: &Arc<P>,
+) -> WalletPersister {
+    WalletPersister::new(id, store.clone())
+}
+
+pub(crate) fn request(
+    sender: Identifier,
+    recipient: Identifier,
+    height: u32,
+    timestamp: u64,
+) -> ContactRequest {
+    ContactRequest::new(sender, recipient, 0, 0, 0, vec![0; 96], height, timestamp)
+}
 
 pub(crate) trait FixtureWallets {
     fn info(&self, id: &WalletId) -> &PlatformWalletInfo;
@@ -26,6 +76,18 @@ impl FixtureWallets for WalletManager<PlatformWalletInfo> {
 }
 
 impl PlatformWalletInfo {
+    #[track_caller]
+    pub(crate) fn add_owner(
+        &mut self,
+        owner: Identifier,
+        wallet: WalletId,
+        writer: &WalletPersister,
+    ) {
+        self.identity_manager
+            .add_identity(identity(owner, BTreeMap::new()), 0, wallet, writer)
+            .unwrap();
+    }
+
     #[track_caller]
     pub(crate) fn managed(&self, id: &Identifier) -> &ManagedIdentity {
         self.identity_manager

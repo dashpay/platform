@@ -1,11 +1,5 @@
 use super::*;
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::mock_testnet;
-use key_wallet::account::AccountType;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use std::assert_matches;
+use crate::test_support::prelude::*;
 
 #[test]
 fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
@@ -49,7 +43,7 @@ async fn decide_at(
     sdk_version: &PlatformVersion,
     credited: &[&PlatformAddress],
     network: Result<u32, dash_sdk::Error>,
-) -> (Result<(), PlatformWalletError>, bool) {
+) -> (WalletResult<()>, bool) {
     let asked = Cell::new(false);
     let result = refuse_uncreditable_addresses(
         credited,
@@ -68,7 +62,7 @@ async fn decide_at(
 async fn decide_at_14(
     credited: &[&PlatformAddress],
     network: Result<u32, dash_sdk::Error>,
-) -> (Result<(), PlatformWalletError>, bool) {
+) -> (WalletResult<()>, bool) {
     decide_at(PlatformVersion::get(14).unwrap(), credited, network).await
 }
 
@@ -257,7 +251,6 @@ fn should_class_a_refusal_before_funding_by_whether_the_lock_may_have_been_sent(
         assert_eq!(format!("{:?}", refused.dispatched_source()), rendered);
     }
 }
-use crate::test_support::noop_persistence;
 
 #[test]
 fn existing_lock_role_validation_binds_identity_funding() {
@@ -349,8 +342,7 @@ fn should_admit_only_a_shielded_lock_as_address_funding_under_the_shielded_remai
                     expected,
                     ExistingLockAuthority::ShieldedRemainderToAddresses,
                 ),
-                the_pair,
-                "{expected:?} <- {actual:?} under the shielded-remainder authority"
+                the_pair
             );
             assert!(
                 !authorized_shielded_remainder_to_addresses(
@@ -393,41 +385,41 @@ fn explicit_invitation_reclaim_allows_registration_and_topup_only() {
     ));
 }
 
-use crate::changeset::{
-    PersistenceCapabilities, PersistenceError, PersistenceErrorKind, PlatformWalletPersistence,
+use crate::{
+    test_support::{
+        cold_mock_sdk_on_network_at, pinned_mock_sdk_on_network_at, AlwaysRejectedBroadcaster,
+        DurabilityTestPersister, FlushAnswer, NoopTestPersister,
+    },
+    wallet::asset_lock::{
+        manager::AssetLockManager,
+        tracked::{AssetLockStatus, TrackedAssetLock},
+    },
 };
-use crate::test_support::{
-    cold_mock_sdk_on_network_at, funded_wallet_manager, pinned_mock_sdk_on_network_at,
-    AlwaysRejectedBroadcaster, DurabilityTestPersister, FlushAnswer, NoopTestPersister,
+use dpp::{
+    consensus::{
+        basic::{identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError, BasicError},
+        ConsensusError,
+    },
+    identity::state_transition::asset_lock_proof::{
+        chain::ChainAssetLockProof, InstantAssetLockProof,
+    },
 };
-use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
-use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
-use dpp::consensus::basic::BasicError;
-use dpp::consensus::ConsensusError;
-use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
-use key_wallet::account::account_type::StandardAccountType;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use std::cell::Cell;
-use std::sync::Arc;
 use tokio::sync::Notify;
 
 /// A manager on `sdk` over a funded wallet that tracks one proofless lock, of the
 /// platform-address funding type, at `status`.
 struct TrackedLockContext {
     manager: AssetLockManager<AlwaysRejectedBroadcaster>,
-    wallet_manager: Arc<tokio::sync::RwLock<key_wallet_manager::WalletManager<PlatformWalletInfo>>>,
+    wallet_manager: Arc<tokio::sync::RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
     out_point: OutPoint,
 }
 
 impl TrackedLockContext {
     async fn new(sdk: dash_sdk::Sdk, status: AssetLockStatus) -> Self {
-        let (wallet_manager, wallet_id, _generation, _signer) =
-            funded_wallet_manager(StandardAccountType::BIP44Account).await;
+        let (wallet_manager, wallet_id, _generation, _signer) = fixtures::funded_bip44().await;
         let manager = AssetLockManager::new(
             Arc::new(sdk),
             Arc::clone(&wallet_manager),
@@ -505,10 +497,7 @@ async fn should_give_the_amount_of_a_lock_only_while_a_resume_would_relay_it_unp
         {
             let record = TransactionRecord::new(
                 ctx.transaction.clone(),
-                AccountType::Standard {
-                    index: ChildIndex::ZERO,
-                    standard_account_type: StandardAccountType::BIP44Account,
-                },
+                fixtures::BIP44,
                 TransactionContext::InstantSend(dashcore::InstantLock::default()),
                 TransactionType::Standard,
                 TransactionDirection::Outgoing,
@@ -638,7 +627,7 @@ async fn should_refuse_a_fresh_lock_for_a_post_quantum_address_from_a_pinned_sdk
 /// `upgrade_to_chain_lock_proof` promotion (a Chain proof would short-circuit past it).
 struct InstantReconciliationContext {
     manager: AssetLockManager<AlwaysRejectedBroadcaster>,
-    wallet_manager: Arc<tokio::sync::RwLock<key_wallet_manager::WalletManager<PlatformWalletInfo>>>,
+    wallet_manager: Arc<tokio::sync::RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
     transaction: dashcore::Transaction,
     out_point: OutPoint,
@@ -671,8 +660,7 @@ async fn instant_reconciliation_context_with(
     use dashcore::InstantLock;
     use tokio::sync::Notify;
 
-    let (wallet_manager, wallet_id, _generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
@@ -925,9 +913,7 @@ async fn assert_downgraded_to_already_consumed(ctx: &InstantReconciliationContex
 
     assert_matches!(
             error,
-            PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point,
-        "a failed IS→CL promotion must DOWNGRADE to the code-24 signal the hosts \
-         branch on — not propagate the promotion's own error, got {error:?}");
+            PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point);
 
     let wm = ctx.wallet_manager.read().await;
     let lock = wm
@@ -951,10 +937,7 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
     {
         let record = TransactionRecord::new(
             ctx.transaction.clone(),
-            AccountType::Standard {
-                index: ChildIndex::ZERO,
-                standard_account_type: StandardAccountType::BIP44Account,
-            },
+            fixtures::BIP44,
             TransactionContext::Mempool,
             TransactionType::Standard,
             TransactionDirection::Outgoing,
@@ -980,8 +963,7 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
         .unwrap_err();
     assert_matches!(
             promotion_err,
-            PlatformWalletError::FinalityTimeout(actual) if actual == ctx.out_point,
-        "expected the promotion to time out waiting for a ChainLock, got {promotion_err:?}");
+            PlatformWalletError::FinalityTimeout(actual) if actual == ctx.out_point);
 
     assert_downgraded_to_already_consumed(&ctx).await;
 }
@@ -995,11 +977,7 @@ async fn already_consumed_reconciliation_downgrades_non_timeout_promotion_failur
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))
         .await
         .unwrap_err();
-    assert_matches!(
-        promotion_err,
-        PlatformWalletError::AssetLockProofWait(_),
-        "expected the non-timeout AssetLockProofWait fast-fail, got {promotion_err:?}"
-    );
+    assert_matches!(promotion_err, PlatformWalletError::AssetLockProofWait(_));
 
     assert_downgraded_to_already_consumed(&ctx).await;
 }

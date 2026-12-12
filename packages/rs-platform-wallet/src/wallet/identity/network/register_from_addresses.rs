@@ -334,24 +334,8 @@ impl IdentityWallet {
         }
         let identity = registered_identity;
 
-        // Step 3 (best-effort): add the identity to the local manager
-        // (with its HD index) so subsequent operations route through it.
-        //
-        // Platform has ALREADY accepted the registration, so a local
-        // persistence failure must NOT propagate as `Err` — that would
-        // suppress the `(identity, address_infos)` return the caller
-        // needs to reconcile the spent funding-address balances, leaving
-        // them stale even though the identity exists on chain. A missed
-        // local add is not restored by a routine re-sync; see
-        // `IdentityManager::record_new_identity`. This mirrors
-        // the sibling `transfer_credits_to_addresses` / top-up flows,
-        // which likewise treat post-acceptance local bookkeeping as
-        // best-effort. This flow has no seed to check the keys against, so
-        // a key of a type not stamped by type alone (`ML_DSA_65` among them)
-        // takes no derivation breadcrumb here: it signs from the copy the host
-        // stored until a load by index or a discovery scan finds the identity
-        // by its post-quantum master key and checks its keys against the
-        // seed, which gives them their breadcrumbs.
+        // Platform already accepted the identity. Log local registration failures but return the
+        // identity and address proofs so the caller can reconcile spent balances.
         {
             let mut wm = self.core.wallet_manager.write().await;
             match wm.get_wallet_info_mut(&self.core.wallet_id) {

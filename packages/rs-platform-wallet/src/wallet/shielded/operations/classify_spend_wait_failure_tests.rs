@@ -1,9 +1,9 @@
 use super::*;
-use dash_sdk::dapi_grpc::tonic::Code;
-use dash_sdk::error::StateTransitionBroadcastError;
-use dpp::consensus::basic::decode::ProtocolVersionParsingError;
-use dpp::consensus::basic::BasicError;
-use dpp::consensus::ConsensusError;
+use dash_sdk::{dapi_grpc::tonic::Code, error::StateTransitionBroadcastError};
+use dpp::consensus::{
+    basic::{decode::ProtocolVersionParsingError, BasicError},
+    ConsensusError,
+};
 use std::assert_matches;
 
 fn broadcast_err(cause: Option<ConsensusError>) -> dash_sdk::Error {

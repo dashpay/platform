@@ -3,48 +3,43 @@
 //! fetch that lands between an update's snapshot and its post-broadcast
 //! apply.
 
-use crate::test_support::fixtures::FixtureWallets;
-use std::assert_matches;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use crate::test_support::prelude::*;
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Mutex,
+};
 
 use async_trait::async_trait;
-use dash_sdk::platform::transition::update_identity_key_limits::raised_key_limits;
-use dash_sdk::query_types::IdentityNonceFetcher;
-use dpp::address_funds::AddressWitness;
-use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
-use dpp::identity::identity_public_key::accessors::v0::{
-    IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+use dash_sdk::{
+    platform::transition::update_identity_key_limits::raised_key_limits,
+    query_types::IdentityNonceFetcher,
 };
-use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::BinaryData;
-use dpp::prelude::Identifier;
-use dpp::serialization::Signable;
-use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
-use dpp::state_transition::StateTransition;
-use dpp::version::PlatformVersion;
-use dpp::ProtocolError;
+use dpp::{
+    address_funds::AddressWitness,
+    identity::{
+        accessors::IdentitySettersV0,
+        identity_public_key::accessors::{
+            v0::IdentityPublicKeySettersV0, v1::IdentityPublicKeyGettersV1,
+        },
+        signer::Signer,
+    },
+    serialization::Signable,
+    state_transition::{
+        identity_update_transition::v0::IdentityUpdateTransitionV0, StateTransition,
+    },
+    ProtocolError,
+};
 use key_wallet::bip32::ExtendedPrivKey;
-use key_wallet::Network;
 
-use super::super::identity_handle::{
-    derive_ecdsa_identity_auth_keypair_from_master, MASTER_KEY_INDEX,
+use super::{
+    super::{
+        identity_handle::{derive_ecdsa_identity_auth_keypair_from_master, MASTER_KEY_INDEX},
+        master_key_lookup::test_support::expect_index_lookups,
+        signing_key::tests::{CapturingStore, MismatchedStoredKeys},
+    },
+    IdentityWallet,
 };
-use super::super::master_key_lookup::test_support::expect_index_lookups;
-use super::super::signing_key::tests::{CapturingStore, MismatchedStoredKeys};
-use super::IdentityWallet;
-use crate::changeset::{
-    ClientStartState, Merge, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
-};
-use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler};
-use crate::wallet::persister::NoPlatformPersistence;
-use crate::wallet::platform_wallet::WalletId;
-use crate::{BlockTime, PlatformWallet, PlatformWalletManager};
+use crate::{changeset::Merge, events::EventHandler, BlockTime};
 
 const SEED: [u8; 64] = [7; 64];
 const BALANCE_BEFORE: u64 = 10_000_000;

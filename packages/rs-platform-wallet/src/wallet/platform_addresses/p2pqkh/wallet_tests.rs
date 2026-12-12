@@ -2,35 +2,28 @@
 //! seed, held and stored once it does not, proven by a transition's proof, and topped up when
 //! the seed is handed in again.
 
-use std::assert_matches;
-use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use crate::test_support::prelude::*;
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Mutex,
+};
 
-use dash_sdk::platform::address_sync::AddressFunds;
-use dash_sdk::query_types::{AddressInfo, AddressInfos};
-use dpp::address_funds::PlatformAddress;
+use dash_sdk::{
+    platform::address_sync::AddressFunds,
+    query_types::{AddressInfo, AddressInfos},
+};
 use dpp::identity::signer::Signer;
 use dpp::identity::KeyType;
-use dpp::version::PlatformVersion;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
 use zeroize::Zeroizing;
 
-use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2PQKH_GAP_LIMIT};
-use super::derivation::{P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE};
-use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PersistenceError, PersistenceErrorKind,
-    PlatformAddressChangeSet, PlatformAddressSyncStartState, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
+use super::{
+    book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2PQKH_GAP_LIMIT},
+    derivation::{P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE},
 };
-use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler};
-use crate::wallet::platform_wallet::WalletId;
-use crate::wallet::PlatformWallet;
-use crate::PlatformWalletManager;
+use crate::{
+    changeset::{PlatformAddressChangeSet, PlatformAddressSyncStartState},
+    events::EventHandler,
+};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -414,7 +407,7 @@ async fn should_record_what_a_transition_proves_and_derive_past_a_used_address()
 async fn should_derive_a_branch_of_another_key_type_on_request() {
     let (wallet, _persister) = registered_wallet().await;
     let platform = wallet.platform();
-    let slh_dsa = dpp::identity::KeyType::SLH_DSA_SHA2_128S;
+    let slh_dsa = KeyType::SLH_DSA_SHA2_128S;
     assert_matches!(
         platform.p2pqkh_receive_address(0, slh_dsa).await,
         Err(PlatformWalletError::AddressNotFound(_))
@@ -441,7 +434,7 @@ async fn should_derive_a_branch_of_another_key_type_on_request() {
 
 #[tokio::test]
 async fn should_take_no_seed_for_a_wallet_without_a_platform_payment_account() {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
@@ -624,8 +617,7 @@ async fn should_take_the_addresses_of_a_replayed_changeset() {
         nonce: 0,
         as_of_height: 60,
     };
-    let branch_of_another_type =
-        P2pqkhAddressBranch::new(0, dpp::identity::KeyType::SLH_DSA_SHA2_128S);
+    let branch_of_another_type = P2pqkhAddressBranch::new(0, KeyType::SLH_DSA_SHA2_128S);
 
     wallet
         .apply(PlatformWalletChangeSet {
@@ -681,7 +673,7 @@ async fn should_take_the_addresses_of_a_replayed_changeset() {
 async fn should_not_hold_derived_addresses_the_store_refused() {
     let (wallet, persister) = registered_wallet().await;
     let platform = wallet.platform();
-    let slh_dsa = dpp::identity::KeyType::SLH_DSA_SHA2_128S;
+    let slh_dsa = KeyType::SLH_DSA_SHA2_128S;
     let before = platform.p2pqkh_addresses();
     persister.take();
 
@@ -885,7 +877,7 @@ async fn should_take_no_handed_in_address_on_a_backend_that_does_not_store_them(
 async fn should_not_hold_derived_addresses_that_did_not_reach_the_disk() {
     let (wallet, persister) = registered_wallet().await;
     let platform = wallet.platform();
-    let slh_dsa = dpp::identity::KeyType::SLH_DSA_SHA2_128S;
+    let slh_dsa = KeyType::SLH_DSA_SHA2_128S;
     let before = platform.p2pqkh_addresses();
 
     persister.refuse_flushes(true);
@@ -1065,8 +1057,7 @@ async fn should_refuse_to_look_up_an_address_the_wallet_does_not_hold() {
             .await
             .unwrap_err();
         assert_matches!(&error, PlatformWalletError::AddressOperation(message)
-                if message.contains("no address was looked up"),
-            "{error}");
+                if message.contains("no address was looked up"));
     }
     assert!(persister.take().is_empty());
     assert_eq!(platform.p2pqkh_balance().proven, 0);
@@ -1083,7 +1074,7 @@ async fn should_leave_nothing_awaiting_storage_when_a_lookup_fails() {
     persister.take();
 
     let error = platform.refresh_p2pqkh_addresses([own]).await.unwrap_err();
-    assert_matches!(error, PlatformWalletError::Sdk(_), "{error}");
+    assert_matches!(error, PlatformWalletError::Sdk(_));
     assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
     assert!(persister.take().is_empty());
 }
@@ -1103,7 +1094,7 @@ async fn should_report_a_looked_up_balance_that_could_not_be_stored() {
         .refresh_p2pqkh_addresses([funded])
         .await
         .unwrap_err();
-    assert_matches!(error, PlatformWalletError::Persistence(_), "{error}");
+    assert_matches!(error, PlatformWalletError::Persistence(_));
     assert_eq!(platform.p2pqkh_balance().proven, 25);
 }
 

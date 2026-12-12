@@ -1,21 +1,21 @@
-use std::assert_matches;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
 
 use super::GuardedDispatch;
 use crate::wallet::core::core_transaction_builder;
-use dashcore::{Address as DashAddress, Network, Transaction};
-use key_wallet::account::account_type::StandardAccountType;
+use dashcore::{Address as DashAddress, Transaction};
 use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
-use crate::broadcaster::TransactionBroadcaster;
-use crate::test_support::{
-    funded_wallet_manager, AlwaysOkBroadcaster, RejectFirstBroadcaster, WalletSigner,
+use crate::{
+    broadcaster::TransactionBroadcaster,
+    test_support::{
+        funded_wallet_manager, AlwaysOkBroadcaster, RejectFirstBroadcaster, WalletSigner,
+    },
+    wallet::{
+        core::{CoreWallet, SpendObservationHandler},
+        reservations::RESERVATION_MAX_AGE_BLOCKS,
+    },
+    SignedCoreTransaction,
 };
-use crate::wallet::core::{CoreWallet, SpendObservationHandler};
-use crate::wallet::platform_wallet::WalletId;
-use crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS;
-use crate::{PlatformWalletError, SignedCoreTransaction};
 
 async fn funded_core_wallet<B: TransactionBroadcaster>(
     account_type: StandardAccountType,
@@ -23,7 +23,7 @@ async fn funded_core_wallet<B: TransactionBroadcaster>(
 ) -> (CoreWallet<B>, WalletSigner, Vec<(DashAddress, u64)>) {
     let (wallet_manager, wallet_id, balance, signer) = funded_wallet_manager(account_type).await;
 
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, balance);
 
     let recipient = DashAddress::dummy(Network::Testnet, 42);
@@ -48,7 +48,7 @@ async fn try_finalize_tx<B: TransactionBroadcaster>(
     account_type: AccountTypePreference,
     outputs: &[(DashAddress, u64)],
     signer: &WalletSigner,
-) -> Result<SignedCoreTransaction, PlatformWalletError> {
+) -> WalletResult<SignedCoreTransaction> {
     let mut builder = core_transaction_builder();
     for (addr, amount) in outputs {
         builder = builder.add_output(addr, *amount);
@@ -243,21 +243,18 @@ fn spend_event<B: TransactionBroadcaster>(
     crate::test_support::observed_spend_event(core.wallet_id(), tx)
 }
 
-fn platform_wallet_sharing<B: TransactionBroadcaster>(
-    core: &CoreWallet<B>,
-) -> Arc<crate::wallet::PlatformWallet> {
+fn platform_wallet_sharing<B: TransactionBroadcaster>(core: &CoreWallet<B>) -> Arc<PlatformWallet> {
     let spv = Arc::new(crate::spv::SpvRuntime::new(
         Arc::clone(&core.wallet_manager),
         Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
     ));
-    Arc::new(crate::wallet::PlatformWallet::new(
+    Arc::new(PlatformWallet::new(
         Arc::clone(&core.sdk),
         core.wallet_id(),
         Arc::clone(&core.wallet_manager),
         Arc::clone(core.generation()),
         Arc::new(tokio::sync::Notify::new()),
-        Arc::new(crate::test_support::NoopTestPersister)
-            as Arc<dyn crate::changeset::PlatformWalletPersistence>,
+        Arc::new(crate::test_support::NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
@@ -266,8 +263,7 @@ fn platform_wallet_sharing<B: TransactionBroadcaster>(
 
 fn wallets_map<B: TransactionBroadcaster>(
     cores: &[&CoreWallet<B>],
-) -> Arc<arc_swap::ArcSwap<std::collections::BTreeMap<WalletId, Arc<crate::wallet::PlatformWallet>>>>
-{
+) -> Arc<arc_swap::ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>> {
     Arc::new(arc_swap::ArcSwap::from_pointee(
         cores
             .iter()
@@ -287,7 +283,7 @@ fn observe_via_event_handler<B: TransactionBroadcaster>(
 }
 
 fn expect_mid_broadcast(
-    result: Result<SignedCoreTransaction, PlatformWalletError>,
+    result: WalletResult<SignedCoreTransaction>,
     context: &str,
 ) -> dashcore::OutPoint {
     match result {
@@ -694,11 +690,7 @@ async fn definitively_rejected_dispatch_installs_no_fence() {
     let finalized = finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
 
     let sent = core.broadcast_finalized_transaction(&finalized).await;
-    assert_matches!(
-        sent,
-        Err(PlatformWalletError::TransactionBroadcast(_)),
-        "the fixture must reject the first send, got {sent:?}"
-    );
+    assert_matches!(sent, Err(PlatformWalletError::TransactionBroadcast(_)));
 
     let rebuilt = try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
     let rebuilt = rebuilt.unwrap_or_else(|error| {

@@ -2,12 +2,17 @@ use super::*;
 use crate::wallet::platform_addresses::p2pqkh::derivation::{
     P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE,
 };
-use dpp::address_funds::AddressFundsFeeStrategyStep;
-use dpp::serialization::Signable;
-use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
-use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
-use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
-use dpp::version::PlatformVersion;
+use dpp::{
+    address_funds::AddressFundsFeeStrategyStep,
+    serialization::Signable,
+    state_transition::{
+        address_funds_transfer_transition::{
+            methods::AddressFundsTransferTransitionMethodsV0, AddressFundsTransferTransition,
+        },
+        StateTransition, StateTransitionWitnessSigned,
+    },
+    version::PlatformVersion,
+};
 use key_wallet::Mnemonic;
 
 const MNEMONIC: &str =

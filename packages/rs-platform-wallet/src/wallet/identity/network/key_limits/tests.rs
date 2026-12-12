@@ -1,12 +1,6 @@
 use super::*;
-use dpp::address_funds::AddressWitness;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::BinaryData;
-use dpp::ProtocolError;
-use std::assert_matches;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
+use dpp::{address_funds::AddressWitness, ProtocolError};
 use tokio::sync::Notify;
 
 use crate::test_support::test_platform_wallet_manager;

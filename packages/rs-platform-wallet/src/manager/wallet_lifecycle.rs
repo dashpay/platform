@@ -297,61 +297,14 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 }
             };
 
-        // Insert into WalletManager. A duplicate (same network-scoped
-        // wallet id already registered) surfaces as the typed
-        // `WalletAlreadyExists` so the create FFI / Swift call sites can
-        // treat re-registering an existing wallet as a benign no-op
-        // instead of substring-matching the error text. Everything else
-        // stays `WalletCreation`.
+        // Lock cursors before the manager. Seed and settle backfill before publishing to SPV. A
+        // predecessor may have committed after the snapshot: its durable cursor wins even if the
+        // snapshot has no row. Carry a lower in-memory cursor as a reset in the inherited epoch.
         //
-        // The durable cursor is seeded in the same scope as the insert, under
-        // the cursor lock taken first (its order: cursor lock, then manager).
-        // The insert makes the wallet visible to the scanner and the event
-        // adapter; seeding after it would let an adapter commit or a
-        // reconcile record a newer durable height first, only for the seed to
-        // overwrite it with the creation one.
-        //
-        // A registration can recreate a wallet the host already holds (the
-        // same seed added again on a fresh manager). The host keeps that
-        // row's cursor — registration writes no core cursor, and a host
-        // preserves `syncedHeight` on the metadata upsert — so the seed is
-        // the host's cursor, not the freshly built one. The snapshot above
-        // was read before this lock, and a same-id predecessor still
-        // registered then may have had a commit accepted since — or a whole
-        // same-id registration may have come and gone, creating the row the
-        // snapshot did not see. The entry those writes left in
-        // `DurableCursors` is what the host holds now, so it wins over the
-        // snapshot, row or no row. When the built cursor is lower than the
-        // host's, the wallet is in effect reset in memory only: that reset is
-        // owed to the host like any other, in this wallet's inherited epoch,
-        // and the next DashPay backfill record round carries it, so coverage
-        // never reaches disk beside the host's higher cursor
-        // (dashpay/platform#4302 review).
-        //
-        // The host's record is kept only for the receival accounts the
-        // recreated wallet actually holds — none, when it is built from the
-        // seed. Coverage for an account that is absent while this wallet
-        // scans is not coverage: the scan does not watch the account's
-        // scripts, and the account-generation guard only stops batches still
-        // in flight, not an advance already committed. The host still holds
-        // the old record and the account rows, and would restore both beside
-        // this wallet's advanced cursor after a crash — so the filtered
-        // record is stored BEFORE the wallet is published to the scanner.
-        // Those accounts re-arm when they are registered, at the cost of one
-        // more backfill.
-        //
-        // Whether the snapshot held anything to prune is not the whole test,
-        // because the snapshot is older than the lock: a same-id registration
-        // can have been published after it, established a receival account,
-        // stored that account's coverage and been removed again, all before
-        // this one publishes. Nothing in this snapshot shows that coverage.
-        // An entry in `DurableCursors` is what tells: every publication leaves
-        // one and removal keeps it. So with an entry present the host's
-        // record is replaced with the one this wallet carries, whatever the
-        // snapshot showed (`settle_published_backfill`). The duplicate check
-        // runs first, so a wallet still registered under this id never has
-        // its record overwritten; every publisher holds the cursor lock, so
-        // none can appear between that check and the insert.
+        // Keep coverage only for receival accounts this wallet actually watches. A predecessor
+        // could publish, store coverage and disappear after our read, so a cursor entry also
+        // requires settling the record. Otherwise a restart can restore unwatched accounts
+        // beside an advanced cursor (dashpay/platform#4302).
         platform_info
             .identity_manager
             .retain_private_payment_markers(retained_markers);
@@ -568,66 +521,20 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         self.remove_wallet_with_teardown(wallet_id, |_| {}).await
     }
 
-    /// Remove a wallet from the manager and run `tear_down` on the removed wallet — both under that
-    /// generation's exclusive lifecycle gate, as one linearization point.
+    /// Remove one wallet generation and run `tear_down` under its exclusive lifecycle gate.
     ///
-    /// # Why the gate lives here rather than in the caller
+    /// The synchronous callback can sweep signed-payment tokens and finalized transaction handles
+    /// before another payment can use them. Both the callback and return value refer to the
+    /// generation validated under the gate, never a replacement registered under the same ID.
     ///
-    /// Removing the generation and tearing down the deferred state that names it (the
-    /// [`SignedPaymentRegistry`](crate::SignedPaymentRegistry) tokens and the FFI's
-    /// finalized-transaction handles) must be indivisible. If they are two steps, a retained handle
-    /// can broadcast in the gap: the removal's own `.await`s (shielded-coordinator and
-    /// identity-sync unregistration) sit inside it, `CoreWallet::is_same_generation` passes for a
-    /// removed generation (a removed generation matches itself), and the reservation age guard is
-    /// disabled once `last_processed_height` returns `None`. So a payment for a wallet the host
-    /// already deleted reaches the network.
+    /// # Lock order
     ///
-    /// Taking the gate *inside* this method rather than leaving it to the caller is deliberate:
-    /// `PlatformWalletManager` is public and `SignedPaymentRegistry` is re-exported, so a direct
-    /// Rust embedder that never goes through the FFI would otherwise remove wallets with no
-    /// exclusion at all, and could interleave between a payment operation's liveness check and its
-    /// register or network action. `tear_down` is the hook that lets the FFI layer sweep its own
-    /// process-global handle storages inside the same critical section without the gate ever being
-    /// optional.
-    ///
-    /// `tear_down` is synchronous by design — it runs while the gate is held, and
-    /// every sweep it needs (`remove_entries_for_wallet`,
-    /// `HandleStorage::remove_matching`) is a synchronous map retain.
-    ///
-    /// ## Lock ordering
-    ///
-    /// The generation gate is always taken BEFORE the manager locks. The lookup that finds the gate
-    /// takes `wallets` briefly and **drops it before** awaiting the gate, so no manager lock is
-    /// ever held across a gate acquisition; payment operations likewise take the gate and only then
-    /// await the manager. The order is total, so the two cannot deadlock.
-    ///
-    /// ## Removal is by generation identity, not by key
-    ///
-    /// The gate excludes *payment operations on this generation*. It does not exclude a fresh
-    /// **registration** under the same `wallet_id`: [`register_wallet`](Self::register_wallet)
-    /// mints its own [`WalletGeneration`] and takes no gate at all, by design — a create must never
-    /// queue behind an unrelated wallet's teardown.
-    ///
-    /// So once this method has removed generation G1 from the inner `wallet_manager`, the id is
-    /// free and a concurrent registration can publish a *different* generation G2 into both maps
-    /// before this method reaches its own `self.wallets` removal — the two removals are separately
-    /// synchronized, with no happens-before edge between them and the registration. Removing by key
-    /// there would take G2 out of the public map (leaving it registered in the inner manager,
-    /// invisible and unremovable) and hand G2 to `tear_down`, which would sweep G2's registry
-    /// tokens and V2 handles while holding only G1's gate — i.e. with G2's payment operations *not*
-    /// excluded, which is the exact property this gate exists to provide.
-    ///
-    /// The `Arc<PlatformWallet>` validated under the gate is therefore retained, and the public-map
-    /// entry is removed only while it still names that same generation. Both maps, the returned
-    /// handle and the `tear_down` argument then all name that one generation. The one remaining
-    /// id-keyed step is the shielded coordinator detach below, which has no generation concept at
-    /// all; a generation that has just been registered has not run `bind_shielded` yet, so it holds
-    /// no coordinator entry to detach.
-    ///
-    /// The inner-manager removal needs no such check: G1 can only leave `wallet_manager` through
-    /// this method (which requires G1's gate, held here) or through a registration/load rollback
-    /// for an insert that could not have happened while G1 occupied the id — so while the gate is
-    /// held and before the removal below, the inner entry is still G1 by construction.
+    /// Look up the gate, release the directory guard, then acquire the generation gate **before**
+    /// manager locks. Payment operations use the same order. Registration does not take the old
+    /// gate: it can publish a new generation between removal from the inner manager and removal
+    /// from the public directory. Only remove the directory entry if it still names the old
+    /// generation. The shielded coordinator detaches by ID; a new registration has not yet bound
+    /// its shielded accounts.
     pub async fn remove_wallet_with_teardown<F>(
         &self,
         wallet_id: &WalletId,
@@ -679,28 +586,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         };
 
-        // Detach the wallet's shielded state from the network
-        // coordinator. After the Phase-2b refactor the coordinator
-        // owns the per-`SubwalletId` viewing-key registry and the
-        // per-wallet `WalletPersister`; without this call a deleted
-        // wallet's shielded notes keep getting fetched,
-        // trial-decrypted, and re-persisted through the stale
-        // persister on the next `coordinator.sync()` pass —
-        // resurrecting private shielded history on disk after the
-        // host believed the wallet was gone. Drops the registry +
-        // persister entries and the per-subwallet store state.
-        //
-        // The handle is marked detached first: a caller that resolved
-        // this wallet before the removal can still be inside a bind
-        // (the seed-backed path resolves a mnemonic through the host,
-        // so it may take arbitrarily long), and its registration would
-        // otherwise land after the unregister below and resurrect
-        // exactly the state this call exists to drop. The flag is read
-        // inside the coordinator's install transaction, which the
-        // unregister also takes, so the two cannot interleave.
-        // Unconditional: a removal with no coordinator yet has nothing
-        // to unregister, but the handle must still be barred from
-        // binding onto one a later `configure_shielded` installs.
+        // Detach under the same gate as bind. Invalidate the handle even without a coordinator,
+        // or it could later bind after removal.
         #[cfg(feature = "shielded")]
         removed.mark_shielded_detached();
         #[cfg(feature = "shielded")]

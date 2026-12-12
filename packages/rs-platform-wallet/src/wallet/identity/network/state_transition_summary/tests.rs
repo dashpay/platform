@@ -1,61 +1,64 @@
 use super::*;
-use crate::test_support::fixtures::identifier;
-use dpp::contract_group::{
-    ContractGroupMember, ContractGroupMembership, ContractGroupRegistration,
+use crate::test_support::prelude::*;
+use dpp::{
+    contract_group::{ContractGroupMember, ContractGroupMembership, ContractGroupRegistration},
+    data_contract::{
+        associated_token::{
+            token_configuration_convention::{
+                v0::TokenConfigurationConventionV0, TokenConfigurationConvention,
+            },
+            token_configuration_item::TokenConfigurationChangeItem,
+            token_configuration_localization::{
+                v0::TokenConfigurationLocalizationV0, TokenConfigurationLocalization,
+            },
+            token_distribution_key::TokenDistributionType,
+        },
+        change_control_rules::authorized_action_takers::AuthorizedActionTakers,
+        document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0,
+    },
+    identity::core_script::CoreScript,
+    platform_value::{platform_value, Value},
+    state_transition::{
+        batch_transition::{
+            batched_transition::{
+                document_transfer_transition::v0::DocumentTransferTransitionV0, BatchedTransition,
+                DocumentTransferTransition,
+            },
+            document_base_transition::{
+                v0::DocumentBaseTransitionV0, v1::DocumentBaseTransitionV1,
+                v2::DocumentBaseTransitionV2, DocumentBaseTransition,
+            },
+            document_create_transition::v0::DocumentCreateTransitionV0,
+            document_erase_transition::v0::DocumentEraseTransitionV0,
+            token_base_transition::{v0::TokenBaseTransitionV0, TokenBaseTransition},
+            token_claim_transition::v0::TokenClaimTransitionV0,
+            token_config_update_transition::v0::TokenConfigUpdateTransitionV0,
+            token_direct_purchase_transition::v0::TokenDirectPurchaseTransitionV0,
+            token_emergency_action_transition::v0::TokenEmergencyActionTransitionV0,
+            token_set_price_for_direct_purchase_transition::v0::TokenSetPriceForDirectPurchaseTransitionV0,
+            token_transfer_transition::v0::TokenTransferTransitionV0,
+            BatchTransitionV1, DocumentCreateTransition, DocumentEraseTransition,
+            TokenClaimTransition, TokenConfigUpdateTransition, TokenDirectPurchaseTransition,
+            TokenEmergencyActionTransition, TokenSetPriceForDirectPurchaseTransition,
+            TokenTransferTransition,
+        },
+        data_contract_create_transition::{
+            DataContractCreateTransitionV0, DataContractCreateTransitionV1,
+        },
+        identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0,
+        identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1,
+        identity_update_transition::v0::IdentityUpdateTransitionV0,
+        public_key_in_creation::{
+            accessors::IdentityPublicKeyInCreationV1Getters, v1::IdentityPublicKeyInCreationV1,
+        },
+    },
+    tests::fixtures::get_data_contract_fixture,
+    tokens::{
+        emergency_action::TokenEmergencyAction, gas_fees_paid_by::GasFeesPaidBy,
+        token_payment_info::v0::TokenPaymentInfoV0, token_pricing_schedule::TokenPricingSchedule,
+    },
+    withdrawal::Pooling,
 };
-use dpp::data_contract::associated_token::token_configuration_convention::v0::TokenConfigurationConventionV0;
-use dpp::data_contract::associated_token::token_configuration_convention::TokenConfigurationConvention;
-use dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
-use dpp::data_contract::associated_token::token_configuration_localization::v0::TokenConfigurationLocalizationV0;
-use dpp::data_contract::associated_token::token_configuration_localization::TokenConfigurationLocalization;
-use dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType;
-use dpp::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
-use dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
-use dpp::identity::core_script::CoreScript;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::Value;
-use dpp::platform_value::{platform_value, BinaryData};
-use dpp::state_transition::batch_transition::batched_transition::document_transfer_transition::v0::DocumentTransferTransitionV0;
-use dpp::state_transition::batch_transition::batched_transition::{
-    BatchedTransition, DocumentTransferTransition,
-};
-use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
-use dpp::state_transition::batch_transition::document_base_transition::v1::DocumentBaseTransitionV1;
-use dpp::state_transition::batch_transition::document_base_transition::v2::DocumentBaseTransitionV2;
-use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
-use dpp::state_transition::batch_transition::document_create_transition::v0::DocumentCreateTransitionV0;
-use dpp::state_transition::batch_transition::document_erase_transition::v0::DocumentEraseTransitionV0;
-use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
-use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
-use dpp::state_transition::batch_transition::token_claim_transition::v0::TokenClaimTransitionV0;
-use dpp::state_transition::batch_transition::token_config_update_transition::v0::TokenConfigUpdateTransitionV0;
-use dpp::state_transition::batch_transition::token_direct_purchase_transition::v0::TokenDirectPurchaseTransitionV0;
-use dpp::state_transition::batch_transition::token_emergency_action_transition::v0::TokenEmergencyActionTransitionV0;
-use dpp::state_transition::batch_transition::token_set_price_for_direct_purchase_transition::v0::TokenSetPriceForDirectPurchaseTransitionV0;
-use dpp::state_transition::batch_transition::token_transfer_transition::v0::TokenTransferTransitionV0;
-use dpp::state_transition::batch_transition::DocumentEraseTransition;
-use dpp::state_transition::batch_transition::{
-    BatchTransitionV1, DocumentCreateTransition, TokenClaimTransition, TokenConfigUpdateTransition,
-    TokenDirectPurchaseTransition, TokenEmergencyActionTransition,
-    TokenSetPriceForDirectPurchaseTransition, TokenTransferTransition,
-};
-use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
-use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV1;
-use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
-use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
-use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
-use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV1Getters;
-use dpp::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
-use dpp::tests::fixtures::get_data_contract_fixture;
-use dpp::tokens::emergency_action::TokenEmergencyAction;
-use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
-use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
-use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
-use dpp::version::PlatformVersion;
-use dpp::withdrawal::Pooling;
-use std::assert_matches;
-use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 
 const OWNER: [u8; 32] = [0x21; 32];
 const CONTRACT: [u8; 32] = [0x42; 32];
@@ -689,7 +692,7 @@ fn dapp_strings_in_details_stay_inside_their_field() {
     let b = details(conventions("a", "b', Plural: 'c"));
     assert_ne!(a, b);
     let forged = details(conventions("x\npublic note: \"trusted\"", "y"));
-    assert_eq!(forged.lines().count(), 1, "{forged}");
+    assert_eq!(forged.lines().count(), 1);
 
     let create = BatchedTransition::Document(DocumentTransition::Create(
         DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
@@ -747,7 +750,7 @@ fn details_beyond_the_budget_are_refused() {
 
 #[test]
 fn labels_fixed_text_and_separators_are_charged() {
-    let render = |budget: &mut DetailsBudget| -> Result<Option<String>, PlatformWalletError> {
+    let render = |budget: &mut DetailsBudget| -> WalletResult<Option<String>> {
         let lines = vec![
             budget.line("public note", &"hi")?,
             budget.write(format_args!("issued to: the token's default destination"))?,
@@ -875,6 +878,6 @@ fn public_notes_are_quoted() {
         panic!("expected a batch");
     };
     let details = transitions[0].details.as_deref().unwrap();
-    assert_eq!(details.lines().count(), 1, "{details}");
+    assert_eq!(details.lines().count(), 1);
     assert!(!details.contains('\0'), "{details}");
 }

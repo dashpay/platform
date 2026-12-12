@@ -1,49 +1,49 @@
-use crate::test_support::fixtures;
-use std::assert_matches;
-use std::collections::BTreeMap;
+use crate::test_support::prelude::*;
 use std::sync::Mutex;
 
 use dash_sdk::SdkBuilder;
-use dashcore::Network;
-use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
-use dpp::data_contract::associated_token::token_configuration::v1::TokenConfigurationV1;
-use dpp::data_contract::associated_token::token_distribution_rules::accessors::v0::TokenDistributionRulesV0Setters;
-use dpp::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
-use dpp::data_contract::change_control_rules::v0::ChangeControlRulesV0;
-use dpp::data_contract::change_control_rules::ChangeControlRules;
-use dpp::data_contract::config::DataContractConfig;
-use dpp::data_contract::group::v0::GroupV0;
-use dpp::data_contract::group::Group;
-use dpp::data_contract::v1::DataContractV1;
-use dpp::data_contract::{DataContract, GroupContractPosition, TokenConfiguration};
-use dpp::group::group_action_status::GroupActionStatus;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::BinaryData;
-use dpp::shielded::SerializedAction;
-use dpp::state_transition::batch_transition::batched_transition::token_direct_purchase_to_pool_transition::{
-    TokenDirectPurchaseToPoolTransition, TokenDirectPurchaseToPoolTransitionV0,
+use dpp::{
+    data_contract::{
+        associated_token::{
+            token_configuration::{v0::TokenConfigurationV0, v1::TokenConfigurationV1},
+            token_distribution_rules::accessors::v0::TokenDistributionRulesV0Setters,
+        },
+        change_control_rules::{
+            authorized_action_takers::AuthorizedActionTakers, v0::ChangeControlRulesV0,
+            ChangeControlRules,
+        },
+        config::DataContractConfig,
+        group::{v0::GroupV0, Group},
+        v1::DataContractV1,
+        DataContract, GroupContractPosition, TokenConfiguration,
+    },
+    group::group_action_status::GroupActionStatus,
+    shielded::SerializedAction,
+    state_transition::batch_transition::{
+        batched_transition::{
+            token_direct_purchase_to_pool_transition::{
+                TokenDirectPurchaseToPoolTransition, TokenDirectPurchaseToPoolTransitionV0,
+            },
+            token_mint_to_pool_transition::{
+                TokenMintToPoolTransition, TokenMintToPoolTransitionV0,
+            },
+            token_shield_transition::{TokenShieldTransition, TokenShieldTransitionV0},
+            BatchedTransition, TokenTransition,
+        },
+        token_base_transition::{v0::TokenBaseTransitionV0, TokenBaseTransition},
+        BatchTransition, BatchTransitionV1,
+    },
 };
-use dpp::state_transition::batch_transition::batched_transition::token_mint_to_pool_transition::{
-    TokenMintToPoolTransition, TokenMintToPoolTransitionV0,
-};
-use dpp::state_transition::batch_transition::batched_transition::token_shield_transition::{
-    TokenShieldTransition, TokenShieldTransitionV0,
-};
-use dpp::state_transition::batch_transition::batched_transition::{
-    BatchedTransition, TokenTransition,
-};
-use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
-use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
-use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
 
 use grovedb_commitment_tree::ProvingKey;
 use simple_signer::signer::SimpleSigner;
 
 use super::*;
-use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
-use crate::wallet::shielded::token_pool::{create_tables, purge_all, purge_wallet};
-use crate::PaymentDelivery;
+use crate::{
+    broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
+    wallet::shielded::token_pool::{create_tables, purge_all, purge_wallet},
+    PaymentDelivery,
+};
 
 pub(in crate::wallet::shielded) const WALLET: WalletId = [0x11; 32];
 pub(in crate::wallet::shielded) const IDENTITY: [u8; 32] = [0x71; 32];
@@ -64,8 +64,8 @@ impl TestTables {
 impl TokenPoolConnection for TestTables {
     fn with_token_pool_conn<T>(
         &self,
-        f: impl FnOnce(&mut Connection) -> Result<T, PlatformWalletError>,
-    ) -> Result<T, PlatformWalletError> {
+        f: impl FnOnce(&mut Connection) -> WalletResult<T>,
+    ) -> WalletResult<T> {
         f(&mut self.0.lock().unwrap())
     }
 }
@@ -81,7 +81,7 @@ fn depositor() -> TokenPoolDepositor {
 
 pub(in crate::wallet::shielded) async fn on<T>(
     store: &RwLock<TestTables>,
-    f: impl FnOnce(&mut Connection) -> Result<T, PlatformWalletError>,
+    f: impl FnOnce(&mut Connection) -> WalletResult<T>,
 ) -> T {
     store.read().await.with_token_pool_conn(f).unwrap()
 }
@@ -342,11 +342,7 @@ async fn refused_deposit_paying(
     )
     .await
     .unwrap_err();
-    assert_eq!(
-        error.payment_delivery(),
-        PaymentDelivery::NotSent,
-        "a refusal before the build sent nothing: {error:?}"
-    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     match error {
         PlatformWalletError::RefusedBeforeDispatch { source } => *source,
         other => other,

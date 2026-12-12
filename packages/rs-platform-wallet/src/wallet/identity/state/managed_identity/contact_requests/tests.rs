@@ -1,11 +1,5 @@
 use super::*;
-use crate::test_support::fixtures::identifier;
-use crate::test_support::noop_persistence;
-use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use crate::wallet::platform_wallet::WalletId;
-use dpp::identity::v0::IdentityV0;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
 
 fn noop_persister() -> WalletPersister {
     WalletPersister::new([0u8; 32], Arc::new(NoPlatformPersistence))
@@ -51,7 +45,7 @@ fn create_test_identity(id_bytes: [u8; 32]) -> ManagedIdentity {
         balance: 1000,
         revision: 1,
     };
-    ManagedIdentity::new(dpp::identity::Identity::V0(identity_v0), 0)
+    ManagedIdentity::new(Identity::V0(identity_v0), 0)
 }
 
 fn create_contact_request(
@@ -59,16 +53,7 @@ fn create_contact_request(
     recipient_id: Identifier,
     timestamp: u64,
 ) -> ContactRequest {
-    ContactRequest::new(
-        sender_id,
-        recipient_id,
-        0,
-        0,
-        0,
-        vec![0u8; 96],
-        100000,
-        timestamp,
-    )
+    fixtures::request(sender_id, recipient_id, 100000, timestamp)
 }
 
 #[test]
@@ -965,16 +950,7 @@ fn advance_respects_a_concurrent_reset() {
     raced.advance_high_water_received(None, Some(100));
     raced
         .add_incoming_contact_request(
-            ContactRequest::new(
-                sender_id,
-                raced.id(),
-                0,
-                0,
-                0,
-                vec![0u8; 96],
-                100000,
-                1234567890,
-            ),
+            fixtures::request(sender_id, raced.id(), 100000, 1234567890),
             &p,
         )
         .unwrap();
@@ -996,8 +972,8 @@ fn apply_family_reproduces_state_without_re_deciding() {
     let our_id = managed.id();
     let contact_id = identifier(2u8);
 
-    let sent = ContactRequest::new(our_id, contact_id, 0, 0, 0, vec![0u8; 96], 100, 1);
-    let incoming = ContactRequest::new(contact_id, our_id, 0, 0, 0, vec![0u8; 96], 100, 2);
+    let sent = fixtures::request(our_id, contact_id, 100, 1);
+    let incoming = fixtures::request(contact_id, our_id, 100, 2);
 
     managed.apply_sent_contact_request(sent.clone());
     managed.apply_incoming_contact_request(incoming.clone());
@@ -1029,7 +1005,7 @@ fn apply_family_reproduces_state_without_re_deciding() {
 
 #[test]
 fn apply_ignored_sender_loop_equals_wholesale_assign() {
-    let persisted: std::collections::BTreeSet<Identifier> =
+    let persisted: BTreeSet<Identifier> =
         [identifier(3u8), identifier(4u8), identifier(5u8)].into();
 
     let mut managed = create_test_identity([1u8; 32]);

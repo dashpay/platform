@@ -1,29 +1,35 @@
 use super::*;
-use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
-use crate::test_support::{funded_wallet_manager, platform_wallet_in, WalletSigner};
-use async_trait::async_trait;
-use dash_sdk::platform::transition::masternode_vote_keys::{
-    voter_identity_id, voter_identity_voting_key,
+use crate::test_support::prelude::*;
+use crate::{
+    error::SIGNER_KEY_UNAVAILABLE_PREFIX,
+    test_support::{platform_wallet_in, WalletSigner},
 };
-use dash_sdk::query_types::IdentityNonceFetcher;
-use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaSignature};
-use dashcore::hashes::sha256d;
-use dpp::identity::signer::Signer as IdentitySigner;
-use dpp::platform_value::{Identifier, Value};
-use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
-use dpp::voting::vote_polls::contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll;
-use dpp::voting::vote_polls::VotePoll;
-use dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
-use dpp::voting::votes::resource_vote::ResourceVote;
-use key_wallet::account::StandardAccountType;
-use std::assert_matches;
+use async_trait::async_trait;
+use dash_sdk::{
+    platform::transition::masternode_vote_keys::{voter_identity_id, voter_identity_voting_key},
+    query_types::IdentityNonceFetcher,
+};
+use dashcore::{
+    crypto::ecdsa::{EcdsaPublicKey, EcdsaSignature},
+    hashes::sha256d,
+};
+use dpp::{
+    identity::signer::Signer as IdentitySigner,
+    platform_value::{Identifier, Value},
+    voting::{
+        vote_choices::resource_vote_choice::ResourceVoteChoice,
+        vote_polls::{
+            contested_document_resource_vote_poll::ContestedDocumentResourceVotePoll, VotePoll,
+        },
+        votes::resource_vote::{v0::ResourceVoteV0, ResourceVote},
+    },
+};
 use tokio::task::block_in_place;
 
 const PRO_TX_HASH: [u8; 32] = [0x21; 32];
 
 async fn wallet_and_signer() -> (PlatformWallet, WalletSigner) {
-    let (wallet_manager, wallet_id, _, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _, signer) = fixtures::funded_bip44().await;
     (platform_wallet_in(wallet_manager, wallet_id).await, signer)
 }
 

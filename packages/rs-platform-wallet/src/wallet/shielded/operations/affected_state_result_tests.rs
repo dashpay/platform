@@ -2,14 +2,22 @@
 //! (dashpay/platform#6160).
 
 use super::*;
-use crate::test_support::fixtures;
-use crate::wallet::shielded::activity::ShieldedActivityEntry;
-use crate::wallet::shielded::store::InMemoryShieldedStore;
-use crate::wallet::shielded::sync::{sync_notes_from_stream, StoreEpoch};
+use crate::{
+    test_support::fixtures,
+    wallet::shielded::{
+        activity::ShieldedActivityEntry,
+        store::InMemoryShieldedStore,
+        sync::{sync_notes_from_stream, StoreEpoch},
+    },
+};
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
-use dpp::shielded::SerializedAction;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+use dpp::{
+    shielded::SerializedAction,
+    state_transition::private_document_create_from_shielded_pool_transition::{
+        methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0,
+        PrivateDocumentCreateFromShieldedPoolTransition,
+    },
+};
 use drive_proof_verifier::types::ShieldedEncryptedNote;
 use tokio_util::sync::CancellationToken;
 

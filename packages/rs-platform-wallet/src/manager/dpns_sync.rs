@@ -9,7 +9,9 @@ use arc_swap::ArcSwap;
 use dash_async::ThreadRegistry;
 
 use crate::events::PlatformEventManager;
-use crate::manager::sync_loop::{start_sync_loop, Admission, SyncCoordinator, SyncLoop};
+use crate::manager::sync_loop::{
+    start_sync_loop, sync_controls, Admission, SyncCoordinator, SyncLoop,
+};
 use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
 use crate::wallet::identity::network::DpnsMarketplaceSyncSummary;
 use crate::wallet::platform_wallet::WalletId;
@@ -90,32 +92,7 @@ impl DpnsSyncManager {
         }
     }
 
-    /// Set the polling interval. Clamped to a minimum of 1s. The running
-    /// loop picks this up on its next sleep.
-    pub fn set_interval(&self, interval: Duration) {
-        self.sync.set_interval(interval);
-    }
-
-    /// Current polling interval.
-    pub fn interval(&self) -> Duration {
-        self.sync.interval()
-    }
-
-    /// Whether the background loop is currently running.
-    pub fn is_running(&self) -> bool {
-        self.sync.is_running()
-    }
-
-    /// Whether a sync pass is in flight right now.
-    pub fn is_syncing(&self) -> bool {
-        self.sync.is_syncing()
-    }
-
-    /// Unix seconds of the last completed pass, or `None` if no pass has
-    /// ever completed.
-    pub fn last_sync_unix_seconds(&self) -> Option<u64> {
-        self.sync.last_sync_unix_seconds()
-    }
+    sync_controls!();
 
     /// Start the background sync loop.
     pub fn start(self: Arc<Self>) {
@@ -127,21 +104,6 @@ impl DpnsSyncManager {
         self.sync.cancel_loop();
     }
 
-    /// Cancel the loop and wait for any in-flight pass to fully drain —
-    /// same contract as `DashPaySyncManager::quiesce`.
-    #[must_use = "a false return means the pass did NOT drain; the caller must fail closed"]
-    pub async fn quiesce(&self) -> bool {
-        self.quiesce_within(COORDINATOR_DRAIN_BUDGET).await
-    }
-
-    /// [`quiesce`](Self::quiesce) with an explicit drain budget. On timeout the admission gate is
-    /// left closed and the caller must fail closed. A later successful `quiesce` reopens the gate,
-    /// as does [`start`](Self::start), the running loop, or a one-shot `sync_now`, once the wedged
-    /// pass has released `is_syncing`.
-    pub(crate) async fn quiesce_within(&self, budget: Duration) -> bool {
-        self.quiesce_held_within(budget).await.is_some()
-    }
-
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
         self.sync.drain(|| self.stop(), budget).await
@@ -149,21 +111,6 @@ impl DpnsSyncManager {
 
     pub(crate) async fn quiesce_sealed_within(&self, budget: Duration) -> bool {
         self.sync.drain_sealed(|| self.stop(), budget).await
-    }
-
-    #[cfg(test)]
-    pub(crate) fn wedge_sync_slot_for_test(&self) -> bool {
-        self.sync.wedge_slot_for_test()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn release_sync_slot_for_test(&self) {
-        self.sync.release_slot_for_test();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn sync_admission_closed(&self) -> bool {
-        self.sync.admission_closed()
     }
 
     /// Run one marketplace sync pass across every registered wallet.

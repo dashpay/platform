@@ -1,25 +1,30 @@
 use super::*;
-use crate::test_support::fixtures;
-use crate::test_support::{
-    cold_mock_sdk_on_network_at, platform_address_wallet_in, test_platform_wallet_manager_with,
-    P2pqkhStoringTestPersister,
+use crate::{
+    test_support::{
+        cold_mock_sdk_on_network_at, platform_address_wallet_in, prelude::*,
+        test_platform_wallet_manager_with, P2pqkhStoringTestPersister,
+    },
+    wallet::{
+        identity::network::{identity_create_size_for_inputs, new_identity_keys},
+        platform_addresses::{
+            p2pqkh::signer::P2pqkhSeedSigner, P2pqkhAddressBranch, WithP2pqkhSigner,
+            DEFAULT_P2PQKH_KEY_TYPE,
+        },
+    },
 };
-use crate::wallet::identity::network::{identity_create_size_for_inputs, new_identity_keys};
-use crate::wallet::platform_addresses::p2pqkh::signer::P2pqkhSeedSigner;
-use crate::wallet::platform_addresses::{
-    P2pqkhAddressBranch, WithP2pqkhSigner, DEFAULT_P2PQKH_KEY_TYPE,
+use dash_sdk::{platform::address_sync::AddressFunds, SdkBuilder};
+use dpp::{
+    state_transition::{
+        address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0,
+        identity_create_from_addresses_transition::{
+            methods::IdentityCreateFromAddressesTransitionMethodsV0,
+            IdentityCreateFromAddressesTransition,
+        },
+    },
+    version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
 };
-use dash_sdk::platform::address_sync::AddressFunds;
-use dash_sdk::SdkBuilder;
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
-use dpp::state_transition::identity_create_from_addresses_transition::methods::IdentityCreateFromAddressesTransitionMethodsV0;
-use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
-use dpp::version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
-use key_wallet::{Mnemonic, Network};
+use key_wallet::Mnemonic;
 use simple_signer::signer::SimpleSigner;
-use std::sync::Arc;
 
 const DASH: Credits = 100_000_000_000;
 
@@ -350,7 +355,7 @@ impl Signer<PlatformAddress> for LegacySigner {
         &self,
         _key: &PlatformAddress,
         _data: &[u8],
-    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+    ) -> Result<BinaryData, dpp::ProtocolError> {
         unreachable!("a candidate rule asks what a signer can sign, and signs nothing")
     }
 
@@ -679,11 +684,7 @@ pub(in crate::wallet::platform_addresses) struct SignsP2pqkhOnly;
 
 #[async_trait::async_trait]
 impl Signer<PlatformAddress> for SignsP2pqkhOnly {
-    async fn sign(
-        &self,
-        _: &PlatformAddress,
-        _: &[u8],
-    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+    async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, dpp::ProtocolError> {
         Err(dpp::ProtocolError::Generic(
             "selection signs nothing".into(),
         ))

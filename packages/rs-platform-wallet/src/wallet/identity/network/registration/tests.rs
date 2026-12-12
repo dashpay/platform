@@ -1,24 +1,18 @@
 use super::super::signing_key::tests::wallet_with_signing_keys_on;
 use super::*;
-use crate::changeset::IdentityKeyDerivationIndices;
-use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+use crate::{
+    changeset::IdentityKeyDerivationIndices,
+    error::is_instant_lock_timeout,
+    test_support::prelude::*,
+    wallet::{
+        asset_lock::tracked::{AssetLockStatus, TrackedAssetLock},
+        identity::network::new_identity_keys,
+    },
 };
-use crate::error::is_instant_lock_timeout;
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::identity::network::new_identity_keys;
-use crate::wallet::platform_wallet::WalletId;
 use dashcore::Txid;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::KeyType;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
-use dpp::version::PlatformVersion;
-use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
-use std::assert_matches;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use zeroize::Zeroizing;
 
 /// Refuses every changeset that carries an identity and records the rest.
@@ -163,9 +157,7 @@ async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_bread
                 .map(|key| (key.key.id(), key.key.clone()))
                 .collect(),
         );
-        let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
-            Ok(Zeroizing::new(WALLET_SEED))
-        };
+        let resolve = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new(WALLET_SEED)) };
         store.0.lock().unwrap().clear();
 
         wallet
@@ -212,8 +204,7 @@ async fn should_give_no_breadcrumb_to_a_post_quantum_key_another_seed_derived() 
             .map(|key| (key.key.id(), key.key.clone()))
             .collect(),
     );
-    let resolve =
-        || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> { Ok(Zeroizing::new(WALLET_SEED)) };
+    let resolve = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new(WALLET_SEED)) };
 
     wallet
         .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve))
@@ -245,9 +236,7 @@ async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
             .map(|key| (key.key.id(), key.key.clone()))
             .collect(),
     );
-    let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
-        Ok(Zeroizing::new(OTHER_WALLET_SEED))
-    };
+    let resolve = || -> WalletResult<Zeroizing<[u8; 64]>> { Ok(Zeroizing::new(OTHER_WALLET_SEED)) };
 
     wallet
         .finish_accepted_registration(&identity, IDENTITY_INDEX, None, Some(&resolve))
@@ -266,14 +255,9 @@ async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
 #[test]
 fn should_refuse_a_new_lock_below_the_estimate_for_its_keys() {
     let latest = PlatformVersion::latest();
-    let keys = new_identity_keys(
-        &[0x5A; 64],
-        dashcore::Network::Testnet,
-        0,
-        latest.protocol_version,
-    )
-    .unwrap()
-    .keys;
+    let keys = new_identity_keys(&[0x5A; 64], Network::Testnet, 0, latest.protocol_version)
+        .unwrap()
+        .keys;
     let public_keys: Vec<IdentityPublicKey> = keys.iter().map(|key| key.key.clone()).collect();
     let minimum_duffs =
         IdentityCreateTransition::estimated_funding_for_keys(&public_keys, 0, latest)
@@ -345,17 +329,13 @@ fn should_refuse_a_new_lock_below_the_estimate_for_its_keys() {
 fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
     const INCREASE: UserFeeIncrease = 2_000;
     let latest = PlatformVersion::latest();
-    let public_keys: Vec<IdentityPublicKey> = new_identity_keys(
-        &[0x5A; 64],
-        dashcore::Network::Testnet,
-        0,
-        latest.protocol_version,
-    )
-    .unwrap()
-    .keys
-    .into_iter()
-    .map(|key| key.key)
-    .collect();
+    let public_keys: Vec<IdentityPublicKey> =
+        new_identity_keys(&[0x5A; 64], Network::Testnet, 0, latest.protocol_version)
+            .unwrap()
+            .keys
+            .into_iter()
+            .map(|key| key.key)
+            .collect();
     let minimum_at = |user_fee_increase| {
         IdentityCreateTransition::estimated_funding_for_keys(
             &public_keys,

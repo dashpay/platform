@@ -1,31 +1,30 @@
+use crate::test_support::prelude::*;
 use std::str::FromStr;
-use std::sync::Arc;
 
-use dashcore::crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSignature};
-use dashcore::sign_message::{self, signed_msg_hash};
-use dashcore::{Address as DashAddress, Network};
-use key_wallet::signer::{Signer, SignerMethod, TransactionCategory};
-use key_wallet::DerivationPath;
-
-use crate::test_support::{
-    mnemonic_wallet_manager, AlwaysRejectedBroadcaster, MESSAGE_SIGNING_TEST_MNEMONIC,
+use dashcore::{
+    crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSignature},
+    sign_message::{self, signed_msg_hash},
+    Address as DashAddress,
 };
-use crate::wallet::core::CoreWallet;
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::platform_wallet::WalletId;
-use crate::PlatformWalletError;
+use key_wallet::{
+    signer::{Signer, SignerMethod, TransactionCategory},
+    DerivationPath,
+};
+
+use crate::{
+    test_support::{
+        mnemonic_wallet_manager, AlwaysRejectedBroadcaster, MESSAGE_SIGNING_TEST_MNEMONIC,
+    },
+    wallet::core::{CoreWallet, WalletGeneration},
+};
 
 const MESSAGE: &str = "hello";
 
 fn core_wallet(
-    wallet_manager: Arc<
-        tokio::sync::RwLock<
-            key_wallet_manager::WalletManager<crate::wallet::platform_wallet::PlatformWalletInfo>,
-        >,
-    >,
+    wallet_manager: Arc<tokio::sync::RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
 ) -> CoreWallet<AlwaysRejectedBroadcaster> {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     CoreWallet::new(
         sdk,
         wallet_manager,

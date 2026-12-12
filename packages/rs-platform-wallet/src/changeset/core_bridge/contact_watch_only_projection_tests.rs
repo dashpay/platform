@@ -4,24 +4,23 @@
 //! see [`is_contact_watch_only`]).
 
 use super::*;
-use crate::test_support::fixtures;
-use dashcore::bls_sig_utils::BLSSignature;
-use dashcore::ephemerealdata::chain_lock::ChainLock;
-use dashcore::{Address as DashAddress, BlockHash, Txid};
-use dashcore::{OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Witness};
-use key_wallet::account::{Account, AccountType, StandardAccountType};
-use key_wallet::managed_account::transaction_record::{
-    InputDetail, OutputDetail, TransactionDirection,
+use crate::test_support::prelude::*;
+use dashcore::{
+    bls_sig_utils::BLSSignature, ephemerealdata::chain_lock::ChainLock, Address as DashAddress,
+    BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness,
 };
-use key_wallet::managed_account::ManagedCoreFundsAccount;
-use key_wallet::test_utils::TestWalletContext;
-use key_wallet::transaction_checking::transaction_router::TransactionType;
-use key_wallet::transaction_checking::BlockInfo;
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-use key_wallet::{ChildIndex, Network, Wallet, WalletCoreBalance};
-use key_wallet_manager::WalletManager;
-use std::assert_matches;
+use key_wallet::{
+    account::Account,
+    managed_account::{
+        transaction_record::{InputDetail, OutputDetail, TransactionDirection},
+        ManagedCoreFundsAccount,
+    },
+    test_utils::TestWalletContext,
+    transaction_checking::transaction_router::TransactionType,
+    wallet::managed_wallet_info::ManagedWalletInfo,
+    ChildIndex, Wallet, WalletCoreBalance,
+};
+use key_wallet_manager::WalletId;
 
 const WALLET_ID: WalletId = [9u8; 32];
 
@@ -39,13 +38,6 @@ fn our_receive_address() -> DashAddress {
 
 fn contact_address() -> DashAddress {
     DashAddress::dummy(Network::Testnet, 3)
-}
-
-fn bip44_account_0() -> AccountType {
-    AccountType::Standard {
-        index: ChildIndex::ZERO,
-        standard_account_type: StandardAccountType::BIP44Account,
-    }
 }
 
 fn bip32_account_0() -> AccountType {
@@ -173,7 +165,7 @@ fn contact_payment_records() -> (Transaction, TransactionRecord, TransactionReco
     ]);
     let funding = record(
         &tx,
-        bip44_account_0(),
+        fixtures::BIP44,
         TransactionDirection::Outgoing,
         vec![our_input()],
         vec![
@@ -200,7 +192,7 @@ fn contact_payment_records() -> (Transaction, TransactionRecord, TransactionReco
 
 fn test_manager() -> Arc<RwLock<WalletManager<PlatformWalletInfo>>> {
     Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
-        dashcore::Network::Testnet,
+        Network::Testnet,
     )))
 }
 
@@ -236,7 +228,7 @@ async fn multi_account_spend_folds_to_one_wallet_level_record() {
     let tx = tx_with(&[(&dest, 261_493_912), (&our_change_address(), 500_000)]);
     let bip44_slice = record(
         &tx,
-        bip44_account_0(),
+        fixtures::BIP44,
         TransactionDirection::Outgoing,
         vec![InputDetail {
             index: 0,
@@ -288,7 +280,7 @@ async fn distinct_txids_stay_separate_records() {
     let tx_a = tx_with(&[(&our_change_address(), 1_000)]);
     let rec_a = record(
         &tx_a,
-        bip44_account_0(),
+        fixtures::BIP44,
         TransactionDirection::Outgoing,
         vec![InputDetail {
             index: 0,
@@ -302,7 +294,7 @@ async fn distinct_txids_stay_separate_records() {
     tx_b.lock_time = 999; // distinct txid
     let rec_b = record(
         &tx_b,
-        bip44_account_0(),
+        fixtures::BIP44,
         TransactionDirection::Outgoing,
         vec![InputDetail {
             index: 0,
@@ -367,7 +359,7 @@ async fn genuine_receive_still_persists_incoming_and_positive() {
     let tx = tx_with(&[(&our_receive_address(), PAID_TO_CONTACT)]);
     let received = record(
         &tx,
-        bip44_account_0(),
+        fixtures::BIP44,
         TransactionDirection::Incoming,
         Vec::new(),
         vec![output(
@@ -424,7 +416,7 @@ async fn internal_transfer_is_unaffected() {
     ]);
     let internal = record(
         &tx,
-        bip44_account_0(),
+        fixtures::BIP44,
         TransactionDirection::Internal,
         vec![our_input()],
         vec![
@@ -513,7 +505,7 @@ async fn fold_prefers_owned_output_role_on_index_collision() {
     );
     let change_slice = record(
         &tx,
-        bip44_account_0(),
+        fixtures::BIP44,
         TransactionDirection::Incoming,
         vec![],
         vec![output(
@@ -551,7 +543,7 @@ async fn detection_then_confirmation_coalesces_to_the_confirmed_snapshot() {
     let tx = tx_with(&[(&contact_address(), PAID_TO_CONTACT)]);
     let mempool_slice = record_with(
         &tx,
-        bip44_account_0(),
+        fixtures::BIP44,
         TransactionContext::Mempool,
         TransactionType::Standard,
         TransactionDirection::Outgoing,
@@ -610,7 +602,7 @@ async fn cross_account_transfer_folds_to_internal_direction() {
     );
     let receiving_slice = record(
         &tx,
-        bip44_account_0(),
+        fixtures::BIP44,
         TransactionDirection::Incoming,
         vec![],
         vec![output(
@@ -655,7 +647,7 @@ async fn coinjoin_fold_keeps_coinjoin_direction() {
     );
     let slice_b = record_with(
         &tx,
-        bip44_account_0(),
+        fixtures::BIP44,
         in_block(1_000),
         TransactionType::CoinJoin,
         TransactionDirection::CoinJoin,
@@ -713,7 +705,7 @@ fn asset_lock_slices(change: bool) -> (TransactionRecord, TransactionRecord) {
     };
     let funding = record_with(
         &tx,
-        bip44_account_0(),
+        fixtures::BIP44,
         in_block(1_000),
         TransactionType::AssetLock,
         direction,
@@ -759,7 +751,7 @@ async fn should_project_asset_lock_accounting_from_the_wallet_side() {
         vec![funding, keys]
     };
     let funding_alone = |change| vec![asset_lock_slices(change).0];
-    let (bip44, keys_account) = (bip44_account_0(), AccountType::AssetLockAddressTopUp);
+    let (bip44, keys_account) = (fixtures::BIP44, AccountType::AssetLockAddressTopUp);
     let keys_net = lock_credit(false) as i64;
     let paying_net = -((LOCK_CREDIT + LOCK_FEE + paid) as i64);
     for (case, records, expected) in [
@@ -850,7 +842,7 @@ async fn should_keep_live_fold_accounting_for_non_asset_lock_transactions() {
     let spend = |tx: &Transaction, direction, outputs, net| {
         let record = slice(
             tx,
-            bip44_account_0(),
+            fixtures::BIP44,
             Standard,
             direction,
             vec![our_input()],
@@ -906,7 +898,7 @@ async fn should_keep_live_fold_accounting_for_non_asset_lock_transactions() {
     let cases: Vec<(&str, Case)> = vec![
         (
             "plain receive",
-            incoming(&receive, bip44_account_0(), Standard),
+            incoming(&receive, fixtures::BIP44, Standard),
         ),
         (
             "send with change",
@@ -939,7 +931,7 @@ async fn should_keep_live_fold_accounting_for_non_asset_lock_transactions() {
                 vec![
                     slice(
                         &cross,
-                        bip44_account_0(),
+                        fixtures::BIP44,
                         Standard,
                         Outgoing,
                         vec![our_input()],
@@ -983,7 +975,7 @@ async fn should_keep_live_fold_accounting_for_non_asset_lock_transactions() {
                 vec![
                     slice(
                         &provider,
-                        bip44_account_0(),
+                        fixtures::BIP44,
                         ProviderRegistration,
                         Internal,
                         vec![our_input()],
@@ -1005,7 +997,7 @@ async fn should_keep_live_fold_accounting_for_non_asset_lock_transactions() {
                 vec![
                     slice(
                         &provider_ext,
-                        bip44_account_0(),
+                        fixtures::BIP44,
                         ProviderRegistration,
                         Outgoing,
                         vec![our_input()],
@@ -1023,9 +1015,9 @@ async fn should_keep_live_fold_accounting_for_non_asset_lock_transactions() {
         ),
         (
             "asset unlock",
-            incoming(&unlock, bip44_account_0(), AssetUnlock),
+            incoming(&unlock, fixtures::BIP44, AssetUnlock),
         ),
-        ("coinbase", incoming(&coinbase, bip44_account_0(), Coinbase)),
+        ("coinbase", incoming(&coinbase, fixtures::BIP44, Coinbase)),
         (
             "keys-only single marker",
             single(marker(
@@ -1082,7 +1074,7 @@ async fn fold_lands_at_the_groups_first_position() {
     let tx = tx_with(&[(&our_change_address(), CHANGE)]);
     let no_input_slice = record(
         &tx,
-        bip44_account_0(),
+        fixtures::BIP44,
         TransactionDirection::Incoming,
         vec![],
         vec![output(0, OutputRole::Change, &our_change_address(), CHANGE)],
@@ -1092,7 +1084,7 @@ async fn fold_lands_at_the_groups_first_position() {
     unrelated_tx.lock_time = 77; // distinct txid
     let unrelated = record(
         &unrelated_tx,
-        bip44_account_0(),
+        fixtures::BIP44,
         TransactionDirection::Incoming,
         vec![],
         vec![output(
@@ -1251,7 +1243,7 @@ async fn lock_changeset(
     txid: Txid,
     lock: InstantLock,
 ) -> CoreChangeSet {
-    let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(wallet, info).unwrap();
     let event = WalletEvent::TransactionInstantLocked {
         wallet_id,
@@ -1304,7 +1296,7 @@ async fn mempool_slice_event_rebuilds_the_full_fold_from_the_manager() {
     let (ctx, spend) = dual_account_mempool_spend().await;
 
     let info = platform_info(ctx.managed_wallet);
-    let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).unwrap();
     let manager = Arc::new(RwLock::new(wm));
 
@@ -1314,7 +1306,7 @@ async fn mempool_slice_event_rebuilds_the_full_fold_from_the_manager() {
     assert_eq!(slices.len(), 2);
     let lone_slice = slices
         .iter()
-        .find(|r| r.account_type == bip44_account_0())
+        .find(|r| r.account_type == fixtures::BIP44)
         .unwrap()
         .clone();
     assert_eq!(lone_slice.net_amount, -100_000_000);
@@ -1408,7 +1400,7 @@ async fn should_keep_each_confirmed_slice_as_it_was_when_a_lock_arrives() {
     let txid = spend.txid();
     let mut info = platform_info(ctx.managed_wallet);
     let bip32 = bip32_account_0();
-    set_slice_context(&mut info, bip44_account_0(), &txid, in_block(2));
+    set_slice_context(&mut info, fixtures::BIP44, &txid, in_block(2));
     set_slice_context(&mut info, bip32, &txid, in_chain_locked_block(2));
 
     info.mark_instant_send_utxos(&txid, &InstantLock::default());
@@ -1416,10 +1408,10 @@ async fn should_keep_each_confirmed_slice_as_it_was_when_a_lock_arrives() {
     let contexts = slice_contexts(&info, &txid);
     assert_eq!(contexts.len(), 2);
     assert_matches!(
-        contexts[&bip44_account_0()],
+        contexts[&fixtures::BIP44],
         TransactionContext::InBlock(_),
         "the mined slice keeps its block, got {:?}",
-        contexts[&bip44_account_0()]
+        contexts[&fixtures::BIP44]
     );
     assert_matches!(
         contexts[&bip32],
@@ -1441,10 +1433,10 @@ async fn should_lock_only_the_unconfirmed_slice_of_a_partly_mined_transaction() 
 
     let contexts = slice_contexts(&info, &txid);
     assert_matches!(
-        contexts[&bip44_account_0()],
+        contexts[&fixtures::BIP44],
         TransactionContext::InstantSend(_),
         "the mempool slice takes the lock, got {:?}",
-        contexts[&bip44_account_0()]
+        contexts[&fixtures::BIP44]
     );
     assert_matches!(
         contexts[&bip32],
@@ -1467,11 +1459,7 @@ async fn should_re_emit_a_partly_mined_send_with_its_block_and_its_change() {
         TransactionContext::Mempool,
     );
     let mined = slice_contexts(&info, &txid);
-    assert_matches!(
-        mined[&bip44_account_0()],
-        TransactionContext::InBlock(_),
-        "the block confirms the slice with an output: {mined:?}"
-    );
+    assert_matches!(mined[&fixtures::BIP44], TransactionContext::InBlock(_));
     let lock = InstantLock::default();
     info.mark_instant_send_utxos(&txid, &lock);
 
@@ -1490,7 +1478,7 @@ async fn should_re_emit_a_partly_mined_send_with_its_block_and_its_change() {
         .iter()
         .map(|record| (record.account_type, &record.context))
         .collect();
-    assert_matches!(slices[&bip44_account_0()], TransactionContext::InBlock(_));
+    assert_matches!(slices[&fixtures::BIP44], TransactionContext::InBlock(_));
     assert_matches!(
         slices[&bip32_account_0()],
         TransactionContext::InstantSend(_)
@@ -1498,7 +1486,7 @@ async fn should_re_emit_a_partly_mined_send_with_its_block_and_its_change() {
     let mined = cs
         .account_records
         .iter()
-        .find(|record| record.account_type == bip44_account_0())
+        .find(|record| record.account_type == fixtures::BIP44)
         .unwrap();
     assert!(
         mined.output_details.iter().any(|detail| detail.index == 1
@@ -1515,7 +1503,7 @@ async fn should_re_emit_a_partly_mined_send_with_its_block_and_its_change() {
 
 #[tokio::test]
 async fn should_drop_the_lock_when_any_slice_is_chain_locked() {
-    for chain_locked in [bip44_account_0(), bip32_account_0()] {
+    for chain_locked in [fixtures::BIP44, bip32_account_0()] {
         let (ctx, spend) = dual_account_mempool_spend().await;
         let txid = spend.txid();
         let mut info = platform_info(ctx.managed_wallet);
@@ -1537,15 +1525,14 @@ async fn should_not_re_emit_the_unconfirmed_sibling_of_a_chain_locked_slice() {
     let (ctx, spend) = dual_account_mempool_spend().await;
     let txid = spend.txid();
     let mut info = platform_info(ctx.managed_wallet);
-    set_slice_context(&mut info, bip44_account_0(), &txid, in_block(2));
+    set_slice_context(&mut info, fixtures::BIP44, &txid, in_block(2));
     info.apply_chain_lock(chain_lock_at(2));
     let lock = InstantLock::default();
     info.mark_instant_send_utxos(&txid, &lock);
     let contexts = slice_contexts(&info, &txid);
     assert_matches!(
         contexts[&bip32_account_0()],
-        TransactionContext::InstantSend(_),
-        "the sibling is still unconfirmed, got {contexts:?}"
+        TransactionContext::InstantSend(_)
     );
 
     let cs = lock_changeset(ctx.wallet, info, txid, lock).await;
@@ -1632,7 +1619,7 @@ async fn should_drop_the_lock_of_a_transaction_chain_locked_before_it() {
     let (ctx, spend) = dual_account_mempool_spend().await;
     let txid = spend.txid();
     let mut info = platform_info(ctx.managed_wallet);
-    for account in [bip44_account_0(), bip32_account_0()] {
+    for account in [fixtures::BIP44, bip32_account_0()] {
         set_slice_context(&mut info, account, &txid, in_block(2));
     }
     info.apply_chain_lock(chain_lock_at(2));
@@ -1678,7 +1665,7 @@ async fn should_re_emit_the_change_of_an_unmined_send_with_its_lock() {
 
     assert_eq!(cs.account_records.len(), 1);
     let slice = &cs.account_records[0];
-    assert_eq!(slice.account_type, bip44_account_0());
+    assert_eq!(slice.account_type, fixtures::BIP44);
     assert_eq!(slice.direction, TransactionDirection::Outgoing);
     assert_eq!(slice.input_details.len(), 1);
     assert_matches!(

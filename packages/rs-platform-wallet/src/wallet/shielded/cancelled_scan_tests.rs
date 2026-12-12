@@ -1,11 +1,13 @@
 //! A cancelled scan pass publishes nothing (dashpay/platform#5200 review).
 
-use crate::test_support::fixtures;
-use crate::test_support::noop_persistence;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use crate::test_support::prelude::*;
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
+};
 
 use dash_sdk::Sdk;
 use drive_proof_verifier::types::{
@@ -18,16 +20,13 @@ use grovedb_commitment_tree::{
 use rand::{rngs::OsRng, RngCore};
 use tokio_util::sync::CancellationToken;
 
-use super::activity::ShieldedActivityEntry;
-use super::balance::{ShieldedBalanceSource, ShieldedLocalBalanceState};
-use super::keys::AccountViewingKeys;
-use super::{NetworkShieldedCoordinator, ShieldedStore, SubwalletId};
-use crate::changeset::{
-    PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence, ShieldedChangeSet,
-    ShieldedSubwalletStartState, ShieldedSyncStartState,
+use super::{
+    activity::ShieldedActivityEntry,
+    balance::{ShieldedBalanceSource, ShieldedLocalBalanceState},
+    keys::AccountViewingKeys,
+    NetworkShieldedCoordinator, ShieldedStore, SubwalletId,
 };
-use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::WalletId;
+use crate::changeset::{ShieldedChangeSet, ShieldedSubwalletStartState, ShieldedSyncStartState};
 
 pub(super) const WALLET: [u8; 32] = [7; 32];
 const FIRST_VALUE: u64 = 100;
@@ -247,7 +246,7 @@ async fn coordinator_at(
 ) -> NetworkShieldedCoordinator {
     let coordinator = NetworkShieldedCoordinator::new(
         sdk,
-        dashcore::Network::Testnet,
+        Network::Testnet,
         path.to_path_buf(),
         fixtures::open_store(path),
     );
@@ -287,12 +286,9 @@ async fn cancelled_pass(
 ) -> crate::manager::shielded_sync::ShieldedSyncPassSummary {
     let cancel = CancellationToken::new();
     coordinator.install_tree_progress_handler(Some(cancel_after(&cancel, after)));
-    let summary = tokio::time::timeout(
-        std::time::Duration::from_secs(60),
-        coordinator.sync(true, &cancel),
-    )
-    .await
-    .unwrap();
+    let summary = tokio::time::timeout(Duration::from_secs(60), coordinator.sync(true, &cancel))
+        .await
+        .unwrap();
     coordinator.install_tree_progress_handler(None);
     summary
 }

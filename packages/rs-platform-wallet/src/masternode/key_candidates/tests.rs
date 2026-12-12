@@ -1,10 +1,6 @@
-use super::super::list::test_support::masternode;
-use super::super::locator::bls_public_keys;
+use super::super::{list::test_support::masternode, locator::bls_public_keys};
 use super::*;
-use crate::test_support::sync_test_platform_wallet;
-use crate::wallet::platform_wallet::PlatformWallet;
-use std::assert_matches;
-use std::sync::Arc;
+use crate::test_support::{prelude::*, sync_test_platform_wallet};
 
 fn test_wallet() -> Arc<PlatformWallet> {
     sync_test_platform_wallet()

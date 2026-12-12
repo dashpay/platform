@@ -227,116 +227,48 @@ pub enum PlatformWalletError {
     #[error("Transaction broadcast failed: {0}")]
     TransactionBroadcast(String),
 
-    /// A Core transaction or Platform state transition has an
-    /// **ambiguous** outcome. Reconcile it before submitting a replacement.
-    ///
-    /// For Core transactions, the transaction may already have reached the network (transport
-    /// timeout after delivery, partial peer send, or an internal multi-node retry whose earlier
-    /// attempt may have succeeded). One case was not sent but may still be: a shielded funding
-    /// abandoned before its broadcast whose row may be on disk, where a restart resumes it. The
-    /// spent Core inputs are intentionally kept out of the selectable set, so an immediate retry
-    /// fails at input selection instead of double-spending.
-    ///
-    /// A Platform state transition may instead have been accepted but its
-    /// result proof could not be verified. Reconcile the original operation
-    /// before retrying; the Core input protections below do not apply to it.
+    /// The Core transaction or Platform transition may have executed. Reconcile the original
+    /// operation before submitting a replacement. This includes a transition whose result proof
+    /// failed verification and a shielded funding row that may still be resumed after restart.
     ///
     /// # Core input reconciliation
     ///
-    /// The inputs are held by TWO independent things, and only one of them expires. Key-wallet's
-    /// `ReservationSet` entry is swept by its own TTL — 24 blocks (`RESERVATION_TTL_BLOCKS`) on the
-    /// wallet's `last_processed_height` clock, measured from the height the reservation was stamped
-    /// at. That TTL is NOT the 20-block bound this crate refuses a held finalized transaction /
-    /// registry token at ([`Self::StaleReservation`]); the refusal bound is deliberately the lower
-    /// of the two so a broadcast is turned away while its reservation is still provably unswept.
-    /// The generation's pending-spend fence
-    /// ([`WalletGeneration`](crate::wallet::core::WalletGeneration)) is NOT swept with either: it
-    /// has no bound of its own and is released by the wallet OBSERVING the outpoint spent, and by
-    /// nothing else.
+    /// Key-wallet reservations expire after 24 blocks of `last_processed_height`. The wallet
+    /// refuses a finalized transaction earlier, at 20 blocks ([`Self::StaleReservation`]). Neither
+    /// threshold resolves an ambiguous broadcast: the transaction can still be relayed.
     ///
-    /// The reservation TTL does NOT reconcile an ambiguous outcome: elapsed time is not evidence
-    /// about the transaction, which stays valid and relayable no matter how long the wait. The
-    /// build refusal that follows a `MaybeSent` is [`Self::InputMidBroadcast`], and it stands until
-    /// a spend is observed — this wallet's own transaction landing, or a conflicting one taking the
-    /// outpoint.
-    ///
-    /// Removing the wallet and re-creating it under the same id does NOT end the refusal: the fence
-    /// map is keyed by wallet id and handed to the replacement generation, so a recreation inherits
-    /// the pending spends rather than restoring the outpoints unprotected. Only a fresh manager —
-    /// in practice a process restart — currently loses the fence, because the map is not persisted;
-    /// see [`WalletGeneration`](crate::wallet::core::WalletGeneration) for what closing that gap
-    /// requires.
-    ///
-    /// The shielded sibling is [`Self::ShieldedSpendUnconfirmed`].
+    /// The pending-spend fence rejects a new build with [`Self::InputMidBroadcast`] until the
+    /// wallet observes this transaction or a competitor spend the input. Removing and recreating
+    /// the wallet on the same manager preserves the fence. A fresh manager loses it; the fence is
+    /// not persisted. These input protections do not apply to Platform transitions.
     #[error(
         "Transaction outcome unknown — it may already have executed; \
          sync and reconcile the original operation before submitting another: {0}"
     )]
     TransactionBroadcastUnconfirmed(String),
 
-    /// A finalized transaction handle (`core_wallet_tx_builder_finalize` →
-    /// `broadcast_finalized_transaction`) was held long enough that its funding reservation may
-    /// already have been swept and re-selected by key-wallet's TTL: the wallet's
-    /// `last_processed_height` advanced at least `RESERVATION_MAX_AGE_BLOCKS` blocks past the
-    /// height the reservation was stamped at
-    /// ([`SignedCoreTransaction::reservation_height`](crate::SignedCoreTransaction::reservation_height)).
-    /// Broadcasting it could spend against a newer, unrelated reservation, so it is refused
-    /// **before** touching the network — NOT retryable in place, the caller must rebuild the
-    /// payment. The refusal reconciles the reservation on the way out: a funded finalize always
-    /// stamps an owner token, so the release is owner-guarded (`release_reservation_if_owner`, safe
-    /// at any age — it no-ops once ownership transferred) and the still-owned inputs are freed for
-    /// the instructed rebuild. Abandoning/freeing the handle likewise releases owner-guarded at any
-    /// age; only a token-less build skips its unguarded by-outpoint release past the bound and
-    /// leaves the aged outpoint for key-wallet's TTL to reclaim.
+    /// The finalized payment is too old to broadcast safely. Rebuild it. Age starts at input
+    /// reservation, before signing, and is measured in `last_processed_height` blocks.
+    ///
+    /// Refusal happens before network dispatch. Owner-guarded cleanup frees still-owned inputs
+    /// without releasing a newer reservation. Abandoning a handle uses the same rule. Tokenless
+    /// builds skip unguarded release past the age limit and rely on key-wallet's reservation TTL.
     #[error("finalized transaction reservation has outlived its lifetime; rebuild the payment")]
     StaleReservation,
 
     #[error("Transaction building failed: {0}")]
     TransactionBuild(String),
 
-    /// Coin selection picked an outpoint that a broadcast dispatch is still holding — the
-    /// transaction spending it is in flight, or has reached the network and has not yet been
-    /// observed spent by this wallet
-    /// ([`WalletGeneration::in_broadcast_conflict`](crate::wallet::core::WalletGeneration::in_broadcast_conflict)).
-    /// Completing the build would race that transaction on the wire, so it is refused: the
-    /// attempted selection is DISCARDED, its fresh reservation released, and nothing was broadcast.
+    /// A selected input is still fenced by a dispatch, even if its reservation has expired.
+    /// `outpoint` identifies the first conflict. The wallet discards the new build and releases its
+    /// fresh reservation without broadcasting. Contact and asset-lock builders may already have
+    /// signed; the finalized-transaction builder checks before signing.
     ///
-    /// Signing, however, MAY already have happened by the time the conflict is caught. The
-    /// finalized-transaction build runs its check on the unsigned selection, but the
-    /// contact-payment build calls `build_signed` before its conflict check, and the asset-lock
-    /// build's key-wallet builder signs as it builds — on those two paths a fully signed
-    /// transaction exists at the moment of refusal. It is discarded without ever reaching a
-    /// broadcaster, and its inputs go back to the selectable pool with the reservation release;
-    /// "nothing was broadcast" is part of this contract, "nothing was signed" is NOT.
+    /// # Reconcile before retrying
     ///
-    /// A TRANSIENT, EXPECTED condition, and the reason it is a variant of its own rather than a
-    /// [`Self::TransactionBuild`] / [`Self::AssetLockTransaction`] string: the refusal says nothing
-    /// wrong about the request itself — the same intent can be re-attempted once the conflict
-    /// resolves (see below for what "resolves" requires) — and telling it apart from a genuine
-    /// build failure must not require substring-matching prose
-    /// (`message.contains("mid-broadcast")`). All three selection choke points — the
-    /// finalized-transaction build, the contact-payment build and the asset-lock build — return
-    /// this one variant.
-    ///
-    /// # Retrying the INTENT requires reconciling the fenced transaction first
-    ///
-    /// "Retry once the dispatch settles" must not be read as "retry unconditionally once this error
-    /// stops". The fence behind this refusal outlives the broadcaster's return on every
-    /// non-rejected dispatch and clears only when this wallet OBSERVES the outpoint spent — and the
-    /// overwhelmingly common observation is the fenced dispatch's OWN payment landing. At that
-    /// moment the intent this build was carrying may already be fulfilled: re-issuing it blindly
-    /// then produces a second, duplicate logical payment rather than completing the first. So a
-    /// caller must reconcile the transaction the fence was protecting — did that payment land? —
-    /// before deciding whether the retried intent is still owed. Only when the fenced dispatch is
-    /// definitively rejected (its fence released together with its reservation) is an immediate,
-    /// unchanged retry unconditionally correct.
-    ///
-    /// `outpoint` is the first conflicting input, carried structurally so
-    /// callers and diagnostics need not parse it back out of a message.
-    ///
-    /// Reaching a caller at all is the uncommon path: a fenced input is normally still reserved and
-    /// never offered to selection. This fires only in the window after key-wallet's reservation TTL
-    /// swept that dispatch's reservation, which is exactly what the fence exists to cover.
+    /// A definitive pre-send rejection releases the fence and permits an immediate retry. Otherwise
+    /// the wallet must observe the outpoint spent. The original payment itself may have cleared the
+    /// fence: check whether the intent is still outstanding before paying again.
     #[error(
         "selected input {outpoint} is mid-broadcast by an in-flight dispatch; \
          retry after it completes"

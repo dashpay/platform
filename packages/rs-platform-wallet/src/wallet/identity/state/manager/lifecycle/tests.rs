@@ -1,14 +1,10 @@
 use super::*;
-use crate::changeset::{
-    ClientStartState, IdentityKeyDerivationIndices, PersistenceError, PlatformWalletPersistence,
+use crate::{changeset::IdentityKeyDerivationIndices, test_support::prelude::*};
+use dpp::identity::KeyID;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Mutex,
 };
-use crate::test_support::fixtures;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::BinaryData;
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 const WALLET_ID: WalletId = [9u8; 32];
 const IDENTITY_INDEX: u32 = 3;
@@ -382,7 +378,7 @@ fn should_refuse_a_second_identity_at_an_index_a_wallet_holds() {
     let stores_before = backend.stores.lock().unwrap().len();
 
     let refused = manager.add_identity(other.clone(), IDENTITY_INDEX, WALLET_ID, &recording);
-    std::assert_matches!(refused, Err(PlatformWalletError::InvalidIdentityData(_)));
+    assert_matches!(refused, Err(PlatformWalletError::InvalidIdentityData(_)));
     manager.record_new_identity(
         other.clone(),
         IDENTITY_INDEX,

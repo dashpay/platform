@@ -6,12 +6,13 @@
 //! post-mutation state, as the event adapter does at runtime.
 
 use super::*;
-use crate::test_support::fixtures;
+use crate::test_support::prelude::*;
 use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
-use key_wallet::test_utils::TestWalletContext;
-use key_wallet::transaction_checking::{BlockInfo, WalletTransactionChecker};
-use key_wallet::{ChildIndex, WalletCoreBalance};
-use key_wallet_manager::WalletManager;
+use key_wallet::{
+    test_utils::TestWalletContext, transaction_checking::WalletTransactionChecker, ChildIndex,
+    WalletCoreBalance,
+};
+use key_wallet_manager::WalletId;
 
 fn in_block(height: u32) -> TransactionContext {
     TransactionContext::InBlock(BlockInfo::new(
@@ -28,7 +29,7 @@ fn foreign_script() -> ScriptBuf {
         0xf8, 0x17, 0x98,
     ];
     let pubkey = dashcore::PublicKey::from_slice(&TEST_PUBKEY_G).unwrap();
-    dashcore::Address::p2pkh(&pubkey, key_wallet::Network::Testnet).script_pubkey()
+    dashcore::Address::p2pkh(&pubkey, Network::Testnet).script_pubkey()
 }
 
 fn input(previous_output: OutPoint) -> TxIn {
@@ -201,7 +202,7 @@ async fn block_processed_changeset_carries_the_verdict() {
     let funding_record = fund_result.new_records.first().unwrap().clone();
 
     let info = PlatformWalletInfo::fixture(ctx.managed_wallet);
-    let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).unwrap();
     let manager = Arc::new(RwLock::new(wm));
 
@@ -249,7 +250,7 @@ async fn should_preserve_held_sibling_verdict_through_buffered_block_projection(
         marker.net_amount = 0;
         marker.context = in_block(100_002);
         let info = PlatformWalletInfo::fixture(ctx.managed_wallet);
-        let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
+        let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
         let wallet_id = wm.insert_wallet(ctx.wallet, info).unwrap();
         let manager = Arc::new(RwLock::new(wm));
         let block = |record| WalletEvent::BlockProcessed {
@@ -337,7 +338,7 @@ async fn transaction_detected_judges_the_records_it_reads_not_the_stale_event_cl
         .check_transaction(&fund_tx, TransactionContext::Mempool)
         .await;
     let stale_clone = seen_in_mempool.new_records.first().unwrap().clone();
-    std::assert_matches!(stale_clone.context, TransactionContext::Mempool);
+    assert_matches!(stale_clone.context, TransactionContext::Mempool);
     assert!(
         ctx.check_transaction(&fund_tx, in_block(100_000))
             .await
@@ -363,7 +364,7 @@ async fn transaction_detected_judges_the_records_it_reads_not_the_stale_event_cl
     );
 
     let info = PlatformWalletInfo::fixture(ctx.managed_wallet);
-    let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).unwrap();
     let manager = Arc::new(RwLock::new(wm));
 

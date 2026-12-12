@@ -87,8 +87,7 @@ fn test_select_for_denomination_rejects_non_member_before_proof() {
     let platform_version = PlatformVersion::latest();
     let notes = vec![test_note(u64::MAX / 2, 0)];
     let err = select_notes_for_denomination(&notes, 12_345, 2, 1, platform_version).unwrap_err();
-    assert_matches!(err, PlatformWalletError::ShieldedBuildError(ref m) if m.contains("not a member"),
-        "expected a not-a-member ShieldedBuildError, got: {err:?}");
+    assert_matches!(err, PlatformWalletError::ShieldedBuildError(ref m) if m.contains("not a member"));
 }
 
 #[test]
@@ -135,8 +134,7 @@ fn should_reserve_a_token_purchase_price_plus_the_fee_the_builder_charges() {
         assert_eq!(
             kind.compute(fee_actions, platform_version).unwrap(),
             compute_token_purchase_from_shielded_pool_fee(2, fee_actions, platform_version)
-                .unwrap(),
-            "{fee_actions} fee actions"
+                .unwrap()
         );
     }
     let fee = compute_token_purchase_from_pool_fee(2, platform_version).unwrap();
@@ -930,8 +928,7 @@ fn should_refuse_a_withdrawal_amount_outside_the_protocol_bounds() {
                 planned,
                 Err(PlatformWalletError::ShieldedWithdrawalAmountOutOfRange {
                     amount: a, min: lo, max: hi
-                }) if (a, lo, hi) == (amount, min, max),
-            "{amount}: got {planned:?}");
+                }) if (a, lo, hi) == (amount, min, max));
     }
     for amount in [min, max] {
         plan_spend(

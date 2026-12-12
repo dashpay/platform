@@ -2,34 +2,27 @@
 //! from the sending identity's shielded account once the send has proved the
 //! identity's slot through its crypto provider.
 
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use crate::test_support::prelude::*;
+use std::sync::Mutex;
 
-use dashcore::Network;
-use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
-use dpp::data_contracts::SystemDataContract;
-use dpp::identity::Identity;
-use dpp::prelude::Identifier;
-use dpp::system_data_contracts::load_system_data_contract;
-use dpp::version::PlatformVersion;
+use dpp::{
+    dashcore::crypto::ecdsa::EcdsaSecretKey, data_contracts::SystemDataContract,
+    system_data_contracts::load_system_data_contract,
+};
 use key_wallet::bip32::{DerivationPath, ExtendedPrivKey, ExtendedPubKey};
-use key_wallet_manager::WalletManager;
 use secp256k1::PublicKey;
 use tokio::sync::RwLock;
 
 use super::viewing_key_bind_tests::{
     coordinator_at, seed_master_key, temp_dir, CapturingPersistence,
 };
-use crate::error::PlatformWalletError;
-use crate::wallet::identity::network::{
-    derive_identity_auth_key_hash_from_master, ContactCryptoProvider, ContactInfoOpened,
-    ContactInfoSealed, SeedCryptoProvider, MASTER_KEY_INDEX,
+use crate::wallet::{
+    identity::network::{
+        derive_identity_auth_key_hash_from_master, ContactCryptoProvider, ContactInfoOpened,
+        ContactInfoSealed, SeedCryptoProvider, MASTER_KEY_INDEX,
+    },
+    shielded::{shielded_identity_account_index, AccountViewingKeys},
 };
-use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo, WalletId};
-use crate::wallet::shielded::{shielded_identity_account_index, AccountViewingKeys};
 
 const IDENTITY_INDEX: u32 = 2;
 const BOB: [u8; 32] = [0x22; 32];
@@ -188,10 +181,7 @@ impl SlotProvider {
 
 #[async_trait::async_trait]
 impl ContactCryptoProvider for SlotProvider {
-    async fn receiving_xpub(
-        &self,
-        path: &DerivationPath,
-    ) -> Result<ExtendedPubKey, PlatformWalletError> {
+    async fn receiving_xpub(&self, path: &DerivationPath) -> WalletResult<ExtendedPubKey> {
         let on_derive = self.on_derive.lock().unwrap().take();
         match on_derive {
             None | Some(OnDerive::Answer) => {}
@@ -244,14 +234,14 @@ impl ContactCryptoProvider for SlotProvider {
         &self,
         path: &DerivationPath,
         peer: &PublicKey,
-    ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
+    ) -> WalletResult<zeroize::Zeroizing<[u8; 32]>> {
         self.inner.ecdh_shared_secret(path, peer).await
     }
 
     async fn export_auto_accept_private_key(
         &self,
         path: &DerivationPath,
-    ) -> Result<EcdsaSecretKey, PlatformWalletError> {
+    ) -> WalletResult<EcdsaSecretKey> {
         self.inner.export_auto_accept_private_key(path).await
     }
 
@@ -261,7 +251,7 @@ impl ContactCryptoProvider for SlotProvider {
         compact_xpub: &[u8],
         account_index: u32,
         version: u32,
-    ) -> Result<u32, PlatformWalletError> {
+    ) -> WalletResult<u32> {
         self.inner
             .account_reference(path, compact_xpub, account_index, version)
             .await
@@ -272,7 +262,7 @@ impl ContactCryptoProvider for SlotProvider {
         path: &DerivationPath,
         compact_xpub: &[u8],
         account_reference: u32,
-    ) -> Result<(u32, u32), PlatformWalletError> {
+    ) -> WalletResult<(u32, u32)> {
         self.inner
             .unmask_account_reference(path, compact_xpub, account_reference)
             .await
@@ -285,7 +275,7 @@ impl ContactCryptoProvider for SlotProvider {
         contact_id: &[u8; 32],
         private_data_plaintext: &[u8],
         private_data_iv: &[u8; 16],
-    ) -> Result<ContactInfoSealed, PlatformWalletError> {
+    ) -> WalletResult<ContactInfoSealed> {
         self.inner
             .contact_info_seal(
                 root_path,
@@ -303,7 +293,7 @@ impl ContactCryptoProvider for SlotProvider {
         derivation_index: u32,
         enc_to_user_id: &[u8; 32],
         private_data_blob: &[u8],
-    ) -> Result<ContactInfoOpened, PlatformWalletError> {
+    ) -> WalletResult<ContactInfoOpened> {
         self.inner
             .contact_info_open(
                 root_path,
@@ -494,11 +484,7 @@ async fn should_send_without_an_address_when_the_provider_cannot_derive_the_key(
         .contact_shielded_address(&id, &Identifier::from(BOB), ACCOUNT_REFERENCE, &failing)
         .await
         .map(|derived| derived.map(|derived| derived.address));
-    std::assert_matches!(
-        derived,
-        Ok(None),
-        "the send goes on without an address: {derived:?}"
-    );
+    assert_matches!(derived, Ok(None));
 
     let answering = SlotProvider::new(&seed, OnDerive::Answer);
     assert!(

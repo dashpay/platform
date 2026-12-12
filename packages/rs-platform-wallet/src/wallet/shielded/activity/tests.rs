@@ -374,7 +374,7 @@ fn stored_identity(kind: &ShieldedActivityKind) -> ([u8; 32], bool) {
 #[test]
 fn should_write_the_stored_tag_of_every_kind() {
     for (stored_tag, kind) in stored_kinds() {
-        assert_eq!(kind.tag(), stored_tag, "{kind:?}");
+        assert_eq!(kind.tag(), stored_tag);
     }
 }
 
@@ -385,8 +385,7 @@ fn should_read_every_stored_tag_as_the_kind_it_was_written_for() {
         let (identity_id, has_identity) = stored_identity(kind);
         assert_eq!(
             &ShieldedActivityKind::from_tag(*stored_tag, identity_id, has_identity),
-            kind,
-            "tag {stored_tag}"
+            kind
         );
     }
     for tag in 0..=u8::MAX {
@@ -396,8 +395,7 @@ fn should_read_every_stored_tag_as_the_kind_it_was_written_for() {
         for has_identity in [false, true] {
             assert_eq!(
                 ShieldedActivityKind::from_tag(tag, FIXTURE_IDENTITY, has_identity),
-                ShieldedActivityKind::ShieldedSpend,
-                "tag {tag} has no row in the table"
+                ShieldedActivityKind::ShieldedSpend
             );
         }
     }

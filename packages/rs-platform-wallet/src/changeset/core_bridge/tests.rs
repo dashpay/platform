@@ -1,25 +1,19 @@
 use super::freeze_synced_height_if_faulted;
-use crate::changeset::changeset::CoreChangeSet;
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::mock_testnet;
-use crate::test_support::noop_persistence;
-use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::asset_lock::tracked::AssetLockStatus;
-use crate::wallet::persister::WalletPersister;
-use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::account::AccountType;
-use key_wallet::test_utils::TestWalletContext;
-use key_wallet::transaction_checking::transaction_router::TransactionType;
-use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use crate::{
+    changeset::changeset::CoreChangeSet,
+    test_support::prelude::*,
+    wallet::asset_lock::{manager::AssetLockManager, tracked::AssetLockStatus},
+};
+use key_wallet::{
+    test_utils::TestWalletContext, transaction_checking::transaction_router::TransactionType,
+    wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
+};
 use key_wallet_manager::WalletInterface;
 
 #[test]
 fn spent_utxos_carry_the_real_script_of_the_address_they_spend() {
     use dashcore::{OutPoint, TxIn, Txid};
-    use key_wallet::account::{AccountType, StandardAccountType};
-    use key_wallet::bip32::ChildIndex;
+
     use key_wallet::managed_account::transaction_record::{
         InputDetail, TransactionDirection, TransactionRecord,
     };
@@ -27,13 +21,13 @@ fn spent_utxos_carry_the_real_script_of_the_address_they_spend() {
 
     let addresses = [
         dashcore::Address::new(
-            dashcore::Network::Testnet,
+            Network::Testnet,
             dashcore::address::Payload::PubkeyHash(dashcore::PubkeyHash::from_byte_array(
                 [0x11u8; 20],
             )),
         ),
         dashcore::Address::new(
-            dashcore::Network::Testnet,
+            Network::Testnet,
             dashcore::address::Payload::ScriptHash(dashcore::ScriptHash::from_byte_array(
                 [0x22u8; 20],
             )),
@@ -56,10 +50,7 @@ fn spent_utxos_carry_the_real_script_of_the_address_they_spend() {
     );
     let record = TransactionRecord::new(
         transaction,
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        fixtures::BIP44,
         TransactionContext::Mempool,
         TransactionType::Standard,
         TransactionDirection::Outgoing,
@@ -134,17 +125,20 @@ use super::{
 use crate::changeset::changeset::PlatformWalletChangeSet;
 
 use crate::changeset::traits::{PersistenceError, PlatformWalletPersistence};
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use dashcore::BlockHash;
-use dpp::prelude::Identifier;
-use key_wallet::transaction_checking::BlockInfo;
 use key_wallet::WalletCoreBalance;
-use key_wallet_manager::{WalletEvent, WalletManager};
-use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
-use tokio::sync::RwLock;
+use key_wallet_manager::WalletEvent;
+use std::{
+    collections::HashSet,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
+};
+use tokio::sync::{
+    mpsc::{unbounded_channel, UnboundedSender},
+    RwLock,
+};
 use tokio_util::sync::CancellationToken;
 
 /// One observed `store()` call, projected to just the fields the
@@ -172,7 +166,7 @@ struct ProbePersister {
     panic_once: Mutex<HashSet<WalletId>>,
     block_until: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     blocked: Arc<AtomicBool>,
-    capabilities: crate::changeset::PersistenceCapabilities,
+    capabilities: PersistenceCapabilities,
     buffered: AtomicBool,
 }
 
@@ -184,13 +178,13 @@ impl ProbePersister {
             panic_once: Mutex::new(HashSet::new()),
             block_until: Mutex::new(None),
             blocked: Arc::new(AtomicBool::new(false)),
-            capabilities: crate::changeset::PersistenceCapabilities::NONE,
+            capabilities: PersistenceCapabilities::NONE,
             buffered: AtomicBool::new(false),
         }
     }
     fn with_capabilities(
         obs: UnboundedSender<StoreObserved>,
-        capabilities: crate::changeset::PersistenceCapabilities,
+        capabilities: PersistenceCapabilities,
     ) -> Self {
         Self {
             capabilities,
@@ -215,7 +209,7 @@ impl PlatformWalletPersistence for ProbePersister {
         !self.buffered.load(Ordering::SeqCst)
     }
 
-    fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
+    fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.capabilities
     }
 
@@ -271,7 +265,7 @@ impl PlatformWalletPersistence for ProbePersister {
 
 fn test_manager() -> Arc<RwLock<WalletManager<PlatformWalletInfo>>> {
     Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
-        dashcore::Network::Testnet,
+        Network::Testnet,
     )))
 }
 
@@ -838,7 +832,7 @@ async fn rejected_store_freezes_wallet_and_strips_watermark() {
     tx.send(sync_height_event(wallet_id, 200)).unwrap();
     tx.send(block_processed_event(wallet_id, 20)).unwrap();
 
-    let sentinel = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
+    let sentinel = tokio::time::timeout(Duration::from_secs(5), obs_rx.recv())
         .await
         .expect("the sentinel store must arrive rather than hanging the suite")
         .unwrap();
@@ -1007,7 +1001,7 @@ async fn a_panicking_commit_freezes_the_batch_wallets() {
     ));
 
     tx.send(block_processed_event(wallet_id, 10)).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         while !sync_fault.load(Ordering::Relaxed) {
             tokio::task::yield_now().await;
         }
@@ -1021,7 +1015,7 @@ async fn a_panicking_commit_freezes_the_batch_wallets() {
     tx.send(block_processed_event(wallet_id, 60)).unwrap();
     tx.send(sync_height_event(wallet_id, 900)).unwrap();
 
-    let post = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
+    let post = tokio::time::timeout(Duration::from_secs(5), obs_rx.recv())
         .await
         .unwrap()
         .unwrap();
@@ -1160,7 +1154,7 @@ async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
     tx.send(block_processed_event(doomed, 10)).unwrap();
     tx.send(block_processed_event(unreached, 10)).unwrap();
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         while !sync_fault.load(Ordering::Relaxed) {
             tokio::task::yield_now().await;
         }
@@ -1175,7 +1169,7 @@ async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
     // watermark-only changeset collapses to nothing, and no store is
     // observed at all — an unbounded `recv` would hang CI instead of
     // reporting which invariant broke.
-    let after_healthy = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
+    let after_healthy = tokio::time::timeout(Duration::from_secs(5), obs_rx.recv())
         .await
         .unwrap()
         .unwrap();
@@ -1184,7 +1178,7 @@ async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
 
     tx.send(block_processed_event(doomed, 60)).unwrap();
     emit_advance(&manager, &tx, doomed, 900).await;
-    let after_doomed = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
+    let after_doomed = tokio::time::timeout(Duration::from_secs(5), obs_rx.recv())
         .await
         .unwrap()
         .unwrap();
@@ -1193,7 +1187,7 @@ async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
 
     tx.send(block_processed_event(unreached, 60)).unwrap();
     emit_advance(&manager, &tx, unreached, 900).await;
-    let after_unreached = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
+    let after_unreached = tokio::time::timeout(Duration::from_secs(5), obs_rx.recv())
         .await
         .unwrap()
         .unwrap();
@@ -1286,7 +1280,7 @@ async fn sweep_without_declared_capability_freezes_the_wallet_despite_a_successf
     tx.send(swept_event(wallet_id, 0x51, 0x52)).unwrap();
     let first = obs_rx.recv().await.unwrap();
     assert!(!first.rejected);
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         while !sync_fault.load(Ordering::Relaxed) {
             tokio::task::yield_now().await;
         }
@@ -1296,7 +1290,7 @@ async fn sweep_without_declared_capability_freezes_the_wallet_despite_a_successf
 
     tx.send(sync_height_event(wallet_id, 500)).unwrap();
     tx.send(block_processed_event(wallet_id, 40)).unwrap();
-    let sentinel = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
+    let sentinel = tokio::time::timeout(Duration::from_secs(5), obs_rx.recv())
         .await
         .expect("the sentinel store must arrive rather than hanging the suite")
         .unwrap();
@@ -1328,12 +1322,12 @@ async fn a_coalesced_sweep_and_watermark_never_commits_the_height() {
         cancel.clone(),
     ));
 
-    let observed = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
+    let observed = tokio::time::timeout(Duration::from_secs(5), obs_rx.recv())
         .await
         .expect("the folded round reaches store() within the timeout")
         .unwrap();
     assert_eq!(observed.synced_height, None);
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(5), async {
         while !sync_fault.load(Ordering::Relaxed) {
             tokio::task::yield_now().await;
         }
@@ -1354,7 +1348,7 @@ async fn sweep_with_declared_capability_does_not_freeze() {
     let (obs_tx, mut obs_rx) = unbounded_channel();
     let persister = Arc::new(ProbePersister::with_capabilities(
         obs_tx,
-        crate::changeset::PersistenceCapabilities::CORE_SWEEP_REMOVAL,
+        PersistenceCapabilities::CORE_SWEEP_REMOVAL,
     ));
     let sync_fault = Arc::new(AtomicBool::new(false));
     let cancel = CancellationToken::new();
@@ -1372,7 +1366,7 @@ async fn sweep_with_declared_capability_does_not_freeze() {
 
     let mut last_synced = None;
     for _ in 0..10 {
-        match tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv()).await {
+        match tokio::time::timeout(Duration::from_secs(5), obs_rx.recv()).await {
             Ok(Some(observed)) => {
                 assert!(!observed.rejected);
                 if let Some(h) = observed.synced_height {
@@ -1400,12 +1394,9 @@ async fn block_processed_asset_lock_record_reconstructs_and_persists() {
     use tokio::sync::Notify;
 
     use super::spawn_wallet_event_adapter;
-    use crate::test_support::{
-        funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister,
-    };
+    use crate::test_support::{AlwaysRejectedBroadcaster, NoopTestPersister};
 
-    let (wallet_manager, wallet_id, _generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let asset_lock_manager = AssetLockManager::new(
         sdk,
@@ -1415,7 +1406,7 @@ async fn block_processed_asset_lock_record_reconstructs_and_persists() {
         Arc::new(AlwaysRejectedBroadcaster),
         WalletPersister::new(
             wallet_id,
-            Arc::new(NoopTestPersister) as Arc<dyn crate::changeset::PlatformWalletPersistence>,
+            Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         ),
     );
     let (tx, _path) = asset_lock_manager
@@ -1502,12 +1493,9 @@ async fn transactions_swept_removes_the_tracked_asset_lock_it_funded() {
     use tokio::sync::Notify;
 
     use super::spawn_wallet_event_adapter;
-    use crate::test_support::{
-        funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister,
-    };
+    use crate::test_support::{AlwaysRejectedBroadcaster, NoopTestPersister};
 
-    let (wallet_manager, wallet_id, _generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let asset_lock_manager = AssetLockManager::new(
         sdk,
@@ -1517,7 +1505,7 @@ async fn transactions_swept_removes_the_tracked_asset_lock_it_funded() {
         Arc::new(AlwaysRejectedBroadcaster),
         WalletPersister::new(
             wallet_id,
-            Arc::new(NoopTestPersister) as Arc<dyn crate::changeset::PlatformWalletPersistence>,
+            Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         ),
     );
     let (tx, _path) = asset_lock_manager
@@ -1549,9 +1537,9 @@ async fn transactions_swept_removes_the_tracked_asset_lock_it_funded() {
     let (obs_tx, mut obs_rx) = unbounded_channel();
     let persister = Arc::new(ProbePersister::with_capabilities(
         obs_tx,
-        crate::changeset::PersistenceCapabilities::CORE_SWEEP_REMOVAL
-            .union(crate::changeset::PersistenceCapabilities::DASHPAY_PAYMENTS)
-            .union(crate::changeset::PersistenceCapabilities::ATOMIC_CHANGESETS),
+        PersistenceCapabilities::CORE_SWEEP_REMOVAL
+            .union(PersistenceCapabilities::DASHPAY_PAYMENTS)
+            .union(PersistenceCapabilities::ATOMIC_CHANGESETS),
     ));
     let (event_tx, event_rx) = unbounded_channel();
     let cancel = CancellationToken::new();
@@ -1618,13 +1606,10 @@ async fn a_reinstating_reconstruction_folded_after_a_sweep_cancels_its_tombstone
     use tokio::sync::Notify;
 
     use crate::changeset::merge::Merge as _;
-    use crate::test_support::{
-        funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister,
-    };
+    use crate::test_support::{AlwaysRejectedBroadcaster, NoopTestPersister};
     use crate::wallet::asset_lock::sync::reconstruction;
 
-    let (wallet_manager, wallet_id, _generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let asset_lock_manager = AssetLockManager::new(
         sdk,
@@ -1634,7 +1619,7 @@ async fn a_reinstating_reconstruction_folded_after_a_sweep_cancels_its_tombstone
         Arc::new(AlwaysRejectedBroadcaster),
         WalletPersister::new(
             wallet_id,
-            Arc::new(NoopTestPersister) as Arc<dyn crate::changeset::PlatformWalletPersistence>,
+            Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         ),
     );
     let (tx, _path) = asset_lock_manager
@@ -1699,12 +1684,9 @@ async fn chain_lock_processed_event_upgrades_reconstructed_lock() {
     use tokio::sync::Notify;
 
     use super::spawn_wallet_event_adapter;
-    use crate::test_support::{
-        funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister,
-    };
+    use crate::test_support::{AlwaysRejectedBroadcaster, NoopTestPersister};
 
-    let (wallet_manager, wallet_id, _generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let asset_lock_manager = AssetLockManager::new(
         sdk,
@@ -1714,7 +1696,7 @@ async fn chain_lock_processed_event_upgrades_reconstructed_lock() {
         Arc::new(AlwaysRejectedBroadcaster),
         WalletPersister::new(
             wallet_id,
-            Arc::new(NoopTestPersister) as Arc<dyn crate::changeset::PlatformWalletPersistence>,
+            Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         ),
     );
     let (tx, _path) = asset_lock_manager
@@ -1930,10 +1912,8 @@ fn one_verdict_overlay(status: crate::wallet::identity::PaymentStatus) -> super:
 fn a_verdict_reaches_a_persister_that_attests_dashpay_payments() {
     let wallet_id = [0x31u8; 32];
     let (obs_tx, mut obs_rx) = unbounded_channel();
-    let persister = ProbePersister::with_capabilities(
-        obs_tx,
-        crate::changeset::PersistenceCapabilities::DASHPAY_PAYMENTS,
-    );
+    let persister =
+        ProbePersister::with_capabilities(obs_tx, PersistenceCapabilities::DASHPAY_PAYMENTS);
     let sync_fault = AtomicBool::new(false);
     let mut fault = AdapterFaultState::default();
     let freeze_logged = AtomicBool::new(false);
@@ -2041,10 +2021,8 @@ fn a_withheld_verdict_alone_never_reaches_the_store() {
 fn a_verdict_alone_still_reaches_a_capable_store() {
     let wallet_id = [0x34u8; 32];
     let (obs_tx, mut obs_rx) = unbounded_channel();
-    let persister = ProbePersister::with_capabilities(
-        obs_tx,
-        crate::changeset::PersistenceCapabilities::DASHPAY_PAYMENTS,
-    );
+    let persister =
+        ProbePersister::with_capabilities(obs_tx, PersistenceCapabilities::DASHPAY_PAYMENTS);
     let sync_fault = AtomicBool::new(false);
     let mut fault = AdapterFaultState::default();
     let freeze_logged = AtomicBool::new(false);
@@ -2350,8 +2328,8 @@ use crate::wallet::identity::{PaymentDirection, PaymentStatus};
 fn sweep_and_payments_probe(obs: UnboundedSender<StoreObserved>) -> Arc<ProbePersister> {
     Arc::new(ProbePersister::with_capabilities(
         obs,
-        crate::changeset::PersistenceCapabilities::CORE_SWEEP_REMOVAL
-            .union(crate::changeset::PersistenceCapabilities::DASHPAY_PAYMENTS),
+        PersistenceCapabilities::CORE_SWEEP_REMOVAL
+            .union(PersistenceCapabilities::DASHPAY_PAYMENTS),
     ))
 }
 
@@ -2390,9 +2368,9 @@ fn sole_verdict_row(observed: &StoreObserved, txid: &str) -> PaymentStatus {
         .dashpay_payments
         .as_ref()
         .expect("the round must carry the overlay");
-    assert_eq!(overlay.len(), 1, "exactly one identity: {overlay:?}");
+    assert_eq!(overlay.len(), 1);
     let rows = overlay.get(&owner()).unwrap();
-    assert_eq!(rows.len(), 1, "exactly one row: {rows:?}");
+    assert_eq!(rows.len(), 1);
     let status = rows.get(txid).unwrap().status;
     assert_eq!(observed.dashpay_identity_payments, None);
     status

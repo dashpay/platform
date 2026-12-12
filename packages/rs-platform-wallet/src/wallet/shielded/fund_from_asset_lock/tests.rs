@@ -1,10 +1,8 @@
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::mock_testnet;
-use crate::test_support::noop_persistence;
-use dpp::version::PlatformVersion;
-use std::assert_matches;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use crate::test_support::prelude::*;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 
 #[test]
 fn should_keep_the_higher_of_the_caller_minimum_and_the_pool_floor() {
@@ -15,24 +13,22 @@ fn should_keep_the_higher_of_the_caller_minimum_and_the_pool_floor() {
 }
 
 use dashcore::OutPoint;
-use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
-use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use key_wallet::account::account_type::StandardAccountType;
-use key_wallet_manager::WalletManager;
+use dpp::{
+    consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError,
+    identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
+};
 use tokio::sync::{Notify, RwLock};
 
 use super::*;
-use crate::changeset::{
-    PersistenceCapabilities, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
+use crate::{
+    error::PaymentDelivery,
+    test_support::AlwaysRejectedBroadcaster,
+    wallet::asset_lock::{
+        manager::AssetLockManager,
+        tracked::{AssetLockStatus, TrackedAssetLock},
+        AssetLockOperationContext, AssetLockOperationRegistration,
+    },
 };
-use crate::error::PaymentDelivery;
-use crate::test_support::{funded_wallet_manager, AlwaysRejectedBroadcaster};
-use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::asset_lock::{AssetLockOperationContext, AssetLockOperationRegistration};
-use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 #[test]
 fn should_keep_the_requested_batch_and_move_an_instant_proof_that_cannot_carry_it() {
@@ -313,8 +309,7 @@ async fn consumption_report_context() -> ConsumptionReportContext {
 async fn consumption_report_context_for(
     funding_type: AssetLockFundingType,
 ) -> ConsumptionReportContext {
-    let (wallet_manager, wallet_id, _generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
     let persistence = Arc::new(RecordingPersistence::default());
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
@@ -529,9 +524,7 @@ async fn settle_passes_a_landed_result_through_for_a_drain() {
     assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
 }
 
-async fn settle_already_consumed(
-    ctx: &ConsumptionReportContext,
-) -> Result<Option<()>, PlatformWalletError> {
+async fn settle_already_consumed(ctx: &ConsumptionReportContext) -> WalletResult<Option<()>> {
     ctx.manager
         .settle_asset_lock_submit_result::<()>(
             Err(already_consumed_error(ctx.out_point)),

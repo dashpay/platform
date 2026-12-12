@@ -1,17 +1,13 @@
-use crate::test_support::fixtures::FixtureWallets;
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
 
-use dpp::address_funds::PlatformAddress;
-use dpp::version::PlatformVersion;
-use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
-use key_wallet::managed_account::address_pool::{
-    AddressInfo as PoolAddressInfo, AddressPool, AddressPoolType,
+use key_wallet::{
+    bip32::{ChildNumber, DerivationPath},
+    managed_account::{
+        address_pool::{AddressInfo as PoolAddressInfo, AddressPool, AddressPoolType},
+        managed_platform_account::ManagedPlatformAccount,
+    },
+    PlatformP2PKHAddress,
 };
-use key_wallet::managed_account::managed_platform_account::ManagedPlatformAccount;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::{Network, PlatformP2PKHAddress};
-use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
 use crate::test_support::platform_address_wallet_in;
@@ -85,8 +81,7 @@ async fn plan_withdrawal_sizes_inputs_from_chain_not_doubled_cache() {
         .unwrap();
     let sdk = Arc::new(sdk);
 
-    let mut wm =
-        WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(Network::Testnet);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm
         .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
         .unwrap();
@@ -194,8 +189,7 @@ async fn plan_withdrawal_finds_candidates_from_balance_map_when_pool_empty() {
         .unwrap();
     let sdk = Arc::new(sdk);
 
-    let mut wm =
-        WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(Network::Testnet);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm
         .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
         .unwrap();

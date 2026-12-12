@@ -1,19 +1,20 @@
 use super::super::list::test_support::masternode;
 use super::*;
-use crate::broadcaster::BroadcastError;
-use crate::test_support::{
-    funded_wallet_manager, funded_wallet_manager_with_outputs,
-    wallet_manager_with_registered_collateral, WalletSigner,
+use crate::test_support::prelude::*;
+use crate::{
+    broadcaster::BroadcastError,
+    test_support::{
+        funded_wallet_manager_with_outputs, wallet_manager_with_registered_collateral, WalletSigner,
+    },
 };
-use dashcore::hash_types::InputsHash;
-use dashcore::sml::masternode_list_entry::MasternodeNetInfo;
-use dashcore::Address as DashAddress;
-use key_wallet::account::StandardAccountType;
-use secp256k1::ecdsa::{RecoverableSignature, RecoveryId};
-use secp256k1::{Message, SecretKey};
-use std::assert_matches;
-use std::str::FromStr;
-use std::sync::{Arc, Mutex};
+use dashcore::{
+    hash_types::InputsHash, sml::masternode_list_entry::MasternodeNetInfo, Address as DashAddress,
+};
+use secp256k1::{
+    ecdsa::{RecoverableSignature, RecoveryId},
+    Message, SecretKey,
+};
+use std::{str::FromStr, sync::Mutex};
 
 const OWNER_SECRET: [u8; 32] = [7u8; 32];
 
@@ -311,9 +312,8 @@ fn assembles_and_signs_through_the_prepare_wiring() {
         .build()
         .unwrap();
     runtime.block_on(async move {
-        let (wallet_manager, wallet_id, generation, signer) =
-            funded_wallet_manager(StandardAccountType::BIP44Account).await;
-        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+        let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
+        let sdk = fixtures::mock_sdk();
         let broadcaster = Arc::new(RecordingBroadcaster::default());
         let core = CoreWallet::new(
             sdk,
@@ -534,7 +534,7 @@ async fn core_with_outputs(
 ) {
     let (wallet_manager, wallet_id, generation, signer) =
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, outputs).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let core = CoreWallet::new(
         sdk,
@@ -598,7 +598,7 @@ async fn should_fund_an_update_registrar_fee_without_the_masternode_collateral()
     let (wallet_manager, wallet_id, generation, signer, _collateral, spare) =
         wallet_manager_with_registered_collateral(StandardAccountType::BIP44Account, 5 * DASH)
             .await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(
         sdk,
         wallet_manager,
@@ -627,11 +627,7 @@ async fn should_fund_an_update_registrar_fee_without_the_masternode_collateral()
     let err = build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::CorePooledInsufficientFunds { .. },
-        "expected a funding shortfall, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::CorePooledInsufficientFunds { .. });
 }
 
 #[tokio::test]
@@ -650,8 +646,7 @@ async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
         .finalize_transaction(without_output, &SEND_FUNDING_SOURCES, 0, &signer)
         .await
         .unwrap_err();
-    assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs"),
-        "the refusal names the missing outputs, got {err:?}");
+    assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs"));
     assert!(broadcaster.sent.lock().unwrap().is_empty());
 
     let rebuilt = build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)
@@ -662,9 +657,8 @@ async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
 
 #[tokio::test]
 async fn builds_signs_and_broadcasts_a_pro_up_reg_tx() {
-    let (wallet_manager, wallet_id, generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
+    let sdk = fixtures::mock_sdk();
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let core = CoreWallet::new(
         sdk,

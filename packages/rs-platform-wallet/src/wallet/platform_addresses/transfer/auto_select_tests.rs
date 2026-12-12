@@ -1,8 +1,13 @@
 use super::*;
-use dpp::address_funds::AddressWitness;
-use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
-use dpp::state_transition::StateTransitionStructureValidation;
-use dpp::version::LATEST_PLATFORM_VERSION;
+use crate::test_support::fixtures;
+use dpp::{
+    address_funds::AddressWitness,
+    state_transition::{
+        address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0,
+        StateTransitionStructureValidation,
+    },
+    version::LATEST_PLATFORM_VERSION,
+};
 use std::assert_matches;
 fn p2pkh(byte: u8) -> PlatformAddress {
     PlatformAddress::P2pkh([byte; 20])
@@ -586,7 +591,7 @@ fn build_short_circuit_wallet() -> crate::wallet::platform_addresses::PlatformAd
     use std::sync::Arc;
     use tokio::sync::{Notify, RwLock};
 
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let wallet_manager = Arc::new(RwLock::new(key_wallet_manager::WalletManager::new(
         sdk.network,
     )));
@@ -655,11 +660,7 @@ async fn should_refuse_the_withdrawal_only_amount_selection_in_a_transfer() {
         .await
         .unwrap_err();
 
-    assert_matches!(
-        err,
-        PlatformWalletError::InvalidParameter(_),
-        "expected InvalidParameter, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[tokio::test]

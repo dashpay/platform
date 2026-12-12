@@ -1,33 +1,28 @@
 use super::*;
-use crate::changeset::PlatformWalletPersistence;
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::noop_persistence;
-use std::assert_matches;
+use crate::test_support::prelude::*;
 
-use crate::test_support::NoopTestEventHandler as NoopEventHandler;
-use crate::wallet::identity::network::SeedCryptoProvider;
-use crate::wallet::platform_wallet::PlatformWallet;
-use crate::PlatformWalletManager;
-use dash_sdk::error::ContextProviderError;
-use dash_sdk::platform::private_document_entries::{
-    PrivateDocumentEntriesQuery, PrivateDocumentEntry,
+use crate::{
+    test_support::NoopTestEventHandler as NoopEventHandler,
+    wallet::identity::network::SeedCryptoProvider,
 };
-use dash_sdk::platform::ContextProvider;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
-use dpp::data_contract::document_type::definition::DocumentTypeDefinition;
-use dpp::data_contract::document_type::encode_private_document_payload;
-use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
-use dpp::data_contract::TokenConfiguration;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{KeyType, SecurityLevel};
-use dpp::platform_value::string_encoding::Encoding;
-use dpp::platform_value::{to_value, BinaryData};
-use dpp::version::PlatformVersion;
-use dpp::version::TryFromPlatformVersioned;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use dash_sdk::{
+    error::ContextProviderError,
+    platform::{
+        private_document_entries::{PrivateDocumentEntriesQuery, PrivateDocumentEntry},
+        ContextProvider,
+    },
+};
+use dpp::{
+    data_contract::{
+        accessors::v0::DataContractV0Getters,
+        conversion::value::v0::DataContractValueConversionMethodsV0,
+        document_type::{definition::DocumentTypeDefinition, encode_private_document_payload},
+        serialized_version::DataContractInSerializationFormat,
+        TokenConfiguration,
+    },
+    platform_value::{string_encoding::Encoding, to_value},
+    version::TryFromPlatformVersioned,
+};
 use platform_encryption::{
     private_document_outgoing_viewing_key, seal_private_document_entry,
     PrivateDocumentEnvelopeError, PrivateDocumentRecipient, PrivateDocumentSender,
@@ -35,7 +30,7 @@ use platform_encryption::{
 };
 use secp256k1::PublicKey;
 use serde_json::json;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 #[test]
 fn should_refuse_to_read_a_private_type_of_buckets() {
@@ -90,8 +85,7 @@ fn should_refuse_to_read_a_private_type_of_buckets() {
     }
     let error =
         ensure_one_private_document_bucket(&contract_in(Some(16)), id, "secret").unwrap_err();
-    assert_matches!(error, PlatformWalletError::InvalidParameter(ref message) if message.contains("16 buckets"),
-        "{error}");
+    assert_matches!(error, PlatformWalletError::InvalidParameter(ref message) if message.contains("16 buckets"));
 }
 
 pub(crate) const ALICE_PHRASE: &str =

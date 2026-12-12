@@ -1,11 +1,8 @@
 use super::*;
-use crate::wallet::persister::NoPlatformPersistence;
+use crate::test_support::prelude::*;
 use crate::PaymentDelivery;
 use async_trait::async_trait;
-use dpp::address_funds::AddressWitness;
-use dpp::platform_value::BinaryData;
-use dpp::ProtocolError;
-use std::assert_matches;
+use dpp::{address_funds::AddressWitness, ProtocolError};
 
 fn key_unavailable() -> dash_sdk::Error {
     dash_sdk::Error::Protocol(ProtocolError::Generic(format!(
@@ -71,10 +68,7 @@ async fn registration_sdk(pending_preorder: bool) -> dash_sdk::Sdk {
 
     let contract =
         load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap();
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     sdk.mock()
         .expect_fetch(contract.id(), Some(contract.clone()))
         .await

@@ -1,21 +1,19 @@
 use super::*;
 #[cfg(feature = "shielded")]
 use crate::test_support::fixtures;
-use crate::wallet::identity::network::private_documents::tests::{
-    contract, identity, identity_secret_key, seed, serve_page, wallet, ALICE, ALICE_PHRASE,
-    BOB_PHRASE, CONTRACT_ID, DECRYPTION_KEY_ID, ENCRYPTION_KEY_ID, ENTRY_SIZE, TYPE_NAME,
+use crate::{
+    test_support::prelude::*,
+    wallet::identity::network::{
+        private_documents::tests::{
+            contract, identity, identity_secret_key, seed, serve_page, wallet, ALICE, ALICE_PHRASE,
+            BOB_PHRASE, CONTRACT_ID, DECRYPTION_KEY_ID, ENCRYPTION_KEY_ID, ENTRY_SIZE, TYPE_NAME,
+        },
+        ContactInfoOpened, ContactInfoSealed, PrivateDocumentDirection, SeedCryptoProvider,
+    },
 };
-use crate::wallet::identity::network::{
-    ContactInfoOpened, ContactInfoSealed, PrivateDocumentDirection, SeedCryptoProvider,
-};
-use crate::wallet::platform_wallet::PlatformWallet;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{IdentityPublicKey, KeyType, SecurityLevel};
-use key_wallet::Network;
 use platform_encryption::{
     PrivateDocumentAuthMode, PrivateDocumentRecipientKeys, PrivateDocumentTarget,
 };
-use std::assert_matches;
 
 const BOB: [u8; 32] = [0xB0; 32];
 
@@ -151,8 +149,7 @@ async fn should_refuse_what_cannot_be_sealed_before_the_signer() {
         .await
         .unwrap_err();
     assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
-            if message.contains("no enabled ECDSA_SECP256K1 ENCRYPTION key"),
-        "{refused}");
+            if message.contains("no enabled ECDSA_SECP256K1 ENCRYPTION key"));
 
     let alice = identity(ALICE_PHRASE, ALICE, true);
     let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
@@ -297,7 +294,7 @@ mod create {
         let db_path = dir.join("tree.sqlite");
         let store = fixtures::open_store(&db_path);
         Arc::new(NetworkShieldedCoordinator::new(
-            Arc::new(dash_sdk::Sdk::new_mock()),
+            fixtures::mock_sdk(),
             Network::Testnet,
             db_path,
             store,
@@ -309,7 +306,7 @@ mod create {
         coordinator: &Arc<NetworkShieldedCoordinator>,
         crypto: &C,
         new: &NewPrivateDocumentEntry,
-    ) -> Result<PrivateDocumentEntryCreated, PlatformWalletError> {
+    ) -> WalletResult<PrivateDocumentEntryCreated> {
         wallet
             .create_private_document_entry(
                 coordinator,
@@ -372,7 +369,7 @@ mod create {
             .create_wallet_from_seed_bytes(
                 Network::Testnet,
                 &seed(ALICE_PHRASE),
-                key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+                WalletAccountCreationOptions::Default,
                 Some(0),
             )
             .await
@@ -645,7 +642,7 @@ impl ContactCryptoProvider for NoKeys {
     async fn receiving_xpub(
         &self,
         _path: &DerivationPath,
-    ) -> Result<key_wallet::bip32::ExtendedPubKey, PlatformWalletError> {
+    ) -> WalletResult<key_wallet::bip32::ExtendedPubKey> {
         panic!("the signer is not asked")
     }
 
@@ -653,14 +650,14 @@ impl ContactCryptoProvider for NoKeys {
         &self,
         _path: &DerivationPath,
         _peer: &PublicKey,
-    ) -> Result<Zeroizing<[u8; 32]>, PlatformWalletError> {
+    ) -> WalletResult<Zeroizing<[u8; 32]>> {
         panic!("the signer is not asked")
     }
 
     async fn export_auto_accept_private_key(
         &self,
         _path: &DerivationPath,
-    ) -> Result<dpp::dashcore::crypto::ecdsa::EcdsaSecretKey, PlatformWalletError> {
+    ) -> WalletResult<dpp::dashcore::crypto::ecdsa::EcdsaSecretKey> {
         panic!("the signer is not asked")
     }
 
@@ -670,7 +667,7 @@ impl ContactCryptoProvider for NoKeys {
         _compact_xpub: &[u8],
         _account_index: u32,
         _version: u32,
-    ) -> Result<u32, PlatformWalletError> {
+    ) -> WalletResult<u32> {
         panic!("the signer is not asked")
     }
 
@@ -679,7 +676,7 @@ impl ContactCryptoProvider for NoKeys {
         _path: &DerivationPath,
         _compact_xpub: &[u8],
         _account_reference: u32,
-    ) -> Result<(u32, u32), PlatformWalletError> {
+    ) -> WalletResult<(u32, u32)> {
         panic!("the signer is not asked")
     }
 
@@ -690,7 +687,7 @@ impl ContactCryptoProvider for NoKeys {
         _contact_id: &[u8; 32],
         _private_data_plaintext: &[u8],
         _private_data_iv: &[u8; 16],
-    ) -> Result<ContactInfoSealed, PlatformWalletError> {
+    ) -> WalletResult<ContactInfoSealed> {
         panic!("the signer is not asked")
     }
 
@@ -700,7 +697,7 @@ impl ContactCryptoProvider for NoKeys {
         _derivation_index: u32,
         _enc_to_user_id: &[u8; 32],
         _private_data_blob: &[u8],
-    ) -> Result<ContactInfoOpened, PlatformWalletError> {
+    ) -> WalletResult<ContactInfoOpened> {
         panic!("the signer is not asked")
     }
 }

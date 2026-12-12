@@ -1,30 +1,25 @@
-use super::*;
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::identifier;
-use crate::wallet::identity::DashPayProfile;
-use key_wallet::managed_account::managed_platform_account::ManagedPlatformAccount;
-use key_wallet::PlatformP2PKHAddress;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use crate::{test_support::prelude::*, wallet::identity::DashPayProfile};
+use key_wallet::{
+    managed_account::managed_platform_account::ManagedPlatformAccount, PlatformP2PKHAddress,
+};
 
 use dashcore::OutPoint;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::Identity;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
 
-use crate::changeset::{
-    AssetLockChangeSet, AssetLockEntry, ContactChangeSet, ContactRequestEntry, IdentityChangeSet,
-    IdentityEntry, PlatformAddressChangeSet, PlatformWalletChangeSet, ReceivedContactRequestKey,
-    SentContactRequestKey, TokenBalanceChangeSet,
+use crate::{
+    changeset::{
+        AssetLockChangeSet, AssetLockEntry, ContactChangeSet, ContactRequestEntry,
+        IdentityChangeSet, IdentityEntry, PlatformAddressChangeSet, ReceivedContactRequestKey,
+        SentContactRequestKey, TokenBalanceChangeSet,
+    },
+    wallet::{
+        asset_lock::tracked::AssetLockStatus,
+        identity::{state::managed_identity::ManagedIdentity, ContactRequest, EstablishedContact},
+    },
 };
-use crate::wallet::asset_lock::tracked::AssetLockStatus;
-use crate::wallet::identity::state::managed_identity::ManagedIdentity;
-use crate::wallet::identity::{ContactRequest, EstablishedContact};
-use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-use key_wallet::wallet::Wallet;
+use key_wallet::wallet::{
+    managed_wallet_info::{asset_lock_builder::AssetLockFundingType, ManagedWalletInfo},
+    Wallet,
+};
 
 fn noop_persister() -> WalletPersister {
     WalletPersister::new([0u8; 32], Arc::new(NoPlatformPersistence))
@@ -48,16 +43,7 @@ fn make_test_identity(id_byte: u8, revision: u64) -> Identity {
 }
 
 fn make_test_contact_request(sender: u8, recipient: u8) -> ContactRequest {
-    ContactRequest::new(
-        identifier(sender),
-        identifier(recipient),
-        0,
-        0,
-        0,
-        vec![0u8; 96],
-        100_000,
-        0,
-    )
+    fixtures::request(identifier(sender), identifier(recipient), 100_000, 0)
 }
 
 #[test]
@@ -240,7 +226,7 @@ fn apply_platform_addresses_insert_and_remove() {
         nonce,
         as_of_height: 0,
     };
-    let wallet_id: crate::wallet::platform_wallet::WalletId = [0u8; 32];
+    let wallet_id: WalletId = [0u8; 32];
     let entry = |address_index, address, funds| crate::PlatformAddressBalanceEntry {
         wallet_id,
         account_index: 0,

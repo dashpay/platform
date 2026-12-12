@@ -1,18 +1,13 @@
 //! End-to-end coverage for the secp256k1 arm of
 //! [`PlatformWallet::derive_provider_key_at_index`].
 
+use crate::test_support::prelude::*;
 use tokio::task::block_in_place;
 
-use dashcore::Network;
-use key_wallet::account::StandardAccountType;
-
-use crate::test_support::{funded_wallet_manager, platform_wallet_in};
-use crate::wallet::platform_wallet::PlatformWallet;
-use crate::wallet::provider_key_at_index::ProviderKeyKind;
+use crate::{test_support::platform_wallet_in, wallet::provider_key_at_index::ProviderKeyKind};
 
 async fn platform_wallet() -> PlatformWallet {
-    let (wallet_manager, wallet_id, _, _) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _, _) = fixtures::funded_bip44().await;
     platform_wallet_in(wallet_manager, wallet_id).await
 }
 

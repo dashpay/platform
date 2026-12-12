@@ -1,6 +1,8 @@
 use crate::test_support::fixtures;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    mpsc, Arc,
+};
 
 use dashcore::{OutPoint, Transaction, TxIn, Txid};
 

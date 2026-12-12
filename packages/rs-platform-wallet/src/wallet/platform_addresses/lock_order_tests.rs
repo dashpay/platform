@@ -2,29 +2,26 @@
 //! lock second, and writes its two places, the seed a sync pass is compared with and the
 //! managed account the total is read from, under one hold of the second.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use crate::test_support::prelude::*;
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    mpsc::{Receiver, Sender},
+    Mutex,
+};
 
-use dash_sdk::platform::address_sync::{AddressFunds, AddressProvider};
-use dash_sdk::query_types::{AddressInfo, AddressInfos};
-use dpp::address_funds::PlatformAddress;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::{Network, PlatformP2PKHAddress};
+use dash_sdk::{
+    platform::address_sync::{AddressFunds, AddressProvider},
+    query_types::{AddressInfo, AddressInfos},
+};
+use key_wallet::PlatformP2PKHAddress;
 
 use super::provider::PerAccountPlatformAddressState;
-use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PersistenceError, PlatformAddressBalanceEntry,
-    PlatformAddressChangeSet, PlatformAddressSyncStartState, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
+use crate::{
+    changeset::{
+        PlatformAddressBalanceEntry, PlatformAddressChangeSet, PlatformAddressSyncStartState,
+    },
+    events::EventHandler,
 };
-use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler};
-use crate::wallet::platform_wallet::WalletId;
-use crate::wallet::PlatformWallet;
-use crate::PlatformWalletManager;
 
 pub(super) const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -85,7 +82,7 @@ impl PlatformWalletPersistence for CountingStore {
             let hold = self.hold_next_address_write.lock().unwrap().take();
             if let Some((entered, release)) = hold {
                 let _ = entered.send(());
-                let _ = release.recv_timeout(std::time::Duration::from_secs(30));
+                let _ = release.recv_timeout(Duration::from_secs(30));
             }
         }
         Ok(())
@@ -121,7 +118,7 @@ pub(super) fn manager() -> (
     Arc<PlatformWalletManager<CountingStore>>,
     Arc<CountingStore>,
 ) {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let store = Arc::new(CountingStore::default());
     let manager = Arc::new(PlatformWalletManager::new(
@@ -332,16 +329,13 @@ async fn should_refuse_a_reload_at_once_while_a_pass_runs_and_take_it_afterwards
     *store.stored_state.lock().unwrap() = Some((wallet.wallet_id(), stored));
 
     let pass = platform.provider.write().await;
-    let refused = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        wallet.load_and_apply_persisted(),
-    )
-    .await
-    .unwrap()
-    .unwrap_err();
+    let refused = tokio::time::timeout(Duration::from_secs(5), wallet.load_and_apply_persisted())
+        .await
+        .unwrap()
+        .unwrap_err();
     assert!(store.stored_state.lock().unwrap().is_some());
     let refused = refused.downcast::<PlatformWalletError>().unwrap();
-    std::assert_matches!(*refused, PlatformWalletError::PlatformAddressStateBusy);
+    assert_matches!(*refused, PlatformWalletError::PlatformAddressStateBusy);
     assert!(refused.is_retryable());
     drop(pass);
     assert_eq!(account_balance(&wallet, &credited).await, 0);

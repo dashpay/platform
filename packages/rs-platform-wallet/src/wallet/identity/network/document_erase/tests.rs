@@ -1,21 +1,15 @@
 use super::*;
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
-use crate::test_support::fixtures::identifier;
-use crate::wallet::persister::NoPlatformPersistence;
-use crate::PlatformWallet;
-use dash_sdk::dapi_grpc::platform::v0::GetDocumentHistoryRequest;
-use dash_sdk::drive::query::document_history_drive_query::DocumentHistoryLifecycleTimes;
-use dash_sdk::platform::Query;
-use dash_sdk::query_types::IdentityContractNonceFetcher;
-use dpp::data_contract::factory::DataContractFactory;
-use dpp::document::DocumentV0Setters;
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
-use dpp::identity::KeyType;
-use dpp::platform_value::platform_value;
-use dpp::version::PlatformVersion;
-use std::assert_matches;
+use crate::test_support::prelude::*;
+use dash_sdk::{
+    dapi_grpc::platform::v0::GetDocumentHistoryRequest,
+    drive::query::document_history_drive_query::DocumentHistoryLifecycleTimes, platform::Query,
+    query_types::IdentityContractNonceFetcher,
+};
+use dpp::{
+    data_contract::factory::DataContractFactory, document::DocumentV0Setters,
+    identity::identity_public_key::contract_bounds::ContractBounds, platform_value::platform_value,
+};
 use std::sync::atomic::Ordering;
 
 fn observed(state: DocumentHistoryState) -> DocumentLifecycleObservation {
@@ -101,10 +95,10 @@ fn should_release_the_in_flight_guard_on_drop() {
     drop(guard);
     assert!(gate.enter(contract, document).is_ok());
 }
-fn key(id: u32, level: dpp::identity::SecurityLevel) -> IdentityPublicKey {
-    dpp::identity::identity_public_key::v0::IdentityPublicKeyV0 {
+fn key(id: u32, level: SecurityLevel) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
         id,
-        purpose: dpp::identity::Purpose::AUTHENTICATION,
+        purpose: Purpose::AUTHENTICATION,
         security_level: level,
         key_type: KeyType::ECDSA_SECP256K1,
         data: vec![id as u8; 33].into(),
@@ -123,10 +117,10 @@ fn bounds(
 }
 
 fn contract() -> DataContract {
-    contract_with_requirement(dpp::identity::SecurityLevel::HIGH)
+    contract_with_requirement(SecurityLevel::HIGH)
 }
 
-fn contract_with_requirement(requirement: dpp::identity::SecurityLevel) -> DataContract {
+fn contract_with_requirement(requirement: SecurityLevel) -> DataContract {
     DataContractFactory::new(PlatformVersion::latest().protocol_version)
         .unwrap()
         .create_with_value_config(
@@ -226,9 +220,9 @@ fn should_select_an_ecdsa_hash160_erase_key() {
     let document_type = contract.document_type_cloned_for_name("note").unwrap();
     let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
     identity.add_public_key(
-        dpp::identity::identity_public_key::v0::IdentityPublicKeyV0 {
+        IdentityPublicKeyV0 {
             id: 1,
-            purpose: dpp::identity::Purpose::AUTHENTICATION,
+            purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::HIGH,
             key_type: KeyType::ECDSA_HASH160,
             data: vec![1; 20].into(),
@@ -260,7 +254,7 @@ impl dash_sdk::platform::ContextProvider for Contracts {
     fn get_data_contract(
         &self,
         id: &Identifier,
-        _: &dpp::version::PlatformVersion,
+        _: &PlatformVersion,
     ) -> Result<Option<Arc<DataContract>>, dash_sdk::error::ContextProviderError> {
         Ok(self
             .0
@@ -427,10 +421,7 @@ async fn should_observe_once_after_submission_and_keep_closing_failure_separate(
         None,
     ] {
         let contract = contract();
-        let mut sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
-            .build()
-            .unwrap();
+        let mut sdk = fixtures::latest_sdk();
         let query = history_query(&contract, DocumentHistoryFilter::StartAtTime(0));
         sdk.mock()
             .expect_fetch(contract.id(), Some(contract.clone()))
@@ -535,10 +526,7 @@ async fn should_check_the_newest_deleted_owner_and_fail_closed_on_unread_preflig
         ),
     ] {
         let contract = contract();
-        let mut sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
-            .build()
-            .unwrap();
+        let mut sdk = fixtures::latest_sdk();
         sdk.mock()
             .expect_fetch(contract.id(), Some(contract.clone()))
             .await
@@ -587,10 +575,7 @@ async fn should_check_the_newest_deleted_owner_and_fail_closed_on_unread_preflig
 async fn should_not_pay_to_erase_gapped_history_as_its_oldest_owner() {
     use super::super::signing_key::tests::{available, wallet_with_signing_keys_on};
     let contract = contract();
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     sdk.mock()
         .expect_fetch(contract.id(), Some(contract.clone()))
         .await
@@ -746,10 +731,7 @@ async fn should_refuse_contract_types_before_reading_or_signing() {
         )
         .unwrap()
         .data_contract_owned();
-        let mut sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
-            .build()
-            .unwrap();
+        let mut sdk = fixtures::latest_sdk();
         sdk.mock()
             .expect_fetch(contract.id(), Some(contract.clone()))
             .await
@@ -787,10 +769,7 @@ async fn should_submit_deleted_only_for_the_newest_owner_and_release_lock_before
     };
     let contract = contract();
     for no_key in [false, true] {
-        let mut sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
-            .build()
-            .unwrap();
+        let mut sdk = fixtures::latest_sdk();
         sdk.mock()
             .expect_fetch(contract.id(), Some(contract.clone()))
             .await
@@ -851,10 +830,7 @@ async fn should_submit_deleted_only_for_the_newest_owner_and_release_lock_before
 async fn should_not_submit_when_the_preflight_read_fails() {
     use super::super::signing_key::tests::{available, wallet_with_signing_keys_on};
     let contract = contract();
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     sdk.mock()
         .expect_fetch(contract.id(), Some(contract.clone()))
         .await
@@ -973,10 +949,7 @@ fn should_use_the_real_document_requirement_and_exclude_master() {
 async fn erasing_wallet() -> (Arc<PlatformWallet>, DataContract) {
     use super::super::signing_key::tests::wallet_with_signing_keys_on;
     let contract = contract();
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     sdk.mock()
         .expect_fetch(contract.id(), Some(contract.clone()))
         .await
@@ -1084,10 +1057,7 @@ async fn should_release_the_in_flight_guard_when_cancelled_during_submission() {
 async fn should_not_submit_when_the_newest_owner_page_has_a_different_lifecycle() {
     use super::super::signing_key::tests::{available, wallet_with_signing_keys_on};
     let contract = contract();
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     sdk.mock()
         .expect_fetch(contract.id(), Some(contract.clone()))
         .await
@@ -1188,10 +1158,7 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
     use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
 
     let contract = contract();
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     sdk.mock()
         .expect_fetch(contract.id(), Some(contract.clone()))
         .await

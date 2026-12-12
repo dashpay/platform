@@ -4,24 +4,16 @@
 //! entry point, with the binding checked, before anything is read, signed
 //! or sent.
 
-use crate::test_support::mock_testnet;
-use crate::test_support::{NoopTestEventHandler as NoopEventHandler, UnreachableProver};
-use std::assert_matches;
-use std::sync::Arc;
-use std::time::Duration;
-
-use dashcore::Network;
-use dpp::address_funds::PlatformAddress;
-use dpp::prelude::Identifier;
+use crate::test_support::{
+    prelude::*, NoopTestEventHandler as NoopEventHandler, UnreachableProver,
+};
 
 use simple_signer::signer::SimpleSigner;
 
-use super::viewing_key_bind_tests::{coordinator_at, CapturingPersistence};
-use super::{NetworkShieldedCoordinator, OrchardKeySet};
-use crate::error::PlatformWalletError;
-
-use crate::wallet::platform_wallet::PlatformWallet;
-use crate::PlatformWalletManager;
+use super::{
+    viewing_key_bind_tests::{coordinator_at, CapturingPersistence},
+    NetworkShieldedCoordinator, OrchardKeySet,
+};
 
 const SEED: [u8; 64] = [0x42; 64];
 
@@ -80,7 +72,7 @@ async fn spend_from_credit_pool(
     spend: CreditPoolSpend,
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let network = wallet.network();
     let signer = SimpleSigner::default();
     let identity_id = Identifier::from([0xA1; 32]);

@@ -1,9 +1,6 @@
 use super::*;
-use crate::error::PaymentDelivery;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
+use crate::{error::PaymentDelivery, test_support::prelude::*};
 use dpp::util::{ecdsa_p384, ml_dsa_65};
-use std::assert_matches;
 
 fn key(
     id: u32,
@@ -33,13 +30,9 @@ fn secp256k1_master() -> IdentityPublicKey {
     )
 }
 
-fn assert_refused_before_dispatch(result: Result<(), PlatformWalletError>) {
+fn assert_refused_before_dispatch(result: WalletResult<()>) {
     let error = result.unwrap_err();
-    assert_eq!(
-        error.payment_delivery(),
-        PaymentDelivery::NotSent,
-        "{error:?}"
-    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
 #[test]
@@ -105,7 +98,7 @@ fn should_refuse_keys_the_sdks_version_cannot_carry() {
 
 fn sdk_at(sdk_version: u32, network_version: Option<u32>) -> Sdk {
     let sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(dpp::version::PlatformVersion::get(sdk_version).unwrap())
+        .with_version(PlatformVersion::get(sdk_version).unwrap())
         .build()
         .unwrap();
     if let Some(network_version) = network_version {
@@ -116,7 +109,7 @@ fn sdk_at(sdk_version: u32, network_version: Option<u32>) -> Sdk {
 
 #[tokio::test]
 async fn should_check_the_keys_at_the_networks_version_and_at_the_sdks() {
-    let latest = dpp::version::PlatformVersion::latest().protocol_version;
+    let latest = PlatformVersion::latest().protocol_version;
     assert_eq!(
         refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(latest)), [&ml_dsa_65_master()])
             .await

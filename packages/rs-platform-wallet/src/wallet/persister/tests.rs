@@ -1,11 +1,10 @@
 use super::*;
-use crate::changeset::{ContactChangeSet, PersistenceErrorKind, SentContactRequestKey};
-use crate::test_support::fixtures::identifier;
-use crate::test_support::noop_persistence;
-use crate::wallet::identity::types::dashpay::{ContactRequest, EstablishedContact};
-use std::assert_matches;
+use crate::{
+    changeset::{ContactChangeSet, SentContactRequestKey},
+    test_support::prelude::*,
+    wallet::identity::types::dashpay::{ContactRequest, EstablishedContact},
+};
 use std::sync::{mpsc, OnceLock};
-use std::time::Duration;
 
 #[test]
 fn durability_attestation_defaults_to_fail_closed() {
@@ -75,7 +74,7 @@ fn should_not_answer_for_a_store_another_flush_dropped() {
             buffered: AtomicU64::new(0),
             durable: AtomicU64::new(0),
         });
-        let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+        let persister = fixtures::writer([0; 32], &backend);
         let _ = backend.persister.set(persister.clone());
 
         let stored = persister.store_durably(PlatformWalletChangeSet::default());
@@ -148,12 +147,12 @@ impl PlatformWalletPersistence for HostCommitsBesideTheStep {
 #[test]
 fn should_commit_a_store_in_one_step_so_a_commit_by_the_host_cannot_drop_it() {
     let backend = Arc::new(HostCommitsBesideTheStep::default());
-    let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+    let persister = fixtures::writer([0; 32], &backend);
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
 
     assert_eq!(backend.host_commits.load(Ordering::SeqCst), 1);
-    assert!(stored.is_ok(), "{stored:?}");
+    stored.as_ref().unwrap();
     assert_eq!(backend.written.load(Ordering::SeqCst), 1);
 }
 
@@ -211,7 +210,7 @@ impl StalledFlushHoldsAnOlderState {
             let_go: std::sync::Mutex::new(let_go),
             first_returned: std::sync::Mutex::new(first_returned),
         });
-        let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+        let persister = fixtures::writer([0; 32], &backend);
         persister.store(PlatformWalletChangeSet::default()).unwrap();
         let stalled = {
             let persister = persister.clone();
@@ -288,7 +287,7 @@ fn should_commit_a_store_in_one_step_so_a_flush_in_progress_cannot_write_an_olde
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
 
     assert!(stalled.join().unwrap().is_ok());
-    assert!(stored.is_ok(), "{stored:?}");
+    stored.as_ref().unwrap();
     assert_eq!(backend.on_disk(), Some(2));
 }
 
@@ -301,7 +300,7 @@ fn should_commit_a_withdrawal_in_one_step_so_a_flush_in_progress_cannot_write_th
     let withdrawn = persister.withdraw_durably(PlatformWalletChangeSet::default());
 
     assert!(stalled.join().unwrap().is_ok());
-    assert!(withdrawn.is_ok(), "{withdrawn:?}");
+    withdrawn.as_ref().unwrap();
     assert_eq!(backend.on_disk(), Some(2));
 }
 
@@ -363,15 +362,14 @@ fn busy() -> PersistenceError {
 #[test]
 fn should_report_a_refused_changeset_as_a_failed_store_and_a_failed_commit_as_a_failed_flush() {
     let refused = InOneStep::answering(StoreAndCommitError::NotStaged(busy()));
-    let persister = WalletPersister::new([0; 32], Arc::clone(&refused) as _);
+    let persister = fixtures::writer([0; 32], &refused);
     let not_durable = persister
         .store_durably(PlatformWalletChangeSet::default())
         .unwrap_err();
     assert_matches!(&not_durable, NotDurable::Store(error) if error.is_transient());
     assert!(!refused.store_transient_is_reissuable());
     let reported = persister.classify_not_durable(not_durable);
-    assert_matches!(&reported, PlatformWalletError::PersisterStore(error) if error.is_transient(),
-        "nothing was staged, so it may be issued again: {reported:?}");
+    assert_matches!(&reported, PlatformWalletError::PersisterStore(error) if error.is_transient());
 
     for (failure, kind) in [
         (busy(), PersistenceErrorKind::Transient),
@@ -381,7 +379,7 @@ fn should_report_a_refused_changeset_as_a_failed_store_and_a_failed_commit_as_a_
         ),
     ] {
         let failed = InOneStep::answering(StoreAndCommitError::NotCommitted(failure));
-        let persister = WalletPersister::new([0; 32], Arc::clone(&failed) as _);
+        let persister = fixtures::writer([0; 32], &failed);
         let not_durable = persister
             .store_durably(PlatformWalletChangeSet::default())
             .unwrap_err();
@@ -396,12 +394,12 @@ fn should_report_a_refused_changeset_as_a_failed_store_and_a_failed_commit_as_a_
 #[test]
 fn should_take_the_backends_answer_for_a_withdrawal_committed_in_one_step() {
     let backend = InOneStep::answering(StoreAndCommitError::NotCommitted(busy()));
-    let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+    let persister = fixtures::writer([0; 32], &backend);
 
     let not_committed = persister.withdraw_durably(PlatformWalletChangeSet::default());
     assert_matches!(&not_committed, Err(NotDurable::Flush(error)) if error.is_transient());
     let committed = persister.withdraw_durably(PlatformWalletChangeSet::default());
-    assert!(committed.is_ok(), "{committed:?}");
+    committed.as_ref().unwrap();
 
     assert_eq!(backend.stored_plainly.load(Ordering::SeqCst), 0);
     assert_eq!(backend.flushed.load(Ordering::SeqCst), 0);
@@ -436,8 +434,8 @@ fn should_tell_the_wallet_ids_other_handles_of_a_commit_in_one_step_that_dropped
         PersistenceError::backend("the database is corrupt"),
     ));
     let wallet_id: WalletId = [4; 32];
-    let persister = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
-    let other = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
+    let persister = fixtures::writer(wallet_id, &backend);
+    let other = fixtures::writer(wallet_id, &backend);
     let owner = identifier(9);
     other.note_private_marker_stored(owner, Some(true));
 
@@ -539,8 +537,8 @@ impl PlatformWalletPersistence for InlineInOneStep {
 fn should_flush_an_inline_backend_that_commits_in_one_step_before_calling_its_records_durable() {
     let backend = InlineInOneStep::failing_with([busy(), busy()]);
     let wallet_id: WalletId = [7; 32];
-    let persister = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
-    let other = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
+    let persister = fixtures::writer(wallet_id, &backend);
+    let other = fixtures::writer(wallet_id, &backend);
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
     assert_matches!(&stored, Err(NotDurable::Flush(error)) if error.is_transient());
@@ -549,12 +547,11 @@ fn should_flush_an_inline_backend_that_commits_in_one_step_before_calling_its_re
     let while_the_disk_is_busy = other.flush_durably();
     assert_matches!(
             &while_the_disk_is_busy,
-            Err(NotDurable::Flush(error)) if error.is_transient(),
-        "the record is in the buffer only: {while_the_disk_is_busy:?}");
+            Err(NotDurable::Flush(error)) if error.is_transient());
     assert_eq!(backend.buffered_and_written(), (1, 0));
 
     let once_it_is_not = other.flush_durably();
-    assert!(once_it_is_not.is_ok(), "{once_it_is_not:?}");
+    once_it_is_not.as_ref().unwrap();
     assert_eq!(backend.buffered_and_written(), (0, 1));
 }
 
@@ -566,8 +563,8 @@ fn should_report_the_loss_of_what_a_commit_in_one_step_left_buffered_on_an_inlin
         PersistenceError::backend("the database is corrupt"),
     ]);
     let wallet_id: WalletId = [8; 32];
-    let persister = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
-    let other = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
+    let persister = fixtures::writer(wallet_id, &backend);
+    let other = fixtures::writer(wallet_id, &backend);
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
     assert_matches!(&stored, Err(NotDurable::Flush(error)) if error.is_transient());
@@ -580,11 +577,7 @@ fn should_report_the_loss_of_what_a_commit_in_one_step_left_buffered_on_an_inlin
 
     for handle in [&other, &persister] {
         let durable = handle.flush_durably();
-        assert_matches!(
-            durable,
-            Err(NotDurable::Lost),
-            "the record never reached the disk: {durable:?}"
-        );
+        assert_matches!(durable, Err(NotDurable::Lost));
     }
 }
 
@@ -597,8 +590,8 @@ fn should_read_the_drops_an_inline_backend_that_commits_in_one_step_reports() {
     ]);
     backend.reports_its_drops.store(true, Ordering::SeqCst);
     let wallet_id: WalletId = [10; 32];
-    let persister = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
-    let other = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
+    let persister = fixtures::writer(wallet_id, &backend);
+    let other = fixtures::writer(wallet_id, &backend);
     let owner = identifier(3);
     other.note_private_marker_stored(owner, Some(true));
 
@@ -614,11 +607,7 @@ fn should_read_the_drops_an_inline_backend_that_commits_in_one_step_reports() {
     assert_eq!(other.private_marker_stored(&owner), None);
     for handle in [&other, &persister] {
         let durable = handle.flush_durably();
-        assert_matches!(
-            durable,
-            Err(NotDurable::Lost),
-            "the record never reached the disk: {durable:?}"
-        );
+        assert_matches!(durable, Err(NotDurable::Lost));
     }
 }
 
@@ -627,8 +616,8 @@ fn should_read_the_drops_an_inline_backend_that_commits_in_one_step_reports() {
 fn should_not_answer_for_an_inline_backend_while_a_commit_in_one_step_is_in_progress() {
     let backend = Arc::new(InlineInOneStep::default());
     let wallet_id: WalletId = [9; 32];
-    let persister = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
-    let other = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
+    let persister = fixtures::writer(wallet_id, &backend);
+    let other = fixtures::writer(wallet_id, &backend);
     let (asked, answered) = mpsc::channel();
     *backend.during_the_step.lock().unwrap() = Some(Box::new(move || {
         asked.send(other.flush_durably()).unwrap();
@@ -636,7 +625,7 @@ fn should_not_answer_for_an_inline_backend_while_a_commit_in_one_step_is_in_prog
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
 
-    assert!(stored.is_ok(), "{stored:?}");
+    stored.as_ref().unwrap();
     let during_the_step = answered.try_recv().unwrap();
     assert_matches!(during_the_step, Err(NotDurable::OtherFlushUnsettled));
 }
@@ -644,7 +633,7 @@ fn should_not_answer_for_an_inline_backend_while_a_commit_in_one_step_is_in_prog
 #[test]
 fn should_commit_a_contact_in_one_step_without_a_marker_the_backend_cannot_keep() {
     let backend = Arc::new(InOneStep::default());
-    let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+    let persister = fixtures::writer([0; 32], &backend);
     let (owner, contact) = (identifier(1), identifier(2));
     let request = |sender, recipient| {
         ContactRequest::new(sender, recipient, 1, 2, 7, vec![7u8; 96], 100_000, 0)
@@ -691,8 +680,8 @@ fn should_forget_stored_markers_once_any_flush_of_the_wallet_id_fails_for_good()
         for_good: AtomicBool::new(false),
     });
     let wallet_id: WalletId = [3; 32];
-    let persister = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
-    let other = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
+    let persister = fixtures::writer(wallet_id, &backend);
+    let other = fixtures::writer(wallet_id, &backend);
     let owner = identifier(9);
 
     persister.note_private_marker_stored(owner, Some(true));
@@ -743,7 +732,7 @@ fn should_not_note_a_marker_whose_store_another_flush_dropped() {
         other: OnceLock::new(),
         fails_for_good: AtomicBool::new(false),
     });
-    let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+    let persister = fixtures::writer([0; 32], &backend);
     let owner = identifier(9);
 
     persister
@@ -773,7 +762,7 @@ struct PutBack {
 impl PutBack {
     fn persister() -> (Arc<Self>, WalletPersister) {
         let backend = Arc::new(Self::default());
-        let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+        let persister = fixtures::writer([0; 32], &backend);
         let _ = backend.persister.set(persister.clone());
         (backend, persister)
     }
@@ -818,7 +807,7 @@ fn should_not_answer_for_a_store_another_flush_took_and_put_back() {
     assert_eq!(backend.durable.load(Ordering::SeqCst), 0);
 
     let later = persister.store_durably(PlatformWalletChangeSet::default());
-    assert!(later.is_ok(), "{later:?}");
+    later.as_ref().unwrap();
     assert_eq!(backend.durable.load(Ordering::SeqCst), 2);
 }
 
@@ -905,7 +894,7 @@ fn should_not_answer_for_a_store_while_another_flush_has_not_returned() {
 
     assert_matches!(meanwhile, Err(NotDurable::OtherFlushUnsettled));
     let after = persister.store_durably(PlatformWalletChangeSet::default());
-    assert!(after.is_ok(), "{after:?}");
+    after.as_ref().unwrap();
 }
 
 #[test]
@@ -949,7 +938,7 @@ fn should_not_answer_with_its_own_flush_failure_while_another_flush_has_not_retu
         entered: std::sync::Mutex::new(entered),
         release: std::sync::Mutex::new(released),
     });
-    let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+    let persister = fixtures::writer([0; 32], &backend);
     let stalled = {
         let persister = persister.clone();
         std::thread::spawn(move || persister.flush())
@@ -962,16 +951,8 @@ fn should_not_answer_with_its_own_flush_failure_while_another_flush_has_not_retu
     release.send(()).unwrap();
     assert!(stalled.join().unwrap().is_ok());
 
-    assert_matches!(
-        kept,
-        Err(NotDurable::OtherFlushUnsettled),
-        "its flush failed transiently: {kept:?}"
-    );
-    assert_matches!(
-        dropped,
-        Err(NotDurable::Lost),
-        "its flush failed for good: {dropped:?}"
-    );
+    assert_matches!(kept, Err(NotDurable::OtherFlushUnsettled));
+    assert_matches!(dropped, Err(NotDurable::Lost));
 
     let alone = persister.store_durably(PlatformWalletChangeSet::default());
     assert_matches!(&alone, Err(NotDurable::Flush(error)) if !error.is_transient());
@@ -1016,7 +997,7 @@ fn should_not_answer_with_its_own_flush_failure_when_another_flush_returned_duri
     }
 
     let backend = Arc::new(CrossedThenFailing::default());
-    let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+    let persister = fixtures::writer([0; 32], &backend);
     let _ = backend.persister.set(persister.clone());
 
     let other_succeeded = persister.store_durably(PlatformWalletChangeSet::default());
@@ -1076,7 +1057,7 @@ fn should_not_answer_for_a_withdrawal_stored_while_another_flush_has_not_returne
         let_go: std::sync::Mutex::new(let_go),
         first_returned: std::sync::Mutex::new(first_returned),
     });
-    let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+    let persister = fixtures::writer([0; 32], &backend);
     let stalled = {
         let persister = persister.clone();
         std::thread::spawn(move || {
@@ -1140,7 +1121,7 @@ impl WritesTheOlderStateLast {
             let_go: std::sync::Mutex::new(let_go),
             first_returned: std::sync::Mutex::new(first_returned),
         });
-        let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+        let persister = fixtures::writer([0; 32], &backend);
         persister.store(PlatformWalletChangeSet::default()).unwrap();
         let stalled = {
             let persister = persister.clone();
@@ -1209,7 +1190,7 @@ fn should_not_answer_for_a_store_when_a_flush_returned_while_it_was_made_durable
     assert_matches!(stored, Err(NotDurable::OtherFlushUnsettled));
 
     let again = persister.store_durably(PlatformWalletChangeSet::default());
-    assert!(again.is_ok(), "{again:?}");
+    again.as_ref().unwrap();
     assert_eq!(backend.on_disk(), Some(3));
 }
 
@@ -1282,7 +1263,7 @@ impl PlatformWalletPersistence for DrainedByItsHost {
 #[test]
 fn should_not_answer_for_a_store_the_backend_dropped_in_a_drain_of_its_own() {
     let backend = DrainedByItsHost::new();
-    let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+    let persister = fixtures::writer([0; 32], &backend);
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
 
@@ -1293,14 +1274,14 @@ fn should_not_answer_for_a_store_the_backend_dropped_in_a_drain_of_its_own() {
 
     backend.host_commit_fails.store(false, Ordering::SeqCst);
     let again = persister.store_durably(PlatformWalletChangeSet::default());
-    assert!(again.is_ok(), "{again:?}");
+    again.as_ref().unwrap();
     assert_eq!(backend.written.load(Ordering::SeqCst), 1);
 }
 
 #[test]
 fn should_forget_a_stored_marker_once_the_backend_reports_a_drop() {
     let backend = DrainedByItsHost::new();
-    let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+    let persister = fixtures::writer([0; 32], &backend);
     let owner = identifier(7);
 
     persister
@@ -1406,7 +1387,7 @@ fn should_not_answer_for_a_withdrawal_when_a_flush_returned_while_it_was_stored(
         start_second: std::sync::Mutex::new(start_second),
         second_returned: std::sync::Mutex::new(second_returned),
     });
-    let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+    let persister = fixtures::writer([0; 32], &backend);
     persister.store(PlatformWalletChangeSet::default()).unwrap();
     let first = {
         let persister = persister.clone();
@@ -1442,7 +1423,7 @@ fn should_not_answer_for_a_withdrawal_when_a_flush_returned_while_it_was_stored(
     assert_eq!(backend.flushes.load(Ordering::SeqCst), 2);
 
     let again = persister.withdraw_durably(PlatformWalletChangeSet::default());
-    assert!(again.is_ok(), "{again:?}");
+    again.as_ref().unwrap();
     assert!(!backend.record_on_disk());
 }
 
@@ -1479,7 +1460,7 @@ fn should_flush_read_back_notices_without_holding_their_lock() {
             flush_fails: AtomicBool::new(true),
             reentered: AtomicBool::new(false),
         });
-        let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+        let persister = fixtures::writer([0; 32], &backend);
         let _ = backend.persister.set(persister.clone());
         persister.note_read_back_once_durable([[1; 32]]);
         let noted_on_failure = persister.has_read_back_private_entries();
@@ -1518,7 +1499,7 @@ fn should_note_no_read_back_when_a_flush_fails_for_good_during_its_own() {
         persister: OnceLock::new(),
         flushes: AtomicU64::new(0),
     });
-    let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
+    let persister = fixtures::writer([0; 32], &backend);
     let _ = backend.persister.set(persister.clone());
     persister.note_read_back_once_durable([[1; 32]]);
     assert!(persister.buffered_writes_lost());

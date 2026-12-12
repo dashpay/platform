@@ -1,11 +1,7 @@
 use super::*;
-use crate::test_support::fixtures;
-use crate::wallet::shielded::store::InMemoryShieldedStore;
-use dashcore::Network;
+use crate::{test_support::prelude::*, wallet::shielded::store::InMemoryShieldedStore};
 use dpp::shielded::compute_minimum_shielded_fee;
-use dpp::version::PlatformVersion;
 use grovedb_commitment_tree::ProvingKey;
-use std::assert_matches;
 
 const NOTE: u64 = 100_000_000_000;
 const WALLET_ID: WalletId = [0x71; 32];
@@ -29,12 +25,7 @@ fn note(position: u8, value: u64) -> ShieldedNote {
 }
 
 fn sdk() -> Arc<dash_sdk::Sdk> {
-    Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
-            .build()
-            .unwrap(),
-    )
+    Arc::new(fixtures::latest_sdk())
 }
 
 #[tokio::test]
@@ -223,7 +214,7 @@ async fn should_run_a_transfer_against_its_plan_or_refuse_it_unbuilt() {
             transfer_with_plan(
                 &sdk(),
                 &store,
-                &RecordedAnchorCache::with_ttl(std::time::Duration::ZERO),
+                &RecordedAnchorCache::with_ttl(Duration::ZERO),
                 None,
                 WALLET_ID,
                 keys,
@@ -239,11 +230,7 @@ async fn should_run_a_transfer_against_its_plan_or_refuse_it_unbuilt() {
     };
 
     let held = transfer(plan.digest).await;
-    assert_matches!(
-        held,
-        Err(PlatformWalletError::Sdk(_)),
-        "an unchanged plan must reach the mocked anchor fetch, got {held:?}"
-    );
+    assert_matches!(held, Err(PlatformWalletError::Sdk(_)));
 
     store
         .write()
@@ -501,8 +488,7 @@ async fn should_report_a_selection_that_no_longer_fits_one_transition_as_a_chang
     let planned = reserve(Some(plan.digest)).await;
     assert_matches!(
         planned,
-        Err(PlatformWalletError::ShieldedPlanChanged { .. }),
-        "with a plan: got {planned:?}"
+        Err(PlatformWalletError::ShieldedPlanChanged { .. })
     );
     let message = planned.unwrap_err().to_string();
     assert!(
@@ -515,8 +501,7 @@ async fn should_report_a_selection_that_no_longer_fits_one_transition_as_a_chang
         Err(PlatformWalletError::ShieldedSpendTooManyNotes {
             needed: 17,
             max: 16
-        }),
-        "without a plan: got {bare:?}"
+        })
     );
 }
 
@@ -541,7 +526,7 @@ async fn should_run_a_public_identity_top_up_against_its_plan() {
             identity_top_up_from_pool_with_plan(
                 &sdk(),
                 &store,
-                &RecordedAnchorCache::with_ttl(std::time::Duration::ZERO),
+                &RecordedAnchorCache::with_ttl(Duration::ZERO),
                 None,
                 WALLET_ID,
                 keys,
@@ -556,11 +541,7 @@ async fn should_run_a_public_identity_top_up_against_its_plan() {
     };
 
     let held = top_up(plan.digest).await;
-    assert_matches!(
-        held,
-        Err(PlatformWalletError::Sdk(_)),
-        "an unchanged plan must reach the mocked anchor fetch, got {held:?}"
-    );
+    assert_matches!(held, Err(PlatformWalletError::Sdk(_)));
 
     store
         .write()
@@ -662,7 +643,7 @@ impl VersionMovesDuringAnchorFetch {
             store,
             plan,
             path,
-            anchor_cache: RecordedAnchorCache::with_ttl(std::time::Duration::ZERO),
+            anchor_cache: RecordedAnchorCache::with_ttl(Duration::ZERO),
             anchor,
         }
     }
@@ -686,7 +667,7 @@ impl VersionMovesDuringAnchorFetch {
         &self,
         kind: ShieldedSpendKind,
         expected_plan: Option<&[u8; 32]>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.run_with(kind, expected_plan, &UnreachableProver).await
     }
 
@@ -719,7 +700,7 @@ impl VersionMovesDuringAnchorFetch {
         kind: ShieldedSpendKind,
         expected_plan: Option<&[u8; 32]>,
         prover: &P,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let keys = fixtures::orchard_keys(&[0x42; 32], 0);
         let (sdk, store) = (&self.sdk, &self.store);
         match kind {
@@ -1073,16 +1054,12 @@ async fn should_refuse_a_spend_when_the_protocol_version_moved_after_the_anchor_
 async fn assert_pinned_spend_refused(
     case: &VersionMovesDuringAnchorFetch,
     kind: ShieldedSpendKind,
-    refused: Result<(), PlatformWalletError>,
+    refused: WalletResult<()>,
 ) {
     let network = PlatformVersion::latest().protocol_version;
     let info = case.sdk.protocol_version_info();
     assert_eq!(info.verified_version, Some(network), "{kind:?}");
-    assert_eq!(
-        case.sdk.protocol_version_number(),
-        start_version(kind),
-        "the pin held ({kind:?})"
-    );
+    assert_eq!(case.sdk.protocol_version_number(), start_version(kind));
     let at_network = kind
         .fee_kind()
         .compute(SPEND_MIN_ACTIONS, PlatformVersion::latest())
@@ -1355,7 +1332,7 @@ async fn should_refuse_every_spend_when_the_network_version_turns_unsupported_wh
 #[tokio::test]
 async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at_the_sdk_version() {
     let unsupported = PlatformVersion::latest().protocol_version + 1;
-    let is_unsupported = |result: &Result<(), PlatformWalletError>| {
+    let is_unsupported = |result: &WalletResult<()>| {
         matches!(
             result,
             Err(PlatformWalletError::NetworkProtocolVersionUnsupported { network, .. })
@@ -1365,12 +1342,12 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
     async fn withdraw_one_credit(
         case: &VersionMovesDuringAnchorFetch,
         plan: Option<&[u8; 32]>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let keys = fixtures::orchard_keys(&[0x42; 32], 0);
         withdraw_with_plan(
             &case.sdk,
             &case.store,
-            &RecordedAnchorCache::with_ttl(std::time::Duration::ZERO),
+            &RecordedAnchorCache::with_ttl(Duration::ZERO),
             None,
             WALLET_ID,
             &keys,
@@ -1411,7 +1388,7 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
         let case =
             VersionMovesDuringAnchorFetch::serving_pinned(ShieldedSpendKind::Transfer, 13).await;
         let digest = planned.then_some(case.plan.digest);
-        let is_not_active = |result: &Result<(), PlatformWalletError>| {
+        let is_not_active = |result: &WalletResult<()>| {
             matches!(
                 result,
                 Err(PlatformWalletError::Sdk(

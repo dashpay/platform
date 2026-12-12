@@ -3,6 +3,8 @@
 
 #[cfg(test)]
 pub(crate) mod fixtures;
+#[cfg(test)]
+pub(crate) mod prelude;
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -1468,6 +1470,7 @@ pub(crate) mod tracing_capture {
     type EventHook = Arc<dyn Fn(&str) + Send + Sync>;
 
     impl RecordedEvents {
+        #[cfg(feature = "shielded")]
         pub(crate) fn with_hook(hook: impl Fn(&str) + Send + Sync + 'static) -> Self {
             Self {
                 events: Arc::default(),

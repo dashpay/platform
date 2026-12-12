@@ -1,7 +1,6 @@
 use super::*;
 use dpp::identity::KeyType;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Mnemonic;
+use key_wallet::{wallet::initialization::WalletAccountCreationOptions, Mnemonic};
 
 const WALLET: WalletId = [7; 32];
 

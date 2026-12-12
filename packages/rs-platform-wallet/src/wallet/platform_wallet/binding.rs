@@ -2,60 +2,21 @@ use super::*;
 use crate::WalletResult;
 
 impl PlatformWallet {
-    /// Bind a shielded (Orchard) sub-wallet to this `PlatformWallet`.
+    /// Bind Orchard accounts and queue their 96-byte full viewing keys for
+    /// [`Self::bind_shielded_from_persisted`]. Supply this wallet's 32–252 byte BIP-39 seed and
+    /// zeroize it on return. The wallet checks the root public key against the wallet ID before
+    /// storing anything and retains only viewing material, not the seed or spending authority. Each
+    /// spend requires fresh authorization.
     ///
-    /// Derives ZIP-32 Orchard keys for every entry of `accounts` from `seed` (a 32-252 byte BIP-39
-    /// seed; see [`SpendingKey::from_zip32_seed`]), which must be the seed this wallet was created
-    /// from: one whose root public key gives this wallet's id. Another seed is refused with
-    /// `ShieldedKeyDerivation("The supplied seed does not belong to this wallet")` before anything
-    /// is stored, as its keys would give out addresses a restore from the wallet's own seed never
-    /// finds. It installs the viewing-grade half (FVK / IVK / OVK / default address) on this handle
-    /// and the coordinator's registry. The caller is responsible for sourcing the seed (e.g. via
-    /// the host `MnemonicResolverHandle`) and for zeroizing it once this call returns. The seed is
-    /// not retained, and neither is any `SpendAuthorizingKey` — spend operations re-derive it from
-    /// a caller-supplied seed per call.
+    /// Provide a nonempty list of ordinary accounts (`&[0]` for the default), not the previously
+    /// bound set. Indexed identities and persisted identity viewing keys add scanning accounts
+    /// automatically, including those of removed identities. Do not pass reserved identity indices.
+    /// Rebinding replaces the view on the same coordinator. A different network or a different
+    /// coordinator while the original is alive is refused.
     ///
-    /// The derived per-account viewing keys are queued to the host persister (as raw 96-byte FVK
-    /// encodings) so later launches can rebind via [`bind_shielded_from_persisted`] without
-    /// resolving the mnemonic at all.
-    ///
-    /// Idempotent on the coordinator the wallet is bound on: a second call
-    /// there replaces the previously-bound shielded wallet. A different
-    /// coordinator is refused while the one the wallet is bound on exists.
-    ///
-    /// `accounts` must be non-empty; pass `&[0]` for the single-account default. They are the
-    /// ordinary accounts to bind, not the whole bound set. The bind adds to them:
-    ///
-    /// - the identity account (`shielded_identity_account_index`) of
-    ///   every identity this wallet holds with a recorded index;
-    /// - every identity account with a persisted viewing key, so the
-    ///   account of an identity removed since keeps scanning.
-    ///
-    /// The bound set can therefore be larger than the request, and each added account is one more
-    /// to scan. Pass the ordinary accounts again on the next bind, never the bound set: it can hold
-    /// more accounts than the host bindings accept in one request.
-    ///
-    /// Fails, before anything is derived, stored or registered, for a `coordinator` of another
-    /// network than this wallet's, for a `coordinator` other than the one the wallet is already
-    /// bound on while that one exists, and for an account number of the range reserved for identity
-    /// accounts (`is_shielded_identity_account`): such an account is bound from its identity or its
-    /// persisted viewing key, never by its number, so an ordinary account cannot be the account of
-    /// an identity.
-    ///
-    /// Holds the wallet generation's lifecycle gate from the attachment check until the keys are
-    /// stored and installed, so a removal of the wallet waits for a bind in flight, and a bind
-    /// admitted after a removal stores nothing. A caller must not hold the gate.
-    ///
-    /// Holds the coordinator's operation admission the same way, so a Clear is refused while a bind
-    /// is in flight ([`PlatformWalletError::ShieldedOperationInProgress`]): the host, which wipes
-    /// its own rows once a Clear returns, cannot wipe them and then have the bind store its viewing
-    /// keys after the wipe. A bind that waited for a Clear registers the wallet and restores
-    /// nothing: the rows it reads may be the ones the host is about to wipe. A caller must not hold
-    /// the admission either.
-    ///
-    /// [`bind_shielded_from_persisted`]: Self::bind_shielded_from_persisted
-    /// [`SpendingKey::from_zip32_seed`]: grovedb_commitment_tree::SpendingKey::from_zip32_seed
-
+    /// Do not hold the lifecycle gate or coordinator admission when calling. Binding holds both
+    /// through installation: removal waits, and a concurrent clear is refused. A bind that waited
+    /// for a clear must not restore rows the host may still be wiping.
     pub async fn bind_shielded(
         &self,
         seed: &[u8],
@@ -174,7 +135,6 @@ impl PlatformWallet {
     /// account number of the identity range are refused the same way, and the wallet generation's
     /// lifecycle gate and the coordinator's operation admission are held the same way: a caller
     /// must not hold either.
-
     pub async fn bind_shielded_from_persisted(
         &self,
         accounts: &[u32],
@@ -246,7 +206,6 @@ impl PlatformWallet {
     /// wallet's registration on the coordinator, and rehydrate persisted notes / watermarks from
     /// `start` — the snapshot both callers have already loaded (one to reconstruct the viewing
     /// keys, the other to check them against the seed), so the restore never pays a second load.
-
     pub(super) async fn install_shielded_views(
         &self,
         account_views: std::collections::BTreeMap<u32, super::super::shielded::AccountViewingKeys>,
@@ -268,7 +227,6 @@ impl PlatformWallet {
     /// Restore this wallet's private contact request payments from `coordinator`'s store at once,
     /// or, while the store is busy, on a task once it frees. It never waits for the store, which a
     /// running scan may hold for minutes while a host binds on its UI thread.
-
     pub(crate) async fn restore_private_payments_or_defer(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -357,24 +315,8 @@ impl PlatformWallet {
             return Ok(());
         }
 
-        // Rehydrate per-subwallet notes / sync watermarks from
-        // the persister's start state if any are present for
-        // this wallet. The restore is additive and monotonic
-        // (`restore_for_wallet` never rewinds a watermark or
-        // overwrites a known note), so applying a snapshot on top
-        // of retained live state is safe. Surface restore failures to
-        // the host and leave hydration unset: an empty first-launch
-        // snapshot succeeds, while an unreadable ledger must not look
-        // like a successfully bound zero balance. A subsequent bind
-        // retries rather than fast-pathing over an unhydrated store.
-        // A Clear that completed after `start` was read wiped both the
-        // store and (once it returned) the host's own rows, so this
-        // snapshot describes state the user asked to be deleted.
-        // Restoring it would put the notes back and re-arm the pre-Clear
-        // watermark, which reports caught-up and suppresses the cold
-        // rebuild Clear promises. Register (done above) but restore
-        // nothing, and leave hydration unset so the next bind hydrates
-        // from the host's post-Clear rows.
+        // Restore notes and watermarks additively: a rebind must not overwrite a live subwallet
+        // with an older persisted snapshot.
         if install.snapshot_predates_clear(snapshot_generation) {
             install.mark_hydrated(false).await;
             tracing::info!(
@@ -410,7 +352,6 @@ impl PlatformWallet {
     /// Clear is refused while an add is in flight. Once a Clear has run since that bind this
     /// returns `ShieldedNotBound` and stores nothing: the Clear dropped the wallet's registration,
     /// so the wallet is bound again first. A caller must not hold the admission.
-
     pub async fn shielded_add_account(&self, seed: &[u8], account: u32) -> WalletResult<()> {
         use super::super::shielded::{OrchardKeySet, SubwalletId};
         ensure_ordinary_shielded_accounts(&[account])?;
@@ -495,7 +436,6 @@ impl PlatformWallet {
 
     /// Whether the shielded sub-wallet has been bound via
     /// [`bind_shielded`](Self::bind_shielded).
-
     pub async fn is_shielded_bound(&self) -> bool {
         self.shielded().keys.read().await.is_some()
     }
@@ -590,7 +530,6 @@ impl PlatformWallet {
 
     /// Bound ZIP-32 account indices on the shielded sub-wallet,
     /// in ascending order. Empty if not bound.
-
     pub async fn shielded_account_indices(&self) -> Vec<u32> {
         self.shielded()
             .keys
@@ -607,7 +546,6 @@ impl PlatformWallet {
     /// They survive a Clear, which drops the coordinator's registration but not the keys this
     /// handle holds, so a host reads them here after a Clear instead of falling back to the default
     /// accounts. Empty for a wallet never bound on this handle.
-
     pub async fn shielded_ordinary_account_indices(&self) -> Vec<u32> {
         self.shielded_account_indices()
             .await
@@ -619,7 +557,6 @@ impl PlatformWallet {
     /// The default Orchard payment address for `account` on this wallet, as the raw 43-byte
     /// representation. Returns `None` if the shielded sub-wallet hasn't been bound or `account`
     /// isn't bound on it. Hosts apply their own bech32m encoding (HRP + 0x10 type byte) on top.
-
     pub async fn shielded_default_address(&self, account: u32) -> Option<[u8; 43]> {
         let guard = self.shielded().keys.read().await;
         guard
@@ -637,7 +574,6 @@ impl PlatformWallet {
     /// # Errors
     ///
     /// Returns an error when the OS CSPRNG fails.
-
     pub async fn shielded_fresh_address(&self, account: u32) -> WalletResult<Option<[u8; 43]>> {
         let guard = self.shielded().keys.read().await;
         let Some(views) = guard.as_ref().and_then(|keys| keys.get(&account)) else {
@@ -648,7 +584,6 @@ impl PlatformWallet {
 
     /// Whether the raw `recipient` bytes are one of `account`'s own Orchard addresses, at any
     /// diversifier index — the same test the scan classifies sends by.
-
     pub async fn is_own_shielded_address(&self, account: u32, recipient: &[u8]) -> Option<bool> {
         let guard = self.shielded().keys.read().await;
         guard
@@ -658,7 +593,6 @@ impl PlatformWallet {
     }
 
     /// Per-account default Orchard payment addresses (raw 43 bytes).
-
     pub async fn shielded_default_addresses(&self) -> std::collections::BTreeMap<u32, [u8; 43]> {
         let guard = self.shielded().keys.read().await;
         let Some(keys) = guard.as_ref() else {
@@ -670,7 +604,6 @@ impl PlatformWallet {
     }
 
     /// Per-account unspent shielded balance.
-
     pub async fn shielded_balances(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,

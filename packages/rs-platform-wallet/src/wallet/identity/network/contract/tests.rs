@@ -1,9 +1,7 @@
 use super::*;
-use crate::test_support::fixtures::identifier;
-use crate::wallet::persister::NoPlatformPersistence;
+use crate::test_support::prelude::*;
 use dash_sdk::query_types::IdentityNonceFetcher;
-use dpp::data_contract::factory::DataContractFactory;
-use dpp::platform_value::platform_value;
+use dpp::{data_contract::factory::DataContractFactory, platform_value::platform_value};
 use serde_json::json;
 
 fn base_contract() -> serde_json::Value {
@@ -356,19 +354,14 @@ fn registered_contract() -> DataContract {
         .data_contract_owned()
 }
 
-async fn wallet_answering_only_the_fetch_of(
-    contract: &DataContract,
-) -> std::sync::Arc<crate::PlatformWallet> {
+async fn wallet_answering_only_the_fetch_of(contract: &DataContract) -> Arc<PlatformWallet> {
     use super::super::signing_key::tests::wallet_with_signing_keys_on;
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     sdk.mock()
         .expect_fetch(contract.id(), Some(contract.clone()))
         .await
         .unwrap();
-    wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await
+    wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
 }
 
 #[tokio::test]
@@ -479,19 +472,14 @@ async fn should_send_a_contract_create_and_update_once_signed_with_the_next_key(
     use dash_sdk::query_types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
 
     let owner = Identifier::default();
-    let mock_sdk = || {
-        dash_sdk::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
-            .build()
-            .unwrap()
-    };
+    let mock_sdk = || fixtures::latest_sdk();
 
     let mut sdk = mock_sdk();
     sdk.mock()
         .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
         .await
         .unwrap();
-    let wallet = wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let signer = MismatchedStoredKeys::new(&[1]);
     let error = wallet
         .identity()
@@ -536,7 +524,7 @@ async fn should_send_a_contract_create_and_update_once_signed_with_the_next_key(
         )
         .await
         .unwrap();
-    let wallet = wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let signer = MismatchedStoredKeys::new(&[1]);
     let error = wallet
         .identity()
@@ -568,7 +556,7 @@ async fn should_send_a_contract_create_and_update_once_signed_with_the_next_key(
         )
         .await
         .unwrap();
-    let wallet = wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let signer = MismatchedStoredKeys::new(&[1, 2]);
     let error = wallet
         .identity()
@@ -587,7 +575,7 @@ async fn should_send_a_contract_create_and_update_once_signed_with_the_next_key(
         .await
         .unwrap_err();
     assert_eq!(signer.asked(), vec![1, 2]);
-    std::assert_matches!(
+    assert_matches!(
             &error,
             PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(message)))
                 if message.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
@@ -599,10 +587,7 @@ async fn should_not_choose_a_contract_key_disabled_while_the_host_was_signing() 
     use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
 
     let owner = Identifier::default();
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     sdk.mock()
         .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
         .await
@@ -682,7 +667,7 @@ async fn should_build_a_new_contract_at_the_network_s_version_where_its_own_is_n
         .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
         .await
         .unwrap();
-    let wallet = wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let signer = MismatchedStoredKeys::new(&[]);
 
     let error = wallet
@@ -712,7 +697,7 @@ async fn should_refuse_a_new_contract_as_not_active_when_the_network_s_version_i
         .with_initial_version(PlatformVersion::get(14).unwrap())
         .build()
         .unwrap();
-    let wallet = wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let signer = MismatchedStoredKeys::new(&[]);
 
     let error = wallet
@@ -1206,7 +1191,7 @@ async fn should_build_a_token_only_contract_at_protocol_version_14_without_askin
         .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
         .await
         .unwrap();
-    let wallet = wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let signer = MismatchedStoredKeys::new(&[]);
     let tokens = serde_json::to_string(&json!({
         "0": TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
@@ -1461,7 +1446,7 @@ fn build_config_object_overwrites_caller_supplied_format_version() {
 fn build_config_object_rejects_non_object_json() {
     for bad in [r#"[]"#, r#""x""#, r#"5"#] {
         let err = build_config_object(Some(bad), PlatformVersion::latest()).unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
             err,
             PlatformWalletError::InvalidIdentityData(_),
             "expected InvalidIdentityData for {bad:?}, got {err:?}"

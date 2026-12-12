@@ -82,7 +82,7 @@ mod claimant {
         Arc<crate::PlatformWalletManager<NoPlatformPersistence>>,
         IdentityWallet,
     ) {
-        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+        let sdk = fixtures::mock_sdk();
         let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(crate::PlatformWalletManager::new(
             sdk,
@@ -313,6 +313,7 @@ mod claimant {
 }
 
 mod durability_gate {
+    use crate::test_support::fixtures;
     use crate::test_support::NoopTestEventHandler as NoopEventHandler;
     use std::sync::Arc;
 
@@ -374,7 +375,7 @@ mod durability_gate {
 
     #[tokio::test]
     async fn create_invitation_requires_durable_persistence() {
-        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+        let sdk = fixtures::mock_sdk();
         let persister = Arc::new(NoPlatformPersistence);
         let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(crate::PlatformWalletManager::new(
@@ -409,11 +410,7 @@ mod durability_gate {
             .await
             .unwrap_err();
 
-        std::assert_matches!(
-            err,
-            PlatformWalletError::Persistence(_),
-            "expected the durability refusal, got {err:?}"
-        );
+        std::assert_matches!(err, PlatformWalletError::Persistence(_));
         assert!(
             format!("{err}").contains("persistence capabilities"),
             "the error must explain the missing capability contract, got: {err}"
@@ -422,6 +419,7 @@ mod durability_gate {
 }
 
 mod funded_record {
+    use crate::test_support::fixtures;
     use crate::test_support::noop_persistence;
     use crate::test_support::NoopTestEventHandler as NoopEventHandler;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -612,7 +610,7 @@ mod funded_record {
     where
         P: PlatformWalletPersistence + 'static,
     {
-        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+        let sdk = fixtures::mock_sdk();
         let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(crate::PlatformWalletManager::new(sdk, persistence, handler));
         let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");

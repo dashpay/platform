@@ -1,7 +1,6 @@
 use super::*;
 use crate::test_support::fixtures;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::transaction_record::OutputRole;
+use key_wallet::{bip32::ChildIndex, managed_account::transaction_record::OutputRole};
 
 fn outpoint(byte: u8) -> OutPoint {
     OutPoint {

@@ -1,8 +1,6 @@
 use super::*;
-use crate::test_support::fixtures;
-use dpp::platform_value::BinaryData;
+use crate::test_support::prelude::*;
 use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
-use std::assert_matches;
 
 fn temp_tree_path(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -91,7 +89,7 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
         let listed = store
             .private_contact_redrives_for_wallet(wallet_id)
             .unwrap();
-        assert_eq!(listed.len(), 1, "only the payment: {listed:?}");
+        assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].0.activity_id, [1u8; 32]);
         assert_eq!(listed[0].0.attempts, 1);
         assert_eq!(listed[0].1, payment);
@@ -1031,7 +1029,7 @@ fn private_document_create_bytes(commitment: u8) -> Vec<u8> {
     let mut entry = vec![commitment; 32];
     entry.extend_from_slice(&[0; 557]);
     PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        dpp::prelude::Identifier::from([0x44; 32]),
+        Identifier::from([0x44; 32]),
         "privateContactRequest".to_string(),
         vec![BinaryData::new(entry)],
         vec![action.clone(), action],

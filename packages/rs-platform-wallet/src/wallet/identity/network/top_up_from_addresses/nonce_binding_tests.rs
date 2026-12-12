@@ -1,10 +1,14 @@
 use super::*;
 use crate::broadcast_outcome::track_delivery;
-use dpp::consensus::state::address_funds::AddressInvalidNonceError;
-use dpp::consensus::state::state_error::StateError;
-use dpp::consensus::ConsensusError;
-use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
-use dpp::state_transition::StateTransition;
+use dpp::{
+    consensus::{
+        state::{address_funds::AddressInvalidNonceError, state_error::StateError},
+        ConsensusError,
+    },
+    state_transition::{
+        address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0, StateTransition,
+    },
+};
 use std::assert_matches;
 
 const FIRST: PlatformAddress = PlatformAddress::P2pkh([1; 20]);
@@ -175,8 +179,7 @@ async fn should_report_a_top_up_refused_before_sending_without_waiting() {
     let error = result.unwrap_err();
     assert_eq!(
         error.payment_delivery(),
-        crate::error::PaymentDelivery::NotSent,
-        "{error:?}"
+        crate::error::PaymentDelivery::NotSent
     );
     assert_matches!(
             error.dispatched_source(),

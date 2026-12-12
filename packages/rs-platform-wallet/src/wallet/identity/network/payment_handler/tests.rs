@@ -1,13 +1,11 @@
 use super::*;
-use crate::test_support::fixtures;
+use crate::test_support::prelude::*;
 use dashcore::TxIn;
-use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::account::AccountType;
 
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::transaction_record::TransactionDirection;
-use key_wallet::transaction_checking::{TransactionContext, TransactionType};
-use key_wallet::WalletCoreBalance;
+use key_wallet::{
+    managed_account::transaction_record::TransactionDirection,
+    transaction_checking::TransactionType, WalletCoreBalance,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[tokio::test]
@@ -38,10 +36,7 @@ fn record(seed: u8) -> TransactionRecord {
     );
     TransactionRecord::new(
         tx,
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        fixtures::BIP44,
         TransactionContext::Mempool,
         TransactionType::Standard,
         TransactionDirection::Outgoing,
@@ -64,7 +59,7 @@ fn block_processed(
         updated,
         matured,
         balance: WalletCoreBalance::default(),
-        account_balances: std::collections::BTreeMap::new(),
+        account_balances: BTreeMap::new(),
         addresses_derived: Vec::new(),
         locked_outpoints: Vec::new(),
     }
@@ -89,7 +84,7 @@ fn dashpay_payment_records_covers_transaction_detected() {
         wallet_id: [0u8; 32],
         record: Box::new(record(0x07)),
         balance: WalletCoreBalance::default(),
-        account_balances: std::collections::BTreeMap::new(),
+        account_balances: BTreeMap::new(),
         addresses_derived: Vec::new(),
         locked_outpoints: Vec::new(),
     };
@@ -118,7 +113,7 @@ fn instant_locked_does_not_drive_payment_hooks() {
         txid: dashcore::Txid::from([0x11; 32]),
         instant_lock: InstantLock::default(),
         balance: WalletCoreBalance::default(),
-        account_balances: std::collections::BTreeMap::new(),
+        account_balances: BTreeMap::new(),
     };
     assert!(dashpay_payment_records(&event).is_empty());
     assert!(!drives_payment_hooks(&event));
@@ -133,7 +128,7 @@ fn transactions_swept_does_not_drive_payment_hooks() {
         winner_block: None,
         released_outpoints: Vec::new(),
         balance: WalletCoreBalance::default(),
-        account_balances: std::collections::BTreeMap::new(),
+        account_balances: BTreeMap::new(),
     };
     assert!(dashpay_payment_records(&event).is_empty());
     assert!(!drives_payment_hooks(&event));
@@ -148,7 +143,7 @@ fn should_not_drive_payment_hooks_for_a_chain_truncation() {
         unconfirmed_txids: vec![dashcore::Txid::from([0x32; 32])],
         restored_outpoints: Vec::new(),
         balance: WalletCoreBalance::default(),
-        account_balances: std::collections::BTreeMap::new(),
+        account_balances: BTreeMap::new(),
     };
     assert!(dashpay_payment_records(&event).is_empty());
     assert!(!drives_payment_hooks(&event));
@@ -209,8 +204,8 @@ async fn quiesce_within_aborts_await_parked_straggler_and_reports_clean() {
     }));
 
     let drained = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        tasks.quiesce_within(std::time::Duration::from_millis(50)),
+        Duration::from_secs(5),
+        tasks.quiesce_within(Duration::from_millis(50)),
     )
     .await
     .unwrap();
@@ -228,14 +223,12 @@ async fn quiesce_within_keeps_unabortable_straggler_tracked_and_reports_false() 
     }));
     started_rx.await.unwrap();
 
-    let drained = tasks
-        .quiesce_within(std::time::Duration::from_millis(50))
-        .await;
+    let drained = tasks.quiesce_within(Duration::from_millis(50)).await;
     assert!(!drained);
 
     let retry = tokio::time::timeout(
-        std::time::Duration::from_secs(10),
-        tasks.quiesce_within(std::time::Duration::from_secs(10)),
+        Duration::from_secs(10),
+        tasks.quiesce_within(Duration::from_secs(10)),
     )
     .await
     .unwrap();

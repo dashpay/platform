@@ -53,7 +53,6 @@ impl PlatformWallet {
 
     /// Return a cached capacity snapshot for shielding from one Platform
     /// Payment account.
-
     pub async fn shielded_shield_preflight(
         &self,
         payment_account: u32,
@@ -75,7 +74,6 @@ impl PlatformWallet {
     /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
     /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
     /// would deadlock it.
-
     pub async fn shielded_shield_from_account<S, P>(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
@@ -121,7 +119,6 @@ impl PlatformWallet {
     /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
     /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
     /// would deadlock it.
-
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_shield_from_account_to_recipient<S, P>(
         &self,
@@ -221,7 +218,6 @@ impl PlatformWallet {
 
     /// Stop retrying one selected identity debit while retaining its unknown
     /// outcome.
-
     pub async fn abandon_shielded_identity_debit(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
@@ -264,7 +260,6 @@ impl PlatformWallet {
     /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
     /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
     /// would deadlock it.
-
     pub async fn shielded_shield_from_identity<S, P>(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
@@ -303,7 +298,6 @@ impl PlatformWallet {
     /// and holds them until it returns, and takes the wallet's shielded configuration lock for its
     /// binding check, so a caller must hold none of them: a removal or a Clear queued in between
     /// would deadlock it.
-
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_shield_from_identity_to_recipient<S, P>(
         &self,

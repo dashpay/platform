@@ -2,32 +2,24 @@
 //! survive encryption and come back out of both client-side recovery
 //! primitives — byte-for-byte, and back to its decoded text.
 
-use crate::test_support::fixtures;
+use crate::test_support::prelude::*;
 use dash_sdk::platform::shielded::{try_decrypt_note_with_memo, try_recover_outgoing_note};
-use dashcore::Network;
-use dpp::address_funds::{
-    AddressFundsFeeStrategyStep, AddressWitness, OrchardAddress, PlatformAddress,
+use dpp::{
+    address_funds::{AddressFundsFeeStrategyStep, AddressWitness, OrchardAddress},
+    identity::signer::Signer,
+    shielded::{builder::build_shield_transition, ShieldedMemo},
+    state_transition::{shield_transition::ShieldTransition, StateTransition},
+    ProtocolError,
 };
-use dpp::identity::signer::Signer;
-use dpp::platform_value::BinaryData;
-use dpp::shielded::builder::build_shield_transition;
-use dpp::shielded::ShieldedMemo;
-use dpp::state_transition::shield_transition::ShieldTransition;
-use dpp::state_transition::StateTransition;
-use dpp::version::PlatformVersion;
-use dpp::ProtocolError;
 use drive_proof_verifier::types::ShieldedEncryptedNote;
 use grovedb_commitment_tree::{
     DashMemo, Domain, ExtractedNoteCommitment, Note, NoteValue, Nullifier, OrchardDomain,
     OutgoingViewingKey, PaymentAddress as Address, RandomSeed, Rho, ValueCommitTrapdoor,
     ValueCommitment,
 };
-use rand::rngs::OsRng;
-use rand::RngCore;
-use std::collections::BTreeMap;
+use rand::{rngs::OsRng, RngCore};
 
-use crate::wallet::shielded::keys::OrchardKeySet;
-use crate::wallet::shielded::prover::CachedOrchardProver;
+use crate::wallet::shielded::{keys::OrchardKeySet, prover::CachedOrchardProver};
 
 type OrchardNoteEncryption = grovedb_commitment_tree::OrchardNoteEncryption<DashMemo>;
 

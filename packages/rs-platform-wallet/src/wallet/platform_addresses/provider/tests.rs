@@ -1,8 +1,7 @@
 use super::*;
+use crate::test_support::prelude::*;
 use dash_sdk::query_types::AddressInfo;
 use key_wallet::bip32::ExtendedPrivKey;
-use key_wallet::Network;
-use key_wallet_manager::WalletManager;
 
 const WALLET: WalletId = [3u8; 32];
 const ACCOUNT: u32 = 0;
@@ -364,27 +363,25 @@ async fn on_address_absent_zeroes_managed_account_balance() {
 /// the reconciliation actually persisted.
 #[derive(Default)]
 struct CapturingPersister {
-    stored: std::sync::Mutex<Vec<crate::changeset::PlatformWalletChangeSet>>,
+    stored: std::sync::Mutex<Vec<PlatformWalletChangeSet>>,
 }
 
-impl crate::changeset::PlatformWalletPersistence for CapturingPersister {
+impl PlatformWalletPersistence for CapturingPersister {
     fn store(
         &self,
         _wallet_id: WalletId,
-        changeset: crate::changeset::PlatformWalletChangeSet,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
         self.stored.lock().unwrap().push(changeset);
         Ok(())
     }
 
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), crate::changeset::PersistenceError> {
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
         Ok(())
     }
 
-    fn load(
-        &self,
-    ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
-        Ok(crate::changeset::ClientStartState::default())
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        Ok(ClientStartState::default())
     }
 }
 
@@ -402,7 +399,7 @@ async fn reconcile_seam_wallet(
     use crate::wallet::platform_addresses::PlatformAddressWallet;
     use tokio::sync::Notify;
 
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let wallet_manager = Arc::new(RwLock::new(WalletManager::new(sdk.network)));
     let persister = WalletPersister::new(WALLET, recorder);
     let event_manager = Arc::new(PlatformEventManager::new(Vec::new()));

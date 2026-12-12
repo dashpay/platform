@@ -1,24 +1,21 @@
 //! A load locks the collateral of the masternodes the manager already
 //! knows, including one whose registration the wallet never processed.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use crate::test_support::prelude::*;
+use std::sync::Mutex;
 
 use dashcore::{BlockHash, OutPoint, Transaction};
-use key_wallet::test_utils::TestWalletContext;
-use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
-use key_wallet::wallet::ManagedWalletInfo;
-use key_wallet::Wallet;
-
-use crate::changeset::{
-    ClientStartState, ClientWalletStartState, IdentityManagerStartState, PersistenceError,
-    PlatformWalletChangeSet, PlatformWalletPersistence,
+use key_wallet::{
+    test_utils::TestWalletContext,
+    wallet::{managed_wallet_info::transaction_building::AccountTypePreference, ManagedWalletInfo},
+    Wallet,
 };
-use crate::masternode::{RegistrationDetails, TrackedMasternode, TrackedMasternodeSnapshot};
-use crate::test_support::{NoopTestEventHandler, MASTERNODE_COLLATERAL_DUFFS};
-use crate::wallet::platform_wallet::WalletId;
-use crate::PlatformWalletManager;
+
+use crate::{
+    changeset::{ClientWalletStartState, IdentityManagerStartState},
+    masternode::{RegistrationDetails, TrackedMasternode, TrackedMasternodeSnapshot},
+    test_support::{NoopTestEventHandler, MASTERNODE_COLLATERAL_DUFFS},
+};
 
 const SPARE: u64 = 500_000_000;
 
@@ -74,7 +71,7 @@ impl PlatformWalletPersistence for TrackedCollateralPersister {
 
     fn load_tracked_masternodes(
         &self,
-        _network: dashcore::Network,
+        _network: Network,
     ) -> Result<Vec<TrackedMasternode>, PersistenceError> {
         Ok(vec![self.tracked.clone()])
     }
@@ -120,7 +117,7 @@ async fn should_lock_a_tracked_masternodes_collateral_on_load() {
         },
     };
 
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let persister = Arc::new(TrackedCollateralPersister {
         wallet: ctx.wallet,
         managed: ctx.managed_wallet,

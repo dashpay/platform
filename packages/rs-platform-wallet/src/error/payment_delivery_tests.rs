@@ -1,8 +1,6 @@
 use super::*;
-use crate::changeset::PersistenceError;
+use crate::test_support::prelude::*;
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
-use std::assert_matches;
-use std::collections::BTreeSet;
 
 fn out_point() -> dashcore::OutPoint {
     dashcore::OutPoint::new(dashcore::Txid::from_byte_array([3; 32]), 1)
@@ -789,7 +787,7 @@ fn should_classify_every_variant() {
     assert!(missing.is_empty(), "variants without a row: {missing:?}");
     assert!(covered.iter().all(|ordinal| *ordinal < VARIANT_COUNT));
     for (error, expected) in rows {
-        assert_eq!(error.payment_delivery(), expected, "{error:?}");
+        assert_eq!(error.payment_delivery(), expected);
     }
 }
 
@@ -800,7 +798,7 @@ fn should_name_the_held_asset_lock_exactly_where_the_class_holds_one() {
             PaymentDelivery::LockHeld(out_point) => Some(out_point),
             PaymentDelivery::NotSent | PaymentDelivery::MaybeSent => None,
         };
-        assert_eq!(error.held_asset_lock(), expected, "{error:?}");
+        assert_eq!(error.held_asset_lock(), expected);
     }
 }
 
@@ -835,7 +833,7 @@ fn should_allow_a_retry_only_where_nothing_left() {
             PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => false,
             PaymentDelivery::NotSent => retryable_when_not_sent(&error),
         };
-        assert_eq!(error.is_retryable(), expected, "{error:?}");
+        assert_eq!(error.is_retryable(), expected);
     }
 }
 
@@ -848,7 +846,7 @@ fn should_not_allow_a_retry_for_a_held_asset_lock() {
     assert_eq!(held.len(), 4);
     for (error, _) in held {
         assert!(!error.is_retryable(), "{error:?}");
-        assert_eq!(error.held_asset_lock(), Some(out_point()), "{error:?}");
+        assert_eq!(error.held_asset_lock(), Some(out_point()));
     }
 }
 
@@ -873,13 +871,9 @@ fn should_class_a_request_blocked_by_another_payment_as_not_sent_and_not_retryab
         },
     ];
     for error in blocked {
-        assert_eq!(
-            error.payment_delivery(),
-            PaymentDelivery::NotSent,
-            "{error:?}"
-        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert!(!error.is_retryable(), "{error:?}");
-        assert_eq!(error.held_asset_lock(), None, "{error:?}");
+        assert_eq!(error.held_asset_lock(), None);
     }
 }
 
@@ -915,7 +909,7 @@ fn should_find_a_finality_timeout_through_the_class_wrappers() {
             source: Box::new(timeout()),
         },
     ] {
-        assert_eq!(error.instant_lock_timeout(), Some(out_point()), "{error:?}");
+        assert_eq!(error.instant_lock_timeout(), Some(out_point()));
         assert!(is_instant_lock_timeout(&error), "{error:?}");
     }
     assert_matches!(
@@ -949,24 +943,16 @@ fn should_report_a_refusal_proven_before_dispatch_as_not_sent() {
     for verdict in verdicts {
         let text = verdict.to_string();
         let refused = verdict.before_dispatch();
-        assert_eq!(
-            refused.payment_delivery(),
-            PaymentDelivery::NotSent,
-            "{refused:?}"
-        );
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
         assert!(!refused.is_retryable(), "{refused:?}");
-        assert_eq!(refused.held_asset_lock(), None, "{refused:?}");
+        assert_eq!(refused.held_asset_lock(), None);
         assert_eq!(refused.to_string(), text);
         assert!(
             !matches!(refused.dispatched_source(), E::RefusedBeforeDispatch { .. }),
             "{refused:?}"
         );
         let carried = refused.after_dispatch();
-        assert_eq!(
-            carried.payment_delivery(),
-            PaymentDelivery::MaybeSent,
-            "{carried:?}"
-        );
+        assert_eq!(carried.payment_delivery(), PaymentDelivery::MaybeSent);
     }
 
     assert_matches!(E::WalletLocked.before_dispatch(), E::WalletLocked);
@@ -993,13 +979,11 @@ fn should_retry_a_persister_failure_only_when_the_store_calls_it_transient() {
     ] {
         assert_eq!(
             PlatformWalletError::PersisterLoad(backend(kind)).is_retryable(),
-            expected,
-            "load {kind:?}"
+            expected
         );
         assert_eq!(
             PlatformWalletError::PersisterStore(backend(kind)).is_retryable(),
-            expected,
-            "store {kind:?}"
+            expected
         );
     }
     assert!(!PlatformWalletError::PersisterLoad(persistence()).is_retryable());

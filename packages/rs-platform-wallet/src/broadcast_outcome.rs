@@ -11,38 +11,14 @@ pub(crate) fn carries_consensus_rejection(err: &dash_sdk::Error) -> bool {
     }
 }
 
-/// Whether the final error of a failed `broadcast()` call reads as a
-/// refusal of the transition, rather than as a call that got no answer:
+/// A final consensus or server refusal, failed connection or lack of addresses can explain a
+/// failed call, not establish non-delivery. Responses are unauthenticated; a reset can follow
+/// delivery and the client retains only the last attempt. Timeouts, cancellation and ambiguous
+/// server failures are not verdicts.
 ///
-/// - a consensus verdict ([`carries_consensus_rejection`]): CheckTx
-///   evaluated the transition and refused it;
-/// - a gRPC response whose status code is a server-side rejection or a
-///   connection-establishment failure: `Unavailable` is the common shape
-///   of a connect-refused/offline attempt, and rejection codes
-///   (`InvalidArgument`, `ResourceExhausted` = mempool full, …) say the
-///   transition was refused admission;
-/// - no usable DAPI addresses at all (nothing was ever sent).
-///
-/// This is NOT proof that the transition was left out of every mempool, and it never authorizes a
-/// retry, or a release of what the transition spends. An endpoint's answer is unauthenticated, and
-/// one that kept or forwarded the signed transition can answer with any verdict. HTTP/2 stream
-/// resets after the request bytes left can surface `Unavailable` too, and the dapi-client's
-/// cross-address retry only retains the LAST transport error, so an earlier-attempt delivery can
-/// hide behind a later attempt's final error, whatever its code. A transition reported failed while
-/// it may still execute invites a second one, so every path whose retry signs a new transition
-/// classifies with [`broadcast_tracking_delivery`] instead: shielded spends, shields from Platform
-/// addresses (to the wallet's own notes or to a recipient's), identity top-ups from Platform
-/// addresses and masternode credit withdrawals. The one caller left here is the shield from an
-/// identity, which holds a durable guard on the exact signed transition: a refusal only makes it
-/// skip the result wait for a proven read of the identity nonce, and it reports unconfirmed either
-/// way.
-///
-/// Everything else reads as no answer, and the caller falls through to the result wait:
-/// `AlreadyExists` proves the tx IS in the mempool or on chain (a lost-ACK attempt was re-sent by
-/// the dapi-client retry and hit tenderdash's dedupe), and timeout/cancellation/no-response shapes
-/// (`TimeoutReached`, `Cancelled`, gRPC `DeadlineExceeded`/`Cancelled`, plus
-/// `Internal`/`Unknown`/`Aborted`/`DataLoss`, which DAPI also uses for its own tenderdash-side
-/// failures that can postdate delivery) allow the request to have outlived its lost ACK.
+/// Never use this classification to release inputs or sign a replacement. Only the identity
+/// shield uses it, with a durable guard on the exact signed transition. New-transition retries
+/// require [`broadcast_tracking_delivery`].
 #[cfg(feature = "shielded")]
 pub(crate) fn broadcast_was_refused(e: &dash_sdk::Error) -> bool {
     use dash_sdk::dapi_client::transport::TransportError;
@@ -132,6 +108,7 @@ pub(crate) async fn broadcast_tracking_delivery(
 #[derive(Debug)]
 pub(crate) struct DispatchStopped<E> {
     pub(crate) error: E,
+    #[cfg(any(test, feature = "shielded"))]
     pub(crate) may_have_been_delivered: bool,
 }
 
@@ -155,6 +132,7 @@ pub(crate) async fn broadcast_tracking_delivery_checked<E>(
     .await
 }
 
+#[cfg(any(test, feature = "shielded"))]
 pub(crate) async fn broadcast_tracking_endpoint(
     sdk: &dash_sdk::Sdk,
     state_transition: &dpp::state_transition::StateTransition,
@@ -176,6 +154,7 @@ pub(crate) async fn broadcast_tracking_endpoint(
     .await
 }
 
+#[cfg(any(test, feature = "shielded"))]
 pub(crate) async fn track_endpoint<F, Fut>(
     sdk: &dash_sdk::Sdk,
     state_transition: &dpp::state_transition::StateTransition,
@@ -229,6 +208,7 @@ where
     (delivery, endpoint)
 }
 
+#[cfg(any(test, feature = "shielded"))]
 pub(crate) async fn track_delivery<F, Fut>(
     state_transition: &dpp::state_transition::StateTransition,
     dispatches: usize,
@@ -266,6 +246,7 @@ where
         if let Err(error) = check() {
             return Err(DispatchStopped {
                 error,
+                #[cfg(any(test, feature = "shielded"))]
                 may_have_been_delivered: maybe_delivered.is_some(),
             });
         }
@@ -306,6 +287,7 @@ where
     })
 }
 
+#[cfg(any(test, feature = "shielded"))]
 pub(crate) fn dispatch_reached_node(result: &Result<(), dash_sdk::Error>) -> bool {
     match result {
         Ok(()) => true,

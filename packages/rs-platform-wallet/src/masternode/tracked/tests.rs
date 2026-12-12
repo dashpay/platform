@@ -1,11 +1,11 @@
 use super::super::list::test_support::{evonode, masternode};
 use super::*;
-use crate::changeset::PersistenceError;
-use crate::test_support::fixtures;
-use crate::test_support::noop_persistence;
+use crate::test_support::prelude::*;
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, RwLock,
+};
 
 fn snapshot_full() -> TrackedMasternodeSnapshot {
     TrackedMasternodeSnapshot {
@@ -45,7 +45,7 @@ fn snapshot_json_round_trips() {
         },
     ] {
         let encoded = snapshot_to_json(&snapshot);
-        assert_eq!(snapshot_from_json(&encoded), snapshot, "{encoded}");
+        assert_eq!(snapshot_from_json(&encoded), snapshot);
     }
 }
 
@@ -413,7 +413,7 @@ fn should_refuse_a_fetched_registration_that_is_not_the_requested_transaction() 
     assert!(fetched_registration(&requested, &transaction, 15_146)
         .unwrap()
         .is_some());
-    std::assert_matches!(
+    assert_matches!(
         fetched_registration(&[0x99; 32], &transaction, 15_146),
         Err(PlatformWalletError::InvalidIdentityData(_))
     );

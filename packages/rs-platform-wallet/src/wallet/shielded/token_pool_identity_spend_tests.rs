@@ -1,21 +1,30 @@
-use crate::test_support::fixtures;
-use dash_sdk::query_types::{ShieldedAnchors, TokenShieldedPoolQuery};
-use dash_sdk::SdkBuilder;
-use dashcore::Network;
-use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM;
-use dpp::data_contract::DataContract;
-use dpp::version::feature_initial_protocol_versions::TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION;
-use std::assert_matches;
+use crate::test_support::prelude::*;
+use dash_sdk::{
+    query_types::{ShieldedAnchors, TokenShieldedPoolQuery},
+    SdkBuilder,
+};
+use dpp::{
+    data_contract::{
+        associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM,
+        DataContract,
+    },
+    version::feature_initial_protocol_versions::TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
+};
 
 use super::*;
-use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
-use crate::wallet::shielded::token_pool::{
-    insert_note_for_test, orphaned_reservations, purge_all, purge_subwallet, purge_wallet,
+use crate::{
+    broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
+    wallet::shielded::{
+        token_pool::{
+            insert_note_for_test, orphaned_reservations, purge_all, purge_subwallet, purge_wallet,
+        },
+        token_pool_identity::tests::{
+            on, token_contract, TestTables, UnreachableProver, CONTRACT, IDENTITY, PROOF_HEIGHT,
+            WALLET,
+        },
+    },
+    PaymentDelivery,
 };
-use crate::wallet::shielded::token_pool_identity::tests::{
-    on, token_contract, TestTables, UnreachableProver, CONTRACT, IDENTITY, PROOF_HEIGHT, WALLET,
-};
-use crate::PaymentDelivery;
 
 const NONCE: IdentityNonce = 7;
 const ANCHOR: [u8; 32] = [0xA7; 32];
@@ -191,11 +200,7 @@ async fn refused_spend(
     )
     .await
     .unwrap_err();
-    assert_eq!(
-        error.payment_delivery(),
-        PaymentDelivery::NotSent,
-        "a refusal before the build sent nothing: {error:?}"
-    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     match error {
         PlatformWalletError::RefusedBeforeDispatch { source } => *source,
         other => other,

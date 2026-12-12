@@ -2332,28 +2332,9 @@ impl NetworkShieldedCoordinator {
                         crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
                     })?;
                 let Some(stored) = stored else { continue };
-                // Chain truth wins: a row marked Failed by a client-side
-                // post-broadcast error whose outputs are later observed
-                // on-chain was not actually a failure — upgrade it. (We
-                // observed exactly this on devnet: the rc.1 result-proof
-                // fetch failure marked an actually-landed identity-create
-                // as failed; the cluster's cmxs appearing on-chain is
-                // ground truth that the operation executed.) The gate is
-                // therefore `Pending || block_height.is_none()`, which
-                // also catches those Failed-no-height rows; only a
-                // Confirmed-with-height row is final.
-                // Scan-derived rows (`created_at_ms == 0`) are
-                // permanently height-less BY DESIGN — their inclusion
-                // height is unknowable client-side (see the entry's
-                // `block_height` doc). Without this exemption, the very
-                // next pass's sighting for the row's own cluster would
-                // match the height-less gate below and stamp the
-                // discovering batch's proof-anchor (scan-tip) height
-                // back onto the row — reintroducing the exact artifact
-                // the deriver deliberately does not write. Live rows keep both
-                // arms: the Pending flip and the height backfill (their
-                // sighting arrives near-tip, so the bound is within a
-                // few blocks of inclusion).
+                // Chain evidence can upgrade a failed live row and supply its missing height.
+                // Never stamp a scan-derived row (`created_at_ms == 0`) with the scan tip: its
+                // actual inclusion height is unknown.
                 let is_scan_derived = stored.created_at_ms == 0;
                 let needs_upgrade = stored.status
                     == super::activity::ShieldedActivityStatus::Pending

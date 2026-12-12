@@ -1,28 +1,17 @@
-use super::super::identity_handle::{
-    derive_ecdsa_identity_auth_keypair_from_master, derive_identity_key_from_seed,
+use super::super::{
+    identity_handle::{
+        derive_ecdsa_identity_auth_keypair_from_master, derive_identity_key_from_seed,
+    },
+    master_key_lookup::{
+        test_support as lookup_support,
+        test_support::{expect_index_lookups, expect_one_index_lookup},
+    },
+    signing_key::tests::CapturingStore,
 };
-use super::super::master_key_lookup::test_support as lookup_support;
-use super::super::master_key_lookup::test_support::{
-    expect_index_lookups, expect_one_index_lookup,
+use crate::{
+    changeset::IdentityKeyDerivationIndices, events::EventHandler, test_support::prelude::*,
 };
-use super::super::signing_key::tests::CapturingStore;
-use crate::changeset::IdentityKeyDerivationIndices;
-use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler};
-use crate::test_support::fixtures::FixtureWallets;
-use crate::{PlatformWallet, PlatformWalletManager};
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::BinaryData;
-use dpp::prelude::Identifier;
 use key_wallet::bip32::ExtendedPrivKey;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
-use std::assert_matches;
-use std::sync::Arc;
 
 const SEED: [u8; 64] = [7; 64];
 const NETWORK: Network = Network::Testnet;
@@ -80,8 +69,7 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
             Some(IdentityKeyDerivationIndices {
                 identity_index: 0,
                 key_index: key_id,
-            }),
-            "key {key_id} carries its breadcrumb"
+            })
         );
     }
 }
@@ -126,11 +114,7 @@ async fn should_report_an_empty_index_only_when_every_lookup_found_no_identity()
         .identity()
         .load_identity_by_index_from_seed(1, &SEED)
         .await;
-    assert_matches!(
-        unanswered,
-        Err(PlatformWalletError::InvalidIdentityData(_)),
-        "an index with an unanswered lookup is not empty: {unanswered:?}"
-    );
+    assert_matches!(unanswered, Err(PlatformWalletError::InvalidIdentityData(_)));
 }
 
 #[tokio::test]
@@ -276,7 +260,7 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
         SecurityLevel::HIGH,
         SecurityLevel::CRITICAL,
     ];
-    let mut public_keys: std::collections::BTreeMap<_, IdentityPublicKey> = (0u32..)
+    let mut public_keys: BTreeMap<_, IdentityPublicKey> = (0u32..)
         .zip(levels)
         .map(|(key_id, security_level)| {
             let derived =
@@ -345,11 +329,7 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
         .iter()
         .filter(|changeset| changeset.identities.is_some() || changeset.identity_keys.is_some())
         .collect();
-    assert_eq!(
-        identity_changesets.len(),
-        1,
-        "the identity and its keys go out together: {identity_changesets:?}"
-    );
+    assert_eq!(identity_changesets.len(), 1);
     let changeset = identity_changesets[0];
     assert!(changeset
         .identities
@@ -366,8 +346,7 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
             Some(IdentityKeyDerivationIndices {
                 identity_index: 0,
                 key_index: key_id,
-            }),
-            "key {key_id} carries its breadcrumb"
+            })
         );
     }
 }
@@ -398,9 +377,5 @@ async fn should_refuse_a_load_through_a_handle_whose_wallet_was_recreated() {
 
     let result = stale.load_identity_by_index_from_seed(0, &SEED).await;
 
-    assert_matches!(
-        result,
-        Err(PlatformWalletError::WalletNotFound(_)),
-        "a stale handle's load is refused: {result:?}"
-    );
+    assert_matches!(result, Err(PlatformWalletError::WalletNotFound(_)));
 }

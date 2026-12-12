@@ -1,39 +1,49 @@
-use super::super::decision_proposal::tests::{owner, proposals_sdk, FixedSignatureSigner};
-use super::super::signing_key::tests::{lock_checking_signer, wallet_with_signing_keys_on};
-use super::*;
-use crate::wallet::persister::NoPlatformPersistence;
-use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
-use dash_sdk::error::StateTransitionBroadcastError;
-use dash_sdk::platform::documents::page::MAX_DOCUMENTS_PAGE_SIZE;
-use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-use dash_sdk::platform::DocumentQuery;
-use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
-use dpp::consensus::state::contract_moderation::ContractFeesAlreadyClaimedThisEpochError;
-use dpp::consensus::state::state_error::StateError;
-use dpp::consensus::ConsensusError;
-use dpp::data_contract::accessors::v0::DataContractV0Setters;
-use dpp::data_contract::config::moderation::elected::{ElectedModerators, InterimModerators};
-use dpp::data_contract::config::moderation::{ContractModerationConfig, ContractModerators};
-use dpp::data_contract::config::DataContractConfig;
-use dpp::data_contract::document_type::action_fees::ContractFeePotLastClaim;
-use dpp::document::{Document, DocumentV0, DocumentV0Getters};
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{Purpose, SecurityLevel};
-use dpp::moderation_charter::{
-    property_names, ElectedCharter, ADDED_MODERATOR_DOCUMENT_TYPE_NAME,
-    ELECTED_CHARTER_DOCUMENT_TYPE_NAME, MODERATION_CHARTERS_CONTRACT_ID,
-    REMOVED_MODERATOR_DOCUMENT_TYPE_NAME,
+use super::super::{
+    decision_proposal::tests::{owner, proposals_sdk, FixedSignatureSigner},
+    signing_key::tests::{lock_checking_signer, wallet_with_signing_keys_on},
 };
-use dpp::platform_value::Value;
-use dpp::state_transition::contract_fee_claim_transition::methods::ContractFeeClaimTransitionMethodsV0;
-use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
-use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-use dpp::tests::fixtures::get_data_contract_fixture;
-use dpp::version::PlatformVersion;
-use std::assert_matches;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use super::*;
+use crate::test_support::prelude::*;
+use dash_sdk::{
+    drive::query::{OrderClause, WhereClause, WhereOperator},
+    error::StateTransitionBroadcastError,
+    platform::{
+        documents::page::MAX_DOCUMENTS_PAGE_SIZE,
+        transition::broadcast_request::BroadcastRequestForStateTransition, DocumentQuery,
+    },
+    query_types::{Documents, IdentityContractNonceFetcher},
+};
+use dpp::{
+    consensus::{
+        state::{
+            contract_moderation::ContractFeesAlreadyClaimedThisEpochError, state_error::StateError,
+        },
+        ConsensusError,
+    },
+    data_contract::{
+        accessors::v0::DataContractV0Setters,
+        config::{
+            moderation::{
+                elected::{ElectedModerators, InterimModerators},
+                ContractModerationConfig, ContractModerators,
+            },
+            DataContractConfig,
+        },
+        document_type::action_fees::ContractFeePotLastClaim,
+    },
+    document::{Document, DocumentV0, DocumentV0Getters},
+    moderation_charter::{
+        property_names, ElectedCharter, ADDED_MODERATOR_DOCUMENT_TYPE_NAME,
+        ELECTED_CHARTER_DOCUMENT_TYPE_NAME, MODERATION_CHARTERS_CONTRACT_ID,
+        REMOVED_MODERATOR_DOCUMENT_TYPE_NAME,
+    },
+    platform_value::Value,
+    state_transition::contract_fee_claim_transition::{
+        methods::ContractFeeClaimTransitionMethodsV0, ContractFeeClaimTransition,
+    },
+    system_data_contracts::{load_system_data_contract, SystemDataContract},
+    tests::fixtures::get_data_contract_fixture,
+};
 
 const STORED_NONCE: u64 = 9;
 

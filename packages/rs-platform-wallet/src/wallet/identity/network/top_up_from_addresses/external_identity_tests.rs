@@ -1,55 +1,43 @@
 //! Address top-up of any identity, the wallet's own or someone else's, and
 //! of the deprecated routes running on it, against mock DAPI expectations.
 
-use crate::test_support::fixtures::FixtureWallets;
-use std::assert_matches;
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use crate::test_support::prelude::*;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Mutex,
+};
 
-use dash_sdk::dapi_client::mock::MockResult;
-use dash_sdk::dapi_client::transport::TransportRequest;
-use dash_sdk::dapi_client::{DumpData, ExecutionResponse};
-use dash_sdk::dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
-    wait_for_state_transition_result_response_v0::Result as WaitResult, Version as WaitVersion,
-    WaitForStateTransitionResultResponseV0,
+use dash_sdk::{
+    dapi_client::{mock::MockResult, transport::TransportRequest, DumpData, ExecutionResponse},
+    dapi_grpc::platform::v0::{
+        wait_for_state_transition_result_response::{
+            wait_for_state_transition_result_response_v0::Result as WaitResult,
+            Version as WaitVersion, WaitForStateTransitionResultResponseV0,
+        },
+        BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, Proof, ResponseMetadata,
+        WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
+    },
+    platform::transition::{
+        asset_lock_submission::as_state_transition_max_size_exceeded,
+        broadcast_request::BroadcastRequestForStateTransition, put_settings::PutSettings,
+    },
+    query_types::{AddressInfo, AddressInfos},
+    RequestSettings, Sdk, SdkBuilder,
 };
-use dash_sdk::dapi_grpc::platform::v0::{
-    BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, Proof, ResponseMetadata,
-    WaitForStateTransitionResultRequest, WaitForStateTransitionResultResponse,
+use dpp::{
+    address_funds::AddressWitness,
+    consensus::{state::state_error::StateError, ConsensusError},
+    identity::{signer::Signer, IdentityV0},
+    state_transition::identity_topup_from_addresses_transition::{
+        methods::IdentityTopUpFromAddressesTransitionMethodsV0,
+        IdentityTopUpFromAddressesTransition,
+    },
+    ProtocolError,
 };
-use dash_sdk::platform::transition::asset_lock_submission::as_state_transition_max_size_exceeded;
-use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::query_types::{AddressInfo, AddressInfos};
-use dash_sdk::{RequestSettings, Sdk, SdkBuilder};
-use dpp::address_funds::{AddressWitness, PlatformAddress};
-use dpp::consensus::state::state_error::StateError;
-use dpp::consensus::ConsensusError;
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityV0};
-use dpp::platform_value::BinaryData;
-use dpp::prelude::Identifier;
-use dpp::state_transition::identity_topup_from_addresses_transition::methods::IdentityTopUpFromAddressesTransitionMethodsV0;
-use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
-use dpp::version::PlatformVersion;
-use dpp::ProtocolError;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use tokio::sync::{Notify, Semaphore};
 
-use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-};
-use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler};
-use crate::wallet::identity::network::TopUpScope;
-use crate::wallet::persister::NoPlatformPersistence;
-use crate::wallet::platform_wallet::WalletId;
-use crate::{PlatformWallet, PlatformWalletManager};
+use crate::{events::EventHandler, wallet::identity::network::TopUpScope};
 
 const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
 const AMOUNT: u64 = 100_000_000;
@@ -208,7 +196,7 @@ impl Fixture {
         ));
         let wallet = manager
             .create_wallet_from_seed_bytes(
-                key_wallet::Network::Testnet,
+                Network::Testnet,
                 &[42; 64],
                 WalletAccountCreationOptions::None,
                 Some(0),
@@ -239,24 +227,18 @@ impl Fixture {
         }
     }
 
-    async fn top_up(&self) -> Result<u64, PlatformWalletError> {
+    async fn top_up(&self) -> WalletResult<u64> {
         self.top_up_with(vec![(ADDRESS, AMOUNT)]).await
     }
 
-    async fn top_up_with(
-        &self,
-        inputs: Vec<(PlatformAddress, u64)>,
-    ) -> Result<u64, PlatformWalletError> {
+    async fn top_up_with(&self, inputs: Vec<(PlatformAddress, u64)>) -> WalletResult<u64> {
         self.wallet
             .top_up_identity_from_addresses(&self.target, inputs, &self.signer, settings())
             .await
     }
 
     #[allow(deprecated)]
-    async fn top_up_external_with(
-        &self,
-        inputs: Vec<(PlatformAddress, u64)>,
-    ) -> Result<u64, PlatformWalletError> {
+    async fn top_up_external_with(&self, inputs: Vec<(PlatformAddress, u64)>) -> WalletResult<u64> {
         self.wallet
             .top_up_external_identity_from_addresses(&self.target, inputs, &self.signer, settings())
             .await
@@ -267,7 +249,7 @@ impl Fixture {
         &self,
         identity_id: [u8; 32],
         inputs: Vec<(PlatformAddress, u64)>,
-    ) -> Result<u64, PlatformWalletError> {
+    ) -> WalletResult<u64> {
         self.wallet
             .top_up_from_addresses(
                 &Identifier::from(identity_id),
@@ -278,14 +260,11 @@ impl Fixture {
             .await
     }
 
-    async fn top_up_own_with(
-        &self,
-        inputs: Vec<(PlatformAddress, u64)>,
-    ) -> Result<u64, PlatformWalletError> {
+    async fn top_up_own_with(&self, inputs: Vec<(PlatformAddress, u64)>) -> WalletResult<u64> {
         self.top_up_managed_with(OWN_IDENTITY, inputs).await
     }
 
-    async fn top_up_on_every_route(&self) -> [(&'static str, Result<u64, PlatformWalletError>); 3] {
+    async fn top_up_on_every_route(&self) -> [(&'static str, WalletResult<u64>); 3] {
         let rows = || vec![(ADDRESS, AMOUNT)];
         [
             ("any", self.top_up_with(rows()).await),
@@ -379,8 +358,7 @@ async fn should_submit_a_top_up_for_a_managed_identity_on_the_top_up_of_any_iden
 
     assert_matches!(
         error,
-        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_)),
-        "the top-up must be submitted, got {error:?}"
+        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
     );
     assert_eq!(fixture.submissions_for(OWN_IDENTITY).await, (1, 1));
     assert_eq!(
@@ -503,7 +481,7 @@ async fn should_refuse_a_top_up_from_a_wallet_no_longer_current_on_every_route()
     let recreated = fixture
         .manager
         .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
+            Network::Testnet,
             &[42; 64],
             WalletAccountCreationOptions::None,
             Some(0),
@@ -529,7 +507,7 @@ async fn should_refuse_the_managed_sign_step_of_a_re_created_wallet_as_not_sent(
     fixture
         .manager
         .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
+            Network::Testnet,
             &[42; 64],
             WalletAccountCreationOptions::None,
             Some(0),
@@ -753,7 +731,7 @@ async fn should_abandon_a_top_up_signed_while_its_wallet_was_replaced() {
     fixture
         .manager
         .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
+            Network::Testnet,
             &[42; 64],
             WalletAccountCreationOptions::None,
             Some(0),
@@ -806,13 +784,13 @@ async fn confirmed_top_up_wallet(
 ) {
     let persister = Arc::new(RecordingPersister::default());
     let manager = PlatformWalletManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         Arc::clone(&persister),
         Arc::new(NoopEvents),
     );
     let wallet = manager
         .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
+            Network::Testnet,
             &[42; 64],
             WalletAccountCreationOptions::Default,
             Some(0),
@@ -967,8 +945,7 @@ async fn should_sum_repeated_funding_rows_into_one_input() {
 
     assert_matches!(
         error,
-        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_)),
-        "the summed top-up must be submitted, got {error:?}"
+        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
     );
     assert_eq!(fixture.submissions().await, (1, 1, 1));
 }
@@ -998,10 +975,9 @@ async fn should_keep_an_unpromoted_sdk_error_typed() {
     // kept.
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(e) if matches!(
-            e.consensus_error(),
-            Some(ConsensusError::StateError(StateError::AddressNotEnoughFundsError(_)))
-        ),
-        "got {error:?}");
+        e.consensus_error(),
+        Some(ConsensusError::StateError(StateError::AddressNotEnoughFundsError(_)))
+    ));
     assert_eq!(fixture.submissions().await, (0, 0, 0));
 }
 

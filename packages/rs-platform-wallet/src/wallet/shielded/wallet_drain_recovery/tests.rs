@@ -20,11 +20,7 @@ fn should_forget_a_stored_id_only_when_the_operation_needs_nothing_more() {
         (Failed, false, Keep),
         (Failed, true, Keep),
     ] {
-        assert_eq!(
-            wallet_drain_marker_decision(read, overlapped),
-            expected,
-            "{read:?}, overlapped: {overlapped}"
-        );
+        assert_eq!(wallet_drain_marker_decision(read, overlapped), expected);
     }
 }
 
@@ -46,11 +42,7 @@ fn should_offer_a_resume_only_for_a_pending_report_that_named_an_asset_lock() {
     ];
     for read in reads {
         for named in [false, true] {
-            assert_eq!(
-                wallet_drain_recovery_action(true, read, named),
-                InProgress,
-                "a running attempt wins: {read:?}, named: {named}"
-            );
+            assert_eq!(wallet_drain_recovery_action(true, read, named), InProgress);
             let pending_with_lock = named
                 && read
                     == Some(WalletDrainStatusRead::Reported(
@@ -62,8 +54,7 @@ fn should_offer_a_resume_only_for_a_pending_report_that_named_an_asset_lock() {
                     Resume
                 } else {
                     CheckAgain
-                },
-                "{read:?}, named: {named}"
+                }
             );
         }
     }
@@ -79,8 +70,7 @@ fn should_report_not_sent_as_pending_only_while_a_host_call_is_active() {
                 AssetLockOperationState::Pending
             } else {
                 state
-            },
-            "{state:?} while a call is active"
+            }
         );
     }
 }
@@ -160,8 +150,7 @@ fn should_list_a_drain_lock_by_its_stored_id_or_as_a_resumable_checkpoint() {
     ] {
         assert_eq!(
             wallet_drain_lock_listing(funding, status.clone(), has_id, stored),
-            expected,
-            "{funding:?}, {status:?}, has id: {has_id}, stored: {stored}"
+            expected
         );
     }
 }

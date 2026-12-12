@@ -1,23 +1,22 @@
-use crate::test_support::fixtures;
-use std::assert_matches;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::task::Poll;
-
-use super::balance::{
-    ShieldedBalanceSource, ShieldedLocalAccountBalance, ShieldedLocalBalanceSnapshot,
-    ShieldedLocalBalanceState, ShieldedOrdinaryBalance,
+use crate::test_support::prelude::*;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+    task::Poll,
 };
+
 use super::{
+    balance::{
+        ShieldedBalanceSource, ShieldedLocalAccountBalance, ShieldedLocalBalanceSnapshot,
+        ShieldedLocalBalanceState, ShieldedOrdinaryBalance,
+    },
     shielded_identity_account_index, NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote,
     ShieldedStore, SubwalletId,
 };
-use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
-use crate::error::PlatformWalletError;
-use crate::manager::shielded_sync::WalletShieldedOutcome;
-use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
+use crate::{
+    changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState},
+    manager::shielded_sync::WalletShieldedOutcome,
+};
 use drive_proof_verifier::types::{ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery};
 use tokio_util::sync::CancellationToken;
 
@@ -47,14 +46,13 @@ pub(super) async fn clear_failing_at_the_purge(
     assert_matches!(
             cleared,
             Err(PlatformWalletError::ShieldedStoreError(ref message))
-                if message.contains("purge_all_subwallets failed"),
-        "the Clear must fail in the purge: {cleared:?}");
+                if message.contains("purge_all_subwallets failed"));
 }
 
 fn coordinator(path: &std::path::Path) -> NetworkShieldedCoordinator {
     NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        dashcore::Network::Testnet,
+        fixtures::mock_sdk(),
+        Network::Testnet,
         path.to_path_buf(),
         fixtures::open_store(path),
     )
@@ -66,7 +64,7 @@ async fn register(coordinator: &NetworkShieldedCoordinator, wallet_id: [u8; 32],
         .map(|account| {
             (
                 *account,
-                OrchardKeySet::from_seed(&[42; 64], dashcore::Network::Testnet, *account)
+                OrchardKeySet::from_seed(&[42; 64], Network::Testnet, *account)
                     .unwrap()
                     .viewing_keys(),
             )
@@ -223,7 +221,7 @@ async fn local_balance_successful_empty_scan_marks_known_zero() {
     let path = tree_path();
     let coordinator = NetworkShieldedCoordinator::new(
         Arc::new(sdk),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         path.clone(),
         fixtures::open_store(path),
     );
@@ -235,11 +233,7 @@ async fn local_balance_successful_empty_scan_marks_known_zero() {
         ShieldedBalanceSource::NoHistory
     );
     let outcome = coordinator.sync(true, &CancellationToken::new()).await;
-    assert_eq!(
-        outcome.success_count(),
-        1,
-        "empty scan should succeed: {outcome:?}"
-    );
+    assert_eq!(outcome.success_count(), 1);
     let account = ready(&coordinator, wallet).await.accounts[&0];
     assert_eq!(account.spendable_credits, 0);
     assert_eq!(account.last_scanned_index, Some(0));
@@ -251,7 +245,7 @@ async fn local_balance_successful_scan_covers_unhydrated_registration() {
     let path = tree_path();
     let coordinator = NetworkShieldedCoordinator::new(
         Arc::new(empty_pool_sdk().await),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         path.clone(),
         fixtures::open_store(path),
     );
@@ -262,7 +256,7 @@ async fn local_balance_successful_scan_covers_unhydrated_registration() {
         ShieldedLocalBalanceState::RestoreIncomplete
     );
     let outcome = coordinator.sync(true, &CancellationToken::new()).await;
-    assert_eq!(outcome.success_count(), 1, "{outcome:?}");
+    assert_eq!(outcome.success_count(), 1);
     let account = ready(&coordinator, wallet).await.accounts[&0];
     assert_eq!(account.spendable_credits, 0);
     assert_eq!(account.source, ShieldedBalanceSource::ScannedThisSession);
@@ -275,7 +269,7 @@ async fn local_balance_recovers_after_failed_clear_and_completed_scan() {
     let path = tree_path();
     let coordinator = NetworkShieldedCoordinator::new(
         Arc::new(empty_pool_sdk().await),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         path.clone(),
         fixtures::open_store(&path),
     );
@@ -302,7 +296,7 @@ async fn local_balance_recovers_after_failed_clear_and_completed_scan() {
         ShieldedLocalBalanceState::RestoreIncomplete
     );
     let outcome = coordinator.sync(true, &CancellationToken::new()).await;
-    assert_eq!(outcome.success_count(), 1, "{outcome:?}");
+    assert_eq!(outcome.success_count(), 1);
     let account = ready(&coordinator, wallet).await.accounts[&0];
     assert_eq!(account.spendable_credits, 900);
     assert_eq!(account.source, ShieldedBalanceSource::ScannedThisSession);
@@ -694,7 +688,7 @@ async fn should_not_establish_a_hydrated_empty_ledger_until_an_empty_scan_comple
     let path = tree_path();
     let coordinator = NetworkShieldedCoordinator::new(
         Arc::new(empty_pool_sdk().await),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         path.clone(),
         fixtures::open_store(path),
     );
@@ -712,7 +706,7 @@ async fn should_not_establish_a_hydrated_empty_ledger_until_an_empty_scan_comple
         }
     );
     let outcome = coordinator.sync(true, &CancellationToken::new()).await;
-    assert_eq!(outcome.success_count(), 1, "{outcome:?}");
+    assert_eq!(outcome.success_count(), 1);
     assert_eq!(
         ready(&coordinator, wallet)
             .await
@@ -740,7 +734,7 @@ where
         let call = counter.fetch_add(1, Ordering::SeqCst);
         if let Some(coordinator) = weak.upgrade() {
             let lifecycle_change = tokio::task::unconstrained(tokio::time::timeout(
-                std::time::Duration::from_secs(10),
+                Duration::from_secs(10),
                 on_batch(coordinator, call),
             ));
             tokio::task::block_in_place(|| {
@@ -770,7 +764,7 @@ async fn empty_pool_coordinator() -> (Arc<NetworkShieldedCoordinator>, usize) {
     let path = tree_path();
     let coordinator = Arc::new(NetworkShieldedCoordinator::new(
         Arc::new(empty_pool_sdk().await),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         path.clone(),
         fixtures::open_store(&path),
     ));
@@ -803,7 +797,7 @@ async fn should_retry_sync_superseded_by_wallet_removal_without_resurrecting_it(
     });
 
     let outcome = coordinator.sync(true, &CancellationToken::new()).await;
-    assert_eq!(outcome.success_count(), 1, "{outcome:?}");
+    assert_eq!(outcome.success_count(), 1);
     assert!(outcome.wallet_results.contains_key(&kept));
     assert!(!outcome.wallet_results.contains_key(&removed));
     assert_eq!(calls.load(Ordering::SeqCst), 2 * batches_per_pass);
@@ -838,7 +832,7 @@ async fn should_fail_sync_after_repeated_supersession() {
     });
 
     let outcome = coordinator.sync(true, &CancellationToken::new()).await;
-    assert_eq!(outcome.success_count(), 0, "{outcome:?}");
+    assert_eq!(outcome.success_count(), 0);
     assert_matches!(&outcome.wallet_results[&wallet],
             WalletShieldedOutcome::Err(message)
                 if message.contains("superseded"));
@@ -863,7 +857,7 @@ async fn should_not_supersede_sync_for_a_wallet_bound_mid_pass() {
     });
 
     let outcome = coordinator.sync(true, &CancellationToken::new()).await;
-    assert_eq!(outcome.success_count(), 1, "{outcome:?}");
+    assert_eq!(outcome.success_count(), 1);
     assert!(outcome.wallet_results.contains_key(&scanning));
     assert_eq!(calls.load(Ordering::SeqCst), batches_per_pass);
 }

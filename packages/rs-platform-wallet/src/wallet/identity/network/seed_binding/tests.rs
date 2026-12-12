@@ -1,24 +1,16 @@
 use super::SeedBindingVerification;
-use crate::test_support::fixtures::identifier;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::{empty_manager as make_manager, NoopTestPersister as NoopPersister};
+use crate::test_support::{
+    empty_manager as make_manager, prelude::*, NoopTestPersister as NoopPersister,
+};
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
-use std::assert_matches;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Instant,
+};
 
-use key_wallet::bip32::ChildIndex;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
 use zeroize::Zeroizing;
 
-use crate::error::PlatformWalletError;
-
 use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
-use crate::wallet::platform_wallet::WalletId;
-use crate::PlatformWalletManager;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
@@ -53,11 +45,7 @@ async fn verify_seed_binds_rejects_wrong_signer() {
     let wrong_crypto = SeedCryptoProvider::from_seed(*wrong_seed, network);
 
     let err = wallet.verify_seed_binds(&wrong_crypto).await.unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::SeedMismatch { .. },
-        "expected SeedMismatch, got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::SeedMismatch { .. });
 }
 
 #[tokio::test]
@@ -142,11 +130,7 @@ async fn verify_with_changed_keychain_stamp_reruns_full_check() {
         .verify_seed_binds_with_marker(&wrong_crypto, Some(&marker), Some("stamp-2"))
         .await
         .expect_err("a stamp change must force the full check, catching a replaced mnemonic");
-    assert_matches!(
-        err,
-        PlatformWalletError::SeedMismatch { .. },
-        "expected SeedMismatch, got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::SeedMismatch { .. });
 
     let crypto = SeedCryptoProvider::from_seed(*seed, network);
     let (outcome, returned) = wallet
@@ -221,11 +205,7 @@ async fn verify_with_stale_marker_falls_through_to_full_check() {
         )
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::SeedMismatch { .. },
-        "expected SeedMismatch, got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::SeedMismatch { .. });
 }
 
 #[tokio::test]
@@ -247,11 +227,7 @@ async fn verify_seed_binds_rejects_wallet_without_bip44_account() {
 
     let crypto = SeedCryptoProvider::from_seed(*seed, network);
     let err = wallet.verify_seed_binds(&crypto).await.unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::InvalidIdentityData(_),
-        "expected InvalidIdentityData, got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::InvalidIdentityData(_));
 }
 
 // -----------------------------------------------------------------------
@@ -272,31 +248,31 @@ const FOREIGN_MNEMONIC: &str =
 struct UnusedSigner;
 
 #[async_trait::async_trait]
-impl dpp::identity::signer::Signer<dpp::identity::IdentityPublicKey> for UnusedSigner {
+impl dpp::identity::signer::Signer<IdentityPublicKey> for UnusedSigner {
     async fn sign(
         &self,
-        _key: &dpp::identity::IdentityPublicKey,
+        _key: &IdentityPublicKey,
         _data: &[u8],
-    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+    ) -> Result<BinaryData, dpp::ProtocolError> {
         unreachable!("the auto-accept pass is never reached with a None signer")
     }
 
     async fn sign_create_witness(
         &self,
-        _key: &dpp::identity::IdentityPublicKey,
+        _key: &IdentityPublicKey,
         _data: &[u8],
     ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
         unreachable!("the auto-accept pass is never reached with a None signer")
     }
 
-    fn can_sign_with(&self, _key: &dpp::identity::IdentityPublicKey) -> bool {
+    fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
         false
     }
 }
 
 async fn wallet_with_queued_contact_crypto() -> (
     Arc<PlatformWalletManager<NoopPersister>>,
-    Arc<crate::PlatformWallet>,
+    Arc<PlatformWallet>,
     WalletId,
 ) {
     wallet_with_queued_contact_crypto_from(TEST_MNEMONIC).await
@@ -306,7 +282,7 @@ async fn wallet_with_queued_contact_crypto_from(
     phrase: &str,
 ) -> (
     Arc<PlatformWalletManager<NoopPersister>>,
-    Arc<crate::PlatformWallet>,
+    Arc<PlatformWallet>,
     WalletId,
 ) {
     use crate::changeset::{
@@ -326,9 +302,9 @@ async fn wallet_with_queued_contact_crypto_from(
     let info = wm.info_mut(&wallet_id);
     info.identity_manager
         .add_identity(
-            dpp::identity::Identity::V0(IdentityV0 {
+            Identity::V0(IdentityV0 {
                 id: identifier(1u8),
-                public_keys: std::collections::BTreeMap::new(),
+                public_keys: BTreeMap::new(),
                 balance: 0,
                 revision: 0,
             }),
@@ -365,7 +341,7 @@ async fn receiving_account_count(
         .unwrap_or(0)
 }
 
-async fn drainable(wallet: &crate::PlatformWallet) -> usize {
+async fn drainable(wallet: &PlatformWallet) -> usize {
     wallet.test_dashpay().drainable_contact_crypto_count().await
 }
 
@@ -381,11 +357,7 @@ async fn a_wrong_seed_provider_is_refused_before_the_drain() {
         .await
         .unwrap_err();
 
-    assert_matches!(
-        err,
-        PlatformWalletError::SeedMismatch { .. },
-        "the refusal must be the typed wrong-seed error, got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::SeedMismatch { .. });
     assert_eq!(receiving_account_count(&manager, &wallet_id).await, 0);
     assert_eq!(drainable(&wallet).await, 1);
 }
@@ -474,11 +446,7 @@ async fn send_payment_refuses_a_wrong_seed_provider_before_the_drain() {
         .await
         .unwrap_err();
 
-    assert_matches!(
-        err,
-        PlatformWalletError::SeedMismatch { .. },
-        "the refusal must be the typed wrong-seed error, got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::SeedMismatch { .. });
     assert_eq!(receiving_account_count(&manager, &wallet_id).await, 0);
     assert_eq!(drainable(&wallet).await, 1);
 }
@@ -533,24 +501,24 @@ async fn send_payment_lets_the_owning_seed_through_to_the_drain() {
 struct UnreachableIdentitySigner;
 
 #[async_trait::async_trait]
-impl dpp::identity::signer::Signer<dpp::identity::IdentityPublicKey> for UnreachableIdentitySigner {
+impl dpp::identity::signer::Signer<IdentityPublicKey> for UnreachableIdentitySigner {
     async fn sign(
         &self,
-        _key: &dpp::identity::IdentityPublicKey,
+        _key: &IdentityPublicKey,
         _data: &[u8],
-    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+    ) -> Result<BinaryData, dpp::ProtocolError> {
         unreachable!("the seed-binding gate must fire before any auto-accept is signed")
     }
 
     async fn sign_create_witness(
         &self,
-        _key: &dpp::identity::IdentityPublicKey,
+        _key: &IdentityPublicKey,
         _data: &[u8],
     ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
         unreachable!("the seed-binding gate must fire before any auto-accept is signed")
     }
 
-    fn can_sign_with(&self, _key: &dpp::identity::IdentityPublicKey) -> bool {
+    fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
         unreachable!("the seed-binding gate must fire before the signer is consulted")
     }
 }
@@ -631,11 +599,7 @@ async fn the_auto_accept_pass_refuses_an_unestablished_binding() {
         .await
         .unwrap_err();
 
-    assert_matches!(
-        err,
-        PlatformWalletError::SeedMismatch { .. },
-        "the refusal must be the typed wrong-seed error, got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::SeedMismatch { .. });
     assert_eq!(drainable(&wallet).await, queued_before);
 }
 
@@ -671,11 +635,7 @@ async fn a_queue_emptied_between_the_probes_does_not_let_an_auto_accept_through(
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::SeedMismatch { .. },
-        "the refusal must be the typed wrong-seed error, got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::SeedMismatch { .. });
     assert_eq!(drainable(&wallet).await, 1);
 }
 
@@ -701,11 +661,7 @@ async fn a_binding_earned_elsewhere_cannot_authorize_this_wallets_auto_accepts()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::SeedMismatch { .. },
-        "the refusal must be the typed wrong-seed error, got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::SeedMismatch { .. });
     assert_eq!(drainable(&wallet_b).await, queued_before);
 }
 
@@ -771,7 +727,7 @@ impl crate::wallet::identity::network::contact_requests::ContactCryptoProvider
     async fn receiving_xpub(
         &self,
         path: &key_wallet::bip32::DerivationPath,
-    ) -> Result<key_wallet::bip32::ExtendedPubKey, PlatformWalletError> {
+    ) -> WalletResult<key_wallet::bip32::ExtendedPubKey> {
         self.consulted.fetch_add(1, Ordering::SeqCst);
         match &self.answers_from {
             Some(seed) => seed.receiving_xpub(path).await,
@@ -783,14 +739,14 @@ impl crate::wallet::identity::network::contact_requests::ContactCryptoProvider
         &self,
         _path: &key_wallet::bip32::DerivationPath,
         _peer: &secp256k1::PublicKey,
-    ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
+    ) -> WalletResult<zeroize::Zeroizing<[u8; 32]>> {
         unreachable!("the gate refuses, so no queue entry is ever derived")
     }
 
     async fn export_auto_accept_private_key(
         &self,
         _path: &key_wallet::bip32::DerivationPath,
-    ) -> Result<EcdsaSecretKey, PlatformWalletError> {
+    ) -> WalletResult<EcdsaSecretKey> {
         unreachable!("the gate refuses, so no queue entry is ever derived")
     }
 
@@ -800,7 +756,7 @@ impl crate::wallet::identity::network::contact_requests::ContactCryptoProvider
         _compact_xpub: &[u8],
         _account_index: u32,
         _version: u32,
-    ) -> Result<u32, PlatformWalletError> {
+    ) -> WalletResult<u32> {
         unreachable!("the gate refuses, so no queue entry is ever derived")
     }
 
@@ -809,7 +765,7 @@ impl crate::wallet::identity::network::contact_requests::ContactCryptoProvider
         _path: &key_wallet::bip32::DerivationPath,
         _compact_xpub: &[u8],
         _account_reference: u32,
-    ) -> Result<(u32, u32), PlatformWalletError> {
+    ) -> WalletResult<(u32, u32)> {
         unreachable!("the gate refuses, so no queue entry is ever derived")
     }
 
@@ -820,7 +776,7 @@ impl crate::wallet::identity::network::contact_requests::ContactCryptoProvider
         _contact_id: &[u8; 32],
         _private_data_plaintext: &[u8],
         _private_data_iv: &[u8; 16],
-    ) -> Result<crate::wallet::identity::network::ContactInfoSealed, PlatformWalletError> {
+    ) -> WalletResult<crate::wallet::identity::network::ContactInfoSealed> {
         unreachable!("the gate refuses, so no queue entry is ever derived")
     }
 
@@ -830,7 +786,7 @@ impl crate::wallet::identity::network::contact_requests::ContactCryptoProvider
         _derivation_index: u32,
         _enc_to_user_id: &[u8; 32],
         _private_data_blob: &[u8],
-    ) -> Result<crate::wallet::identity::network::ContactInfoOpened, PlatformWalletError> {
+    ) -> WalletResult<crate::wallet::identity::network::ContactInfoOpened> {
         unreachable!("the gate refuses, so no queue entry is ever derived")
     }
 }
@@ -853,12 +809,7 @@ async fn an_expired_deadline_refuses_the_gated_drain_without_consulting_the_prov
         .await
         .expect_err("a spent deadline must refuse rather than derive");
 
-    assert_matches!(
-        err,
-        PlatformWalletError::SeedBindingUnanswered { .. },
-        "the refusal must say the check never got an answer, not claim a verdict \
-         it never reached; got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::SeedBindingUnanswered { .. });
     assert_eq!(consulted.load(Ordering::SeqCst), 0);
     assert_eq!(receiving_account_count(&manager, &wallet_id).await, 0);
     assert_eq!(drainable(&wallet).await, 1);
@@ -881,11 +832,7 @@ async fn an_expired_deadline_refuses_the_auto_accept_pass_without_consulting_the
         .await
         .expect_err("a spent deadline must refuse rather than derive");
 
-    assert_matches!(
-        err,
-        PlatformWalletError::SeedBindingUnanswered { .. },
-        "the refusal must say the check never got an answer; got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::SeedBindingUnanswered { .. });
     assert_eq!(consulted.load(Ordering::SeqCst), 0);
     assert_eq!(drainable(&wallet).await, queued_before);
 }
@@ -912,11 +859,7 @@ async fn a_stalled_provider_cannot_hold_the_gated_drain_past_its_deadline() {
     );
 
     let err = refused.unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::SeedBindingUnanswered { .. },
-        "the refusal must say the check never got an answer; got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::SeedBindingUnanswered { .. });
     assert_eq!(consulted.load(Ordering::SeqCst), 1);
     assert_eq!(receiving_account_count(&manager, &wallet_id).await, 0);
     assert_eq!(drainable(&wallet).await, 1);
@@ -942,11 +885,7 @@ async fn a_stalled_provider_cannot_hold_the_auto_accept_pass_past_its_deadline()
     .unwrap();
 
     let err = refused.unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::SeedBindingUnanswered { .. },
-        "the refusal must say the check never got an answer; got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::SeedBindingUnanswered { .. });
     assert_eq!(consulted.load(Ordering::SeqCst), 1);
     assert_eq!(drainable(&wallet).await, queued_before);
 }

@@ -9,11 +9,13 @@ use key_wallet_manager::WalletInterface;
 use tokio::sync::broadcast::Receiver;
 
 use super::*;
-use crate::test_support::{
-    coin_worth, funded_wallet_manager_with_outputs, masternode_registration,
-    MASTERNODE_COLLATERAL_DUFFS,
+use crate::{
+    test_support::{
+        coin_worth, funded_wallet_manager_with_outputs, masternode_registration,
+        MASTERNODE_COLLATERAL_DUFFS,
+    },
+    wallet::outpoint_locks::track_masternode_collaterals,
 };
-use crate::wallet::outpoint_locks::track_masternode_collaterals;
 
 const SPARE: u64 = 500_000_000;
 

@@ -6,12 +6,15 @@ use grovedb_commitment_tree::{
     OutgoingViewingKey, PaymentAddress as Address, RandomSeed, Rho, ValueCommitTrapdoor,
     ValueCommitment,
 };
-use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::{rngs::OsRng, RngCore};
 
-use crate::changeset::ShieldedChangeSet;
-use crate::wallet::shielded::keys::OrchardKeySet;
-use crate::wallet::shielded::store::{InMemoryShieldedStore, ShieldedStore, SubwalletId};
+use crate::{
+    changeset::ShieldedChangeSet,
+    wallet::shielded::{
+        keys::OrchardKeySet,
+        store::{InMemoryShieldedStore, ShieldedStore, SubwalletId},
+    },
+};
 
 type OrchardNoteEncryption = grovedb_commitment_tree::OrchardNoteEncryption<DashMemo>;
 

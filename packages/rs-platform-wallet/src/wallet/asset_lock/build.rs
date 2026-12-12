@@ -359,23 +359,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         };
 
-        // FENCE THIS SELECTION IN TURN, before the write guard drops — the
-        // other half of the conflict check above. Installed here rather than
-        // beside that check so the two credit-key error paths in between cannot
-        // return past a live pin: with the pending-spend phase carrying no
-        // deadline, a pin dropped on an abort would fence these inputs against
-        // every later build with no transaction to protect and nothing able to
-        // clear it.
-        //
-        // Nothing between the check and this line touches reservations or the
-        // fence map, and the wallet-manager WRITE guard has been held across
-        // both, so check-and-pin is still one atomic step against the TTL sweep
-        // and against `last_processed_height` advancement — the two mutations
-        // that could otherwise interleave. See the method docs for the race
-        // this closes.
-        // Capture used funding indices under the build's existing manager guard.
-        // The funded path must not reacquire it after reserving inputs: a
-        // cancellation there has no durable row from which to recover.
+        // Pin after fallible credit-key checks, still under the same manager write guard as
+        // conflict detection. Earlier failure could strand an unexpiring fence; later
+        // installation would race the reservation sweep. Capture the used funding index before
+        // releasing the guard.
         let funding_pools = Self::asset_lock_account_pool_entries(info);
         let in_broadcast_pin = info.generation.pin_in_broadcast(&result.transaction);
 
@@ -1083,23 +1070,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         }
 
-        // Persist the funding account's address pool now that the build marked
-        // its index used. These asset-lock accounts fund OP_RETURN-payload
-        // credit outputs that never appear as on-chain UTXOs, so SPV can never
-        // rediscover the used index — the persisted pool is the only thing that
-        // carries `funding_index` across a restart. For an INVITATION this write
-        // is a security gate: the voucher key is exported into a bearer link, so
-        // a failed persist would let the next restart reuse this index/key.
-        // `store()` alone is only a buffer hint under the persistence contract
-        // (backends may defer I/O until `flush`), so the invitation gate also
-        // drives `flush()` — the contract's durability boundary — before
-        // anything hits the wire. That flush succeeding is no proof by itself:
-        // another flush of the wallet's records may have taken the buffered
-        // pool and failed for good, dropping it, or have written an older
-        // pool after it, so the gate trusts only a store no other flush can
-        // have emptied or written over (`WalletPersister::store_durably`).
-        // Aborting BEFORE broadcast is harmless (no tx on the wire); the other
-        // asset-lock accounts keep their keys on-device, so they stay best-effort.
+        // Persist the used funding index before dispatch. An invitation exports its bearer key,
+        // so reuse after restart is unsafe: require a durable round no other flush can empty or
+        // overwrite. Other account keys stay on device and use best-effort storage.
         let pool_durability = if operation.is_some() {
             self.persist_asset_lock_account_pools(funding_pools)
                 .and_then(|()| self.persister.flush())
@@ -1190,22 +1163,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 ..Default::default()
             });
             if let Err(error) = durable {
-                // The row may be buffered (a backend that restores a failed
-                // flush to its buffer) or on disk (a store that succeeded
-                // before a failed flush, the row's own flush where another
-                // one failed or was in progress beside it, or a flush still
-                // in progress that took the row), and a restart would then
-                // resume a funding reported here as not made. So its removal
-                // is made durable too, before the inputs are released: only
-                // queued behind the row, it would be lost with the process
-                // where the row was not. A backend writes what it buffered in
-                // the order it was stored, and applies removals after
-                // upserts, so once the removal is on disk the row is not:
-                // unless a flush inside the backend while the removal was
-                // stored took the row without it and writes it afterwards,
-                // which the removal's store does not answer for
-                // (`WalletPersister::withdraw_durably`). The
-                // funding index stays consumed, as for the pool gate above.
+                // A failed flush may have buffered or persisted the row. Withdraw it durably
+                // before releasing inputs or a restart could resume a supposedly refused
+                // payment. Keep the funding index consumed.
                 let removed = self.persister.withdraw_durably(PlatformWalletChangeSet {
                     asset_locks: Some(AssetLockChangeSet {
                         removed: [out_point].into(),
@@ -1309,27 +1269,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     in_broadcast_pin.settle_released();
                 } else {
                     in_broadcast_pin.settle_pending_spend();
-                    // The cleanup did not run, so the definite-rejection
-                    // contract does not hold either. `TransactionBroadcast`
-                    // promises the caller that the row is gone, the inputs are
-                    // free, and a rebuild is safe; here the row is still
-                    // tracked and resumable and its inputs are still reserved
-                    // and fenced, so a caller honouring that promise would
-                    // rebuild from other UTXOs and create a SECOND asset lock.
-                    // The concurrent resume may have sent the transaction or
-                    // may still be committed to dispatch. The contract that
-                    // matches what is actually true is the unknown outcome: do
-                    // not retry; the row and its reservation are intact, so
-                    // resume the existing lock.
-                    //
-                    // The price is that the reservation and the fence outlive
-                    // this call: the fence ends on an observed spend, and no
-                    // second cleanup pass exists to reconsider once the
-                    // concurrent resume settles. That is the same price every
-                    // ambiguous outcome already pays, and it is the only side
-                    // that is safe to be wrong on — the row stays tracked and
-                    // resumable, so the value behind it is recovered by a
-                    // later resume rather than lost.
+                    // Without cleanup a definite rejection would falsely promise released
+                    // inputs. Report an unknown outcome and keep the row resumable: a competing
+                    // resume may already have dispatched it.
                     tracing::warn!(
                         %txid,
                         error = %e,
@@ -1408,33 +1350,10 @@ fn asset_lock_child_index(index: u32, name: &str) -> WalletResult<ChildIndex> {
     })
 }
 
-/// Map a key-wallet [`AssetLockError`] to a [`PlatformWalletError`], promoting every coin-selection
-/// shortfall shape to the typed [`PlatformWalletError::AssetLockInsufficientFunds`] so callers get
-/// one structured shortfall contract instead of a string they must pattern-match:
-///
-///   - `BuilderError::InsufficientFunds` / `SelectionError::InsufficientFunds`
-///     carry their own exact `available`/`required` duff amounts — preserved
-///     verbatim.
-///   - `SelectionError::NoUtxosAvailable` — the zero-spendable-candidate case,
-///     the MOST extreme shortfall — carries no amounts, so it would otherwise
-///     fall through to the generic string form while *partial* shortfalls
-///     stayed typed. It maps to `available: 0` against the caller's
-///     `requested` target, keeping the empty candidate set on the same
-///     structured path.
-///
-/// `requested` is the caller's target in duffs. On a drain build the target is the zero
-/// credit-output placeholder (key-wallet rewrites the value to `Σ inputs − fee`), so the mapper
-/// substitutes the drain floor — `minimum_lock_duffs.unwrap_or(0)` — as `required`: an empty
-/// account reports `available: 0` against the configured floor (positive for the shielded flow,
-/// which installs the Type 18 pool-fee floor before building), and 0 only when no floor was
-/// supplied. The floor is additionally enforced downstream by
-/// `broadcast_funded_asset_lock_with_funding` against the built payload.
-///
-/// `BuilderError::FundsAwaitingFinality` is not a shortfall: the coins exist but are not final yet,
-/// so it maps to the typed [`PlatformWalletError::AssetLockFundsAwaitingFinality`] instead.
-///
-/// Every other builder error keeps the pre-existing generic
-/// `AssetLockTransaction` string form.
+/// Preserve exact builder and selection shortfalls as `AssetLockInsufficientFunds`. No candidates
+/// means zero available against the request (the configured floor for a drain, not its zero
+/// placeholder). Unconfirmed funds are `AssetLockFundsAwaitingFinality`, not a shortfall. Other
+/// errors retain the generic `AssetLockTransaction` form.
 fn map_builder_error(e: AssetLockError, requested: u64) -> PlatformWalletError {
     match e {
         AssetLockError::Builder(

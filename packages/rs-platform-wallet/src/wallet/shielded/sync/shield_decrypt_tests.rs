@@ -1,24 +1,19 @@
 //! Round-trip: a Type 15 Shield bundle built by the wallet's own
 //! builder must be trial-decryptable by the same wallet's IVK.
 
-use std::collections::BTreeMap;
+use crate::test_support::prelude::*;
 
 use dash_sdk::platform::shielded::try_decrypt_note;
-use dashcore::Network;
-use dpp::address_funds::{
-    AddressFundsFeeStrategyStep, AddressWitness, OrchardAddress, PlatformAddress,
+use dpp::{
+    address_funds::{AddressFundsFeeStrategyStep, AddressWitness, OrchardAddress},
+    identity::signer::Signer,
+    shielded::builder::build_shield_transition,
+    state_transition::{shield_transition::ShieldTransition, StateTransition},
+    ProtocolError,
 };
-use dpp::identity::signer::Signer;
-use dpp::platform_value::BinaryData;
-use dpp::shielded::builder::build_shield_transition;
-use dpp::state_transition::shield_transition::ShieldTransition;
-use dpp::state_transition::StateTransition;
-use dpp::version::PlatformVersion;
-use dpp::ProtocolError;
 use drive_proof_verifier::types::ShieldedEncryptedNote;
 
-use crate::wallet::shielded::keys::OrchardKeySet;
-use crate::wallet::shielded::prover::CachedOrchardProver;
+use crate::wallet::shielded::{keys::OrchardKeySet, prover::CachedOrchardProver};
 
 /// Fake transparent-side signer: the input witnesses are irrelevant to note encryption (they sign
 /// the transparent inputs, not the Orchard bundle), so a dummy 65-byte signature suffices.

@@ -1,34 +1,32 @@
 //! A wallet's `P2pqkh` addresses in the balance sync, against a model of the chain.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use crate::test_support::prelude::*;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, OnceLock,
+};
 
-use dash_sdk::platform::address_sync::{
-    AddressFunds, AddressProvider, AddressSyncConfig, AddressSyncResult,
+use dash_sdk::{
+    platform::address_sync::{AddressFunds, AddressProvider, AddressSyncConfig, AddressSyncResult},
+    query_types::{AddressInfo, AddressInfos},
 };
-use dash_sdk::query_types::{AddressInfo, AddressInfos};
-use dpp::address_funds::PlatformAddress;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::Network;
 
-use super::lock_order_tests::{stored_state, MNEMONIC};
-use super::p2pqkh::book::{shows_use, P2pqkhPass};
-use super::p2pqkh::scan::{ScanProvider, ScanTag};
-use super::p2pqkh::{
-    derive_p2pqkh_address_from_seed, P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry,
-    P2pqkhAddressHash, DEFAULT_P2PQKH_KEY_TYPE,
+use super::{
+    lock_order_tests::{stored_state, MNEMONIC},
+    p2pqkh::{
+        book::{shows_use, P2pqkhPass},
+        derive_p2pqkh_address_from_seed,
+        scan::{ScanProvider, ScanTag},
+        P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhAddressEntry, P2pqkhAddressHash,
+        DEFAULT_P2PQKH_KEY_TYPE,
+    },
 };
-use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PersistenceError, PlatformAddressBalanceEntry,
-    PlatformAddressChangeSet, PlatformAddressSyncStartState, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
+use crate::{
+    changeset::{
+        PlatformAddressBalanceEntry, PlatformAddressChangeSet, PlatformAddressSyncStartState,
+    },
+    events::EventHandler,
 };
-use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler};
-use crate::wallet::platform_wallet::WalletId;
-use crate::wallet::PlatformWallet;
-use crate::PlatformWalletManager;
 
 type Cursor = (u64, u64, u64);
 
@@ -150,7 +148,7 @@ async fn registered_wallet_and_manager() -> (
     Arc<PlatformWallet>,
     Arc<ModelStore>,
 ) {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let store = Arc::new(ModelStore::default());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
@@ -1252,7 +1250,7 @@ async fn should_record_nothing_of_a_pass_whose_wallet_was_removed() {
         .await;
     drop(guard);
 
-    std::assert_matches!(ended, Err(PlatformWalletError::WalletNotFound(_)));
+    assert_matches!(ended, Err(PlatformWalletError::WalletNotFound(_)));
     assert_eq!(held_by(&wallet).await, before);
     assert_eq!(store.stored(), stored);
     assert!(wallet

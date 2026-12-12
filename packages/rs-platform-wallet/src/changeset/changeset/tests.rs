@@ -1,8 +1,5 @@
 use super::*;
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::identifier;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use key_wallet::bip32::ChildIndex;
+use crate::test_support::prelude::*;
 
 fn contact_account(friend: u8) -> AccountType {
     AccountType::DashpayExternalAccount {
@@ -806,16 +803,7 @@ fn sent_key() -> SentContactRequestKey {
 
 fn sent_entry() -> ContactRequestEntry {
     ContactRequestEntry {
-        request: ContactRequest::new(
-            identifier(1u8),
-            identifier(2u8),
-            0,
-            0,
-            0,
-            vec![0u8; 96],
-            100_000,
-            0,
-        ),
+        request: fixtures::request(identifier(1u8), identifier(2u8), 100_000, 0),
     }
 }
 
@@ -860,16 +848,7 @@ fn contact_merge_incoming_insert_vs_tombstone_last_write_wins() {
         sender_id: identifier(1u8),
     };
     let entry = ContactRequestEntry {
-        request: ContactRequest::new(
-            identifier(1u8),
-            identifier(2u8),
-            0,
-            0,
-            0,
-            vec![0u8; 96],
-            100_000,
-            0,
-        ),
+        request: fixtures::request(identifier(1u8), identifier(2u8), 100_000, 0),
     };
 
     let mut base = ContactChangeSet {
@@ -967,7 +946,7 @@ fn stub_marked_used(
 fn bip44_account_0() -> AccountType {
     AccountType::Standard {
         index: ChildIndex::ZERO,
-        standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
+        standard_account_type: StandardAccountType::BIP44Account,
     }
 }
 

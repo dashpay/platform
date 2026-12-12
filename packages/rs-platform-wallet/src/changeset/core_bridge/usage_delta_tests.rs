@@ -7,19 +7,9 @@
 //! as the event adapter does at runtime.
 
 use super::*;
-use crate::test_support::fixtures;
+use crate::test_support::prelude::*;
 use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
-use key_wallet::account::{AccountType, StandardAccountType};
-use key_wallet::bip32::ChildIndex;
-use key_wallet::test_utils::TestWalletContext;
-use key_wallet::transaction_checking::{BlockInfo, WalletTransactionChecker};
-
-fn bip44_account_0() -> AccountType {
-    AccountType::Standard {
-        index: ChildIndex::ZERO,
-        standard_account_type: StandardAccountType::BIP44Account,
-    }
-}
+use key_wallet::{test_utils::TestWalletContext, transaction_checking::WalletTransactionChecker};
 
 fn in_block(height: u32) -> TransactionContext {
     TransactionContext::InBlock(BlockInfo::new(
@@ -36,7 +26,7 @@ fn foreign_script() -> ScriptBuf {
         0xf8, 0x17, 0x98,
     ];
     let pubkey = dashcore::PublicKey::from_slice(&TEST_PUBKEY_G).unwrap();
-    dashcore::Address::p2pkh(&pubkey, key_wallet::Network::Testnet).script_pubkey()
+    dashcore::Address::p2pkh(&pubkey, Network::Testnet).script_pubkey()
 }
 
 fn spend_to(previous_output: OutPoint, script_pubkey: ScriptBuf, value: u64) -> Transaction {
@@ -81,12 +71,12 @@ async fn receive_output_marks_address_used_and_advances_highest_used() {
         .iter()
         .find(|d| d.info.address == receive_address)
         .unwrap();
-    assert_eq!(entry.account_type, bip44_account_0());
+    assert_eq!(entry.account_type, fixtures::BIP44);
     assert_eq!(entry.pool_type, AddressPoolType::External);
     assert_eq!(entry.info.index, 0);
-    std::assert_matches!(entry.info.state, AddressState::Used);
+    assert_matches!(entry.info.state, AddressState::Used);
 
-    let watermarks = highest.get(&bip44_account_0()).unwrap();
+    let watermarks = highest.get(&fixtures::BIP44).unwrap();
     assert_eq!(watermarks.external, Some(0));
 }
 
@@ -135,7 +125,7 @@ async fn spent_input_address_is_captured_after_utxo_removal() {
         .find(|d| d.info.address == receive_address)
         .unwrap();
     assert_eq!(entry.pool_type, AddressPoolType::External);
-    std::assert_matches!(entry.info.state, AddressState::Used);
+    assert_matches!(entry.info.state, AddressState::Used);
     // The foreign output must NOT resolve to any pool.
     assert!(marked.iter().all(|d| d.info.address != {
         dashcore::Address::from_script(&foreign_script(), key_wallet::Network::Testnet)
@@ -143,7 +133,7 @@ async fn spent_input_address_is_captured_after_utxo_removal() {
     }));
     assert_eq!(
         highest
-            .get(&bip44_account_0())
+            .get(&fixtures::BIP44)
             .expect("account touched via input details")
             .external,
         Some(0)

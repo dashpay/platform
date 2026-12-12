@@ -4,24 +4,22 @@
 //! handle was built for, and for no other. These tests remove a wallet, register it again,
 //! and run each writer through the old handle.
 
-use std::assert_matches;
-use std::collections::BTreeMap;
+use crate::test_support::prelude::*;
 use std::sync::mpsc;
-use std::sync::Arc;
-use std::time::Duration;
 
-use dash_sdk::platform::address_sync::{AddressFunds, AddressProvider, AddressSyncResult};
-use dash_sdk::query_types::{AddressInfo, AddressInfos};
-use key_wallet::mnemonic::Mnemonic;
-
-use super::lock_order_tests::{
-    account_balance, address_at, changeset, entry, funds_at, let_others_run, manager, proof_of,
-    prove, register, seed_of, stored_state, ACCOUNT, MNEMONIC,
+use dash_sdk::{
+    platform::address_sync::{AddressFunds, AddressProvider, AddressSyncResult},
+    query_types::{AddressInfo, AddressInfos},
 };
-use super::provider::PlatformPaymentAddressProvider;
-use super::PlatformAddressTag;
-use crate::error::PlatformWalletError;
-use crate::wallet::PlatformWallet;
+
+use super::{
+    lock_order_tests::{
+        account_balance, address_at, changeset, entry, funds_at, let_others_run, manager, proof_of,
+        prove, register, seed_of, stored_state, ACCOUNT, MNEMONIC,
+    },
+    provider::PlatformPaymentAddressProvider,
+    PlatformAddressTag,
+};
 
 fn tag(wallet: &PlatformWallet, index: u32) -> PlatformAddressTag {
     (wallet.wallet_id(), ACCOUNT, index)
@@ -336,14 +334,14 @@ async fn should_store_no_derived_address_for_a_wallet_that_was_removed() {
 
     let derived = old
         .platform()
-        .derive_p2pqkh_addresses(&seed, dpp::identity::KeyType::SLH_DSA_SHA2_128S)
+        .derive_p2pqkh_addresses(&seed, KeyType::SLH_DSA_SHA2_128S)
         .await;
     assert_matches!(derived, Err(PlatformWalletError::WalletNotFound(_)));
     assert_eq!(store.address_writes(), writes);
 
     let derived = current
         .platform()
-        .derive_p2pqkh_addresses(&seed, dpp::identity::KeyType::SLH_DSA_SHA2_128S)
+        .derive_p2pqkh_addresses(&seed, KeyType::SLH_DSA_SHA2_128S)
         .await
         .unwrap();
     assert!(!derived.is_empty());

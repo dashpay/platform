@@ -646,8 +646,7 @@ fn should_reject_a_secret_of_another_curve_for_every_role() {
             for reference in [&known, &MasternodeKeyReference::default()] {
                 assert_eq!(
                     verify_masternode_key(reference, role, secret),
-                    KeyVerification::DoesNotMatch,
-                    "{role:?} with a secret of another curve"
+                    KeyVerification::DoesNotMatch
                 );
             }
         }
@@ -674,8 +673,7 @@ fn should_never_match_an_ecdsa_secret_that_derives_no_key_id() {
                     role,
                     &secret
                 ),
-                KeyVerification::DoesNotMatch,
-                "{role:?} with a known reference"
+                KeyVerification::DoesNotMatch
             );
             assert_eq!(
                 verify_masternode_key(
@@ -683,8 +681,7 @@ fn should_never_match_an_ecdsa_secret_that_derives_no_key_id() {
                     role,
                     &secret
                 ),
-                KeyVerification::Unverifiable,
-                "{role:?} with an unknown reference"
+                KeyVerification::Unverifiable
             );
         }
     }

@@ -1,24 +1,17 @@
 use super::*;
-use crate::test_support::fixtures;
-use crate::test_support::test_platform_wallet_manager;
-use key_wallet::mnemonic::Mnemonic;
+use crate::test_support::{prelude::*, test_platform_wallet_manager};
 use key_wallet::wallet::balance::WalletCoreBalance;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use std::assert_matches;
-use std::collections::BTreeMap;
 
 use std::sync::OnceLock;
 
 use dash_async::WorkerStatus;
 
-use crate::changeset::flush_ledger::FlushLedgers;
-use crate::changeset::{
-    ClientStartState, FlushLedger, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
-};
-use crate::events::{EventHandler, PlatformEventHandler};
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::store::ShieldedStore;
+use crate::{
+    changeset::{flush_ledger::FlushLedgers, FlushLedger},
+    events::EventHandler,
+};
 
 struct NoopPersister;
 impl PlatformWalletPersistence for NoopPersister {
@@ -93,7 +86,7 @@ async fn should_count_its_backfill_flush_in_the_wallet_ids_flush_ledger() {
 
     let persister = Arc::new(FatalFlushPersister);
     let mgr = PlatformWalletManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         Arc::clone(&persister),
         Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
     );
@@ -187,7 +180,7 @@ async fn should_not_publish_over_a_backfill_record_another_flush_took() {
             for_good,
         });
         let mgr = PlatformWalletManager::new(
-            Arc::new(dash_sdk::Sdk::new_mock()),
+            fixtures::mock_sdk(),
             Arc::clone(&persister),
             Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
         );
@@ -222,7 +215,7 @@ async fn should_not_publish_over_a_backfill_record_another_flush_took() {
 }
 
 fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     Arc::new(PlatformWalletManager::new(
         sdk,
         Arc::new(NoopPersister),
@@ -235,16 +228,13 @@ async fn constructor_wires_spend_observation_into_the_event_fanout() {
     let mgr = make_manager();
 
     let (wallet_manager, wallet_id, generation, _signer) =
-        crate::test_support::funded_wallet_manager(
-            key_wallet::account::account_type::StandardAccountType::BIP44Account,
-        )
-        .await;
+        crate::test_support::funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let spv = Arc::new(SpvRuntime::new(
         Arc::clone(&wallet_manager),
         Arc::new(PlatformEventManager::new(Vec::new())),
     ));
     let wallet = Arc::new(PlatformWallet::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         wallet_id,
         wallet_manager,
         Arc::clone(&generation),
@@ -255,7 +245,7 @@ async fn constructor_wires_spend_observation_into_the_event_fanout() {
         crate::changeset::DurableCursors::default(),
     ));
     mgr.wallets.rcu(|wallets| {
-        let mut next = std::collections::BTreeMap::clone(wallets);
+        let mut next = BTreeMap::clone(wallets);
         next.insert(wallet_id, Arc::clone(&wallet));
         next
     });
@@ -303,11 +293,7 @@ async fn shutdown_joins_started_coordinators_and_is_idempotent() {
         WalletWorker::ShieldedSync,
         WalletWorker::StateTransitionWatch,
     ] {
-        assert_eq!(
-            report.per_worker.get(&worker),
-            Some(&WorkerStatus::Ok),
-            "{worker:?} must join cleanly"
-        );
+        assert_eq!(report.per_worker.get(&worker), Some(&WorkerStatus::Ok));
     }
     for worker in [
         WalletWorker::Spv,
@@ -339,7 +325,7 @@ async fn a_joined_shutdown_commits_the_watermarks_a_live_manager_buffered() {
     let persister = Arc::new(WatermarkPersister {
         highest_synced_height: Arc::clone(&highest_synced_height),
     });
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let manager = PlatformWalletManager::new(
         sdk,
         persister,
@@ -349,7 +335,7 @@ async fn a_joined_shutdown_commits_the_watermarks_a_live_manager_buffered() {
     let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
     let wallet_id = manager
         .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
+            Network::Testnet,
             &seed,
             WalletAccountCreationOptions::Default,
             Some(0),
@@ -368,8 +354,7 @@ async fn a_joined_shutdown_commits_the_watermarks_a_live_manager_buffered() {
     let report = manager.shutdown().await;
     assert_eq!(
         report.per_worker.get(&WalletWorker::EventAdapter),
-        Some(&WorkerStatus::Ok),
-        "the adapter must have been joined, not timed out: {report:?}"
+        Some(&WorkerStatus::Ok)
     );
     assert_eq!(
         highest_synced_height.load(std::sync::atomic::Ordering::SeqCst),
@@ -392,8 +377,7 @@ async fn reset_platform_address_state_fails_closed_on_a_wedged_pass() {
     .unwrap_err();
     assert_matches!(
         error,
-        crate::error::PlatformWalletError::ShutdownIncomplete(_),
-        "expected ShutdownIncomplete so the FFI surfaces the typed code, got {error:?}"
+        crate::error::PlatformWalletError::ShutdownIncomplete(_)
     );
 
     assert!(!mgr.registry.is_clearing(WalletWorker::PlatformAddressSync));
@@ -666,7 +650,7 @@ async fn dropping_the_manager_does_not_abort_the_adapter_task() {
     drop(manager);
 
     release_tx.send(()).unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), done_rx)
+    tokio::time::timeout(Duration::from_secs(5), done_rx)
         .await
         .unwrap()
         .unwrap();
@@ -681,7 +665,7 @@ async fn should_report_an_incomplete_reset_for_a_wallet_whose_registration_is_no
     let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
     let register = || {
         manager.create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
+            Network::Testnet,
             &seed,
             WalletAccountCreationOptions::Default,
             Some(0),
@@ -689,7 +673,7 @@ async fn should_report_an_incomplete_reset_for_a_wallet_whose_registration_is_no
     };
     let publish = |wallet: &Arc<PlatformWallet>| {
         manager.wallets.rcu(|wallets| {
-            let mut next = std::collections::BTreeMap::clone(wallets);
+            let mut next = BTreeMap::clone(wallets);
             next.insert(wallet.wallet_id(), Arc::clone(wallet));
             next
         });

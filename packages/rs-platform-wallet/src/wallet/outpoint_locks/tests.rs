@@ -1,29 +1,20 @@
-use crate::test_support::fixtures::FixtureWallets;
-use std::assert_matches;
-use std::sync::{Arc, Mutex};
+use crate::test_support::prelude::*;
+use std::sync::Mutex;
 
 use crate::wallet::core::core_transaction_builder;
-use dashcore::{BlockHash, Network, TxOut};
-use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
-use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
-use key_wallet::wallet::Wallet;
+use dashcore::{BlockHash, TxOut};
+use key_wallet::{
+    managed_account::transaction_record::{TransactionDirection, TransactionRecord},
+    transaction_checking::TransactionType,
+    wallet::{managed_wallet_info::coin_selection::SelectionStrategy, Wallet},
+};
 
 use super::*;
-use crate::changeset::{
-    ClientStartState, PersistenceCapabilities, PersistenceError, PersistenceErrorKind,
-    PlatformWalletPersistence,
-};
 use crate::test_support::{
     coin_worth, funded_wallet_manager_with_outputs, masternode_registration,
     DurabilityTestPersister, FlushAnswer, NoopTestEventHandler, WalletSigner,
     MASTERNODE_COLLATERAL_DUFFS,
 };
-use crate::wallet::platform_wallet::WalletId;
 
 const DASH: u64 = 100_000_000;
 
@@ -80,11 +71,11 @@ fn should_name_the_registrations_own_output_for_a_null_collateral_txid() {
 async fn wallet_on(
     persister: Arc<DurabilityTestPersister>,
 ) -> (
-    Arc<crate::PlatformWalletManager<DurabilityTestPersister>>,
+    Arc<PlatformWalletManager<DurabilityTestPersister>>,
     Arc<PlatformWallet>,
 ) {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
-    let manager = Arc::new(crate::PlatformWalletManager::new(
+    let sdk = fixtures::mock_sdk();
+    let manager = Arc::new(PlatformWalletManager::new(
         sdk,
         persister,
         Arc::new(NoopTestEventHandler) as _,
@@ -179,8 +170,8 @@ async fn should_store_the_lock_again_after_a_failed_flush() {
 #[tokio::test]
 async fn should_persist_explicit_unlock_and_lock_and_spend_the_collateral_only_while_unlocked() {
     let persister = Arc::new(LockRecordingPersister::default());
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
-    let manager = Arc::new(crate::PlatformWalletManager::new(
+    let sdk = fixtures::mock_sdk();
+    let manager = Arc::new(PlatformWalletManager::new(
         sdk,
         Arc::clone(&persister),
         Arc::new(NoopTestEventHandler) as _,
@@ -265,11 +256,7 @@ async fn should_persist_explicit_unlock_and_lock_and_spend_the_collateral_only_w
         )
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::CorePooledInsufficientFunds { .. },
-        "expected a funding shortfall, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::CorePooledInsufficientFunds { .. });
 }
 
 async fn wallet_with_restored_registration(
@@ -464,8 +451,8 @@ async fn should_leave_an_arriving_coin_spendable_when_no_tracked_masternode_name
 #[tokio::test]
 async fn should_not_reach_the_locks_of_a_wallet_created_again_under_the_same_id() {
     let persister = Arc::new(LockRecordingPersister::default());
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
-    let manager = Arc::new(crate::PlatformWalletManager::new(
+    let sdk = fixtures::mock_sdk();
+    let manager = Arc::new(PlatformWalletManager::new(
         sdk,
         Arc::clone(&persister),
         Arc::new(NoopTestEventHandler) as _,

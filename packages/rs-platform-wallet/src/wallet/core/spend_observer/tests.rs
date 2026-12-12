@@ -2,19 +2,15 @@
 //! which outpoints they yield. That decision IS the fence's release
 //! condition, so it is pinned here rather than only exercised end to end.
 
-use crate::test_support::fixtures;
+use crate::test_support::prelude::*;
 use dashcore::{
-    Address as DashAddress, BlockHash, Network, OutPoint, ScriptBuf, Transaction, TxIn, Txid,
-    Witness,
+    Address as DashAddress, BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, Txid, Witness,
 };
-use key_wallet::account::{AccountType, StandardAccountType};
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::transaction_record::{
-    InputDetail, TransactionDirection, TransactionRecord,
+use key_wallet::{
+    managed_account::transaction_record::{InputDetail, TransactionDirection, TransactionRecord},
+    transaction_checking::transaction_router::TransactionType,
+    WalletCoreBalance,
 };
-use key_wallet::transaction_checking::transaction_router::TransactionType;
-use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-use key_wallet::WalletCoreBalance;
 
 use super::*;
 
@@ -46,10 +42,7 @@ fn spending(outpoints: &[OutPoint]) -> Transaction {
 fn record_claiming(tx: &Transaction, ours: &[u32]) -> TransactionRecord {
     TransactionRecord::new(
         tx.clone(),
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        fixtures::BIP44,
         TransactionContext::InBlock(BlockInfo::new(
             1_000,
             BlockHash::from_slice(&[4u8; 32]).unwrap(),
@@ -74,7 +67,7 @@ fn detected(record: TransactionRecord) -> WalletEvent {
         wallet_id: WALLET_ID,
         record: Box::new(record),
         balance: WalletCoreBalance::default(),
-        account_balances: std::collections::BTreeMap::new(),
+        account_balances: BTreeMap::new(),
         addresses_derived: Vec::new(),
         locked_outpoints: Vec::new(),
     }
@@ -89,7 +82,7 @@ fn block_processed(inserted: Vec<TransactionRecord>) -> WalletEvent {
         updated: Vec::new(),
         matured: Vec::new(),
         balance: WalletCoreBalance::default(),
-        account_balances: std::collections::BTreeMap::new(),
+        account_balances: BTreeMap::new(),
         addresses_derived: Vec::new(),
         locked_outpoints: Vec::new(),
     }
@@ -158,7 +151,7 @@ fn should_report_no_spend_for_a_chain_truncation() {
         unconfirmed_txids: Vec::new(),
         restored_outpoints: vec![outpoint(1), outpoint(2)],
         balance: WalletCoreBalance::default(),
-        account_balances: std::collections::BTreeMap::new(),
+        account_balances: BTreeMap::new(),
     };
 
     assert!(observed_spends(&event).is_empty());

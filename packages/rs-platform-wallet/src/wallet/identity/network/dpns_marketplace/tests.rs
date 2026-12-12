@@ -1,25 +1,18 @@
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::identifier;
-use crate::test_support::fixtures::FixtureWallets;
-use std::assert_matches;
+use crate::test_support::prelude::*;
 use std::sync::atomic::Ordering;
 mod give_up;
-use crate::test_support::noop_persistence;
-use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::CoreWallet;
+use crate::{wallet::asset_lock::manager::AssetLockManager, CoreWallet};
 use tokio::sync::Notify;
 
 use super::super::signing_key::tests::{identity, lock_checking_signer, KeyFilter};
 use super::*;
-use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
-use crate::wallet::core::WalletGeneration;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::identity::accessors::IdentitySettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
-use dpp::identity::KeyType;
-use dpp::identity::Purpose;
-use dpp::identity::SecurityLevel;
+use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, wallet::core::WalletGeneration};
+use dpp::{
+    data_contract::accessors::v0::DataContractV0Getters,
+    identity::{
+        accessors::IdentitySettersV0, identity_public_key::contract_bounds::ContractBounds,
+    },
+};
 
 fn name_state_entry(
     document_id: Identifier,
@@ -118,10 +111,6 @@ fn departure_attribution_ignores_later_multi_hop_owner() {
     );
     assert_eq!(direct_departure_candidate(later_transfer, &seller), None);
 }
-
-use crate::changeset::{PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence};
-use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::WalletId;
 
 const MIRROR_WALLET_ID: WalletId = [0x7A; 32];
 const DEPARTED_LABEL: &str = "Alice";
@@ -455,10 +444,7 @@ fn departed_document_id_does_not_return_another_identitys_row() {
 
 #[test]
 fn departed_document_id_is_none_when_the_backend_does_not_index_dpns_rows() {
-    let persister = WalletPersister::new(
-        MIRROR_WALLET_ID,
-        Arc::new(crate::wallet::persister::NoPlatformPersistence),
-    );
+    let persister = WalletPersister::new(MIRROR_WALLET_ID, Arc::new(NoPlatformPersistence));
     assert_eq!(
         previous_document_id_for(
             &persister,
@@ -1058,7 +1044,7 @@ async fn sync_pass_resolves_a_departure_whose_label_was_already_pruned() {
 }
 
 fn mirror_backed_identity_wallet(mirror: Arc<MirrorPersister>) -> IdentityWallet {
-    mirror_backed_identity_wallet_with_sdk(mirror, Arc::new(dash_sdk::Sdk::new_mock()))
+    mirror_backed_identity_wallet_with_sdk(mirror, fixtures::mock_sdk())
 }
 
 async fn sdk_with_absent_dpns_domain(label: &str) -> Arc<dash_sdk::Sdk> {
@@ -1077,12 +1063,12 @@ async fn mock_sdk_answering_dpns_domain_query(
     documents: dash_sdk::query_types::Documents,
 ) -> dash_sdk::Sdk {
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(dpp::version::PlatformVersion::latest())
+        .with_version(PlatformVersion::latest())
         .build()
         .unwrap();
     let contract = dpp::system_data_contracts::load_system_data_contract(
         dpp::data_contracts::SystemDataContract::DPNS,
-        dpp::version::PlatformVersion::latest(),
+        PlatformVersion::latest(),
     )
     .unwrap();
     sdk.mock()
@@ -1113,7 +1099,7 @@ async fn sdk_with_dpns_domain_history(
     let mut sdk = mock_sdk_answering_dpns_domain_query(label, documents).await;
     let history_contract = dpp::system_data_contracts::load_system_data_contract(
         dpp::data_contracts::SystemDataContract::DocumentHistory,
-        dpp::version::PlatformVersion::latest(),
+        PlatformVersion::latest(),
     )
     .expect("bundled Document History contract");
     sdk.mock()
@@ -1166,12 +1152,12 @@ async fn sdk_for_departed_identity_sync(
     label: &str,
 ) -> Arc<dash_sdk::Sdk> {
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(dpp::version::PlatformVersion::latest())
+        .with_version(PlatformVersion::latest())
         .build()
         .unwrap();
     let contract = dpp::system_data_contracts::load_system_data_contract(
         dpp::data_contracts::SystemDataContract::DPNS,
-        dpp::version::PlatformVersion::latest(),
+        PlatformVersion::latest(),
     )
     .unwrap();
     sdk.mock()
@@ -1228,8 +1214,7 @@ fn mirror_backed_identity_wallet_with_sdk(
     use key_wallet_manager::WalletManager;
     use tokio::sync::RwLock;
 
-    let mut wm =
-        WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(Network::Testnet);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm
         .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
         .unwrap();
@@ -1311,7 +1296,7 @@ async fn trade_writes_skip_a_key_bound_to_another_contract() {
         .unwrap();
     let contract = dpp::system_data_contracts::load_system_data_contract(
         dpp::data_contracts::SystemDataContract::DPNS,
-        dpp::version::PlatformVersion::latest(),
+        PlatformVersion::latest(),
     )
     .unwrap();
 
@@ -1438,7 +1423,7 @@ async fn should_preserve_unavailable_signer_when_setting_dpns_price() {
     let mut sdk = mock_sdk_answering_dpns_domain_query(DEPARTED_LABEL, documents).await;
     let contract = dpp::system_data_contracts::load_system_data_contract(
         dpp::data_contracts::SystemDataContract::DPNS,
-        dpp::version::PlatformVersion::latest(),
+        PlatformVersion::latest(),
     )
     .unwrap();
     sdk.mock()
@@ -1476,8 +1461,7 @@ async fn should_preserve_unavailable_signer_when_setting_dpns_price() {
         .unwrap_err();
     assert_matches!(error,
             PlatformWalletError::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(ref message)))
-                if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX),
-        "expected signer-unavailable error, got {error:?}");
+                if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
 }
 
 #[test]
@@ -1574,9 +1558,7 @@ async fn purchase_dpns_name_lets_a_matching_non_zero_price_past_the_guard() {
         .await
         .unwrap_err();
 
-    assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == purchaser,
-        "a matching non-zero price must pass the price pre-flight and fail at the \
-         credit check: {error:?}");
+    assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == purchaser);
 }
 
 #[tokio::test]
@@ -1667,7 +1649,7 @@ impl dash_sdk::platform::ContextProvider for DpnsContractProvider {
     fn get_data_contract(
         &self,
         id: &Identifier,
-        _platform_version: &dpp::version::PlatformVersion,
+        _platform_version: &PlatformVersion,
     ) -> Result<Option<Arc<DataContract>>, dash_sdk::error::ContextProviderError> {
         Ok((*id == self.0.id()).then(|| Arc::clone(&self.0)))
     }
@@ -1701,14 +1683,14 @@ impl dash_sdk::platform::ContextProvider for DpnsContractProvider {
 }
 
 async fn sdk_answering_username_pages(
-    version: &'static dpp::version::PlatformVersion,
+    version: &'static PlatformVersion,
     identity_id: Identifier,
     page_sizes: &[u32],
 ) -> Arc<dash_sdk::Sdk> {
     let contract = Arc::new(
         dpp::system_data_contracts::load_system_data_contract(
             dpp::data_contracts::SystemDataContract::DPNS,
-            dpp::version::PlatformVersion::latest(),
+            PlatformVersion::latest(),
         )
         .unwrap(),
     );
@@ -1805,12 +1787,8 @@ fn username_labels(range: std::ops::Range<u32>) -> Vec<String> {
 async fn sync_dpns_names_replaces_a_watched_list_after_a_short_page() {
     let limit = DPNS_USERNAMES_PAGE_LIMIT;
     let identity_id = Identifier::from(WATCHED_IDENTITY);
-    let sdk = sdk_answering_username_pages(
-        dpp::version::PlatformVersion::latest(),
-        identity_id,
-        &[limit, 1],
-    )
-    .await;
+    let sdk =
+        sdk_answering_username_pages(PlatformVersion::latest(), identity_id, &[limit, 1]).await;
     let first = fetched_username(0).0;
     let (wallet, mirror, identity_id) =
         wallet_watching_identity_with(sdk, &["departed", &first]).await;
@@ -1831,7 +1809,7 @@ async fn sync_dpns_names_only_grows_a_watched_list_when_the_page_budget_runs_out
     let max_pages = DPNS_USERNAMES_MAX_PAGES as u32;
     let identity_id = Identifier::from(WATCHED_IDENTITY);
     let sdk = sdk_answering_username_pages(
-        dpp::version::PlatformVersion::latest(),
+        PlatformVersion::latest(),
         identity_id,
         &vec![limit; max_pages as usize],
     )
@@ -1858,7 +1836,7 @@ async fn sync_dpns_names_only_grows_a_watched_list_when_the_page_budget_runs_out
 #[tokio::test]
 async fn sync_dpns_names_only_grows_a_watched_list_after_a_full_page_on_the_v0_lowering() {
     let limit = DPNS_USERNAMES_PAGE_LIMIT;
-    let v13 = dpp::version::PlatformVersion::get(13).unwrap();
+    let v13 = PlatformVersion::get(13).unwrap();
     let identity_id = Identifier::from(WATCHED_IDENTITY);
     let sdk = sdk_answering_username_pages(v13, identity_id, &[limit]).await;
     let (wallet, _mirror, identity_id) = wallet_watching_identity_with(sdk, &["kept"]).await;
@@ -1874,9 +1852,7 @@ async fn sync_dpns_names_only_grows_a_watched_list_after_a_full_page_on_the_v0_l
 #[tokio::test]
 async fn refresh_dpns_names_replaces_a_watched_list_after_a_complete_fetch() {
     let identity_id = Identifier::from(WATCHED_IDENTITY);
-    let sdk =
-        sdk_answering_username_pages(dpp::version::PlatformVersion::latest(), identity_id, &[2])
-            .await;
+    let sdk = sdk_answering_username_pages(PlatformVersion::latest(), identity_id, &[2]).await;
     let first = fetched_username(0).0;
     let (wallet, mirror, identity_id) =
         wallet_watching_identity_with(sdk, &["departed", &first]).await;

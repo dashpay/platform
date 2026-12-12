@@ -1,9 +1,14 @@
 use super::*;
-use dash_sdk::dpp::data_contract::TokenConfiguration;
-use dash_sdk::dpp::prelude::{DataContract, Identifier};
-use dash_sdk::dpp::version::PlatformVersion;
-use dash_sdk::error::ContextProviderError;
-use dash_sdk::platform::QuorumKeySource;
+use crate::test_support::fixtures;
+use dash_sdk::{
+    dpp::{
+        data_contract::TokenConfiguration,
+        prelude::{DataContract, Identifier},
+        version::PlatformVersion,
+    },
+    error::ContextProviderError,
+    platform::QuorumKeySource,
+};
 use std::sync::atomic::Ordering;
 
 fn set(bytes: &[u8]) -> Arc<HashSet<[u8; 32]>> {
@@ -12,8 +17,8 @@ fn set(bytes: &[u8]) -> Arc<HashSet<[u8; 32]>> {
 
 #[test]
 fn should_reject_a_cache_proved_by_another_sdk() {
-    let first = Arc::new(dash_sdk::Sdk::new_mock());
-    let other = Arc::new(dash_sdk::Sdk::new_mock());
+    let first = fixtures::mock_sdk();
+    let other = fixtures::mock_sdk();
     let cache = RecordedAnchorCache::new();
     assert!(cache.for_sdk(&first).is_some());
     cache.insert(set(&[1]), cache.stamp(), 10, 100);

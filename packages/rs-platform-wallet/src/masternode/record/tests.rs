@@ -1,8 +1,10 @@
 use super::*;
 use crate::test_support::fixtures;
-use dashcore::blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload;
-use dashcore::sml::masternode_list_entry::net_info::{Bip155Network, NetInfoEntry};
-use dashcore::transaction::TransactionPayload;
+use dashcore::{
+    blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload,
+    sml::masternode_list_entry::net_info::{Bip155Network, NetInfoEntry},
+    transaction::TransactionPayload,
+};
 
 #[test]
 fn provider_registration_payload_fields_extracted() {

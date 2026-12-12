@@ -1,11 +1,8 @@
 use super::super::identity_handle::derive_identity_auth_key_hash_from_master;
 use super::*;
-use crate::test_support::fixtures;
-use dash_sdk::platform::identity_keys::master_key_types;
-use dash_sdk::platform::proto::ResponseMetadata;
+use crate::test_support::prelude::*;
+use dash_sdk::platform::{identity_keys::master_key_types, proto::ResponseMetadata};
 use key_wallet::bip32::ExtendedPrivKey;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 
 const TEST_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -49,8 +46,7 @@ fn should_look_an_index_up_by_the_sdks_hashes_with_the_wallets_secp256k1_one() {
         assert_eq!(
             hashes[1].hash,
             derive_identity_auth_key_hash_from_master(&master, network, 3, MASTER_KEY_INDEX)
-                .unwrap(),
-            "{network}"
+                .unwrap()
         );
     }
 }

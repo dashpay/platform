@@ -9,17 +9,20 @@
 //! event adapter does.
 
 use super::*;
-use crate::test_support::fixtures;
-use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
-use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
-use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::managed_account::transaction_record::{InputDetail, TransactionDirection};
-use key_wallet::test_utils::TestWalletContext;
-use key_wallet::transaction_checking::{BlockInfo, WalletTransactionChecker};
-use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-use key_wallet::{Wallet, WalletCoreBalance};
+use crate::test_support::prelude::*;
+use dashcore::{
+    blockdata::transaction::special_transaction::{
+        asset_lock::AssetLockPayload, TransactionPayload,
+    },
+    BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness,
+};
+use key_wallet::{
+    managed_account::transaction_record::{InputDetail, TransactionDirection},
+    test_utils::TestWalletContext,
+    transaction_checking::WalletTransactionChecker,
+    wallet::managed_wallet_info::ManagedWalletInfo,
+    Wallet, WalletCoreBalance,
+};
 
 const FUNDING: u64 = 1_750_000;
 const FEE: u64 = 229;
@@ -184,7 +187,7 @@ async fn project_block(
     updated: Vec<TransactionRecord>,
 ) -> TransactionRecord {
     let info = PlatformWalletInfo::fixture(managed_wallet);
-    let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(wallet, info).unwrap();
     let manager = Arc::new(RwLock::new(wm));
     let cs = build_core_changeset(

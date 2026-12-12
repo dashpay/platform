@@ -1,15 +1,10 @@
-use crate::test_support::noop_persistence;
+use crate::test_support::prelude::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
 
 use dash_async::WorkerStatus;
 
 use super::*;
-use crate::changeset::{PersistenceError, PersistenceErrorKind};
-use crate::events::PlatformEventHandler;
-use crate::manager::WalletWorker;
-use crate::test_support::NoopTestEventHandler;
-use key_wallet::bip32::ChildIndex;
+use crate::{manager::WalletWorker, test_support::NoopTestEventHandler};
 
 const MANAGER_PERSISTER_HOLDERS: usize = 3;
 
@@ -62,7 +57,7 @@ impl PlatformWalletPersistence for FatalOnceLoadPersister {
 fn make_manager<P: PlatformWalletPersistence + 'static>(
     persister: Arc<P>,
 ) -> PlatformWalletManager<P> {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     PlatformWalletManager::new(sdk, persister, handler)
 }
@@ -107,11 +102,7 @@ async fn manager_stays_usable_after_a_failed_load() {
     let manager = make_manager(Arc::new(FatalOnceLoadPersister::default()));
 
     let err = manager.load_from_persistor().await.unwrap_err();
-    std::assert_matches!(
-        err,
-        PlatformWalletError::PersisterLoad(_),
-        "load failure must surface as the typed PersisterLoad variant, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::PersisterLoad(_));
 
     manager.load_from_persistor().await.unwrap();
 
@@ -120,9 +111,7 @@ async fn manager_stays_usable_after_a_failed_load() {
     let report = manager.shutdown().await;
     assert_eq!(
         report.per_worker.get(&WalletWorker::EventAdapter),
-        Some(&WorkerStatus::Ok),
-        "the wallet-event adapter must still have been running for \
-         shutdown to join it: {report:?}"
+        Some(&WorkerStatus::Ok)
     );
 }
 
@@ -137,11 +126,7 @@ async fn failed_load_releases_persister_for_reconstruct() {
     let manager = make_manager(persister);
 
     let err = manager.load_from_persistor().await.unwrap_err();
-    std::assert_matches!(
-        err,
-        PlatformWalletError::PersisterLoad(_),
-        "load failure must surface as the typed PersisterLoad variant, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::PersisterLoad(_));
     assert_eq!(Arc::strong_count(&probe), MANAGER_PERSISTER_HOLDERS + 1);
 
     drop(manager);
@@ -176,9 +161,9 @@ fn restored_address_validation_catches_a_row_another_xpub_derived() {
             user_identity_id: [0xAA; 32],
             friend_identity_id: [0x01; 32],
         },
-        network: dashcore::Network::Testnet,
+        network: Network::Testnet,
         account_xpub: ExtendedPubKey::from_priv(
-            &ExtendedPrivKey::new_master(dashcore::Network::Testnet, &[seed; 32]).unwrap(),
+            &ExtendedPrivKey::new_master(Network::Testnet, &[seed; 32]).unwrap(),
         ),
         is_watch_only: true,
     };

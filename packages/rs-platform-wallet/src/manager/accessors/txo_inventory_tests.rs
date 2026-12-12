@@ -3,27 +3,19 @@
 //! `ManagedWalletInfo` through `check_core_transaction` in the exact
 //! arrival orders that produce each classification.
 
-use crate::test_support::fixtures;
+use crate::test_support::prelude::*;
 use key_wallet::transaction_checking::WalletTransactionChecker;
 
 use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
-use key_wallet::account::{AccountType, StandardAccountType};
-use key_wallet::bip32::ChildIndex;
 use key_wallet::test_utils::TestWalletContext;
-use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-use key_wallet_manager::WalletManager;
 
 use super::{
     classify_outpoints, wallet_utxos_page, OutpointClass, OutpointOwnershipQuery,
     WALLET_UTXO_PAGE_MAX,
 };
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 pub(crate) fn bip44_account_0() -> AccountType {
-    AccountType::Standard {
-        index: ChildIndex::ZERO,
-        standard_account_type: StandardAccountType::BIP44Account,
-    }
+    fixtures::BIP44
 }
 
 pub(crate) fn in_block(height: u32) -> TransactionContext {
@@ -77,14 +69,14 @@ fn foreign_script() -> ScriptBuf {
         0xf8, 0x17, 0x98,
     ];
     let pubkey = dashcore::PublicKey::from_slice(&TEST_PUBKEY_G).unwrap();
-    dashcore::Address::p2pkh(&pubkey, key_wallet::Network::Testnet).script_pubkey()
+    dashcore::Address::p2pkh(&pubkey, Network::Testnet).script_pubkey()
 }
 
 pub(crate) fn manager_with(
     ctx: TestWalletContext,
 ) -> (WalletManager<PlatformWalletInfo>, WalletId) {
     let info = PlatformWalletInfo::fixture(ctx.managed_wallet);
-    let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).unwrap();
     (wm, wallet_id)
 }

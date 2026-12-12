@@ -3,28 +3,27 @@
 //! and a pass whose snapshot a concurrent writer invalidated must abandon
 //! its commit rather than write over that change.
 
-use crate::test_support::fixtures;
-use std::collections::BTreeSet;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use crate::test_support::prelude::*;
+use std::time::Instant;
 
 use dash_sdk::platform::shielded::notes_sync::types::{DecryptedNote, ShieldedChunkBatch};
 use drive_proof_verifier::types::ShieldedEncryptedNote;
-use futures::channel::mpsc;
-use futures::StreamExt;
+use futures::{channel::mpsc, StreamExt};
 use grovedb_commitment_tree::{ExtractedNoteCommitment, Note, NoteValue, RandomSeed, Rho};
-use rand::rngs::StdRng;
-use rand::{RngCore, SeedableRng};
-use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
-use tokio::task::JoinHandle;
+use rand::{rngs::StdRng, RngCore, SeedableRng};
+use tokio::{
+    sync::{RwLock, RwLockReadGuard, RwLockWriteGuard},
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::{sync_notes_from_stream, NoteSyncOutcome, StoreEpoch};
-use crate::error::PlatformWalletError;
-use crate::wallet::shielded::coordinator::ShieldedTreeProgressCallback;
-use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::OrchardKeySet;
-use crate::wallet::shielded::store::{ShieldedNote, ShieldedStore, SubwalletId};
+use crate::wallet::shielded::{
+    coordinator::ShieldedTreeProgressCallback,
+    file_store::FileBackedShieldedStore,
+    keys::OrchardKeySet,
+    store::{ShieldedNote, ShieldedStore, SubwalletId},
+};
 
 const STREAM_STALL: Duration = Duration::from_millis(1500);
 const LOCK_WAIT_BOUND: Duration = Duration::from_millis(250);
@@ -46,7 +45,7 @@ async fn mid_pass_read(store: &Store) -> RwLockReadGuard<'_, FileBackedShieldedS
 }
 
 type BatchSender = mpsc::UnboundedSender<Result<ShieldedChunkBatch, dash_sdk::Error>>;
-type PassHandle = JoinHandle<Result<NoteSyncOutcome, PlatformWalletError>>;
+type PassHandle = JoinHandle<WalletResult<NoteSyncOutcome>>;
 
 const WALLET: [u8; 32] = [0x5A; 32];
 
@@ -159,19 +158,11 @@ fn expect_completed(outcome: NoteSyncOutcome) -> super::MultiSyncNotesResult {
 }
 
 fn expect_cancelled(outcome: NoteSyncOutcome) {
-    std::assert_matches!(
-        outcome,
-        NoteSyncOutcome::Cancelled,
-        "pass should have been cancelled, got {outcome:?}"
-    );
+    assert_matches!(outcome, NoteSyncOutcome::Cancelled);
 }
 
 fn expect_superseded(outcome: NoteSyncOutcome) {
-    std::assert_matches!(
-        outcome,
-        NoteSyncOutcome::Superseded,
-        "pass should have been superseded, got {outcome:?}"
-    );
+    assert_matches!(outcome, NoteSyncOutcome::Superseded);
 }
 
 #[tokio::test]

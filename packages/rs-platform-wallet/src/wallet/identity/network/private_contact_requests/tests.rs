@@ -1,39 +1,22 @@
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::identifier;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::mock_testnet;
-use dash_sdk::query_types::Documents;
-use dash_sdk::query_types::IdentityContractNonceFetcher;
-use key_wallet::bip32::ChildIndex;
-use std::assert_matches;
-use std::future::Future;
-fn source_of<T>(result: &Result<T, PlatformWalletError>) -> Result<&T, &PlatformWalletError> {
-    result
-        .as_ref()
-        .map_err(PlatformWalletError::dispatched_source)
-}
-
-use super::super::contact_info::contact_info_docs_query;
-use super::super::contact_requests::sent_contact_request_query;
-use super::super::contact_shielded_address::test_hooks::give_every_contact;
-use super::*;
-use crate::changeset::{
-    ClientStartState, ClientWalletStartState, IdentityManagerStartState, PersistenceCapabilities,
-    PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
+use super::super::{
+    contact_info::contact_info_docs_query, contact_requests::sent_contact_request_query,
+    contact_shielded_address::test_hooks::give_every_contact,
 };
-use crate::test_support::noop_persistence;
+use super::*;
+use crate::changeset::{ClientWalletStartState, IdentityManagerStartState};
+use crate::test_support::prelude::*;
+use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
+use std::future::Future;
 
-use crate::test_support::NoopTestEventHandler as NoopEventHandler;
-use crate::wallet::identity::network::contacts::RegisterExternalError;
 #[cfg(feature = "shielded")]
 use crate::wallet::identity::network::derive_ecdsa_identity_auth_keypair_from_master;
-use crate::wallet::identity::network::identity_auth_derivation_path_for_type;
-use crate::wallet::identity::network::SeedCryptoProvider;
 #[cfg(feature = "shielded")]
 use crate::wallet::identity::network::MASTER_KEY_INDEX;
+use crate::wallet::identity::network::{
+    identity_auth_derivation_path_for_type, SeedCryptoProvider,
+};
 #[cfg(feature = "shielded")]
 use crate::wallet::persister::NotDurable;
-use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::coordinator::{
     heightless_tree_bounds, private_payment_journal_snapshot, HeightlessAnchorEvidence,
@@ -48,42 +31,47 @@ use crate::wallet::shielded::{
     shielded_identity_account_index, FileBackedShieldedStore, NetworkShieldedCoordinator,
     PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore, SubwalletId,
 };
-use crate::PlatformWalletManager;
-use dash_sdk::error::ContextProviderError;
-use dash_sdk::platform::private_document_entries::{
-    PrivateDocumentEntriesQuery, PrivateDocumentEntry,
+use crate::{
+    test_support::NoopTestEventHandler as NoopEventHandler,
+    wallet::identity::network::contacts::RegisterExternalError,
 };
-use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
-use dash_sdk::platform::ContextProvider;
-use dpp::address_funds::AddressWitness;
-use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
-use dpp::data_contract::{DataContract, TokenConfiguration};
-use dpp::document::{Document, DocumentV0};
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::{IdentityPublicKey, SecurityLevel};
-use dpp::platform_value::Value;
-use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::state_transition::StateTransition;
-use dpp::version::PlatformVersion;
-use dpp::ProtocolError;
-use key_wallet::account::account_collection::DashpayAccountKey;
-use key_wallet::bip32::DerivationPath;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
+use dash_sdk::{
+    error::ContextProviderError,
+    platform::{
+        private_document_entries::{PrivateDocumentEntriesQuery, PrivateDocumentEntry},
+        private_document_scan::PrivateDocumentScan,
+        ContextProvider,
+    },
+};
+use dpp::{
+    address_funds::AddressWitness,
+    dashcore::crypto::ecdsa::EcdsaSecretKey,
+    data_contract::{DataContract, TokenConfiguration},
+    document::{Document, DocumentV0},
+    identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0,
+    platform_value::Value,
+    state_transition::{batch_transition::BatchTransition, StateTransition},
+    ProtocolError,
+};
+use key_wallet::{account::account_collection::DashpayAccountKey, bip32::DerivationPath};
 use platform_encryption::{
     account_reference_version, decrypt_account_label, decrypt_extended_public_key,
 };
 use secp256k1::SecretKey;
 #[cfg(feature = "shielded")]
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Mutex,
+};
 #[cfg(feature = "shielded")]
 use tokio_util::sync::CancellationToken;
+
+fn source_of<T>(result: &WalletResult<T>) -> Result<&T, &PlatformWalletError> {
+    result
+        .as_ref()
+        .map_err(PlatformWalletError::dispatched_source)
+}
 
 fn participants() -> (Identity, Identity) {
     (identity(ALICE_PHRASE, ALICE), identity(BOB_PHRASE, BOB))
@@ -106,13 +94,20 @@ fn crypto_for(phrase: &str) -> SeedCryptoProvider {
 }
 
 impl DashPayView<'_> {
+    async fn scan_four(
+        &self,
+        crypto: &(impl ContactCryptoProvider + Sync),
+    ) -> PrivateContactSyncReport {
+        self.sync_private_contact_requests(crypto, 4).await.unwrap()
+    }
+
     async fn send_public(
         &self,
         from: &Identity,
         to: &Identity,
         signer: &impl Signer<IdentityPublicKey>,
         crypto: &(impl ContactCryptoProvider + Sync),
-    ) -> Result<ContactRequest, PlatformWalletError> {
+    ) -> WalletResult<ContactRequest> {
         self.send_contact_request_with_external_signer(
             &from.id(),
             &to.id(),
@@ -131,10 +126,10 @@ impl DashPayView<'_> {
         signer: &impl Signer<IdentityPublicKey>,
         crypto: &(impl ContactCryptoProvider + Sync),
         pay: F,
-    ) -> Result<ContactRequest, PlatformWalletError>
+    ) -> WalletResult<ContactRequest>
     where
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
-        Fut: Future<Output = Result<ResponseMetadata, PlatformWalletError>> + Send,
+        Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
         self.send_private_contact_request(
             &from.id(),
@@ -299,6 +294,9 @@ struct RecordingPersistence {
 }
 
 impl RecordingPersistence {
+    fn for_scan() -> Arc<Self> {
+        Self::attesting(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART)
+    }
     fn attesting(capabilities: PersistenceCapabilities) -> Arc<Self> {
         Arc::new(Self {
             capabilities,
@@ -369,6 +367,21 @@ impl PlatformWalletPersistence for RecordingPersistence {
     fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.capabilities
     }
+}
+
+async fn bob_with(
+    alice: &Identity,
+    bob: &Identity,
+    entries: Vec<Vec<u8>>,
+) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+    wallet(BOB_PHRASE, bob, &[alice, bob], entries).await
+}
+
+async fn alice_with(
+    alice: &Identity,
+    bob: &Identity,
+) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+    wallet(ALICE_PHRASE, alice, &[alice, bob], vec![]).await
 }
 
 async fn wallet(
@@ -605,7 +618,7 @@ async fn should_hold_an_identity_reloaded_marking_an_unresolved_private_payment(
         let alice_crypto = crypto_for(ALICE_PHRASE);
         let alice_signer = signer(ALICE_PHRASE, &alice);
         let incoming = public_request(&bob, &alice, 3);
-        let (_before_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_before_manager, before) = alice_with(&alice, &bob).await;
         add_incoming(&before, ALICE, &incoming).await;
         let kept = Arc::new(scan_state_snapshot(&before, &alice.id(), true).await);
 
@@ -649,9 +662,7 @@ async fn should_hold_an_identity_reloaded_marking_an_unresolved_private_payment(
             Err(PlatformWalletError::PrivateContactPaymentsNotRestored)
         );
         let view = restarted.test_dashpay();
-        view.sync_private_contact_requests(&alice_crypto, 4)
-            .await
-            .unwrap();
+        view.scan_four(&alice_crypto).await;
         assert_eq!(
             view.private_contact_readiness(&alice.id()).await.unwrap(),
             PrivateContactReadiness {
@@ -711,9 +722,7 @@ async fn should_hold_an_identity_reloaded_marking_an_unresolved_private_payment(
 async fn should_store_a_marker_that_differs_from_the_one_last_stored() {
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
-    let persistence = RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    );
+    let persistence = RecordingPersistence::for_scan();
     let (_manager, alice_wallet) = wallet_on(
         Arc::clone(&persistence),
         ALICE_PHRASE,
@@ -739,23 +748,17 @@ async fn should_store_a_marker_that_differs_from_the_one_last_stored() {
     let view = alice_wallet.test_dashpay();
     let before = records();
     persistence.positions_fail.store(true, Ordering::SeqCst);
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     assert_eq!(records(), before);
     persistence.positions_fail.store(false, Ordering::SeqCst);
 
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     assert_eq!(records(), before + 1);
     assert_eq!(
         last_marker(&persistence.stored.lock().unwrap(), &alice.id()),
         Some(false)
     );
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     assert_eq!(records(), before + 1);
 }
 
@@ -777,9 +780,7 @@ async fn should_keep_a_read_back_notice_whose_flush_failed_until_a_flush_succeed
         .flush_fails
         .store(true, Ordering::SeqCst);
     let view = fixture.wallet.test_dashpay();
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     assert!(!persister.has_read_back_private_entries());
     fixture
         .coordinator
@@ -799,9 +800,7 @@ async fn should_keep_a_read_back_notice_whose_flush_failed_until_a_flush_succeed
         .persistence
         .flush_fails
         .store(false, Ordering::SeqCst);
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     assert!(persister.has_read_back_private_entries());
     fixture
         .coordinator
@@ -812,8 +811,7 @@ async fn should_keep_a_read_back_notice_whose_flush_failed_until_a_flush_succeed
     let paid = fixture.send_again(keep_entry(&retry)).await;
     assert_matches!(
         source_of(&paid),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid, not read back: {paid:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     assert_eq!(retry.lock().unwrap().len(), 1);
 }
@@ -833,16 +831,12 @@ async fn should_drop_a_read_back_notice_whose_records_the_backend_dropped() {
         .flush_fails_fatally
         .store(true, Ordering::SeqCst);
     let view = fixture.wallet.test_dashpay();
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     fixture
         .persistence
         .flush_fails_fatally
         .store(false, Ordering::SeqCst);
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     assert!(!persister.has_read_back_private_entries());
     fixture
         .coordinator
@@ -877,9 +871,7 @@ async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart
         .persistence
         .flush_fails_fatally
         .store(true, Ordering::SeqCst);
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     fixture
         .persistence
         .flush_fails_fatally
@@ -897,9 +889,7 @@ async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart
         let _ = managed.unignore_sender(&carol);
         assert_eq!(managed.dashpay().private_contact_requests_position(), 0);
     }
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     fixture
         .coordinator
         .discharge_read_back_private_payments()
@@ -932,10 +922,7 @@ async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart
         .private_pair_held(&alice.id(), &bob.id())
         .await
         .unwrap());
-    restarted_view
-        .sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    restarted_view.scan_four(&alice_crypto).await;
     managed(&restarted, ALICE, |managed| {
         assert!(managed.dashpay().outgoing_request(&bob.id()).is_some());
     })
@@ -1037,9 +1024,7 @@ async fn should_report_a_journaled_payment_unresolved_until_its_record_is_discha
     fixture.restore().await;
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
     let view = fixture.wallet.test_dashpay();
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     let readiness = view.private_contact_readiness(&alice.id()).await.unwrap();
     assert!(readiness.unresolved_private_payment);
     assert!(view
@@ -1149,12 +1134,7 @@ async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
         .persistence
         .flush_fails
         .store(true, Ordering::SeqCst);
-    fixture
-        .wallet
-        .test_dashpay()
-        .sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    fixture.wallet.test_dashpay().scan_four(&alice_crypto).await;
     fixture.restore().await;
     assert_eq!(fixture.journaled().await, 1);
     fixture
@@ -1172,12 +1152,7 @@ async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
         .persistence
         .flush_fails
         .store(true, Ordering::SeqCst);
-    fixture
-        .wallet
-        .test_dashpay()
-        .sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    fixture.wallet.test_dashpay().scan_four(&alice_crypto).await;
     assert!(fixture
         .wallet
         .persister()
@@ -1217,12 +1192,7 @@ async fn should_discharge_a_journal_record_a_restoration_finds_settled() {
     let fixture = ExpiryFixture::new().await;
     let entry = fixture.pay_at_anchor().await;
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
-    fixture
-        .wallet
-        .test_dashpay()
-        .sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    fixture.wallet.test_dashpay().scan_four(&alice_crypto).await;
     let _ = fixture.wallet.persister().take_read_back_private_entries();
     assert_eq!(fixture.journaled().await, 1);
     fixture.restore().await;
@@ -1232,7 +1202,7 @@ async fn should_discharge_a_journal_record_a_restoration_finds_settled() {
 #[tokio::test]
 async fn should_hold_the_signed_public_request_when_cancelled_during_delivery() {
     let (alice, bob) = participants();
-    let (_manager, wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, wallet) = alice_with(&alice, &bob).await;
     let view = wallet.test_dashpay();
     let mut claim = view
         .claim_public_pair(&alice.id(), &bob.id(), false, false)
@@ -1259,7 +1229,7 @@ async fn should_hold_the_signed_public_request_when_cancelled_during_delivery() 
 #[tokio::test]
 async fn should_refuse_claiming_a_public_pair_once_the_read_before_it_is_rewound() {
     let (alice, bob) = participants();
-    let (_manager, wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, wallet) = alice_with(&alice, &bob).await;
     let view = wallet.test_dashpay();
     let refused = view
         .claim_public_pair(&alice.id(), &bob.id(), false, true)
@@ -1294,7 +1264,7 @@ async fn should_read_past_a_full_page_from_a_node_behind_before_a_public_request
     let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
-    let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+    let (_manager, bob_wallet) = bob_with(&alice, &bob, vec![]).await;
     serve_pages(
         &bob_wallet,
         H,
@@ -1378,7 +1348,7 @@ async fn should_carry_the_largest_proved_store_size_across_bounded_passes() {
     let (alice, bob) = participants();
     let bob_crypto = crypto_for(BOB_PHRASE);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
-    let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+    let (_manager, bob_wallet) = bob_with(&alice, &bob, vec![]).await;
     serve_pages(
         &bob_wallet,
         H,
@@ -1419,7 +1389,7 @@ async fn should_not_end_a_public_request_s_read_below_a_size_an_earlier_call_pro
     let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
-    let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+    let (_manager, bob_wallet) = bob_with(&alice, &bob, vec![]).await;
     serve_pages(
         &bob_wallet,
         H,
@@ -1471,7 +1441,7 @@ async fn serve_pages(
 #[tokio::test]
 async fn should_not_hold_an_identity_reloaded_with_its_marker_cleared() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_before_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_before_manager, before) = alice_with(&alice, &bob).await;
     let kept = Arc::new(scan_state_snapshot(&before, &alice.id(), false).await);
     let manager = PlatformWalletManager::new(
         Arc::new(dashpay_sdk(&[&alice, &bob], vec![], PlatformVersion::latest(), None).await),
@@ -1523,9 +1493,7 @@ async fn should_not_hold_an_identity_reloaded_with_its_marker_cleared() {
 #[tokio::test]
 async fn should_mark_a_private_payment_unresolved_until_it_resolves() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let attesting = || {
-        RecordingPersistence::attesting(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART)
-    };
+    let attesting = || RecordingPersistence::for_scan();
     let marker = |persistence: &RecordingPersistence| {
         last_marker(&persistence.stored.lock().unwrap(), &alice.id())
     };
@@ -1633,7 +1601,7 @@ impl PlatformWalletPersistence for BufferedPersistence {
 #[tokio::test]
 async fn should_keep_a_restored_hold_for_a_backend_that_no_longer_attests_the_scan_state() {
     let (alice, bob) = participants();
-    let (_before_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_before_manager, before) = alice_with(&alice, &bob).await;
     let mut kept = scan_state_snapshot(&before, &alice.id(), true).await;
     kept.capabilities = PersistenceCapabilities::NONE;
     let manager = PlatformWalletManager::new(
@@ -1675,9 +1643,7 @@ async fn should_refuse_a_private_payment_over_a_backend_that_keeps_no_marker() {
 #[tokio::test]
 async fn should_not_pay_for_a_private_request_whose_marker_another_flush_dropped() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let persistence = RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    );
+    let persistence = RecordingPersistence::for_scan();
     let (_manager, alice_wallet) = wallet_on(
         Arc::clone(&persistence),
         ALICE_PHRASE,
@@ -1780,9 +1746,7 @@ async fn should_make_a_private_payment_s_marker_durable_before_paying() {
 #[tokio::test]
 async fn should_keep_the_pair_held_when_a_payment_may_have_been_delivered() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let persistence = RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    );
+    let persistence = RecordingPersistence::for_scan();
     let (_manager, alice_wallet) = wallet_on(
         Arc::clone(&persistence),
         ALICE_PHRASE,
@@ -1845,7 +1809,7 @@ async fn should_recover_a_request_sealed_to_an_uncompressed_recipient_key() {
     let bob = with_uncompressed_keys(&identity(BOB_PHRASE, BOB));
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = alice_wallet
         .test_dashpay()
@@ -1859,17 +1823,14 @@ async fn should_recover_a_request_sealed_to_an_uncompressed_recipient_key() {
         .await;
     assert_matches!(
         source_of(&sent),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid, not read back: {sent:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     let entry = kept.lock().unwrap().remove(0);
 
     let (_restored_manager, restored) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![entry.to_vec()]).await;
     let view = restored.test_dashpay();
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     managed(&restored, ALICE, |managed| {
         assert!(managed.dashpay().outgoing_request(&bob.id()).is_some());
     })
@@ -1901,12 +1862,12 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
 
         let store = fixtures::open_store(&db_path);
         let before_coordinator = Arc::new(NetworkShieldedCoordinator::new(
-            Arc::new(dash_sdk::Sdk::new_mock()),
+            fixtures::mock_sdk(),
             Network::Testnet,
             db_path.clone(),
             store,
         ));
-        let (_before_manager, before) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+        let (_before_manager, before) = bob_with(&alice, &bob, vec![]).await;
         add_incoming(&before, BOB, &incoming).await;
         let mut kept = snapshot(&before, &bob.id(), BOB_PHRASE).await;
         kept.capabilities = kept
@@ -2082,9 +2043,8 @@ fn append_entry(
 ) -> impl FnOnce(
     BinaryData,
     PaymentStarted,
-) -> std::pin::Pin<
-    Box<dyn Future<Output = Result<ResponseMetadata, PlatformWalletError>> + Send>,
-> + Send {
+) -> std::pin::Pin<Box<dyn Future<Output = WalletResult<ResponseMetadata>> + Send>>
+       + Send {
     let wallet = Arc::clone(wallet);
     let kept = Arc::clone(kept);
     move |entry, started| {
@@ -2104,11 +2064,8 @@ fn append_entry(
 
 fn keep_entry(
     kept: &Arc<Mutex<Vec<BinaryData>>>,
-) -> impl FnOnce(
-    BinaryData,
-    PaymentStarted,
-) -> std::future::Ready<Result<ResponseMetadata, PlatformWalletError>>
-       + Send {
+) -> impl FnOnce(BinaryData, PaymentStarted) -> std::future::Ready<WalletResult<ResponseMetadata>> + Send
+{
     let kept = Arc::clone(kept);
     move |entry, started| {
         started.mark();
@@ -2144,8 +2101,7 @@ async fn should_send_read_and_accept_a_private_contact_request() {
     let bob_signer = signer(BOB_PHRASE, &bob);
     let shielded_address = [0x55; 43];
 
-    let (_alice_manager, alice_wallet) =
-        wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_alice_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let given = give_every_contact(shielded_address);
     let sent = alice_wallet
@@ -2190,13 +2146,9 @@ async fn should_send_read_and_accept_a_private_contact_request() {
         Err(PlatformWalletError::PrivateContactRequestNeedsPrivateReply(recipient))
             if recipient == bob.id());
 
-    let (_bob_manager, bob_wallet) =
-        wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry.to_vec()]).await;
+    let (_bob_manager, bob_wallet) = bob_with(&alice, &bob, vec![entry.to_vec()]).await;
     let bob_view = bob_wallet.test_dashpay();
-    let report = bob_view
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    let report = bob_view.scan_four(&bob_crypto).await;
     assert_eq!(report.pages_read, 1);
     assert!(report.complete);
     assert_eq!(report.next_position, 1);
@@ -2348,7 +2300,7 @@ async fn should_accept_a_public_request_replying_in_kind() {
         }
     };
 
-    let (_manager, reciprocated) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+    let (_manager, reciprocated) = bob_with(&alice, &bob, vec![]).await;
     add(
         Arc::clone(&reciprocated),
         vec![
@@ -2371,7 +2323,7 @@ async fn should_accept_a_public_request_replying_in_kind() {
     assert_eq!(established.contact_identity_id, alice.id());
     assert!(paid.lock().unwrap().is_empty());
 
-    let (_manager, fresh) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+    let (_manager, fresh) = bob_with(&alice, &bob, vec![]).await;
     add(Arc::clone(&fresh), vec![(true, incoming.clone())]).await;
     let paid = Arc::new(Mutex::new(Vec::new()));
     let result = fresh
@@ -2384,8 +2336,7 @@ async fn should_accept_a_public_request_replying_in_kind() {
         )
         .await;
     assert_matches!(&result, Err(error)
-            if !matches!(error, PlatformWalletError::PrivateContactRequestNeedsPrivateReply(_)),
-        "the public reply's error comes back: {result:?}");
+            if !matches!(error, PlatformWalletError::PrivateContactRequestNeedsPrivateReply(_)));
     assert!(paid.lock().unwrap().is_empty());
 
     let carol = identity(ALICE_PHRASE, [0xC1; 32]);
@@ -2410,7 +2361,7 @@ async fn should_accept_a_public_request_replying_in_kind() {
 async fn should_recover_a_sent_private_contact_request_from_the_store() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
 
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = alice_wallet
         .test_dashpay()
@@ -2427,11 +2378,7 @@ async fn should_recover_a_sent_private_contact_request_from_the_store() {
 
     let (_restored_manager, restored) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![entry.to_vec()]).await;
-    let report = restored
-        .test_dashpay()
-        .sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    let report = restored.test_dashpay().scan_four(&alice_crypto).await;
     assert_eq!(report.requests, vec![sent.clone()]);
     managed(&restored, ALICE, |managed| {
         assert_eq!(
@@ -2448,7 +2395,7 @@ async fn should_report_only_the_requests_a_sync_recorded() {
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let bob_crypto = crypto_for(BOB_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     alice_wallet
         .test_dashpay()
@@ -2463,8 +2410,7 @@ async fn should_report_only_the_requests_a_sync_recorded() {
         .unwrap();
     let entry = kept.lock().unwrap().remove(0);
 
-    let (_bob_manager, bob_wallet) =
-        wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry.to_vec()]).await;
+    let (_bob_manager, bob_wallet) = bob_with(&alice, &bob, vec![entry.to_vec()]).await;
     let set_ignored = |ignored: bool| {
         let bob_wallet = Arc::clone(&bob_wallet);
         let alice_id = alice.id();
@@ -2482,20 +2428,12 @@ async fn should_report_only_the_requests_a_sync_recorded() {
     };
 
     set_ignored(true).await;
-    let report = bob_wallet
-        .test_dashpay()
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    let report = bob_wallet.test_dashpay().scan_four(&bob_crypto).await;
     assert_eq!(report.requests, vec![]);
     assert_eq!(report.rejected, vec![]);
 
     set_ignored(false).await;
-    let report = bob_wallet
-        .test_dashpay()
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    let report = bob_wallet.test_dashpay().scan_four(&bob_crypto).await;
     assert_eq!(report.requests.len(), 1, "{:?}", report.requests);
     assert_eq!(report.requests[0].sender_id, alice.id());
     managed(&bob_wallet, BOB, |managed| {
@@ -2510,7 +2448,7 @@ async fn should_report_only_the_requests_a_sync_recorded() {
 #[tokio::test]
 async fn should_send_one_private_request_to_a_recipient_at_a_time() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let view = alice_wallet.test_dashpay();
     macro_rules! send {
         ($pay:expr) => {
@@ -2518,7 +2456,7 @@ async fn should_send_one_private_request_to_a_recipient_at_a_time() {
                 .await
         };
     }
-    let pending = |result: &Result<ContactRequest, PlatformWalletError>| matches!(source_of(result), Err(PlatformWalletError::PrivateContactRequestPending(id)) if *id == bob.id());
+    let pending = |result: &WalletResult<ContactRequest>| matches!(source_of(result), Err(PlatformWalletError::PrivateContactRequestPending(id)) if *id == bob.id());
 
     let failed = send!(
         |_, _| std::future::ready(Err(PlatformWalletError::InvalidIdentityData(
@@ -2538,9 +2476,7 @@ async fn should_send_one_private_request_to_a_recipient_at_a_time() {
     assert!(paid_again.lock().unwrap().is_empty());
 
     publish(&alice_wallet, 0, vec![entry.to_vec()]).await;
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     managed(&alice_wallet, ALICE, |managed| {
         assert!(!managed.dashpay().private_reply_pending(&bob.id()));
         assert!(managed.dashpay().outgoing_request(&bob.id()).is_some());
@@ -2551,7 +2487,7 @@ async fn should_send_one_private_request_to_a_recipient_at_a_time() {
 #[tokio::test]
 async fn should_keep_an_unconfirmed_private_request_pending() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let result = alice_wallet
         .test_dashpay()
         .send_private(
@@ -2774,7 +2710,7 @@ async fn should_hold_an_unconfirmed_public_accept_until_proof_settles_it() {
     let request = public_request(&bob, &alice, 0);
 
     for recorded in [true, false] {
-        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
         track_incoming(&alice_wallet, &request).await;
         expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
         let view = alice_wallet.test_dashpay();
@@ -2851,8 +2787,7 @@ async fn should_hold_an_unconfirmed_public_accept_until_proof_settles_it() {
                 "a fresh accept signs: {fresh:?}"
             );
             assert_matches!(&fresh, Err(PlatformWalletError::Sdk(error))
-                    if error.is_state_transition_result_unconfirmed(),
-                "this mock answers no broadcast: {fresh:?}");
+                    if error.is_state_transition_result_unconfirmed());
         }
     }
 }
@@ -2868,7 +2803,7 @@ async fn should_broadcast_an_unconfirmed_public_request_again_as_its_own_bytes()
         inner: signer(ALICE_PHRASE, &alice),
         signed: Arc::clone(&signed),
     };
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
     let view = alice_wallet.test_dashpay();
     let sent = view
@@ -3015,9 +2950,7 @@ async fn should_broadcast_an_unconfirmed_public_request_again_only_while_its_pai
         );
 
         if !came_privately {
-            view.sync_private_contact_requests(&alice_crypto, 4)
-                .await
-                .unwrap();
+            view.scan_four(&alice_crypto).await;
             let _ = view.sync_contact_requests_reporting().await;
             assert!(broadcasts_of(&alice_wallet, &transition).await > sent_once);
         }
@@ -3033,7 +2966,7 @@ async fn should_refuse_a_second_public_send_while_one_is_being_sent() {
         inner: signer(ALICE_PHRASE, &alice),
         signed: Arc::clone(&signed),
     };
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
     let view = alice_wallet.test_dashpay();
 
@@ -3133,7 +3066,7 @@ async fn should_class_a_failed_dashpay_contract_read_as_not_sent() {
         inner: signer(ALICE_PHRASE, &alice),
         signed: Arc::clone(&signed),
     };
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     alice_wallet
         .identity()
         .core
@@ -3155,11 +3088,7 @@ async fn should_class_a_failed_dashpay_contract_read_as_not_sent() {
             ContextProviderError::Generic(_)
         ))
     );
-    assert_eq!(
-        error.payment_delivery(),
-        crate::PaymentDelivery::NotSent,
-        "{error:?}"
-    );
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert_eq!(signed.load(Ordering::SeqCst), 0);
 }
 
@@ -3262,8 +3191,7 @@ async fn should_record_nothing_from_a_settle_whose_hold_was_settled_meanwhile() 
         let tracked = if sent_since { reference + 1 } else { reference };
         assert_eq!(
             settled.map(|request| request.account_reference),
-            (!sent_since).then_some(reference),
-            "sent since: {sent_since}"
+            (!sent_since).then_some(reference)
         );
         managed(&alice_wallet, ALICE, |managed| {
             assert_eq!(
@@ -3394,9 +3322,7 @@ async fn should_keep_a_newer_tracked_request_when_an_older_one_is_recorded_as_se
 #[tokio::test]
 async fn should_count_a_removed_wallets_flush_against_its_successor() {
     let alice = identity(ALICE_PHRASE, ALICE);
-    let persistence = RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    );
+    let persistence = RecordingPersistence::for_scan();
     let manager = manager_on(Arc::clone(&persistence)).await;
     let first = create_holding(&manager, ALICE_PHRASE, &alice).await;
     let wallet_id = first.wallet_id();
@@ -3470,9 +3396,7 @@ async fn should_report_a_paid_private_request_pending_once_its_wallet_is_replace
     let (alice, bob) = participants();
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let alice_crypto = crypto_for(ALICE_PHRASE);
-    let persistence = RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    );
+    let persistence = RecordingPersistence::for_scan();
     let manager = manager_on(Arc::clone(&persistence)).await;
     #[cfg(feature = "shielded")]
     let _store = {
@@ -3523,9 +3447,7 @@ async fn should_return_the_recorded_request_when_its_receiving_account_is_not_re
         inner: signer(ALICE_PHRASE, &alice),
         signed: Arc::clone(&signed),
     };
-    let persistence = RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    );
+    let persistence = RecordingPersistence::for_scan();
     let (_manager, alice_wallet, transition, reference) = unconfirmed_public_request_on(
         Arc::clone(&persistence),
         &alice,
@@ -3653,7 +3575,7 @@ async fn should_not_answer_an_accept_with_a_replacement_wallets_contact() {
                 .unwrap();
         }
     };
-    let (manager, first) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+    let (manager, first) = bob_with(&alice, &bob, vec![]).await;
     let wallet_id = first.wallet_id();
     reciprocated(Arc::clone(&first)).await;
 
@@ -3693,10 +3615,7 @@ async fn should_not_answer_an_accept_with_a_replacement_wallets_contact() {
 #[tokio::test]
 async fn should_complete_no_external_account_on_a_replacement_from_a_stale_handle() {
     let (alice, bob) = participants();
-    let manager = manager_on(RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    ))
-    .await;
+    let manager = manager_on(RecordingPersistence::for_scan()).await;
     let first = create_holding(&manager, ALICE_PHRASE, &alice).await;
     let wallet_id = first.wallet_id();
     let stale = first.test_dashpay();
@@ -3778,10 +3697,7 @@ async fn should_complete_no_external_account_on_a_replacement_from_a_stale_handl
 #[tokio::test]
 async fn should_break_no_channel_on_a_replacement_from_a_stale_handle() {
     let (alice, bob) = participants();
-    let manager = manager_on(RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    ))
-    .await;
+    let manager = manager_on(RecordingPersistence::for_scan()).await;
     let first = create_holding(&manager, ALICE_PHRASE, &alice).await;
     let wallet_id = first.wallet_id();
     let stale = first.test_dashpay();
@@ -3906,7 +3822,7 @@ async fn should_adopt_a_request_already_on_platform_instead_of_sending_another()
         signed: Arc::clone(&signed),
     };
     let reference = {
-        let (_manager, earlier) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_manager, earlier) = alice_with(&alice, &bob).await;
         expect_dashpay_nonce(&earlier, &alice, 3).await;
         let _ = earlier
             .test_dashpay()
@@ -3915,7 +3831,7 @@ async fn should_adopt_a_request_already_on_platform_instead_of_sending_another()
         unconfirmed_to(&earlier, ALICE, &bob).await.unwrap().1
     };
 
-    let (_manager, restarted) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, restarted) = alice_with(&alice, &bob).await;
     expect_dashpay_nonce(&restarted, &alice, 4).await;
     expect_sent_request(
         &restarted,
@@ -3951,9 +3867,7 @@ async fn should_refuse_a_private_request_and_a_removal_while_a_public_one_is_unc
     let (alice, bob) = participants();
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let alice_crypto = crypto_for(ALICE_PHRASE);
-    let persistence = RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    );
+    let persistence = RecordingPersistence::for_scan();
     let manager = manager_on(Arc::clone(&persistence)).await;
     #[cfg(feature = "shielded")]
     let _store = {
@@ -4036,9 +3950,7 @@ fn positions_stored(persistence: &RecordingPersistence, owner: &Identifier) -> u
 async fn should_leave_a_wallet_created_again_alone_from_a_stale_private_send() {
     let (alice, bob) = participants();
     let alice_signer = signer(ALICE_PHRASE, &alice);
-    let persistence = RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    );
+    let persistence = RecordingPersistence::for_scan();
     let manager = manager_on(Arc::clone(&persistence)).await;
     #[cfg(feature = "shielded")]
     let _store = {
@@ -4143,7 +4055,7 @@ async fn should_not_let_a_public_request_outlive_its_wallet() {
     use std::task::{Context, Waker};
 
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (manager, old) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (manager, old) = alice_with(&alice, &bob).await;
     let wallet_id = old.wallet_id();
     let (alice_id, bob_id) = (alice.id(), bob.id());
     {
@@ -4224,7 +4136,7 @@ async fn should_not_hold_a_removal_while_a_public_request_reads_the_private_stor
     use tokio::sync::Notify;
 
     let (alice, bob) = participants();
-    let (manager, old) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (manager, old) = alice_with(&alice, &bob).await;
     let wallet_id = old.wallet_id();
     let called = StdArc::new(Notify::new());
     let release = StdArc::new(Notify::new());
@@ -4319,7 +4231,7 @@ async fn should_not_hold_a_removal_while_a_public_request_is_signed() {
     }
 
     let (alice, bob) = participants();
-    let (manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (manager, alice_wallet) = alice_with(&alice, &bob).await;
     let wallet_id = alice_wallet.wallet_id();
     let mut sdk = (*alice_wallet.identity().core.sdk).clone();
     sdk.mock()
@@ -4370,7 +4282,7 @@ async fn should_not_hold_a_removal_while_a_public_request_is_signed() {
 async fn should_release_the_reservation_of_a_send_dropped_before_it_pays() {
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let view = alice_wallet.test_dashpay();
     let asked = Arc::new(AtomicBool::new(false));
     let stalled = StalledSigner {
@@ -4419,7 +4331,7 @@ async fn should_release_the_reservation_of_a_send_dropped_before_it_pays() {
 #[tokio::test]
 async fn should_settle_a_pending_request_only_once_its_entry_is_recorded() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let view = alice_wallet.test_dashpay();
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = view
@@ -4439,10 +4351,7 @@ async fn should_settle_a_pending_request_only_once_its_entry_is_recorded() {
     publish(&alice_wallet, 0, vec![entry.to_vec()]).await;
 
     set_identity_known(&alice_wallet, &bob, false).await;
-    let report = view
-        .sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    let report = view.scan_four(&alice_crypto).await;
     assert_eq!(report.requests, vec![]);
     assert_eq!(report.unpersisted_identities, vec![alice.id()]);
     managed(&alice_wallet, ALICE, |managed| {
@@ -4452,10 +4361,7 @@ async fn should_settle_a_pending_request_only_once_its_entry_is_recorded() {
     .await;
 
     set_identity_known(&alice_wallet, &bob, true).await;
-    let report = view
-        .sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    let report = view.scan_four(&alice_crypto).await;
     assert_eq!(report.requests.len(), 1, "{:?}", report.requests);
     managed(&alice_wallet, ALICE, |managed| {
         assert!(!managed.dashpay().private_reply_pending(&bob.id()));
@@ -4470,7 +4376,7 @@ async fn should_settle_a_pending_request_only_once_its_entry_is_recorded() {
 #[tokio::test]
 async fn should_settle_a_pending_request_read_back_after_a_newer_one() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let view = alice_wallet.test_dashpay();
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = view
@@ -4501,9 +4407,7 @@ async fn should_settle_a_pending_request_read_back_after_a_newer_one() {
             .unwrap();
     }
     publish(&alice_wallet, 0, vec![entry.to_vec()]).await;
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     managed(&alice_wallet, ALICE, |managed| {
         assert!(!managed.dashpay().private_reply_pending(&bob.id()));
         assert_eq!(managed.dashpay().outgoing_request(&bob.id()), Some(&newer));
@@ -4514,7 +4418,7 @@ async fn should_settle_a_pending_request_read_back_after_a_newer_one() {
 #[tokio::test]
 async fn should_restore_a_pending_request_paid_for_before_a_restart() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, before) = alice_with(&alice, &bob).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     before
         .test_dashpay()
@@ -4529,8 +4433,7 @@ async fn should_restore_a_pending_request_paid_for_before_a_restart() {
         .unwrap_err();
     let entry = kept.lock().unwrap().remove(0);
 
-    let (_restarted_manager, restarted) =
-        wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_restarted_manager, restarted) = alice_with(&alice, &bob).await;
     let view = restarted.test_dashpay();
     assert!(!pending_to(&restarted, ALICE, &bob).await);
     let restored = view
@@ -4560,9 +4463,7 @@ async fn should_restore_a_pending_request_paid_for_before_a_restart() {
             if recipient == bob.id());
 
     publish(&restarted, 0, vec![entry.to_vec()]).await;
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     managed(&restarted, ALICE, |managed| {
         assert!(!managed.dashpay().private_reply_pending(&bob.id()));
         assert!(managed.dashpay().outgoing_request(&bob.id()).is_some());
@@ -4582,7 +4483,7 @@ async fn should_hold_a_send_for_a_request_paid_for_before_a_restart() {
     let (alice_id, bob_id) = (alice.id(), bob.id());
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
-    let (_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, before) = alice_with(&alice, &bob).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     before
         .test_dashpay()
@@ -4599,8 +4500,7 @@ async fn should_hold_a_send_for_a_request_paid_for_before_a_restart() {
         .unwrap_err();
     let unconfirmed = vec![kept.lock().unwrap().remove(0)];
 
-    let (_restarted_manager, restarted) =
-        wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_restarted_manager, restarted) = alice_with(&alice, &bob).await;
     let view = restarted.test_dashpay();
     let paid = Arc::new(Mutex::new(Vec::new()));
     let held = view
@@ -4640,9 +4540,7 @@ async fn should_hold_a_send_for_a_request_paid_for_before_a_restart() {
     assert!(pending_to(&restarted, ALICE, &bob).await);
 
     publish(&restarted, 0, vec![unconfirmed[0].to_vec()]).await;
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     assert!(!pending_to(&restarted, ALICE, &bob).await);
 }
 
@@ -4652,7 +4550,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
     let (alice_id, bob_id) = (alice.id(), bob.id());
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
-    let (_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, before) = alice_with(&alice, &bob).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let v0 = before
         .test_dashpay()
@@ -4708,9 +4606,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
     )
     .await;
     let view = restarted.test_dashpay();
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     managed(&restarted, ALICE, |managed| {
         assert_eq!(managed.dashpay().outgoing_request(&bob_id), Some(&v0));
     })
@@ -4785,11 +4681,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
 
     for wallet in [&restarted, &held_wallet] {
         publish(wallet, 1, vec![v1_entry.to_vec()]).await;
-        wallet
-            .test_dashpay()
-            .sync_private_contact_requests(&alice_crypto, 4)
-            .await
-            .unwrap();
+        wallet.test_dashpay().scan_four(&alice_crypto).await;
         managed(wallet, ALICE, |managed| {
             assert!(!managed.dashpay().private_reply_pending(&bob_id));
             let tracked = managed.dashpay().outgoing_request(&bob_id).unwrap();
@@ -4940,8 +4832,7 @@ async fn alice_to_bob(shielded_address: [u8; 43]) -> (Vec<u8>, ContactRequest) {
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let bob_crypto = crypto_for(BOB_PHRASE);
-    let (_alice_manager, alice_wallet) =
-        wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_alice_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let given = give_every_contact(shielded_address);
     alice_wallet
@@ -4959,13 +4850,8 @@ async fn alice_to_bob(shielded_address: [u8; 43]) -> (Vec<u8>, ContactRequest) {
         .unwrap();
     drop(given);
     let entry = kept.lock().unwrap().remove(0).to_vec();
-    let (_bob_manager, bob_wallet) =
-        wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry.clone()]).await;
-    bob_wallet
-        .test_dashpay()
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    let (_bob_manager, bob_wallet) = bob_with(&alice, &bob, vec![entry.clone()]).await;
+    bob_wallet.test_dashpay().scan_four(&bob_crypto).await;
     let received = managed(&bob_wallet, BOB, |managed| {
         managed.dashpay().incoming_request(&alice.id()).cloned()
     })
@@ -5325,12 +5211,8 @@ async fn should_carry_the_derived_shielded_address_in_a_private_contact_request(
         .unwrap();
     let entry = kept.lock().unwrap().remove(0).to_vec();
 
-    let (_bob_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry]).await;
-    bob_wallet
-        .test_dashpay()
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    let (_bob_manager, bob_wallet) = bob_with(&alice, &bob, vec![entry]).await;
+    bob_wallet.test_dashpay().scan_four(&bob_crypto).await;
     let received = managed(&bob_wallet, BOB, |managed| {
         managed
             .dashpay()
@@ -5358,9 +5240,7 @@ async fn should_store_the_read_position_after_what_the_entries_held() {
     let bob_crypto = crypto_for(BOB_PHRASE);
     let address = [0x55; 43];
     let (entry, _) = alice_to_bob(address).await;
-    let persistence = RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    );
+    let persistence = RecordingPersistence::for_scan();
     let (_manager, bob_wallet) = wallet_on(
         Arc::clone(&persistence),
         BOB_PHRASE,
@@ -5369,11 +5249,7 @@ async fn should_store_the_read_position_after_what_the_entries_held() {
         vec![entry],
     )
     .await;
-    bob_wallet
-        .test_dashpay()
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    bob_wallet.test_dashpay().scan_four(&bob_crypto).await;
 
     let contacts = persistence.contacts();
     let index_of =
@@ -5404,9 +5280,7 @@ async fn should_resume_a_private_sync_from_a_restored_position() {
     let bob_crypto = crypto_for(BOB_PHRASE);
     let address = [0x55; 43];
     let (entry, received) = alice_to_bob(address).await;
-    let persistence = RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    );
+    let persistence = RecordingPersistence::for_scan();
     let (_manager, restored) =
         wallet_on(persistence, BOB_PHRASE, &bob, &[&alice, &bob], vec![entry]).await;
     {
@@ -5441,11 +5315,7 @@ async fn should_resume_a_private_sync_from_a_restored_position() {
     }
     publish(&restored, 1, vec![]).await;
 
-    let report = restored
-        .test_dashpay()
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    let report = restored.test_dashpay().scan_four(&bob_crypto).await;
     assert_eq!(report.pages_read, 1);
     assert!(report.complete);
     assert_eq!(report.next_position, 1);
@@ -5469,9 +5339,7 @@ async fn should_resume_a_private_sync_from_a_restored_position() {
 #[tokio::test]
 async fn should_store_a_rewound_position_when_a_sender_is_unignored() {
     let (alice, bob) = participants();
-    let persistence = RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    );
+    let persistence = RecordingPersistence::for_scan();
     let (_manager, bob_wallet) = wallet_on(
         Arc::clone(&persistence),
         BOB_PHRASE,
@@ -5530,9 +5398,7 @@ async fn should_read_the_store_from_its_start_for_a_backend_without_the_capabili
     )
     .await;
     let view = bob_wallet.test_dashpay();
-    view.sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&bob_crypto).await;
     view.ignore_contact_sender(&bob.id(), &alice.id())
         .await
         .unwrap();
@@ -5586,9 +5452,7 @@ async fn should_keep_no_scan_state_for_a_backend_without_atomic_changesets() {
     )
     .await;
     let view = bob_wallet.test_dashpay();
-    view.sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&bob_crypto).await;
     view.ignore_contact_sender(&bob.id(), &alice.id())
         .await
         .unwrap();
@@ -5607,9 +5471,7 @@ async fn should_keep_no_scan_state_for_a_backend_without_atomic_changesets() {
         Err(PlatformWalletError::PrivateContactRecoveryUnsupported)
     );
 
-    view.sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&bob_crypto).await;
     assert!(persistence
         .contacts()
         .iter()
@@ -5663,7 +5525,7 @@ impl ContactCryptoProvider for HookedCrypto {
     async fn receiving_xpub(
         &self,
         path: &DerivationPath,
-    ) -> Result<key_wallet::bip32::ExtendedPubKey, PlatformWalletError> {
+    ) -> WalletResult<key_wallet::bip32::ExtendedPubKey> {
         if let Some(hook) = &self.before_receiving_xpub {
             hook().await;
         }
@@ -5674,14 +5536,14 @@ impl ContactCryptoProvider for HookedCrypto {
         &self,
         path: &DerivationPath,
         peer: &PublicKey,
-    ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
+    ) -> WalletResult<zeroize::Zeroizing<[u8; 32]>> {
         self.inner.ecdh_shared_secret(path, peer).await
     }
 
     async fn export_auto_accept_private_key(
         &self,
         path: &DerivationPath,
-    ) -> Result<EcdsaSecretKey, PlatformWalletError> {
+    ) -> WalletResult<EcdsaSecretKey> {
         self.inner.export_auto_accept_private_key(path).await
     }
 
@@ -5691,7 +5553,7 @@ impl ContactCryptoProvider for HookedCrypto {
         compact_xpub: &[u8],
         account_index: u32,
         version: u32,
-    ) -> Result<u32, PlatformWalletError> {
+    ) -> WalletResult<u32> {
         self.inner
             .account_reference(path, compact_xpub, account_index, version)
             .await
@@ -5702,7 +5564,7 @@ impl ContactCryptoProvider for HookedCrypto {
         path: &DerivationPath,
         compact_xpub: &[u8],
         account_reference: u32,
-    ) -> Result<(u32, u32), PlatformWalletError> {
+    ) -> WalletResult<(u32, u32)> {
         self.inner
             .unmask_account_reference(path, compact_xpub, account_reference)
             .await
@@ -5715,7 +5577,7 @@ impl ContactCryptoProvider for HookedCrypto {
         contact_id: &[u8; 32],
         private_data_plaintext: &[u8],
         private_data_iv: &[u8; 16],
-    ) -> Result<super::super::contact_requests::ContactInfoSealed, PlatformWalletError> {
+    ) -> WalletResult<super::super::contact_requests::ContactInfoSealed> {
         self.inner
             .contact_info_seal(
                 root_path,
@@ -5733,7 +5595,7 @@ impl ContactCryptoProvider for HookedCrypto {
         derivation_index: u32,
         enc_to_user_id: &[u8; 32],
         private_data_blob: &[u8],
-    ) -> Result<super::super::contact_requests::ContactInfoOpened, PlatformWalletError> {
+    ) -> WalletResult<super::super::contact_requests::ContactInfoOpened> {
         self.inner
             .contact_info_open(
                 root_path,
@@ -5751,7 +5613,7 @@ impl ContactCryptoProvider for HookedCrypto {
         document_type_name: &str,
         start_position: u64,
         page: &PrivateDocumentEntries,
-    ) -> Result<PrivateDocumentScan, PlatformWalletError> {
+    ) -> WalletResult<PrivateDocumentScan> {
         if let Some(hook) = &self.before_page_scan {
             hook().await;
         }
@@ -5772,7 +5634,7 @@ impl ContactCryptoProvider for HookedCrypto {
         data_contract_id: Identifier,
         document_type_name: &str,
         pages: &[(u64, &PrivateDocumentEntries)],
-    ) -> Result<Vec<PrivateDocumentScan>, PlatformWalletError> {
+    ) -> WalletResult<Vec<PrivateDocumentScan>> {
         if let Some(hook) = &self.before_scan {
             hook().await;
         }
@@ -5795,7 +5657,7 @@ impl ContactCryptoProvider for HookedCrypto {
         request: &PrivateContactRequest,
         esk_seed: &[u8; 32],
         platform_version: &PlatformVersion,
-    ) -> Result<BinaryData, PlatformWalletError> {
+    ) -> WalletResult<BinaryData> {
         self.inner
             .seal_private_contact_request(
                 sender_encryption_key_path,
@@ -5838,7 +5700,7 @@ fn pause_on_call(
 #[tokio::test]
 async fn should_let_only_one_channel_send_to_a_pair_at_a_time() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let view = alice_wallet.test_dashpay();
     let reached = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
@@ -5933,10 +5795,7 @@ async fn should_read_the_store_again_once_an_identity_gains_a_scanning_key() {
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &stale, &[&alice, &bob], vec![entry]).await;
     let view = bob_wallet.test_dashpay();
 
-    let report = view
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    let report = view.scan_four(&bob_crypto).await;
     assert_eq!(report.requests, vec![]);
     assert!(store_read(&bob_wallet, BOB).await);
     managed(&bob_wallet, BOB, |managed| {
@@ -5956,10 +5815,7 @@ async fn should_read_the_store_again_once_an_identity_gains_a_scanning_key() {
     })
     .await;
 
-    let report = view
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    let report = view.scan_four(&bob_crypto).await;
     assert_eq!(report.requests.len(), 1, "{:?}", report.requests);
     managed(&bob_wallet, BOB, |managed| {
         assert!(managed.dashpay().incoming_request(&alice.id()).is_some());
@@ -5976,10 +5832,7 @@ async fn should_read_the_store_with_a_key_another_device_added_before_a_public_r
     let stale = without_key(&bob, DECRYPTION_KEY_ID);
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &stale, &[&alice, &bob], vec![entry]).await;
     let view = bob_wallet.test_dashpay();
-    let report = view
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    let report = view.scan_four(&bob_crypto).await;
     assert_eq!(report.requests, vec![]);
     assert!(store_read(&bob_wallet, BOB).await);
 
@@ -6187,9 +6040,7 @@ async fn should_not_count_a_rewound_read_from_behind_the_store_already_seen() {
     ])
     .await;
     let view = bob_wallet.test_dashpay();
-    view.sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&bob_crypto).await;
     assert!(store_read(&bob_wallet, BOB).await);
     let (bob_id, alice_id) = (bob.id(), alice.id());
     let send = || {
@@ -6244,9 +6095,7 @@ async fn should_refuse_a_public_request_when_its_sender_identity_does_not_fetch(
     let stale = without_key(&bob, DECRYPTION_KEY_ID);
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &stale, &[&alice, &bob], vec![entry]).await;
     let view = bob_wallet.test_dashpay();
-    view.sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&bob_crypto).await;
     set_identity_known(&bob_wallet, &bob, false).await;
 
     let public = view
@@ -6280,11 +6129,9 @@ async fn should_read_an_entry_landed_since_the_last_read_before_a_public_request
     let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
-    let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+    let (_manager, bob_wallet) = bob_with(&alice, &bob, vec![]).await;
     let view = bob_wallet.test_dashpay();
-    view.sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&bob_crypto).await;
     assert!(store_read(&bob_wallet, BOB).await);
 
     publish(&bob_wallet, 0, vec![entry]).await;
@@ -6366,7 +6213,7 @@ async fn should_count_a_rewound_read_by_the_height_of_the_page_reaching_the_end(
 async fn should_not_end_a_pass_at_a_later_page_from_a_node_behind() {
     let (alice, bob) = participants();
     let bob_crypto = crypto_for(BOB_PHRASE);
-    let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+    let (_manager, bob_wallet) = bob_with(&alice, &bob, vec![]).await;
     serve_chunks(&bob_wallet, 6, &[(0, 0)]).await;
     serve_chunks(&bob_wallet, 4, &[(2, 0)]).await;
     let report = bob_wallet
@@ -6386,13 +6233,8 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (request, received) = alice_to_bob([0x55; 43]).await;
 
-    let (_other_manager, other) =
-        wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![request.clone()]).await;
-    other
-        .test_dashpay()
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    let (_other_manager, other) = bob_with(&alice, &bob, vec![request.clone()]).await;
+    other.test_dashpay().scan_four(&bob_crypto).await;
     let reply = Arc::new(Mutex::new(Vec::new()));
     let replied = other
         .test_dashpay()
@@ -6400,8 +6242,7 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
         .await;
     assert_matches!(
         source_of(&replied),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid, not read back: {replied:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     let reply = reply.lock().unwrap().remove(0).to_vec();
 
@@ -6409,9 +6250,7 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
     let (_manager, bob_wallet) =
         wallet(BOB_PHRASE, &stale, &[&alice, &bob], vec![request, reply]).await;
     let view = bob_wallet.test_dashpay();
-    view.sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&bob_crypto).await;
     managed(&bob_wallet, BOB, |managed| {
         assert!(managed.dashpay().incoming_request(&alice.id()).is_some());
         assert!(managed.dashpay().outgoing_request(&alice.id()).is_none());
@@ -6437,7 +6276,7 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
 async fn should_refuse_a_pass_with_another_seed_and_leave_its_position_unmoved() {
     let (alice, bob) = participants();
     let (entry, _) = alice_to_bob([0x55; 43]).await;
-    let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry]).await;
+    let (_manager, bob_wallet) = bob_with(&alice, &bob, vec![entry]).await;
     let view = bob_wallet.test_dashpay();
 
     let another_seed = crypto_for(ALICE_PHRASE);
@@ -6451,9 +6290,7 @@ async fn should_refuse_a_pass_with_another_seed_and_leave_its_position_unmoved()
     .await;
 
     let bob_crypto = crypto_for(BOB_PHRASE);
-    view.sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&bob_crypto).await;
     managed(&bob_wallet, BOB, |managed| {
         assert!(managed.dashpay().incoming_request(&alice.id()).is_some());
         assert_eq!(managed.dashpay().private_contact_requests_position(), 1);
@@ -6500,11 +6337,7 @@ async fn should_not_advance_over_a_key_update_during_a_pass() {
     })
     .await;
 
-    bob_wallet
-        .test_dashpay()
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    bob_wallet.test_dashpay().scan_four(&bob_crypto).await;
     managed(&bob_wallet, BOB, |managed| {
         assert!(managed.dashpay().incoming_request(&alice.id()).is_some());
         assert_eq!(managed.dashpay().private_contact_requests_position(), 1);
@@ -6554,9 +6387,7 @@ async fn should_not_let_a_pass_with_replaced_keys_raise_the_read_height() {
     ])
     .await;
     let view = bob_wallet.test_dashpay();
-    view.sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&bob_crypto).await;
     assert!(store_read(&bob_wallet, BOB).await);
 
     let mut updating = HookedCrypto::new(BOB_PHRASE);
@@ -6592,9 +6423,7 @@ async fn should_not_let_a_pass_with_replaced_keys_raise_the_read_height() {
         (1, page(1, vec![], 1), H - 1),
     ])
     .await;
-    view.sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&bob_crypto).await;
     managed(&bob_wallet, BOB, |managed| {
         assert_eq!(managed.dashpay().private_store_read_height(), Some(H - 1));
         assert!(!managed.dashpay().private_contact_requests_read());
@@ -6619,12 +6448,8 @@ async fn should_release_a_reply_dropped_while_its_payment_is_resolved() {
     let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, received) = alice_to_bob([0x55; 43]).await;
-    let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry]).await;
-    bob_wallet
-        .test_dashpay()
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    let (_manager, bob_wallet) = bob_with(&alice, &bob, vec![entry]).await;
+    bob_wallet.test_dashpay().scan_four(&bob_crypto).await;
 
     let dropped = tokio::time::timeout(
         Duration::from_millis(200),
@@ -6632,11 +6457,7 @@ async fn should_release_a_reply_dropped_while_its_payment_is_resolved() {
             &received,
             &bob_signer,
             &bob_crypto,
-            || {
-                std::future::pending::<
-                    Result<PrivateReplyPayment<NoProver, Vec<u8>>, PlatformWalletError>,
-                >()
-            },
+            std::future::pending::<WalletResult<PrivateReplyPayment<NoProver, Vec<u8>>>>,
         ),
     )
     .await;
@@ -6650,8 +6471,7 @@ async fn should_release_a_reply_dropped_while_its_payment_is_resolved() {
         .await;
     assert_matches!(
         source_of(&retried),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid, not read back: {retried:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     assert_eq!(reply.lock().unwrap().len(), 1);
 }
@@ -6660,7 +6480,7 @@ async fn should_release_a_reply_dropped_while_its_payment_is_resolved() {
 #[tokio::test]
 async fn should_keep_a_pair_held_when_an_endpoint_refuses_its_payment() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let dir = tempfile::tempdir().unwrap();
     let store = Arc::new(tokio::sync::RwLock::new(
         FileBackedShieldedStore::open_path(dir.path().join("tree.sqlite"), 100).unwrap(),
@@ -6716,16 +6536,14 @@ async fn should_keep_a_pair_held_when_an_endpoint_refuses_its_payment() {
         .await;
     assert_matches!(
         public,
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "no disclosure: {public:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     let replacement = view
         .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
         .await;
     assert_matches!(
         replacement,
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "no replacement funding: {replacement:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
 }
 
@@ -6735,11 +6553,11 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
     use std::task::{Context, Waker};
 
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("tree.sqlite");
     let coordinator = Arc::new(NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         Network::Testnet,
         db_path.clone(),
         fixtures::open_store(&db_path),
@@ -6824,8 +6642,7 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
         .await;
     assert_matches!(
         source_of(&retried),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid, not read back: {retried:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     assert_eq!(retry.lock().unwrap().len(), 1);
 }
@@ -6880,8 +6697,7 @@ async fn should_not_restore_from_a_redrive_a_payment_discharged_while_the_restor
     let retried = fixture.send_again(keep_entry(&retry)).await;
     assert_matches!(
         source_of(&retried),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid, not read back: {retried:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     assert_eq!(retry.lock().unwrap().len(), 1);
 }
@@ -6891,7 +6707,7 @@ async fn should_not_restore_from_a_redrive_a_payment_discharged_while_the_restor
 async fn should_not_hold_a_pair_for_a_journaled_payment_discharged_since_the_read() {
     let (alice, bob) = participants();
     for discharged in [true, false] {
-        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
         let commitment = [0x5D; 32];
         if discharged {
             alice_wallet
@@ -6903,19 +6719,15 @@ async fn should_not_hold_a_pair_for_a_journaled_payment_discharged_since_the_rea
             .hold_for_journaled_private_payment(&alice.id(), &bob.id(), &[(0, commitment)])
             .await
             .unwrap();
-        assert_eq!(held, !discharged, "discharged: {discharged}");
-        assert_eq!(
-            pending_to(&alice_wallet, ALICE, &bob).await,
-            !discharged,
-            "discharged: {discharged}"
-        );
+        assert_eq!(held, !discharged);
+        assert_eq!(pending_to(&alice_wallet, ALICE, &bob).await, !discharged);
     }
 }
 
 #[tokio::test]
 async fn should_not_restore_through_a_handle_whose_wallet_was_replaced() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (manager, old) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (manager, old) = alice_with(&alice, &bob).await;
     let wallet_id = old.wallet_id();
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = old
@@ -6930,8 +6742,7 @@ async fn should_not_restore_through_a_handle_whose_wallet_was_replaced() {
         .await;
     assert_matches!(
         source_of(&sent),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid, not read back: {sent:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     let entry = kept.lock().unwrap()[0].clone();
 
@@ -7141,10 +6952,10 @@ impl ExpiryFixture {
             .len()
     }
 
-    async fn send_again<F, Fut>(&self, pay: F) -> Result<ContactRequest, PlatformWalletError>
+    async fn send_again<F, Fut>(&self, pay: F) -> WalletResult<ContactRequest>
     where
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
-        Fut: Future<Output = Result<ResponseMetadata, PlatformWalletError>> + Send,
+        Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
         let alice = identity(ALICE_PHRASE, ALICE);
         let bob = identity(BOB_PHRASE, BOB);
@@ -7266,8 +7077,7 @@ async fn should_free_a_pair_whose_undelivered_settlement_was_cancelled_after_ret
     let retried = fixture.send_again(keep_entry(&retry)).await;
     assert_matches!(
         source_of(&retried),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid, not read back: {retried:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     assert_eq!(retry.lock().unwrap().len(), 1);
 }
@@ -7330,7 +7140,7 @@ async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() 
             .remove_identity(&alice.id(), &iw.persister)
             .map(|_| ())
     };
-    let refused = |result: &Result<(), PlatformWalletError>| {
+    let refused = |result: &WalletResult<()>| {
         matches!(result, Err(PlatformWalletError::PrivateContactRequestPending(recipient))
             if *recipient == bob.id())
     };
@@ -7344,25 +7154,18 @@ async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() 
         .await;
     assert_matches!(
         public,
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "public: {public:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     let retry = Arc::new(Mutex::new(Vec::new()));
     let private = fixture.send_again(keep_entry(&retry)).await;
     assert_matches!(
         private,
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "private: {private:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     assert!(retry.lock().unwrap().is_empty());
 
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
-    fixture
-        .wallet
-        .test_dashpay()
-        .sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    fixture.wallet.test_dashpay().scan_four(&alice_crypto).await;
     managed(&fixture.wallet, ALICE, |managed| {
         assert!(!managed.dashpay().private_reply_pending(&bob.id()));
         assert!(!managed.dashpay().private_payments_unresolved());
@@ -7429,8 +7232,7 @@ async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() 
     let private = fixture.send_again(keep_entry(&retry)).await;
     assert_matches!(
         source_of(&private),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid, not read back: {private:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     assert_eq!(retry.lock().unwrap().len(), 1);
 }
@@ -7471,7 +7273,7 @@ async fn should_refuse_removing_a_sender_while_a_contact_request_is_in_flight() 
 
     let (alice, bob) = participants();
     for public in [true, false] {
-        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
         let wallet_id = alice_wallet.wallet_id();
         let mut sdk = (*alice_wallet.identity().core.sdk).clone();
         sdk.mock()
@@ -7595,7 +7397,7 @@ async fn should_not_hold_a_pair_for_a_payment_whose_journal_records_were_not_sav
 #[tokio::test]
 async fn should_release_an_absent_sender_s_pair_once_its_payment_is_discharged() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let wallet_id = alice_wallet.wallet_id();
     let commitment = [0x5C; 32];
     {
@@ -7651,8 +7453,7 @@ async fn should_release_an_absent_sender_s_pair_once_its_payment_is_discharged()
     let retried = send(Arc::clone(&kept)).await;
     assert_matches!(
         source_of(&retried),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid, not read back: {retried:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     assert_eq!(kept.lock().unwrap().len(), 1);
 }
@@ -7661,7 +7462,7 @@ async fn should_release_an_absent_sender_s_pair_once_its_payment_is_discharged()
 #[tokio::test]
 async fn should_refuse_removing_a_sender_holding_a_restored_payment() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let view = alice_wallet.test_dashpay();
     let restored = view
         .restore_private_payments(&[(alice.id(), bob.id(), 1, [0x5E; 32], None)], true)
@@ -7865,9 +7666,7 @@ async fn should_store_the_marker_cleared_once_a_read_back_payment_is_discharged(
 
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
     let view = fixture.wallet.test_dashpay();
-    view.sync_private_contact_requests(&alice_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&alice_crypto).await;
     assert!(!pending_to(&fixture.wallet, ALICE, &bob).await);
     assert!(persister.private_pair_journaled(&alice.id(), &bob.id()));
     assert_eq!(marker(), Some(true));
@@ -8228,7 +8027,7 @@ async fn should_hold_an_identity_whose_marked_record_outlived_its_wallet() {
 #[tokio::test]
 async fn should_hold_a_loaded_identity_whose_record_a_persister_kept_marked() {
     let (alice, bob) = participants();
-    let (_before_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_before_manager, before) = alice_with(&alice, &bob).await;
     let mut kept = scan_state_snapshot(&before, &alice.id(), false).await;
     kept.retained = BTreeMap::from([(
         before.wallet_id(),
@@ -8258,9 +8057,7 @@ async fn should_hold_a_loaded_identity_whose_record_a_persister_kept_marked() {
 #[tokio::test]
 async fn should_hold_a_wallet_published_with_no_shielded_store_until_its_journal_is_read() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let attesting = || {
-        RecordingPersistence::attesting(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART)
-    };
+    let attesting = || RecordingPersistence::for_scan();
     let (alice_id, bob_id) = (alice.id(), bob.id());
     let (alice_crypto, alice_signer) = (&alice_crypto, &alice_signer);
     let public = |wallet: Arc<PlatformWallet>| async move {
@@ -8276,7 +8073,7 @@ async fn should_hold_a_wallet_published_with_no_shielded_store_until_its_journal
             )
             .await
     };
-    let not_restored = |result: &Result<ContactRequest, PlatformWalletError>| {
+    let not_restored = |result: &WalletResult<ContactRequest>| {
         matches!(
             result,
             Err(PlatformWalletError::PrivateContactPaymentsNotRestored)
@@ -8315,8 +8112,7 @@ async fn should_hold_a_wallet_published_with_no_shielded_store_until_its_journal
     assert_matches!(
             pending,
             Err(PlatformWalletError::PrivateContactRequestPending(recipient))
-                if recipient == bob.id(),
-        "after configure: {pending:?}");
+                if recipient == bob.id());
 
     let manager = manager_on(RecordingPersistence::attesting(
         PersistenceCapabilities::NONE,
@@ -8331,10 +8127,7 @@ async fn should_hold_a_wallet_published_with_no_shielded_store_until_its_journal
 async fn should_not_hold_a_wallet_created_again_over_an_empty_journal() {
     let alice = identity(ALICE_PHRASE, ALICE);
     let dir = tempfile::tempdir().unwrap();
-    let manager = manager_on(RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    ))
-    .await;
+    let manager = manager_on(RecordingPersistence::for_scan()).await;
     manager
         .configure_shielded(dir.path().join("tree.sqlite"))
         .await
@@ -8354,12 +8147,7 @@ async fn should_restore_a_wallet_registered_while_the_store_is_configured() {
     for _ in 0..6 {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tree.sqlite");
-        let manager = Arc::new(
-            manager_on(RecordingPersistence::attesting(
-                PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-            ))
-            .await,
-        );
+        let manager = Arc::new(manager_on(RecordingPersistence::for_scan()).await);
         let configuring = {
             let manager = Arc::clone(&manager);
             tokio::spawn(async move { manager.configure_shielded(&path).await })
@@ -8381,10 +8169,7 @@ async fn should_restore_a_wallet_registered_while_the_store_is_configured() {
 async fn should_restore_a_wallet_still_held_once_published_under_a_store_configured_since() {
     let alice = identity(ALICE_PHRASE, ALICE);
     let dir = tempfile::tempdir().unwrap();
-    let manager = manager_on(RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    ))
-    .await;
+    let manager = manager_on(RecordingPersistence::for_scan()).await;
     manager
         .configure_shielded(dir.path().join("tree.sqlite"))
         .await
@@ -8425,10 +8210,7 @@ async fn should_configure_again_without_waiting_on_a_busy_store() {
     let (alice, bob) = participants();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tree.sqlite");
-    let manager = manager_on(RecordingPersistence::attesting(
-        PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-    ))
-    .await;
+    let manager = manager_on(RecordingPersistence::for_scan()).await;
     manager.configure_shielded(&path).await.unwrap();
     let coordinator = manager.shielded_coordinator().await.unwrap();
     let scan = coordinator.store().write().await;
@@ -8453,9 +8235,7 @@ async fn should_configure_again_without_waiting_on_a_busy_store() {
 async fn should_retry_an_unfinished_restoration_before_a_contact_request() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
     let (_manager, wallet) = wallet_on(
-        RecordingPersistence::attesting(
-            PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-        ),
+        RecordingPersistence::for_scan(),
         ALICE_PHRASE,
         &alice,
         &[&alice, &bob],
@@ -8499,9 +8279,7 @@ async fn should_retry_an_unfinished_restoration_before_a_contact_request() {
 async fn should_report_why_a_restoration_failed_while_the_wallet_is_held() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
     let (_manager, wallet) = wallet_on(
-        RecordingPersistence::attesting(
-            PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
-        ),
+        RecordingPersistence::for_scan(),
         ALICE_PHRASE,
         &alice,
         &[&alice, &bob],
@@ -8595,8 +8373,7 @@ async fn should_free_a_pair_once_its_private_payment_provably_expired() {
                 let rotated = fixture.send_again(keep_entry(&rotation)).await;
                 assert_matches!(
                     source_of(&rotated),
-                    Err(PlatformWalletError::PrivateContactRequestPending(_)),
-                    "read back, then rotated: {rotated:?}"
+                    Err(PlatformWalletError::PrivateContactRequestPending(_))
                 );
                 assert_eq!(rotation.lock().unwrap().len(), 1);
                 assert!(fixture.wallet.persister().has_read_back_private_entries());
@@ -8719,7 +8496,7 @@ async fn should_keep_only_candidate_commitments_from_the_store_read_for_expiry()
 async fn should_keep_a_pair_pending_once_its_payment_may_have_reached_the_network() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
     for never_left in [false, true] {
-        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
         let failing = move |_: BinaryData, started: PaymentStarted| {
             started.mark();
             if never_left {
@@ -8734,11 +8511,7 @@ async fn should_keep_a_pair_pending_once_its_payment_may_have_reached_the_networ
             .send_private(&alice, &bob, &alice_signer, &alice_crypto, failing)
             .await;
         assert_matches!(sent, Err(PlatformWalletError::ShieldedBroadcastFailed(_)));
-        assert_eq!(
-            pending_to(&alice_wallet, ALICE, &bob).await,
-            !never_left,
-            "never left the wallet: {never_left}"
-        );
+        assert_eq!(pending_to(&alice_wallet, ALICE, &bob).await, !never_left);
     }
 }
 
@@ -8779,7 +8552,7 @@ async fn should_restore_a_request_whose_process_exited_during_its_result_wait() 
     let coordinator_at = |db_path: std::path::PathBuf| {
         let store = fixtures::open_store(&db_path);
         Arc::new(NetworkShieldedCoordinator::new(
-            Arc::new(dash_sdk::Sdk::new_mock()),
+            fixtures::mock_sdk(),
             Network::Testnet,
             db_path,
             store,
@@ -8787,7 +8560,7 @@ async fn should_restore_a_request_whose_process_exited_during_its_result_wait() 
     };
 
     let before = coordinator_at(db_path.clone());
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let subwallet = SubwalletId::new(alice_wallet.wallet_id(), 0);
     let pay = {
         let store = Arc::clone(before.store());
@@ -8821,8 +8594,7 @@ async fn should_restore_a_request_whose_process_exited_during_its_result_wait() 
     drop(before);
 
     let after = coordinator_at(db_path);
-    let (_restarted_manager, restarted) =
-        wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_restarted_manager, restarted) = alice_with(&alice, &bob).await;
     assert_eq!(restarted.wallet_id(), alice_wallet.wallet_id());
     assert!(!pending_to(&restarted, ALICE, &bob).await);
     let restored = restarted
@@ -8847,11 +8619,9 @@ async fn should_adopt_a_reply_another_accept_recorded_in_between() {
     let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, received) = alice_to_bob([0x55; 43]).await;
-    let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry]).await;
+    let (_manager, bob_wallet) = bob_with(&alice, &bob, vec![entry]).await;
     let view = bob_wallet.test_dashpay();
-    view.sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&bob_crypto).await;
     let first_done = Arc::new(tokio::sync::Notify::new());
     let reply = Arc::new(Mutex::new(Vec::new()));
 
@@ -8887,7 +8657,7 @@ async fn should_adopt_a_reply_another_accept_recorded_in_between() {
 fn no_payment(
     _: BinaryData,
     _: PaymentStarted,
-) -> std::future::Ready<Result<ResponseMetadata, PlatformWalletError>> {
+) -> std::future::Ready<WalletResult<ResponseMetadata>> {
     panic!("nothing is paid")
 }
 
@@ -8905,8 +8675,7 @@ async fn should_adopt_a_private_reply_paid_for_before_a_restart() {
     let bob_crypto = crypto_for(BOB_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let bob_signer = signer(BOB_PHRASE, &bob);
-    let (_alice_manager, alice_wallet) =
-        wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_alice_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     alice_wallet
         .test_dashpay()
@@ -8928,11 +8697,7 @@ async fn should_adopt_a_private_reply_paid_for_before_a_restart() {
         vec![request_entry.to_vec()],
     )
     .await;
-    before
-        .test_dashpay()
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    before.test_dashpay().scan_four(&bob_crypto).await;
     let received = managed(&before, BOB, |managed| {
         managed.dashpay().incoming_request(&alice.id()).cloned()
     })
@@ -8950,8 +8715,7 @@ async fn should_adopt_a_private_reply_paid_for_before_a_restart() {
         .await;
     assert_matches!(
         source_of(&paid),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid and confirmed, not read back: {paid:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     let reply_entry = reply.lock().unwrap().remove(0);
 
@@ -9002,7 +8766,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unread()
     let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let incoming = public_request(&alice, &bob, 3);
-    let (_before_manager, before) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+    let (_before_manager, before) = bob_with(&alice, &bob, vec![]).await;
     add_incoming(&before, BOB, &incoming).await;
     let reply = Arc::new(Mutex::new(Vec::new()));
     let paid = before
@@ -9011,13 +8775,11 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unread()
         .await;
     assert_matches!(
         source_of(&paid),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid and confirmed, not read back: {paid:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     let reply_entry = reply.lock().unwrap().remove(0).to_vec();
 
-    let (_sending_manager, sending) =
-        wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![reply_entry.clone()]).await;
+    let (_sending_manager, sending) = bob_with(&alice, &bob, vec![reply_entry.clone()]).await;
     add_incoming(&sending, BOB, &incoming).await;
     let public = sending
         .test_dashpay()
@@ -9028,8 +8790,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unread()
             Err(PlatformWalletError::PrivateContactRequestNeedsPrivateReply(contact))
                 if contact == alice.id());
 
-    let (_accepting_manager, accepting) =
-        wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![reply_entry]).await;
+    let (_accepting_manager, accepting) = bob_with(&alice, &bob, vec![reply_entry]).await;
     add_incoming(&accepting, BOB, &incoming).await;
     let established = accepting
         .test_dashpay()
@@ -9050,8 +8811,7 @@ async fn should_reply_privately_in_kind_once_a_restart_reads_a_private_request()
     let bob_signer = signer(BOB_PHRASE, &bob);
     let public = public_request(&alice, &bob, 3);
 
-    let (_alice_manager, alice_wallet) =
-        wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_alice_manager, alice_wallet) = alice_with(&alice, &bob).await;
     {
         let iw = alice_wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
@@ -9076,8 +8836,7 @@ async fn should_reply_privately_in_kind_once_a_restart_reads_a_private_request()
         .unwrap();
     let private_entry = kept.lock().unwrap().remove(0).to_vec();
 
-    let (_bob_manager, bob_wallet) =
-        wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![private_entry]).await;
+    let (_bob_manager, bob_wallet) = bob_with(&alice, &bob, vec![private_entry]).await;
     add_incoming(&bob_wallet, BOB, &public).await;
     let reply = Arc::new(Mutex::new(Vec::new()));
     let accepted = bob_wallet
@@ -9091,8 +8850,7 @@ async fn should_reply_privately_in_kind_once_a_restart_reads_a_private_request()
         .await;
     assert_matches!(
         source_of(&accepted),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "a private reply, paid and not read back: {accepted:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     assert_eq!(reply.lock().unwrap().len(), 1);
 }
@@ -9118,7 +8876,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
     };
 
     let before_coordinator = coordinator_at(db_path.clone());
-    let (_before_manager, before) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+    let (_before_manager, before) = bob_with(&alice, &bob, vec![]).await;
     add_incoming(&before, BOB, &incoming).await;
     let kept = Arc::new(snapshot(&before, &bob.id(), BOB_PHRASE).await);
     let subwallet = SubwalletId::new(before.wallet_id(), 0);
@@ -9233,11 +8991,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
 
     let entry = paid_entries.lock().unwrap().remove(0);
     publish(&restarted, 0, vec![entry.to_vec()]).await;
-    restarted
-        .test_dashpay()
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    restarted.test_dashpay().scan_four(&bob_crypto).await;
     assert!(!pending_to(&restarted, BOB, &alice).await);
     restarted
         .restore_private_contact_payments(&after)
@@ -9259,7 +9013,7 @@ async fn should_restore_a_saved_payment_only_while_its_request_is_unrecorded() {
     use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
 
     let (alice, bob) = participants();
-    let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+    let (_manager, bob_wallet) = bob_with(&alice, &bob, vec![]).await;
     let reference = 5;
     let rotated = reference | (1 << ACCOUNT_REFERENCE_VERSION_SHIFT);
     {
@@ -9315,8 +9069,7 @@ async fn should_send_publicly_on_a_network_below_protocol_version_15() {
         .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
     assert_matches!(&sent, Err(PlatformWalletError::Sdk(error))
-            if error.to_string().contains("GetIdentityContractNonceRequest"),
-        "the send goes on to its transition: {sent:?}");
+            if error.to_string().contains("GetIdentityContractNonceRequest"));
     assert!(!store_read(&bob_wallet, BOB).await);
 }
 
@@ -9353,7 +9106,7 @@ async fn should_refuse_a_public_send_from_an_sdk_pinned_below_a_network_at_15() 
 #[tokio::test]
 async fn should_release_only_its_own_claim_across_a_wallet_re_creation() {
     let (alice, bob) = participants();
-    let (manager, old_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (manager, old_wallet) = alice_with(&alice, &bob).await;
     let old_claim = old_wallet
         .test_dashpay()
         .claim_public_pair(&alice.id(), &bob.id(), false, false)
@@ -9402,14 +9155,12 @@ async fn should_read_the_store_again_before_a_public_send_once_a_sender_is_unign
     let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
-    let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry]).await;
+    let (_manager, bob_wallet) = bob_with(&alice, &bob, vec![entry]).await;
     let view = bob_wallet.test_dashpay();
     view.ignore_contact_sender(&bob.id(), &alice.id())
         .await
         .unwrap();
-    view.sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    view.scan_four(&bob_crypto).await;
     assert!(store_read(&bob_wallet, BOB).await);
     assert!(
         managed(&bob_wallet, BOB, |managed| {
@@ -9439,7 +9190,7 @@ async fn should_not_take_the_store_as_read_by_a_pass_a_sender_was_unignored_unde
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let mut entries = vec![entry];
     entries.extend((1..=PRIVATE_SCAN_BATCH_PAGES as u8).map(|byte| vec![byte; 589]));
-    let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+    let (_manager, bob_wallet) = bob_with(&alice, &bob, vec![]).await;
     publish_chunked(&bob_wallet, &entries, 1).await;
     let view = bob_wallet.test_dashpay();
     view.ignore_contact_sender(&bob.id(), &alice.id())
@@ -9488,7 +9239,7 @@ async fn should_not_take_the_store_as_read_by_a_pass_a_sender_was_unignored_unde
 #[tokio::test]
 async fn should_refuse_a_private_send_until_the_store_reads_to_its_end() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, before) = alice_with(&alice, &bob).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     before
         .test_dashpay()
@@ -9541,8 +9292,7 @@ async fn should_refuse_a_private_send_until_the_store_reads_to_its_end() {
     let sent = send!(keep_entry(&paid));
     assert_matches!(
         source_of(&sent),
-        Err(PlatformWalletError::PrivateContactRequestPending(_)),
-        "paid, not read back: {sent:?}"
+        Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
     assert_eq!(paid.lock().unwrap().len(), 1);
     assert!(store_read(&restarted, ALICE).await);
@@ -9614,11 +9364,7 @@ async fn should_read_the_private_store_before_every_private_send() {
     }
     let second = Arc::new(Mutex::new(Vec::new()));
     let sent = send!(carol.id(), &second);
-    assert_matches!(
-        sent,
-        Err(PlatformWalletError::Sdk(_)),
-        "the read before paying fails: {sent:?}"
-    );
+    assert_matches!(sent, Err(PlatformWalletError::Sdk(_)));
     assert!(second.lock().unwrap().is_empty());
     assert!(!pending_to(&alice_wallet, ALICE, &carol).await);
 }
@@ -9626,7 +9372,7 @@ async fn should_read_the_private_store_before_every_private_send() {
 #[tokio::test]
 async fn should_refuse_a_request_once_every_rotation_version_is_used() {
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let view = alice_wallet.test_dashpay();
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = view
@@ -9663,7 +9409,7 @@ async fn should_refuse_a_request_once_every_rotation_version_is_used() {
             &alice_crypto,
             |_: BinaryData,
              _: PaymentStarted|
-             -> std::future::Ready<Result<ResponseMetadata, PlatformWalletError>> {
+             -> std::future::Ready<WalletResult<ResponseMetadata>> {
                 panic!("a request that repeats the tracked one is not paid for")
             },
         )
@@ -9907,7 +9653,7 @@ async fn should_sign_a_public_request_with_the_next_key_the_signer_holds() {
     let bob = identity(BOB_PHRASE, BOB);
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
 
     let sent = alice_wallet
@@ -9936,8 +9682,7 @@ async fn should_sign_a_private_request_with_the_next_key_the_signer_holds() {
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let bob_crypto = crypto_for(BOB_PHRASE);
     let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
-    let (_alice_manager, alice_wallet) =
-        wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_alice_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
 
     alice_wallet
@@ -9960,11 +9705,7 @@ async fn should_sign_a_private_request_with_the_next_key_the_signer_holds() {
     assert_eq!(entries.len(), 1);
     let (_bob_manager, bob_wallet) =
         wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entries[0].to_vec()]).await;
-    bob_wallet
-        .test_dashpay()
-        .sync_private_contact_requests(&bob_crypto, 4)
-        .await
-        .unwrap();
+    bob_wallet.test_dashpay().scan_four(&bob_crypto).await;
     managed(&bob_wallet, BOB, |managed| {
         assert!(managed.dashpay().incoming_request(&alice.id()).is_some());
     })
@@ -10048,11 +9789,11 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
     let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
     let bob = identity(BOB_PHRASE, BOB);
     let alice_crypto = crypto_for(ALICE_PHRASE);
-    let refused = |result: &Result<ContactRequest, PlatformWalletError>| {
+    let refused = |result: &WalletResult<ContactRequest>| {
         format!("{result:?}").contains(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
     };
 
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
     let signer = FirstSigningKeyUnavailable::disabling(
         ALICE_PHRASE,
@@ -10075,7 +9816,7 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
     assert_eq!(signer.asked(), vec![SIGNING_KEY_ID]);
     assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
 
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let signer = FirstSigningKeyUnavailable::disabling(
         ALICE_PHRASE,
         &alice,
@@ -10106,7 +9847,7 @@ async fn should_not_choose_a_key_of_a_wallet_imported_again_while_the_first_was_
     let bob = identity(BOB_PHRASE, BOB);
     let alice_crypto = crypto_for(ALICE_PHRASE);
 
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
     let signer = FirstSigningKeyUnavailable::replacing(ALICE_PHRASE, &alice, &alice_wallet);
     let public = alice_wallet
@@ -10124,7 +9865,7 @@ async fn should_not_choose_a_key_of_a_wallet_imported_again_while_the_first_was_
     assert_eq!(signer.asked(), vec![SIGNING_KEY_ID], "{public:?}");
     assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
 
-    let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let (_manager, alice_wallet) = alice_with(&alice, &bob).await;
     let signer = FirstSigningKeyUnavailable::replacing(ALICE_PHRASE, &alice, &alice_wallet);
     let kept = Arc::new(Mutex::new(Vec::new()));
     let private = alice_wallet

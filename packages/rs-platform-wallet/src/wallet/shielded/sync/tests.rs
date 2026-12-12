@@ -1,14 +1,12 @@
 use super::{apply_scanned_nullifier_spends, balances_across, ShieldedSyncSummary};
-use crate::changeset::ShieldedChangeSet;
-use crate::error::PlatformWalletError;
-use crate::test_support::fixtures;
-use crate::wallet::shielded::shielded_identity_account_index;
-use crate::wallet::shielded::store::{
-    InMemoryShieldedStore, ShieldedNote, ShieldedStore, SubwalletId,
+use crate::{
+    changeset::ShieldedChangeSet,
+    test_support::prelude::*,
+    wallet::shielded::{
+        shielded_identity_account_index,
+        store::{InMemoryShieldedStore, ShieldedNote, ShieldedStore, SubwalletId},
+    },
 };
-use std::assert_matches;
-use std::collections::BTreeMap;
-use std::sync::Arc;
 use tokio::sync::RwLock;
 
 #[test]

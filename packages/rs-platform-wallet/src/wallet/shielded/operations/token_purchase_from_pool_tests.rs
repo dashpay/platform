@@ -1,23 +1,29 @@
 use super::*;
-use crate::test_support::fixtures;
-use crate::wallet::shielded::activity::ShieldedActivityEntry;
-use crate::wallet::shielded::note_selection::compute_token_purchase_from_pool_fee;
-use crate::wallet::shielded::InMemoryShieldedStore;
+use crate::{
+    test_support::prelude::*,
+    wallet::shielded::{
+        activity::ShieldedActivityEntry, note_selection::compute_token_purchase_from_pool_fee,
+        InMemoryShieldedStore,
+    },
+};
 use dash_sdk::SdkBuilder;
-use dashcore::Network;
-use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
-use dpp::data_contract::associated_token::token_configuration::v1::TokenConfigurationV1;
-use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM;
-use dpp::data_contract::config::DataContractConfig;
-use dpp::data_contract::v1::DataContractV1;
-use dpp::data_contract::TokenConfiguration;
-use dpp::shielded::SerializedAction;
-use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::TokenPurchaseFromShieldedPoolTransitionV0;
-use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
+use dpp::{
+    data_contract::{
+        associated_token::{
+            token_configuration::{v0::TokenConfigurationV0, v1::TokenConfigurationV1},
+            token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM,
+        },
+        config::DataContractConfig,
+        v1::DataContractV1,
+        TokenConfiguration,
+    },
+    shielded::SerializedAction,
+    state_transition::token_purchase_from_shielded_pool_transition::{
+        v0::TokenPurchaseFromShieldedPoolTransitionV0, TokenPurchaseFromShieldedPoolTransition,
+    },
+};
 use drive_proof_verifier::types::{NoParamQuery, ShieldedAnchors};
 use grovedb_commitment_tree::ProvingKey;
-use std::assert_matches;
-use std::collections::BTreeMap;
 
 const WALLET_ID: [u8; 32] = [0x71; 32];
 const CONTRACT_ID: [u8; 32] = [0x44; 32];
@@ -132,7 +138,7 @@ async fn purchase_count(
     store: &Arc<RwLock<InMemoryShieldedStore>>,
     token_count: TokenAmount,
     price: Credits,
-) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+) -> WalletResult<ShieldedTokenPurchaseOutcome> {
     let keys = fixtures::orchard_keys(&[0x42; 64], 0);
     token_purchase_from_pool(
         sdk,
@@ -154,7 +160,7 @@ async fn purchase(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<InMemoryShieldedStore>>,
     price: Credits,
-) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+) -> WalletResult<ShieldedTokenPurchaseOutcome> {
     purchase_count(sdk, store, 10, price).await
 }
 
@@ -344,11 +350,7 @@ async fn should_check_the_signing_version_after_every_network_read() {
     let unread = sdk_answering(v14, Some(token_contract(true)), Some(15), false).await;
     let store = store_with(std::slice::from_ref(&funded)).await;
     let err = purchase(&unread, &store, 1_000).await.unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::Sdk(_),
-        "the anchor read runs before the version check: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::Sdk(_));
     assert_nothing_held(&store, std::slice::from_ref(&funded)).await;
 
     let read = sdk_with(v14, Some(token_contract(true)), Some(15)).await;

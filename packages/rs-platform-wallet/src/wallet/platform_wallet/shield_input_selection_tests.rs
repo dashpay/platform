@@ -1,6 +1,5 @@
 use super::*;
-use dpp::address_funds::PlatformAddress;
-use dpp::version::LATEST_PLATFORM_VERSION;
+use dpp::{address_funds::PlatformAddress, version::LATEST_PLATFORM_VERSION};
 use std::assert_matches;
 
 fn reserve() -> Credits {

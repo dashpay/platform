@@ -1,10 +1,5 @@
 use super::*;
-use crate::test_support::fixtures::identifier;
-use crate::wallet::identity::ContactRequest;
-use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use dpp::identity::v0::IdentityV0;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
 
 fn noop_persister() -> WalletPersister {
     WalletPersister::new([0u8; 32], Arc::new(NoPlatformPersistence))
@@ -116,16 +111,7 @@ fn test_auto_establish_on_sent_request() {
     let contact_id = identifier(2u8);
     let our_id = identifier(1u8);
 
-    let incoming_request = ContactRequest::new(
-        contact_id,
-        our_id,
-        0,
-        0,
-        0,
-        vec![0u8; 96],
-        100000,
-        1234567890,
-    );
+    let incoming_request = fixtures::request(contact_id, our_id, 100000, 1234567890);
     managed
         .add_incoming_contact_request(incoming_request, &p)
         .unwrap();
@@ -133,16 +119,7 @@ fn test_auto_establish_on_sent_request() {
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1);
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
 
-    let outgoing_request = ContactRequest::new(
-        our_id,
-        contact_id,
-        0,
-        0,
-        0,
-        vec![0u8; 96],
-        100000,
-        1234567891,
-    );
+    let outgoing_request = fixtures::request(our_id, contact_id, 100000, 1234567891);
     managed
         .add_sent_contact_request(outgoing_request, &p)
         .unwrap();
@@ -165,16 +142,7 @@ fn test_auto_establish_on_incoming_request() {
     let contact_id = identifier(2u8);
     let our_id = identifier(1u8);
 
-    let outgoing_request = ContactRequest::new(
-        our_id,
-        contact_id,
-        0,
-        0,
-        0,
-        vec![0u8; 96],
-        100000,
-        1234567890,
-    );
+    let outgoing_request = fixtures::request(our_id, contact_id, 100000, 1234567890);
     managed
         .add_sent_contact_request(outgoing_request, &p)
         .unwrap();
@@ -182,16 +150,7 @@ fn test_auto_establish_on_incoming_request() {
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
 
-    let incoming_request = ContactRequest::new(
-        contact_id,
-        our_id,
-        0,
-        0,
-        0,
-        vec![0u8; 96],
-        100000,
-        1234567891,
-    );
+    let incoming_request = fixtures::request(contact_id, our_id, 100000, 1234567891);
     managed
         .add_incoming_contact_request(incoming_request, &p)
         .unwrap();
@@ -214,16 +173,7 @@ fn test_no_auto_establish_without_reciprocal() {
     let contact_id = identifier(2u8);
     let our_id = identifier(1u8);
 
-    let outgoing_request = ContactRequest::new(
-        our_id,
-        contact_id,
-        0,
-        0,
-        0,
-        vec![0u8; 96],
-        100000,
-        1234567890,
-    );
+    let outgoing_request = fixtures::request(our_id, contact_id, 100000, 1234567890);
     managed
         .add_sent_contact_request(outgoing_request, &p)
         .unwrap();
@@ -232,16 +182,7 @@ fn test_no_auto_establish_without_reciprocal() {
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
 
     let other_contact_id = identifier(3u8);
-    let incoming_request = ContactRequest::new(
-        other_contact_id,
-        our_id,
-        0,
-        0,
-        0,
-        vec![0u8; 96],
-        100000,
-        1234567891,
-    );
+    let incoming_request = fixtures::request(other_contact_id, our_id, 100000, 1234567891);
     managed
         .add_incoming_contact_request(incoming_request, &p)
         .unwrap();

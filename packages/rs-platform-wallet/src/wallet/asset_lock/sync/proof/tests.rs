@@ -1,20 +1,13 @@
 use super::*;
-use crate::test_support::fixtures;
-use crate::test_support::noop_persistence;
+use crate::test_support::prelude::*;
 use key_wallet::test_utils::TestWalletContext;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::{collections::HashMap, sync::Mutex};
 
-use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::TxIn;
-use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::account::AccountType;
-use key_wallet::managed_account::transaction_record::TransactionDirection;
-use key_wallet::transaction_checking::{TransactionContext, TransactionType};
-
-use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
-use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use crate::wallet::platform_wallet::WalletId;
+use dashcore::{ephemerealdata::instant_lock::InstantLock, TxIn};
+use key_wallet::{
+    managed_account::transaction_record::TransactionDirection,
+    transaction_checking::TransactionType,
+};
 
 #[test]
 fn funding_tx_record_finds_coinjoin_only_record() {
@@ -74,7 +67,7 @@ fn should_take_the_instant_send_lock_from_any_account_holding_the_txid() {
         .insert(txid, locked);
 
     let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid).unwrap();
-    std::assert_matches!(
+    assert_matches!(
         found.context,
         TransactionContext::InstantSend(_),
         "got {:?}",
@@ -241,10 +234,7 @@ fn record_with_txid(seed: u8) -> TransactionRecord {
     );
     TransactionRecord::new(
         tx,
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        fixtures::BIP44,
         TransactionContext::Mempool,
         TransactionType::Standard,
         TransactionDirection::Incoming,
@@ -317,7 +307,7 @@ impl PlatformWalletPersistence for TransientErroringStore {
         _txid: &Txid,
     ) -> Result<Option<TransactionRecord>, PersistenceError> {
         Err(PersistenceError::backend_with_kind(
-            crate::changeset::PersistenceErrorKind::Transient,
+            PersistenceErrorKind::Transient,
             "simulated transient backend failure",
         ))
     }
@@ -416,10 +406,7 @@ fn poll_read_reports_a_permanent_failure_once_per_wait_not_once_per_iteration() 
             *level == Level::ERROR && msg.contains("Core tx-record fallback read")
         })
         .count();
-    assert_eq!(
-        reports, 1,
-        "three iterations of one wait must produce exactly one report, got {reports}"
-    );
+    assert_eq!(reports, 1);
 }
 
 #[test]

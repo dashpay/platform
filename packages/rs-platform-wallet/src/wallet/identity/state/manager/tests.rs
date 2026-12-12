@@ -1,10 +1,5 @@
 use super::*;
-use crate::changeset::IdentityScanStateEntry;
-use crate::test_support::fixtures::identifier;
-use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::Identity;
-use std::sync::Arc;
+use crate::{changeset::IdentityScanStateEntry, test_support::prelude::*};
 
 fn noop_persister() -> WalletPersister {
     WalletPersister::new([0u8; 32], Arc::new(NoPlatformPersistence))
@@ -334,13 +329,13 @@ fn from_start_state_rebuilds_location_index() {
         .out_of_wallet_identities
         .insert(observed, mk_observed(observed));
     start.wallet_identities.insert(wallet_a, {
-        let mut inner = std::collections::BTreeMap::new();
+        let mut inner = BTreeMap::new();
         inner.insert(0u32, mk_owned(owned_a0, 0, wallet_a));
         inner.insert(3u32, mk_owned(owned_a3, 3, wallet_a));
         inner
     });
     start.wallet_identities.insert(wallet_b, {
-        let mut inner = std::collections::BTreeMap::new();
+        let mut inner = BTreeMap::new();
         inner.insert(1u32, mk_owned(owned_b1, 1, wallet_b));
         inner
     });

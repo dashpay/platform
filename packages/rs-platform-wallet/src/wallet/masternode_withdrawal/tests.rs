@@ -1,20 +1,26 @@
 use super::*;
-use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
-use dash_sdk::dapi_client::transport::TransportError;
-use dash_sdk::dapi_client::DapiClientError;
-use dash_sdk::dapi_grpc::tonic::{Code, Status};
-use dash_sdk::error::StateTransitionBroadcastError;
+use crate::{
+    broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
+    test_support::prelude::*,
+};
+use dash_sdk::{
+    dapi_client::{transport::TransportError, DapiClientError},
+    dapi_grpc::tonic::{Code, Status},
+    error::StateTransitionBroadcastError,
+};
 use dashcore::crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSecretKey as SecretKey};
-use dpp::consensus::basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError;
-use dpp::consensus::basic::{BasicError, UnsupportedFeatureError};
-use dpp::consensus::ConsensusError;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::{PartialIdentity, Purpose, SecurityLevel};
-use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
-use std::assert_matches;
-use std::cell::Cell;
-use std::str::FromStr;
+use dpp::{
+    consensus::{
+        basic::{
+            identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError, BasicError,
+            UnsupportedFeatureError,
+        },
+        ConsensusError,
+    },
+    identity::PartialIdentity,
+    state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1,
+};
+use std::{cell::Cell, str::FromStr};
 
 const WITHDRAWN_FROM: [u8; 32] = [0x31; 32];
 const WITHDRAWN: u64 = 1_000_000;
@@ -44,7 +50,7 @@ fn wait_verdict() -> dash_sdk::Error {
 }
 
 fn wait_timeout() -> dash_sdk::Error {
-    dash_sdk::Error::TimeoutReached(std::time::Duration::from_secs(80), "waiting".to_string())
+    dash_sdk::Error::TimeoutReached(Duration::from_secs(80), "waiting".to_string())
 }
 
 fn proved_balance(balance: Option<u64>) -> StateTransitionProofResult {
@@ -57,7 +63,7 @@ fn proved_balance(balance: Option<u64>) -> StateTransitionProofResult {
     })
 }
 
-fn is_unconfirmed(settled: &Result<u64, PlatformWalletError>) -> bool {
+fn is_unconfirmed(settled: &WalletResult<u64>) -> bool {
     matches!(
         settled,
         Err(PlatformWalletError::MasternodeWithdrawalUnconfirmed {
@@ -135,8 +141,7 @@ async fn should_report_a_masternode_withdrawal_failed_only_when_nothing_was_sent
     let error = settled.unwrap_err();
     assert_eq!(
         error.payment_delivery(),
-        crate::error::PaymentDelivery::NotSent,
-        "{error:?}"
+        crate::error::PaymentDelivery::NotSent
     );
     assert_matches!(
         error.dispatched_source(),
@@ -452,17 +457,13 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
     };
     // Every refusal here happens before dispatch: assert that class, then
     // judge the error it wraps.
-    fn refused(result: &Result<u64, PlatformWalletError>) -> Option<&PlatformWalletError> {
+    fn refused(result: &WalletResult<u64>) -> Option<&PlatformWalletError> {
         let error = result.as_ref().err()?;
-        assert_eq!(
-            error.payment_delivery(),
-            crate::PaymentDelivery::NotSent,
-            "{error:?}"
-        );
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
         assert_matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. });
         Some(error.dispatched_source())
     }
-    let refusal = |result: &Result<u64, PlatformWalletError>| match refused(result) {
+    let refusal = |result: &WalletResult<u64>| match refused(result) {
         Some(PlatformWalletError::Sdk(error)) => signature_refusal_of(error).cloned(),
         _ => None,
     };
@@ -489,8 +490,7 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
         );
         let result = withdraw(key, Some(destination)).await;
         assert_matches!(refused(&result), Some(PlatformWalletError::Sdk(error))
-                if error.consensus_error() == Some(&expected),
-            "an OWNER key cannot withdraw to a chosen address: {result:?}");
+                if error.consensus_error() == Some(&expected));
     }
 
     let result = withdraw(owner_key, None).await;
@@ -498,6 +498,5 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
             refused(&result),
             Some(PlatformWalletError::InvalidIdentityData(message))
                 if message.starts_with("masternode withdrawal failed")
-                    && message.contains("GetIdentityNonce"),
-        "a CRITICAL ECDSA_HASH160 OWNER key passes and the withdrawal goes on: {result:?}");
+                    && message.contains("GetIdentityNonce"));
 }

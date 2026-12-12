@@ -4,49 +4,51 @@
 //! named as held only for a refusal that proves nothing reached Platform,
 //! while the lock is resumable.
 
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
+use crate::test_support::prelude::*;
+#[cfg(feature = "shielded")]
 use dpp::balances::credits::CREDITS_PER_DUFF;
-use std::assert_matches;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 
 use dash_spv::BroadcastResult;
 use dashcore::OutPoint;
-use dpp::address_funds::{AddressWitness, PlatformAddress};
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::BinaryData;
-use dpp::prelude::{AssetLockProof, Identifier};
-use dpp::ProtocolError;
-use key_wallet::account::account_collection::PlatformPaymentAccountKey;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+use dpp::{
+    address_funds::AddressWitness,
+    identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
+    prelude::AssetLockProof, ProtocolError,
+};
+use key_wallet::{
+    account::account_collection::PlatformPaymentAccountKey,
+    wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
+};
 use tokio::sync::Notify;
 
-use dash_sdk::platform::types::epoch::EpochQuery;
-use dash_sdk::platform::LimitQuery;
-use dash_sdk::query_types::ExtendedEpochInfos;
-use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
-use dpp::block::extended_epoch_info::ExtendedEpochInfo;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::version::LATEST_VERSION;
-
-use crate::broadcaster::{BroadcastError, SpvBroadcaster, SpvChannel};
-use crate::error::{PlatformWalletError, SIGNER_KEY_UNAVAILABLE_PREFIX};
-use crate::test_support::{
-    fund_test_platform_wallet, test_platform_wallet_manager, test_platform_wallet_manager_on,
-    test_pubkey, NoopTestPersister, WalletSigner, TEST_PLATFORM_WALLET_MNEMONIC,
+use dash_sdk::{
+    platform::{types::epoch::EpochQuery, LimitQuery},
+    query_types::ExtendedEpochInfos,
 };
-use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::asset_lock::AssetLockFunding;
-use crate::wallet::identity::network::{classical_new_identity_keys, new_identity_keys};
-use crate::wallet::PlatformWallet;
-use crate::{seed_for_mnemonic, PaymentDelivery, CLASSICAL_NEW_IDENTITY_KEY_COUNT};
+use dpp::{
+    block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo},
+    version::LATEST_VERSION,
+};
+
+use crate::{
+    broadcaster::{BroadcastError, SpvBroadcaster, SpvChannel},
+    error::SIGNER_KEY_UNAVAILABLE_PREFIX,
+    seed_for_mnemonic,
+    test_support::{
+        fund_test_platform_wallet, test_platform_wallet_manager, test_platform_wallet_manager_on,
+        test_pubkey, NoopTestPersister, WalletSigner, TEST_PLATFORM_WALLET_MNEMONIC,
+    },
+    wallet::{
+        asset_lock::{
+            manager::AssetLockManager,
+            tracked::{AssetLockStatus, TrackedAssetLock},
+            AssetLockFunding,
+        },
+        identity::network::{classical_new_identity_keys, new_identity_keys},
+    },
+    PaymentDelivery, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+};
 
 /// A signer that has no key for anything it is asked to sign: the SDK's
 /// "key unavailable" refusal, which on its own is `NotSent`.
@@ -106,8 +108,8 @@ impl dpp::identity::signer::Signer<PlatformAddress> for KeylessSigner {
 }
 
 async fn wallet() -> (
-    std::sync::Arc<crate::PlatformWalletManager<crate::test_support::NoopTestPersister>>,
-    std::sync::Arc<PlatformWallet>,
+    Arc<PlatformWalletManager<crate::test_support::NoopTestPersister>>,
+    Arc<PlatformWallet>,
     WalletSigner,
 ) {
     let (manager, wallet_id) = test_platform_wallet_manager().await;
@@ -117,17 +119,17 @@ async fn wallet() -> (
 }
 
 async fn wallet_building_at_the_latest_version() -> (
-    std::sync::Arc<crate::PlatformWalletManager<NoopTestPersister>>,
-    std::sync::Arc<PlatformWallet>,
+    Arc<PlatformWalletManager<NoopTestPersister>>,
+    Arc<PlatformWallet>,
     WalletSigner,
 ) {
     let (manager, wallet_id) = test_platform_wallet_manager_on(
         dash_sdk::SdkBuilder::new_mock()
-            .with_network(dashcore::Network::Testnet)
-            .with_initial_version(dpp::version::PlatformVersion::latest())
+            .with_network(Network::Testnet)
+            .with_initial_version(PlatformVersion::latest())
             .build()
             .unwrap(),
-        std::sync::Arc::new(NoopTestPersister),
+        Arc::new(NoopTestPersister),
     )
     .await;
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -238,19 +240,14 @@ fn master_key() -> IdentityPublicKey {
 fn assert_holds(error: &PlatformWalletError, out_point: OutPoint) {
     assert_eq!(
         error.payment_delivery(),
-        PaymentDelivery::LockHeld(out_point),
-        "{error:?}"
+        PaymentDelivery::LockHeld(out_point)
     );
     assert!(!error.is_retryable(), "{error:?}");
 }
 
 fn assert_names_no_lock(error: &PlatformWalletError) {
-    assert_eq!(
-        error.payment_delivery(),
-        PaymentDelivery::MaybeSent,
-        "{error:?}"
-    );
-    assert_eq!(error.held_asset_lock(), None, "{error:?}");
+    assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+    assert_eq!(error.held_asset_lock(), None);
     assert!(!error.is_retryable(), "{error:?}");
 }
 
@@ -545,7 +542,7 @@ async fn should_refuse_a_new_lock_below_what_the_keys_need_at_the_settings_fee_i
     let raised_minimum = IdentityCreateTransition::estimated_funding_for_keys(
         &public_keys,
         2_000,
-        dpp::version::PlatformVersion::latest(),
+        PlatformVersion::latest(),
     )
     .unwrap()
     .div_ceil(1_000);
@@ -879,31 +876,26 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
 /// everything else.
 struct InvitationRecordRefused;
 
-impl crate::changeset::PlatformWalletPersistence for InvitationRecordRefused {
+impl PlatformWalletPersistence for InvitationRecordRefused {
     fn store(
         &self,
-        _wallet_id: crate::wallet::platform_wallet::WalletId,
-        changeset: crate::changeset::PlatformWalletChangeSet,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+        _wallet_id: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
         if changeset.invitations.is_some() {
-            return Err(crate::changeset::PersistenceError::backend(
+            return Err(PersistenceError::backend(
                 "simulated invitation store failure",
             ));
         }
         Ok(())
     }
 
-    fn flush(
-        &self,
-        _wallet_id: crate::wallet::platform_wallet::WalletId,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
         Ok(())
     }
 
-    fn load(
-        &self,
-    ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
-        Ok(crate::changeset::ClientStartState::default())
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        Ok(ClientStartState::default())
     }
 }
 
@@ -911,10 +903,9 @@ impl crate::changeset::PlatformWalletPersistence for InvitationRecordRefused {
 async fn should_name_no_voucher_lock_when_its_invitation_row_is_not_saved() {
     use crate::wallet::identity::network::SeedCryptoProvider;
 
-    let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager_with(
-        std::sync::Arc::new(InvitationRecordRefused),
-    )
-    .await;
+    let (manager, wallet_id) =
+        crate::test_support::test_platform_wallet_manager_with(Arc::new(InvitationRecordRefused))
+            .await;
     let wallet = manager.registered_wallet(&wallet_id).await;
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 50_000_000).await;
     let (out_point, path) = track_chain_locked_lock_at(
@@ -935,7 +926,7 @@ async fn should_name_no_voucher_lock_when_its_invitation_row_is_not_saved() {
             1,
             None,
             0,
-            &SeedCryptoProvider::from_seed([0; 64], dashcore::Network::Testnet),
+            &SeedCryptoProvider::from_seed([0; 64], Network::Testnet),
         )
         .await
         .unwrap_err();
@@ -991,9 +982,9 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("shielded.sqlite");
     let store = fixtures::open_store(&path);
-    let coordinator = std::sync::Arc::new(NetworkShieldedCoordinator::new(
+    let coordinator = Arc::new(NetworkShieldedCoordinator::new(
         wallet.sdk_arc(),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         path,
         store,
     ));
@@ -1050,9 +1041,9 @@ async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent()
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("shielded.sqlite");
     let store = fixtures::open_store(&path);
-    let coordinator = std::sync::Arc::new(NetworkShieldedCoordinator::new(
+    let coordinator = Arc::new(NetworkShieldedCoordinator::new(
         wallet.sdk_arc(),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         path,
         store,
     ));

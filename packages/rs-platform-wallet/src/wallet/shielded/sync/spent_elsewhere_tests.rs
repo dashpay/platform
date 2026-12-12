@@ -4,25 +4,30 @@ use crate::test_support::fixtures;
 use std::sync::Arc;
 
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
-use dpp::platform_value::Identifier;
-use dpp::serialization::PlatformSerializable;
-use dpp::shielded::SerializedAction;
-use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
-use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::TokenPurchaseFromShieldedPoolTransitionV0;
-use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
-use dpp::state_transition::StateTransition;
+use dpp::{
+    platform_value::Identifier,
+    serialization::PlatformSerializable,
+    shielded::SerializedAction,
+    state_transition::{
+        shielded_transfer_transition::v0::ShieldedTransferTransitionV0,
+        token_purchase_from_shielded_pool_transition::{
+            v0::TokenPurchaseFromShieldedPoolTransitionV0, TokenPurchaseFromShieldedPoolTransition,
+        },
+        StateTransition,
+    },
+};
 use drive_proof_verifier::types::ShieldedEncryptedNote;
 use futures::{Stream, StreamExt};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::{sync_notes_from_stream, MultiSyncNotesResult, StoreEpoch};
-use crate::wallet::shielded::activity::{
-    ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus,
+use crate::wallet::shielded::{
+    activity::{ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus},
+    file_store::FileBackedShieldedStore,
+    keys::AccountViewingKeys,
+    store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId},
 };
-use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::AccountViewingKeys;
-use crate::wallet::shielded::store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId};
 
 type BatchItem = Result<ShieldedChunkBatch, dash_sdk::Error>;
 type Store = Arc<RwLock<FileBackedShieldedStore>>;

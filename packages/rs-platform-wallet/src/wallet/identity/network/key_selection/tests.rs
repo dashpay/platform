@@ -1,18 +1,16 @@
 use super::super::signing_key::tests::{available, KeyFilter};
 use super::*;
-use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
-use crate::test_support::fixtures::identifier;
-use crate::util::now_ms;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::KeyID;
-use dpp::platform_value::BinaryData;
-use dpp::version::PlatformVersion;
-use std::assert_matches;
-use std::collections::{BTreeMap, VecDeque};
+use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, util::now_ms};
+use dpp::{
+    data_contract::accessors::v0::DataContractV0Getters,
+    identity::{
+        identity_public_key::{
+            accessors::v0::IdentityPublicKeySettersV0, contract_bounds::ContractBounds,
+        },
+        KeyID,
+    },
+};
+use std::collections::VecDeque;
 
 thread_local! {
     pub(super) static SCRIPTED_CLOCK: std::cell::RefCell<VecDeque<Option<u64>>> =
@@ -731,11 +729,7 @@ fn should_deny_a_bound_key_for_a_document_types_scope_naming_no_type() {
         }),
     );
     for key in [bound_here, bound_elsewhere(3), group_bound] {
-        assert_eq!(
-            no_type.bounds_check(&key),
-            SigningBoundsCheck::Denied,
-            "{key:?}"
-        );
+        assert_eq!(no_type.bounds_check(&key), SigningBoundsCheck::Denied);
     }
 }
 
@@ -841,11 +835,7 @@ fn should_not_trust_an_expiry_without_a_valid_clock() {
         document_scope(),
         None,
     );
-    assert_matches!(
-        refusal,
-        Err(dash_sdk::Error::Config(_)),
-        "an explicit key with an expiry is refused without a clock: {refusal:?}"
-    );
+    assert_matches!(refusal, Err(dash_sdk::Error::Config(_)));
 }
 
 #[test]
@@ -928,8 +918,7 @@ fn should_keep_platform_signing_key_types_in_step_with_the_types_drive_verifies(
     for key_type in KeyType::all_key_types() {
         assert_eq!(
             PLATFORM_SIGNING_KEY_TYPES.contains(&key_type),
-            platform_verifies_signatures_by(key_type),
-            "{key_type:?}"
+            platform_verifies_signatures_by(key_type)
         );
     }
     for key_type in WALLET_SIGNING_KEY_TYPES {

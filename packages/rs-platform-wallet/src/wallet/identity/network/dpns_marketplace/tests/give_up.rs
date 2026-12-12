@@ -1,32 +1,36 @@
 //! Giving up a DPNS name: what a holder is offered, what is refused before anything is
 //! signed, and that the wallet forgets a name only once the network confirmed it gone.
 
-use super::super::super::signing_key::tests::KeyFilter;
-use super::super::give_up::{DpnsGiveUpTarget, DpnsOperationGate, HoldWhenSigned};
+use super::super::{
+    super::signing_key::tests::KeyFilter,
+    give_up::{DpnsGiveUpTarget, DpnsOperationGate, HoldWhenSigned},
+};
 use super::*;
-use crate::test_support::fixtures::identifier;
-use crate::test_support::fixtures::FixtureWallets;
-use dash_sdk::query_types::Documents;
-use dash_sdk::{Sdk, SdkBuilder};
-use dpp::data_contracts::SystemDataContract;
-use dpp::system_data_contracts::load_system_data_contract;
-use dpp::version::PlatformVersion;
-use std::assert_matches;
+use dash_sdk::{query_types::Documents, Sdk, SdkBuilder};
+use dpp::{data_contracts::SystemDataContract, system_data_contracts::load_system_data_contract};
 
 use super::super::super::decision_proposal::tests::FixedSignatureSigner;
-use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-use dash_sdk::query_types::IdentityContractNonceFetcher;
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
-use dpp::state_transition::batch_transition::BatchTransition;
-use dash_sdk::platform::dpns_usernames::normalize_dpns_label;
-use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
-use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
-use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
-use dpp::state_transition::batch_transition::document_base_transition::document_base_transition_trait::DocumentBaseTransitionAccessors;
-use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
-use dpp::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
-use dpp::state_transition::{StateTransition, StateTransitionOwned};
+use dash_sdk::{
+    platform::{
+        dpns_usernames::normalize_dpns_label,
+        transition::broadcast_request::BroadcastRequestForStateTransition,
+    },
+    query_types::IdentityContractNonceFetcher,
+};
+use dpp::state_transition::{
+    batch_transition::{
+        accessors::DocumentsBatchTransitionAccessorsV0,
+        batched_transition::{document_transition::DocumentTransition, BatchedTransitionRef},
+        document_base_transition::{
+            document_base_transition_trait::DocumentBaseTransitionAccessors,
+            v0::v0_methods::DocumentBaseTransitionV0Methods,
+        },
+        document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods,
+        methods::v0::DocumentsBatchTransitionMethodsV0,
+        BatchTransition,
+    },
+    StateTransition, StateTransitionOwned,
+};
 
 const PLAIN_LABEL: &str = "Alice7";
 const CONTESTED_LABEL: &str = "Alice";
@@ -314,8 +318,7 @@ async fn should_keep_a_name_whose_give_up_was_not_accepted() {
         .unwrap_err();
     assert_matches!(error,
             PlatformWalletError::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(ref message)))
-                if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX),
-        "expected signer-unavailable error, got {error:?}");
+                if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
     assert_eq!(
         dpns_labels(&wallet, &owner).await,
         vec![PLAIN_LABEL.to_string(), KEPT_LABEL.to_string()]
@@ -618,7 +621,7 @@ impl Signer<IdentityPublicKey> for Answers {
         &self,
         _: &IdentityPublicKey,
         _: &[u8],
-    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+    ) -> Result<BinaryData, dpp::ProtocolError> {
         if self.signs {
             Ok(vec![7u8; 65].into())
         } else {
@@ -1104,7 +1107,7 @@ impl Signer<IdentityPublicKey> for ReRegisteredWhileRefusing {
         &self,
         key: &IdentityPublicKey,
         data: &[u8],
-    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+    ) -> Result<BinaryData, dpp::ProtocolError> {
         let signed = self.keys.sign(key, data).await;
         let sdk = self.sdk.lock().unwrap().take();
         if let (Err(_), Some(mut sdk)) = (&signed, sdk) {

@@ -1,10 +1,6 @@
 use super::*;
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-use key_wallet::wallet::Wallet;
-use key_wallet::Network;
+use crate::test_support::prelude::*;
+use key_wallet::wallet::{managed_wallet_info::ManagedWalletInfo, Wallet};
 use std::str::FromStr;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
@@ -166,11 +162,7 @@ fn operator_cross_check_rejects_mismatched_seed() {
     let err =
         checked_operator_private_bytes_at(&xpub_a_modern, &*seed_b, Network::Mainnet, 0, true)
             .unwrap_err();
-    std::assert_matches!(
-        err,
-        PlatformWalletError::KeyDerivation(_),
-        "cross-check mismatch must surface as KeyDerivation, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::KeyDerivation(_));
 
     let ok = checked_operator_private_bytes_at(&xpub_a_modern, &*seed_a, Network::Mainnet, 0, true)
         .unwrap();
@@ -259,7 +251,7 @@ fn populate_platform_node_pool_validates_batch_before_mutating() {
 
         let result = populate_platform_node_pool(&mut wallet_info, &batch, Network::Mainnet);
 
-        std::assert_matches!(result, Err(PlatformWalletError::KeyDerivation(_)));
+        assert_matches!(result, Err(PlatformWalletError::KeyDerivation(_)));
         let account = wallet_info
             .accounts
             .provider_platform_keys

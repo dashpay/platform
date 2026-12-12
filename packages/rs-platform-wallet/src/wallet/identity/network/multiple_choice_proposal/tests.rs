@@ -1,41 +1,43 @@
-use super::super::decision_proposal::tests::{
-    owner, proposals_contract, proposals_sdk, FixedSignatureSigner, STORED_NONCE,
-};
-use super::super::signing_key::tests::{
-    assert_sent_once_with_the_next_key, available, identity, lock_checking_signer,
-    wallet_with_signing_keys_on, MismatchedStoredKeys,
+use super::super::{
+    decision_proposal::tests::{
+        owner, proposals_contract, proposals_sdk, FixedSignatureSigner, STORED_NONCE,
+    },
+    signing_key::tests::{
+        assert_sent_once_with_the_next_key, available, identity, lock_checking_signer,
+        wallet_with_signing_keys_on, MismatchedStoredKeys,
+    },
 };
 use super::*;
-use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
-use crate::test_support::fixtures::identifier;
-use crate::wallet::persister::NoPlatformPersistence;
-use dash_sdk::dapi_grpc::platform::v0::{
-    GetContestedResourceVoteStateRequest, GetDocumentsRequest,
+use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*};
+use dash_sdk::{
+    dapi_grpc::platform::v0::{GetContestedResourceVoteStateRequest, GetDocumentsRequest},
+    drive::{
+        config::DEFAULT_QUERY_LIMIT,
+        query::vote_poll_vote_state_query::{
+            ContestedDocumentVotePollDriveQuery, ContestedDocumentVotePollDriveQueryResultType,
+        },
+    },
+    platform::{
+        decision_proposals::multiple_choice::{
+            build_multiple_choice_proposal_document, multiple_choice_proposal_vote_poll,
+            DescriptionDocument,
+        },
+        transition::broadcast_request::BroadcastRequestForStateTransition,
+        DocumentQuery, Query,
+    },
+    query_types::{Contenders, IdentityContractNonceFetcher},
 };
-use dash_sdk::drive::config::DEFAULT_QUERY_LIMIT;
-use dash_sdk::drive::query::vote_poll_vote_state_query::{
-    ContestedDocumentVotePollDriveQuery, ContestedDocumentVotePollDriveQueryResultType,
+use dpp::{
+    data_contract::accessors::v0::DataContractV0Getters,
+    decision_proposal::multiple_choice::proposal_properties,
+    document::{DocumentV0Setters, INITIAL_REVISION},
+    platform_value::{Bytes32, Value},
+    state_transition::batch_transition::{
+        methods::v0::DocumentsBatchTransitionMethodsV0, BatchTransition,
+    },
+    voting::contender_structs::ContenderWithSerializedDocument,
+    ProtocolError,
 };
-use dash_sdk::platform::decision_proposals::multiple_choice::{
-    build_multiple_choice_proposal_document, multiple_choice_proposal_vote_poll,
-    DescriptionDocument,
-};
-use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-use dash_sdk::platform::{DocumentQuery, Query};
-use dash_sdk::query_types::{Contenders, IdentityContractNonceFetcher};
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::decision_proposal::multiple_choice::proposal_properties;
-use dpp::document::{DocumentV0Setters, INITIAL_REVISION};
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::{Bytes32, Value};
-use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
-use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::version::PlatformVersion;
-use dpp::voting::contender_structs::ContenderWithSerializedDocument;
-use dpp::ProtocolError;
-use std::assert_matches;
-use std::sync::Arc;
 
 const CREATED_AT: u64 = 1_700_000_000_000;
 const NEW_URL: &str = "https://forum.dash.org/t/block-size-4mb";

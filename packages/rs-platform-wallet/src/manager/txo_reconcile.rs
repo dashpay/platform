@@ -1,94 +1,32 @@
-//! Policy of the host TXO-store reconcile (dashpay/platform#4638).
+//! Repair the host's write-behind coin mirror (dashpay/platform#4638). The host owns paging,
+//! account resolution, transactions and callback exclusion. The reconciler owns eligibility,
+//! verdicts, retry policy and checkpoints. It returns the host's opaque cursor unchanged.
 //!
-//! A host keeps a write-behind mirror of the wallet's coins and restores
-//! the engine from it at every launch, so a coin the mirror lost, or a row
-//! it holds unspent for a coin the engine proves spent, outlives a full
-//! scan. The repair walks the host's own store, but every decision in it
-//! lives here, so each host asks the same questions and gets the same
-//! answers:
+//! Poll [`TxoReconciler::due_wallets`] on SPV progress. Each wallet is due on entering steady
+//! state, at [`TXO_RECONCILE_CADENCE`] thereafter, and on the next poll for unfinished work.
+//! [`TxoReconciler::begin`] requires an idle wallet, steady SPV with a scan tip, no latched sync
+//! fault and a wallet watermark within [`TXO_RECONCILE_TIP_MARGIN`] of the tip.
 //!
-//! - **when to run** — [`TxoReconciler::due_wallets`] on every SPV progress
-//!   poll: each wallet on the rising edge into steady state, then again on
-//!   [`TXO_RECONCILE_CADENCE`] while it lasts, and on the next poll while
-//!   its cycle is unfinished ([`TxoReconcileFinish`]);
-//! - **whether a run may start** — [`TxoReconciler::begin`]: one run per
-//!   wallet at a time, SPV in steady state with a scan tip, no latched sync
-//!   fault, and the wallet's own scan watermark within
-//!   [`TXO_RECONCILE_TIP_MARGIN`] blocks of the tip;
-//! - **which engine coins may be healed into the store** —
-//!   [`TxoReconciler::heal_page_held`]: [`txo_heal_page`] tags each
-//!   inventory row with a [`TxoHealVerdict`], measured against the run's
-//!   own tip and the engine's processed height, with the engine held still
-//!   until the host has written the page;
-//! - **which store rows to mark spent** — [`TxoReconciler::classify_held`]:
-//!   [`classify_outpoints`](crate::manager::accessors::classify_outpoints)'s
-//!   verdicts, held the same way; a spend counts only once a ChainLock
-//!   covers its block;
-//! - **how long to retry a page a persistence round staled** —
-//!   [`txo_reconcile_retry_stale_page`];
-//! - **how much one run does, and where the next one picks up** — each run
-//!   reads at most [`TXO_RECONCILE_PAGE_BUDGET`] pages, and the wallet's
-//!   checkpoint, moved only by a page the host reports applied
-//!   ([`TxoReconciler::heal_page_applied`],
-//!   [`TxoReconciler::classify_page_applied`]), says where the next run
-//!   starts ([`TxoReconcileStart`]). A run that used its budget with the
-//!   cycle unfinished leaves the wallet due, so the next poll continues it.
-//!
-//! The host keeps only what needs its store: paging its rows, resolving the
-//! account that owns each, its transactions, and the fences that keep its
-//! persistence callbacks and teardown out of a run's writes. Its store
-//! cursor is opaque here: the reconciler keeps it for the next run and
-//! hands it back unread.
+//! [`TxoReconciler::heal_page_held`] measures missing coins against the run's tip and engine
+//! height. [`TxoReconciler::classify_held`] requires ChainLock coverage to mark a coin spent.
+//! Advance the checkpoint only after applying a page. Retry stale pages per
+//! [`txo_reconcile_retry_stale_page`]; stop after [`TXO_RECONCILE_PAGE_BUDGET`] pages and resume
+//! on the next run.
 //!
 //! # Lock order
 //!
-//! A run touches, in this order and never the other way round:
+//! Resolve the manager under the host handle registry, release the registry, then acquire the
+//! engine read guard, callback exclusion and store transaction, in that order. Keep the guard
+//! through commit and release it after the exclusion. Never take a held read in a persistence
+//! callback or wait for the engine under the exclusion: engine writers call persistence while
+//! holding the engine lock.
 //!
-//! 1. a host's handle registry (the C API's manager registry, a fair
-//!    `parking_lot` lock), read side only and only transiently, to resolve
-//!    the manager for one call — never while a run holds an engine guard;
-//! 2. the wallet manager's `RwLock`, read side only, taken by
-//!    [`TxoReconciler::heal_page_held`] or [`TxoReconciler::classify_held`]
-//!    and kept, in a [`TxoReconcileHeldVerdicts`], until the host's apply
-//!    has committed;
-//! 3. the host's callback exclusion (Kotlin's `callbackExclusion`), taken
-//!    for the apply;
-//! 4. the host's store transaction (one Room transaction for one page).
-//!
-//! The engine calls the persistence callbacks, which take the callback
-//! exclusion, while it holds the wallet manager's write lock — the same
-//! order, 2 before 3. So a host must take the guard before the exclusion
-//! (never wait for the engine while holding the exclusion), must never
-//! take a held read inside a persistence callback, and must release the guard
-//! after the exclusion. Every other C API path also takes the registry
-//! before the engine lock (a blocking read inside a registry read, or a
-//! manager create or destroy that writes the registry), so **no path that
-//! holds the engine guard ever waits for the registry**: dropping a
-//! [`TxoReconcileHeldVerdicts`] touches only the guard's own slot, and the
-//! host drops a page's guard before it resolves the manager again for the
-//! next page or for [`TxoReconciler::finish`]. A held read resolves the
-//! manager with no guard held, then waits for its new guard outside the
-//! registry. The schedule mutex and a guard's slot mutex are leaves,
-//! taken in that order when both are: each is held only for a few map or
-//! slot operations, never across an await or another lock. SPV progress is
-//! read only by [`TxoReconciler::due_wallets`] and [`TxoReconciler::begin`],
-//! before a run holds anything.
-//!
-//! tokio's `RwLock` is fair: a writer waiting behind the held guard (a fork
-//! in `truncate_above`, a block being applied) queues every later reader
-//! behind it, and `parking_lot`'s registry lock likewise parks new readers
-//! behind a queued writer. That cannot close a cycle here. The writer holds
-//! nothing the guard holder waits for — the guard holder waits only for the
-//! callback exclusion and the store, and whatever holds the exclusion is
-//! either a callback that already holds its engine lock (a read lock taken
-//! before the writer queued; a write lock cannot be held beside the guard)
-//! or the host's own code, which makes no engine call under it. A registry
-//! reader parked on the engine behind that writer, and a registry writer
-//! queued behind that reader, wait on the guard, never the other way
-//! round. The one reader that could queue behind such a writer while
-//! holding a guard is the same run asking for its next page, which is why
-//! a host releases each page's guard first and both held reads drop one it
-//! failed to release before they wait for a new one.
+//! Neither the registry nor another engine read may be acquired with a guard held. A queued
+//! writer can block all subsequent readers, including this guard's owner. Release each page's
+//! guard before resolving the manager for the next page or finish. Held reads release a previous
+//! guard before waiting; dropping a guard touches only its slot. Read SPV progress before taking
+//! any guard. The schedule and slot mutexes are short-lived leaves (schedule first), never held
+//! across an await.
 
 use std::collections::BTreeMap;
 use std::fmt;

@@ -1,21 +1,21 @@
 use super::*;
-use std::assert_matches;
-use std::collections::BTreeSet;
+use crate::test_support::prelude::*;
 
-use dash_sdk::drive::query::DriveDocumentQuery;
-use dash_sdk::error::ContextProviderError;
-use dash_sdk::platform::ContextProvider;
-use dash_sdk::query_types::Documents;
-use dash_sdk::Error as SdkError;
-use dash_sdk::SdkBuilder;
-use dpp::block::block_info::BlockInfo;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::associated_token::token_configuration::TokenConfiguration;
-use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
-use dpp::document::DocumentV0Setters;
-use dpp::prelude::CoreBlockHeight;
-use dpp::system_data_contracts::load_system_data_contract;
-use dpp::version::PlatformVersion;
+use dash_sdk::{
+    drive::query::DriveDocumentQuery, error::ContextProviderError, platform::ContextProvider,
+    query_types::Documents, Error as SdkError, SdkBuilder,
+};
+use dpp::{
+    block::block_info::BlockInfo,
+    data_contract::{
+        accessors::v0::DataContractV0Getters,
+        associated_token::token_configuration::TokenConfiguration,
+        document_type::accessors::DocumentTypeV0Getters,
+    },
+    document::DocumentV0Setters,
+    prelude::CoreBlockHeight,
+    system_data_contracts::load_system_data_contract,
+};
 
 const BLOCK_TIME_MS: u64 = 1_700_000_000_000;
 const BLOCK_HEIGHT: u64 = 4_200;
@@ -311,7 +311,7 @@ fn should_offer_each_read_exactly_where_the_contract_has_the_index_for_it() {
                     .map(|property| property.name.as_str())
                     .eq([TOKEN_ID, CREATED_AT])
             });
-        assert_eq!(kind.is_indexed_by_date(), has_by_date, "{kind:?}");
+        assert_eq!(kind.is_indexed_by_date(), has_by_date);
 
         let by_identity = [TokenHistoryRole::Actor, TokenHistoryRole::Subject]
             .into_iter()
@@ -330,11 +330,7 @@ fn should_offer_each_read_exactly_where_the_contract_has_the_index_for_it() {
             | TokenHistoryKind::DestroyFrozenFunds => None,
         };
         let read: BTreeSet<String> = by_identity.chain(by_other).map(str::to_string).collect();
-        assert_eq!(
-            properties_indexed_before_the_date(&contract, kind),
-            read,
-            "{kind:?}"
-        );
+        assert_eq!(properties_indexed_before_the_date(&contract, kind), read);
     }
 }
 

@@ -3,8 +3,9 @@ use crate::PaymentDelivery;
 use dash_sdk::platform::identity_keys::{
     derive_identity_key, NEW_IDENTITY_KEYS, NEW_IDENTITY_KEY_TYPE,
 };
-use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
-use dpp::version::PlatformVersion;
+use dpp::{
+    state_transition::public_key_in_creation::IdentityPublicKeyInCreation, version::PlatformVersion,
+};
 use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
 use std::assert_matches;
 
@@ -43,11 +44,7 @@ fn sdk_at(sdk_version: u32, network_version: u32) -> Sdk {
 }
 
 fn assert_refused_before_dispatch(error: &PlatformWalletError) {
-    assert_eq!(
-        error.payment_delivery(),
-        PaymentDelivery::NotSent,
-        "{error:?}"
-    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
 #[test]

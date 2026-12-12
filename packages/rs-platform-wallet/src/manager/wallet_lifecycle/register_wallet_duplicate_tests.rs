@@ -1,22 +1,8 @@
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::noop_persistence;
 use crate::test_support::{
-    empty_manager as make_manager, NoopTestEventHandler as NoopEventHandler,
+    empty_manager as make_manager, prelude::*, NoopTestEventHandler as NoopEventHandler,
     NoopTestPersister as NoopPersister,
 };
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use std::sync::{Arc, Mutex};
-
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
-
-use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
-use crate::error::PlatformWalletError;
-use crate::events::PlatformEventHandler;
-use crate::wallet::platform_wallet::WalletId;
-use crate::PlatformWalletManager;
+use std::sync::Mutex;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
@@ -43,7 +29,7 @@ impl PlatformWalletPersistence for RecordingPersister {
 
 #[tokio::test]
 async fn register_wallet_records_no_identity_scan_verdict() {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let persister = Arc::new(RecordingPersister::default());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
@@ -90,11 +76,7 @@ async fn duplicate_register_wallet_returns_wallet_already_exists() {
         .await
         .unwrap_err();
 
-    std::assert_matches!(
-        err,
-        PlatformWalletError::WalletAlreadyExists(_),
-        "duplicate create must map to WalletAlreadyExists, got: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::WalletAlreadyExists(_));
 }
 
 #[tokio::test]
@@ -166,7 +148,7 @@ async fn a_wallet_is_published_and_its_durable_cursor_seeded_in_one_step() {
     let mut gate = manager.durable_cursors.lock().await;
     gate.insert(wallet_id, crate::changeset::DurableCursor::at(777));
     let registering = tokio::spawn(create(Arc::clone(&manager)));
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(manager
         .wallet_manager
         .read()

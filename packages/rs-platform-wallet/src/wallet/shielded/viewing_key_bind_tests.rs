@@ -1,33 +1,21 @@
 //! Round-trip: bind → persist → simulated restart → seedless rebind.
 
-use crate::shielded_identity_account_index;
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::identifier;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::mock_testnet;
-use dpp::platform_value::BinaryData;
+use crate::{shielded_identity_account_index, test_support::prelude::*};
 use dpp::shielded::builder::OrchardProver;
-use std::assert_matches;
-use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::{
+    path::PathBuf,
+    sync::{atomic::Ordering, Mutex},
+};
 
-use dashcore::Network;
 use grovedb_commitment_tree::Scope;
-use key_wallet::account::StandardAccountType;
 
-use crate::changeset::PersistenceError;
-use crate::changeset::PlatformWalletPersistence;
-use crate::changeset::{ClientStartState, PlatformWalletChangeSet, ShieldedSubwalletStartState};
-use crate::test_support::funded_wallet_manager_from_seed;
-use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
-use crate::wallet::shielded::keys::OrchardKeySet;
-use crate::wallet::shielded::store::ShieldedStore;
-use crate::wallet::shielded::{
-    NetworkShieldedCoordinator, ShieldedBalanceSource, ShieldedLocalBalanceState, ShieldedNote,
-    SubwalletId,
+use crate::{
+    changeset::ShieldedSubwalletStartState,
+    test_support::funded_wallet_manager_from_seed,
+    wallet::shielded::{
+        keys::OrchardKeySet, store::ShieldedStore, NetworkShieldedCoordinator,
+        ShieldedBalanceSource, ShieldedLocalBalanceState, ShieldedNote, SubwalletId,
+    },
 };
 
 /// Persister double for both halves of the round trip:
@@ -85,18 +73,15 @@ impl CapturingPersistence {
     }
 
     async fn gated_load_entered(&self) {
-        tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            self.gated_load_entered.notified(),
-        )
-        .await
-        .unwrap();
+        tokio::time::timeout(Duration::from_secs(60), self.gated_load_entered.notified())
+            .await
+            .unwrap();
     }
 }
 
 impl PlatformWalletPersistence for CapturingPersistence {
-    fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
-        crate::changeset::PersistenceCapabilities::SHIELDED_FVK_RESTART
+    fn persistence_capabilities(&self) -> PersistenceCapabilities {
+        PersistenceCapabilities::SHIELDED_FVK_RESTART
     }
 
     fn store(
@@ -245,7 +230,7 @@ mod zero_amount_tests {
         let (identity_key, _) = IdentityPublicKey::random_ecdsa_master_authentication_key(
             0,
             Some(1),
-            dpp::version::PlatformVersion::latest(),
+            PlatformVersion::latest(),
         )
         .unwrap();
         let identity_signer = simple_signer::signer::SimpleSigner::default();
@@ -380,8 +365,7 @@ async fn should_refuse_a_bind_with_a_seed_that_is_not_the_wallets() {
         .await
         .unwrap_err();
     assert_matches!(&err, crate::PlatformWalletError::ShieldedKeyDerivation(message)
-            if message.contains("does not belong to this wallet"),
-        "{err}");
+            if message.contains("does not belong to this wallet"));
     assert!(!wallet.is_shielded_bound().await);
     assert_eq!(persister.stored_count(), stored_before);
     assert!(persister.captured_viewing_keys().is_empty());
@@ -409,8 +393,7 @@ async fn should_refuse_an_account_add_with_a_seed_that_is_not_the_wallets() {
         .await
         .unwrap_err();
     assert_matches!(&err, crate::PlatformWalletError::ShieldedKeyDerivation(message)
-            if message.contains("does not belong to this wallet"),
-        "{err}");
+            if message.contains("does not belong to this wallet"));
     assert_eq!(persister.stored_count(), stored_before);
     assert!(!wallet.shielded_account_indices().await.contains(&1));
 
@@ -420,7 +403,7 @@ async fn should_refuse_an_account_add_with_a_seed_that_is_not_the_wallets() {
 
 #[tokio::test]
 async fn bind_fails_closed_without_fvk_restart_capabilities() {
-    let persister = Arc::new(crate::wallet::persister::NoPlatformPersistence);
+    let persister = Arc::new(NoPlatformPersistence);
     let wallet = platform_wallet_with(persister).await;
     let coordinator = coordinator_at(&temp_dir("missing_capabilities"));
 
@@ -560,8 +543,7 @@ async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
     for &account in &accounts {
         assert_eq!(
             restored_addresses.get(&account),
-            original_addresses.get(&account),
-            "account {account} default address must survive the restart"
+            original_addresses.get(&account)
         );
     }
 
@@ -1118,7 +1100,7 @@ async fn a_second_bind_cannot_commit_inside_another_binds_transaction() {
         if !wallet.shielded_account_indices().await.is_empty() {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     assert_eq!(coordinator.registered_subwallets().await.len(), 1);
 
@@ -1131,7 +1113,7 @@ async fn a_second_bind_cannot_commit_inside_another_binds_transaction() {
                 .await
         })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(coordinator.registered_subwallets().await.len(), 1);
 
     drop(store_guard);
@@ -1168,7 +1150,7 @@ async fn add_account_does_not_hold_the_key_slot_across_host_persistence() {
     persister.gated_load_entered().await;
 
     let read = tokio::time::timeout(
-        std::time::Duration::from_millis(500),
+        Duration::from_millis(500),
         wallet.shielded_account_indices(),
     )
     .await;
@@ -1296,7 +1278,7 @@ async fn fresh_address_and_own_check_follow_the_bound_account() {
 pub(super) fn seed_master_key(
     seed: &[u8],
     identity_index: u32,
-) -> BTreeMap<dpp::identity::KeyID, dpp::identity::IdentityPublicKey> {
+) -> BTreeMap<dpp::identity::KeyID, IdentityPublicKey> {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
     let master = key_wallet::bip32::ExtendedPrivKey::new_master(Network::Testnet, seed).unwrap();
@@ -1644,7 +1626,7 @@ pub(super) async fn tip_race_fixture(
 ) -> (
     PlatformWallet,
     [u8; 64],
-    dpp::prelude::Identifier,
+    Identifier,
     Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
 ) {
     let phrase = crate::test_support::MESSAGE_SIGNING_TEST_MNEMONIC;
@@ -1668,7 +1650,7 @@ pub(super) async fn tip_race_fixture(
     let sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(Network::Testnet)
         .with_dump_dir(&mock_dir)
-        .with_version(dpp::version::PlatformVersion::latest())
+        .with_version(PlatformVersion::latest())
         .build()
         .unwrap();
     let persister = Arc::new(CapturingPersistence::default());
@@ -1707,12 +1689,12 @@ pub(super) async fn tip_race_fixture(
 async fn race_tip_preparation<F, Fut>(
     wallet: &PlatformWallet,
     seed: [u8; 64],
-    id: dpp::prelude::Identifier,
+    id: Identifier,
     coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
     writer: F,
 ) where
     F: FnOnce(PlatformWallet) -> Fut,
-    Fut: std::future::Future<Output = Result<(), crate::PlatformWalletError>> + Send + 'static,
+    Fut: std::future::Future<Output = WalletResult<()>> + Send + 'static,
 {
     let (reached, resume) = super::tips::test_hooks::pause_after_snapshot(wallet);
     let preparing = {
@@ -1726,8 +1708,7 @@ async fn race_tip_preparation<F, Fut>(
     };
     reached.await.expect("preparation reached its snapshot");
     let mut writing = tokio::spawn(writer(wallet.clone()));
-    let finished_early =
-        tokio::time::timeout(std::time::Duration::from_millis(500), &mut writing).await;
+    let finished_early = tokio::time::timeout(Duration::from_millis(500), &mut writing).await;
     assert!(finished_early.is_err());
     resume.send(()).unwrap();
     preparing.await.unwrap().unwrap();
@@ -1999,8 +1980,8 @@ pub(super) async fn add_identity_at_slot(
     seed: &[u8],
     id_byte: u8,
     slot: u32,
-) -> dpp::prelude::Identifier {
-    let id = dpp::prelude::Identifier::from([id_byte; 32]);
+) -> Identifier {
+    let id = Identifier::from([id_byte; 32]);
     let mut wm = wallet.wallet_manager().write().await;
     wm.info_mut(&wallet.wallet_id())
         .identity_manager
@@ -2014,9 +1995,9 @@ pub(super) async fn add_identity_at_slot(
     id
 }
 
-fn publication_refusal(result: Result<(), crate::PlatformWalletError>) -> String {
+fn publication_refusal(result: WalletResult<()>) -> String {
     match result {
-        Err(crate::PlatformWalletError::InvalidIdentityData(message)) => message,
+        Err(PlatformWalletError::InvalidIdentityData(message)) => message,
         other => panic!("expected the publication to be refused, got {other:?}"),
     }
 }
@@ -2287,11 +2268,7 @@ async fn should_refuse_a_profile_write_that_publishes_an_ordinary_account_addres
     }
 }
 
-async fn move_identity_to_slot_three(
-    wallet: &PlatformWallet,
-    seed: &[u8],
-    id: &dpp::prelude::Identifier,
-) {
+async fn move_identity_to_slot_three(wallet: &PlatformWallet, seed: &[u8], id: &Identifier) {
     use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
     let mut second_master = seed_master_key(seed, 3)
@@ -2410,8 +2387,8 @@ async fn should_refuse_a_tip_preparation_after_a_clear_until_the_wallet_is_bound
 
 async fn add_identity_back_at_slot_two(
     wallet: &PlatformWallet,
-    id: dpp::prelude::Identifier,
-    public_keys: BTreeMap<dpp::identity::KeyID, dpp::identity::IdentityPublicKey>,
+    id: Identifier,
+    public_keys: BTreeMap<dpp::identity::KeyID, IdentityPublicKey>,
 ) {
     let mut wm = wallet.wallet_manager().write().await;
     let manager = &mut wm.info_mut(&wallet.wallet_id()).identity_manager;

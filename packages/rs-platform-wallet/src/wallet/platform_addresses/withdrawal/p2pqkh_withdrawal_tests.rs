@@ -1,15 +1,17 @@
 use super::*;
-use crate::test_support::cold_mock_sdk_on_network_at;
-use crate::wallet::platform_addresses::p2pqkh::signer::P2pqkhSeedSigner;
-use crate::wallet::platform_addresses::transfer::p2pqkh_auto_select_tests::{
-    wallet_on, SignsP2pqkhOnly,
-};
-use crate::wallet::platform_addresses::{
-    P2pqkhAddressBook, P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE,
+use crate::{
+    test_support::cold_mock_sdk_on_network_at,
+    wallet::platform_addresses::{
+        p2pqkh::signer::P2pqkhSeedSigner,
+        transfer::p2pqkh_auto_select_tests::{wallet_on, SignsP2pqkhOnly},
+        P2pqkhAddressBook, P2pqkhAddressBranch, DEFAULT_P2PQKH_KEY_TYPE,
+    },
 };
 use dash_sdk::SdkBuilder;
-use dpp::state_transition::address_credit_withdrawal_transition::methods::AddressCreditWithdrawalTransitionMethodsV0;
-use dpp::version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
+use dpp::{
+    state_transition::address_credit_withdrawal_transition::methods::AddressCreditWithdrawalTransitionMethodsV0,
+    version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION,
+};
 use key_wallet::{Mnemonic, Network};
 
 const DASH: Credits = 100_000_000_000;
@@ -147,8 +149,7 @@ fn should_plan_an_amount_from_no_more_post_quantum_addresses_than_a_withdrawal_h
     std::assert_matches!(
             error,
             PlatformWalletError::WithdrawalAmountOutOfRange { max, .. }
-                if max == held_by_the_twelve - fee,
-        "{error}");
+                if max == held_by_the_twelve - fee);
 }
 
 #[test]

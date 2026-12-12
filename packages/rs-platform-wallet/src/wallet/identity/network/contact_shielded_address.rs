@@ -5,6 +5,7 @@ use super::identity_handle::IdentityWallet;
 #[cfg(feature = "shielded")]
 use super::identity_handle::{identity_auth_derivation_path_for_type, MASTER_KEY_INDEX};
 use crate::broadcaster::TransactionBroadcaster;
+#[cfg(feature = "shielded")]
 use crate::error::PlatformWalletError;
 #[cfg(feature = "shielded")]
 use crate::wallet::identity::ManagedIdentity;
@@ -133,24 +134,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 return Ok(None);
             }
 
-            // The waits above released both locks, and meanwhile the identity can have
-            // been removed and added back, at another slot or with other keys, and the
-            // wallet can have been bound again with other keys for the account. The
-            // keys are read again here and held until the address is derived: no bind
-            // replaces them in between, as a bind takes the key map for writing. The
-            // identity is proved again under the wallet-manager lock, with no wait
-            // between it and the derivation. Holding the key guard while that lock is
-            // taken cannot deadlock: no path takes the key map while it holds the
-            // wallet manager. What this does not cover is a change after the address
-            // is derived. The paragraph on the pair claim above says what keeps the
-            // identity in place from here. The keys are not held past this call:
-            // holding the key guard through the send would hold it across the
-            // private send's payment, which reads the key map again
-            // (`derive_spend_keyset`), and with a bind waiting to write in between
-            // that second read would never be granted. Instead the key the address
-            // is derived from goes back with it, and the send checks it is still the
-            // account's bound key right before the request leaves
-            // (`Self::check_contact_shielded_address`).
+            // The waits released both locks. Check the identity and slot again, then return the
+            // derivation key for a final binding check before dispatch. Do not hold a read lock
+            // across another read: a queued writer can deadlock it.
             let Some(keys) = self
                 .operations
                 .contact_shielded_addresses

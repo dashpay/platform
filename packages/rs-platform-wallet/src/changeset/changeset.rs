@@ -409,37 +409,13 @@ fn context_rank(context: &key_wallet::transaction_checking::TransactionContext) 
 
 impl Merge for CoreChangeSet {
     fn merge(&mut self, other: Self) {
-        // A record arriving after a sweep that removed the same transaction
-        // reinstates it, and every persister writes records before replaying
-        // sweeps — so without this the sweep would delete a row the wallet
-        // has since brought back. Reachable through IS-lock precedence: an
-        // unconfirmed transaction is swept when an IS-locked conflict lands,
-        // then returns chainlocked and sweeps that conflict in turn.
+        // A later record reinstates a swept transaction. Remove its sweep because backends
+        // replay sweeps after records. Keep the aggregate release set: other losers still need
+        // it, and surviving records protect their inputs.
         //
-        // The release set stays as it is. It is the aggregate for every loser
-        // in the batch, so dropping it when one of them is reinstated would
-        // discard coins freed by the losers that are still going. Entries
-        // belonging to the reinstated transaction are inert on every backend:
-        // each scopes its release to the remaining losers' own inputs, or
-        // withholds any outpoint a surviving record claims — and the
-        // reinstating record is exactly such a claim.
-        // Credit verdicts, part 1: the newer changeset re-projected every
-        // record it carries against a NEWER wallet snapshot, and only records
-        // a verdict for outputs the wallet does not hold — so an older
-        // verdict for an output such a record walked that the newer map
-        // does not mention means "credited since", not "still uncredited".
-        // Drop those before the newer map is folded in below, along with any
-        // outpoint the newer changeset credits outright.
-        //
-        // Keyed on the OUTPUTS the newer records walked, not their txids:
-        // verdicts are produced per account slice, over that slice's
-        // `Received` / `Change` outputs. A transaction paying a CoinJoin
-        // account and a BIP44 change address is two slices; a newer
-        // changeset re-projecting only the BIP44 slice never walked the
-        // CoinJoin output and cannot restate its verdict, so a txid-keyed
-        // guard would erase it and the persister would materialise the very
-        // row the verdict exists to prevent. Computed here, before
-        // `other.records` is consumed.
+        // Invalidate old credit verdicts for outputs explicitly credited or re-projected by
+        // newer records before consuming them. Match outpoints, not txids: re-projecting just
+        // the BIP44 change slice must not erase a CoinJoin slice's uncredited verdict.
         if !self.utxo_credit_verdicts.is_empty() {
             use key_wallet::managed_account::transaction_record::OutputRole;
             let reprojected: std::collections::HashSet<OutPoint> = other

@@ -1,19 +1,19 @@
 //! Coverage for the sent-payment verdicts the adapter owns.
 
 use super::*;
-use crate::test_support::fixtures;
-use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::{BlockHash, Transaction, TxIn, Txid};
-use dpp::prelude::Identifier;
-use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::managed_account::transaction_record::TransactionDirection;
-use key_wallet::transaction_checking::{BlockInfo, TransactionType};
-use key_wallet::{ChildIndex, WalletCoreBalance};
+use crate::test_support::prelude::*;
+use dashcore::{ephemerealdata::instant_lock::InstantLock, BlockHash, Transaction, TxIn, Txid};
+use key_wallet::{
+    managed_account::transaction_record::TransactionDirection,
+    transaction_checking::TransactionType, WalletCoreBalance,
+};
+use key_wallet_manager::WalletId;
 
-use crate::changeset::traits::PlatformWalletPersistence;
-use crate::test_support::{funded_wallet_manager, NoopTestPersister};
-use crate::wallet::identity::{PaymentDirection, PaymentEntry, PaymentStatus};
-use crate::wallet::persister::WalletPersister;
+use crate::{
+    changeset::traits::PlatformWalletPersistence,
+    test_support::NoopTestPersister,
+    wallet::identity::{PaymentDirection, PaymentEntry, PaymentStatus},
+};
 
 const OWNER: [u8; 32] = [0xAA; 32];
 const CONTACT: [u8; 32] = [0xBB; 32];
@@ -41,8 +41,7 @@ pub(super) async fn wallet_with_payment(
     WalletId,
     String,
 ) {
-    let (wallet_manager, wallet_id, _generation, _signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, _signer) = fixtures::funded_bip44().await;
     let txid = sent_transaction().txid().to_string();
     let persister = WalletPersister::new(
         wallet_id,
@@ -110,10 +109,7 @@ pub(super) fn sweep_of(wallet_id: WalletId, txid: Txid) -> WalletEvent {
 pub(super) fn chainlocked_reinstatement(wallet_id: WalletId) -> WalletEvent {
     let record = TransactionRecord::new(
         sent_transaction(),
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        fixtures::BIP44,
         TransactionContext::InChainLockedBlock(BlockInfo::new(
             1_499_060,
             BlockHash::all_zeros(),
@@ -140,9 +136,9 @@ pub(super) fn chainlocked_reinstatement(wallet_id: WalletId) -> WalletEvent {
 }
 
 fn only_row(verdicts: &super::PaymentOverlay, txid: &str) -> PaymentEntry {
-    assert_eq!(verdicts.len(), 1, "exactly one identity: {verdicts:?}");
+    assert_eq!(verdicts.len(), 1);
     let rows = verdicts.get(&owner()).unwrap();
-    assert_eq!(rows.len(), 1, "exactly one row: {rows:?}");
+    assert_eq!(rows.len(), 1);
     rows.get(txid).unwrap().clone()
 }
 
@@ -249,10 +245,7 @@ async fn a_mempool_sighting_is_not_finality() {
         wallet_with_payment(PaymentDirection::Sent, PaymentStatus::Pending).await;
     let record = TransactionRecord::new(
         sent_transaction(),
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        fixtures::BIP44,
         TransactionContext::Mempool,
         TransactionType::Standard,
         TransactionDirection::Outgoing,
@@ -299,11 +292,7 @@ fn the_transition_table_admits_exactly_the_four_intended_edges() {
         ((PaymentStatus::Confirmed, Final), None),
     ];
     for ((from, evidence), to) in expected {
-        assert_eq!(
-            next_sent_payment_status(from, evidence),
-            to,
-            "{from:?} + {evidence:?}"
-        );
+        assert_eq!(next_sent_payment_status(from, evidence), to);
     }
     assert_eq!(expected.iter().filter(|(_, to)| to.is_some()).count(), 4);
 }
@@ -312,10 +301,7 @@ fn the_transition_table_admits_exactly_the_four_intended_edges() {
 fn the_matured_bucket_is_not_finality_evidence() {
     let record = TransactionRecord::new(
         sent_transaction(),
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        fixtures::BIP44,
         TransactionContext::InChainLockedBlock(BlockInfo::new(
             1_499_060,
             BlockHash::all_zeros(),

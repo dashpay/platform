@@ -1,25 +1,20 @@
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::mock_testnet;
-use std::sync::Arc;
-use std::time::Duration;
+use crate::test_support::prelude::*;
 
-use dashcore::{BlockHash, Network, OutPoint, Transaction};
-use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::account::AccountType;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
-use key_wallet::transaction_checking::transaction_router::TransactionType;
-use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-use key_wallet_manager::WalletManager;
+use dashcore::{BlockHash, OutPoint, Transaction};
+use key_wallet::{
+    managed_account::transaction_record::{TransactionDirection, TransactionRecord},
+    transaction_checking::transaction_router::TransactionType,
+    wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
+};
 use tokio::sync::{Notify, RwLock};
 
 use super::*;
-use crate::changeset::{Merge, PlatformWalletPersistence};
-use crate::test_support::{funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister};
-use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::persister::WalletPersister;
+use crate::{
+    changeset::Merge,
+    test_support::{AlwaysRejectedBroadcaster, NoopTestPersister},
+    wallet::asset_lock::manager::AssetLockManager,
+};
+use key_wallet_manager::WalletId;
 
 async fn wallet_with_built_asset_lock(
     funding_type: AssetLockFundingType,
@@ -29,8 +24,7 @@ async fn wallet_with_built_asset_lock(
     WalletId,
     Transaction,
 ) {
-    let (wallet_manager, wallet_id, _generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
@@ -328,13 +322,8 @@ async fn chain_lock_promotion_upgrades_pre_finality_reconstruction() {
 
     // A promotion that names no funding-family account is a no-op
     // (and must not take the wallet-manager write lock).
-    let unrelated: BTreeMap<AccountType, Vec<dashcore::Txid>> = BTreeMap::from([(
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
-        vec![tx.txid()],
-    )]);
+    let unrelated: BTreeMap<AccountType, Vec<dashcore::Txid>> =
+        BTreeMap::from([(fixtures::BIP44, vec![tx.txid()])]);
     let cs =
         enrich_tracked_asset_locks_from_chain_lock(&wallet_manager, &wallet_id, 911, &unrelated)
             .await;
@@ -393,14 +382,7 @@ async fn candidate_prefilter_rejects_non_funding_and_non_asset_lock() {
     let (_wm, _wallet_id, tx) =
         wallet_with_built_asset_lock(AssetLockFundingType::IdentityRegistration, 0).await;
 
-    let standard = record_for(
-        &tx,
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
-        chainlocked_context(10),
-    );
+    let standard = record_for(&tx, fixtures::BIP44, chainlocked_context(10));
     assert!(!is_reconstruction_candidate(&standard));
 
     let plain_tx = fixtures::transaction(2, vec![], vec![]);

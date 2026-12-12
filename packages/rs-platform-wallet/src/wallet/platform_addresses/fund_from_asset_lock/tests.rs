@@ -1,29 +1,30 @@
 use super::*;
-use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
-use crate::changeset::SHIELDED_RECIPIENT_SIZE;
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::{
-    cold_mock_sdk_on_network_at, fund_test_platform_wallet, pinned_mock_sdk_on_network_at,
-    platform_address_wallet_in, test_platform_wallet_manager, test_platform_wallet_manager_with,
-    NoopTestPersister, P2pqkhStoringTestPersister,
+use crate::{
+    broadcast_outcome::test_sdks::cold_sdk_refusing_connections,
+    changeset::SHIELDED_RECIPIENT_SIZE,
+    test_support::{
+        cold_mock_sdk_on_network_at, fund_test_platform_wallet, pinned_mock_sdk_on_network_at,
+        platform_address_wallet_in, prelude::*, test_platform_wallet_manager,
+        test_platform_wallet_manager_with, NoopTestPersister, P2pqkhStoringTestPersister,
+    },
+    wallet::{
+        asset_lock::tracked::{AssetLockStatus, TrackedAssetLock},
+        platform_addresses::DEFAULT_P2PQKH_KEY_TYPE,
+    },
+    PaymentDelivery,
 };
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::platform_addresses::DEFAULT_P2PQKH_KEY_TYPE;
-use crate::wallet::PlatformWallet;
-use crate::{PaymentDelivery, PlatformWalletManager};
-use dash_sdk::query_types::AddressInfo;
-use dash_sdk::SdkBuilder;
-use dashcore::Network;
-use dpp::consensus::basic::BasicError;
-use dpp::consensus::ConsensusError;
-use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::prelude::AssetLockProof;
-use dpp::version::LATEST_PLATFORM_VERSION;
-use key_wallet::account::account_collection::PlatformPaymentAccountKey;
-use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
-use std::assert_matches;
-use std::sync::{Arc, Mutex};
+use dash_sdk::{query_types::AddressInfo, SdkBuilder};
+use dpp::{
+    consensus::{basic::BasicError, ConsensusError},
+    identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
+    prelude::AssetLockProof,
+    version::LATEST_PLATFORM_VERSION,
+};
+use key_wallet::{
+    account::account_collection::PlatformPaymentAccountKey,
+    wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount,
+};
+use std::sync::Mutex;
 
 #[derive(Debug)]
 struct NullAddressSigner;
@@ -34,7 +35,7 @@ impl Signer<PlatformAddress> for NullAddressSigner {
         &self,
         _key: &PlatformAddress,
         _data: &[u8],
-    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+    ) -> Result<BinaryData, dpp::ProtocolError> {
         unreachable!("underfunded fresh asset lock must fail before address signing")
     }
 
@@ -120,7 +121,7 @@ fn check(
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
     ownership: RecipientOwnership,
     owned_tags: &[u8],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     validate_recipient_map(addresses, ownership, 0, owned(owned_tags))
 }
 
@@ -709,8 +710,8 @@ async fn fund_own_address_on(
             .await
             .unwrap()
     };
-    assert_eq!(address.is_p2pqkh(), post_quantum, "{address}");
-    assert_eq!(address.is_p2pkh(), !post_quantum, "{address}");
+    assert_eq!(address.is_p2pqkh(), post_quantum);
+    assert_eq!(address.is_p2pkh(), !post_quantum);
     let amount_duffs = minimum_address_funding_asset_lock_duffs(1, PlatformVersion::latest())
         .max(minimum_address_funding_asset_lock_duffs(1, sdk.version()));
     let platform = platform_address_wallet_in(
@@ -919,8 +920,7 @@ async fn should_refuse_a_p2pkh_recipient_before_building_an_asset_lock_when_the_
         error.dispatched_source(),
         PlatformWalletError::Sdk(
             dash_sdk::Error::DapiClientError(_) | dash_sdk::Error::NoAvailableAddressesToRetry(_)
-        ),
-        "the probe's transport failure: {error:?}"
+        )
     );
 }
 
@@ -1020,7 +1020,7 @@ async fn tracked_lock_fixture(
 }
 
 impl TrackedLockFixture {
-    async fn generic_resume(&self) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    async fn generic_resume(&self) -> WalletResult<PlatformAddressChangeSet> {
         Box::pin(self.platform.fund_from_asset_lock(
             AssetLockFunding::FromExistingAssetLock {
                 out_point: self.out_point,
@@ -1037,7 +1037,7 @@ impl TrackedLockFixture {
         .await
     }
 
-    async fn shielded_remainder(&self) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    async fn shielded_remainder(&self) -> WalletResult<PlatformAddressChangeSet> {
         Box::pin(self.platform.fund_from_shielded_remainder_asset_lock(
             self.out_point,
             0,
@@ -1057,15 +1057,11 @@ impl TrackedLockFixture {
     }
 }
 
-fn reached_resume(result: Result<PlatformAddressChangeSet, PlatformWalletError>) -> bool {
+fn reached_resume(result: WalletResult<PlatformAddressChangeSet>) -> bool {
     let Err(error) = result else {
         return false;
     };
-    assert_ne!(
-        error.payment_delivery(),
-        PaymentDelivery::NotSent,
-        "{error:?}"
-    );
+    assert_ne!(error.payment_delivery(), PaymentDelivery::NotSent);
     matches!(
         error.dispatched_source(),
         PlatformWalletError::AssetLockTransaction(_)
@@ -1123,8 +1119,7 @@ async fn should_treat_every_other_role_as_the_generic_resume_does_from_the_shiel
                     Err(PlatformWalletError::AssetLockFundingMismatch {
                         actual_funding_type,
                         ..
-                    }) if actual_funding_type == funding_type,
-                "{funding_type:?} lock must be refused for address funding, got {result:?}");
+                    }) if actual_funding_type == funding_type);
         }
     }
 
@@ -1230,11 +1225,7 @@ async fn should_not_claim_nothing_was_sent_when_a_resumed_lock_is_refused_for_it
 
     for result in [shielded_remainder, generic_resume] {
         let error = result.unwrap_err();
-        assert_ne!(
-            error.payment_delivery(),
-            PaymentDelivery::NotSent,
-            "{error:?}"
-        );
+        assert_ne!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::AddressNotFound(_)
@@ -1329,11 +1320,7 @@ async fn assert_refused_as_deprecated_on_a_resume(
     error: &PlatformWalletError,
     fixture: &TrackedLockFixture,
 ) {
-    assert_ne!(
-        error.payment_delivery(),
-        PaymentDelivery::NotSent,
-        "{error:?}"
-    );
+    assert_ne!(error.payment_delivery(), PaymentDelivery::NotSent);
     let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
         panic!("expected the SDK's consensus refusal, got {error:?}");
     };

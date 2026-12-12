@@ -2,16 +2,17 @@ use super::*;
 #[cfg(feature = "shielded")]
 use crate::test_support::fixtures;
 
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{OnceLock, Weak};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    OnceLock, Weak,
+};
 
 use dash_spv::EventHandler;
 use drive_proof_verifier::types::{
     ShieldedEncryptedNote, ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery,
 };
 
-use crate::events::PlatformEventHandler;
-use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
+use crate::test_support::prelude::*;
 
 /// Counts `on_shielded_sync_completed` dispatches, standing in for the host's FFI handler, and
 /// records how many of them arrived while the coordinator still held its `is_syncing` slot.
@@ -81,8 +82,8 @@ fn empty_coordinator(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
     let db_path = dir.join("tree.sqlite");
     let store = fixtures::open_store(&db_path);
     Arc::new(NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        dashcore::Network::Testnet,
+        fixtures::mock_sdk(),
+        Network::Testnet,
         db_path,
         store,
     ))
@@ -132,7 +133,7 @@ async fn make_manager_over_pool(
     let db_path = dir.join("tree.sqlite");
     let coordinator = NetworkShieldedCoordinator::new(
         Arc::new(sdk),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         db_path.clone(),
         fixtures::open_store(&db_path),
     );
@@ -184,7 +185,7 @@ async fn should_report_no_completion_for_a_pass_whose_scan_stops_at_a_gap() {
 
     let summary = mgr.sync_now(true).await;
 
-    assert_eq!(summary.success_count(), 1, "{summary:?}");
+    assert_eq!(summary.success_count(), 1);
     assert!(mgr.last_sync_unix_seconds().is_some());
     assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 1);
 }

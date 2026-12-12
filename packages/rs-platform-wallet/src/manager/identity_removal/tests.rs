@@ -1,14 +1,7 @@
-use crate::error::PlatformWalletError;
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::identifier;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::test_platform_wallet_manager;
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use dpp::identity::Identity;
-use std::assert_matches;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use crate::{
+    test_support::{prelude::*, test_platform_wallet_manager},
+    wallet::core::WalletGeneration,
+};
 
 fn identity(byte: u8) -> Identity {
     fixtures::identity(identifier(byte), BTreeMap::new())

@@ -531,25 +531,8 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 };
             }
 
-            // Refuse a selection that picked an input pinned by an IN-FLIGHT
-            // BROADCAST. A pinned input is normally still reserved and never
-            // reaches selection; getting here means this build's own
-            // selection swept that dispatch's aged reservation (catch-up
-            // advanced the clock past key-wallet's TTL while the dispatch
-            // was suspended pre-submission) and re-reserved the input under
-            // our token. Completing this build would race the pinned,
-            // already-signed transaction on the wire — the double-spend the
-            // dispatch-side age guard exists to prevent
-            // (`WalletGeneration::pin_in_broadcast`). Still under the write
-            // guard, so the check is atomic with our reservation and the
-            // release is exact.
-            //
-            // The refusal is TYPED (`InputMidBroadcast`, carrying the
-            // conflicting outpoint) rather than a build-failure string: the
-            // request itself is sound and can be re-attempted once the fenced
-            // dispatch's outcome is reconciled (see the variant docs for the
-            // duplicate-payment hazard in "retry unchanged"), and callers
-            // should not have to substring-match prose to tell it apart.
+            // A broadcast fence can outlive the key-wallet reservation. Reject overlapping
+            // selections and release only the reservation this build just acquired.
             if let Some(outpoint) = info.generation.in_broadcast_conflict(&unsigned) {
                 release_all!(offered_accounts, info.core_wallet.accounts, &unsigned);
                 return Err(PlatformWalletError::InputMidBroadcast { outpoint });

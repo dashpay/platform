@@ -1,20 +1,15 @@
 use super::super::key_selection::tests::{refused_purposes, signature_refusal_of};
 use super::*;
-use crate::test_support::fixtures::identifier;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::wallet::persister::NoPlatformPersistence;
-use crate::PlatformWallet;
-use dpp::consensus::basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError;
-use dpp::consensus::signature::SignatureError;
-use dpp::consensus::ConsensusError;
-use dpp::identity::core_script::CoreScript;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::KeyType;
-use dpp::prelude::Identifier;
-use dpp::version::PlatformVersion;
-use std::assert_matches;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
+use dpp::{
+    consensus::{
+        basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError,
+        signature::SignatureError, ConsensusError,
+    },
+    identity::{
+        core_script::CoreScript, identity_public_key::accessors::v0::IdentityPublicKeySettersV0,
+    },
+};
 
 /// Test signer that can sign with the keys `F` accepts; selection must never sign.
 pub(crate) struct KeyFilter<F: Fn(&IdentityPublicKey) -> bool>(pub F);
@@ -95,7 +90,7 @@ impl Signer<IdentityPublicKey> for MismatchedStoredKeys {
 /// identity update landing meanwhile leaves it.
 #[derive(Debug)]
 pub(crate) struct DisablesAKeyWhileRefusingKey1 {
-    pub(crate) wallet: std::sync::Arc<crate::PlatformWallet>,
+    pub(crate) wallet: Arc<PlatformWallet>,
     pub(crate) disables: KeyID,
     pub(crate) asked: Mutex<Vec<KeyID>>,
 }
@@ -136,15 +131,8 @@ impl Signer<IdentityPublicKey> for DisablesAKeyWhileRefusingKey1 {
 
 pub(crate) async fn wallet_and_signer_disabling_key_2(
     sdk: dash_sdk::Sdk,
-) -> (
-    std::sync::Arc<crate::PlatformWallet>,
-    DisablesAKeyWhileRefusingKey1,
-) {
-    let wallet = wallet_with_signing_keys_on(
-        sdk,
-        std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
-    )
-    .await;
+) -> (Arc<PlatformWallet>, DisablesAKeyWhileRefusingKey1) {
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     {
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.core.wallet_manager.write().await;
@@ -166,7 +154,7 @@ pub(crate) async fn wallet_and_signer_disabling_key_2(
             );
     }
     let signer = DisablesAKeyWhileRefusingKey1 {
-        wallet: std::sync::Arc::clone(&wallet),
+        wallet: Arc::clone(&wallet),
         disables: 2,
         asked: Mutex::default(),
     };
@@ -179,7 +167,7 @@ pub(crate) async fn wallet_and_signer_disabling_key_2(
 /// handle was taken on. Any other key it signs with.
 #[derive(Debug)]
 pub(crate) struct ReplacesTheWalletWhileRefusingKey1 {
-    pub(crate) wallet: std::sync::Arc<crate::PlatformWallet>,
+    pub(crate) wallet: Arc<PlatformWallet>,
     pub(crate) asked: Mutex<Vec<KeyID>>,
 }
 
@@ -194,8 +182,7 @@ impl Signer<IdentityPublicKey> for ReplacesTheWalletWhileRefusingKey1 {
         }
         let identity_wallet = self.wallet.identity();
         let mut wm = identity_wallet.core.wallet_manager.write().await;
-        wm.info_mut(&identity_wallet.core.wallet_id).generation =
-            std::sync::Arc::new(WalletGeneration::new());
+        wm.info_mut(&identity_wallet.core.wallet_id).generation = Arc::new(WalletGeneration::new());
         Err(ProtocolError::Generic(format!(
             "{SIGNER_KEY_UNAVAILABLE_PREFIX}the stored private key is not key 1's"
         )))
@@ -214,17 +201,10 @@ impl Signer<IdentityPublicKey> for ReplacesTheWalletWhileRefusingKey1 {
 
 pub(crate) async fn wallet_and_signer_replacing_the_wallet(
     sdk: dash_sdk::Sdk,
-) -> (
-    std::sync::Arc<crate::PlatformWallet>,
-    ReplacesTheWalletWhileRefusingKey1,
-) {
-    let wallet = wallet_with_signing_keys_on(
-        sdk,
-        std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
-    )
-    .await;
+) -> (Arc<PlatformWallet>, ReplacesTheWalletWhileRefusingKey1) {
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let signer = ReplacesTheWalletWhileRefusingKey1 {
-        wallet: std::sync::Arc::clone(&wallet),
+        wallet: Arc::clone(&wallet),
         asked: Mutex::default(),
     };
     (wallet, signer)
@@ -357,7 +337,7 @@ async fn should_end_in_the_removal_when_the_next_selection_finds_the_identity_go
     let host = MismatchedStoredKeys::new(&[1]);
     let signer = SigningAttempts::new(&host);
     let selections = std::sync::atomic::AtomicUsize::new(0);
-    let result: Result<(), PlatformWalletError> = signer
+    let result: WalletResult<()> = signer
         .sign_with_a_usable_key(
             || async {
                 if selections.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
@@ -569,8 +549,7 @@ fn should_sign_credit_operations_only_with_a_critical_key() {
             refusal.as_ref().err().and_then(signature_refusal_of),
             Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
                 _
-            )),
-            "credit transitions take only a CRITICAL key: {refusal:?}"
+            ))
         );
     }
 }
@@ -1072,11 +1051,7 @@ async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
                 &error,
                 PlatformWalletError::NoUsableSigningKey { purposes, .. }
                     if *purposes == [Purpose::TRANSFER]);
-        assert_eq!(
-            error.payment_delivery(),
-            crate::PaymentDelivery::NotSent,
-            "{error:?}"
-        );
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
     }
 }
 
@@ -1106,8 +1081,7 @@ async fn should_refuse_an_owner_key_for_credit_withdrawal_to_an_address() {
         automatic,
         Err(dash_sdk::Error::Protocol(
             ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(_)
-        )),
-        "only an OWNER key is held, and it cannot sign this withdrawal: {automatic:?}"
+        ))
     );
     let owner_key = identity.public_keys().get(&1).unwrap();
     let output_script = CoreScript::new(to_address.script_pubkey());
@@ -1204,10 +1178,10 @@ async fn should_refuse_an_expired_owner_key_for_a_withdrawal_to_an_address_as_dr
     assert_eq!(error.consensus_error(), Some(&expected));
 }
 
-async fn wallet_with_transfer_keys() -> std::sync::Arc<crate::PlatformWallet> {
+async fn wallet_with_transfer_keys() -> Arc<PlatformWallet> {
     let wallet = wallet_with_signing_keys_on(
         sdk_answering_the_identity_nonce().await,
-        std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        Arc::new(NoPlatformPersistence),
     )
     .await;
     {
@@ -1236,10 +1210,7 @@ async fn wallet_with_transfer_keys() -> std::sync::Arc<crate::PlatformWallet> {
 }
 
 pub(crate) async fn sdk_answering_the_identity_nonce() -> dash_sdk::Sdk {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     sdk.mock()
         .expect_fetch(
             Identifier::default(),
@@ -1257,7 +1228,7 @@ fn core_address() -> dashcore::Address {
         0xF8, 0x17, 0x98,
     ];
     let public = dashcore::PublicKey::from_slice(&generator).unwrap();
-    dashcore::Address::p2pkh(&public, dashcore::Network::Testnet)
+    dashcore::Address::p2pkh(&public, Network::Testnet)
 }
 
 #[tokio::test]
@@ -1280,11 +1251,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
         .identity()
         .transfer_credits_to_addresses_with_external_signer(
             &owner,
-            [(
-                dpp::address_funds::PlatformAddress::P2pqkh([8; 32]),
-                1_000_000,
-            )]
-            .into(),
+            [(PlatformAddress::P2pqkh([8; 32]), 1_000_000)].into(),
             &signer,
             None,
         )
@@ -1308,10 +1275,10 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     );
     let wallet = wallet_with_signing_keys_on(
         sdk_answering_the_identity_nonce().await,
-        std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        Arc::new(NoPlatformPersistence),
     )
     .await;
-    let signer = std::sync::Arc::new(MismatchedStoredKeys::new(&[1]));
+    let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
     let error = wallet
         .identity()
         .transfer_credits_with_signer(&identity, other, 1_000, None, signer.clone(), None)
@@ -1321,10 +1288,10 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
 
     let wallet = wallet_with_signing_keys_on(
         sdk_answering_the_identity_nonce().await,
-        std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        Arc::new(NoPlatformPersistence),
     )
     .await;
-    let signer = std::sync::Arc::new(MismatchedStoredKeys::new(&[1]));
+    let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
     let error = wallet
         .identity()
         .withdraw_credits_with_signer(
@@ -1350,10 +1317,10 @@ async fn should_not_replace_a_named_credit_key_the_signer_reports_unavailable() 
     let named = identity.public_keys().get(&1);
     let wallet = wallet_with_signing_keys_on(
         sdk_answering_the_identity_nonce().await,
-        std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        Arc::new(NoPlatformPersistence),
     )
     .await;
-    let signer = std::sync::Arc::new(MismatchedStoredKeys::new(&[1]));
+    let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
     let error = wallet
         .identity()
         .transfer_credits_with_signer(&identity, identifier(2), 1_000, named, signer.clone(), None)
@@ -1367,32 +1334,27 @@ async fn should_not_replace_a_named_credit_key_the_signer_reports_unavailable() 
 
 /// Records every changeset, so a test can read what reached the store.
 #[derive(Default)]
-pub(crate) struct CapturingStore(std::sync::Mutex<Vec<crate::changeset::PlatformWalletChangeSet>>);
+pub(crate) struct CapturingStore(std::sync::Mutex<Vec<PlatformWalletChangeSet>>);
 
-impl crate::changeset::PlatformWalletPersistence for CapturingStore {
+impl PlatformWalletPersistence for CapturingStore {
     fn store(
         &self,
-        _: crate::wallet::platform_wallet::WalletId,
-        changeset: crate::changeset::PlatformWalletChangeSet,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+        _: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
         self.0.lock().unwrap().push(changeset);
         Ok(())
     }
-    fn flush(
-        &self,
-        _: crate::wallet::platform_wallet::WalletId,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+    fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
         Ok(())
     }
-    fn load(
-        &self,
-    ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(Default::default())
     }
 }
 
 impl CapturingStore {
-    pub(crate) fn take(&self) -> Vec<crate::changeset::PlatformWalletChangeSet> {
+    pub(crate) fn take(&self) -> Vec<PlatformWalletChangeSet> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
 
@@ -1420,7 +1382,7 @@ pub(crate) async fn wallet_with_signing_keys_on<P>(
     persistence: Arc<P>,
 ) -> Arc<PlatformWallet>
 where
-    P: crate::changeset::PlatformWalletPersistence + 'static,
+    P: PlatformWalletPersistence + 'static,
 {
     wallet_with_identity_in(
         sdk,
@@ -1471,11 +1433,7 @@ pub(crate) async fn sdk_stopping(key_type: KeyType) -> dash_sdk::Sdk {
         .await
         .unwrap();
     sdk.emergency_switch_snapshot().await.unwrap();
-    assert_eq!(
-        sdk.stopped_key_types(),
-        StoppedKeyTypes::new([key_type]),
-        "the pause of {key_type} runs"
-    );
+    assert_eq!(sdk.stopped_key_types(), StoppedKeyTypes::new([key_type]));
     sdk
 }
 
@@ -1485,7 +1443,7 @@ async fn wallet_with_identity_in<P>(
     identity: Identity,
 ) -> Arc<PlatformWallet>
 where
-    P: crate::changeset::PlatformWalletPersistence + 'static,
+    P: PlatformWalletPersistence + 'static,
 {
     use crate::events::{EventHandler, PlatformEventHandler};
     use crate::PlatformWalletManager;
@@ -1497,7 +1455,7 @@ where
     let manager = PlatformWalletManager::new(Arc::new(sdk), persistence, Arc::new(Events));
     let wallet = manager
         .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
+            Network::Testnet,
             &[7; 64],
             WalletAccountCreationOptions::Default,
             Some(0),
@@ -1591,8 +1549,7 @@ async fn should_report_no_usable_contract_key_as_a_typed_error() {
     assert_matches!(
             &error,
             PlatformWalletError::NoUsableSigningKey { security_levels, .. }
-                if security_levels == &[SecurityLevel::CRITICAL, SecurityLevel::HIGH],
-        "a contract create accepts HIGH or stronger: {error:?}");
+                if security_levels == &[SecurityLevel::CRITICAL, SecurityLevel::HIGH]);
 }
 
 #[tokio::test]
@@ -1630,7 +1587,7 @@ async fn should_release_profile_wallet_lock_before_signer_callback() {
     let error = wallet
         .test_dashpay()
         .create_profile_with_external_signer(
-            &dpp::prelude::Identifier::default(),
+            &Identifier::default(),
             crate::wallet::identity::ProfileUpdate::default(),
             &signer,
         )

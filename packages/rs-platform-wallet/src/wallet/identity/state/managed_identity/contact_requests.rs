@@ -238,25 +238,8 @@ impl ManagedIdentity {
         self.dashpay.ignored_senders.insert(*sender_id);
 
         let mut cs = ContactChangeSet::default();
-        // Emit `removed_incoming` too — NOT just the ignore entry. The
-        // Rust SQLite contacts writer DELETEs the persisted
-        // `state='received'` row only on a `removed_incoming` entry; its
-        // `ignored` branch upserts solely the ignored-senders table.
-        // Without this the ignored sender's row survives in SQLite and
-        // rehydrates as a live incoming entry on the next load — the
-        // user's ignore is silently undone on that backend. (The SwiftData
-        // persister already deletes the row via its `ignored` handler, so
-        // this makes the two backends consistent.)
-        //
-        // Guarded on an ACTUAL removal — the same `removed.is_some()`
-        // discipline as `remove_incoming_contact_request` /
-        // `remove_sent_contact_request`. Ignoring a sender who has no
-        // pending incoming entry (e.g. an already-established contact, or
-        // one that raced auto-establish) must not emit a tombstone: the
-        // contacts table is one row per pair, so an unconditional
-        // tombstone would DELETE the established row — outgoing/incoming
-        // blobs plus the user's alias/note/hidden/accepted-accounts —
-        // while memory keeps the contact established.
+        // Persist `removed_incoming` with the ignore marker. Never tombstone an established
+        // pair: one row holds both requests and all user metadata.
         if removed {
             cs.removed_incoming.insert(ReceivedContactRequestKey {
                 owner_id,

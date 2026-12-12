@@ -1,10 +1,6 @@
 use super::super::signing_key::tests::KeyFilter;
 use super::*;
-use dpp::identity::KeyType;
-use std::collections::BTreeMap;
-
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::version::PlatformVersion;
+use crate::test_support::prelude::*;
 
 fn profile_key(key_type: KeyType, security_level: SecurityLevel) -> IdentityPublicKeyV0 {
     IdentityPublicKeyV0 {
@@ -38,7 +34,7 @@ async fn should_send_a_profile_write_once_signed_with_the_next_key() {
     let contract = super::super::dashpay_contract().unwrap();
     let sdk_answering_the_nonce = || async {
         let mut sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_network(key_wallet::Network::Testnet)
+            .with_network(Network::Testnet)
             .with_version(PlatformVersion::latest())
             .build()
             .unwrap();
@@ -155,7 +151,7 @@ async fn should_not_choose_a_profile_key_disabled_while_the_host_was_signing() {
     let owner = Identifier::default();
     let contract = super::super::dashpay_contract().unwrap();
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(key_wallet::Network::Testnet)
+        .with_network(Network::Testnet)
         .with_version(PlatformVersion::latest())
         .build()
         .unwrap();

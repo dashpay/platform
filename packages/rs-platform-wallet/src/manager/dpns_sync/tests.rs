@@ -1,7 +1,9 @@
 use super::*;
 
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{OnceLock, Weak};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    OnceLock, Weak,
+};
 
 use dash_spv::EventHandler;
 

@@ -10,22 +10,14 @@ use crate::test_support::block_rescan::{
     process_block_with_rescans, see_in_mempool, transaction_paying, transaction_spending,
     wallet_manager_with_events,
 };
-use dashcore::{Address, Block, Network, Transaction};
-use key_wallet::account::StandardAccountType;
-use key_wallet::bip32::ChildIndex;
+use crate::test_support::prelude::*;
+use dashcore::{Address, Block, Transaction};
 use key_wallet::Wallet;
 
 const VALUE: u64 = 10_000_000;
 
-fn bip44_account_0() -> AccountType {
-    AccountType::Standard {
-        index: ChildIndex::ZERO,
-        standard_account_type: StandardAccountType::BIP44Account,
-    }
-}
-
 fn far_and_extending_transactions(wallet: &Wallet) -> (Transaction, Transaction) {
-    let account = bip44_account_0();
+    let account = fixtures::BIP44;
     let gap = external_gap_limit(wallet, account);
     let (near, far) = (2 * gap / 3, gap + gap / 3);
     let addresses = external_addresses(wallet, account, far + 1);
@@ -137,7 +129,7 @@ async fn should_not_send_a_rescanned_coin_that_was_spent_since() {
 #[tokio::test]
 async fn should_send_each_coin_once_when_a_block_confirms_a_known_transaction() {
     let wallet = new_wallet();
-    let receive = external_addresses(&wallet, bip44_account_0(), 1);
+    let receive = external_addresses(&wallet, fixtures::BIP44, 1);
     let payment = transaction_paying(&receive, VALUE, 0);
     let txid = payment.txid();
     let block = Block::dummy(100, vec![payment.clone()]);
@@ -164,7 +156,7 @@ async fn should_send_no_coin_for_an_updated_record_of_an_unknown_wallet() {
     while receiver.try_recv().is_ok() {}
     process_block_once(&manager, wallet_id, &funding, 100).await;
     let rescan = receiver.try_recv().unwrap();
-    std::assert_matches!(&rescan, WalletEvent::BlockProcessed { updated, .. } if !updated.is_empty());
+    assert_matches!(&rescan, WalletEvent::BlockProcessed { updated, .. } if !updated.is_empty());
 
     let empty = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
         Network::Testnet,

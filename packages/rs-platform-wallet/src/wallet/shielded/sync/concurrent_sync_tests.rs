@@ -9,8 +9,10 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::{sync_notes_across, NoteSyncOutcome, StoreEpoch, MAX_CONCURRENT_CHUNK_FETCHES};
-use crate::wallet::shielded::keys::AccountViewingKeys;
-use crate::wallet::shielded::store::{InMemoryShieldedStore, ShieldedStore, SubwalletId};
+use crate::wallet::shielded::{
+    keys::AccountViewingKeys,
+    store::{InMemoryShieldedStore, ShieldedStore, SubwalletId},
+};
 
 async fn pool_sdk(note_count: u8) -> Arc<Sdk> {
     let mut sdk = Sdk::new_mock();

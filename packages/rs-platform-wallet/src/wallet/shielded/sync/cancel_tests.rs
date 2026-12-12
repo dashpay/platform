@@ -1,9 +1,7 @@
 //! Cancellation of a note-sync pass (dashpay/platform#5200), and the
 //! height a completed pass covers.
 
-use crate::test_support::fixtures;
-use std::assert_matches;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
 
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
 use drive_proof_verifier::types::ShieldedEncryptedNote;
@@ -12,10 +10,12 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::{sync_notes_from_stream, MultiSyncNotesResult, NoteSyncOutcome, StoreEpoch};
-use crate::wallet::shielded::balance::ShieldedBalanceSource;
-use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::AccountViewingKeys;
-use crate::wallet::shielded::store::{InMemoryShieldedStore, ShieldedStore, SubwalletId};
+use crate::wallet::shielded::{
+    balance::ShieldedBalanceSource,
+    file_store::FileBackedShieldedStore,
+    keys::AccountViewingKeys,
+    store::{InMemoryShieldedStore, ShieldedStore, SubwalletId},
+};
 
 type BatchItem = Result<ShieldedChunkBatch, dash_sdk::Error>;
 
@@ -79,7 +79,7 @@ async fn run(
 ) -> NoteSyncOutcome {
     let epoch = StoreEpoch::default();
     tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        Duration::from_secs(5),
         sync_notes_from_stream(
             store,
             &epoch.watch(),
@@ -95,11 +95,7 @@ async fn run(
 }
 
 fn assert_cancelled(outcome: NoteSyncOutcome) {
-    assert_matches!(
-        outcome,
-        NoteSyncOutcome::Cancelled,
-        "a cut-short pass publishes nothing, got {outcome:?}"
-    );
+    assert_matches!(outcome, NoteSyncOutcome::Cancelled);
 }
 
 fn expect_completed(outcome: NoteSyncOutcome) -> MultiSyncNotesResult {
@@ -292,7 +288,7 @@ async fn should_return_while_waiting_for_the_store_lock_when_cancelled() {
     assert!(futures::poll!(pass.as_mut()).is_pending());
 
     cancel.cancel();
-    let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), pass.as_mut())
+    let outcome = tokio::time::timeout(Duration::from_secs(2), pass.as_mut())
         .await
         .unwrap()
         .unwrap();
@@ -607,7 +603,7 @@ async fn should_add_no_checkpoint_on_an_idle_pass_over_the_in_memory_store() {
     let cancel = CancellationToken::new();
     for _ in 0..2 {
         tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            Duration::from_secs(5),
             sync_notes_from_stream(
                 &store,
                 &StoreEpoch::default().watch(),

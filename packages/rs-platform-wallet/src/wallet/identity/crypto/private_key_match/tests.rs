@@ -31,13 +31,11 @@ fn should_match_a_private_key_only_against_its_own_key() {
         let other = derive_identity_key_from_seed(&seed(), NETWORK, key_type, 0, 2).unwrap();
         assert_eq!(
             identity_private_key_match(key_type, &key.public_key_data, &key.private_key, NETWORK),
-            IdentityPrivateKeyMatch::Matches,
-            "{key_type}"
+            IdentityPrivateKeyMatch::Matches
         );
         assert_eq!(
             identity_private_key_match(key_type, &key.public_key_data, &other.private_key, NETWORK),
-            IdentityPrivateKeyMatch::DoesNotMatch,
-            "{key_type}"
+            IdentityPrivateKeyMatch::DoesNotMatch
         );
         assert_eq!(
             identity_private_key_match(
@@ -46,8 +44,7 @@ fn should_match_a_private_key_only_against_its_own_key() {
                 &key.private_key[..16],
                 NETWORK
             ),
-            IdentityPrivateKeyMatch::DoesNotMatch,
-            "{key_type} with a short private key"
+            IdentityPrivateKeyMatch::DoesNotMatch
         );
     }
 }
@@ -86,18 +83,15 @@ fn should_match_an_ml_kem_key_by_its_seed_and_refuse_another_size() {
             .unwrap();
         assert_eq!(
             identity_private_key_match(key_type, &data, &seed, NETWORK),
-            IdentityPrivateKeyMatch::Matches,
-            "{key_type}"
+            IdentityPrivateKeyMatch::Matches
         );
         assert_eq!(
             identity_private_key_match(key_type, &data, &[8u8; 64], NETWORK),
-            IdentityPrivateKeyMatch::DoesNotMatch,
-            "{key_type} with another seed"
+            IdentityPrivateKeyMatch::DoesNotMatch
         );
         assert_eq!(
             identity_private_key_match(key_type, &data, &seed[..32], NETWORK),
-            IdentityPrivateKeyMatch::DoesNotMatch,
-            "{key_type} with a 32 byte private key"
+            IdentityPrivateKeyMatch::DoesNotMatch
         );
     }
 }
@@ -113,18 +107,15 @@ fn should_match_the_p384_and_composite_keys_by_their_private_keys() {
             .unwrap();
         assert_eq!(
             identity_private_key_match(key_type, &data, &private_key, NETWORK),
-            IdentityPrivateKeyMatch::Matches,
-            "{key_type}"
+            IdentityPrivateKeyMatch::Matches
         );
         assert_eq!(
             identity_private_key_match(key_type, &data, &other, NETWORK),
-            IdentityPrivateKeyMatch::DoesNotMatch,
-            "{key_type} with another private key"
+            IdentityPrivateKeyMatch::DoesNotMatch
         );
         assert_eq!(
             identity_private_key_match(key_type, &data, &private_key[..32], NETWORK),
-            IdentityPrivateKeyMatch::DoesNotMatch,
-            "{key_type} with a 32 byte private key"
+            IdentityPrivateKeyMatch::DoesNotMatch
         );
     }
 }

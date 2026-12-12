@@ -1,7 +1,9 @@
 use super::*;
 
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-use std::sync::{OnceLock, Weak};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering as AtomicOrdering},
+    OnceLock, Weak,
+};
 
 use dash_spv::EventHandler;
 
@@ -188,11 +190,7 @@ async fn sync_wallet_is_refused_while_admission_is_shut() {
     let _guard = mgr.quiesce_held().await.unwrap();
 
     let error = mgr.sync_wallet(&[7u8; 32]).await.unwrap_err();
-    std::assert_matches!(
-        error,
-        PlatformWalletError::AddressSync(_),
-        "expected an AddressSync refusal, got {error:?}"
-    );
+    std::assert_matches!(error, PlatformWalletError::AddressSync(_));
     assert!(!mgr.is_syncing());
 }
 
@@ -384,11 +382,7 @@ async fn should_admit_sync_wallet_and_release_the_slot_for_an_unknown_wallet() {
 
     let error = mgr.sync_wallet(&[7u8; 32]).await.unwrap_err();
 
-    std::assert_matches!(
-        error,
-        PlatformWalletError::WalletNotFound(_),
-        "expected WalletNotFound, got {error:?}"
-    );
+    std::assert_matches!(error, PlatformWalletError::WalletNotFound(_));
     assert!(!mgr.sync_admission_closed());
     assert!(!mgr.is_syncing());
     assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 0);

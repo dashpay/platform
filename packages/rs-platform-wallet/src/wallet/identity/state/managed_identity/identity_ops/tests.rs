@@ -1,16 +1,6 @@
 use super::*;
-use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::identifier;
-use crate::test_support::noop_persistence;
-use crate::wallet::identity::PaymentEntry;
-use crate::wallet::platform_wallet::WalletId;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::BinaryData;
-use std::collections::BTreeMap;
+use crate::{test_support::prelude::*, wallet::identity::PaymentEntry};
+use dpp::identity::{identity_public_key::v1::IdentityPublicKeyV1, KeyID};
 use std::sync::Mutex;
 
 /// Persister that records every store so a test can inspect the exact
@@ -53,7 +43,7 @@ fn key(id: KeyID) -> IdentityPublicKey {
         contract_bounds: None,
         key_type: KeyType::ECDSA_SECP256K1,
         read_only: false,
-        data: dpp::platform_value::BinaryData::new(vec![0x02; 33]),
+        data: BinaryData::new(vec![0x02; 33]),
         disabled_at: None,
     })
 }
@@ -222,8 +212,8 @@ fn should_store_the_keys_a_refresh_adds_or_changes() {
         })
     };
     let block = |height| BlockTime::new(height, 1, height);
-    let persister = std::sync::Arc::new(CapturingPersister::default());
-    let p = WalletPersister::new(wallet_id, std::sync::Arc::clone(&persister) as _);
+    let persister = Arc::new(CapturingPersister::default());
+    let p = fixtures::writer(wallet_id, &persister);
     let mut managed = ManagedIdentity::new(identity(6, vec![key(1), key(2)]), 0);
     managed.wallet_id = Some(wallet_id);
 
@@ -267,8 +257,8 @@ fn should_store_the_keys_a_refresh_adds_or_changes() {
 fn merge_dpns_names_persists_one_complete_snapshot() {
     let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
-    let persister = std::sync::Arc::new(CapturingPersister::default());
-    let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
+    let persister = Arc::new(CapturingPersister::default());
+    let p = fixtures::writer([0xAB; 32], &persister);
     let name = |label: &str| DpnsNameInfo {
         label: label.to_string(),
         acquired_at: None,
@@ -299,14 +289,10 @@ fn merge_dpns_names_persists_one_complete_snapshot() {
     assert_eq!(persister.stores.lock().unwrap().len(), 2);
 }
 
-fn dpns_test_identity() -> (
-    ManagedIdentity,
-    std::sync::Arc<CapturingPersister>,
-    WalletPersister,
-) {
+fn dpns_test_identity() -> (ManagedIdentity, Arc<CapturingPersister>, WalletPersister) {
     let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
-    let persister = std::sync::Arc::new(CapturingPersister::default());
-    let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
+    let persister = Arc::new(CapturingPersister::default());
+    let p = fixtures::writer([0xAB; 32], &persister);
     (ManagedIdentity::new(identity, 0), persister, p)
 }
 
@@ -425,8 +411,8 @@ fn add_keys_emits_breadcrumbs_per_key() {
     let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let wallet_id: WalletId = [0xAB; 32];
-    let persister = std::sync::Arc::new(CapturingPersister::default());
-    let p = WalletPersister::new(wallet_id, std::sync::Arc::clone(&persister) as _);
+    let persister = Arc::new(CapturingPersister::default());
+    let p = fixtures::writer(wallet_id, &persister);
 
     managed
         .add_keys(
@@ -475,8 +461,8 @@ fn replace_key_carries_no_breadcrumb() {
     let mut managed = ManagedIdentity::new(identity, 7);
     let wallet_id: WalletId = [0xAB; 32];
     managed.wallet_id = Some(wallet_id);
-    let persister = std::sync::Arc::new(CapturingPersister::default());
-    let p = WalletPersister::new(wallet_id, std::sync::Arc::clone(&persister) as _);
+    let persister = Arc::new(CapturingPersister::default());
+    let p = fixtures::writer(wallet_id, &persister);
 
     managed
         .add_keys(
@@ -510,8 +496,8 @@ fn replace_key_carries_no_breadcrumb() {
 fn add_keys_empty_is_noop() {
     let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
-    let persister = std::sync::Arc::new(CapturingPersister::default());
-    let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
+    let persister = Arc::new(CapturingPersister::default());
+    let p = fixtures::writer([0xAB; 32], &persister);
     managed.add_keys(Vec::new(), &p).unwrap();
     assert!(persister.stores.lock().unwrap().is_empty());
 }
@@ -521,7 +507,7 @@ fn add_keys_surfaces_persist_failure() {
     let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let wallet_id: WalletId = [0xAB; 32];
-    let p = WalletPersister::new(wallet_id, std::sync::Arc::new(FailingPersister) as _);
+    let p = WalletPersister::new(wallet_id, Arc::new(FailingPersister) as _);
 
     let result = managed.add_keys(
         vec![crate::changeset::KeyWithBreadcrumb {
@@ -538,7 +524,7 @@ fn record_dashpay_payment_emits_single_row_overlay() {
     let owner_id = identifier(1u8);
     let identity = fixtures::identity(owner_id, BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
-    let capturing = std::sync::Arc::new(CapturingPersister::default());
+    let capturing = Arc::new(CapturingPersister::default());
     let p = WalletPersister::new([0xAB; 32], capturing.clone() as _);
     let alice = identifier(0xAA);
 
@@ -600,7 +586,7 @@ fn record_dashpay_payment_emits_single_row_overlay() {
 fn record_dashpay_payment_rolls_back_fresh_on_persist_failure() {
     let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
-    let p = WalletPersister::new([0xAB; 32], std::sync::Arc::new(FailingPersister) as _);
+    let p = WalletPersister::new([0xAB; 32], Arc::new(FailingPersister) as _);
     let alice = identifier(0xAA);
 
     let result = managed.record_dashpay_payment(
@@ -616,7 +602,7 @@ fn record_dashpay_payment_rolls_back_fresh_on_persist_failure() {
 fn record_dashpay_payment_restores_previous_on_failed_overwrite() {
     let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
-    let p = WalletPersister::new([0xAB; 32], std::sync::Arc::new(FailingPersister) as _);
+    let p = WalletPersister::new([0xAB; 32], Arc::new(FailingPersister) as _);
     let alice = identifier(0xAA);
 
     managed

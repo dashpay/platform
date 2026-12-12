@@ -1,61 +1,56 @@
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::noop_persistence;
-use crate::WalletResult;
+use crate::{test_support::prelude::*, WalletResult};
 use dpp::prelude::AssetLockProof;
 use key_wallet::signer::ExtendedPubKeySigner;
-use std::assert_matches;
-use std::sync::atomic::Ordering;
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::sync::{atomic::Ordering, mpsc, Mutex};
 
-use dashcore::consensus::serialize;
-use dashcore::OutPoint;
-use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::account::AccountType;
-use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
-use key_wallet::transaction_checking::{TransactionContext, TransactionType};
-use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
-use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
-use key_wallet::wallet::ManagedWalletInfo;
-use key_wallet::wallet::Wallet;
+use dashcore::{consensus::serialize, OutPoint};
+use key_wallet::{
+    bip32::{ChildNumber, DerivationPath},
+    managed_account::transaction_record::{TransactionDirection, TransactionRecord},
+    transaction_checking::TransactionType,
+    wallet::{
+        managed_wallet_info::{
+            asset_lock_builder::AssetLockFundingAccount,
+            transaction_building::AccountTypePreference,
+        },
+        ManagedWalletInfo, Wallet,
+    },
+};
 use tokio::sync::Notify;
 
 use async_trait::async_trait;
 use dashcore::{Transaction, Txid};
-use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
-use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
-use crate::changeset::{
-    ClientStartState, ClientWalletStartState, PersistenceError, PersistenceErrorKind,
-    PlatformWalletChangeSet, PlatformWalletPersistence,
-};
 #[cfg(feature = "shielded")]
 use crate::test_support::orchard_address_fixture;
-use crate::test_support::{
-    funded_wallet_manager, funded_wallet_manager_dual_standard, funded_wallet_manager_with_contact,
-    funded_wallet_manager_with_outputs, AlwaysMaybeSentBroadcaster, AlwaysOkBroadcaster,
-    AlwaysRejectedBroadcaster, WalletSigner,
+use crate::{
+    broadcaster::{BroadcastError, TransactionBroadcaster},
+    changeset::ClientWalletStartState,
 };
-use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::asset_lock::tracked::AssetLockStatus;
-use crate::wallet::asset_lock::tracked::TrackedAssetLock;
-use crate::wallet::asset_lock::AssetLockFunding;
-use crate::wallet::core::core_fee_rate;
-use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::PlatformWalletInfo;
-use crate::wallet::platform_wallet::WalletId;
-use crate::{AssetLockFundingType, PlatformWalletError, ASSET_LOCK_FUNDING_SOURCES};
-use std::collections::BTreeMap;
+use crate::{
+    test_support::{
+        funded_wallet_manager_dual_standard, funded_wallet_manager_with_contact,
+        funded_wallet_manager_with_outputs, AlwaysMaybeSentBroadcaster, AlwaysOkBroadcaster,
+        AlwaysRejectedBroadcaster, WalletSigner,
+    },
+    wallet::{
+        asset_lock::{
+            manager::AssetLockManager,
+            tracked::{AssetLockStatus, TrackedAssetLock},
+            AssetLockFunding,
+        },
+        core::core_fee_rate,
+    },
+    AssetLockFundingType, ASSET_LOCK_FUNDING_SOURCES,
+};
 
-use crate::changeset::AccountAddressPoolEntry;
-use crate::manager::restore_account_address_pools;
-use crate::wallet::address_pool_restore::{derive_through, MAX_RESTORE_GAP_FILL};
+use crate::{
+    changeset::AccountAddressPoolEntry,
+    manager::restore_account_address_pools,
+    wallet::address_pool_restore::{derive_through, MAX_RESTORE_GAP_FILL},
+};
 use key_wallet::managed_account::address_pool::AddressState;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
 
 use super::{AssetLockBuildAmount, AssetLockOperationContext};
 
@@ -284,7 +279,7 @@ impl CapturingPersistence {
     }
 
     fn rows_on_disk(&self) -> Vec<OutPoint> {
-        let mut rows = std::collections::BTreeSet::new();
+        let mut rows = BTreeSet::new();
         for locks in self
             .stored
             .lock()
@@ -325,10 +320,10 @@ impl PlatformWalletPersistence for CapturingPersistence {
         self.commits_inline
     }
 
-    fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
-        let drain = crate::changeset::PersistenceCapabilities::WALLET_DRAIN;
+    fn persistence_capabilities(&self) -> PersistenceCapabilities {
+        let drain = PersistenceCapabilities::WALLET_DRAIN;
         if self.records_shielded_recipients {
-            drain.union(crate::changeset::PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS)
+            drain.union(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS)
         } else {
             drain
         }
@@ -403,7 +398,7 @@ impl PlatformWalletPersistence for CapturingPersistence {
             *self.stall_point.lock().unwrap() = Some((entered, released));
             std::thread::spawn(move || {
                 let flushed = persister.flush();
-                assert!(flushed.is_ok(), "{flushed:?}");
+                flushed.as_ref().unwrap();
                 let _ = returned.send(());
             });
             has_entered
@@ -551,8 +546,7 @@ impl TransactionBroadcaster for GatedBroadcaster {
 #[tokio::test]
 async fn should_notify_speculation_before_network_acceptance() {
     for drain in [false, true] {
-        let (wallet_manager, wallet_id, _, signer) =
-            funded_wallet_manager(StandardAccountType::BIP44Account).await;
+        let (wallet_manager, wallet_id, _, signer) = fixtures::funded_bip44().await;
         let entered = Arc::new(tokio::sync::Barrier::new(2));
         let (manager, persistence) = asset_lock_manager_over(
             wallet_manager,
@@ -662,8 +656,7 @@ async fn the_only_funded_outpoint(
 
 #[tokio::test]
 async fn a_suspended_asset_lock_fences_its_inputs_against_a_competing_build() {
-    let (wallet_manager, wallet_id, _generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
     let funded = the_only_funded_outpoint(&wallet_manager, wallet_id).await;
 
     let entered = Arc::new(tokio::sync::Barrier::new(2));
@@ -739,7 +732,7 @@ async fn coinjoin_funded_asset_lock_manager<B: TransactionBroadcaster>(
     let (wallet_manager, wallet_id, _generation, signer) =
         crate::test_support::funded_coinjoin_wallet_manager().await;
 
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let manager = Arc::new(AssetLockManager::new(
         sdk,
         wallet_manager,
@@ -780,8 +773,7 @@ async fn undersized_drain_abandoned_before_broadcast() {
         PlatformWalletError::AssetLockInsufficientFunds {
             required: u64::MAX,
             ..
-        },
-        "unexpected error for undersized drain: {err:?}"
+        }
     );
     assert_eq!(err.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert_eq!(broadcaster.calls(), 0);
@@ -874,11 +866,7 @@ async fn should_refuse_a_fee_ceiling_in_the_build_only_form() {
         max_fee_duffs: u64::MAX - 1,
     })
     .await;
-    assert_matches!(
-        refused,
-        Err(PlatformWalletError::InvalidParameter(_)),
-        "expected the build-only form to refuse a fee ceiling, got {refused:?}"
-    );
+    assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
 
     build(super::AssetLockBuildAmount::Exact(1_000_000))
         .await
@@ -1140,10 +1128,9 @@ async fn funded_asset_lock_manager_with_persistence<
     broadcaster: Arc<B>,
     persistence: Arc<P>,
 ) -> (Arc<AssetLockManager<B>>, WalletSigner) {
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
 
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let manager = Arc::new(AssetLockManager::new(
         sdk,
         wallet_manager,
@@ -1192,11 +1179,7 @@ async fn rejected_asset_lock_broadcast_untracks_row_and_releases_reservation() {
         funded_asset_lock_manager(Arc::new(AlwaysRejectedBroadcaster)).await;
 
     let result = manager.prove_registration(1_000_000, &signer).await;
-    assert_matches!(
-        result,
-        Err(PlatformWalletError::TransactionBroadcast(_)),
-        "rejected broadcast should surface as TransactionBroadcast, got {result:?}"
-    );
+    assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
 
     {
         let wm = manager.core.wallet_manager.read().await;
@@ -1227,8 +1210,7 @@ async fn ambiguous_asset_lock_broadcast_keeps_reservation_and_built_row() {
         result
             .as_ref()
             .map_err(PlatformWalletError::dispatched_source),
-        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_)),
-        "ambiguous broadcast should surface as TransactionBroadcastUnconfirmed, got {result:?}"
+        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
     );
 
     {
@@ -1247,9 +1229,7 @@ async fn ambiguous_asset_lock_broadcast_keeps_reservation_and_built_row() {
     let rebuild = manager.build_registration(1_000_000, &signer).await;
     assert_matches!(
         rebuild,
-        Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. }),
-        "rebuild must fail at input selection while the reservation is \
-         kept, got {rebuild:?}"
+        Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
     );
 }
 
@@ -1283,15 +1263,14 @@ impl TransactionBroadcaster for RejectAfterConcurrentResumeBroadcaster {
 
 #[tokio::test]
 async fn rejected_broadcast_racing_concurrent_resume_keeps_row_and_reservation() {
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
 
     let broadcaster = Arc::new(RejectAfterConcurrentResumeBroadcaster {
         wallet_manager: Arc::clone(&wallet_manager),
         wallet_id,
     });
     let persistence = Arc::new(CapturingPersistence::default());
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let manager = Arc::new(AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -1309,10 +1288,7 @@ async fn rejected_broadcast_racing_concurrent_resume_keeps_row_and_reservation()
         result
             .as_ref()
             .map_err(PlatformWalletError::dispatched_source),
-        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_)),
-        "a rejection whose cleanup released nothing must surface as the \
-         unknown outcome, never as the definite rejection that promises a \
-         released reservation and a safe rebuild, got {result:?}"
+        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
     );
 
     {
@@ -1329,9 +1305,7 @@ async fn rejected_broadcast_racing_concurrent_resume_keeps_row_and_reservation()
     let rebuild = manager.build_registration(1_000_000, &signer).await;
     assert_matches!(
         rebuild,
-        Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. }),
-        "rebuild must fail at input selection while the reservation is \
-         kept for the advanced row, got {rebuild:?}"
+        Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
     );
 }
 
@@ -1369,8 +1343,7 @@ impl TransactionBroadcaster for FinalizeDuringCreateBroadcast {
 
 #[tokio::test]
 async fn create_broadcast_does_not_downgrade_a_concurrently_finalized_row() {
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
     let broadcaster = Arc::new(FinalizeDuringCreateBroadcast {
         wallet_manager: Arc::clone(&wallet_manager),
         wallet_id,
@@ -1378,7 +1351,7 @@ async fn create_broadcast_does_not_downgrade_a_concurrently_finalized_row() {
     });
     let persistence = Arc::new(CapturingPersistence::default());
     let manager = AssetLockManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         Arc::clone(&wallet_manager),
         wallet_id,
         Arc::new(Notify::new()),
@@ -1468,7 +1441,7 @@ async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot()
         pool_stores_seen: std::sync::atomic::AtomicUsize::new(0),
         first_parked: std::sync::atomic::AtomicBool::new(false),
     });
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let manager = Arc::new(AssetLockManager::new(
         sdk,
         wallet_manager,
@@ -1496,7 +1469,7 @@ async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot()
     });
 
     while !persistence.first_parked.load(Ordering::SeqCst) {
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
     let manager_b = Arc::clone(&manager);
@@ -1518,7 +1491,7 @@ async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot()
         if regressed || serialized {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     persistence.first_pool_store.wait();
 
@@ -1633,12 +1606,7 @@ async fn flush_failure_does_not_gate_non_invitation_funding() {
     .await;
 
     let result = manager.prove_registration(1_000_000, &signer).await;
-    assert_matches!(
-        result,
-        Err(PlatformWalletError::TransactionBroadcast(_)),
-        "a registration build must reach the broadcaster despite the flush \
-         failure (best-effort persistence), got {result:?}"
-    );
+    assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
 }
 
 #[tokio::test]
@@ -2057,7 +2025,7 @@ async fn generic_resume_refuses_invitation_voucher_locks() {
         AssetLockFundingType::IdentityTopUp,
     ] {
         let authorized = tokio::time::timeout(
-            std::time::Duration::from_millis(500),
+            Duration::from_millis(500),
             manager.resolve_funding_with_is_timeout_fallback(
                 AssetLockFunding::FromExistingAssetLock {
                     out_point,
@@ -2089,7 +2057,7 @@ fn asset_lock_manager_over<B: TransactionBroadcaster>(
     broadcaster: Arc<B>,
 ) -> (Arc<AssetLockManager<B>>, Arc<CapturingPersistence>) {
     let persistence = Arc::new(CapturingPersistence::for_wallet(&wallet_manager, wallet_id));
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let manager = Arc::new(AssetLockManager::new(
         sdk,
         wallet_manager,
@@ -2173,11 +2141,7 @@ async fn rejected_pooled_broadcast_releases_every_contributing_account() {
     );
 
     let rejected = manager.prove_registration(1_000_000, &signer).await;
-    assert_matches!(
-        rejected,
-        Err(PlatformWalletError::TransactionBroadcast(_)),
-        "the pooled build must have succeeded and only the broadcast failed, got {rejected:?}"
-    );
+    assert_matches!(rejected, Err(PlatformWalletError::TransactionBroadcast(_)));
     {
         let wm = manager.core.wallet_manager.read().await;
         let (_, info) = wm.get_wallet_and_info(&wallet_id).unwrap();
@@ -2309,10 +2273,7 @@ impl PlatformWalletPersistence for ObservableLocalProofPersistence {
 fn instant_send_record(transaction: Transaction) -> TransactionRecord {
     TransactionRecord::new(
         transaction,
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        fixtures::BIP44,
         TransactionContext::InstantSend(
             dashcore::ephemerealdata::instant_lock::InstantLock::default(),
         ),
@@ -2336,8 +2297,7 @@ async fn the_only_tracked_outpoint(
 
 #[tokio::test]
 async fn a_rejection_cleanup_cannot_release_inputs_under_a_parked_resume() {
-    let (wallet_manager, wallet_id, _generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
     let broadcaster = Arc::new(RejectTheBuildAndParkTheResume {
         calls: std::sync::atomic::AtomicUsize::new(0),
         dispatched: Mutex::new(Vec::new()),
@@ -2391,9 +2351,7 @@ async fn a_rejection_cleanup_cannot_release_inputs_under_a_parked_resume() {
             .as_ref()
             .err()
             .and_then(|e| e.held_asset_lock()),
-        None,
-        "the kept row stays tracked, but an unknown outcome names no lock: \
-         {build_result:?}"
+        None
     );
     let _ = out_point;
     let Err(PlatformWalletError::TransactionBroadcastUnconfirmed(reason)) = build_result
@@ -2442,12 +2400,7 @@ async fn a_rejection_cleanup_cannot_release_inputs_under_a_parked_resume() {
         .unwrap();
     let _ = resume.await.unwrap();
     let dispatched = broadcaster.dispatched();
-    assert_eq!(
-        dispatched.len(),
-        2,
-        "the test proves nothing unless the parked resume really did reach \
-         the broadcaster after the cleanup ran: {dispatched:?}"
-    );
+    assert_eq!(dispatched.len(), 2);
     assert!(
         dispatched[1].1,
         "and that send has to be one the transport accepted — a second \
@@ -2459,8 +2412,7 @@ async fn a_rejection_cleanup_cannot_release_inputs_under_a_parked_resume() {
 
 #[tokio::test]
 async fn should_release_cleanup_exclusion_after_a_predispatch_resume_rejection() {
-    let (wallet_manager, wallet_id, _generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
     let broadcaster = Arc::new(RejectTheBuildAndParkTheResume {
         calls: std::sync::atomic::AtomicUsize::new(0),
         dispatched: Mutex::new(Vec::new()),
@@ -2505,9 +2457,7 @@ async fn should_release_cleanup_exclusion_after_a_predispatch_resume_rejection()
             resume_result
                 .as_ref()
                 .map_err(PlatformWalletError::dispatched_source),
-            Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_)),
-            "the resume must report its pre-dispatch rejection as an unknown original \
-             outcome: {resume_result:?}"
+            Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
         );
 
         tokio::time::timeout(Duration::from_secs(30), broadcaster.reject_gate.wait())
@@ -2519,9 +2469,7 @@ async fn should_release_cleanup_exclusion_after_a_predispatch_resume_rejection()
     let (build_result, out_point) = tokio::join!(build, coordinator);
     assert_matches!(
         build_result,
-        Err(PlatformWalletError::TransactionBroadcast(_)),
-        "once the proven-predispatch resume releases its claim, the initial rejection can \
-         restore the definite-rejection contract: {build_result:?}"
+        Err(PlatformWalletError::TransactionBroadcast(_))
     );
     assert!(persistence.removed_outpoints().contains(&out_point));
     assert!(!wallet_manager
@@ -2545,8 +2493,7 @@ async fn should_release_cleanup_exclusion_after_a_predispatch_resume_rejection()
 
 #[tokio::test]
 async fn cancelling_after_an_observable_resume_send_keeps_cleanup_excluded() {
-    let (wallet_manager, wallet_id, _generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
     let broadcaster = Arc::new(RejectTheBuildAndParkTheResume {
         calls: std::sync::atomic::AtomicUsize::new(0),
         dispatched: Mutex::new(Vec::new()),
@@ -2608,9 +2555,7 @@ async fn cancelling_after_an_observable_resume_send_keeps_cleanup_excluded() {
         build_result
             .as_ref()
             .map_err(PlatformWalletError::dispatched_source),
-        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_)),
-        "a cancellation after an observable send is an unknown outcome; cleanup must not \
-         report that rebuilding is safe: {build_result:?}"
+        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
     );
     assert!(persistence.removed_outpoints().is_empty());
     assert_eq!(
@@ -2703,9 +2648,7 @@ async fn cancelling_after_observing_local_proof_keeps_cleanup_excluded() {
         build_result
             .as_ref()
             .map_err(PlatformWalletError::dispatched_source),
-        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_)),
-        "a cancellation after observing local finality is an unknown outcome; cleanup must \
-         not report that rebuilding is safe: {build_result:?}"
+        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
     );
     assert!(persistence.removed_outpoints().is_empty());
     assert_eq!(
@@ -2763,11 +2706,10 @@ async fn a_released_dispatch_claim_lets_the_cleanup_remove_the_row() {
 
 #[tokio::test]
 async fn should_wallet_drain_refuse_missing_durable_wallet_snapshot() {
-    let (wallet_manager, wallet_id, _, _) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _, _) = fixtures::funded_bip44().await;
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let manager = AssetLockManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         wallet_manager,
         wallet_id,
         Arc::new(Notify::new()),
@@ -2802,8 +2744,7 @@ async fn should_wallet_drain_refuse_missing_durable_wallet_snapshot() {
 
 #[tokio::test]
 async fn should_wallet_drain_release_only_the_last_matching_prebuild_registration() {
-    let (wallet_manager, wallet_id, _, _) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _, _) = fixtures::funded_bip44().await;
     let (manager, _) = asset_lock_manager_over(
         wallet_manager,
         wallet_id,
@@ -2854,8 +2795,7 @@ async fn should_wallet_drain_release_only_the_last_matching_prebuild_registratio
 
 #[tokio::test]
 async fn should_wallet_drain_retry_after_prebuild_load_failure() {
-    let (wallet_manager, wallet_id, _, _) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _, _) = fixtures::funded_bip44().await;
     let (manager, persistence) = asset_lock_manager_over(
         wallet_manager,
         wallet_id,
@@ -3016,7 +2956,7 @@ async fn should_wallet_drain_refuse_101_inputs_before_dispatch_and_allow_100() {
             assert_eq!(manager.core.broadcaster.calls(), 0);
             assert!(manager.list_tracked_locks().await.is_empty());
         } else {
-            assert!(result.is_ok(), "{result:?}");
+            result.as_ref().unwrap();
             assert_eq!(
                 manager.list_tracked_locks().await[0]
                     .transaction
@@ -3049,7 +2989,7 @@ async fn broadcast_exact_registration_lock(
     signer: &WalletSigner,
     amount_duffs: u64,
     operation_tag: u8,
-) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+) -> WalletResult<(DerivationPath, OutPoint)> {
     let operation = AssetLockOperationContext::new([operation_tag; 16]);
     manager
         .broadcast_funded_asset_lock_with_operation(
@@ -3081,7 +3021,7 @@ async fn should_refuse_a_fixed_amount_lock_over_100_inputs_before_dispatch() {
     assert_eq!(manager.core.broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
     let retry = broadcast_exact_registration_lock(&manager, &signer, 50_000_000, 33).await;
-    assert!(retry.is_ok(), "{retry:?}");
+    retry.as_ref().unwrap();
     assert_eq!(manager.core.broadcaster.calls(), 1);
 }
 
@@ -3158,7 +3098,7 @@ async fn should_broadcast_a_fixed_amount_lock_of_exactly_100_inputs() {
 
     let result = broadcast_exact_registration_lock(&manager, &signer, 98_000_000, 50).await;
 
-    assert!(result.is_ok(), "{result:?}");
+    result.as_ref().unwrap();
     assert_eq!(manager.core.broadcaster.calls(), 1);
     let locks = manager.list_tracked_locks().await;
     assert_eq!(locks[0].transaction.input.len(), 100);
@@ -3219,8 +3159,7 @@ impl key_wallet::signer::ExtendedPubKeySigner for PausedDrainSigner {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_checkpoint_drain_before_post_build_cancellation() {
-    let (wallet_manager, wallet_id, _, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _, signer) = fixtures::funded_bip44().await;
     let (manager, persistence) = asset_lock_manager_over(
         wallet_manager.clone(),
         wallet_id,
@@ -3326,7 +3265,7 @@ async fn assert_wallet_drain_pool_failure_can_retry(fail_store: bool) {
     });
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let manager = AssetLockManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         wallet_manager,
         wallet_id,
         Arc::new(Notify::new()),
@@ -3385,8 +3324,7 @@ async fn assert_wallet_drain_pool_failure_can_retry(fail_store: bool) {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_publish_not_sent_before_cancelled_rejection_cleanup() {
-    let (wallet_manager, wallet_id, _, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _, signer) = fixtures::funded_bip44().await;
     let (manager, persistence) = asset_lock_manager_over(
         wallet_manager.clone(),
         wallet_id,
@@ -3428,8 +3366,7 @@ async fn should_publish_not_sent_before_cancelled_rejection_cleanup() {
 
 #[tokio::test]
 async fn should_wallet_drain_definite_rejection_clear_only_after_durable_cleanup() {
-    let (wallet_manager, wallet_id, _, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _, signer) = fixtures::funded_bip44().await;
     let (manager, persistence) = asset_lock_manager_over(
         wallet_manager,
         wallet_id,
@@ -3465,8 +3402,7 @@ async fn should_release_rejected_drain_only_when_removal_committed() {
     for fail_remove_store in [false, true] {
         {
             let commits_inline = true;
-            let (wallet_manager, wallet_id, _, signer) =
-                funded_wallet_manager(StandardAccountType::BIP44Account).await;
+            let (wallet_manager, wallet_id, _, signer) = fixtures::funded_bip44().await;
             let persistence = Arc::new(CapturingPersistence {
                 commits_inline,
                 fail_remove_store,
@@ -3475,7 +3411,7 @@ async fn should_release_rejected_drain_only_when_removal_committed() {
                 ..CapturingPersistence::for_wallet(&wallet_manager, wallet_id)
             });
             let manager = AssetLockManager::new(
-                Arc::new(dash_sdk::Sdk::new_mock()),
+                fixtures::mock_sdk(),
                 wallet_manager,
                 wallet_id,
                 Arc::new(Notify::new()),
@@ -3528,7 +3464,7 @@ async fn should_release_rejected_drain_only_when_removal_committed() {
                 assert!(manager.begin_wallet_drain(&other).await.is_err());
             }
             let rebuild = manager.build_registration(1_000_000, &signer).await;
-            assert_eq!(rebuild.is_ok(), released, "{rebuild:?}");
+            assert_eq!(rebuild.is_ok(), released);
         }
     }
 }
@@ -3536,8 +3472,7 @@ async fn should_release_rejected_drain_only_when_removal_committed() {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_report_a_wallet_drain_lock_before_its_row_is_stored() {
-    let (wallet_manager, wallet_id, _, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _, signer) = fixtures::funded_bip44().await;
     let persistence = Arc::new(CapturingPersistence {
         commits_inline: true,
         fail_lock_store: std::sync::atomic::AtomicBool::new(true),
@@ -3546,7 +3481,7 @@ async fn should_report_a_wallet_drain_lock_before_its_row_is_stored() {
     });
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let manager = AssetLockManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         wallet_manager,
         wallet_id,
         Arc::new(Notify::new()),
@@ -3626,8 +3561,7 @@ async fn should_report_a_wallet_drain_lock_before_its_row_is_stored() {
 #[tokio::test]
 async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
     {
-        let (wallet_manager, wallet_id, _, signer) =
-            funded_wallet_manager(StandardAccountType::BIP44Account).await;
+        let (wallet_manager, wallet_id, _, signer) = fixtures::funded_bip44().await;
         let persistence = Arc::new(CapturingPersistence {
             commits_inline: true,
             fail_lock_store: std::sync::atomic::AtomicBool::new(true),
@@ -3636,7 +3570,7 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
         });
         let broadcaster = Arc::new(CountingOkBroadcaster::default());
         let manager = AssetLockManager::new(
-            Arc::new(dash_sdk::Sdk::new_mock()),
+            fixtures::mock_sdk(),
             wallet_manager,
             wallet_id,
             Arc::new(Notify::new()),
@@ -3735,8 +3669,7 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
 
 #[tokio::test]
 async fn should_wallet_drain_failed_row_flush_never_publish_resumable_lock() {
-    let (wallet_manager, wallet_id, _, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _, signer) = fixtures::funded_bip44().await;
     let persistence = Arc::new(CapturingPersistence {
         fail_on_flush: Some(2),
         restore_stored_locks: std::sync::atomic::AtomicBool::new(true),
@@ -3744,7 +3677,7 @@ async fn should_wallet_drain_failed_row_flush_never_publish_resumable_lock() {
     });
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let manager = AssetLockManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         wallet_manager,
         wallet_id,
         Arc::new(Notify::new()),
@@ -3808,11 +3741,10 @@ impl TransactionBroadcaster for DrainPanicBroadcaster {
 
 #[tokio::test]
 async fn should_wallet_drain_panic_keep_exact_outpoint_and_pending_status() {
-    let (wallet_manager, wallet_id, _, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _, signer) = fixtures::funded_bip44().await;
     let persistence = Arc::new(CapturingPersistence::for_wallet(&wallet_manager, wallet_id));
     let manager = Arc::new(AssetLockManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         wallet_manager,
         wallet_id,
         Arc::new(Notify::new()),
@@ -3908,10 +3840,7 @@ async fn should_hold_the_lock_when_the_proof_half_fails_after_the_broadcast() {
     };
     *persistence.record.lock().unwrap() = Some(TransactionRecord::new(
         transaction,
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        fixtures::BIP44,
         TransactionContext::InstantSend(InstantLock::default()),
         TransactionType::Standard,
         TransactionDirection::Outgoing,
@@ -3929,11 +3858,7 @@ async fn should_hold_the_lock_when_the_proof_half_fails_after_the_broadcast() {
         error.dispatched_source(),
         PlatformWalletError::AssetLockProofWait(_)
     );
-    assert_eq!(
-        error.payment_delivery(),
-        crate::PaymentDelivery::MaybeSent,
-        "{error:?}"
-    );
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
     assert_eq!(error.held_asset_lock(), None);
     assert!(!error.is_retryable());
 }
@@ -3964,8 +3889,7 @@ async fn should_fund_an_asset_lock_without_the_masternode_collateral() {
         .await;
     assert_matches!(
         shortfall,
-        Err(PlatformWalletError::AssetLockInsufficientFunds { .. }),
-        "a 6 DASH lock needs the collateral, got {shortfall:?}"
+        Err(PlatformWalletError::AssetLockInsufficientFunds { .. })
     );
 
     let (tx, _path, _token, _accounts) = manager

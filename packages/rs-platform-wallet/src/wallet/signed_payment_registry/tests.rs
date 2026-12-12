@@ -1,27 +1,31 @@
-use std::assert_matches;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use crate::test_support::prelude::*;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Mutex,
+};
 
 use crate::wallet::core::core_transaction_builder;
 use async_trait::async_trait;
-use dashcore::{Address as DashAddress, Network, Transaction, Txid};
-use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::signer::Signer;
-use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
-use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
-use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use dashcore::{Address as DashAddress, Transaction, Txid};
+use key_wallet::{
+    signer::Signer,
+    wallet::managed_wallet_info::{
+        coin_selection::SelectionStrategy, transaction_builder::TransactionBuilder,
+        transaction_building::AccountTypePreference,
+    },
+};
 
 use super::{RegisterWrongGeneration, ReservationToken, SignedPaymentError, SignedPaymentRegistry};
-use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
-use crate::test_support::{
-    funded_wallet_manager, AlwaysMaybeSentBroadcaster, AlwaysRejectedBroadcaster, WalletSigner,
+use crate::{
+    broadcaster::{BroadcastError, TransactionBroadcaster},
+    test_support::{
+        funded_wallet_manager, AlwaysMaybeSentBroadcaster, AlwaysRejectedBroadcaster, WalletSigner,
+    },
+    wallet::{
+        core::{CoreWallet, SignedCoreTransaction},
+        reservations::RESERVATION_MAX_AGE_BLOCKS,
+    },
 };
-use crate::wallet::core::{CoreWallet, SignedCoreTransaction};
-use crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS;
-use crate::PlatformWalletError;
 
 #[test]
 fn should_class_each_token_refusal_by_what_it_proves_was_sent() {
@@ -34,7 +38,7 @@ fn should_class_each_token_refusal_by_what_it_proves_was_sent() {
         (SignedPaymentError::WalletRemoved(token), NotSent),
         (SignedPaymentError::StaleReservationToken(token), NotSent),
     ] {
-        assert_eq!(error.payment_delivery(), delivery, "{error:?}");
+        assert_eq!(error.payment_delivery(), delivery);
         assert!(!error.is_retryable(), "{error:?}");
     }
 
@@ -107,7 +111,7 @@ async fn funded_core_wallet<B: TransactionBroadcaster>(
     broadcaster: Arc<B>,
 ) -> (CoreWallet<B>, WalletSigner, Vec<(DashAddress, u64)>) {
     let (wallet_manager, wallet_id, balance, signer) = funded_wallet_manager(account_type).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, balance);
     let recipient = DashAddress::dummy(Network::Testnet, 42);
     (core, signer, vec![(recipient, 1_000_000u64)])
@@ -118,7 +122,7 @@ async fn funded_coinjoin_core_wallet<B: TransactionBroadcaster>(
 ) -> (CoreWallet<B>, WalletSigner, Vec<(DashAddress, u64)>) {
     let (wallet_manager, wallet_id, balance, signer) =
         crate::test_support::funded_coinjoin_wallet_manager().await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, balance);
     let recipient = DashAddress::dummy(Network::Testnet, 42);
     (core, signer, vec![(recipient, 1_000_000u64)])
@@ -128,7 +132,7 @@ async fn sign_bip44<B: TransactionBroadcaster, S: Signer>(
     core: &CoreWallet<B>,
     outputs: &[(DashAddress, u64)],
     signer: &S,
-) -> Result<SignedCoreTransaction, PlatformWalletError> {
+) -> WalletResult<SignedCoreTransaction> {
     build_signed_tx(core, StandardAccountType::BIP44Account, 0, outputs, signer).await
 }
 
@@ -138,7 +142,7 @@ async fn build_signed_tx<B: TransactionBroadcaster, S: Signer>(
     account_index: u32,
     outputs: &[(DashAddress, u64)],
     signer: &S,
-) -> Result<SignedCoreTransaction, PlatformWalletError> {
+) -> WalletResult<SignedCoreTransaction> {
     let account_index =
         ChildIndex::new(account_index).expect("test account index is a valid child index");
     let mut wm = core.wallet_manager.write().await;
@@ -284,8 +288,7 @@ async fn coinjoin_funded_release_frees_the_reservation_immediately() {
         .await;
     assert_matches!(
         blocked,
-        Err(PlatformWalletError::CoreInsufficientFunds { .. }),
-        "rebuild must fail while the CoinJoin reservation is held, got {blocked:?}"
+        Err(PlatformWalletError::CoreInsufficientFunds { .. })
     );
 
     registry.release(token).await;
@@ -318,8 +321,7 @@ async fn double_broadcast_is_a_stale_token_error() {
 
     registry.broadcast(token, &core).await.unwrap();
     let second = registry.broadcast(token, &core).await;
-    assert_matches!(second, Err(SignedPaymentError::StaleToken(t)) if t == token,
-        "second broadcast must be StaleToken, got {second:?}");
+    assert_matches!(second, Err(SignedPaymentError::StaleToken(t)) if t == token);
     assert_eq!(broadcaster.count.load(Ordering::SeqCst), 1);
 }
 
@@ -350,11 +352,7 @@ async fn broadcast_after_release_is_stale() {
 
     registry.release(token).await;
     let sent = registry.broadcast(token, &core).await;
-    assert_matches!(
-        sent,
-        Err(SignedPaymentError::StaleToken(_)),
-        "broadcast of a released token must be StaleToken, got {sent:?}"
-    );
+    assert_matches!(sent, Err(SignedPaymentError::StaleToken(_)));
     assert_eq!(broadcaster.count.load(Ordering::SeqCst), 0);
 }
 
@@ -388,8 +386,7 @@ async fn broadcast_rejects_a_different_wallet_instance() {
     let token = registry.register(core_a.clone(), signed).unwrap();
 
     let sent = registry.broadcast(token, &core_b).await;
-    assert_matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
-        "broadcast through a different wallet instance must be WalletMismatch, got {sent:?}");
+    assert_matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token);
     assert_eq!(broadcaster_a.count.load(Ordering::SeqCst), 0);
     assert_eq!(registry.outstanding(), 1);
 }
@@ -445,17 +442,12 @@ async fn ambiguous_broadcast_keeps_reservation_and_consumes_token() {
         sent,
         Err(SignedPaymentError::Broadcast(
             PlatformWalletError::TransactionBroadcastUnconfirmed(_)
-        )),
-        "ambiguous failure must surface the typed unconfirmed error, got {sent:?}"
+        ))
     );
     assert_eq!(registry.outstanding(), 0);
 
     let rebuilt = sign_bip44(&core, &outputs, &signer).await;
-    assert_matches!(
-        rebuilt,
-        Err(PlatformWalletError::TransactionBuild(_)),
-        "rebuild must fail with the reservation kept, got {rebuilt:?}"
-    );
+    assert_matches!(rebuilt, Err(PlatformWalletError::TransactionBuild(_)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -510,8 +502,7 @@ async fn expired_token_broadcast_is_stale_and_releases_owner_guarded() {
     advance_processed_height(&core, registered_height + RESERVATION_MAX_AGE_BLOCKS + 2).await;
 
     let sent = registry.broadcast(token, &core).await;
-    assert_matches!(sent, Err(SignedPaymentError::StaleReservationToken(t)) if t == token,
-        "an expired token must broadcast as StaleReservationToken, got {sent:?}");
+    assert_matches!(sent, Err(SignedPaymentError::StaleReservationToken(t)) if t == token);
     assert_eq!(broadcaster.count.load(Ordering::SeqCst), 0);
     assert_eq!(registry.outstanding(), 0);
 
@@ -560,8 +551,7 @@ async fn broadcast_rejects_same_manager_different_wallet_id() {
     assert!(Arc::ptr_eq(&core.wallet_manager, &sibling.wallet_manager));
 
     let sent = registry.broadcast(token, &sibling).await;
-    assert_matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
-        "a sibling wallet in the same manager must be WalletMismatch, got {sent:?}");
+    assert_matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token);
     assert_eq!(broadcaster.count.load(Ordering::SeqCst), 0);
     assert_eq!(registry.outstanding(), 1);
 }
@@ -591,15 +581,10 @@ async fn remove_entries_for_wallet_drops_only_that_wallets_tokens() {
     assert_eq!(registry.outstanding(), 1);
 
     let sent = registry.broadcast(token_a, &core_a).await;
-    assert_matches!(sent, Err(SignedPaymentError::StaleToken(t)) if t == token_a,
-        "a swept token must be StaleToken, got {sent:?}");
+    assert_matches!(sent, Err(SignedPaymentError::StaleToken(t)) if t == token_a);
 
     let blocked = sign_bip44(&core_a, &outputs_a, &signer_a).await;
-    assert_matches!(
-        blocked,
-        Err(PlatformWalletError::TransactionBuild(_)),
-        "remove_entries_for_wallet must NOT release by outpoint, got {blocked:?}"
-    );
+    assert_matches!(blocked, Err(PlatformWalletError::TransactionBuild(_)));
 }
 
 // NOTE: destroying wrapper aliases must not release deferred-payment
@@ -626,8 +611,7 @@ async fn wrong_wallet_broadcast_preserves_the_owners_token() {
     let token = registry.register(core_a.clone(), signed).unwrap();
 
     let mismatched = registry.broadcast(token, &core_b).await;
-    assert_matches!(mismatched, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
-        "a wrong-wallet broadcast must be WalletMismatch, got {mismatched:?}");
+    assert_matches!(mismatched, Err(SignedPaymentError::WalletMismatch(t)) if t == token);
     assert_eq!(registry.outstanding(), 1);
     assert_eq!(broadcaster_a.count.load(Ordering::SeqCst), 0);
 
@@ -654,9 +638,7 @@ async fn register_baselines_on_reservation_height_not_a_post_signing_sample() {
     advance_processed_height(&core, reservation_height + RESERVATION_MAX_AGE_BLOCKS).await;
 
     let sent = registry.broadcast(token, &core).await;
-    assert_matches!(sent, Err(SignedPaymentError::StaleReservationToken(t)) if t == token,
-        "a token past MAX_AGE from its reservation height must be StaleReservationToken, \
-         got {sent:?}");
+    assert_matches!(sent, Err(SignedPaymentError::StaleReservationToken(t)) if t == token);
     assert_eq!(broadcaster.count.load(Ordering::SeqCst), 0);
 }
 
@@ -677,11 +659,7 @@ async fn recreation_between_validation_and_cleanup_cannot_release_new_generation
     let token = registry.register(core.clone(), signed).unwrap();
 
     let blocked = sign_bip44(&core, &outputs, &signer).await;
-    assert_matches!(
-        blocked,
-        Err(PlatformWalletError::TransactionBuild(_)),
-        "rebuild must fail while the reservation is held, got {blocked:?}"
-    );
+    assert_matches!(blocked, Err(PlatformWalletError::TransactionBuild(_)));
 
     simulate_same_id_recreation(&core).await;
 
@@ -691,12 +669,7 @@ async fn recreation_between_validation_and_cleanup_cannot_release_new_generation
     assert_eq!(registry.outstanding(), 0);
 
     let rebuilt = sign_bip44(&core, &outputs, &signer).await;
-    assert_matches!(
-        rebuilt,
-        Err(PlatformWalletError::TransactionBuild(_)),
-        "a stale token's cleanup must NOT release a re-created generation's \
-         reservation, got {rebuilt:?}"
-    );
+    assert_matches!(rebuilt, Err(PlatformWalletError::TransactionBuild(_)));
 }
 
 fn payment_builder(outputs: &[(DashAddress, u64)]) -> TransactionBuilder {
@@ -760,8 +733,7 @@ async fn rejected_broadcast_releases_only_its_own_reservation_not_one_retaken_af
         sent,
         Err(SignedPaymentError::Broadcast(
             PlatformWalletError::TransactionBroadcast(_)
-        )),
-        "a rejected deferred broadcast must surface the rejection, got {sent:?}"
+        ))
     );
 
     let third = core
@@ -774,8 +746,7 @@ async fn rejected_broadcast_releases_only_its_own_reservation_not_one_retaken_af
         .await;
     assert_matches!(
         third,
-        Err(PlatformWalletError::CoreInsufficientFunds { .. }),
-        "the re-taken reservation must survive build 1's rejected broadcast, got {third:?}"
+        Err(PlatformWalletError::CoreInsufficientFunds { .. })
     );
 
     drop(retaken);

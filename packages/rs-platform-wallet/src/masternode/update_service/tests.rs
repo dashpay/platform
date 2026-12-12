@@ -1,23 +1,28 @@
-use super::super::list::test_support::{evonode, evonode_entry, masternode, masternode_entry};
-use super::super::list::MasternodeListSummary;
-use super::super::record::core_v24_vectors::{decode, EVO_PRO_UP_SERV_TX};
+use super::super::{
+    list::{
+        test_support::{evonode, evonode_entry, masternode, masternode_entry},
+        MasternodeListSummary,
+    },
+    record::core_v24_vectors::{decode, EVO_PRO_UP_SERV_TX},
+};
 use super::*;
-use crate::broadcaster::BroadcastError;
-use crate::test_support::{
-    funded_wallet_manager, funded_wallet_manager_with_outputs, WalletSigner,
+use crate::test_support::prelude::*;
+use crate::{
+    broadcaster::BroadcastError,
+    test_support::{funded_wallet_manager_with_outputs, WalletSigner},
+    wallet::core::core_fee_rate,
 };
-use crate::wallet::core::core_fee_rate;
-use dashcore::bls_sig_utils::BLSPublicKey;
-use dashcore::hash_types::{MerkleRootAssetUnlocks, MerkleRootMasternodeList, MerkleRootQuorums};
-use dashcore::sml::masternode_list_entry::net_info::{
-    Bip155Network, ExtNetInfo, NetInfoEntry, NetInfoPurpose,
+use dashcore::{
+    bls_sig_utils::BLSPublicKey,
+    hash_types::{MerkleRootAssetUnlocks, MerkleRootMasternodeList, MerkleRootQuorums},
+    sml::masternode_list_entry::{
+        net_info::{Bip155Network, ExtNetInfo, NetInfoEntry, NetInfoPurpose},
+        EntryMasternodeType, MasternodeNetInfo,
+    },
+    ProTxHash,
 };
-use dashcore::sml::masternode_list_entry::{EntryMasternodeType, MasternodeNetInfo};
-use dashcore::ProTxHash;
 use dpp::bls::{PublicKey as BlsPublicKey, Signature as BlsSignature};
-use key_wallet::account::StandardAccountType;
-use std::assert_matches;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 const OPERATOR_SECRET: [u8; 32] = [7u8; 32];
 
@@ -60,7 +65,7 @@ async fn core_with_outputs(
 ) {
     let (wallet_manager, wallet_id, generation, signer) =
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, outputs).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let core = CoreWallet::new(
         sdk,
@@ -247,7 +252,7 @@ fn convert(
     core_p2p_port: u16,
     platform_p2p_port: u16,
     platform_https_port: u16,
-) -> Result<ProviderUpdateServicePayload, PlatformWalletError> {
+) -> WalletResult<ProviderUpdateServicePayload> {
     let mut entry = legacy_core_evonode_entry(&format!("68.67.122.237:{core_p2p_port}"));
     let EntryMasternodeType::HighPerformance {
         platform_http_port, ..
@@ -271,10 +276,9 @@ fn should_refuse_a_legacy_evonode_conversion_with_a_port_core_v24_refuses() {
         1, 80, 1023, 1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6000, 6566, 6665, 6666, 6667,
         6668, 6669, 6697, 8332, 8333, 10080, 18332, 18333,
     ];
-    let assert_refused = |result: Result<_, PlatformWalletError>, purpose: &str, port: u16| {
+    let assert_refused = |result: WalletResult<_>, purpose: &str, port: u16| {
         let err = result.unwrap_err();
-        assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains(&format!("{purpose} port {port},")),
-            "{purpose} port {port}: got {err:?}");
+        assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains(&format!("{purpose} port {port},")));
     };
 
     for port in core_refused.into_iter().chain([443]) {
@@ -295,8 +299,7 @@ fn should_refuse_a_legacy_evonode_conversion_with_a_port_core_v24_refuses() {
 fn should_refuse_a_legacy_evonode_conversion_that_repeats_an_address() {
     for (port, other) in [(20001, "CoreP2P"), (1443, "PlatformHttps")] {
         let err = convert(20001, port, 1443).unwrap_err();
-        assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains(&format!("port {port},")) && message.contains("PlatformP2P") && message.contains(other),
-            "Platform P2P port {port}: got {err:?}");
+        assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains(&format!("port {port},")) && message.contains("PlatformP2P") && message.contains(other));
     }
     convert(20001, 26656, 1443).unwrap();
 }
@@ -392,8 +395,7 @@ fn should_accept_a_v3_evonode_p2p_port_only_when_it_matches() {
         ScriptBuf::new(),
     )
     .unwrap_err();
-    assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26657") && message.contains("26656"),
-        "the refusal names both ports, got {err:?}");
+    assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26657") && message.contains("26656"));
     prepare_update_service_placeholder(&entry, Network::Devnet, true, Some(1443), ScriptBuf::new())
         .unwrap_err();
 }
@@ -456,7 +458,7 @@ async fn placeholder_for(
     list_shows_v24: bool,
     platform_p2p_port: Option<u16>,
     latest_coinbase: impl Future<Output = Option<CoinbasePayload>>,
-) -> Result<ProviderUpdateServicePayload, PlatformWalletError> {
+) -> WalletResult<ProviderUpdateServicePayload> {
     update_service_placeholder(
         list_shows_v24,
         |v24_active| {
@@ -1067,8 +1069,7 @@ async fn should_refuse_a_version_3_map_listing_an_endpoint_another_masternode_ad
         .await
         .unwrap_err();
         assert_matches!(&err, PlatformWalletError::InvalidParameter(message)
-                if message.contains(taken) && message.contains("bad-protx-dup-netinfo-entry"),
-            "{taken}: got {err:?}");
+                if message.contains(taken) && message.contains("bad-protx-dup-netinfo-entry"));
     }
 
     // The target's own endpoints and unrelated ones do not collide.
@@ -1424,9 +1425,8 @@ fn values_validation_enforces_network_wide_uniqueness() {
 
 #[tokio::test]
 async fn removed_wallet_transaction_is_refused_not_broadcast() {
-    let (wallet_manager, wallet_id, generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
+    let sdk = fixtures::mock_sdk();
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let core = CoreWallet::new(
         sdk,
@@ -1465,9 +1465,8 @@ async fn removed_wallet_transaction_is_refused_not_broadcast() {
 
 #[tokio::test]
 async fn builds_signs_and_broadcasts_a_pro_up_serv_tx() {
-    let (wallet_manager, wallet_id, generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let (wallet_manager, wallet_id, generation, signer) = fixtures::funded_bip44().await;
+    let sdk = fixtures::mock_sdk();
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let core = CoreWallet::new(
         sdk,
@@ -1592,11 +1591,7 @@ async fn should_fail_before_broadcast_when_the_fee_cannot_be_covered() {
     .await
     .unwrap_err();
 
-    assert_matches!(
-        err,
-        PlatformWalletError::CorePooledInsufficientFunds { .. },
-        "an insufficient-funds error, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::CorePooledInsufficientFunds { .. });
     assert_eq!(broadcaster.sent_count(), 0);
 }
 
@@ -1614,8 +1609,7 @@ async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
         .finalize_transaction(without_output, &SEND_FUNDING_SOURCES, 0, &signer)
         .await
         .unwrap_err();
-    assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs"),
-        "the refusal names the missing outputs, got {err:?}");
+    assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs"));
     assert_eq!(broadcaster.sent_count(), 0);
 
     let rebuilt = build_sign_update_service(
@@ -1638,7 +1632,7 @@ async fn should_fund_an_update_service_fee_without_the_masternode_collateral() {
             5 * DASH,
         )
         .await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(
         sdk,
         wallet_manager,
@@ -1676,9 +1670,5 @@ async fn should_fund_an_update_service_fee_without_the_masternode_collateral() {
         build_sign_update_service(&core, placeholder, Zeroizing::new(OPERATOR_SECRET), &signer)
             .await
             .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::CorePooledInsufficientFunds { .. },
-        "expected a funding shortfall, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::CorePooledInsufficientFunds { .. });
 }

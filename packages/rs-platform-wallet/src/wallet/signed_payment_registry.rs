@@ -280,24 +280,8 @@ impl<B: TransactionBroadcaster + ?Sized> SignedPaymentRegistry<B> {
                 .expect("entry present under the same lock hold")
         };
 
-        // Refuse a token whose wallet is no longer registered in the manager.
-        //
-        // `is_same_generation` above compares two HANDLES, so it passes for a
-        // removed generation: both sides are the same removed wallet. Nothing
-        // further down re-checks — `broadcast_payment_releasing_reservation`
-        // goes straight to the broadcaster with no manager lookup, and the age
-        // guard below is *disabled* for a removed wallet
-        // (`last_processed_height` is `None`). So without this check a retained
-        // handle broadcasts a removed wallet's payment onto the network, and the
-        // teardown sweep cannot stop it: the sweep and the removal are one
-        // linearization point, but a broadcast that entered the gate first is
-        // outside it.
-        //
-        // The entry is already removed, so we drop it WITHOUT releasing — the
-        // reservation ceased to exist with the generation, and a release by
-        // outpoint has no live `ReservationSet` to act on. Held under the
-        // lifecycle gate, so this is not a check-then-act: the wallet cannot be
-        // removed between here and the send below.
+        // Comparing two handles does not establish that either is still registered. Validate the
+        // generation before accepting the token.
         if !current.is_current_generation().await {
             return Err(SignedPaymentError::WalletRemoved(token));
         }

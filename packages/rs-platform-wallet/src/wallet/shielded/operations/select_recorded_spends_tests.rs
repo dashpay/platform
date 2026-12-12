@@ -1,16 +1,16 @@
 use super::*;
-use crate::test_support::fixtures;
-use crate::wallet::shielded::anchor_cache::FetchStamp;
-use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::CachedOrchardProver;
-use dash_sdk::dapi_grpc::platform::v0::get_shielded_anchors_request::{
-    self, GetShieldedAnchorsRequestV0,
+use crate::{
+    test_support::prelude::*,
+    wallet::shielded::{
+        anchor_cache::FetchStamp, file_store::FileBackedShieldedStore, CachedOrchardProver,
+    },
 };
-use dash_sdk::dapi_grpc::platform::v0::GetShieldedAnchorsRequest;
-use dashcore::Network;
+use dash_sdk::dapi_grpc::platform::v0::{
+    get_shielded_anchors_request::{self, GetShieldedAnchorsRequestV0},
+    GetShieldedAnchorsRequest,
+};
 use grovedb_commitment_tree::{ExtractedNoteCommitment, Note, NoteValue, RandomSeed, Rho};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 pub(super) fn temp_tree_path(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -283,7 +283,7 @@ fn mid_block_store(
 async fn counting_fetch(
     calls: &AtomicUsize,
     recorded: &HashSet<[u8; 32]>,
-) -> Result<(HashSet<[u8; 32]>, u64), PlatformWalletError> {
+) -> WalletResult<(HashSet<[u8; 32]>, u64)> {
     calls.fetch_add(1, Ordering::SeqCst);
     Ok((recorded.clone(), 100))
 }
@@ -294,7 +294,7 @@ async fn spend_anchor(
     note: &ShieldedNote,
     calls: &AtomicUsize,
     platform_set: &HashSet<[u8; 32]>,
-) -> Result<[u8; 32], PlatformWalletError> {
+) -> WalletResult<[u8; 32]> {
     select_spends_with_anchor_cache(store, cache, std::slice::from_ref(note), || {
         counting_fetch(calls, platform_set)
     })
@@ -533,7 +533,7 @@ async fn should_invalidate_the_cache_when_a_spend_fails() {
     store.write().await.save_note(id, &unwitnessable).unwrap();
 
     let size = tree_size(&store).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let cache = RecordedAnchorCache::new();
     let cache = cache.for_sdk(&sdk).unwrap();
     cache.insert(
@@ -551,11 +551,7 @@ async fn should_invalidate_the_cache_when_a_spend_fails() {
     .await;
 
     let _ = std::fs::remove_file(&path);
-    std::assert_matches!(
-        result,
-        Err(PlatformWalletError::ShieldedStoreError(_)),
-        "expected the anchor-selection failure, got {result:?}"
-    );
+    assert_matches!(result, Err(PlatformWalletError::ShieldedStoreError(_)));
     assert!(cache.get(size).is_none());
 }
 
@@ -573,7 +569,7 @@ async fn should_keep_another_sdks_cached_set_when_a_spend_fails() {
         .unwrap();
 
     let size = tree_size(&store).await;
-    let owner = Arc::new(dash_sdk::Sdk::new_mock());
+    let owner = fixtures::mock_sdk();
     let cache = RecordedAnchorCache::new();
     let cache = cache.for_sdk(&owner).unwrap();
     cache.insert(
@@ -583,7 +579,7 @@ async fn should_keep_another_sdks_cached_set_when_a_spend_fails() {
         100,
     );
 
-    let other = Arc::new(dash_sdk::Sdk::new_mock());
+    let other = fixtures::mock_sdk();
     let to = PlatformAddress::P2pkh([0x22; 20]);
     let prover = CachedOrchardProver::new();
     let result = unshield(

@@ -4,17 +4,21 @@
 use crate::test_support::fixtures;
 use std::sync::Arc;
 
-use dash_sdk::platform::shielded::notes_sync::types::{DecryptedNote, ShieldedChunkBatch};
-use dash_sdk::platform::shielded::try_decrypt_note;
+use dash_sdk::platform::shielded::{
+    notes_sync::types::{DecryptedNote, ShieldedChunkBatch},
+    try_decrypt_note,
+};
 use drive_proof_verifier::types::ShieldedEncryptedNote;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::{sync_notes_from_stream, NoteSyncOutcome, StoreEpoch};
-use crate::wallet::shielded::cancelled_scan_tests::{note_to, opaque_note};
-use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::AccountViewingKeys;
-use crate::wallet::shielded::store::{ShieldedStore, SubwalletId};
+use crate::wallet::shielded::{
+    cancelled_scan_tests::{note_to, opaque_note},
+    file_store::FileBackedShieldedStore,
+    keys::AccountViewingKeys,
+    store::{ShieldedStore, SubwalletId},
+};
 
 const RANGE: u64 = 4;
 const EARLIER: u64 = 1_000;

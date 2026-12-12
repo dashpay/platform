@@ -9,10 +9,14 @@ use std::collections::BTreeMap;
 use dash_sdk::platform::address_sync::AddressSyncResult;
 use key_wallet::PlatformP2PKHAddress;
 
-use super::lock_order_tests::{cursor, manager, register};
-use super::PlatformAddressTag;
-use crate::changeset::{Merge, PlatformAddressChangeSet};
-use crate::wallet::PlatformWallet;
+use super::{
+    lock_order_tests::{cursor, manager, register},
+    PlatformAddressTag,
+};
+use crate::{
+    changeset::{Merge, PlatformAddressChangeSet},
+    wallet::PlatformWallet,
+};
 
 type Cursor = (u64, u64, u64);
 

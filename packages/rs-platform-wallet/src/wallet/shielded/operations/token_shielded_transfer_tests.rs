@@ -1,18 +1,20 @@
 use super::*;
-use crate::test_support::fixtures;
-use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::token_pool::{insert_note_for_test, TokenPoolNote};
+use crate::{
+    test_support::prelude::*,
+    wallet::shielded::{
+        file_store::FileBackedShieldedStore,
+        token_pool::{insert_note_for_test, TokenPoolNote},
+    },
+};
 use dash_sdk::SdkBuilder;
-use dashcore::Network;
-use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
-use dpp::data_contract::associated_token::token_configuration::v1::TokenConfigurationV1;
-use dpp::data_contract::config::DataContractConfig;
-use dpp::data_contract::v1::DataContractV1;
-use dpp::data_contract::TokenConfiguration;
+use dpp::data_contract::{
+    associated_token::token_configuration::{v0::TokenConfigurationV0, v1::TokenConfigurationV1},
+    config::DataContractConfig,
+    v1::DataContractV1,
+    TokenConfiguration,
+};
 use drive_proof_verifier::types::{NoParamQuery, ShieldedAnchors, TokenShieldedPoolQuery};
 use grovedb_commitment_tree::ProvingKey;
-use std::assert_matches;
-use std::collections::BTreeMap;
 
 const WALLET_ID: [u8; 32] = [0x72; 32];
 const CONTRACT_ID: [u8; 32] = [0x46; 32];
@@ -149,7 +151,7 @@ async fn transfer(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     amount: TokenAmount,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
+) -> WalletResult<ShieldedTokenSpendOutcome> {
     let keys = fixtures::orchard_keys(&[0x43; 64], 0);
     let recipient = default_orchard_address(&keys.viewing_keys()).unwrap();
     token_shielded_transfer(
@@ -172,7 +174,7 @@ async fn unshield(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     amount: TokenAmount,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
+) -> WalletResult<ShieldedTokenSpendOutcome> {
     let keys = fixtures::orchard_keys(&[0x43; 64], 0);
     token_unshield(
         sdk,
@@ -310,7 +312,7 @@ async fn transfer_with_outcome(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     fee_note: &ShieldedNote,
     outcome: Result<StateTransitionProofResult, SpendFailure>,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
+) -> WalletResult<ShieldedTokenSpendOutcome> {
     let entry = pending_transfer_entry(fee_note);
     let (_, mut token_reservation) =
         reserve_token_notes(&*store.read().await, subwallet(), token_id(), 5, 3).unwrap();
@@ -558,8 +560,7 @@ async fn should_class_every_token_spend_preview_refusal_as_never_sent() {
         .unwrap_err();
     assert_matches!(
         zero.dispatched_source(),
-        PlatformWalletError::ShieldedBuildError(_),
-        "got {zero:?}"
+        PlatformWalletError::ShieldedBuildError(_)
     );
     assert_eq!(
         zero.payment_delivery(),

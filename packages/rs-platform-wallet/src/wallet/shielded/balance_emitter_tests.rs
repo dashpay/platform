@@ -1,28 +1,32 @@
 //! The balance emitter pushes a wallet's local balance state whenever it
 //! changes, and only then, whatever changed it.
 
-use crate::test_support::fixtures;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use crate::test_support::prelude::*;
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Condvar, Mutex,
+    },
+};
 
 use drive_proof_verifier::types::{ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery};
 
-use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::{sync::mpsc, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-use super::balance::{ShieldedBalanceUpdate, ShieldedLocalBalanceState};
-use super::balance_emitter::spawn_balance_emitter;
-use super::balance_tests::clear_failing_at_the_purge;
-use super::cancelled_scan_tests::{chunked_pool, coordinator_over, note_to, opaque_note, WALLET};
-use super::operations::mark_notes_pending;
-use super::{NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote, ShieldedStore, SubwalletId};
-use crate::events::{EventHandler, PlatformEventHandler, PlatformEventManager};
-use crate::manager::{PlatformWalletManager, WalletWorker};
-use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use crate::wallet::platform_wallet::WalletId;
+use super::{
+    balance::{ShieldedBalanceUpdate, ShieldedLocalBalanceState},
+    balance_emitter::spawn_balance_emitter,
+    balance_tests::clear_failing_at_the_purge,
+    cancelled_scan_tests::{chunked_pool, coordinator_over, note_to, opaque_note, WALLET},
+    operations::mark_notes_pending,
+    NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote, ShieldedStore, SubwalletId,
+};
+use crate::{
+    events::{EventHandler, PlatformEventManager},
+    manager::WalletWorker,
+};
 use dash_async::WorkerStatus;
 
 const DELIVERY: Duration = Duration::from_secs(10);
@@ -44,7 +48,7 @@ fn tree_path() -> PathBuf {
 fn coordinator_with(sdk: dash_sdk::Sdk, path: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
     Arc::new(NetworkShieldedCoordinator::new(
         Arc::new(sdk),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         path.to_path_buf(),
         fixtures::open_store(path),
     ))
@@ -60,7 +64,7 @@ async fn register(coordinator: &NetworkShieldedCoordinator, wallet_id: WalletId,
         .map(|account| {
             (
                 *account,
-                OrchardKeySet::from_seed(&[42; 64], dashcore::Network::Testnet, *account)
+                OrchardKeySet::from_seed(&[42; 64], Network::Testnet, *account)
                     .unwrap()
                     .viewing_keys(),
             )
@@ -249,7 +253,7 @@ async fn should_emit_the_balance_a_completed_scan_found() {
     assert_eq!(first.state, ShieldedLocalBalanceState::RestoreIncomplete);
 
     let outcome = coordinator.sync(true, &CancellationToken::new()).await;
-    assert_eq!(outcome.success_count(), 1, "{outcome:?}");
+    assert_eq!(outcome.success_count(), 1);
     let scanned = loop {
         let update = emitter.next().await;
         if matches!(update.state, ShieldedLocalBalanceState::Ready(_)) {
@@ -323,8 +327,8 @@ async fn should_emit_once_a_held_store_is_released_while_a_scan_is_paused() {
     assert_eq!(ordinary_credits(&update), 0);
     pause.release();
     let outcome = tokio::time::timeout(DELIVERY, scan).await.unwrap().unwrap();
-    assert_eq!(outcome.success_count(), 0, "the scan fails: {outcome:?}");
-    assert_eq!(outcome.error_count(), 1, "the scan fails: {outcome:?}");
+    assert_eq!(outcome.success_count(), 0);
+    assert_eq!(outcome.error_count(), 1);
     emitter.assert_quiet().await;
 
     coordinator
@@ -357,7 +361,7 @@ async fn should_emit_an_unregistered_wallet_before_bound_ones_wait_for_the_store
             }
         })
     };
-    let mut ready = std::collections::BTreeSet::new();
+    let mut ready = BTreeSet::new();
     while ready.len() < 3 {
         let update = emitter.next().await;
         if matches!(update.state, ShieldedLocalBalanceState::Ready(_)) {
@@ -628,7 +632,7 @@ async fn should_number_each_wallet_s_updates_on_its_own_strictly_increasing_revi
         .save_note(SubwalletId::new(second, 0), &note(99, 7))
         .unwrap();
 
-    let mut last: std::collections::BTreeMap<WalletId, (u64, u64)> = Default::default();
+    let mut last: BTreeMap<WalletId, (u64, u64)> = Default::default();
     while last.get(&first).map(|(_, credits)| *credits) != Some(60)
         || last.get(&second).map(|(_, credits)| *credits) != Some(7)
     {
@@ -636,7 +640,7 @@ async fn should_number_each_wallet_s_updates_on_its_own_strictly_increasing_revi
         let expected = last
             .get(&update.wallet_id)
             .map_or(1, |(revision, _)| revision + 1);
-        assert_eq!(update.revision, expected, "{update:?}");
+        assert_eq!(update.revision, expected);
         let credits = match &update.state {
             ShieldedLocalBalanceState::Ready(snapshot) => {
                 snapshot.ordinary_balance().unwrap().spendable_credits
@@ -716,7 +720,7 @@ impl BalanceRecorder {
 async fn should_deliver_nothing_after_shutdown_returns() {
     let recorder = Arc::new(BalanceRecorder::default());
     let manager = PlatformWalletManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         Arc::new(NoPlatformPersistence),
         Arc::clone(&recorder) as Arc<dyn PlatformEventHandler>,
     );
@@ -737,8 +741,7 @@ async fn should_deliver_nothing_after_shutdown_returns() {
     let report = manager.shutdown().await;
     assert_eq!(
         report.per_worker.get(&WalletWorker::ShieldedBalanceEmitter),
-        Some(&WorkerStatus::Ok),
-        "{report:?}"
+        Some(&WorkerStatus::Ok)
     );
     let delivered = recorder.count();
 
@@ -779,7 +782,7 @@ async fn should_join_the_emitter_on_a_later_shutdown_after_one_was_dropped_mid_j
     let pause = Pause::armed();
     let _release = pause.release_on_drop();
     let manager = PlatformWalletManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         Arc::new(NoPlatformPersistence),
         Arc::new(BlockingHandler {
             pause: Arc::clone(&pause),
@@ -807,7 +810,6 @@ async fn should_join_the_emitter_on_a_later_shutdown_after_one_was_dropped_mid_j
     let report = manager.shutdown().await;
     assert_eq!(
         report.per_worker.get(&WalletWorker::ShieldedBalanceEmitter),
-        Some(&WorkerStatus::Ok),
-        "{report:?}"
+        Some(&WorkerStatus::Ok)
     );
 }

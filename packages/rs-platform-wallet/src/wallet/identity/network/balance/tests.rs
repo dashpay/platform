@@ -1,21 +1,18 @@
 use super::*;
-use crate::changeset::{
-    IdentityEntry, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
-    PlatformWalletPersistence, StoreAndCommitError,
+use crate::{
+    changeset::{IdentityEntry, StoreAndCommitError},
+    test_support::prelude::*,
 };
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::noop_persistence;
-use std::assert_matches;
 
-use crate::test_support::NoopTestEventHandler as NoopEvents;
-use crate::wallet::identity::IdentityManager;
-use dpp::document::{Document, DocumentV0};
-use dpp::identity::{v0::IdentityV0, Identity};
-use dpp::platform_value::Value;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use crate::{test_support::NoopTestEventHandler as NoopEvents, wallet::identity::IdentityManager};
+use dpp::{
+    document::{Document, DocumentV0},
+    platform_value::Value,
+};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 
 const OLD_BALANCE: u64 = 2_818_262_560;
 const AFTER_DPNS: u64 = 2_743_797_100;
@@ -51,7 +48,7 @@ impl PlatformWalletPersistence for BalancePersister {
     ) -> Result<(), PersistenceError> {
         if self.transient_store.load(Ordering::SeqCst) {
             return Err(PersistenceError::backend_with_kind(
-                crate::changeset::PersistenceErrorKind::Transient,
+                PersistenceErrorKind::Transient,
                 "busy",
             ));
         }
@@ -132,11 +129,10 @@ async fn fixture(balance: Option<u64>) -> (IdentityWallet, Identifier, Arc<Balan
         .await
         .unwrap();
     let backend = Arc::new(BalancePersister::default());
-    let manager =
-        crate::PlatformWalletManager::new(Arc::new(sdk), backend.clone(), Arc::new(NoopEvents));
+    let manager = PlatformWalletManager::new(Arc::new(sdk), backend.clone(), Arc::new(NoopEvents));
     let wallet = manager
         .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
+            Network::Testnet,
             &[42; 64],
             WalletAccountCreationOptions::None,
             Some(0),

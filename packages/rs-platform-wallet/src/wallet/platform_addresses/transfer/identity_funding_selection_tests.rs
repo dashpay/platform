@@ -1,11 +1,11 @@
 use super::*;
-use crate::wallet::identity::network::{
-    identity_create_size_for_inputs, identity_funding_fee_for_inputs, new_identity_keys,
+use crate::{
+    test_support::prelude::*,
+    wallet::identity::network::{
+        identity_create_size_for_inputs, identity_funding_fee_for_inputs, new_identity_keys,
+    },
 };
-use dpp::identity::IdentityPublicKey;
 use dpp::version::LATEST_PLATFORM_VERSION;
-use key_wallet::Network;
-use std::assert_matches;
 
 const DASH: Credits = 100_000_000_000;
 
@@ -205,7 +205,7 @@ fn should_try_each_candidate_as_the_paying_input() {
     let selected =
         select_identity_funding_inputs(balances.clone(), amount, |_| fee, LATEST_PLATFORM_VERSION)
             .unwrap();
-    assert_eq!(selected.keys().next(), Some(&p2pkh(2)), "{selected:?}");
+    assert_eq!(selected.keys().next(), Some(&p2pkh(2)));
     assert_first_input_pays(&selected, &balances, amount, fee);
 }
 

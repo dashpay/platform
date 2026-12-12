@@ -3,32 +3,36 @@ use super::super::signing_key::tests::{
     wallet_with_signing_keys_on, MismatchedStoredKeys,
 };
 use super::*;
-use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
-use crate::wallet::persister::NoPlatformPersistence;
+use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*};
 use async_trait::async_trait;
-use dash_sdk::dapi_grpc::platform::v0::GetDocumentsRequest;
-use dash_sdk::error::StateTransitionBroadcastError;
-use dash_sdk::platform::decision_proposals::build_decision_proposal_document;
-use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-use dash_sdk::platform::{DocumentQuery, Query};
-use dash_sdk::query_types::IdentityContractNonceFetcher;
-use dpp::address_funds::AddressWitness;
-use dpp::consensus::state::document::invalid_document_revision_error::InvalidDocumentRevisionError;
-use dpp::consensus::state::state_error::StateError;
-use dpp::consensus::ConsensusError;
-use dpp::data_contract::DataContract;
-use dpp::decision_proposal::properties;
-use dpp::document::{DocumentV0Setters, INITIAL_REVISION};
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
-use dpp::platform_value::{BinaryData, Bytes32, Value};
-use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
-use dpp::state_transition::batch_transition::BatchTransition;
-use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-use dpp::version::PlatformVersion;
-use dpp::ProtocolError;
-use std::assert_matches;
-use std::sync::Arc;
+use dash_sdk::{
+    dapi_grpc::platform::v0::GetDocumentsRequest,
+    error::StateTransitionBroadcastError,
+    platform::{
+        decision_proposals::build_decision_proposal_document,
+        transition::broadcast_request::BroadcastRequestForStateTransition, DocumentQuery, Query,
+    },
+    query_types::IdentityContractNonceFetcher,
+};
+use dpp::{
+    address_funds::AddressWitness,
+    consensus::{
+        state::{
+            document::invalid_document_revision_error::InvalidDocumentRevisionError,
+            state_error::StateError,
+        },
+        ConsensusError,
+    },
+    data_contract::DataContract,
+    decision_proposal::properties,
+    document::{DocumentV0Setters, INITIAL_REVISION},
+    platform_value::{Bytes32, Value},
+    state_transition::batch_transition::{
+        methods::v0::DocumentsBatchTransitionMethodsV0, BatchTransition,
+    },
+    system_data_contracts::{load_system_data_contract, SystemDataContract},
+    ProtocolError,
+};
 
 const CREATED_AT: u64 = 1_700_000_000_000;
 pub(crate) const STORED_NONCE: u64 = 4;

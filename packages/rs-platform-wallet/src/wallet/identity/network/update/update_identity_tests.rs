@@ -1,17 +1,11 @@
 use super::super::signing_key::tests::{wallet_with_signing_keys_on, CapturingStore};
 use super::*;
-use crate::changeset::PlatformWalletPersistence;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::noop_persistence;
-use crate::wallet::persister::NoPlatformPersistence;
-use crate::PlatformWallet;
+use crate::test_support::prelude::*;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{KeyType, SecurityLevel};
-use dpp::ProtocolError;
+use dpp::{
+    identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0, ProtocolError,
+};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 
 async fn cached_identity(wallet: &IdentityWallet, identity_id: &Identifier) -> Identity {
     let wm = wallet.core.wallet_manager.read().await;
@@ -404,8 +398,7 @@ async fn should_store_a_key_of_a_type_the_wallet_does_not_derive_without_a_bread
         let stored = store.stored_key(identity_id, 3).unwrap();
         assert_eq!(
             stored.derivation_indices.is_some(),
-            takes_a_derivation_breadcrumb(key_type),
-            "{key_type}"
+            takes_a_derivation_breadcrumb(key_type)
         );
         if matches!(key_type, KeyType::ML_DSA_65 | KeyType::BIP13_SCRIPT_HASH) {
             assert_eq!(stored.derivation_indices, None, "{key_type}");
@@ -482,7 +475,7 @@ async fn should_store_a_disable_the_cache_already_holds_when_the_confirmation_co
 #[tokio::test]
 async fn should_store_a_landed_revision_with_its_keys_in_one_write() {
     let identity_id = Identifier::default();
-    let stored_revision = |changesets: &[crate::changeset::PlatformWalletChangeSet]| {
+    let stored_revision = |changesets: &[PlatformWalletChangeSet]| {
         changesets[0]
             .identities
             .as_ref()
@@ -521,7 +514,7 @@ async fn should_store_a_landed_revision_with_its_keys_in_one_write() {
         .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
         .await
         .unwrap_err();
-    std::assert_matches!(&error, PlatformWalletError::Persistence(text) if text.contains("do not resubmit"));
+    assert_matches!(&error, PlatformWalletError::Persistence(text) if text.contains("do not resubmit"));
 }
 
 /// Refuses every store once set.
@@ -529,13 +522,9 @@ async fn should_store_a_landed_revision_with_its_keys_in_one_write() {
 struct FailingStore(std::sync::atomic::AtomicBool);
 
 impl PlatformWalletPersistence for FailingStore {
-    fn store(
-        &self,
-        _: crate::wallet::platform_wallet::WalletId,
-        _: crate::changeset::PlatformWalletChangeSet,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+    fn store(&self, _: WalletId, _: PlatformWalletChangeSet) -> Result<(), PersistenceError> {
         if self.0.load(Ordering::SeqCst) {
-            return Err(crate::changeset::PersistenceError::backend("store refused"));
+            return Err(PersistenceError::backend("store refused"));
         }
         Ok(())
     }

@@ -425,51 +425,23 @@ impl AutoAcceptProofSource {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
-    /// Send a contact request to another identity using an
-    /// externally-supplied signer for the document state-transition.
+    /// Send a public contact request or adopt an equivalent request already proved on Platform.
+    /// `signer` signs the document transition. `crypto` provides the friendship xpub, ECDH secret
+    /// and masked DIP-15 account reference without exporting a private scalar. The wallet resolves
+    /// the sender's index and encryption key and the recipient's decryption key (falling back to
+    /// encryption) for account zero.
     ///
-    /// All parameters that can be resolved internally are resolved
-    /// automatically:
-    /// - **identity_index**: looked up from the local `ManagedIdentity`
-    /// - **sender_key_index**: first `ECDSA_SECP256K1` `Purpose::ENCRYPTION`
-    ///   key on the sender
-    /// - **recipient_key_index**: first `ECDSA_SECP256K1` `Purpose::DECRYPTION`
-    ///   key on the recipient, falling back to the first ENCRYPTION key when
-    ///   the recipient has no DECRYPTION key (mobile cohort) — see
-    ///   [`select_recipient_key_index`]
-    /// - **account_index**: defaults to `0`
-    /// - **ECDH**: performed SDK-side using the sender's derived
-    ///   encryption private key.
+    /// Only one public request may be in flight per pair. Ambiguous delivery reports
+    /// `StateTransitionResultUnconfirmed` and retains the signed transition. Cancellation during
+    /// broadcast keeps the same hold. Further sends return
+    /// [`PlatformWalletError::PublicContactRequestUnconfirmed`] until a proved read settles it.
+    /// Finding it on Platform returns the original request without signing again.
     ///
-    /// Document signing is routed through `signer` — the
-    /// architecturally correct path per `swift-sdk/CLAUDE.md`.
-    ///
-    /// All wallet-HD key material — the friendship receiving xpub, the ECDH shared secret, and the
-    /// DIP-15 `accountReference` — is sourced through `crypto` (a [`ContactCryptoProvider`], the
-    /// Keychain signer in production, canned values in tests). No resident seed is touched, so this
-    /// path works for seedless / external-signable wallets: the raw ECDH scalar stays in the signer
-    /// and only the (public) xpub, the shared secret, and the masked reference cross back.
-    ///
-    /// A broadcast that may have been delivered and is not confirmed reports the SDK's unconfirmed
-    /// outcome (`StateTransitionResultUnconfirmed`) and leaves the pair held as an unconfirmed
-    /// public request, its signed transition kept, until a proved read settles it
-    /// (`DashPayView::settle_unconfirmed_public_request`): until then a request to the recipient is
-    /// refused ([`PlatformWalletError::PublicContactRequestUnconfirmed`]), as is a second one while
-    /// a public request to the recipient is being sent. A request already on Platform that this one
-    /// would repeat is adopted as sent, with nothing signed; so is the unconfirmed one, when this
-    /// send finds it on Platform: it comes back as the request sent.
-    ///
-    /// A recipient whose requests with this identity came or went privately is refused
-    /// ([`PlatformWalletError::PrivateContactRequestNeedsPrivateReply`]). So is one a private
-    /// request is pending to ([`PlatformWalletError::PrivateContactRequestPending`]), until its
-    /// payment fails for good or a private sync reads it back: it may already be on chain. Before
-    /// the pair is claimed, DashPay's private store is read to its end when it was not since load,
-    /// so a request sent privately in an earlier process or on another device is tracked first;
-    /// while that read cannot finish the send is refused with
-    /// [`PlatformWalletError::PrivateContactRequestPending`], and on a network that serves no
-    /// private documents yet nothing is read. A request whose payment is unconfirmed since before a
-    /// restart holds the pair from the moment the wallet binds to its shielded coordinator
-    /// (`PlatformWallet::restore_private_contact_payments`).
+    /// Private relationships require a private reply. On networks with private documents the wallet
+    /// must finish reading the private store before claiming an unchecked pair. An incomplete read
+    /// or unresolved private payment blocks public submission. Binding to the shielded coordinator
+    /// restores outstanding payment holds after restart. A pending payment remains held until
+    /// definitive failure or read-back.
     #[allow(clippy::type_complexity)]
     pub async fn send_contact_request_with_external_signer<S, C>(
         &self,
@@ -1014,33 +986,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .public_contact_request_unconfirmed(recipient))
     }
 
-    /// Settle the unconfirmed public request from `sender` to `recipient`, if this handle's wallet
-    /// generation holds one, as far as proved reads allow:
+    /// Settle a held public request by proved sender, recipient and account reference. Record and
+    /// return a found document. Release a missing one only if execution is impossible or a proved
+    /// used nonce precedes the absence proof: read the nonce first, then the document at least as
+    /// high.
     ///
-    /// - its document found by a proved read (the sender, the recipient and
-    ///   its account reference, DashPay's unique index): recorded as sent, as
-    ///   a send that saw it confirmed records it, and the pair released;
-    /// - otherwise, the transition proved unable to execute
-    ///   (`TransitionOutcome::CannotExecute`), or its identity contract nonce
-    ///   proved used at a height the read that missed the document was proved
-    ///   at or above (`TransitionOutcome::ExecutedOrSuperseded`): it never
-    ///   wrote the document and never will, so the pair is released and a new
-    ///   request may be sent;
-    /// - otherwise it may still execute, and the pair stays held: when
-    ///   `broadcast_again`, and a public request to the recipient would
-    ///   still go out by what the wallet tracks
-    ///   ([`Self::may_broadcast_held_public_request`]), the same signed bytes
-    ///   are broadcast again, whatever that answers.
-    ///
-    /// Returns the request when this call recorded it as sent.
-    ///
-    /// `broadcast_again` is the caller's: a public send passes whether the store read it just made
-    /// succeeded, the public sync passes `true`, and a private send passes `false`, as it is about
-    /// to take the pair privately.
-    ///
-    /// The nonce is read before the document: a nonce used at height `h`
-    /// proves the transition cannot execute after `h`, so only a document
-    /// read at or above `h` that misses it shows it never wrote it.
+    /// Otherwise keep the hold regardless of rebroadcast outcome. Only rebroadcast identical
+    /// bytes when permitted and still eligible. Private sends never request it; public sends
+    /// require a successful store read.
     pub(super) async fn settle_unconfirmed_public_request(
         &self,
         sender: &Identifier,

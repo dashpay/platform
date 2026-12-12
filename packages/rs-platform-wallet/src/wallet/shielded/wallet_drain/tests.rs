@@ -1,13 +1,11 @@
 use super::*;
-use crate::broadcaster::SpvBroadcaster;
-use crate::events::PlatformEventManager;
-use crate::spv::SpvRuntime;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::{funded_wallet_manager_with_contact, funded_wallet_manager_with_outputs};
-use crate::wallet::persister::NoPlatformPersistence;
-use key_wallet::account::StandardAccountType;
-use key_wallet::bip32::ChildIndex;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
+use crate::{
+    broadcaster::SpvBroadcaster,
+    events::PlatformEventManager,
+    spv::SpvRuntime,
+    test_support::{funded_wallet_manager_with_contact, funded_wallet_manager_with_outputs},
+};
 use tokio::sync::Notify;
 
 async fn wallet_with_outputs(outputs: &[u64]) -> PlatformWallet {
@@ -18,7 +16,7 @@ async fn wallet_with_outputs(outputs: &[u64]) -> PlatformWallet {
         Arc::new(PlatformEventManager::new(Vec::new())),
     ));
     PlatformWallet::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         id,
         manager,
         generation,
@@ -121,7 +119,7 @@ async fn should_wallet_drain_preview_include_dashpay_and_newly_final_funds() {
         Arc::new(PlatformEventManager::new(Vec::new())),
     ));
     let wallet = PlatformWallet::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         id,
         manager.clone(),
         generation,

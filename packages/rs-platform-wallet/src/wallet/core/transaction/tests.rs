@@ -1,31 +1,35 @@
-use crate::test_support::fixtures::FixtureWallets;
-use std::assert_matches;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
 
 use crate::wallet::core::{core_fee_rate, core_transaction_builder};
 use async_trait::async_trait;
-use dashcore::crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSignature};
-use dashcore::{Address as DashAddress, Network};
-use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::signer::{Signer, SignerMethod};
-use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
-use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
-use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
-use key_wallet::DerivationPath;
+use dashcore::{
+    crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSignature},
+    Address as DashAddress,
+};
+use key_wallet::{
+    signer::{Signer, SignerMethod},
+    wallet::managed_wallet_info::{
+        coin_selection::SelectionStrategy, transaction_builder::TransactionBuilder,
+        transaction_building::AccountTypePreference,
+    },
+    DerivationPath,
+};
 use tokio::sync::Barrier;
 
-use crate::broadcaster::TransactionBroadcaster;
-use crate::test_support::{
-    funded_wallet_manager, funded_wallet_manager_dual_standard, funded_wallet_manager_with_contact,
-    funded_wallet_manager_with_outputs, AlwaysMaybeSentBroadcaster, AlwaysOkBroadcaster,
-    AlwaysRejectedBroadcaster, WalletSigner,
+use crate::{
+    broadcaster::TransactionBroadcaster,
+    test_support::{
+        funded_wallet_manager, funded_wallet_manager_dual_standard,
+        funded_wallet_manager_with_contact, funded_wallet_manager_with_outputs,
+        AlwaysMaybeSentBroadcaster, AlwaysOkBroadcaster, AlwaysRejectedBroadcaster, WalletSigner,
+    },
 };
 use key_wallet::wallet::managed_wallet_info::fee::{estimate_tx_size, FeeRate};
 
-use crate::wallet::core::transaction::{modeled_output_script, MAX_STANDARD_TX_INPUTS};
-use crate::wallet::core::CoreWallet;
-use crate::PlatformWalletError;
+use crate::wallet::core::{
+    transaction::{modeled_output_script, MAX_STANDARD_TX_INPUTS},
+    CoreWallet,
+};
 
 fn preference(account_type: StandardAccountType) -> AccountTypePreference {
     match account_type {
@@ -39,7 +43,7 @@ async fn core<B: TransactionBroadcaster>(
     broadcaster: Arc<B>,
 ) -> (CoreWallet<B>, WalletSigner) {
     let (manager, wallet_id, balance, signer) = funded_wallet_manager(account_type).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     (
         CoreWallet::new(sdk, manager, wallet_id, broadcaster, balance),
         signer,
@@ -50,7 +54,7 @@ async fn core<B: TransactionBroadcaster>(
 async fn pooled_send_spans_families_and_abandon_releases_all() {
     let (manager, wallet_id, generation, signer) =
         funded_wallet_manager_dual_standard(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -88,7 +92,7 @@ async fn pooled_send_spans_families_and_abandon_releases_all() {
 async fn pooled_send_spends_dashpay_contact_funds() {
     let (manager, wallet_id, generation, signer, contact_account) =
         funded_wallet_manager_with_contact(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -160,18 +164,14 @@ async fn single_source_missing_account_still_errors() {
             &signer,
         )
         .await;
-    assert_matches!(
-        result,
-        Err(PlatformWalletError::WalletNotFound(_)),
-        "explicit single-source misses must stay strict, got {result:?}"
-    );
+    assert_matches!(result, Err(PlatformWalletError::WalletNotFound(_)));
 }
 
 #[tokio::test]
 async fn pooled_spendable_balance_reports_the_funding_set_and_stays_strict() {
     let (manager, wallet_id, generation, _signer) =
         funded_wallet_manager_dual_standard(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -197,18 +197,14 @@ async fn pooled_spendable_balance_reports_the_funding_set_and_stays_strict() {
     let missed = core
         .pooled_spendable_balance(&[AccountTypePreference::BIP44], 7)
         .await;
-    assert_matches!(
-        missed,
-        Err(PlatformWalletError::WalletNotFound(_)),
-        "a single-source miss must error as it does in finalize, got {missed:?}"
-    );
+    assert_matches!(missed, Err(PlatformWalletError::WalletNotFound(_)));
 }
 
 #[tokio::test]
 async fn pooled_max_sendable_is_an_amount_a_build_accepts() {
     let (manager, wallet_id, generation, signer) =
         funded_wallet_manager_dual_standard(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -255,7 +251,7 @@ async fn pooled_max_sendable_is_an_amount_a_build_accepts() {
 
 #[tokio::test]
 async fn pooled_max_sendable_drops_utxos_that_cost_more_than_they_bring() {
-    let sdk = || Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = || fixtures::mock_sdk();
 
     let (manager, wallet_id, generation, _signer) =
         funded_wallet_manager_dual_standard(&[700_000], &[700_000]).await;
@@ -307,7 +303,7 @@ async fn pooled_max_sendable_is_buildable_at_a_fractional_fee_rate() {
             &outputs,
         )
         .await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -350,7 +346,7 @@ async fn pooled_max_sendable_respects_the_input_cap() {
             &outputs,
         )
         .await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -413,7 +409,7 @@ async fn pooled_max_sendable_refuses_a_fee_rate_that_would_overflow() {
             &[10_000_000],
         )
         .await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -426,11 +422,7 @@ async fn pooled_max_sendable_refuses_a_fee_rate_that_would_overflow() {
     let refused = core
         .pooled_max_sendable(sources, 0, Some(FeeRate::new(u64::MAX)))
         .await;
-    assert_matches!(
-        refused,
-        Err(PlatformWalletError::TransactionBuild(_)),
-        "an unrepresentable fee rate must be an error, not a panic: {refused:?}"
-    );
+    assert_matches!(refused, Err(PlatformWalletError::TransactionBuild(_)));
 
     let per_input =
         estimate_tx_size(1, 1, false).saturating_sub(estimate_tx_size(0, 1, false)) as u64;
@@ -455,7 +447,7 @@ async fn pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust()
                 &[funding],
             )
             .await;
-        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+        let sdk = fixtures::mock_sdk();
         CoreWallet::new(
             sdk,
             manager,
@@ -476,7 +468,7 @@ async fn pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust()
 async fn pooled_spendable_balance_counts_contacts_and_excludes_coinjoin() {
     let (manager, wallet_id, generation, _signer, _contact) =
         funded_wallet_manager_with_contact(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -493,7 +485,7 @@ async fn pooled_spendable_balance_counts_contacts_and_excludes_coinjoin() {
 
     let (manager, wallet_id, generation, _signer) =
         crate::test_support::funded_coinjoin_wallet_manager().await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let coinjoin_only = CoreWallet::new(
         sdk,
         manager,
@@ -514,7 +506,7 @@ async fn pooled_spendable_balance_counts_contacts_and_excludes_coinjoin() {
 async fn should_reserve_nothing_when_finalizing_from_a_recreated_generation() {
     let (manager, wallet_id, generation, signer) =
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[1_200_000]).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let broadcaster = Arc::new(AlwaysOkBroadcaster);
     let stale = CoreWallet::new(
         Arc::clone(&sdk),
@@ -602,7 +594,7 @@ async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
     let (manager, wallet_id, generation, signer) =
         crate::test_support::funded_wallet_manager_with_outputs(account_type, &[900_000, 900_000])
             .await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -638,11 +630,7 @@ async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
         )
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::CoreInsufficientFunds { .. },
-        "expected a funding shortfall, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::CoreInsufficientFunds { .. });
 
     let finalized = core
         .finalize_transaction_with_options(
@@ -842,7 +830,7 @@ async fn collateral_core() -> (
             SPARE,
         )
         .await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     (
         CoreWallet::new(
             sdk,
@@ -918,11 +906,7 @@ async fn should_refuse_a_send_only_the_masternode_collateral_could_cover() {
         )
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::CorePooledInsufficientFunds { .. },
-        "expected a funding shortfall, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::CorePooledInsufficientFunds { .. });
 }
 
 #[tokio::test]
@@ -968,11 +952,7 @@ async fn should_not_spend_a_seeded_masternode_collateral() {
         )
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::CoreInsufficientFunds { .. },
-        "expected a funding shortfall, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::CoreInsufficientFunds { .. });
 }
 
 #[tokio::test]
@@ -1007,7 +987,7 @@ const BIP44: [AccountTypePreference; 1] = [AccountTypePreference::BIP44];
 async fn core_with_coins(outputs: &[u64]) -> (CoreWallet<AlwaysOkBroadcaster>, WalletSigner) {
     let (manager, wallet_id, generation, signer) =
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, outputs).await;
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     (
         CoreWallet::new(
             sdk,
@@ -1082,8 +1062,7 @@ async fn should_report_funds_awaiting_finality_when_waiting_coins_would_cover_th
         .unwrap_err();
     assert_matches!(
         single,
-        PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
-        "expected the waiting coin to be named, got {single:?}"
+        PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 }
     );
 
     let pooled = core
@@ -1097,8 +1076,7 @@ async fn should_report_funds_awaiting_finality_when_waiting_coins_would_cover_th
         .unwrap_err();
     assert_matches!(
         pooled,
-        PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
-        "expected the waiting coin to be named, got {pooled:?}"
+        PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 }
     );
 }
 
@@ -1111,11 +1089,7 @@ async fn should_keep_insufficient_funds_when_waiting_coins_would_not_cover_the_p
         .finalize_transaction(payment(103, 5_000_000), &BIP44, 0, &signer)
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::CoreInsufficientFunds { .. },
-        "expected a funding shortfall, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::CoreInsufficientFunds { .. });
 }
 
 #[tokio::test]
@@ -1127,11 +1101,7 @@ async fn should_spend_the_coin_once_it_is_instant_locked() {
         .finalize_transaction(payment(104, 1_000_000), &BIP44, 0, &signer)
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::CoreFundsAwaitingFinality { .. },
-        "expected a waiting refusal, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::CoreFundsAwaitingFinality { .. });
 
     set_coin_finality(&core, 900_000, false, true).await;
     let finalized = core
@@ -1151,11 +1121,7 @@ async fn should_build_again_after_an_awaiting_finality_refusal() {
         .finalize_transaction(payment(105, 1_000_000), &BIP44, 0, &signer)
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::CoreFundsAwaitingFinality { .. },
-        "expected a waiting refusal, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::CoreFundsAwaitingFinality { .. });
 
     let finalized = core
         .finalize_transaction(payment(106, 300_000), &BIP44, 0, &signer)
@@ -1208,8 +1174,7 @@ async fn should_report_awaiting_finality_for_a_seeded_coin_that_is_not_final() {
         .unwrap_err();
     assert_matches!(
         err,
-        PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
-        "expected the chosen coin to be named as waiting, got {err:?}"
+        PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 }
     );
 
     let seeded = set_coin_finality(&core, 900_000, false, true).await;
@@ -1248,8 +1213,7 @@ async fn should_refuse_a_seeded_coin_that_lost_its_finality_after_seeding() {
         .unwrap_err();
     assert_matches!(
         err,
-        PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
-        "expected the chosen coin to be named as waiting, got {err:?}"
+        PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 }
     );
 
     set_coin_finality(&core, 900_000, false, true).await;
@@ -1309,8 +1273,7 @@ async fn should_not_spend_the_wallets_own_trusted_change_before_it_is_final() {
         .expect_err("the payment needs the trusted change");
     assert_matches!(
         err,
-        PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
-        "expected the trusted change to be named as waiting, got {err:?}"
+        PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 }
     );
 }
 
@@ -1332,7 +1295,6 @@ async fn should_require_final_inputs_for_a_builder_made_outside_the_wallet() {
         .unwrap_err();
     assert_matches!(
         err,
-        PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
-        "expected a waiting refusal, got {err:?}"
+        PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 }
     );
 }

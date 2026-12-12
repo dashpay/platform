@@ -1,6 +1,5 @@
 use crate::test_support::fixtures;
-use std::assert_matches;
-use std::sync::Mutex;
+use std::{assert_matches, sync::Mutex};
 
 use grovedb_commitment_tree::{
     DashMemo, Domain, ExtractedNoteCommitment, Note, NoteValue, Nullifier, OrchardDomain,
@@ -868,8 +867,7 @@ async fn should_report_a_token_pool_tree_that_does_not_build_as_a_store_error() 
         })
         .unwrap_err();
     assert_matches!(&err, PlatformWalletError::ShieldedStoreError(message)
-            if message.contains("does not build"),
-        "a tree that does not build is a store error, got {err:?}");
+            if message.contains("does not build"));
 }
 
 #[tokio::test]

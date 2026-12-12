@@ -1,9 +1,5 @@
 use super::*;
-use crate::test_support::fixtures;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::SecurityLevel;
-use std::assert_matches;
-use std::collections::BTreeMap;
+use crate::test_support::prelude::*;
 
 fn key(id: u32, key_type: KeyType, purpose: Purpose) -> IdentityPublicKey {
     IdentityPublicKey::V0(IdentityPublicKeyV0 {
@@ -13,7 +9,7 @@ fn key(id: u32, key_type: KeyType, purpose: Purpose) -> IdentityPublicKey {
         security_level: SecurityLevel::MEDIUM,
         contract_bounds: None,
         read_only: false,
-        data: dpp::platform_value::BinaryData::new(vec![0x02; 33]),
+        data: BinaryData::new(vec![0x02; 33]),
         disabled_at: None,
     })
 }
@@ -58,11 +54,7 @@ fn errors_when_recipient_has_neither_encryption_nor_decryption() {
     )]);
 
     let err = select_recipient_key_index(&recipient).unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::InvalidIdentityData(_),
-        "expected InvalidIdentityData, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::InvalidIdentityData(_));
 }
 
 #[test]
@@ -84,7 +76,7 @@ fn disabled_key(id: u32, key_type: KeyType, purpose: Purpose) -> IdentityPublicK
         security_level: SecurityLevel::MEDIUM,
         contract_bounds: None,
         read_only: false,
-        data: dpp::platform_value::BinaryData::new(vec![0x02; 33]),
+        data: BinaryData::new(vec![0x02; 33]),
         disabled_at: Some(1_700_000_000_000),
     })
 }
@@ -109,11 +101,7 @@ fn errors_when_only_candidate_key_is_disabled() {
     )]);
 
     let err = select_recipient_key_index(&recipient).unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::InvalidIdentityData(_),
-        "a sole disabled key must error, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::InvalidIdentityData(_));
 }
 
 #[test]
@@ -136,9 +124,5 @@ fn own_key_selector_errors_when_only_encryption_key_is_disabled() {
     ]);
 
     let err = select_own_encryption_key(&identity).unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::InvalidIdentityData(_),
-        "a sole disabled ENCRYPTION key must error, got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::InvalidIdentityData(_));
 }

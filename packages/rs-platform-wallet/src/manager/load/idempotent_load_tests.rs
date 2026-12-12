@@ -1,23 +1,14 @@
-use crate::test_support::fixtures;
-use crate::test_support::noop_persistence;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
 
 use super::rollback_targets;
 use crate::wallet::core::WalletGeneration;
 
-use key_wallet::test_utils::TestWalletContext;
-use key_wallet::wallet::ManagedWalletInfo;
-use key_wallet::Wallet;
+use key_wallet::{test_utils::TestWalletContext, wallet::ManagedWalletInfo, Wallet};
 
-use crate::changeset::{
-    ClientStartState, ClientWalletStartState, IdentityManagerStartState, PersistenceError,
-    PlatformWalletPersistence,
+use crate::{
+    changeset::{ClientWalletStartState, IdentityManagerStartState},
+    test_support::NoopTestEventHandler,
 };
-use crate::events::PlatformEventHandler;
-use crate::test_support::NoopTestEventHandler;
-
-use crate::PlatformWalletManager;
 
 /// Persister that hands back one wallet plus the outgoing sends the host still holds as unconfirmed
 /// — the shape `loadWalletList` produces for a send whose broadcast got no acceptance signal.
@@ -138,7 +129,7 @@ impl PlatformWalletPersistence for MismatchedSecondWalletPersister {
 fn make_manager(
     persister: SingleWalletPersister,
 ) -> Arc<PlatformWalletManager<SingleWalletPersister>> {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     Arc::new(PlatformWalletManager::new(
         sdk,
@@ -148,7 +139,6 @@ fn make_manager(
 }
 
 use crate::broadcaster::BroadcastError;
-use std::time::Duration;
 
 /// Broadcaster that records what it was asked to send, so a test can
 /// assert on the absence of a broadcast rather than on log output.
@@ -348,7 +338,7 @@ async fn load_replays_an_unconfirmed_outgoing_send() {
 fn make_pending_manager(
     persister: PendingSendPersister,
 ) -> Arc<PlatformWalletManager<PendingSendPersister>> {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     Arc::new(PlatformWalletManager::new(
         sdk,
@@ -403,7 +393,7 @@ async fn rollback_only_reclaims_the_generation_this_load_published() {
 async fn a_failed_load_rolls_back_the_wallet_it_had_already_published() {
     let ctx = TestWalletContext::new_random();
     let expected_id = ctx.wallet.compute_wallet_id();
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,

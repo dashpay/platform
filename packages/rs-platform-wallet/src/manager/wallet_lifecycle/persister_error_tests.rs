@@ -1,27 +1,13 @@
 //! Registration and discovery persistence: caller-owned retry policy,
 //! typed error propagation, and log-level policy.
 
-use crate::test_support::noop_persistence;
-use std::assert_matches;
+use crate::test_support::prelude::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
 
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
 use tracing::Level;
 use zeroize::Zeroizing;
 
-use crate::changeset::{
-    ClientStartState, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
-    PlatformWalletPersistence,
-};
-use crate::error::PlatformWalletError;
-use crate::events::PlatformEventHandler;
 use crate::test_support::NoopTestEventHandler;
-use crate::wallet::platform_wallet::WalletId;
-use crate::PlatformWalletManager;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
@@ -109,7 +95,7 @@ impl PlatformWalletPersistence for FaultyPersister {
 }
 
 fn make_manager(persister: Arc<FaultyPersister>) -> Arc<PlatformWalletManager<FaultyPersister>> {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     Arc::new(PlatformWalletManager::new(sdk, persister, event_handler))
 }
@@ -118,9 +104,7 @@ fn seed_bytes() -> Zeroizing<[u8; 64]> {
     Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("")
 }
 
-async fn register(
-    manager: &PlatformWalletManager<FaultyPersister>,
-) -> Result<(), PlatformWalletError> {
+async fn register(manager: &PlatformWalletManager<FaultyPersister>) -> WalletResult<()> {
     manager
         .create_wallet_from_seed_bytes(
             Network::Testnet,
@@ -296,7 +280,7 @@ async fn a_registration_read_precedes_any_wallet_the_event_producer_can_see() {
         wallet_visible_during_load: AtomicBool::new(false),
         healthy: AtomicBool::new(false),
     });
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     let manager = PlatformWalletManager::new(sdk, Arc::clone(&persister), event_handler);
     let _ = persister
@@ -365,11 +349,7 @@ async fn discover_without_resident_seed(manager: &PlatformWalletManager<FaultyPe
         })
         .await
         .expect_err("discovery requires resident key material");
-    assert_matches!(
-        error,
-        PlatformWalletError::InvalidIdentityData(_),
-        "the verdict store failure must not mask the discovery failure: {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::InvalidIdentityData(_));
 
     let wm = manager.wallet_manager.read().await;
     let wallet_id = wallet.wallet_id();

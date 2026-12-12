@@ -1,19 +1,28 @@
-use crate::test_support::fixtures::identifier;
 use super::*;
+use crate::test_support::fixtures::identifier;
 use crate::test_support::test_platform_wallet_manager;
-use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_create_transition::v0::DocumentCreateTransitionV0;
-use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_create_transition::DocumentCreateTransition;
-use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
-use dash_sdk::dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
-use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
-use dash_sdk::dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
-use dash_sdk::dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
-use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
-use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
-use dash_sdk::dpp::system_data_contracts::load_system_data_contract;
+use dash_sdk::dpp::{
+    state_transition::{
+        batch_transition::{
+            batched_transition::{
+                document_create_transition::{
+                    v0::DocumentCreateTransitionV0, DocumentCreateTransition,
+                },
+                document_transition::DocumentTransition,
+                BatchedTransition,
+            },
+            document_base_transition::{v0::DocumentBaseTransitionV0, DocumentBaseTransition},
+            BatchTransition, BatchTransitionV1,
+        },
+        identity_credit_transfer_transition::{
+            v0::IdentityCreditTransferTransitionV0, IdentityCreditTransferTransition,
+        },
+    },
+    system_data_contracts::load_system_data_contract,
+};
 
 fn identities(count: u8) -> BTreeSet<Identifier> {
-    (0..count).map(|n| identifier(n)).collect()
+    (0..count).map(identifier).collect()
 }
 
 fn addresses(count: usize) -> BTreeSet<PlatformAddress> {

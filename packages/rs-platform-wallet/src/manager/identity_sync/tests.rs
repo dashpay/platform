@@ -1,7 +1,6 @@
 use super::*;
-use crate::test_support::fixtures::identifier;
+use crate::test_support::prelude::*;
 
-use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletChangeSet};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 /// Test-only persister that swallows every `store` call and records nothing. Lifecycle / registry
@@ -66,7 +65,7 @@ fn make_manager_with_registry() -> (
     Arc<IdentitySyncManager<NoopPersister>>,
     Arc<ThreadRegistry<WalletWorker>>,
 ) {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let persister = Arc::new(NoopPersister);
     let registry = ThreadRegistry::<WalletWorker>::new();
     (
@@ -116,7 +115,7 @@ fn make_recording_manager() -> (
     Arc<IdentitySyncManager<RecordingPersister>>,
     Arc<RecordingPersister>,
 ) {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let persister = Arc::new(RecordingPersister::new());
     (
         Arc::new(IdentitySyncManager::new(
@@ -585,7 +584,7 @@ async fn should_retry_when_another_caller_takes_the_slot_first() {
         })
     };
 
-    std::assert_matches!(mgr.try_sync_pass().await, SyncAttempt::Busy);
+    assert_matches!(mgr.try_sync_pass().await, SyncAttempt::Busy);
     assert!(mgr.sync_now_after_in_flight().await);
 
     other.await.unwrap();

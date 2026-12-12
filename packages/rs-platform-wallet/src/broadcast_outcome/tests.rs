@@ -1,18 +1,18 @@
 use super::*;
-use dash_sdk::dapi_client::transport::TransportError;
-use dash_sdk::dapi_client::DapiClientError;
-use dash_sdk::dapi_client::RequestSettings;
-use dash_sdk::dapi_grpc::tonic::{Code, Status};
-use dpp::address_funds::PlatformAddress;
-use dpp::consensus::state::address_funds::AddressInvalidNonceError;
-use dpp::consensus::state::state_error::StateError;
-use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
-use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
-use dpp::state_transition::StateTransition;
-use std::assert_matches;
-use std::collections::BTreeMap;
+use crate::test_support::prelude::*;
+use dash_sdk::{
+    dapi_client::{transport::TransportError, DapiClientError, RequestSettings},
+    dapi_grpc::tonic::{Code, Status},
+};
+use dpp::{
+    consensus::state::{address_funds::AddressInvalidNonceError, state_error::StateError},
+    state_transition::{
+        address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0,
+        identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1,
+        StateTransition,
+    },
+};
 use std::sync::Mutex;
-use std::time::Duration;
 
 fn copy(error: &dash_sdk::Error) -> dash_sdk::Error {
     match error {
@@ -418,7 +418,7 @@ fn should_read_only_an_admission_or_a_duplicate_as_the_node_holding_the_transiti
     )));
     for not_received in [
         dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses),
-        dash_sdk::Error::TimeoutReached(std::time::Duration::from_secs(1), "wait".to_string()),
+        dash_sdk::Error::TimeoutReached(Duration::from_secs(1), "wait".to_string()),
         dash_sdk::Error::Generic("connection refused".to_string()),
     ] {
         assert!(!dispatch_reached_node(&Err(not_received)));
@@ -446,11 +446,7 @@ async fn should_send_a_transition_a_node_is_behind_on_to_another_node() {
 async fn should_end_the_dispatches_on_a_verdict_no_other_node_changes() {
     let (delivery, dispatched) =
         tracked_for(&address_spend(), |_| Err(nonce_verdict(SIGNED_NONCE + 1))).await;
-    assert_matches!(
-        delivery,
-        BroadcastDelivery::MaybeDelivered(_),
-        "a nonce the node has passed: {delivery:?}"
-    );
+    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
     assert_eq!(dispatched, 1);
 
     let another_address = || {
@@ -465,19 +461,11 @@ async fn should_end_the_dispatches_on_a_verdict_no_other_node_changes() {
         )))
     };
     let (delivery, dispatched) = tracked_for(&address_spend(), |_| Err(another_address())).await;
-    assert_matches!(
-        delivery,
-        BroadcastDelivery::MaybeDelivered(_),
-        "another address: {delivery:?}"
-    );
+    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
     assert_eq!(dispatched, 1);
 
     let (delivery, dispatched) = tracked(|_| Err(nonce_verdict(SIGNED_NONCE - 1))).await;
-    assert_matches!(
-        delivery,
-        BroadcastDelivery::MaybeDelivered(_),
-        "no address input: {delivery:?}"
-    );
+    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
     assert_eq!(dispatched, 1);
 }
 

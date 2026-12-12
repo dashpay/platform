@@ -1,24 +1,18 @@
-use super::super::identity_handle::{
-    derive_identity_key_from_seed, derive_identity_private_key_from_seed,
+use super::{
+    super::{
+        identity_handle::{derive_identity_key_from_seed, derive_identity_private_key_from_seed},
+        master_key_lookup::test_support::{
+            bip32_identity, expect_index_lookups, expect_one_index_lookup, post_quantum_identity,
+            restored_wallet,
+        },
+    },
+    breadcrumb_decisions, IdentityDiscoveryOptions, PlatformWalletError, ScanTally,
 };
-use super::super::master_key_lookup::test_support::{
-    bip32_identity, expect_index_lookups, expect_one_index_lookup, post_quantum_identity,
-    restored_wallet,
+use crate::{
+    changeset::{IdentityKeyDerivationIndices, KeyWithBreadcrumb},
+    test_support::prelude::*,
 };
-use super::{breadcrumb_decisions, IdentityDiscoveryOptions, PlatformWalletError, ScanTally};
-use crate::changeset::{IdentityKeyDerivationIndices, KeyWithBreadcrumb};
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
-use dpp::prelude::Identifier;
-use dpp::util::hash::ripemd160_sha256;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::Network;
-use std::assert_matches;
-use std::collections::BTreeMap;
+use dpp::{identity::KeyID, util::hash::ripemd160_sha256};
 use zeroize::Zeroizing;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
@@ -48,7 +42,7 @@ fn auth_key(id: KeyID, key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
         contract_bounds: None,
         key_type,
         read_only: false,
-        data: dpp::platform_value::BinaryData::new(data),
+        data: BinaryData::new(data),
         disabled_at: None,
     })
 }
@@ -168,8 +162,7 @@ fn should_breadcrumb_a_post_quantum_key_the_wallet_derives_at_its_slot() {
     for key_id in 0..5 {
         assert_eq!(
             by_id[&key_id].breadcrumb,
-            Some((wallet_id, identity_index, key_id)),
-            "key {key_id}"
+            Some((wallet_id, identity_index, key_id))
         );
     }
     assert_eq!(by_id[&5].breadcrumb, None);
@@ -210,8 +203,7 @@ fn should_breadcrumb_ml_kem_p384_and_composite_keys_the_wallet_derives_at_their_
     for key_id in 0..4 {
         assert_eq!(
             by_id[&key_id].breadcrumb,
-            Some((wallet_id, identity_index, key_id)),
-            "key {key_id}"
+            Some((wallet_id, identity_index, key_id))
         );
     }
     assert_eq!(by_id[&4].breadcrumb, None);
@@ -609,7 +601,7 @@ async fn a_spent_enrichment_deadline_does_not_cut_the_scan() {
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
 
-    let spent = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    let spent = std::time::Instant::now() - Duration::from_secs(1);
 
     let _ = wallet
         .identity()
@@ -710,8 +702,7 @@ async fn should_discover_identities_registered_with_post_quantum_and_secp256k1_m
             Some(IdentityKeyDerivationIndices {
                 identity_index: 0,
                 key_index: key_id,
-            }),
-            "key {key_id} carries its breadcrumb"
+            })
         );
     }
     assert_eq!(
@@ -910,11 +901,7 @@ async fn should_not_write_a_scan_into_a_wallet_recreated_under_the_same_id() {
             &SEED,
         )
         .await;
-    assert_matches!(
-        result,
-        Err(PlatformWalletError::WalletNotFound(_)),
-        "a stale handle's scan is refused: {result:?}"
-    );
+    assert_matches!(result, Err(PlatformWalletError::WalletNotFound(_)));
 
     let published = stale
         .publish_scan_verdict(crate::changeset::IdentityScanStateEntry::completed(0, 1))

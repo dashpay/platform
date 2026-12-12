@@ -1,49 +1,42 @@
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::mock_testnet;
-use crate::test_support::noop_persistence;
-use crate::WalletResult;
+use crate::{test_support::prelude::*, WalletResult};
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::prelude::AssetLockProof;
+use dpp::{
+    identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
+    prelude::AssetLockProof,
+};
 use key_wallet::bip32::DerivationPath;
-use std::assert_matches;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{
+    atomic::{AtomicBool, AtomicU32, Ordering},
+    Mutex,
+};
 
 use async_trait::async_trait;
-use dashcore::bls_sig_utils::BLSSignature;
-use dashcore::ephemerealdata::chain_lock::ChainLock;
-use dashcore::prelude::CoreBlockHeight;
-use dashcore::{BlockHash, Network, OutPoint, Transaction, TxIn, Txid};
-use key_wallet::account::account_collection::AccountCollection;
-use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::account::{Account, AccountType};
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
-use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-use key_wallet::wallet::Wallet;
-use key_wallet_manager::WalletManager;
+use dashcore::{
+    bls_sig_utils::BLSSignature, ephemerealdata::chain_lock::ChainLock, prelude::CoreBlockHeight,
+    BlockHash, OutPoint, Transaction, TxIn, Txid,
+};
+use key_wallet::{
+    account::{account_collection::AccountCollection, Account},
+    managed_account::transaction_record::{TransactionDirection, TransactionRecord},
+    transaction_checking::TransactionType,
+    wallet::{managed_wallet_info::ManagedWalletInfo, Wallet},
+};
 use tokio::sync::{Notify, RwLock};
 
 use super::{BROADCAST_TRANSPORT_READY_WAIT, DEFERRED_RESUME_TRANSPORT_WAIT};
-use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
-use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
-use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
-use crate::error::PlatformWalletError;
-use crate::test_support::{
-    cold_mock_sdk_on_network_at, funded_wallet_manager, AlwaysMaybeSentBroadcaster,
-    AlwaysRejectedBroadcaster, WalletSigner,
+use crate::{
+    broadcast_outcome::test_sdks::cold_sdk_refusing_connections,
+    broadcaster::{BroadcastError, TransactionBroadcaster},
+    test_support::{
+        cold_mock_sdk_on_network_at, AlwaysMaybeSentBroadcaster, AlwaysRejectedBroadcaster,
+        WalletSigner,
+    },
+    wallet::asset_lock::{
+        manager::AssetLockManager,
+        tracked::{AssetLockStatus, TrackedAssetLock},
+    },
+    AssetLockFundingType,
 };
-use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
-use crate::AssetLockFundingType;
 
 /// Persistence stub that records every stored changeset so the test
 /// can replay the registration rounds the way the FFI load path does.
@@ -180,8 +173,7 @@ fn insert_record(info: &mut PlatformWalletInfo, record: TransactionRecord) {
 
 #[tokio::test]
 async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast() {
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
     let persistence = Arc::new(RecordingPersistence::default());
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let sdk = Arc::new(mock_testnet());
@@ -284,8 +276,7 @@ async fn resume_built_lock_with(
     AssetLockManager<dyn TransactionBroadcaster>,
     WalletSigner,
 ) {
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
@@ -345,11 +336,7 @@ async fn resume_built_lock_with(
 async fn built_resume_survives_an_ambiguous_rebroadcast_and_advances() {
     let (error, status, ..) = resume_built_lock_with(Arc::new(AlwaysMaybeSentBroadcaster)).await;
 
-    assert_matches!(
-        error,
-        PlatformWalletError::FinalityTimeout(_),
-        "resume must reach the proof wait, not fail on the broadcast: {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(status, AssetLockStatus::Broadcast);
 }
 
@@ -383,9 +370,7 @@ async fn built_resume_of_a_rejected_rebroadcast_reports_an_unknown_outcome() {
         .await;
     assert_matches!(
         rebuild,
-        Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. }),
-        "the rejected resume must keep the funding reservation, leaving a \
-         same-wallet rebuild zero available funds, got {rebuild:?}"
+        Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
     );
 }
 
@@ -393,8 +378,7 @@ async fn built_resume_of_a_rejected_rebroadcast_reports_an_unknown_outcome() {
 async fn topup_credit_output_path_rederives_after_restart() {
     const TOPUP_INDEX: u32 = 7;
 
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
     let persistence = Arc::new(RecordingPersistence::default());
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
@@ -612,8 +596,7 @@ impl ConflictFixture {
             WalletId,
         ) -> Arc<dyn PlatformWalletPersistence>,
     ) -> Self {
-        let (wallet_manager, wallet_id, _generation, signer) =
-            funded_wallet_manager(StandardAccountType::BIP44Account).await;
+        let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
         let broadcaster = Arc::new(broadcaster);
         let sdk = Arc::new(mock_testnet());
         let lock_notify = Arc::new(Notify::new());
@@ -651,7 +634,7 @@ impl ConflictFixture {
         }
     }
 
-    async fn rebuild(&self) -> Result<(), PlatformWalletError> {
+    async fn rebuild(&self) -> WalletResult<()> {
         self.manager
             .build_asset_lock_transaction(
                 1_000_000,
@@ -755,10 +738,7 @@ impl ConflictFixture {
 fn record_for(transaction: Transaction, context: TransactionContext) -> TransactionRecord {
     TransactionRecord::new(
         transaction,
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        fixtures::BIP44,
         context,
         TransactionType::Standard,
         TransactionDirection::Outgoing,
@@ -892,8 +872,7 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_still_takes_an_arrive
     let rebuild = fixture.rebuild().await;
     assert_matches!(
         rebuild,
-        Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. }),
-        "a settled lock must keep its funding reservation, got {rebuild:?}"
+        Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
     );
 }
 
@@ -987,9 +966,7 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_reports_the_contested
     let rebuild = fixture.rebuild().await;
     assert_matches!(
         rebuild,
-        Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. }),
-        "the funding reservation must still be held after a rejected re-broadcast, \
-         leaving a rebuild with zero spendable candidates, got {rebuild:?}"
+        Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
     );
 }
 
@@ -1032,14 +1009,7 @@ async fn finality_landing_between_the_probe_and_the_snapshot_outranks_the_confli
 
     let error = fixture.resume_within_ms(10).await.unwrap_err();
     assert!(interleave.fired());
-    assert_matches!(
-        error,
-        PlatformWalletError::FinalityTimeout(_),
-        "a lock whose own record reached finality during the probe must not be \
-         reported as contested on the strength of a sibling still sitting in \
-         history — the caller keeps its expiry and the next resume returns the \
-         proof, got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(
         fixture
             .wallet_manager
@@ -1116,14 +1086,7 @@ async fn a_chainlock_evicting_the_funding_record_mid_verdict_outranks_the_confli
             .iter()
             .any(|record| record.txid != fixture.out_point.txid && record.is_confirmed()));
     }
-    assert_matches!(
-        error,
-        PlatformWalletError::FinalityTimeout(_),
-        "a lock whose funding transaction was chainlocked during the probe must \
-         not be reported as contested because the promotion evicted the record \
-         that said so — the caller keeps its expiry and the next resume returns \
-         the proof, got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(
         fixture
             .wallet_manager
@@ -1186,12 +1149,7 @@ async fn a_concurrent_resume_that_settled_the_lock_suppresses_the_contested_verd
         .await
         .expect_err("this resume's own wait found no proof before its deadline");
     assert!(interleave.fired());
-    assert_matches!(
-        error,
-        PlatformWalletError::FinalityTimeout(_),
-        "a row another resume already settled must not be re-condemned by the \
-         screen, got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(_));
 }
 
 #[tokio::test]
@@ -1234,13 +1192,7 @@ async fn a_rejected_built_rebroadcast_keeps_an_explicit_timeout_as_finality_time
 
     let error = fixture.resume_within_ms(10).await.unwrap_err();
     assert!(interleave.fired());
-    assert_matches!(
-        error,
-        PlatformWalletError::FinalityTimeout(_),
-        "a caller-selected timeout must expire as FinalityTimeout, not be retyped \
-         into the unknown-outcome contract that quotes the policy cap it never \
-         asked for, got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(_));
 }
 
 #[tokio::test]
@@ -1253,11 +1205,7 @@ async fn a_remembered_spender_evicted_under_the_boundary_stays_provisional() {
     fixture.set_chain_lock_boundary(1_300).await;
 
     let error = fixture.resume_within_ms(10).await.unwrap_err();
-    assert_matches!(
-        error,
-        PlatformWalletError::AssetLockInputContested { .. },
-        "a remembered sighting must not upgrade on the boundary, got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::AssetLockInputContested { .. });
 }
 
 #[tokio::test]
@@ -1320,11 +1268,7 @@ async fn a_chainlock_evicted_spender_keeps_the_remembered_verdict_provisional() 
         .await;
 
     let first = fixture.resume_within_ms(10).await.unwrap_err();
-    assert_matches!(
-        first,
-        PlatformWalletError::AssetLockInputContested { .. },
-        "the screen's one verdict is provisional, got {first:?}"
-    );
+    assert_matches!(first, PlatformWalletError::AssetLockInputContested { .. });
 
     fixture.evict_record(spender_txid).await;
     fixture.set_chain_lock_boundary(1_300).await;
@@ -1446,8 +1390,7 @@ async fn an_accepted_rebroadcast_still_ends_a_boundless_resume() {
         outcome
             .as_ref()
             .map_err(PlatformWalletError::dispatched_source),
-        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_)),
-        "expected the unknown-outcome contract, got {outcome:?}"
+        Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
     );
     let error = outcome.as_ref().unwrap_err();
     assert_eq!(error.held_asset_lock(), None);
@@ -1478,11 +1421,7 @@ async fn an_evicted_spender_without_a_covering_boundary_stays_provisional() {
     fixture.evict_record(spender_txid).await;
 
     let second = fixture.resume_within_ms(10).await.unwrap_err();
-    assert_matches!(
-        second,
-        PlatformWalletError::AssetLockInputContested { .. },
-        "no boundary, no terminal claim, got {second:?}"
-    );
+    assert_matches!(second, PlatformWalletError::AssetLockInputContested { .. });
 }
 
 #[tokio::test]
@@ -1608,8 +1547,7 @@ async fn settled_locks_keep_their_outcome_despite_a_confirmed_conflicting_record
     let consumed = fixture.resume_within_ms(10).await.unwrap_err();
     assert_matches!(
             consumed,
-            PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == fixture.out_point,
-        "expected AssetLockAlreadyConsumed, got {consumed:?}");
+            PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == fixture.out_point);
     assert_eq!(fixture.broadcast_count(), 0);
 }
 
@@ -1688,8 +1626,7 @@ async fn tracked_lock_with(
     funding_type: AssetLockFundingType,
     status: AssetLockStatus,
 ) -> TrackedLockFixture {
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
     let manager = AssetLockManager::new(
         Arc::new(sdk),
         Arc::clone(&wallet_manager),
@@ -1747,10 +1684,7 @@ async fn catch_up_lock_with(
             info,
             TransactionRecord::new(
                 transaction,
-                AccountType::Standard {
-                    index: ChildIndex::ZERO,
-                    standard_account_type: StandardAccountType::BIP44Account,
-                },
+                fixtures::BIP44,
                 TransactionContext::InstantSend(InstantLock::default()),
                 TransactionType::Standard,
                 TransactionDirection::Outgoing,
@@ -1776,7 +1710,7 @@ async fn catch_up_lock_with(
 
 /// What [`catch_up_lock_with`] observed.
 struct CaughtUp {
-    result: Result<Option<(AssetLockProof, DerivationPath)>, PlatformWalletError>,
+    result: WalletResult<Option<(AssetLockProof, DerivationPath)>>,
     sent: Vec<Transaction>,
     status: Option<AssetLockStatus>,
     proof: Option<AssetLockProof>,
@@ -1959,8 +1893,7 @@ async fn a_missed_transport_wait_defers_a_retry_until_the_transport_comes_up() {
         .unwrap_err();
     assert_matches!(
         error.dispatched_source(),
-        PlatformWalletError::TransactionBroadcastUnconfirmed(_),
-        "the caller still gets the attempt's own verdict: {error:?}"
+        PlatformWalletError::TransactionBroadcastUnconfirmed(_)
     );
     let attempts = broadcaster.attempts();
     assert_eq!(attempts.len(), 1);
@@ -2064,8 +1997,7 @@ async fn a_lock_consumed_while_the_resume_awaits_the_transport_keeps_its_tombsto
     let error = outcome.unwrap_err();
     assert_matches!(
             error,
-            PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == fixture.out_point,
-        "expected AssetLockAlreadyConsumed, got {error:?}");
+            PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == fixture.out_point);
     assert_eq!(fixture.status().await, Some(AssetLockStatus::Consumed));
     assert!(fixture.proof().await.is_none());
     assert!(fixture
@@ -2170,9 +2102,7 @@ async fn unbounded_resume_of_an_ambiguous_rebroadcast_terminates() {
 
     assert_matches!(
         error.dispatched_source(),
-        PlatformWalletError::TransactionBroadcastUnconfirmed(_),
-        "an unbounded resume whose re-broadcast was ambiguous must end as a \
-         broadcast-unconfirmed failure rather than hang, got {error:?}"
+        PlatformWalletError::TransactionBroadcastUnconfirmed(_)
     );
     assert_eq!(status, Some(AssetLockStatus::Broadcast));
 }
@@ -2186,11 +2116,7 @@ async fn bounded_resume_of_an_ambiguous_rebroadcast_still_reports_finality_timeo
     )
     .await;
 
-    assert_matches!(
-        error,
-        PlatformWalletError::FinalityTimeout(_),
-        "a caller-supplied timeout must keep its FinalityTimeout semantics: {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(status, Some(AssetLockStatus::Broadcast));
 }
 
@@ -2211,9 +2137,7 @@ async fn rejected_defensive_rebroadcast_is_not_a_rejection_of_the_original_trans
     );
     assert_matches!(
         error.dispatched_source(),
-        PlatformWalletError::TransactionBroadcastUnconfirmed(_),
-        "a rejected defensive re-broadcast must fail the resume as an unknown \
-         outcome instead of falling through to a proof wait, got {error:?}"
+        PlatformWalletError::TransactionBroadcastUnconfirmed(_)
     );
     assert_eq!(tracked, Some(AssetLockStatus::Broadcast));
 }
@@ -2225,8 +2149,7 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
     };
     use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
@@ -2252,10 +2175,7 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
         let info = wm.info_mut(&wallet_id);
         let record = TransactionRecord::new(
             transaction.clone(),
-            AccountType::Standard {
-                index: ChildIndex::ZERO,
-                standard_account_type: StandardAccountType::BIP44Account,
-            },
+            fixtures::BIP44,
             TransactionContext::InstantSend(InstantLock::default()),
             TransactionType::Standard,
             TransactionDirection::Outgoing,
@@ -2288,11 +2208,7 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
     }
 
     let (proof, _path) = manager.resume_asset_lock(&out_point, None).await.unwrap();
-    assert_matches!(
-        proof,
-        AssetLockProof::Instant(_),
-        "the proof must come from the record's InstantSend context: {proof:?}"
-    );
+    assert_matches!(proof, AssetLockProof::Instant(_));
     assert_eq!(
         wallet_manager
             .read()
@@ -2313,8 +2229,7 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
     };
     use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let broadcaster = Arc::new(CountingRejectedBroadcaster::default());
     let persistence = Arc::new(RecordingPersistence::default());
@@ -2342,10 +2257,7 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
         let info = wm.info_mut(&wallet_id);
         let record = TransactionRecord::new(
             transaction.clone(),
-            AccountType::Standard {
-                index: ChildIndex::ZERO,
-                standard_account_type: StandardAccountType::BIP44Account,
-            },
+            fixtures::BIP44,
             TransactionContext::InstantSend(InstantLock::default()),
             TransactionType::Standard,
             TransactionDirection::Outgoing,
@@ -2378,11 +2290,7 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
     }
 
     let (proof, _path) = manager.resume_asset_lock(&out_point, None).await.unwrap();
-    assert_matches!(
-        proof,
-        AssetLockProof::Instant(_),
-        "the proof must come from the record's InstantSend context: {proof:?}"
-    );
+    assert_matches!(proof, AssetLockProof::Instant(_));
     assert_eq!(
         wallet_manager
             .read()
@@ -2418,9 +2326,7 @@ async fn unbounded_resume_of_a_broadcast_row_terminates() {
 
     assert_matches!(
         error.dispatched_source(),
-        PlatformWalletError::TransactionBroadcastUnconfirmed(_),
-        "an unbounded resume of a Broadcast row must end as a \
-         broadcast-unconfirmed failure rather than hang, got {error:?}"
+        PlatformWalletError::TransactionBroadcastUnconfirmed(_)
     );
     assert_eq!(status, Some(AssetLockStatus::Broadcast));
 }
@@ -2434,11 +2340,7 @@ async fn bounded_resume_of_a_broadcast_row_still_reports_finality_timeout() {
     )
     .await;
 
-    assert_matches!(
-        error,
-        PlatformWalletError::FinalityTimeout(_),
-        "a caller-supplied timeout must keep its FinalityTimeout semantics: {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(status, Some(AssetLockStatus::Broadcast));
 }
 
@@ -2453,10 +2355,9 @@ async fn unbounded_resume_of_a_proofless_recovered_row_terminates() {
 
     assert_matches!(
         error.dispatched_source(),
-        PlatformWalletError::FinalityTimeout(_),
-        "a proof-less RecoveredFromChain resume must terminate, got {error:?}"
+        PlatformWalletError::FinalityTimeout(_)
     );
-    assert_eq!(error.held_asset_lock(), None, "{error:?}");
+    assert_eq!(error.held_asset_lock(), None);
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
     assert_eq!(status, Some(AssetLockStatus::RecoveredFromChain));
 }
@@ -2560,12 +2461,7 @@ async fn built_resume_holds_the_broadcast_until_the_transport_is_up() {
         Some(AssetLockStatus::Broadcast),
         "a send that actually dispatched must advance the row: {error:?}"
     );
-    assert_matches!(
-        error,
-        PlatformWalletError::FinalityTimeout(_),
-        "the resume must go on to the proof wait, not fail on the \
-         broadcast: {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(_));
 }
 
 #[tokio::test(start_paused = true)]
@@ -2661,8 +2557,7 @@ async fn offline_broadcast_resume_with_a_conflict_skips_the_dead_proof_wait() {
 
 #[tokio::test(start_paused = true)]
 async fn offline_broadcast_resume_refreshes_finality_before_reporting_a_conflict() {
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
     let transaction_slot = Arc::new(Mutex::new(None::<Transaction>));
     let mutation_slot = Arc::clone(&transaction_slot);
     let persistence = Arc::new(InterleavedPersistence::new(
@@ -2748,8 +2643,7 @@ async fn offline_broadcast_resume_refreshes_finality_before_reporting_a_conflict
 
 #[tokio::test(start_paused = true)]
 async fn offline_broadcast_resume_preserves_wallet_removal_during_refresh() {
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
     let persistence = Arc::new(InterleavedPersistence::new(
         Arc::clone(&wallet_manager),
         wallet_id,
@@ -2817,11 +2711,7 @@ async fn offline_broadcast_resume_preserves_wallet_removal_during_refresh() {
     let elapsed = started.elapsed();
 
     assert!(persistence.fired());
-    assert_matches!(
-        error,
-        PlatformWalletError::WalletNotFound(_),
-        "a removed wallet must report WalletNotFound, got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::WalletNotFound(_));
     assert_eq!(elapsed, BROADCAST_TRANSPORT_READY_WAIT);
 }
 
@@ -2868,11 +2758,7 @@ async fn a_ready_transport_leaves_the_rest_of_the_budget_to_the_proof_wait() {
         .attempts()
         .first()
         .is_some_and(|(_, ready)| *ready));
-    assert_matches!(
-        error,
-        PlatformWalletError::FinalityTimeout(_),
-        "and that proof wait is what ran out, not the broadcast: {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(elapsed, caller_budget);
 }
 
@@ -2915,12 +2801,7 @@ async fn broadcast_resume_also_holds_its_rebroadcast_for_the_transport() {
     let attempts = broadcaster.attempts();
     assert_eq!(attempts.len(), 1);
     assert!(attempts[0].1);
-    assert_matches!(
-        error,
-        PlatformWalletError::FinalityTimeout(_),
-        "a dispatched re-broadcast leaves the resume in the proof wait: \
-         {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(status, Some(AssetLockStatus::Broadcast));
 }
 
@@ -2938,8 +2819,7 @@ async fn a_resume_that_broadcasts_nothing_never_waits_for_the_transport() {
     assert!(broadcaster.attempts().is_empty());
     assert_matches!(
         error.dispatched_source(),
-        PlatformWalletError::FinalityTimeout(_),
-        "unchanged verdict for a record that never becomes final: {error:?}"
+        PlatformWalletError::FinalityTimeout(_)
     );
     assert_eq!(error.held_asset_lock(), None);
 }
@@ -2952,8 +2832,7 @@ async fn locally_final_resume_over_a_down_transport(
     Arc<StartingUpBroadcaster>,
     AssetLockStatus,
 ) {
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let broadcaster = Arc::new(StartingUpBroadcaster::never_comes_up());
     let manager = AssetLockManager::new(
@@ -2980,10 +2859,7 @@ async fn locally_final_resume_over_a_down_transport(
         let info = wm.info_mut(&wallet_id);
         let record = TransactionRecord::new(
             transaction.clone(),
-            AccountType::Standard {
-                index: ChildIndex::ZERO,
-                standard_account_type: StandardAccountType::BIP44Account,
-            },
+            fixtures::BIP44,
             TransactionContext::InstantSend(InstantLock::default()),
             TransactionType::Standard,
             TransactionDirection::Outgoing,
@@ -3080,8 +2956,7 @@ impl TransactionBroadcaster for FinalityArrivesWithTheTransport {
 }
 
 async fn finality_landing_in_the_transport_wait_completes_the_resume(status: AssetLockStatus) {
-    let (wallet_manager, wallet_id, _balance, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let broadcaster = Arc::new(FinalityArrivesWithTheTransport {
         wallet_manager: Arc::clone(&wallet_manager),
@@ -3132,11 +3007,7 @@ async fn finality_landing_in_the_transport_wait_completes_the_resume(status: Ass
         .resume_asset_lock(&out_point, None)
         .await
         .expect("a lock made final during the transport wait must still resume");
-    assert_matches!(
-        proof,
-        AssetLockProof::Instant(_),
-        "the proof must come from the record the transport wait filed: {proof:?}"
-    );
+    assert_matches!(proof, AssetLockProof::Instant(_));
     assert_eq!(broadcaster.sends(), 1);
     assert_eq!(
         wallet_manager
@@ -3166,11 +3037,7 @@ async fn a_locally_final_built_row_completes_without_touching_the_transport() {
     let (proof, elapsed, broadcaster, status) =
         locally_final_resume_over_a_down_transport(AssetLockStatus::Built).await;
 
-    assert_matches!(
-        proof,
-        AssetLockProof::Instant(_),
-        "the proof must come from the record's InstantSend context: {proof:?}"
-    );
+    assert_matches!(proof, AssetLockProof::Instant(_));
     assert!(
         broadcaster.readiness_budgets().is_empty(),
         "a row that needs no send must not wait for a transport to carry \
@@ -3187,11 +3054,7 @@ async fn a_locally_final_broadcast_row_completes_without_touching_the_transport(
     let (proof, elapsed, broadcaster, status) =
         locally_final_resume_over_a_down_transport(AssetLockStatus::Broadcast).await;
 
-    assert_matches!(
-        proof,
-        AssetLockProof::Instant(_),
-        "the proof must come from the record's InstantSend context: {proof:?}"
-    );
+    assert_matches!(proof, AssetLockProof::Instant(_));
     assert!(
         broadcaster.readiness_budgets().is_empty(),
         "the defensive re-broadcast is skipped outright, so its transport \

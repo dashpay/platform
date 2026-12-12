@@ -1,43 +1,54 @@
-use crate::test_support::fixtures::identifier;
-use std::assert_matches;
-use dpp::identity::v0::IdentityV0;
-use std::future::Future;
-use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-use dash_sdk::dapi_client::DapiClientError;
-use crate::test_support::fixtures;
 use super::*;
-use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
-use crate::wallet::identity::network::PaymentStarted;
-use crate::wallet::shielded::activity::ShieldedActivityEntry;
-use crate::wallet::shielded::store::InMemoryShieldedStore;
-use crate::wallet::shielded::FileBackedShieldedStore;
-use dash_sdk::dpp::dashcore::Network;
-use dash_sdk::dpp::prelude::CoreBlockHeight;
-use dash_sdk::error::ContextProviderError;
-use dash_sdk::error::StateTransitionBroadcastError;
-use dash_sdk::platform::ContextProvider;
-use dash_sdk::sdk::AddressList;
-use dpp::consensus::state::shielded::nullifier_already_spent_error::NullifierAlreadySpentError;
-use dpp::consensus::state::state_error::StateError;
-use dpp::consensus::ConsensusError;
-use dpp::data_contract::{DataContract, TokenConfiguration};
-use dpp::serialization::PlatformSerializable;
-use dpp::shielded::SerializedAction;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0;
-use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
-use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
-use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
-use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
-use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::v0::IdentityCreateFromShieldedPoolTransitionV0;
-use dpp::version::feature_initial_protocol_versions::{
-    IDENTITY_TOP_UP_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
-    SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION,
+use crate::test_support::prelude::*;
+use crate::{
+    broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
+    wallet::{
+        identity::network::PaymentStarted,
+        shielded::{
+            activity::ShieldedActivityEntry, store::InMemoryShieldedStore, FileBackedShieldedStore,
+        },
+    },
 };
-use dpp::version::PlatformVersion;
+use dash_sdk::{
+    dapi_client::DapiClientError,
+    platform::transition::broadcast_request::BroadcastRequestForStateTransition,
+};
+use dash_sdk::{
+    dpp::{dashcore::Network, prelude::CoreBlockHeight},
+    error::{ContextProviderError, StateTransitionBroadcastError},
+    platform::ContextProvider,
+    sdk::AddressList,
+};
+use dpp::{
+    consensus::{
+        state::{
+            shielded::nullifier_already_spent_error::NullifierAlreadySpentError,
+            state_error::StateError,
+        },
+        ConsensusError,
+    },
+    data_contract::{DataContract, TokenConfiguration},
+    serialization::PlatformSerializable,
+    shielded::SerializedAction,
+    state_transition::{
+        private_document_create_from_shielded_pool_transition::{
+            methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0,
+            PrivateDocumentCreateFromShieldedPoolTransition,
+        },
+        shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0,
+        shield_transition::v0::ShieldTransitionV0,
+        shielded_transfer_transition::v0::ShieldedTransferTransitionV0,
+        state_transitions::shielded::identity_create_from_shielded_pool_transition::v0::IdentityCreateFromShieldedPoolTransitionV0,
+    },
+    version::feature_initial_protocol_versions::{
+        IDENTITY_TOP_UP_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
+        SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION,
+    },
+};
 use futures::{poll, FutureExt};
 use grovedb_commitment_tree::ProvingKey;
-use std::str::FromStr;
-use std::task::Poll;
+use std::future::Future;
+use std::{str::FromStr, task::Poll};
 
 fn identity_shield_transition(identity_id: [u8; 32], nonce: u64) -> StateTransition {
     ShieldFromIdentityTransitionV0 {
@@ -90,7 +101,7 @@ async fn identity_shield_on_mock(
     proved_balance: Option<u64>,
     amount: u64,
 ) -> (
-    Result<(Credits, ResponseMetadata), PlatformWalletError>,
+    WalletResult<(Credits, ResponseMetadata)>,
     Arc<RwLock<InMemoryShieldedStore>>,
     SubwalletId,
 ) {
@@ -106,7 +117,7 @@ async fn identity_shield_on_sdk(
     proved_balance: Option<u64>,
     amount: u64,
 ) -> (
-    Result<(Credits, ResponseMetadata), PlatformWalletError>,
+    WalletResult<(Credits, ResponseMetadata)>,
     Arc<RwLock<InMemoryShieldedStore>>,
     SubwalletId,
 ) {
@@ -286,10 +297,7 @@ async fn should_let_an_unpinned_sdk_seeded_below_activation_learn_the_network_s_
 #[tokio::test]
 async fn should_refuse_an_identity_shield_when_the_identity_has_no_balance_on_platform() {
     let identity_id = identifier(0x71);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     sdk.mock()
         .expect_fetch::<IdentityBalance, Identifier>(identity_id, None)
         .await
@@ -487,7 +495,7 @@ async fn should_release_only_explicitly_abandoned_guard_and_never_redrive_it() {
     assert!(!has_unresolved_identity_shield(&store, wallet_id, identity_id).unwrap());
     let store = Arc::new(RwLock::new(store));
     redrive_pending_identity_shields(
-        &Arc::new(dash_sdk::Sdk::new_mock()),
+        &fixtures::mock_sdk(),
         &store,
         wallet_id,
         &CancellationToken::new(),
@@ -537,7 +545,7 @@ async fn should_keep_delayed_identity_debit_guard_when_nonce_is_unused_then_fina
     assert!(has_unresolved_identity_shield(&store, wallet_id, identity_id).unwrap());
     assert!(store.pending_redrives(id).unwrap()[0].identity_nonce_finalized);
     let store = Arc::new(RwLock::new(store));
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     redrive_pending_identity_shields(&sdk, &store, wallet_id, &CancellationToken::new()).await;
     assert_eq!(
         store.read().await.pending_redrives(id).unwrap()[0].attempts,
@@ -612,8 +620,7 @@ fn nullifier_already_spent_is_a_success_signal() {
     assert!(is_nullifier_already_spent(&err));
     assert!(carries_consensus_rejection(&err));
 
-    let other =
-        dash_sdk::Error::TimeoutReached(std::time::Duration::from_secs(1), "waiting".to_string());
+    let other = dash_sdk::Error::TimeoutReached(Duration::from_secs(1), "waiting".to_string());
     assert!(!is_nullifier_already_spent(&other));
 }
 
@@ -656,8 +663,7 @@ fn redrive_broadcast_classification_matrix() {
         RedriveBroadcastOutcome::Inconclusive
     );
 
-    let timeout =
-        dash_sdk::Error::TimeoutReached(std::time::Duration::from_secs(1), "waiting".to_string());
+    let timeout = dash_sdk::Error::TimeoutReached(Duration::from_secs(1), "waiting".to_string());
     assert_eq!(
         classify_redrive_broadcast(&Err(timeout)),
         RedriveBroadcastOutcome::Inconclusive
@@ -666,7 +672,7 @@ fn redrive_broadcast_classification_matrix() {
 
 #[tokio::test]
 async fn identity_redrive_ignores_spend_anchor_and_attempt_limit() {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
     let wallet_id = [0x45; 32];
     let previous_account = SubwalletId::new(wallet_id, 7);
@@ -704,7 +710,7 @@ async fn identity_redrive_ignores_spend_anchor_and_attempt_limit() {
 async fn should_save_a_private_payment_durably_before_its_broadcast() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let action = SerializedAction {
         nullifier: [1; 32],
         rk: [2; 32],
@@ -821,7 +827,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
 async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
     use std::task::{Context, Poll, Waker};
 
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let action = SerializedAction {
         nullifier: [1; 32],
         rk: [2; 32],
@@ -895,7 +901,7 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
         if !store.read().await.get_unspent_notes(id).unwrap().is_empty() {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(store.read().await.get_unspent_notes(id).unwrap().len(), 1);
     assert!(store
@@ -908,7 +914,7 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
 
 #[tokio::test]
 async fn should_not_release_a_newer_attempt_s_notes_from_a_stale_cleanup() {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let wallet_id = [0x6A; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let note = fixtures::note([1; 32], [0x5D; 32], 1_000_000_000_000, vec![]);
@@ -948,7 +954,7 @@ async fn should_not_release_a_newer_attempt_s_notes_from_a_stale_cleanup() {
         drop(held);
         for _ in 0..10 {
             tokio::task::yield_now().await;
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let store = store.read().await;
         let context = format!("wallet replaced: {wallet_replaced}");
@@ -982,7 +988,7 @@ fn pending_entry(id: [u8; 32]) -> ShieldedActivityEntry {
 
 #[tokio::test]
 async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let action = SerializedAction {
         nullifier: [1; 32],
         rk: [2; 32],
@@ -1181,12 +1187,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
         }
     }
 
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(fixtures::latest_sdk());
     let wallet_id = [0x65; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -1243,7 +1244,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
 
 #[tokio::test]
 async fn should_release_a_dropped_reservation_once_the_store_frees() {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
     let id = SubwalletId::new([0x64; 32], 0);
     let note = fixtures::note([1; 32], [0x5B; 32], 1_000_000_000_000, vec![]);
@@ -1330,7 +1331,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
                     match listener.accept() {
                         Ok((stream, _)) => held.push(stream),
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(std::time::Duration::from_millis(5));
+                            std::thread::sleep(Duration::from_millis(5));
                         }
                         Err(_) => break,
                     }
@@ -1374,7 +1375,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
     let started = PaymentStarted::default();
 
     let paid = tokio::time::timeout(
-        std::time::Duration::from_millis(500),
+        Duration::from_millis(500),
         private_document_create_from_pool_with_metadata(
             &sdk,
             &store,
@@ -1574,7 +1575,7 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
 
 #[tokio::test]
 async fn ordinary_redrive_pass_leaves_identity_guard_untouched() {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
     let wallet_id = [0x54; 32];
     let id = SubwalletId::new(wallet_id, 0);
@@ -1606,7 +1607,7 @@ async fn ordinary_redrive_pass_leaves_identity_guard_untouched() {
 
 #[tokio::test]
 async fn should_skip_pruned_exhausted_and_undecodable_redrives_keeping_each() {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
     let wallet_id = [5u8; 32];
     let id = SubwalletId::new(wallet_id, 0);
@@ -1882,7 +1883,7 @@ struct ReservedSpend {
 
 impl ReservedSpend {
     async fn at(path: &std::path::Path, id: SubwalletId, activity_id: [u8; 32]) -> Self {
-        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+        let sdk = fixtures::mock_sdk();
         let store = Arc::new(RwLock::new(fixtures::open_store(path)));
         store.write().await.save_note(id, &spend_note()).unwrap();
         let (notes, _, _, reservation) =
@@ -2177,8 +2178,7 @@ async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
                             .unwrap()
                     ),
                     SpendPath::IdentityCreate => None,
-                },
-                "{spend_path:?}: the record keeps the context its spend was checked against"
+                }
             );
             assert_eq!(
                 saved[0].st_bytes,
@@ -2353,7 +2353,7 @@ fn nonce_verdict(on_the_wait: bool) -> dash_sdk::Error {
 }
 
 fn wait_timeout() -> dash_sdk::Error {
-    dash_sdk::Error::TimeoutReached(std::time::Duration::from_secs(80), "waiting".to_string())
+    dash_sdk::Error::TimeoutReached(Duration::from_secs(80), "waiting".to_string())
 }
 
 const SHIELD_INPUT: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
@@ -2603,8 +2603,7 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
     .await;
     assert_matches!(
         settled,
-        Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. }),
-        "no input: {settled:?}"
+        Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. })
     );
 }
 
@@ -2785,10 +2784,7 @@ async fn sdk_reading(
         ShieldedNullifierStatuses, ShieldedNullifiersQuery,
     };
 
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     let mut addresses = sdk.address_list().clone();
     addresses.add(ENDPOINT.parse().unwrap());
     sdk.mock()
@@ -2895,7 +2891,7 @@ async fn should_keep_an_identity_create_reported_inputs_consumed_for_the_scan() 
     let mut spend = ReservedSpend::at(&path, id, activity_id).await;
     let transition = identity_create_spending(&spend.notes);
     broadcast_identity_create_with_redrive(
-        &Arc::new(dash_sdk::Sdk::new_mock()),
+        &fixtures::mock_sdk(),
         &spend.store,
         id,
         &spend.entry,

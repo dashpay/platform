@@ -441,21 +441,8 @@ async fn run_wallet_event_adapter<P>(
             break;
         };
 
-        // Claim the persister before folding anything else off the channel, so
-        // everything this drain consumes is guaranteed a commit: an owner
-        // releasing its `Arc` mid-drain can no longer strand events this task
-        // has already taken. Claiming after the fold left a window as wide as
-        // the fold itself in which a whole batch became uncommittable.
-        //
-        // The one event already in hand is the irreducible remainder: an
-        // adapter that holds nothing while parked cannot claim before it wakes,
-        // and by then the persister may be gone. Nothing durable breaks — the
-        // watermark rides the same `store()` as the rows it implies, so the
-        // next SPV pass re-derives both.
-        //
-        // Taken, never cloned: the claim MOVES into the commit below and comes
-        // back out with the diagnostics, so a commit in flight is still the one
-        // and only strong reference a dropped manager has to wait on (#4133).
+        // Claim the persister before draining more events. A concurrent owner release must not
+        // leave the rest of the batch consumed without a commit.
         let persister_for_commit = match drain_persister.take() {
             Some(claimed) => claimed,
             None => match persister.upgrade() {
@@ -750,25 +737,9 @@ fn commit_wallet<P>(
                 .persistence_capabilities()
                 .contains(PersistenceCapabilities::CORE_SWEEP_REMOVAL);
         if sweep_removal_unsupported {
-            // Strip the watermark from THIS round, not just later ones. The
-            // adapter folds whatever is buffered, so a `TransactionsSwept`
-            // and a following `SyncHeightAdvanced` land in one changeset —
-            // and `synced_height` lives in the unchanged prefix such a
-            // persister does read. Letting it through would commit a height
-            // that claims blocks are scanned while the removal those blocks
-            // implied never landed, and the fault below cannot retract a
-            // watermark the backend has already made durable. `offered_height`
-            // keeps the original so the rejection is still diagnosed as a
-            // withheld advance rather than as a round that carried none.
-            //
-            // `last_processed_height` is deliberately NOT stripped, matching
-            // the existing fault guard (`freeze_synced_height_if_faulted`,
-            // dashpay/platform#4069). The two watermarks answer different
-            // questions: `synced_height` is the durable claim "everything up
-            // to here is scanned AND persisted", which is what must not
-            // outrun an unapplied removal, while `last_processed_height` is
-            // the adapter's own progress marker and holding it back would
-            // re-drive work without making anything safer.
+            // Strip the durable watermark from this round too: the adapter may fold a sweep and
+            // a later height together. Durable coverage must not outrun an unapplied removal.
+            // Keep `last_processed_height`, the adapter's own progress marker.
             core.synced_height = None;
             core.synced_height_is_rewind = false;
         }
@@ -1226,30 +1197,9 @@ async fn build_core_changeset(
             }
         }
         WalletEvent::ChainLockProcessed { chain_lock, .. } => {
-            // The wallet has already promoted the matching records from
-            // `InBlock` to `InChainLockedBlock` by the time this event
-            // fires (upstream `WalletManager::process_chain_lock` mutates
-            // the in-memory map before emitting); our poll loop reads
-            // `record.context.is_chain_locked()` directly so we don't
-            // mirror per-record promotions here.
-            //
-            // What we DO persist is the wallet's global
-            // `metadata.last_applied_chain_lock` advance. Without this
-            // roundtrip, the metadata starts as `None` on every restart
-            // and the asset-lock-resume CL-from-metadata fallback in
-            // `proof.rs` can't fire until SPV re-applies a fresh
-            // ChainLock — wasted latency that the persister-roundtrip
-            // collapses to ~zero. SPV persists its own `best_chainlock`
-            // independently; this is the symmetric wallet-side
-            // persistence, not a re-application.
-            //
-            // `ChainLockProcessed` fires every time the wallet's
-            // `last_applied_chain_lock` advances,
-            // even when no record was promoted — so a quiescent wallet's
-            // boundary advance is never invisible to this bridge.
-            // A `TransactionsChainlocked`-only signal would leave a
-            // gap on the "metadata advanced but per-account empty"
-            // path; this event closes it deterministically.
+            // ChainLock processing has already promoted matching records. Persist the boundary
+            // even when there are none: a transaction-only notification misses advances on an
+            // idle wallet.
             CoreChangeSet {
                 last_applied_chain_lock: Some(chain_lock.clone()),
                 ..CoreChangeSet::default()

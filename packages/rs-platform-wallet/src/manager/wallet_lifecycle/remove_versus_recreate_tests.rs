@@ -1,17 +1,14 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
+use crate::test_support::prelude::*;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 
 use super::REMOVE_WALLET_MIDPOINT_HOOK;
-use crate::test_support::test_platform_wallet_manager;
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::state::managed_identity::ManagedIdentity;
-use crate::wallet::PlatformWallet;
-use dpp::identity::Identity;
-use dpp::prelude::Identifier;
+use crate::{
+    test_support::test_platform_wallet_manager,
+    wallet::{core::WalletGeneration, identity::state::managed_identity::ManagedIdentity},
+};
 
 const SHARED_IDENTITY_ID: [u8; 32] = [0x1D; 32];
 
@@ -42,7 +39,7 @@ async fn removal_leaves_a_generation_registered_during_it_intact() {
         let identity = Identity::new_with_id_and_keys(
             identity_id,
             Default::default(),
-            dpp::version::PlatformVersion::latest(),
+            PlatformVersion::latest(),
         )
         .unwrap();
         info.identity_manager

@@ -1,15 +1,14 @@
 use super::*;
-use crate::test_support::{
-    mnemonic_wallet_manager, platform_wallet_in, test_platform_wallet_manager,
-    TEST_FRENCH_MNEMONIC as FRENCH, TEST_PLATFORM_WALLET_MNEMONIC,
+use crate::test_support::prelude::*;
+use crate::{
+    test_support::{
+        mnemonic_wallet_manager, platform_wallet_in, test_platform_wallet_manager,
+        TEST_FRENCH_MNEMONIC as FRENCH, TEST_PLATFORM_WALLET_MNEMONIC,
+    },
+    wallet::mnemonic::first_receive_address_for_mnemonic,
 };
-use crate::wallet::mnemonic::first_receive_address_for_mnemonic;
-use key_wallet::account::StandardAccountType;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::{AccountType, Mnemonic};
-use std::assert_matches;
-use std::cell::Cell;
-use std::convert::Infallible;
+use std::{cell::Cell, convert::Infallible};
 use tokio::runtime::Runtime;
 
 fn supply<'a>(
@@ -32,10 +31,7 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
         .to_seed("");
     let master = ExtendedPrivKey::new_master(Network::Testnet, &*seed).unwrap();
     let account_path = |account_type: AccountType| account_type.derivation_path(Network::Testnet);
-    let bip44 = account_path(AccountType::Standard {
-        index: ChildIndex::ZERO,
-        standard_account_type: StandardAccountType::BIP44Account,
-    });
+    let bip44 = account_path(fixtures::BIP44);
     let at = |base: &DerivationPath, children: &[u32]| {
         let children: Vec<ChildNumber> = children
             .iter()
@@ -133,11 +129,7 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
         address_at(&at(&voting, &[0])),
         foreign.to_string(),
     ] {
-        assert_eq!(
-            wallet.find_bip44_address_path(&address).unwrap(),
-            None,
-            "{address}"
-        );
+        assert_eq!(wallet.find_bip44_address_path(&address).unwrap(), None);
         assert!(matches!(
             wallet.bip44_address_private_key(&address, supply(&master, &calls)),
             Err(CoreAddressKeyError::Wallet(
@@ -193,12 +185,9 @@ fn should_reveal_resident_keys_without_the_key_source() {
         .unwrap()
         .to_seed("");
     let master = ExtendedPrivKey::new_master(Network::Testnet, seed.as_ref()).unwrap();
-    let path = AccountType::Standard {
-        index: ChildIndex::ZERO,
-        standard_account_type: StandardAccountType::BIP44Account,
-    }
-    .derivation_path(Network::Testnet)
-    .extend([ChildNumber::Normal(ChildIndex::ZERO); 2]);
+    let path = fixtures::BIP44
+        .derivation_path(Network::Testnet)
+        .extend([ChildNumber::Normal(ChildIndex::ZERO); 2]);
     let expected = master.derive_priv(&path).unwrap().private_key.to_bytes();
 
     let address = address.to_string();

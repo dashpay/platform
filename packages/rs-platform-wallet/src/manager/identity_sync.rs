@@ -1,54 +1,12 @@
-//! Periodic per-identity token state sync coordinator.
+//! Periodic per-identity token state sync. The state cache is the watch registry. Register
+//! identities and watch lists explicitly: Platform requires token IDs and has no query for all
+//! tokens an identity holds. Call [`IdentitySyncManager::start`] after registration and SDK
+//! connection.
 //!
-//! Self-contained — does not reach into [`PlatformWallet`] or
-//! [`WalletManager`]. The manager owns its own identity → token
-//! registry (the in-memory `state` cache *is* the registry; there is
-//! no second source of truth). Callers add and remove identities and
-//! the watched-token sets through the lifecycle API
-//! ([`register_identity`](Self::register_identity),
-//! [`unregister_identity`](Self::unregister_identity),
-//! [`update_watched_tokens`](Self::update_watched_tokens)).
-//!
-//! The watch list is required, not an optimization: Platform's token
-//! balance and info queries take explicit token ids
-//! (`GetIdentityTokenBalancesRequestV0.token_ids`), and no query lists the
-//! tokens an identity holds. The manager can only sync tokens a caller
-//! registered through `update_watched_tokens`.
-//!
-//! Each pass walks every registered identity, snapshots its watched
-//! token list, then sequentially:
-//!
-//! 1. Chunks the token list into batches of at most
-//!    [`MAX_TOKENS_PER_BALANCE_BATCH`] and queries Platform once per
-//!    batch via `IdentityTokenBalancesQuery` /
-//!    [`TokenAmount::fetch_many`]. Sequential (no parallelism across
-//!    batches or identities) — see crate-level note on SDK `!Send`
-//!    futures.
-//! 2. Builds a [`TokenBalanceChangeSet`] from the batch result and
-//!    forwards it to the persister.
-//! 3. Updates the manager's own per-identity cache row in lockstep,
-//!    so callers reading [`state_for_identity`](Self::state_for_identity)
-//!    after [`sync_now`](Self::sync_now) returns see fresh values.
-//! 4. Stamps `last_sync_unix` for the identity.
-//!
-//! Per-(identity, contract) nonce fetching: the registry is keyed by
-//! `(identity_id, token_id)` — it doesn't carry `contract_id` today,
-//! and Platform requires a separate per-token data-contract fetch to
-//! resolve it. Per the design brief, the cache field is plumbed
-//! through (`IdentityTokenSyncInfo::contract_id` /
-//! `identity_contract_nonce`) but the actual nonce fetch is a
-//! follow-up — see the TODO inside [`IdentitySyncManager::sync_now`]
-//! and the matching note on [`IdentityTokenSyncInfo::contract_id`].
-//!
-//! Persister wiring caveat: the manager is identity-scoped, but
-//! [`PlatformWalletPersistence::store`] takes a `WalletId`. The
-//! changesets written here use [`WalletId::default()`] (`[0u8; 32]`)
-//! as a sentinel — token-balance persistence on the FFI / SQLite side
-//! is keyed by `(identity_id, token_id)`, so the wallet id is unused
-//! on that callback path.
-//!
-//! Not auto-started. Call [`IdentitySyncManager::start`] once
-//! identities are registered and the SDK is connected.
+//! Each pass fetches balances in sequential batches, persists changes and updates the cache and
+//! last-sync timestamps. No contract nonce is fetched: resolving each token's contract requires a
+//! separate lookup. Persistence uses the zero wallet ID because token balances are keyed by
+//! identity and token, not wallet.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -66,7 +24,9 @@ use dash_sdk::platform::FetchMany;
 use dash_async::ThreadRegistry;
 
 use crate::changeset::{PlatformWalletPersistence, TokenBalanceChangeSet};
-use crate::manager::sync_loop::{start_sync_loop, Admission, SyncCoordinator, SyncLoop};
+use crate::manager::sync_loop::{
+    start_sync_loop, sync_controls, Admission, SyncCoordinator, SyncLoop,
+};
 use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
 use crate::wallet::identity::BlockTime;
 use crate::wallet::platform_wallet::WalletId;
@@ -302,33 +262,7 @@ where
         row.tokens = merged;
     }
 
-    /// Set the polling interval. Clamped to a minimum of 1s.
-    ///
-    /// The running loop picks this up on its next sleep.
-    pub fn set_interval(&self, interval: Duration) {
-        self.sync.set_interval(interval);
-    }
-
-    /// Current polling interval.
-    pub fn interval(&self) -> Duration {
-        self.sync.interval()
-    }
-
-    /// Whether the background loop is currently running.
-    pub fn is_running(&self) -> bool {
-        self.sync.is_running()
-    }
-
-    /// Whether a sync pass is in flight right now.
-    pub fn is_syncing(&self) -> bool {
-        self.sync.is_syncing()
-    }
-
-    /// Unix seconds of the last completed pass (across all identities),
-    /// or `None` if no pass has ever completed.
-    pub fn last_sync_unix_seconds(&self) -> Option<u64> {
-        self.sync.last_sync_unix_seconds()
-    }
+    sync_controls!();
 
     /// Per-identity last-sync timestamp.
     ///
@@ -377,17 +311,6 @@ where
         self.sync.cancel_loop();
     }
 
-    /// Cancel the background loop **and wait for any in-flight sync pass to fully drain** before
-    /// returning — a real quiescence barrier, unlike cancel-only [`stop`](Self::stop).
-    #[must_use = "a false return means the pass did NOT drain; the caller must fail closed"]
-    pub async fn quiesce(&self) -> bool {
-        self.quiesce_within(COORDINATOR_DRAIN_BUDGET).await
-    }
-
-    pub(crate) async fn quiesce_within(&self, budget: Duration) -> bool {
-        self.quiesce_held_within(budget).await.is_some()
-    }
-
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
         // One deadline for both waits: a store stalled inside the persister
@@ -417,23 +340,8 @@ where
     }
 
     #[cfg(test)]
-    pub(crate) fn wedge_sync_slot_for_test(&self) -> bool {
-        self.sync.wedge_slot_for_test()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn release_sync_slot_for_test(&self) {
-        self.sync.release_slot_for_test();
-    }
-
-    #[cfg(test)]
     pub(crate) fn seal_sync_admission_for_test(&self) {
         self.sync.seal_admission();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn sync_admission_closed(&self) -> bool {
-        self.sync.admission_closed()
     }
 
     /// Run one sync pass across every registered identity.

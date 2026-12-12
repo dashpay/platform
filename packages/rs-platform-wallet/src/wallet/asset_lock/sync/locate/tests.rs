@@ -1,9 +1,13 @@
 use crate::test_support::fixtures;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Mutex,
+};
 
-use dashcore::block::{Header, Version};
-use dashcore::{CompactTarget, Network, OutPoint, Transaction, TxIn, TxMerkleNode};
+use dashcore::{
+    block::{Header, Version},
+    CompactTarget, Network, OutPoint, Transaction, TxIn, TxMerkleNode,
+};
 
 use super::*;
 
@@ -116,8 +120,7 @@ fn only_a_verified_placement_yields_a_height() {
     ] {
         assert_eq!(
             chain_proof_height_from_lookup(&located, Some(150), true),
-            None,
-            "{located:?}"
+            None
         );
     }
 }

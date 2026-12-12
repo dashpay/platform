@@ -1,9 +1,8 @@
 use super::*;
-use crate::wallet::identity::crypto::contact_info::derive_contact_info_keys;
-use crate::wallet::identity::network::identity_auth_derivation_path_for_type;
-use key_wallet::bip32::KeyDerivationType;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::Network;
+use crate::wallet::identity::{
+    crypto::contact_info::derive_contact_info_keys, network::identity_auth_derivation_path_for_type,
+};
+use key_wallet::{bip32::KeyDerivationType, mnemonic::Mnemonic, Network};
 
 const PHRASE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";

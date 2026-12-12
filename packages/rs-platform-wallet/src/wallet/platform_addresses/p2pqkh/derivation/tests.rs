@@ -1,8 +1,7 @@
 use super::*;
-use std::collections::BTreeSet;
+use crate::test_support::prelude::*;
 
-use dpp::address_funds::{AddressPublicKey, PlatformAddress};
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use dpp::address_funds::AddressPublicKey;
 use key_wallet::{Mnemonic, Wallet};
 use zeroize::Zeroizing;
 
@@ -47,7 +46,7 @@ fn should_refuse_a_key_type_an_address_may_not_use() {
         KeyType::ECDSA_P384,
     ] {
         let slot = P2pqkhAddressBranch::new(0, key_type).slot(0);
-        std::assert_matches!(
+        assert_matches!(
             derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, slot),
             Err(PlatformWalletError::KeyDerivation(_)),
             "{key_type}"

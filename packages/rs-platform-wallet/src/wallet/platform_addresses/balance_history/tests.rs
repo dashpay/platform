@@ -1,28 +1,27 @@
-use crate::test_support::fixtures::FixtureWallets;
-use std::assert_matches;
+use crate::test_support::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
-use dash_sdk::platform::query::{
-    RecentAddressBalanceChangesQuery, RecentCompactedAddressBalanceChangesQuery,
+use dash_sdk::{
+    platform::query::{
+        RecentAddressBalanceChangesQuery, RecentCompactedAddressBalanceChangesQuery,
+    },
+    query_types::{
+        BlockAddressBalanceChanges, CompactedBlockAddressBalanceChanges,
+        RecentAddressBalanceChanges, RecentCompactedAddressBalanceChanges,
+    },
 };
-use dash_sdk::query_types::{
-    BlockAddressBalanceChanges, CompactedBlockAddressBalanceChanges, RecentAddressBalanceChanges,
-    RecentCompactedAddressBalanceChanges,
+use dpp::{
+    balances::credits::{BlockAwareCreditOperation, CreditOperation},
+    prelude::BlockHeight,
 };
-use dpp::address_funds::PlatformAddress;
-use dpp::balances::credits::{BlockAwareCreditOperation, CreditOperation};
-use dpp::prelude::BlockHeight;
-use dpp::version::PlatformVersion;
-use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
-use key_wallet::managed_account::address_pool::{
-    AddressInfo as PoolAddressInfo, AddressPool, AddressPoolType,
+use key_wallet::{
+    bip32::{ChildNumber, DerivationPath},
+    managed_account::{
+        address_pool::{AddressInfo as PoolAddressInfo, AddressPool, AddressPoolType},
+        managed_platform_account::ManagedPlatformAccount,
+    },
+    PlatformP2PKHAddress,
 };
-use key_wallet::managed_account::managed_platform_account::ManagedPlatformAccount;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::{Network, PlatformP2PKHAddress};
-use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
 use super::{
@@ -32,10 +31,7 @@ use super::{
     CompactedAddressBalanceChange, CompactedAddressBalanceChangeEntry, PagedZone, ProvedPage,
     ZonePageLimits, ZonesRead, BALANCE_HISTORY_PAGE_ATTEMPTS,
 };
-use crate::error::PlatformWalletError;
-use crate::test_support::platform_address_wallet_in;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
-use crate::wallet::PlatformAddressWallet;
+use crate::{test_support::platform_address_wallet_in, wallet::PlatformAddressWallet};
 
 fn address(byte: u8) -> PlatformAddress {
     PlatformAddress::P2pkh([byte; 20])
@@ -83,7 +79,7 @@ fn address_wallet_without_network(
     wm: WalletManager<PlatformWalletInfo>,
     wallet_id: WalletId,
 ) -> PlatformAddressWallet {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     platform_address_wallet_in(sdk, Arc::new(RwLock::new(wm)), wallet_id)
 }
 

@@ -1,10 +1,6 @@
 use super::*;
-use crate::test_support::fixtures;
+use crate::test_support::prelude::*;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
-use dpp::prelude::Identifier;
-use std::collections::BTreeMap;
 
 fn make_key(id: u32, key_type: KeyType, purpose: Purpose) -> IdentityPublicKey {
     IdentityPublicKey::V0(IdentityPublicKeyV0 {
@@ -14,7 +10,7 @@ fn make_key(id: u32, key_type: KeyType, purpose: Purpose) -> IdentityPublicKey {
         security_level: SecurityLevel::MEDIUM,
         contract_bounds: None,
         read_only: false,
-        data: dpp::platform_value::BinaryData::new(vec![0x02; 33]),
+        data: BinaryData::new(vec![0x02; 33]),
         disabled_at: None,
     })
 }

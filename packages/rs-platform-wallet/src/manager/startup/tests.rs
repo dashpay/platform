@@ -1,8 +1,5 @@
 use super::*;
-use crate::test_support::fixtures::identifier;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::noop_persistence;
-use crate::wallet::identity::network::SeedCryptoProvider;
+use crate::{test_support::prelude::*, wallet::identity::network::SeedCryptoProvider};
 use zeroize::Zeroizing;
 
 fn identity() -> Identifier {
@@ -257,7 +254,7 @@ impl Signer<IdentityPublicKey> for UnusedSigner {
         &self,
         _key: &IdentityPublicKey,
         _data: &[u8],
-    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+    ) -> Result<BinaryData, dpp::ProtocolError> {
         unreachable!("the auto-accept pass is never reached with a None signer")
     }
 
@@ -279,31 +276,28 @@ fn seed_for(phrase: &str) -> Zeroizing<[u8; 64]> {
     Mnemonic::from_phrase(phrase).unwrap().to_seed("")
 }
 
-fn test_identity(id_byte: u8) -> dpp::identity::Identity {
+fn test_identity(id_byte: u8) -> Identity {
     use dpp::identity::v0::IdentityV0;
-    dpp::identity::Identity::V0(IdentityV0 {
+    Identity::V0(IdentityV0 {
         id: identifier(id_byte),
-        public_keys: std::collections::BTreeMap::new(),
+        public_keys: BTreeMap::new(),
         balance: 0,
         revision: 0,
     })
 }
 
 async fn manager_with_queued_contact_crypto() -> (
-    std::sync::Arc<crate::PlatformWalletManager<crate::test_support::NoopTestPersister>>,
+    Arc<PlatformWalletManager<crate::test_support::NoopTestPersister>>,
     WalletId,
 ) {
-    manager_with_queued_contact_crypto_on(std::sync::Arc::new(
-        crate::test_support::NoopTestPersister,
-    ))
-    .await
+    manager_with_queued_contact_crypto_on(Arc::new(crate::test_support::NoopTestPersister)).await
 }
 
 async fn manager_with_queued_contact_crypto_on<P>(
-    backend: std::sync::Arc<P>,
-) -> (std::sync::Arc<crate::PlatformWalletManager<P>>, WalletId)
+    backend: Arc<P>,
+) -> (Arc<PlatformWalletManager<P>>, WalletId)
 where
-    P: crate::changeset::PlatformWalletPersistence + 'static,
+    P: PlatformWalletPersistence + 'static,
 {
     use crate::changeset::{
         upsert_pending_contact_crypto, PendingContactCrypto, PendingContactCryptoOp,
@@ -312,7 +306,7 @@ where
 
     let (manager, wallet_id) =
         crate::test_support::test_platform_wallet_manager_with(backend).await;
-    let persister = WalletPersister::new(wallet_id, std::sync::Arc::new(NoPlatformPersistence));
+    let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
 
     let mut wm = manager.wallet_manager.write().await;
     let info = wm.info_mut(&wallet_id);
@@ -338,7 +332,7 @@ where
 }
 
 async fn receiving_account_count(
-    manager: &crate::PlatformWalletManager<crate::test_support::NoopTestPersister>,
+    manager: &PlatformWalletManager<crate::test_support::NoopTestPersister>,
     wallet_id: &WalletId,
 ) -> usize {
     let wm = manager.wallet_manager.read().await;
@@ -348,7 +342,7 @@ async fn receiving_account_count(
 }
 
 async fn drainable(
-    manager: &crate::PlatformWalletManager<crate::test_support::NoopTestPersister>,
+    manager: &PlatformWalletManager<crate::test_support::NoopTestPersister>,
     wallet_id: &WalletId,
 ) -> usize {
     let wallet = manager.get_wallet(wallet_id).await.unwrap();
@@ -361,8 +355,7 @@ async fn a_wrong_seed_provider_never_reaches_the_drain() {
     assert_eq!(receiving_account_count(&manager, &wallet_id).await, 0);
     assert_eq!(drainable(&manager, &wallet_id).await, 1);
 
-    let foreign =
-        SeedCryptoProvider::from_seed(*seed_for(FOREIGN_MNEMONIC), key_wallet::Network::Testnet);
+    let foreign = SeedCryptoProvider::from_seed(*seed_for(FOREIGN_MNEMONIC), Network::Testnet);
     let outcome = manager
         .start_wallet_subsystems(
             &wallet_id,
@@ -384,8 +377,7 @@ async fn a_wrong_seed_provider_never_reaches_the_drain() {
 #[tokio::test]
 async fn the_owning_seed_passes_the_gate_and_the_drain_runs() {
     let (manager, wallet_id) = manager_with_queued_contact_crypto().await;
-    let owning =
-        SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), key_wallet::Network::Testnet);
+    let owning = SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), Network::Testnet);
 
     let outcome = manager
         .start_wallet_subsystems(
@@ -412,8 +404,7 @@ async fn the_post_drain_sweep_marks_the_drained_contact_covered() {
     let contact = identifier(2u8);
     let (manager, wallet_id) = manager_with_queued_contact_crypto().await;
     establish_queued_contact(&manager, wallet_id).await;
-    let owning =
-        SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), key_wallet::Network::Testnet);
+    let owning = SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), Network::Testnet);
 
     let outcome = manager
         .start_wallet_subsystems(
@@ -456,29 +447,22 @@ async fn the_post_drain_sweep_marks_the_drained_contact_covered() {
     assert_eq!(wm.info(&wallet_id).core_wallet.synced_height(), 200);
 }
 
-async fn establish_queued_contact<P>(manager: &crate::PlatformWalletManager<P>, wallet_id: WalletId)
+async fn establish_queued_contact<P>(manager: &PlatformWalletManager<P>, wallet_id: WalletId)
 where
-    P: crate::changeset::PlatformWalletPersistence + 'static,
+    P: PlatformWalletPersistence + 'static,
 {
-    use crate::wallet::identity::ContactRequest;
     use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 
     let owner = identifier(1u8);
     let contact = identifier(2u8);
-    let persister = WalletPersister::new(wallet_id, std::sync::Arc::new(NoPlatformPersistence));
+    let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
     let mut wm = manager.wallet_manager.write().await;
     let managed = wm.info_mut(&wallet_id).managed_mut(&owner);
     managed
-        .add_sent_contact_request(
-            ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 100, 0),
-            &persister,
-        )
+        .add_sent_contact_request(fixtures::request(owner, contact, 100, 0), &persister)
         .unwrap();
     managed
-        .add_incoming_contact_request(
-            ContactRequest::new(contact, owner, 0, 0, 0, vec![0u8; 96], 100, 0),
-            &persister,
-        )
+        .add_incoming_contact_request(fixtures::request(contact, owner, 100, 0), &persister)
         .unwrap();
     assert!(managed
         .dashpay()
@@ -497,7 +481,7 @@ struct DurableStartupBackend {
     stall_account_round: std::sync::Mutex<Option<Duration>>,
 }
 
-impl crate::changeset::PlatformWalletPersistence for DurableStartupBackend {
+impl PlatformWalletPersistence for DurableStartupBackend {
     fn store_commits_inline(&self) -> bool {
         true
     }
@@ -506,7 +490,7 @@ impl crate::changeset::PlatformWalletPersistence for DurableStartupBackend {
         true
     }
 
-    fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
+    fn persistence_capabilities(&self) -> PersistenceCapabilities {
         use crate::changeset::PersistenceCapabilities as C;
         C::ATOMIC_CHANGESETS.union(C::ACCOUNT_ADDRESS_POOLS)
     }
@@ -514,8 +498,8 @@ impl crate::changeset::PlatformWalletPersistence for DurableStartupBackend {
     fn store(
         &self,
         _wallet_id: WalletId,
-        changeset: crate::changeset::PlatformWalletChangeSet,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
         if !changeset.account_registrations.is_empty() {
             if let Some(stall) = self.stall_account_round.lock().unwrap().take() {
                 std::thread::sleep(stall);
@@ -550,11 +534,10 @@ fn rounds_covering(backend: &DurableStartupBackend, contact: Identifier) -> usiz
 #[tokio::test]
 async fn the_post_drain_sweep_stores_coverage_on_a_durable_backend() {
     let contact = identifier(2u8);
-    let backend = std::sync::Arc::new(DurableStartupBackend::default());
+    let backend = Arc::new(DurableStartupBackend::default());
     let (manager, wallet_id) = manager_with_queued_contact_crypto_on(backend.clone()).await;
     establish_queued_contact(&manager, wallet_id).await;
-    let owning =
-        SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), key_wallet::Network::Testnet);
+    let owning = SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), Network::Testnet);
 
     let outcome = manager
         .start_wallet_subsystems(
@@ -576,12 +559,11 @@ async fn the_post_drain_sweep_starts_no_store_once_the_budget_is_spent() {
     let owner = identifier(1u8);
     let contact = identifier(2u8);
     let budget = Duration::from_secs(1);
-    let backend = std::sync::Arc::new(DurableStartupBackend::default());
+    let backend = Arc::new(DurableStartupBackend::default());
     let (manager, wallet_id) = manager_with_queued_contact_crypto_on(backend.clone()).await;
     establish_queued_contact(&manager, wallet_id).await;
     *backend.stall_account_round.lock().unwrap() = Some(budget + Duration::from_millis(500));
-    let owning =
-        SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), key_wallet::Network::Testnet);
+    let owning = SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), Network::Testnet);
 
     let outcome = manager
         .start_wallet_subsystems(
@@ -644,8 +626,7 @@ async fn an_empty_queue_skips_the_gate_entirely() {
     }
     assert_eq!(drainable(&manager, &wallet_id).await, 0);
 
-    let foreign =
-        SeedCryptoProvider::from_seed(*seed_for(FOREIGN_MNEMONIC), key_wallet::Network::Testnet);
+    let foreign = SeedCryptoProvider::from_seed(*seed_for(FOREIGN_MNEMONIC), Network::Testnet);
     let outcome = manager
         .start_wallet_subsystems(
             &wallet_id,
@@ -681,10 +662,9 @@ async fn a_contact_pass_that_reached_nobody_is_not_a_completed_sync() {
         .sync_contact_requests()
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
-        PlatformWalletError::ContactSyncUnreachable { identities: 1 },
-        "expected ContactSyncUnreachable, got: {err:?}"
+        PlatformWalletError::ContactSyncUnreachable { identities: 1 }
     );
 
     {
@@ -699,8 +679,7 @@ async fn a_contact_pass_that_reached_nobody_is_not_a_completed_sync() {
     }
 
     // And the sequence must not record it as a sync that ran.
-    let owning =
-        SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), key_wallet::Network::Testnet);
+    let owning = SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), Network::Testnet);
     let outcome = manager
         .start_wallet_subsystems(
             &wallet_id,
@@ -727,8 +706,7 @@ async fn a_recorded_incomplete_scan_reaches_the_outcome() {
     };
 
     let (manager, wallet_id) = manager_with_queued_contact_crypto().await;
-    let owning =
-        SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), key_wallet::Network::Testnet);
+    let owning = SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), Network::Testnet);
 
     let covered_through;
     {
@@ -817,26 +795,24 @@ struct RestoredWalletPersister {
     managed: key_wallet::wallet::ManagedWalletInfo,
 }
 
-impl crate::changeset::PlatformWalletPersistence for RestoredWalletPersister {
+impl PlatformWalletPersistence for RestoredWalletPersister {
     noop_persistence!(store, flush);
 
-    fn load(
-        &self,
-    ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
-        let mut wallets = std::collections::BTreeMap::new();
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        let mut wallets = BTreeMap::new();
         wallets.insert(
             self.wallet.compute_wallet_id(),
             crate::changeset::ClientWalletStartState {
                 wallet: self.wallet.clone(),
                 wallet_info: self.managed.clone(),
                 identity_manager: crate::changeset::IdentityManagerStartState::default(),
-                unused_asset_locks: std::collections::BTreeMap::new(),
+                unused_asset_locks: BTreeMap::new(),
                 unconfirmed_outgoing_txs: Vec::new(),
                 dashpay_backfill: Default::default(),
                 funding_issuance_floors: Default::default(),
             },
         );
-        Ok(crate::changeset::ClientStartState {
+        Ok(ClientStartState {
             wallets,
             ..Default::default()
         })
@@ -845,10 +821,10 @@ impl crate::changeset::PlatformWalletPersistence for RestoredWalletPersister {
 
 struct RestoreEventHandler;
 impl crate::events::EventHandler for RestoreEventHandler {}
-impl crate::events::PlatformEventHandler for RestoreEventHandler {}
+impl PlatformEventHandler for RestoreEventHandler {}
 
 async fn manager_whose_scan_faults_locally() -> (
-    std::sync::Arc<crate::PlatformWalletManager<RestoredWalletPersister>>,
+    Arc<PlatformWalletManager<RestoredWalletPersister>>,
     WalletId,
 ) {
     let ctx = key_wallet::test_utils::TestWalletContext::new_random();
@@ -856,14 +832,13 @@ async fn manager_whose_scan_faults_locally() -> (
     wallet.downgrade_to_external_signable();
     let wallet_id = wallet.compute_wallet_id();
 
-    let manager = std::sync::Arc::new(crate::PlatformWalletManager::new(
-        std::sync::Arc::new(dash_sdk::Sdk::new_mock()),
-        std::sync::Arc::new(RestoredWalletPersister {
+    let manager = Arc::new(PlatformWalletManager::new(
+        Arc::new(dash_sdk::Sdk::new_mock()),
+        Arc::new(RestoredWalletPersister {
             wallet,
             managed: ctx.managed_wallet,
         }),
-        std::sync::Arc::new(RestoreEventHandler)
-            as std::sync::Arc<dyn crate::events::PlatformEventHandler>,
+        Arc::new(RestoreEventHandler) as Arc<dyn PlatformEventHandler>,
     ));
     manager
         .load_from_persistor()
@@ -880,7 +855,7 @@ async fn a_local_scan_fault_still_reports_an_identity_the_scan_had_already_folde
     let (manager, wallet_id) = manager_whose_scan_faults_locally().await;
 
     {
-        let persister = WalletPersister::new(wallet_id, std::sync::Arc::new(NoPlatformPersistence));
+        let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
         let mut wm = manager.wallet_manager.write().await;
         let info = wm.info_mut(&wallet_id);
         info.identity_manager

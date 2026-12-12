@@ -1,13 +1,7 @@
 use super::*;
+use crate::test_support::prelude::*;
 
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::Network;
-
-use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-};
-use crate::events::{EventHandler, PlatformEventHandler};
-use crate::PlatformWalletManager;
+use crate::events::EventHandler;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
@@ -39,7 +33,7 @@ impl EventHandler for NoopEventHandler {}
 impl PlatformEventHandler for NoopEventHandler {}
 
 fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let persister = Arc::new(NoopPersister);
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     Arc::new(PlatformWalletManager::new(sdk, persister, event_handler))

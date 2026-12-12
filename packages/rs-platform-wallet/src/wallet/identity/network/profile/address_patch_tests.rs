@@ -1,32 +1,26 @@
 use super::*;
-use crate::test_support::fixtures;
-use crate::{PaymentAddressUpdate, ProfileUpdate};
-use dpp::address_funds::PlatformAddress;
-use dpp::document::DocumentV0;
-use dpp::system_data_contracts::load_system_data_contract;
-use dpp::version::PlatformVersion;
+use crate::{test_support::prelude::*, PaymentAddressUpdate, ProfileUpdate};
+use dpp::{document::DocumentV0, system_data_contracts::load_system_data_contract};
 
-async fn wallet_on_network_with(dashpay: DataContract) -> crate::PlatformWallet {
+async fn wallet_on_network_with(dashpay: DataContract) -> PlatformWallet {
     let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch(SystemDataContract::Dashpay.id(), Some(dashpay))
         .await
         .unwrap();
-    let (wm, wallet_id, generation, _) = crate::test_support::funded_wallet_manager(
-        key_wallet::account::StandardAccountType::BIP44Account,
-    )
-    .await;
+    let (wm, wallet_id, generation, _) =
+        crate::test_support::funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let spv = Arc::new(crate::spv::SpvRuntime::new(
         wm.clone(),
         Arc::new(crate::events::PlatformEventManager::new(vec![])),
     ));
-    crate::PlatformWallet::new(
+    PlatformWallet::new(
         Arc::new(sdk),
         wallet_id,
         wm,
         generation,
         Arc::new(tokio::sync::Notify::new()),
-        Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        Arc::new(NoPlatformPersistence),
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
@@ -152,7 +146,7 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
         ..Default::default()
     });
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(key_wallet::Network::Testnet)
+        .with_network(Network::Testnet)
         .with_version(PlatformVersion::latest())
         .build()
         .unwrap();
@@ -163,12 +157,9 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
         )
         .await
         .unwrap();
-    let (wm, wallet_id, generation, _) = crate::test_support::funded_wallet_manager(
-        key_wallet::account::StandardAccountType::BIP44Account,
-    )
-    .await;
-    let persister: Arc<dyn crate::changeset::PlatformWalletPersistence> =
-        Arc::new(crate::wallet::persister::NoPlatformPersistence);
+    let (wm, wallet_id, generation, _) =
+        crate::test_support::funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let persister: Arc<dyn PlatformWalletPersistence> = Arc::new(NoPlatformPersistence);
     wm.write()
         .await
         .get_wallet_info_mut(&wallet_id)
@@ -178,14 +169,14 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
             fixtures::identity(owner, Default::default()),
             0,
             wallet_id,
-            &crate::wallet::persister::WalletPersister::new(wallet_id, persister.clone()),
+            &WalletPersister::new(wallet_id, persister.clone()),
         )
         .unwrap();
     let spv = Arc::new(crate::spv::SpvRuntime::new(
         wm.clone(),
         Arc::new(crate::events::PlatformEventManager::new(vec![])),
     ));
-    let wallet = crate::PlatformWallet::new(
+    let wallet = PlatformWallet::new(
         Arc::new(sdk),
         wallet_id,
         wm.clone(),
@@ -207,9 +198,9 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
 }
 
 async fn wallet_with_a_stored_profile_on_a_network_at(
-    platform_version: &'static dpp::version::PlatformVersion,
-    stored: std::collections::BTreeMap<String, Value>,
-) -> Arc<crate::PlatformWallet> {
+    platform_version: &'static PlatformVersion,
+    stored: BTreeMap<String, Value>,
+) -> Arc<PlatformWallet> {
     use super::super::signing_key::tests::wallet_with_signing_keys_on;
     use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
     use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
@@ -238,7 +229,7 @@ async fn wallet_with_a_stored_profile_on_a_network_at(
         ..Default::default()
     });
     let mut sdk: Sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(key_wallet::Network::Testnet)
+        .with_network(Network::Testnet)
         .with_version(platform_version)
         .build()
         .unwrap();
@@ -260,19 +251,15 @@ async fn wallet_with_a_stored_profile_on_a_network_at(
         )
         .await
         .unwrap();
-    wallet_with_signing_keys_on(
-        sdk,
-        Arc::new(crate::wallet::persister::NoPlatformPersistence),
-    )
-    .await
+    wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
 }
 
-fn profile_with_an_older_platform_address() -> std::collections::BTreeMap<String, Value> {
+fn profile_with_an_older_platform_address() -> BTreeMap<String, Value> {
     [
         ("displayName".to_string(), Value::Text("Alice".into())),
         (
             "platformPaymentAddress".to_string(),
-            Value::Bytes(dpp::address_funds::PlatformAddress::P2sh([1; 20]).to_bytes()),
+            Value::Bytes(PlatformAddress::P2sh([1; 20]).to_bytes()),
         ),
     ]
     .into()
@@ -413,7 +400,7 @@ fn should_read_the_post_quantum_platform_address_of_a_profile() {
         addresses
             .iter()
             .map(|(property, bytes)| (property.to_string(), Value::Bytes((*bytes).clone())))
-            .collect::<std::collections::BTreeMap<String, Value>>()
+            .collect::<BTreeMap<String, Value>>()
     };
 
     let only = cacheable_profile(&properties(&[(
@@ -451,7 +438,7 @@ fn should_read_the_post_quantum_platform_address_of_a_profile() {
 
 #[test]
 fn should_ignore_invalid_addresses_without_losing_profile() {
-    let profile = profile_from_properties(&std::collections::BTreeMap::from([
+    let profile = profile_from_properties(&BTreeMap::from([
         ("displayName".into(), Value::Text("Alice".into())),
         ("shieldedAddress".into(), Value::Bytes(vec![255; 43])),
         ("corePaymentAddress".into(), Value::Bytes(vec![255; 21])),
@@ -464,15 +451,11 @@ fn should_ignore_invalid_addresses_without_losing_profile() {
 #[cfg(feature = "shielded")]
 #[test]
 fn should_accept_external_addresses_with_nondefault_diversifiers() {
-    let keys = crate::wallet::shielded::OrchardKeySet::from_seed(
-        &[9; 64],
-        key_wallet::Network::Testnet,
-        7,
-    )
-    .unwrap();
+    let keys =
+        crate::wallet::shielded::OrchardKeySet::from_seed(&[9; 64], Network::Testnet, 7).unwrap();
     let raw = keys.address_at(19).to_raw_address_bytes();
     assert_ne!(raw, keys.default_address.to_raw_address_bytes());
-    let profile = profile_from_properties(&std::collections::BTreeMap::from([(
+    let profile = profile_from_properties(&BTreeMap::from([(
         "shieldedAddress".into(),
         Value::Bytes(raw.to_vec()),
     )]));

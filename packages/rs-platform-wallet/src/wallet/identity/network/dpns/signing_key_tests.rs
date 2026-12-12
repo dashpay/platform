@@ -1,19 +1,23 @@
-use super::super::key_selection::tests::{bound_key, identity, key, signature_refusal_of};
-use super::super::signing_key::tests::{wallet_with_identity_on, KeyFilter};
+use super::super::{
+    key_selection::tests::{bound_key, identity, key, signature_refusal_of},
+    signing_key::tests::{wallet_with_identity_on, KeyFilter},
+};
 use super::*;
-use dpp::consensus::signature::SignatureError;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
-use dpp::data_contract::DataContract;
-use dpp::data_contracts::SystemDataContract;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
-use dpp::identity::KeyType;
-use dpp::platform_value::Value;
-use dpp::system_data_contracts::load_system_data_contract;
-use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
-use std::assert_matches;
+use crate::test_support::prelude::*;
+use dpp::{
+    consensus::signature::SignatureError,
+    data_contract::{
+        accessors::v0::DataContractV0Getters,
+        serialized_version::DataContractInSerializationFormat, DataContract,
+    },
+    data_contracts::SystemDataContract,
+    identity::identity_public_key::{
+        accessors::v0::IdentityPublicKeySettersV0, contract_bounds::ContractBounds,
+    },
+    platform_value::Value,
+    system_data_contracts::load_system_data_contract,
+    version::TryFromPlatformVersioned,
+};
 
 #[test]
 fn should_ask_a_group_bound_key_only_for_the_memberships_platform_checks() {
@@ -70,10 +74,7 @@ fn should_register_with_a_key_that_covers_both_dpns_document_types() {
 }
 
 async fn sdk_storing_dpns(dpns: &DataContract) -> dash_sdk::Sdk {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     sdk.mock()
         .expect_fetch(dpns.id(), Some(dpns.clone()))
         .await
@@ -133,25 +134,19 @@ async fn should_refuse_an_explicit_registration_key_before_signing() {
     let error = register(bound_to_domain).await.unwrap_err();
     assert_matches!(
         signature_refusal_of(&error),
-        Some(SignatureError::ContractBoundedKeyOutOfBoundsError(_)),
-        "a key bound to `domain` cannot sign the `preorder` document: {error:?}"
+        Some(SignatureError::ContractBoundedKeyOutOfBoundsError(_))
     );
     let error = register(key(0, SecurityLevel::MASTER)).await.unwrap_err();
     assert_matches!(
         signature_refusal_of(&error),
         Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
             _
-        )),
-        "MASTER is refused on document writes: {error:?}"
+        ))
     );
     let mut hash160 = key(2, SecurityLevel::HIGH);
     hash160.set_key_type(KeyType::ECDSA_HASH160);
     let error = register(hash160).await.unwrap_err();
-    assert_matches!(
-        error,
-        dash_sdk::Error::DapiClientError(_),
-        "Platform verifies an ECDSA_HASH160 signature, so the request goes out: {error:?}"
-    );
+    assert_matches!(error, dash_sdk::Error::DapiClientError(_));
 }
 
 #[tokio::test]
@@ -177,18 +172,13 @@ async fn should_check_the_registration_key_against_the_contract_the_registration
         signature_refusal_of(&error),
         Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
             _
-        )),
-        "a HIGH key cannot sign a `domain` the stored contract requires CRITICAL for: \
-         {error:?}"
+        ))
     );
 }
 
 #[tokio::test]
 async fn should_class_a_failed_dpns_contract_read_as_not_sent() {
-    let sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let sdk = fixtures::latest_sdk();
     let wallet = wallet_with_identity_on(
         sdk,
         identity(vec![
@@ -211,11 +201,7 @@ async fn should_class_a_failed_dpns_contract_read_as_not_sent() {
         error.dispatched_source(),
         PlatformWalletError::InvalidIdentityData(_)
     );
-    assert_eq!(
-        error.payment_delivery(),
-        crate::PaymentDelivery::NotSent,
-        "{error:?}"
-    );
+    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
 }
 
 #[tokio::test]
@@ -238,7 +224,5 @@ async fn should_select_the_registration_key_by_the_contract_the_registration_sub
             &error,
             PlatformWalletError::NoUsableSigningKey { security_levels, .. }
                 if *security_levels
-                    == SecurityLevel::CRITICAL.document_signing_levels(),
-        "only a CRITICAL key can sign a `domain` the stored contract requires CRITICAL \
-         for: {error:?}");
+                    == SecurityLevel::CRITICAL.document_signing_levels());
 }

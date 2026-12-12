@@ -1,26 +1,17 @@
 #[cfg(feature = "shielded")]
 use crate::test_support::fixtures;
-use crate::test_support::noop_persistence;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
 
-use key_wallet::test_utils::TestWalletContext;
-use key_wallet::wallet::ManagedWalletInfo;
-use key_wallet::Wallet;
+use key_wallet::{test_utils::TestWalletContext, wallet::ManagedWalletInfo, Wallet};
 
-use crate::changeset::{
-    ClientStartState, ClientWalletStartState, IdentityManagerStartState, PersistenceError,
-    PlatformWalletPersistence, ShieldedSyncStartState,
+use crate::{
+    changeset::{ClientWalletStartState, IdentityManagerStartState, ShieldedSyncStartState},
+    test_support::NoopTestEventHandler,
+    wallet::{
+        identity::ManagedIdentity,
+        shielded::{store::PrivatePaymentEntry, PrivateContactPayment, ShieldedStore, SubwalletId},
+    },
 };
-use crate::events::PlatformEventHandler;
-use crate::test_support::NoopTestEventHandler;
-use crate::wallet::identity::ManagedIdentity;
-use crate::wallet::platform_wallet::WalletId;
-use crate::wallet::shielded::store::PrivatePaymentEntry;
-use crate::wallet::shielded::{PrivateContactPayment, ShieldedStore, SubwalletId};
-use crate::PlatformWalletManager;
-use dpp::identity::v0::IdentityV0;
-use dpp::prelude::Identifier;
 
 const SENDER: [u8; 32] = [0xB1; 32];
 const RECIPIENT: [u8; 32] = [0xA1; 32];
@@ -44,7 +35,7 @@ impl PlatformWalletPersistence for ShieldedTracePersister {
                 let mut identity_manager = IdentityManagerStartState::default();
                 if wallet_id == self.bound {
                     let sender = ManagedIdentity::new(
-                        dpp::identity::Identity::V0(IdentityV0 {
+                        Identity::V0(IdentityV0 {
                             id: Identifier::from(SENDER),
                             public_keys: BTreeMap::new(),
                             balance: 0,
@@ -98,7 +89,7 @@ fn manager() -> (
         ],
         bound: bound_id,
     };
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
@@ -191,7 +182,7 @@ async fn should_refuse_a_second_manager_configuring_a_live_store() {
     let path = dir.path().join("tree.sqlite");
     first.configure_shielded(&path).await.unwrap();
     match second.configure_shielded(&path).await {
-        Err(crate::error::PlatformWalletError::ShieldedStoreError(message)) => assert!(
+        Err(PlatformWalletError::ShieldedStoreError(message)) => assert!(
             message.contains("already open") && message.contains(&path.display().to_string()),
             "{message}"
         ),

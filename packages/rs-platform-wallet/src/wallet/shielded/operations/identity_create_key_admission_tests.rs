@@ -3,19 +3,19 @@
 //! proved, saved or sent, and a refusal gives the notes back.
 
 use super::*;
-use crate::test_support::fixtures;
-use crate::wallet::shielded::store::InMemoryShieldedStore;
-use crate::PaymentDelivery;
-use dash_sdk::platform::types::epoch::EpochQuery;
-use dash_sdk::platform::LimitQuery;
-use dash_sdk::query_types::ExtendedEpochInfos;
-use dash_sdk::SdkBuilder;
-use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
-use dpp::block::extended_epoch_info::ExtendedEpochInfo;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
-use dpp::util::ml_dsa_65;
-use dpp::version::LATEST_VERSION;
+use crate::{
+    test_support::prelude::*, wallet::shielded::store::InMemoryShieldedStore, PaymentDelivery,
+};
+use dash_sdk::{
+    platform::{types::epoch::EpochQuery, LimitQuery},
+    query_types::ExtendedEpochInfos,
+    SdkBuilder,
+};
+use dpp::{
+    block::extended_epoch_info::{v0::ExtendedEpochInfoV0, ExtendedEpochInfo},
+    util::ml_dsa_65,
+    version::LATEST_VERSION,
+};
 use grovedb_commitment_tree::ProvingKey;
 use simple_signer::signer::SimpleSigner;
 
@@ -111,7 +111,7 @@ async fn create(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Store,
     key: IdentityPublicKey,
-) -> Result<(Identifier, Identity), PlatformWalletError> {
+) -> WalletResult<(Identifier, Identity)> {
     let in_creation = IdentityPublicKeyInCreation::from(&key);
     create_with_pairs(sdk, store, vec![(key, in_creation)]).await
 }
@@ -120,7 +120,7 @@ async fn create_with_pairs(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Store,
     public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
-) -> Result<(Identifier, Identity), PlatformWalletError> {
+) -> WalletResult<(Identifier, Identity)> {
     let keys = fixtures::orchard_keys(&[0x42; 32], 0);
     identity_create_from_shielded_pool(
         sdk,
@@ -152,7 +152,7 @@ async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_i
     .await
     .unwrap_err();
 
-    std::assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+    assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
             if message.contains("protocol version"));
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
@@ -241,7 +241,7 @@ async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is
     .unwrap_err();
 
     for (refused, what) in [(duplicate, "used twice"), (mismatched, "differ")] {
-        std::assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+        assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
                 if message.contains(what));
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     }

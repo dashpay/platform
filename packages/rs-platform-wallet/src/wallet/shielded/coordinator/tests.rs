@@ -1,41 +1,42 @@
 use super::*;
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::identifier;
-use crate::wallet::persister::NoPlatformPersistence;
-use std::assert_matches;
-use std::time::Duration;
+use crate::test_support::prelude::*;
 
-use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletPersistence};
-use crate::wallet::shielded::activity::{
-    compute_activity_id, ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection,
+use crate::wallet::shielded::{
+    activity::{
+        compute_activity_id, ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection,
+    },
+    note_selection::compute_token_purchase_from_pool_fee,
+    operations::{
+        record_pending_private_document_create, record_pending_token_purchase,
+        settle_affected_state_spend, shielded_actions, PrivateDocumentPurpose,
+    },
+    prover::CachedOrchardProver,
+    store::{InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote},
+    sync::sync_notes_from_stream,
 };
-use crate::wallet::shielded::note_selection::compute_token_purchase_from_pool_fee;
-use crate::wallet::shielded::operations::{
-    record_pending_private_document_create, record_pending_token_purchase,
-    settle_affected_state_spend, shielded_actions, PrivateDocumentPurpose,
+use dash_sdk::platform::shielded::{
+    notes_sync::types::{DecryptedNote, ShieldedChunkBatch},
+    try_decrypt_note,
 };
-use crate::wallet::shielded::prover::CachedOrchardProver;
-use crate::wallet::shielded::store::{
-    InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote,
+use dpp::{
+    address_funds::OrchardAddress,
+    platform_value::Identifier,
+    serialization::PlatformSerializable,
+    shielded::{
+        builder::{
+            build_private_document_create_from_shielded_pool_transition,
+            build_token_purchase_from_shielded_pool_transition, ShieldedFeePayer, SpendableNote,
+        },
+        compute_private_document_create_from_shielded_pool_fee, SerializedAction,
+    },
+    state_transition::{
+        shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0,
+        shielded_transfer_transition::v0::ShieldedTransferTransitionV0,
+        token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0,
+        StateTransition,
+    },
+    tokens::calculate_token_id,
 };
-use crate::wallet::shielded::sync::sync_notes_from_stream;
-use dash_sdk::platform::shielded::notes_sync::types::{DecryptedNote, ShieldedChunkBatch};
-use dash_sdk::platform::shielded::try_decrypt_note;
-use dpp::address_funds::OrchardAddress;
-use dpp::platform_value::BinaryData;
-use dpp::platform_value::Identifier;
-use dpp::serialization::PlatformSerializable;
-use dpp::shielded::builder::{
-    build_private_document_create_from_shielded_pool_transition,
-    build_token_purchase_from_shielded_pool_transition, ShieldedFeePayer, SpendableNote,
-};
-use dpp::shielded::{compute_private_document_create_from_shielded_pool_fee, SerializedAction};
-use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
-use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
-use dpp::state_transition::token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0;
-use dpp::state_transition::StateTransition;
-use dpp::tokens::calculate_token_id;
-use dpp::version::PlatformVersion;
 use drive_proof_verifier::types::ShieldedEncryptedNote;
 use grovedb_commitment_tree::{
     DashMemo, Domain, ExtractedNoteCommitment, Note, NoteValue, Nullifier, OrchardDomain,
@@ -231,8 +232,8 @@ async fn should_require_scoped_acknowledgement_and_preserve_unknown_recovery_acr
     let path = coordinator.db_path.clone();
     drop(coordinator);
     let restarted = NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        dashcore::Network::Testnet,
+        fixtures::mock_sdk(),
+        Network::Testnet,
         path.clone(),
         fixtures::open_store(&path),
     );
@@ -368,8 +369,8 @@ async fn should_surface_damaged_signed_recovery_and_allow_explicit_unknown_witho
     let path = coordinator.db_path.clone();
     drop(coordinator);
     let restarted = NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        dashcore::Network::Testnet,
+        fixtures::mock_sdk(),
+        Network::Testnet,
         path.clone(),
         fixtures::open_store(&path),
     );
@@ -441,12 +442,8 @@ async fn should_reject_unobservable_identity_debit_keys_after_restart() {
     let path = coordinator.db_path.clone();
     drop(coordinator);
     let store = fixtures::open_store(&path);
-    let restarted = NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        dashcore::Network::Testnet,
-        path,
-        store,
-    );
+    let restarted =
+        NetworkShieldedCoordinator::new(fixtures::mock_sdk(), Network::Testnet, path, store);
     let persister = WalletPersister::new(id.wallet_id, Arc::new(NoPlatformPersistence));
     let wrong_keys = fixtures::orchard_keys(&[0x99; 64], 0).viewing_keys();
     assert_matches!(
@@ -1139,7 +1136,7 @@ async fn coordinator_with_one_wallet_on(
     let db_path = dir.join("tree.sqlite");
     let store = fixtures::open_store(&db_path);
     let coordinator =
-        NetworkShieldedCoordinator::new(Arc::new(sdk), dashcore::Network::Testnet, db_path, store);
+        NetworkShieldedCoordinator::new(Arc::new(sdk), Network::Testnet, db_path, store);
 
     let wallet_id: WalletId = [0x11; 32];
     let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
@@ -1748,7 +1745,7 @@ async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
         .await
         .unwrap();
     let coordinator =
-        NetworkShieldedCoordinator::new(Arc::new(sdk), dashcore::Network::Testnet, db_path, store);
+        NetworkShieldedCoordinator::new(Arc::new(sdk), Network::Testnet, db_path, store);
     let wallet_id: WalletId = [0x11; 32];
     let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
@@ -3026,12 +3023,8 @@ async fn should_reject_omitting_guarded_account_including_after_restart() {
     let path = coordinator.db_path.clone();
     drop(coordinator);
     let store = fixtures::open_store(&path);
-    let restarted = NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        dashcore::Network::Testnet,
-        path,
-        store,
-    );
+    let restarted =
+        NetworkShieldedCoordinator::new(fixtures::mock_sdk(), Network::Testnet, path, store);
     assert!(restarted
         .register_wallet(wallet_id, registration, persister)
         .await
@@ -3545,7 +3538,7 @@ async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_se
     let db_path = dir.join("tree.sqlite");
     let coordinator = NetworkShieldedCoordinator::new(
         Arc::new(sdk.clone()),
-        dashcore::Network::Testnet,
+        Network::Testnet,
         db_path.clone(),
         fixtures::open_store(&db_path),
     );
@@ -3733,8 +3726,8 @@ async fn should_release_a_reopened_heightless_reservation_only_once_the_pool_rea
             .unwrap();
     }
     let coordinator = NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        dashcore::Network::Testnet,
+        fixtures::mock_sdk(),
+        Network::Testnet,
         db_path.clone(),
         fixtures::open_store(&db_path),
     );

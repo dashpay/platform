@@ -1,32 +1,32 @@
-use crate::test_support::fixtures;
+use crate::test_support::prelude::*;
 use dashcore::sml::quorum_validation_error::QuorumValidationError;
-use std::assert_matches;
-use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::{
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    sync::Mutex,
+};
 
 use dash_spv::error::{NetworkError, SpvError};
-use dashcore::bls_sig_utils::BLSPublicKey;
-use dashcore::sml::masternode_list::MasternodeList;
-use dashcore::sml::masternode_list_entry::{
-    EntryMasternodeType, MasternodeListEntry, MasternodeNetInfo,
+use dashcore::{
+    bls_sig_utils::BLSPublicKey,
+    sml::{
+        masternode_list::MasternodeList,
+        masternode_list_entry::{EntryMasternodeType, MasternodeListEntry, MasternodeNetInfo},
+    },
+    BlockHash, ProTxHash, PubkeyHash,
 };
-use dashcore::{BlockHash, Network, ProTxHash, PubkeyHash};
-use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
 use super::{
     classify_spv_send_error, is_synced_to_tip, quorum_lookup_key, SpvRuntime,
     MASTERNODE_LIST_TIP_LAG,
 };
-use crate::broadcaster::BroadcastError;
-use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler, PlatformEventManager};
-use crate::masternode::live_provider_key_candidates_blocking;
-use crate::test_support::{sync_test_platform_wallet, test_platform_wallet_manager};
-use crate::wallet::platform_wallet::PlatformWalletInfo;
-use crate::wallet::provider_key_at_index::ProviderKeyKind;
+use crate::{
+    broadcaster::BroadcastError,
+    events::{EventHandler, PlatformEventManager},
+    masternode::live_provider_key_candidates_blocking,
+    test_support::{sync_test_platform_wallet, test_platform_wallet_manager},
+    wallet::provider_key_at_index::ProviderKeyKind,
+};
 use dash_spv::{BlockHeadersProgress, ClientConfig, MasternodesProgress, SyncProgress, SyncState};
 
 fn unstarted_runtime() -> SpvRuntime {
@@ -89,11 +89,7 @@ async fn should_refuse_a_start_while_a_stop_is_joining_the_run_loop() {
 
     let result = runtime.start(ClientConfig::testnet()).await;
 
-    assert_matches!(
-        result,
-        Err(PlatformWalletError::SpvError(_)),
-        "a start during a stop must fail, got {result:?}"
-    );
+    assert_matches!(result, Err(PlatformWalletError::SpvError(_)));
     assert!(!runtime.is_started());
 
     release_tx
@@ -204,11 +200,11 @@ async fn should_track_shutdown_after_stop_caller_is_cancelled() {
     assert!(retry.is_err());
 }
 
-fn is_retryable(result: &Result<(), PlatformWalletError>) -> bool {
+fn is_retryable(result: &WalletResult<()>) -> bool {
     matches!(result, Err(PlatformWalletError::ShutdownIncomplete(_)))
 }
 
-fn needs_restart(result: &Result<(), PlatformWalletError>) -> bool {
+fn needs_restart(result: &WalletResult<()>) -> bool {
     matches!(
         result,
         Err(PlatformWalletError::SpvProcessRestartRequired(_))
@@ -383,11 +379,7 @@ async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
     let missing = runtime
         .get_quorum_public_key(6, unknown_hash, QUORUM_FIXTURE_HEIGHT)
         .await;
-    assert_matches!(
-        missing,
-        Err(PlatformWalletError::SpvError(_)),
-        "a quorum dash-spv does not hold is not found, got {missing:?}"
-    );
+    assert_matches!(missing, Err(PlatformWalletError::SpvError(_)));
 
     hold_quorum(
         &runtime,
@@ -397,11 +389,7 @@ async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
     let invalid = runtime
         .get_quorum_public_key(6, QUORUM_FIXTURE_PLATFORM_HASH, QUORUM_FIXTURE_HEIGHT)
         .await;
-    assert_matches!(
-        invalid,
-        Err(PlatformWalletError::SpvError(_)),
-        "an Invalid quorum is not found, got {invalid:?}"
-    );
+    assert_matches!(invalid, Err(PlatformWalletError::SpvError(_)));
 }
 
 #[tokio::test]
@@ -490,9 +478,7 @@ fn offline_config(storage: &tempfile::TempDir) -> ClientConfig {
 
 #[tokio::test]
 async fn should_publish_the_run_loop_before_a_concurrent_stop_can_run() {
-    type StopFuture = std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<(), PlatformWalletError>> + Send>,
-    >;
+    type StopFuture = std::pin::Pin<Box<dyn std::future::Future<Output = WalletResult<()>> + Send>>;
 
     let storage = tempfile::tempdir().unwrap();
     let runtime = Arc::new(unstarted_runtime());
@@ -1002,11 +988,7 @@ async fn broadcast_and_wait_on_unstarted_client_is_never_sent() {
     let result = runtime
         .broadcast_transaction_and_wait(&dummy_tx(), None)
         .await;
-    assert_matches!(
-        result,
-        Err(BroadcastError::Rejected { .. }),
-        "unstarted client must classify never-sent on the acceptance path, got {result:?}"
-    );
+    assert_matches!(result, Err(BroadcastError::Rejected { .. }));
 }
 
 #[tokio::test]
@@ -1028,22 +1010,14 @@ async fn should_drop_a_gated_read_while_the_runtime_does_not_follow_the_chain() 
 async fn should_have_no_current_masternode_list_while_not_following_the_chain() {
     let read = unstarted_runtime().current_masternode_list().await;
 
-    assert_matches!(
-        read,
-        Err(PlatformWalletError::MasternodeListUnavailable),
-        "expected MasternodeListUnavailable, got {read:?}"
-    );
+    assert_matches!(read, Err(PlatformWalletError::MasternodeListUnavailable));
 }
 
 #[test]
 fn should_have_no_current_masternode_list_through_the_blocking_read_while_not_running() {
     let read = unstarted_runtime().current_masternode_list_summaries_blocking();
 
-    assert_matches!(
-        read,
-        Err(PlatformWalletError::MasternodeListUnavailable),
-        "expected MasternodeListUnavailable, got {read:?}"
-    );
+    assert_matches!(read, Err(PlatformWalletError::MasternodeListUnavailable));
 }
 
 async fn hold_restored_list(runtime: &SpvRuntime) -> [u8; 32] {
@@ -1108,11 +1082,7 @@ fn should_refuse_a_list_restored_from_disk_while_sync_catches_up() {
     );
 
     let read = runtime.current_masternode_list_summaries_blocking();
-    assert_matches!(
-        read,
-        Err(PlatformWalletError::MasternodeListUnavailable),
-        "expected MasternodeListUnavailable, got {read:?}"
-    );
+    assert_matches!(read, Err(PlatformWalletError::MasternodeListUnavailable));
     for kind in [ProviderKeyKind::Operator, ProviderKeyKind::Voting] {
         let candidates = live_provider_key_candidates_blocking(&wallet, &runtime, kind, 3);
         assert_matches!(
@@ -1147,11 +1117,7 @@ fn should_not_take_key_references_from_a_list_restored_from_disk() {
 #[test]
 fn not_connected_classifies_never_sent_on_acceptance_path() {
     let result = classify_spv_send_error(SpvError::Network(NetworkError::NotConnected));
-    assert_matches!(
-        result,
-        BroadcastError::Rejected { .. },
-        "NotConnected must classify never-sent on the acceptance path, got {result:?}"
-    );
+    assert_matches!(result, BroadcastError::Rejected { .. });
 }
 
 #[tokio::test(start_paused = true)]
@@ -1319,11 +1285,7 @@ fn other_acceptance_path_errors_classify_maybe_sent() {
         SpvError::Config("bad config".to_string()),
     ] {
         let result = classify_spv_send_error(error);
-        assert_matches!(
-            result,
-            BroadcastError::MaybeSent { .. },
-            "non-NotConnected errors must stay MaybeSent, got {result:?}"
-        );
+        assert_matches!(result, BroadcastError::MaybeSent { .. });
     }
 }
 

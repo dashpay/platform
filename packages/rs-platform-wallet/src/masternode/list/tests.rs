@@ -1,8 +1,9 @@
 use super::test_support::{evonode, evonode_entry, ip, masternode, masternode_entry};
 use super::*;
-use dashcore::bls_sig_utils::BLSPublicKey;
-use dashcore::sml::masternode_list_entry::MasternodeNetInfo;
-use dashcore::{BlockHash, PlatformNodeId, ProTxHash, PubkeyHash};
+use dashcore::{
+    bls_sig_utils::BLSPublicKey, sml::masternode_list_entry::MasternodeNetInfo, BlockHash,
+    PlatformNodeId, ProTxHash, PubkeyHash,
+};
 use std::net::{Ipv4Addr, SocketAddrV4};
 
 #[test]
@@ -186,7 +187,7 @@ fn should_read_a_socket_address_only_from_a_well_formed_ip_service_entry() {
         },
         NetInfoEntry::Invalid,
     ] {
-        assert_eq!(socket_address(&entry), None, "{entry:?}");
+        assert_eq!(socket_address(&entry), None);
     }
 }
 

@@ -349,13 +349,11 @@ fn should_keep_an_unknown_journal_anchor_height_as_none_across_its_bytes() {
         let height_at = 1 + 4 + 32 + 32;
         assert_eq!(
             bytes[height_at..height_at + 8],
-            anchor_height.unwrap_or(u64::MAX).to_le_bytes(),
-            "{anchor_height:?}"
+            anchor_height.unwrap_or(u64::MAX).to_le_bytes()
         );
         assert_eq!(
             PrivatePaymentRecord::from_bytes(&bytes),
-            Some(record(anchor_height)),
-            "{anchor_height:?}"
+            Some(record(anchor_height))
         );
     }
 }
@@ -386,8 +384,7 @@ fn should_keep_a_journal_record_s_entry_hash_and_position_across_its_bytes() {
         let bytes = record(entry_hash, store_position).to_bytes().unwrap();
         assert_eq!(
             PrivatePaymentRecord::from_bytes(&bytes),
-            Some(record(entry_hash, store_position)),
-            "{entry_hash:?} {store_position:?}"
+            Some(record(entry_hash, store_position))
         );
         let mut longer = bytes;
         longer.push(0);

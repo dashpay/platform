@@ -1,27 +1,18 @@
-use super::super::decision_proposal::tests::proposals_sdk;
-use super::super::signing_key::tests::{
-    assert_sent_once_with_the_next_key, available, lock_checking_signer, wallet_with_signing_keys,
-    wallet_with_signing_keys_on, MismatchedStoredKeys,
+use super::super::{
+    decision_proposal::tests::proposals_sdk,
+    signing_key::tests::{
+        assert_sent_once_with_the_next_key, available, lock_checking_signer,
+        wallet_with_signing_keys, wallet_with_signing_keys_on, MismatchedStoredKeys,
+    },
 };
 use super::*;
-use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
-use crate::test_support::fixtures::identifier;
-use crate::wallet::persister::NoPlatformPersistence;
-use crate::PaymentDelivery;
-use crate::PlatformWallet;
+use crate::{error::SIGNER_KEY_UNAVAILABLE_PREFIX, test_support::prelude::*, PaymentDelivery};
 use async_trait::async_trait;
 use dash_sdk::query_types::IdentityContractNonceFetcher;
-use dpp::address_funds::AddressWitness;
-use dpp::data_contract::factory::DataContractFactory;
-use dpp::document::DocumentV0;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::Identity;
-use dpp::platform_value::platform_value;
-use dpp::platform_value::BinaryData;
-use dpp::version::PlatformVersion;
-use dpp::ProtocolError;
-use std::assert_matches;
+use dpp::{
+    address_funds::AddressWitness, data_contract::factory::DataContractFactory,
+    document::DocumentV0, platform_value::platform_value, ProtocolError,
+};
 
 fn owner() -> Identifier {
     Identifier::default()
@@ -749,11 +740,7 @@ async fn should_refuse_a_disabled_explicit_document_key_as_not_sent() {
         )
         .await
         .unwrap_err();
-    assert_eq!(
-        error.payment_delivery(),
-        PaymentDelivery::NotSent,
-        "{error:?}"
-    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     let expected = ConsensusError::from(SignatureError::PublicKeyIsDisabledError(
         PublicKeyIsDisabledError::new(1),
     ));
@@ -782,11 +769,7 @@ async fn should_refuse_an_explicit_document_key_missing_from_the_identity_as_not
         )
         .await
         .unwrap_err();
-    assert_eq!(
-        error.payment_delivery(),
-        PaymentDelivery::NotSent,
-        "{error:?}"
-    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
             if message.contains("Signing key 99 not found"));
 }
@@ -817,11 +800,7 @@ async fn should_refuse_an_erase_of_a_document_type_the_contract_lacks_as_not_sen
 
     assert_matches!(error.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
             if message.contains("Document type \"missing\" not found"));
-    assert_eq!(
-        error.payment_delivery(),
-        PaymentDelivery::NotSent,
-        "{error:?}"
-    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert!(signer.0.lock().unwrap().is_empty());
 }
 
@@ -873,13 +852,13 @@ fn should_take_the_creation_time_out_of_the_values() {
             if message.contains("must be a number of milliseconds"));
 }
 
-use super::super::key_selection::tests::{bound_key, identity, key};
-use super::super::signing_key::tests::KeyFilter;
-use dpp::identity::identity_public_key::accessors::v0::{
-    IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+use super::super::{
+    key_selection::tests::{bound_key, identity, key},
+    signing_key::tests::KeyFilter,
 };
-use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
-use dpp::identity::KeyType;
+use dpp::identity::identity_public_key::{
+    accessors::v0::IdentityPublicKeySettersV0, contract_bounds::ContractBounds,
+};
 
 const CONTRACT: [u8; 32] = [0xDA; 32];
 

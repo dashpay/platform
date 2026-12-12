@@ -32,17 +32,9 @@ pub struct AssetLockManager<B: TransactionBroadcaster + ?Sized> {
 
 #[derive(Default)]
 pub(super) struct AssetLockOperations {
-    /// Serializes the funding-index-critical section of
-    /// [`AssetLockManager::broadcast_funded_asset_lock`] — build (index allocation + in-memory
-    /// mark-used) through the address-pool persist/flush. Without it, two concurrent builds can
-    /// interleave so that the FIRST build's pool snapshot (collected before the second build marked
-    /// its index) is persisted LAST, rolling the durable snapshot back to a state where the second
-    /// index reads unused — after a restart the next invitation re-selects that index and
-    /// re-exports the same bearer voucher key. A dedicated mutex (never held while awaiting
-    /// `wallet_manager`'s lock from outside this section, and never acquired by code that already
-    /// holds it) avoids the self-deadlock a `wallet_manager.write()` guard would cause across the
-    /// build→persist span. Deliberately NOT held across the broadcast/proof-wait — only the
-    /// snapshot ordering needs serialization.
+    /// Serialize funding index allocation through pool persistence. Reordered snapshots could
+    /// reuse an exported voucher key after restart. Take before the manager lock; release before
+    /// broadcast or proof waits.
     pub(super) build_persist_serial: tokio::sync::Mutex<()>,
     pub(super) resume_dispatch_claims: std::sync::Mutex<BTreeMap<OutPoint, usize>>,
     pub(super) drain_operations:

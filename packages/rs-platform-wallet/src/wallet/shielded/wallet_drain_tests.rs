@@ -2,52 +2,47 @@
 //! status over a recording persistence backend. The Type18 network path is
 //! covered at the manager level in `fund_from_asset_lock.rs`.
 
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
-use std::assert_matches;
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-
-use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
-use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
-use dashcore::{Network, OutPoint, ScriptBuf, Transaction, TxOut};
-use dpp::address_funds::PlatformAddress;
-use dpp::consensus::basic::BasicError;
-use dpp::consensus::ConsensusError;
-use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::prelude::AssetLockProof;
-use dpp::version::PlatformVersion;
-use key_wallet::account::StandardAccountType;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::wallet::managed_wallet_info::asset_lock_builder::{
-    AssetLockFundingAccount, AssetLockFundingType,
+use crate::test_support::prelude::*;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
 };
-use key_wallet::wallet::ManagedWalletInfo;
-use key_wallet::Wallet;
+
+use dashcore::{
+    blockdata::transaction::special_transaction::{
+        asset_lock::AssetLockPayload, TransactionPayload,
+    },
+    OutPoint, ScriptBuf, Transaction, TxOut,
+};
+use dpp::{
+    consensus::{basic::BasicError, ConsensusError},
+    identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof,
+    prelude::AssetLockProof,
+};
+use key_wallet::{
+    wallet::{
+        managed_wallet_info::asset_lock_builder::{AssetLockFundingAccount, AssetLockFundingType},
+        ManagedWalletInfo,
+    },
+    Wallet,
+};
 use tokio::sync::Notify;
 
-use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
-use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::{
-    AssetLockEntry, ClientStartState, ClientWalletStartState, PersistenceCapabilities,
-    PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+use crate::{
+    broadcast_outcome::test_sdks::cold_sdk_refusing_connections,
+    broadcaster::SpvBroadcaster,
+    changeset::{AssetLockEntry, ClientWalletStartState},
+    error::PaymentDelivery,
+    events::PlatformEventManager,
+    spv::SpvRuntime,
+    test_support::{cold_mock_sdk_on_network_at, pinned_mock_sdk_on_network_at, WalletSigner},
+    wallet::asset_lock::{
+        tracked::{AssetLockStatus, TrackedAssetLock},
+        AssetLockFunding, AssetLockOperationContext, AssetLockOperationState,
+    },
 };
-use crate::error::{PaymentDelivery, PlatformWalletError};
-use crate::events::PlatformEventManager;
-use crate::spv::SpvRuntime;
-use crate::test_support::{
-    cold_mock_sdk_on_network_at, funded_wallet_manager, pinned_mock_sdk_on_network_at, WalletSigner,
-};
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::asset_lock::{
-    AssetLockFunding, AssetLockOperationContext, AssetLockOperationState,
-};
-use crate::wallet::PlatformWallet;
 
-use super::keys::AccountViewingKeys;
-use super::NetworkShieldedCoordinator;
+use super::{keys::AccountViewingKeys, NetworkShieldedCoordinator};
 
 const OPERATION_ID: [u8; 16] = [0x33; 16];
 
@@ -184,7 +179,7 @@ impl PlatformWalletPersistence for RecoveryPersistence {
             .map(|(tx, lock)| {
                 TransactionRecord::new(
                     tx.clone(),
-                    key_wallet::account::AccountType::Standard {
+                    AccountType::Standard {
                         index: ChildIndex::ZERO,
                         standard_account_type: StandardAccountType::BIP44Account,
                     },
@@ -299,7 +294,7 @@ impl crate::broadcaster::SpvChannel for InstantSendingSpv {
     async fn broadcast_and_wait(
         &self,
         transaction: &Transaction,
-        _timeout: Option<std::time::Duration>,
+        _timeout: Option<Duration>,
     ) -> Result<dash_spv::BroadcastResult, crate::broadcaster::BroadcastError> {
         let lock = dashcore::ephemerealdata::instant_lock::InstantLock {
             txid: transaction.txid(),
@@ -314,7 +309,7 @@ impl crate::broadcaster::SpvChannel for InstantSendingSpv {
         Ok(dash_spv::BroadcastResult::Accepted { relayed_by: 1 })
     }
 
-    async fn wait_until_ready(&self, _timeout: std::time::Duration) -> bool {
+    async fn wait_until_ready(&self, _timeout: Duration) -> bool {
         true
     }
 }
@@ -365,8 +360,7 @@ async fn signed_wallet_fixture_on(
     TestDirectory,
     WalletSigner,
 ) {
-    let (manager, id, generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (manager, id, generation, signer) = fixtures::funded_bip44().await;
     let (stored_wallet, info) = {
         let manager = manager.read().await;
         let (wallet, info) = manager.get_wallet_and_info(&id).unwrap();
@@ -478,7 +472,7 @@ async fn should_release_registration_after_returned_prebuild_load_failure() {
     lock.operation_id = None;
     let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
     let coordinator = Arc::new(coordinator);
-    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let operation = Arc::new(AssetLockOperationContext::new([0x78; 16]));
     for failed_load in [true, false] {
@@ -530,7 +524,7 @@ async fn should_release_cancelled_drain_waiting_for_the_shield_guard() {
     lock.operation_id = None;
     let (wallet, _, coordinator, _dir) = wallet_fixture(&lock, keys).await;
     let coordinator = Arc::new(coordinator);
-    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let operation = Arc::new(AssetLockOperationContext::new([0x77; 16]));
     let blocker = wallet.shielded().funding.lock().await;
@@ -591,7 +585,7 @@ async fn should_refuse_drain_without_viewing_keys_before_core_funding() {
         let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys.clone()).await;
         *wallet.shielded().keys.write().await = empty_binding.then(BTreeMap::new);
         let coordinator = Arc::new(coordinator);
-        let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+        let (_, _, _, signer) = fixtures::funded_bip44().await;
         let prover: &'static super::prover::CachedOrchardProver =
             &super::prover::CachedOrchardProver;
         let operation = Arc::new(AssetLockOperationContext::new([0x97; 16]));
@@ -797,7 +791,7 @@ async fn should_refuse_drain_on_a_buffered_persistence_backend() {
     let (wallet, persistence, _, _dir) = wallet_fixture(&lock, keys).await;
     persistence.commits_inline.store(false, Ordering::SeqCst);
 
-    fn refused<T: std::fmt::Debug>(result: Result<T, PlatformWalletError>) {
+    fn refused<T: std::fmt::Debug>(result: WalletResult<T>) {
         match result {
             Err(PlatformWalletError::Persistence(message)) => {
                 assert!(message.contains("commits each store inline"), "{message}");
@@ -823,7 +817,7 @@ async fn should_refuse_drain_on_a_buffered_persistence_backend() {
         .register_wallet_drain_operation(fresh.clone());
     refused(wallet.asset_locks().begin_wallet_drain(&fresh).await);
     assert!(fresh.snapshot().out_point.is_none());
-    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
     refused(
         wallet
             .asset_locks()
@@ -1021,7 +1015,7 @@ async fn should_name_no_held_lock_when_a_resumed_shield_fails_to_prove() {
             .contains("simulated Orchard proving failure"),
         "the call failed at proving: {error}"
     );
-    assert_eq!(error.held_asset_lock(), None, "{error}");
+    assert_eq!(error.held_asset_lock(), None);
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     assert_eq!(
         persistence.committed_status(&lock.out_point),
@@ -1218,8 +1212,7 @@ async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock_when
         error.dispatched_source(),
         PlatformWalletError::Sdk(
             dash_sdk::Error::DapiClientError(_) | dash_sdk::Error::NoAvailableAddressesToRetry(_)
-        ),
-        "the probe's transport failure: {error:?}"
+        )
     );
 }
 
@@ -1303,12 +1296,7 @@ async fn should_build_the_shield_lock_for_a_post_quantum_surplus_output_from_an_
 
 async fn resume_built_shield_lock_on_a_network_at(
     network: u32,
-) -> (
-    Result<(), PlatformWalletError>,
-    bool,
-    AssetLockStatus,
-    AssetLockStatus,
-) {
+) -> (WalletResult<()>, bool, AssetLockStatus, AssetLockStatus) {
     let (mut lock, keys) = drain_lock_fixture();
     lock.operation_id = None;
     lock.status = AssetLockStatus::Built;
@@ -1527,7 +1515,7 @@ async fn should_refuse_a_generic_resume_to_a_recipient_other_than_the_recorded_o
     lock.shielded_recipient = Some(recorded.to_raw_bytes());
     let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
     let coordinator = Arc::new(coordinator);
-    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
 
     let error = wallet
@@ -1554,8 +1542,7 @@ async fn should_refuse_a_generic_resume_to_a_recipient_other_than_the_recorded_o
                 out_point,
                 recorded: r,
                 requested: q,
-            } if *out_point == lock.out_point && *r == recorded.to_raw_bytes() && *q == other.to_raw_bytes(),
-        "{error}");
+            } if *out_point == lock.out_point && *r == recorded.to_raw_bytes() && *q == other.to_raw_bytes());
     assert_eq!(error.held_asset_lock(), None);
     assert!(persistence.staged.lock().unwrap().is_empty());
     assert_eq!(
@@ -1576,7 +1563,7 @@ async fn should_refuse_a_repeated_uuid_drain_to_a_recipient_other_than_the_recor
     lock.shielded_recipient = Some(recorded.to_raw_bytes());
     let (wallet, persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
     let coordinator = Arc::new(coordinator);
-    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
     let operation = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
 
@@ -1601,8 +1588,7 @@ async fn should_refuse_a_repeated_uuid_drain_to_a_recipient_other_than_the_recor
         .unwrap_err();
     assert_matches!(
         error.dispatched_source(),
-        PlatformWalletError::AssetLockRecipientMismatch { .. },
-        "{error}"
+        PlatformWalletError::AssetLockRecipientMismatch { .. }
     );
     assert_eq!(error.held_asset_lock(), None);
     let snapshot = operation.snapshot();
@@ -1631,7 +1617,7 @@ async fn should_accept_the_callers_recipient_for_a_legacy_row_without_one() {
     let recipient = crate::test_support::orchard_address_fixture(0x55);
     let (wallet, _persistence, coordinator, _dir) = wallet_fixture(&lock, keys).await;
     let coordinator = Arc::new(coordinator);
-    let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (_, _, _, signer) = fixtures::funded_bip44().await;
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
 
     let error = wallet
@@ -1647,16 +1633,12 @@ async fn should_accept_the_callers_recipient_for_a_legacy_row_without_one() {
             None,
             0,
             None,
-            Some(std::time::Duration::from_millis(10)),
+            Some(Duration::from_millis(10)),
             None,
         )
         .await
         .unwrap_err();
-    assert_matches!(
-        error,
-        PlatformWalletError::AssetLockTransaction(_),
-        "a legacy row must not refuse the caller's recipient: {error}"
-    );
+    assert_matches!(error, PlatformWalletError::AssetLockTransaction(_));
 }
 
 #[tokio::test]
@@ -1933,11 +1915,7 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
         .shielded_wallet_drain_preview(0, dummy_outputs)
         .await
         .map(|_| ());
-    assert_matches!(
-        preview,
-        Err(PlatformWalletError::ShieldedBuildError(_)),
-        "the preview quotes no fee for it: {preview:?}"
-    );
+    assert_matches!(preview, Err(PlatformWalletError::ShieldedBuildError(_)));
     wallet
         .shielded_wallet_drain_preview(0, dummy_outputs - 1)
         .await

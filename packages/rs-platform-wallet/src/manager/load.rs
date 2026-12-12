@@ -220,23 +220,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             load_locks.extend(platform_info.lock_known_masternode_collaterals(
                 &self.tracked_masternodes_service().known_collaterals(),
             ));
-            // A restored outbound-account marker says the contact's external
-            // account was built from its current xpub, which suppresses the
-            // startup rebuild. It must not vouch for a pool the host kept
-            // across a rotation: the host replaces the account's xpub but may
-            // keep the old pool's addresses, and `send_payment` hands out a
-            // pooled address before deriving a new one. So any external pool
-            // holding an address its current xpub does not derive loses its
-            // contact's marker, and the first contact sweep rebuilds it from
-            // the current xpub, as every cold start did before the marker
-            // was persisted (dashpay/platform#4302 review).
-            //
-            // A backend that cannot keep markers durably never had one written
-            // by this process, and one it hands back may name an account it
-            // did not keep: none is trusted, so the sweep rebuilds each
-            // outbound account once, as before the marker was persisted. Its
-            // pools are then not validated at all: no result could keep a
-            // marker that is cleared regardless.
+            // A marker suppresses the startup rebuild. Discard it if any pooled address is not
+            // derived from the current xpub: rotation can leave a stale pool. Backends without
+            // durable marker support always rebuild; skip their pool validation
+            // (dashpay/platform#4302).
             if crate::changeset::persists_outbound_account_markers(&*self.persister) {
                 let distrusted =
                     distrust_markers_of_foreign_external_pools(&wallet, &mut platform_info);
@@ -274,68 +261,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 break 'load;
             }
 
-            // Insert into `wallet_manager` first so we have a wallet handle
-            // to build the `PlatformWallet` against. Track success in
-            // `inserted_in_manager` so the batch-rollback at the bottom can
-            // unwind on any later-iteration failure.
+            // Lock cursors before the manager, skip existing registrations and roll back only
+            // this load's inserts. Seed the cursor before publication so a new SPV commit cannot
+            // be overwritten. A predecessor's durable cursor wins; a lower loaded height must be
+            // stored as a reset in its epoch alongside the backfill record.
             //
-            // Idempotent: a client re-activates its per-network manager on
-            // every SDK emission (network switch, devnet reconfigure, or a
-            // plain StateFlow re-emission), which re-runs this loader against
-            // a manager that already holds the wallet. Re-inserting would
-            // surface `WalletExists`, and with no manager-reset path across
-            // the FFI boundary that error crashes the app on the main thread.
-            // A wallet already present was fully hydrated (manager +
-            // `self.wallets`) by the earlier call, so skip it. Deliberately
-            // do NOT record it in `inserted_in_manager`, so this call's
-            // rollback only unwinds inserts this call actually made.
-            //
-            // The existence check and the insert share one write-lock scope
-            // so a concurrent loader can't slip between them (TOCTOU).
-            //
-            // The durable cursor is seeded in that same scope, under the
-            // cursor lock taken first (its order: cursor lock, then manager).
-            // The insert makes the wallet visible to the scanner and the
-            // event adapter; seeding after it would let an adapter commit or
-            // a reconcile record a newer durable height first, and the seed
-            // would then overwrite it with the stale loaded one. An entry a
-            // removed same-id predecessor left behind is what the host holds
-            // now — a commit of its may have been accepted after the start
-            // state was read — so it wins over the loaded cursor, and a
-            // loaded cursor below it is owed to the host like any in-memory
-            // reset, in this wallet's inherited epoch, so no coverage is
-            // recorded beside the host's higher cursor without a reset
-            // (dashpay/platform#4302 review).
-            //
-            // The same predecessor can also have changed the host's DashPay
-            // backfill record after the start state was read: stored coverage
-            // for a receival account this snapshot does not hold, or
-            // invalidated coverage this snapshot still carries. So when an
-            // entry shows a same-id wallet was published in this process, the
-            // record this wallet carries replaces the host's before the wallet
-            // is published, paired with the loaded cursor when that is below
-            // the host's (`settle_published_backfill`). The existence check
-            // comes first, so a wallet still registered under this id is never
-            // overwritten, and every publisher holds the cursor lock, so none
-            // appears before the insert.
-            //
-            // A record is not all such a predecessor can have changed. It can
-            // also have replaced a receival account's xpub under the same
-            // `(owner, contact, index)` key and stored coverage scanned with
-            // the new one. Publishing this snapshot would restore the old
-            // xpub beside that key, and the scan it then runs would vouch for
-            // scripts the host's account does not derive. Coverage carries no
-            // xpub to check against, so the snapshot itself is replaced: under
-            // the lock, where no publisher or adapter commit can move the
-            // host, the start state is read again, and this wallet is
-            // processed from that read and published WITHOUT releasing the
-            // lock in between. A same-id wallet can only appear by being
-            // published, which takes this lock, so nothing can register,
-            // rotate an account and be removed between the read and the
-            // publication. No token stands in for that guarantee: a cursor
-            // entry does not move on account writes or same-id lifecycle
-            // changes, so it cannot prove a read is still current
-            // (dashpay/platform#4302 review).
+            // A previous registration may have rotated an xpub without moving the cursor.
+            // Re-read under the cursor lock and keep it through publication: otherwise the same
+            // account key can vouch for scripts this snapshot never scanned
+            // (dashpay/platform#4302).
             {
                 let mut durable_cursors = match held.take() {
                     Some(guard) => guard,
@@ -423,38 +357,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
             let platform_wallet = self.wallet_session(wallet_id, Arc::clone(&generation));
 
-            // Give the replayed sends an owner again on the network side.
-            //
-            // dash-spv's rebroadcast timer is the only thing that retries a
-            // transaction whose broadcast saw no acceptance signal, and its
-            // `broadcasts` map is process-local: it is filled at the
-            // broadcast call and never seeded from persisted rows. So a send
-            // that did not reach the network before the app was closed had
-            // nobody left to resend it — measured, it never went out again.
-            // Re-dispatching here hands it back to that timer.
-            //
-            // Deliberately fire-and-forget on a detached task: this must not
-            // hold up the load, and the verdict is only logged. The platform
-            // broadcaster has one entry point and it waits for acceptance
-            // (`TransactionBroadcaster::broadcast` → `broadcast_and_wait`),
-            // which is harmless here — nothing is blocked on this task, and
-            // dash-spv has already taken ownership by the time the wait ends.
-            // The app registers no listener for that event, so a late
-            // `Uncertain` cannot surface a stray dialog.
-            //
-            // For the case this exists for — a send that never reached the
-            // network — `MaybeSent` is the EXPECTED answer, not a failure:
-            // the transaction goes out, no peer echoes it back inside the
-            // acceptance window, and the rebroadcast timer takes it from
-            // there. Logging that at warn would make the healthy path look
-            // broken.
-            //
-            // Safe against double-spending: this re-sends the SAME signed
-            // bytes, which is idempotent for the network, and `start_broadcast`
-            // is idempotent per txid. The real hazard would be re-dispatching
-            // without the accounting replay above — the input would be
-            // selectable again and this wallet could sign a conflicting
-            // transaction. That is why the two halves ship together.
+            // Replay accounting before returning sends to SPV's rebroadcast timer, or another
+            // transaction could spend the same inputs. Registration is idempotent per txid. Do
+            // not block loading on network acceptance.
             if !unconfirmed_outgoing_txs.is_empty() {
                 pending_resends.push((
                     wallet_id,
@@ -497,25 +402,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             });
             inserted_in_wallets.push((wallet_id, Arc::clone(platform_wallet.generation())));
 
-            // Re-seed the balance atomic now that the wallet is published.
-            //
-            // The seed above ran before `insert_wallet`, and the wallet
-            // becomes SPV-visible the moment that insert lands — several
-            // `.await`s before the `rcu` above. Any `BlockProcessed` for it
-            // in that window finds the wallet absent from the map and its
-            // snapshot is dropped, leaving the atomic at the persisted total
-            // while the inner `ManagedWalletInfo` balance has moved on.
-            // `register_wallet` closes the same window this way; without it
-            // here, a restored wallet whose catch-up completes inside the
-            // window keeps a stale total on screen with no later event
-            // guaranteed to correct it.
-            //
-            // Last writer wins between this seed and the handler: if SPV
-            // processes another block between the read below and the `set`,
-            // the atomic briefly goes back to the older totals. The next
-            // balance-bearing event corrects it, and during catch-up those
-            // arrive continuously — which is why the seed is worth more than
-            // the window it can briefly re-open.
+            // Seed the atomic balance again after publication. SPV can change the balance
+            // between the inner insert and publication, while the event handler cannot yet find
+            // this wallet.
             {
                 let wm = self.wallet_manager.read().await;
                 if let Some(info) = wm.get_wallet_info(&wallet_id) {

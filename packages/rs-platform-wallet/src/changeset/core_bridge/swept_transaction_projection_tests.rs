@@ -1,18 +1,16 @@
 //! Coverage for the one subtractive arm of [`build_core_changeset`].
 
 use super::*;
-use crate::test_support::fixtures;
+use crate::test_support::prelude::*;
 use dashcore::{BlockHash, Txid};
-use key_wallet::bip32::ChildIndex;
-use key_wallet::transaction_checking::BlockInfo;
 use key_wallet::WalletCoreBalance;
-use key_wallet_manager::WalletManager;
+use key_wallet_manager::WalletId;
 
 const WALLET_ID: WalletId = [7u8; 32];
 
 fn test_manager() -> Arc<RwLock<WalletManager<PlatformWalletInfo>>> {
     Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
-        dashcore::Network::Testnet,
+        Network::Testnet,
     )))
 }
 
@@ -33,7 +31,7 @@ fn record_for(txid: Txid) -> TransactionRecord {
         tx,
         AccountType::Standard {
             index: ChildIndex::ZERO,
-            standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
+            standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::Mempool,
         key_wallet::transaction_checking::transaction_router::TransactionType::Standard,

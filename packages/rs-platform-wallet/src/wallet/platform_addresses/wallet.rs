@@ -341,50 +341,17 @@ impl PlatformAddressWallet {
         Ok(())
     }
 
-    /// Reconcile platform-address balances from the proof-attested `address_infos` an address-funds
-    /// state transition returns (transfer, withdrawal, asset-lock funding, identity registration /
-    /// top-up / credit transfer). This is the single apply-and-persist seam every flow routes
-    /// through.
+    /// Apply proof-attested Platform address balances after a transition. Resolve owned addresses
+    /// through the persisted index mapping, falling back to live pools for newly derived addresses.
+    /// Skip external recipients. A stale registration cannot write to the replacement wallet.
     ///
-    /// Each address's `(account_index, address_index)` is resolved through the provider's persisted
-    /// `index <-> address` bijection — covering addresses restored from disk that are no longer in
-    /// a live derived pool — with the live pools as fallback for addresses derived since the last
-    /// sync (e.g. a fresh change address). Non-P2PKH addresses and addresses the wallet doesn't own
-    /// (external recipients) are skipped.
+    /// Pass the proof's authenticated `metadata.height` as `as_of_height`. A newer absolute balance
+    /// wins, with nonce breaking same-block ties. Sync ignores deltas at or below this height so it
+    /// cannot replay a credit already included in the proof.
     ///
-    /// For each surviving entry the in-memory account balance is set to the proof's attested value,
-    /// the provider's committed `found` seed is updated (so the background sync's diff baseline
-    /// agrees with what we just applied), and a `PlatformAddressChangeSet` is persisted so the
-    /// displayed balance and the next input selection both reflect on-chain reality. Without this,
-    /// local balances stay frozen at their pre-transition values: the wallet displays a stale
-    /// "Platform Balance" and the next input selection over-selects drained addresses, which Drive
-    /// rejects with "Insufficient combined address balances".
-    ///
-    /// A freshness guard protects against racing the 15s background sync: height-pin authority (see
-    /// `AddressFunds::as_of_height`) — entries whose pin is below the committed seed's are dropped
-    /// (a fresher absolute was already committed; the nonce breaks same-block ties), see
-    /// [`PlatformPaymentAddressProvider::commit_reconciliation`]. The provider write lock is held
-    /// across the provider commit, the account-balance write, AND the persist — mirroring
-    /// [`sync_balances`](Self::sync_balances), so the two writers' stores are totally ordered by
-    /// the lock and a sync pass can never interleave between (or persist across) the seam's steps;
-    /// the lock order (provider → wallet manager) matches the sync callbacks.
-    ///
-    /// # `as_of_height` — the height pin
-    ///
-    /// `as_of_height` is the block height of the proof that attested `address_infos` (the broadcast
-    /// result's quorum-authenticated `metadata.height`). Every committed entry carries it as its
-    /// balance pin, which is what makes the optimistic absolute write safe against delta replay:
-    /// the transition's on-chain `AddBalanceToAddress` credit is recorded as a DELTA
-    /// (`AddToCredits`) at this same height in Drive's recent-address-balance-changes tree, and the
-    /// sync's apply loops drop any delta at or below an entry's pin. This replaces the former
-    /// watermark-invalidation gate (`credited_outputs`), which forced a full rescan but could not
-    /// stop the rescan itself from replaying the same delta on top of the fresh absolute.
-    ///
-    /// Persistence errors are logged rather than propagated — Platform
-    /// already accepted the transition, and a later sync reconciles.
-    ///
-    /// [`PlatformPaymentAddressProvider::commit_reconciliation`]:
-    /// super::provider::PlatformPaymentAddressProvider::commit_reconciliation
+    /// The provider write guard covers the committed sync baseline, account balances and
+    /// persistence, in provider → wallet manager lock order. Persistence failures are logged, not
+    /// returned: Platform already accepted the transition and a later sync reconciles it.
     pub async fn reconcile_address_infos(
         &self,
         address_infos: &AddressInfos,

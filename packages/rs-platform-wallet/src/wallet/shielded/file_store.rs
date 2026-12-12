@@ -1857,24 +1857,9 @@ impl ShieldedStore for FileBackedShieldedStore {
                 FileShieldedStoreError::Storage(format!("reset commitment tree tables: {e}"))
             })?;
 
-            // Durably flush the DELETEs into the main database file with a
-            // TRUNCATE checkpoint before this connection is dropped.
-            //
-            // Without this, Clear is a no-op across a hard kill. The store
-            // runs `synchronous=NORMAL` in WAL mode (see `open_tuned_connection`),
-            // so a committed transaction lands in the `-wal` file but is NOT
-            // fsync'd until a checkpoint. Two other connections (`tree` and
-            // `pending_conn`) stay open on the same file, so SQLite's
-            // last-connection-close auto-checkpoint never fires when this
-            // transient connection drops — the emptied tables live only in the
-            // WAL. On Android the "Clear" button is routinely followed by a
-            // force-stop (non-graceful SIGKILL, no checkpoint), so the WAL
-            // frames are discarded and the next launch reopens the OLD full
-            // tree (the 771/771 "Clear did nothing" symptom). A TRUNCATE
-            // checkpoint rewrites the main db and resets the WAL, making the
-            // emptied state durable regardless of how the process later dies.
-            // The prior graceful `drop(store)` in the unit test masked this —
-            // a clean close checkpoints, a SIGKILL does not.
+            // Checkpoint with TRUNCATE before closing: a crash can skip the clean-close
+            // checkpoint. Clear must leave the main database empty, not just append deletions to
+            // the WAL.
             conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
                 .map_err(|e| {
                     FileShieldedStoreError::Storage(format!("checkpoint after tree reset: {e}"))

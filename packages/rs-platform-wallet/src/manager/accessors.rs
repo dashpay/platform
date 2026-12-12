@@ -636,27 +636,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .all_accounts()
             .iter()
             .map(|account| {
-                // Balance lives on the funds-bearing variant only;
-                // keys-only accounts (identity, asset-lock, provider)
-                // never carry UTXOs.
-                //
-                // Computed FRESH from the account's UTXO set — NOT the cached
-                // `a.balance` field. The cache refreshes only when transaction
-                // processing runs `update_balance()`, and a self-authored
-                // asset-lock spend can leave it stale long after the UTXO set
-                // (which coin selection reads) has moved on. Deriving from the
-                // same source selection uses makes disagreement impossible;
-                // the fold is bounded by the account's UTXO count.
-                //
-                // A contact's watch-only chain (`DashpayExternalAccount`)
-                // reports zero: its addresses derive from the CONTACT's
-                // xpub, so the outputs it observes are what this wallet paid
-                // to the contact, not coins it can spend. Hosts sum these
-                // rows into the wallet's Core balance, so counting them there
-                // inflated it by every payment to a contact. Same rule as
-                // `ManagedAccountCollection::all_funding_accounts`
-                // (rust-dashcore#926), which the wallet's own balance and
-                // coin selection use. The row stays, with its key counts.
+                // Compute current balances only for funds-bearing accounts. Keep external
+                // contact account rows and key counts, but exclude their coins: they belong to
+                // the recipient, not this wallet (rust-dashcore#926).
                 let account_type = account.managed_account_type().to_account_type();
                 let balance = account
                     .as_funds()

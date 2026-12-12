@@ -51,7 +51,6 @@ use crate::changeset::{
     DashPayBackfillRecord, DurableCursor, DurableCursors, PlatformWalletChangeSet,
     PlatformWalletPersistence,
 };
-#[cfg(feature = "shielded")]
 use crate::error::PlatformWalletError;
 use crate::events::{PlatformEventHandler, PlatformEventManager};
 use crate::manager::dashpay_sync::DashPaySyncManager;
@@ -742,53 +741,18 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .map(Arc::clone)
     }
 
-    /// Tear down shielded sync state for a Clear / wipe flow.
+    /// Drain shielded sync, clear the coordinator's registries and verify the on-disk commitment
+    /// tree is empty. The SQLite file remains; the next bind starts scanning at index zero.
     ///
-    /// Single library entry point so the FFI stays a one-call bridge: first **quiesce** the sync
-    /// manager (cancel the loop *and* drain any in-flight pass, including its persister-callback
-    /// fan-out, so nothing can re-persist notes after this returns), then **clear** the network
-    /// coordinator's per-subwallet registries AND reset the on-disk commitment-tree SQLite store.
-    /// The per-network commitment-tree SQLite file stays on disk but its contents are reset to
-    /// empty so the next bind cold-resyncs from index 0.
+    /// **Only wipe host rows after success.** A missing coordinator, drain timeout or store reset
+    /// failure is an error. An admitted operation returns
+    /// [`PlatformWalletError::ShieldedOperationInProgress`] before stopping sync or resetting
+    /// anything; retry after the operation finishes.
     ///
-    /// # The missing-coordinator case is an ERROR, not a silent no-op
-    ///
-    /// Returning `Ok(())` when `shielded_coordinator()` is `None` — treating "no coordinator" as
-    /// "nothing to clear" — masks a real on-device failure: the host taps Clear on a manager whose
-    /// coordinator is **not installed on this instance** — e.g. an SDK rebuild handed the host a
-    /// fresh `PlatformWalletManager` whose `configure_shielded` never ran (or ran on a different
-    /// instance than the one currently syncing). The quiesce runs (sync loop stops), the call
-    /// returns `Ok`, and the host then wipes its own Room/SwiftData rows — while the **on-disk
-    /// commitment tree is never touched** (file mtime unchanged on device, no
-    /// `reset_commitment_tree` call). The next bind reloads the still-full tree + its persisted
-    /// watermark and re-freezes everything.
-    ///
-    /// The FFI only exposes this call behind a bound, shielded-enabled host surface (the "Clear"
-    /// button), so reaching it with no coordinator is a genuine wiring fault, not a benign
-    /// "shielded was never used" case. Returning an error makes the host fail closed (keep its
-    /// rows) and surfaces the real problem instead of a phantom success.
-    ///
-    /// Returns an error if the coordinator is absent, or if the coordinator's
-    /// store reset (which resets the on-disk tree to 0 leaves and verifies it)
-    /// fails; the host must not commit its own persistence wipe in that case.
-    ///
-    /// # A shielded operation in flight refuses the Clear
-    ///
-    /// Clear does not wait for a shielded operation (a bind, an added account, a token pool
-    /// transfer or unshield, a profile write, a tip address preparation, a shielded tip being
-    /// sent). While one is admitted this returns
-    /// [`PlatformWalletError::ShieldedOperationInProgress`] before anything else: the sync loop is
-    /// not stopped and nothing is reset, so the host keeps its rows and offers the Clear again once
-    /// the operation has finished. A sync pass is not such an operation: Clear still cancels a
-    /// running pass and waits for it to drain, as described above.
-    ///
-    /// The admission is held while that pass drains, so an operation that arrives meanwhile waits
-    /// for the Clear. A sync completion handler must therefore not wait for a shielded operation of
-    /// its own: the pass would wait for the handler, the handler for the Clear, and the Clear for
-    /// the pass, until the drain budget ends it with `ShutdownIncomplete`.
-    ///
-    /// [`PlatformWalletError::ShieldedOperationInProgress`]:
-    ///     crate::error::PlatformWalletError::ShieldedOperationInProgress
+    /// New operations wait while clear drains the active sync pass, including its persistence
+    /// callbacks. A completion handler must not wait for its own shielded operation: that would
+    /// wait on the clear that is waiting on the handler, until the drain times out with
+    /// `ShutdownIncomplete`.
     #[cfg(feature = "shielded")]
     pub async fn clear_shielded(&self) -> WalletResult<()> {
         let coordinator = self.shielded_coordinator().await;
@@ -935,66 +899,24 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         Ok(())
     }
 
-    /// Stop all background tasks, join their threads, and report how each
-    /// one ended.
+    /// Stop the manager's workers and report each outcome by [`WalletWorker`]. Idempotent. Check
+    /// [`ShutdownReport::all_clean`] before releasing any host callback context. Drop the manager
+    /// as well to release its persister before reopening the store.
     ///
-    /// Stops SPV and **quiesces** the periodic coordinators
-    /// (`PlatformAddressSyncManager`, `IdentitySyncManager`,
-    /// `DashPaySyncManager`, `ShieldedSyncManager`) — cancelling each loop
-    /// *and draining any in-flight pass to completion*, including its
-    /// persister / host-callback fan-out — then **joins** their loop OS
-    /// threads through the shared [`ThreadRegistry`] and finally drains the
-    /// wallet-event adapter task. Idempotent.
+    /// 1. Stop SPV first so no new events arrive, then close payment admission and join DashPay
+    ///    payment hooks. Only a clean SPV stop releases outstanding TXO reconciliation guards. An
+    ///    in-flight page write can delay teardown.
+    /// 2. Seal the coordinators and drain active passes, including persistence and completion
+    ///    callbacks. Cancelling the periodic loops alone cannot establish this barrier.
+    /// 3. Join the OS threads so they cannot touch a runtime the host is about to drop. A panicked
+    ///    worker is not a clean shutdown.
+    /// 4. Join the shielded balance emitter when enabled. Drain the wallet-event adapter last,
+    ///    after its producers stop.
     ///
-    /// Takes `&self`, so it cannot release the manager's own `Arc<P>` persister — reopening the
-    /// same store additionally needs the manager dropped (see the [`Drop`] impl).
-    ///
-    /// Ordering matters and is fourfold:
-    /// 1. SPV is stopped and joined FIRST so it cannot dispatch more wallet
-    ///    events, then payment-task admission is closed and all admitted
-    ///    DashPay payment-hook work is joined. TXO-reconcile engine guards a
-    ///    host still holds are force-released only after SPV stopped
-    ///    cleanly, never before, so no fork can land between a host's read
-    ///    and its in-flight store write; a failed stop leaves them held.
-    /// 2. `quiesce()` each coordinator. Cancel-only `stop()` would
-    ///    let a pass already inside `sync_now` keep running and call
-    ///    `persister.store(...)` / fire a host completion callback after
-    ///    the FFI's `destroy` returned and the host freed the persister /
-    ///    event-handler context — a use-after-free.
-    /// 3. `registry.shutdown()` then JOINS the coordinator OS threads.
-    ///    `quiesce`'s `is_syncing` barrier only proves no pass is *in
-    ///    flight*; the detached thread may still be unwinding out of
-    ///    `Handle::block_on`, touching `tokio::time` on a runtime the host
-    ///    is about to drop. Joining guarantees it has fully exited, and
-    ///    surfaces a panicked loop as a non-clean [`WorkerStatus`] rather
-    ///    than silently dropping it.
-    /// 4. The event adapter — the sink those stores feed into — drains
-    ///    LAST.
-    ///
-    /// **Every phase but SPV stop's lock waits is bounded.** SPV stop
-    /// bounds its wait for the teardown task, which it never aborts: a
-    /// teardown still running at the deadline is reported non-clean and
-    /// stays owned for a later stop to join. Before that deadline starts,
-    /// SPV stop waits without bound for a concurrent start or stop and
-    /// for client queries already in flight. The payment-hook drain is
-    /// bounded by `PAYMENT_DRAIN_BUDGET`; the coordinator drains run
-    /// concurrently under `COORDINATOR_DRAIN_BUDGET`; the registry join
-    /// uses each worker's join budget; the adapter join is bounded too
-    /// (its live handle is re-parked on timeout so a retry re-joins it).
-    /// Past those SPV lock waits, a wedged await therefore surfaces as a
-    /// non-clean report instead of hanging the FFI's `destroy` forever.
-    /// A host still writing a TXO-reconcile page holds its engine guard
-    /// through SPV stop, so SPV teardown (and anything queued on the engine
-    /// behind it) waits for that write; a write that never ends turns into a
-    /// timed-out SPV stop, not a hang.
-    ///
-    /// Returns a [`ShutdownReport`] keyed by [`WalletWorker`] — including the non-registry workers
-    /// [`WalletWorker::Spv`], [`WalletWorker::DashPayPayments`], and
-    /// [`WalletWorker::EventAdapter`], so no callback-capable background work is excluded from the
-    /// verdict. Inspect [`ShutdownReport::all_clean`] before freeing the host callback context. A
-    /// non-clean status flags a still-live worker or orphan.
-    ///
-    /// [`WorkerStatus`]: dash_async::WorkerStatus
+    /// SPV can wait without a bound for concurrent start/stop and outstanding query locks. Its
+    /// teardown wait and the remaining phases are bounded. A timeout or cancellation leaves
+    /// unfinished joins available for the next shutdown. Treat any non-clean report as potentially
+    /// live work.
     pub async fn shutdown(&self) -> ShutdownReport<WalletWorker> {
         // Stop serving SPV quorum keys before SPV stops, whether or not the
         // stop is clean: a stopping client must not answer proof lookups.

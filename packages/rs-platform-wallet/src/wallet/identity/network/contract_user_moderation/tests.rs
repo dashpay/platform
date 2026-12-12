@@ -1,28 +1,34 @@
-use super::super::decision_proposal::tests::{owner, proposals_sdk, FixedSignatureSigner};
-use super::super::signing_key::tests::{lock_checking_signer, wallet_with_signing_keys_on};
+use super::super::{
+    decision_proposal::tests::{owner, proposals_sdk, FixedSignatureSigner},
+    signing_key::tests::{lock_checking_signer, wallet_with_signing_keys_on},
+};
 use super::*;
-use crate::wallet::persister::NoPlatformPersistence;
-use dash_sdk::dapi_grpc::platform::v0::{BroadcastStateTransitionRequest, GetDocumentsRequest};
-use dash_sdk::error::StateTransitionBroadcastError;
-use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-use dash_sdk::platform::Query;
-use dash_sdk::query_types::IdentityContractNonceFetcher;
-use dash_sdk::Sdk;
-use dpp::consensus::state::contract_moderation::ContractUserAlreadyBannedError;
-use dpp::consensus::state::state_error::StateError;
-use dpp::consensus::ConsensusError;
-use dpp::data_contract::config::moderation::elected::InterimModerators;
-use dpp::data_contract::config::moderation::ContractModerators;
-use dpp::data_contract::config::DataContractConfig;
-use dpp::data_contract::DataContractFactory;
-use dpp::document::DocumentV0;
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::platform_value::platform_value;
-use dpp::platform_value::string_encoding::Encoding;
-use dpp::state_transition::contract_user_moderation_transition::methods::ContractUserModerationTransitionMethodsV0;
-use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationTransition;
-use dpp::version::PlatformVersion;
-use std::assert_matches;
+use crate::test_support::prelude::*;
+use dash_sdk::{
+    dapi_grpc::platform::v0::{BroadcastStateTransitionRequest, GetDocumentsRequest},
+    error::StateTransitionBroadcastError,
+    platform::{transition::broadcast_request::BroadcastRequestForStateTransition, Query},
+    query_types::IdentityContractNonceFetcher,
+    Sdk,
+};
+use dpp::{
+    consensus::{
+        state::{contract_moderation::ContractUserAlreadyBannedError, state_error::StateError},
+        ConsensusError,
+    },
+    data_contract::{
+        config::{
+            moderation::{elected::InterimModerators, ContractModerators},
+            DataContractConfig,
+        },
+        DataContractFactory,
+    },
+    document::DocumentV0,
+    platform_value::{platform_value, string_encoding::Encoding},
+    state_transition::contract_user_moderation_transition::{
+        methods::ContractUserModerationTransitionMethodsV0, ContractUserModerationTransition,
+    },
+};
 
 const STORED_NONCE: u64 = 9;
 const OWNER: u8 = 0x0A;

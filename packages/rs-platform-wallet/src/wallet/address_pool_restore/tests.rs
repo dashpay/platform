@@ -1,16 +1,13 @@
 use super::*;
-use key_wallet::account::{AccountType, StandardAccountType};
-use key_wallet::bip32::{ChildNumber, DerivationPath};
-use key_wallet::managed_account::address_pool::{AddressState, PublicKeyType};
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::wallet::ManagedWalletInfo;
-use key_wallet::{Network, Wallet};
-
-const BIP44_0: AccountType = AccountType::Standard {
-    index: ChildIndex::ZERO,
-    standard_account_type: StandardAccountType::BIP44Account,
+use crate::test_support::prelude::*;
+use key_wallet::{
+    bip32::{ChildNumber, DerivationPath},
+    managed_account::address_pool::{AddressState, PublicKeyType},
+    wallet::ManagedWalletInfo,
+    Wallet,
 };
+
+const BIP44_0: AccountType = fixtures::BIP44;
 
 fn external_pool() -> (AddressPool, KeySource) {
     let wallet = Wallet::from_seed_bytes(
@@ -56,7 +53,7 @@ fn should_reject_a_hardened_target_before_deriving_addresses() {
         for index in [1 << 31, u32::MAX] {
             let error = derive_through(&mut pool, &key_source, index).unwrap_err();
 
-            std::assert_matches!(error, KeyWalletError::Bip32(_));
+            assert_matches!(error, KeyWalletError::Bip32(_));
             assert_eq!(pool.highest_generated(), generated);
             assert_eq!(pool.addresses().len(), addresses);
         }

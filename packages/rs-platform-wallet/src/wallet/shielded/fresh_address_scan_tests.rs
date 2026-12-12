@@ -4,10 +4,10 @@
 use crate::test_support::fixtures;
 use tokio_util::sync::CancellationToken;
 
-use super::cancelled_scan_tests::{
-    chunked_pool, coordinator_over, host_note_values, note_to, WALLET,
+use super::{
+    cancelled_scan_tests::{chunked_pool, coordinator_over, host_note_values, note_to, WALLET},
+    SubwalletId,
 };
-use super::SubwalletId;
 
 const SEED: [u8; 64] = [42; 64];
 const FOREIGN_SEED: [u8; 64] = [24; 64];
@@ -42,11 +42,7 @@ async fn scan_with_fresh_keys(
     let (sdk, _) = chunked_pool(&[notes.to_vec()]).await;
     let (coordinator, host) = coordinator_over(sdk, &keys).await;
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
-    assert_eq!(
-        summary.success_count(),
-        1,
-        "the pass completes: {summary:?}"
-    );
+    assert_eq!(summary.success_count(), 1);
     let balance = coordinator
         .store()
         .read()

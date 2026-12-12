@@ -135,8 +135,7 @@ fn should_refuse_an_amount_outside_the_range_with_both_bounds() {
         assert_matches!(
                 err,
                 PlatformWalletError::WithdrawalAmountOutOfRange { requested: r, min: lo, max: hi }
-                    if r == requested && lo == min && hi == max,
-            "unexpected error for {requested}: {err:?}");
+                    if r == requested && lo == min && hi == max);
     }
     assert_plan_is_valid(&plan(&balances, min).unwrap(), &balances, min);
     assert_plan_is_valid(&plan(&balances, max).unwrap(), &balances, max);

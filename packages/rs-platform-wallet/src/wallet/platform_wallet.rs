@@ -925,44 +925,21 @@ impl PlatformWallet {
         }
     }
 
-    /// Admit a spend from a shielded pool, for as long as the returned value
-    /// lives.
-    ///
-    /// Takes this generation's lifecycle gate, refuses a handle whose wallet was removed, or
-    /// re-created under the same id, since it was taken
-    /// ([`PlatformWalletError::WalletRemovedBeforeSend`]), then takes `coordinator`'s operation
-    /// admission, and refuses a handle whose keys are not the ones installed on `coordinator` with
-    /// no Clear of it since ([`PlatformWalletError::ShieldedNotBound`]). A spend holds the result
-    /// from before it reads its keys until it has settled, so:
-    ///
-    /// - a removal of the wallet waits for it, and a removed wallet's spend
-    ///   never reserves notes, records activity or reaches the network;
-    /// - a Clear cannot purge the store the spend reserves in and settles
-    ///   against, and a spend admitted after a Clear is refused until the
-    ///   wallet is bound again: the keys this handle holds outlive a Clear,
-    ///   and a shield needs no note from the cleared store, so it would
-    ///   otherwise debit for an account no scan reads.
-    ///
-    /// The binding is read under `shielded_config_lock`, which every install holds, and the lock is
-    /// released at once. Holding it through the spend would keep a bind from replacing the accounts
-    /// meanwhile, as the token pool spends do, but it would also make every bind of this wallet, a
-    /// host's routine re-bind of an unchanged account list included, wait for the proof and the
-    /// result, and it would run this wallet's transfers one at a time.
+    /// Hold the generation gate and coordinator admission from before key access through
+    /// settlement. Reject a removed or replaced wallet and any binding predating Clear. Removal
+    /// waits; Clear must not purge reservations or leave a shield crediting an account nobody
+    /// scans.
     ///
     /// # Lock ordering
     ///
-    /// The gate, the admission, then the configuration lock, as a bind takes
-    /// them, and all three before `shield_guard`, the wallet manager lock and
-    /// the shielded store. A caller must hold none of them already: the gate
-    /// and the admission are write-preferring, and none is reentrant.
+    /// Take the gate, admission and configuration lock in bind order, before `shield_guard`,
+    /// manager or store. Hold none on entry: these locks are not reentrant. Release configuration
+    /// immediately after checking the binding so proofs do not serialize transfers and rebinds.
     ///
     /// # Signers
     ///
-    /// The spends that sign with a host signer (a shield from a platform account or from an
-    /// identity, an identity created from the pool) await it while they hold the gate and the
-    /// admission, so a removal and a Clear wait for the signature too. Taking the gate only after
-    /// the signature, as a contact request does, would take it while `shield_guard` is held, the
-    /// reverse of a bind's order. The signer must return in bounded time.
+    /// Host signers must return in bounded time. They run with gate and admission held: taking
+    /// the gate after signing under `shield_guard` would invert bind order.
     #[cfg(feature = "shielded")]
     async fn admit_shielded_spend<'a>(
         &'a self,
@@ -976,40 +953,19 @@ impl PlatformWallet {
         Ok(admission)
     }
 
-    /// [`Self::admit_shielded_spend`] for the payments that never waited for a bind of their
-    /// wallet: a token purchase from the pool, the payment for a private contact request and a
-    /// private document create. The same gate, liveness check, admission and binding check, with
-    /// the binding read without `shielded_config_lock`.
+    /// Admit a token purchase, private request or document payment as in
+    /// [`Self::admit_shielded_spend`], without waiting for configuration: a bind can be blocked
+    /// on `shield_guard` through an unbounded ChainLock wait. Admission excludes Clear, the only
+    /// operation that invalidates a binding.
     ///
-    /// A bind holds that lock from its start to its return, and takes `shield_guard` next, which an
-    /// asset-lock funding holds across a ChainLock wait with no deadline. A payment that waited for
-    /// the lock would wait with the bind, and return neither a result nor an error, though it pays
-    /// from notes the wallet already has. These payments did not wait there before they were
-    /// admitted, and still do not.
-    ///
-    /// The lock is not needed for the answer to be right. A Clear is what
-    /// invalidates a binding, and the admission held here keeps it out: the
-    /// clear generation is bumped only under the admission's exclusive side.
-    /// A bind only installs a binding, once it has registered the accounts.
-    ///
-    /// What the lock would add is an order: the payment after a bind already
-    /// in flight. Without it, as before these payments were admitted:
-    ///
-    /// - a payment that starts while a bind which drops its account waits
-    ///   its turn runs beside it, as any spend that started a moment before
-    ///   the bind does. Once the payment has saved its record, the install
-    ///   refuses to drop the account, or keeps its store state if the record
-    ///   was saved since it checked (`register_locked`); a payment that has
-    ///   reserved its notes and not saved its record yet can have them
-    ///   purged under it;
-    /// - a payment that starts while a wallet's first bind restores its
-    ///   notes can find none yet, and fail before anything is sent.
+    /// A concurrent bind may remove a payment's reserved notes before it saves its record. Once
+    /// saved, the install refuses the removal or preserves store state. A first bind may still be
+    /// restoring notes, causing a pre-dispatch shortfall.
     ///
     /// # Lock ordering
     ///
-    /// The gate, then the admission, as a bind takes them, and both before
-    /// the wallet manager lock and the shielded store. A caller must hold
-    /// neither already: both are write-preferring, and neither is reentrant.
+    /// Take generation gate then admission before manager or store. Neither is reentrant; hold
+    /// neither on entry.
     #[cfg(feature = "shielded")]
     async fn admit_shielded_payment<'a>(
         &'a self,

@@ -103,97 +103,30 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 }
 
 impl PlatformWallet {
-    /// Fund the shielded pool from a Core L1 asset lock, with the asset-lock proof signed by an
-    /// external `key_wallet::signer::Signer` (atomic derive + sign + zeroise inside the signer's
-    /// trust boundary).
+    /// Fund one Orchard recipient from a new or tracked Core asset lock. `asset_lock_signer` signs
+    /// without exporting the credit-output key and `prover` supplies the Orchard proof. For a new
+    /// lock, `on_asset_lock_built` receives its outpoint before persistence or broadcast; resume
+    /// does not call it.
     ///
-    /// # Arguments
+    /// Pass exactly one recipient with `None` credits. Its proof commits to the lock value less the
+    /// versioned pool fee, so `surplus_output` receives zero even on resume and can be `None`.
+    /// There is no separate address fee strategy. The ChainLock-height retry bumps
+    /// `settings.user_fee_increase` on consensus error 10506.
     ///
-    /// * `funding` — How to source the asset lock. `FromWalletBalance`
-    ///   builds a fresh asset lock from Core UTXOs; `FromExistingAssetLock`
-    ///   resumes from a tracked outpoint (after relaunch or a stuck
-    ///   broadcast).
-    /// * `recipients` — Recipient list, shape
-    ///   `Vec<(OrchardAddress, Option<Credits>)>` mirroring the
-    ///   platform-address Type 14 API. Today the pre-flight enforces
-    ///   exactly one recipient with `None` credits — that recipient
-    ///   receives the lock value minus the flat `pool_fee`
-    ///   (`compute_minimum_shielded_fee(2) + asset_lock_base_cost`).
+    /// `cl_wait = None` waits indefinitely for ChainLock fallback. A bounded wait can return
+    /// `FinalityTimeout`; the broadcast lock is pending, not a failed payment.
     ///
-    ///   When DPP grows multi-output Orchard bundles for Type 18,
-    ///   `Some(_)` values will be honored (explicit credit amounts
-    ///   pass through; the single `None` bucket — if any — receives
-    ///   the residual). Keeping the multi-shape signature now means
-    ///   no caller migration is needed at that point.
+    /// For any supplied surplus address the wallet checks address types at the SDK version. When a
+    /// new lock or a `Built` or `Broadcast` resume could send on Core, it also obtains a proved
+    /// network version for version-dependent addresses. From version 16, P2PKH and P2SH credits are
+    /// refused; post-quantum addresses require at least 16. An invalid type or failed version query
+    /// returns [`PlatformWalletError::Sdk`] before funding. A batch that cannot fit in the proof is
+    /// also refused before funding.
     ///
-    ///   Unlike Type 14, Type 18 has no protocol-side
-    ///   `AddressFundsFeeStrategy` — the Orchard `value_balance`
-    ///   (= recipient credits) is baked into the Halo 2 proof at
-    ///   build time. The wallet handles the math here so callers
-    ///   don't have to know about protocol-level fee constants.
-    /// * `asset_lock_signer` — External signer for the outer ECDSA
-    ///   signature on the state transition. The raw key never crosses
-    ///   the FFI boundary.
-    /// * `prover` — Orchard prover (holds the Halo 2 proving key).
-    ///   `Copy + 'static` because the proof runs on tokio's blocking pool
-    ///   while the InstantSend lock is awaited. Pass `&CachedOrchardProver`.
-    /// * `surplus_output` — Optional platform address that receives the
-    ///   asset-lock surplus (`lock_value − shield_amount − pool_fee`).
-    ///
-    ///   In this orchestrated single-recipient "remainder" flow the
-    ///   surplus is structurally **zero**: `shield_amount` is derived as
-    ///   `lock_value − pool_fee` (see Step 3), so the consensus surplus
-    ///   `lock_value − shield_amount − pool_fee == 0`. With a zero
-    ///   surplus, `None` is always consensus-valid (`0 ≤
-    ///   shielded_implicit_fee_cap`) and any `surplus_output` the caller
-    ///   supplies simply receives 0 credits.
-    ///
-    ///   It is threaded through to the DPP builder for API completeness
-    ///   and forward-compatibility (multi-output / explicit-amount
-    ///   bundles, where a real surplus can arise). Because `shield_amount`
-    ///   is re-derived deterministically from the on-chain lock value and
-    ///   the versioned fee constants, a fresh build and any subsequent
-    ///   resume commit to the same `shield_amount` (hence the same zero
-    ///   surplus) regardless of the resume call's `surplus_output` — so
-    ///   the surplus destination cannot desync the in-flight operation
-    ///   even though each attempt re-signs the bundle with fresh randomness.
-    ///
-    ///   It must be an address Platform may credit: of a type the network's
-    ///   protocol version has (a post-quantum one from 16), and accepted by
-    ///   dpp's `validate_credited_address_types` (from protocol version 16
-    ///   not a P2PKH or a P2SH address). Another is refused before any
-    ///   funding is resolved, with the consensus error Platform gives, as
-    ///   [`PlatformWalletError::Sdk`], classed as the batch refusal below
-    ///   is. The rule is asked at the SDK's version, and, when the call may
-    ///   put a Core lock on the network (a fresh lock, or a resume of one
-    ///   still `Built` or `Broadcast`) and the network's version can decide
-    ///   the answer (any address of a type this build has: a P2PKH or P2SH
-    ///   address is refused from 16, a post-quantum one exists only from
-    ///   16), both are asked at the version a verified answer obtained for
-    ///   this call shows the network runs, whatever the SDK's own version,
-    ///   at the cost of one proved query. When that query fails the request
-    ///   is refused as well, with the SDK's error as
-    ///   [`PlatformWalletError::Sdk`], classed the same way.
-    /// * `settings` — Optional `PutSettings`; `user_fee_increase` is
-    ///   bumped by the CL-height retry wrapper on consensus 10506.
-    /// * `cl_wait` — ChainLock-fallback wait policy (`Option<Duration>`).
-    ///   User-facing funding passes `None` to wait for the ChainLock
-    ///   **indefinitely** (a broadcast lock is pending, never failed). The
-    ///   shielded seed pool passes `Some(CL_FALLBACK_TIMEOUT)` so a
-    ///   `FinalityTimeout` surfaces as its unconfirmed-ancestor pacing
-    ///   signal (see `seed_pool.rs`).
-    /// * `on_asset_lock_built` — Receives the outpoint of a newly built
-    ///   asset lock before its row is persisted or it is broadcast; see
-    ///   [`AssetLockBuiltObserver`]. Not called on resume.
-    ///
-    /// A batch no proof can carry is refused before anything is funded. On a
-    /// fresh lock (wallet balance, account or wallet drain) that refusal is
-    /// `NotSent` and arrives wrapped in
-    /// [`PlatformWalletError::RefusedBeforeDispatch`]: match the diagnostic on
-    /// [`PlatformWalletError::dispatched_source`], and read delivery and retry
-    /// from the outer error. On a resumed lock it keeps its own class and is
-    /// never `NotSent`, since an earlier attempt may have sent or used the
-    /// lock.
+    /// For a fresh lock, a preflight refusal is `NotSent` via
+    /// [`PlatformWalletError::RefusedBeforeDispatch`]. A resume may already have sent the lock and
+    /// does not get that guarantee. Inspect [`PlatformWalletError::dispatched_source`] for
+    /// diagnostics, the outer error for delivery and retry.
     #[cfg(feature = "shielded")]
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_fund_from_asset_lock<AS, P>(

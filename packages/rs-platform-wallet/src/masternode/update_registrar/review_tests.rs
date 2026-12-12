@@ -1,5 +1,4 @@
-use super::super::locator::bls_public_keys;
-use super::super::update_service::require_standard_payout_script;
+use super::super::{locator::bls_public_keys, update_service::require_standard_payout_script};
 use super::*;
 use crate::test_support::fixtures;
 use dashcore::Address as DashAddress;

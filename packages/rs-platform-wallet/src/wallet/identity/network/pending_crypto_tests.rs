@@ -1,15 +1,11 @@
 use super::IdentityWallet;
-use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
-use crate::test_support::fixtures;
-use crate::test_support::noop_persistence;
+use crate::{broadcaster::SpvBroadcaster, test_support::prelude::*};
 
 use crate::test_support::NoopTestEventHandler as NoopEvents;
-use crate::wallet::persister::WalletPersister;
-use dpp::prelude::Identifier;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Mutex,
+};
 
 #[derive(Default)]
 pub(super) struct CheckedPersistence {
@@ -41,14 +37,11 @@ pub(super) async fn fixture() -> (
     Arc<CheckedPersistence>,
 ) {
     let backend = Arc::new(CheckedPersistence::default());
-    let manager = crate::PlatformWalletManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
-        backend.clone(),
-        Arc::new(NoopEvents),
-    );
+    let manager =
+        PlatformWalletManager::new(fixtures::mock_sdk(), backend.clone(), Arc::new(NoopEvents));
     let wallet = manager
         .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
+            Network::Testnet,
             &[42; 64],
             WalletAccountCreationOptions::None,
             Some(0),

@@ -200,21 +200,9 @@ impl WalletInfoInterface for PlatformWalletInfo {
     }
 
     fn mark_instant_send_utxos(&mut self, txid: &Txid, lock: &InstantLock) -> bool {
-        // Older key-wallet rewrote the record's context to `InstantSend` even
-        // when the transaction was already in a block. That context carries no
-        // block, so a chain lock no longer promoted the record and the
-        // persister would store a mined send as unconfirmed. A lock can reach
-        // a mined transaction: dash-spv applies one for as long as its mempool
-        // manager tracks the transaction, which ends only when that manager
-        // handles the block's event. Keep each confirmed slice's own context
-        // across the call: the slices of one transaction share the block but
-        // not always the finality, so one slice's context must not stand in
-        // for another's. As upstream, the mined record then does not carry the
-        // lock: an asset lock mined before its lock is proven by the chain
-        // lock, not by the InstantSend lock. Fixed upstream in
-        // dashpay/rust-dashcore#1037, which the pinned key-wallet carries: it
-        // leaves a confirmed record's context alone, so this restore is now a
-        // no-op and can be dropped (tracked in #5430).
+        // Restore confirmed context for older key-wallet versions that replaced it with
+        // InstantSend. The chain lock proves the block, not the instant lock. Now a no-op with
+        // rust-dashcore#1037; removal tracked in #5430.
         let confirmed: BTreeMap<_, _> = self
             .core_wallet
             .accounts

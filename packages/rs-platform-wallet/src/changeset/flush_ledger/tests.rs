@@ -1,9 +1,7 @@
-use crate::test_support::noop_persistence;
-use std::assert_matches;
+use crate::test_support::prelude::*;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::*;
-use crate::changeset::PersistenceErrorKind;
 
 /// A backend whose flush panics.
 struct Panicking;
@@ -40,7 +38,7 @@ fn should_not_count_a_failed_flush_of_an_inline_backend_as_lost() {
 
         assert!(flushed.is_err_and(|error| !error.is_transient()));
         assert_eq!(ledger.failed(), 1, "inline: {inline}");
-        assert_eq!(ledger.lost(), u64::from(!inline), "inline: {inline}");
+        assert_eq!(ledger.lost(), u64::from(!inline));
     }
 }
 

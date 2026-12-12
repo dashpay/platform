@@ -1,30 +1,25 @@
 use super::*;
-use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::{
-    PendingContactCryptoOp, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+use crate::{
+    broadcaster::SpvBroadcaster, changeset::PendingContactCryptoOp, test_support::prelude::*,
 };
-use crate::test_support::fixtures;
-use crate::test_support::noop_persistence;
 
 use crate::test_support::NoopTestEventHandler as NoopEventHandler;
-use crate::wallet::platform_wallet::WalletId;
-use crate::PlatformWalletManager;
-use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
-use dash_sdk::error::ContextProviderError;
-use dash_sdk::platform::{ContextProvider, DocumentQuery};
-use dash_sdk::query_types::Documents;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::{DataContract, TokenConfiguration};
-use dpp::document::{Document, DocumentV0};
-use dpp::version::PlatformVersion;
-use key_wallet::account::account_collection::DashpayAccountKey;
-use key_wallet::account::AccountType;
-use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
-use key_wallet::managed_account::ManagedCoreFundsAccount;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use key_wallet::Network;
-use std::sync::{Arc, Mutex};
+use dash_sdk::{
+    drive::query::{OrderClause, WhereClause, WhereOperator},
+    error::ContextProviderError,
+    platform::{ContextProvider, DocumentQuery},
+    query_types::Documents,
+};
+use dpp::{
+    data_contract::{accessors::v0::DataContractV0Getters, DataContract, TokenConfiguration},
+    document::{Document, DocumentV0},
+};
+use key_wallet::{
+    account::account_collection::DashpayAccountKey,
+    bip32::{ExtendedPrivKey, ExtendedPubKey},
+    managed_account::ManagedCoreFundsAccount,
+};
+use std::sync::Mutex;
 
 #[derive(Default)]
 struct RecordingPersistence(Mutex<Vec<PlatformWalletChangeSet>>);
@@ -267,7 +262,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
         );
         let queue = &managed.dashpay().pending_contact_crypto;
         assert_eq!(queue.len(), 1);
-        std::assert_matches!(queue[0].op, PendingContactCryptoOp::RegisterReceiving);
+        assert_matches!(queue[0].op, PendingContactCryptoOp::RegisterReceiving);
         assert!(info
             .core_wallet
             .accounts
@@ -281,7 +276,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
             .flat_map(|cs| &cs.pending_contact_crypto_added)
             .collect();
         assert_eq!(queued.len(), 1);
-        std::assert_matches!(queued[0].op, PendingContactCryptoOp::RegisterReceiving);
+        assert_matches!(queued[0].op, PendingContactCryptoOp::RegisterReceiving);
     }
     let provider = SeedCryptoProvider::from_seed(*seed, Network::Testnet);
     assert_eq!(

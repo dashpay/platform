@@ -795,20 +795,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         ))
     }
 
-    /// [`Self::read_private_store_to_end`], shown to cover the identity's keys: after the read,
-    /// `identity_id` is fetched from Platform, proved, and its keys folded into the cached identity
-    /// (`IdentityWallet::refresh_identity`'s fold). A DashPay encryption or decryption key another
-    /// device added, to which a request in the store may be sealed, changes the identity's scanning
-    /// keys, which rewinds its read (`Self::reconcile_private_scan_keys`), and the store is read
-    /// again with it. A key added at a height is in no request in a page proved below it, so the
-    /// read covers the keys once the fetch is proved at or above every page it read
-    /// (`DashPayState::private_store_read_height`); a fetch proved below them, from a node behind,
-    /// is made again. Up to [`PRIVATE_KEY_COVERAGE_ATTEMPTS`] rounds, then refused: with the SDK's
-    /// stale node error (`StaleNodeError::Height`) when the fetch stayed below the pages, and with
-    /// [`PlatformWalletError::PrivateContactStoreNotRead`] when the keys kept changing so the read
-    /// never finished with them. A fetch that fails refuses as the SDK reported it. Nothing is
-    /// reserved or sent before. One proved identity fetch when the first round covers it. Returns
-    /// whether the store was read for the identity ([`Self::read_private_store_to_end`]).
+    /// After reading the store, prove the identity at least as high as every page. A new
+    /// encryption or decryption key rewinds the read. Retry lagging proofs or changed keys up to
+    /// [`PRIVATE_KEY_COVERAGE_ATTEMPTS`]; then report stale height or
+    /// `PrivateContactStoreNotRead` respectively. Propagate fetch errors. Never reserve or send
+    /// before coverage is established.
     async fn read_private_store_and_keys<C>(
         &self,
         identity_id: &Identifier,

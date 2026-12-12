@@ -2,52 +2,53 @@
 //! read back from its saved transition, the confirmed recipients a wallet
 //! keeps, and the refusals of a tip send.
 
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::identifier;
-use std::assert_matches;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::test_support::prelude::*;
 use std::path::PathBuf;
-use std::sync::Arc;
 
-use dpp::address_funds::OrchardAddress;
-use dpp::address_funds::PlatformAddress;
-use dpp::platform_value::BinaryData;
-use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
-use dpp::shielded::builder::{build_shielded_transfer_transition, SpendableNote};
-use dpp::shielded::SerializedAction;
-use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
-use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
-use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
-use dpp::state_transition::unshield_transition::v0::UnshieldTransitionV0;
-use dpp::state_transition::unshield_transition::UnshieldTransition;
-use dpp::state_transition::StateTransition;
-use dpp::version::PlatformVersion;
+use dpp::{
+    address_funds::OrchardAddress,
+    serialization::{PlatformDeserializableTrusted, PlatformSerializable},
+    shielded::{
+        builder::{build_shielded_transfer_transition, SpendableNote},
+        SerializedAction,
+    },
+    state_transition::{
+        shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0,
+        shielded_transfer_transition::{
+            v0::ShieldedTransferTransitionV0, ShieldedTransferTransition,
+        },
+        unshield_transition::{v0::UnshieldTransitionV0, UnshieldTransition},
+        StateTransition,
+    },
+};
 use grovedb_commitment_tree::{
     DashMemo, Domain, ExtractedNoteCommitment, Hashable, MerkleHashOrchard, MerklePath, Note,
     NoteValue, Nullifier, OrchardDomain, OutgoingViewingKey, PaymentAddress, RandomSeed, Rho,
     ValueCommitTrapdoor, ValueCommitment, NOTE_COMMITMENT_TREE_DEPTH,
 };
-use rand::rngs::StdRng;
-use rand::{RngCore, SeedableRng};
+use rand::{rngs::StdRng, RngCore, SeedableRng};
 
-use super::activity::compute_activity_id;
-use super::activity_recorder::visible_output_cmxs;
-use super::keys::AccountViewingKeys;
-use super::operations::shielded_actions;
-use super::prover::CachedOrchardProver;
-use super::store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId};
-use super::tip_payment::{
-    ensure_expected_identity, ensure_recipient_unchanged, parse_shielded_tip_amount,
-    pays_unresolved, recipient_change, resolve_recipient, tip_recipient_label,
-    unresolved_transfer_recipients, ShieldedIdentityBalance, ShieldedTipRecipient,
-    ShieldedTipRecipientChange, ShieldedTipSource,
+use super::{
+    activity::compute_activity_id,
+    activity_recorder::visible_output_cmxs,
+    keys::AccountViewingKeys,
+    operations::shielded_actions,
+    prover::CachedOrchardProver,
+    shielded_identity_account_index,
+    store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId},
+    tip_payment::{
+        ensure_expected_identity, ensure_recipient_unchanged, parse_shielded_tip_amount,
+        pays_unresolved, recipient_change, resolve_recipient, tip_recipient_label,
+        unresolved_transfer_recipients, ShieldedIdentityBalance, ShieldedTipRecipient,
+        ShieldedTipRecipientChange, ShieldedTipSource,
+    },
+    viewing_key_bind_tests::{
+        add_identity_at_slot, coordinator_at, platform_wallet_with, seed_master_key, temp_dir,
+        tip_race_fixture, CapturingPersistence, BIND_SEED,
+    },
+    FileBackedShieldedStore,
 };
-use super::viewing_key_bind_tests::{
-    add_identity_at_slot, coordinator_at, platform_wallet_with, seed_master_key, temp_dir,
-    tip_race_fixture, CapturingPersistence, BIND_SEED,
-};
-use super::{shielded_identity_account_index, FileBackedShieldedStore};
-use crate::{PaymentDelivery, PlatformWalletError};
+use crate::PaymentDelivery;
 
 type OrchardNoteEncryption = grovedb_commitment_tree::OrchardNoteEncryption<DashMemo>;
 
@@ -202,11 +203,7 @@ fn should_parse_exact_tip_amounts_and_refuse_ambiguous_input() {
         ("184467440", 18_446_744_000_000_000_000),
         ("184467440.73709551615", u64::MAX),
     ] {
-        assert_eq!(
-            parse_shielded_tip_amount(text).unwrap(),
-            credits,
-            "{text:?}"
-        );
+        assert_eq!(parse_shielded_tip_amount(text).unwrap(), credits);
     }
     for refused in [
         "",
@@ -825,7 +822,7 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
     let admission = coordinator.try_admit_clear().unwrap();
     assert!(coordinator.clear_in_progress());
     drop(scan);
-    let during = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+    let during = tokio::time::timeout(Duration::from_secs(5), waiting)
         .await
         .unwrap();
     assert_matches!(during, Err(PlatformWalletError::ShieldedBalanceBusy));
@@ -1050,11 +1047,7 @@ async fn should_release_the_claimed_notes_when_the_tips_source_no_longer_stands(
             )
             .await;
         let error = result.unwrap_err();
-        assert_eq!(
-            error.payment_delivery(),
-            PaymentDelivery::NotSent,
-            "{error:?}"
-        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         match source {
             ShieldedTipSource::Identity(_) => assert_matches!(
                 error.dispatched_source(),

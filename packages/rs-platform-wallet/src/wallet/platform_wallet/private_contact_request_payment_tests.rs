@@ -1,15 +1,11 @@
 use super::*;
-use crate::events::{EventHandler, PlatformEventHandler};
 #[cfg(feature = "shielded")]
 use crate::test_support::fixtures;
-use crate::test_support::mock_testnet;
-use crate::wallet::persister::NoPlatformPersistence;
-use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
-use crate::wallet::shielded::{ShieldedStore, SubwalletId};
-use crate::PlatformWalletManager;
+use crate::wallet::shielded::{
+    viewing_key_bind_tests::CapturingPersistence, ShieldedStore, SubwalletId,
+};
+use crate::{events::EventHandler, test_support::prelude::*};
 use grovedb_commitment_tree::ProvingKey;
-use std::assert_matches;
-use std::time::Duration;
 
 const SEED: [u8; 64] = [0x42; 64];
 
@@ -28,17 +24,14 @@ impl OrchardProver for UnreachableProver {
 }
 
 fn coordinator_at(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
-    coordinator_on(dir, dashcore::Network::Testnet)
+    coordinator_on(dir, Network::Testnet)
 }
 
-fn coordinator_on(
-    dir: &std::path::Path,
-    network: dashcore::Network,
-) -> Arc<NetworkShieldedCoordinator> {
+fn coordinator_on(dir: &std::path::Path, network: Network) -> Arc<NetworkShieldedCoordinator> {
     let db_path = dir.join("tree.sqlite");
     let store = fixtures::open_store(&db_path);
     Arc::new(NetworkShieldedCoordinator::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         network,
         db_path,
         store,
@@ -50,7 +43,7 @@ async fn manager_with_wallet() -> (
     Arc<PlatformWallet>,
 ) {
     let manager = Arc::new(PlatformWalletManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        fixtures::mock_sdk(),
         Arc::new(NoPlatformPersistence),
         Arc::new(NoopEventHandler),
     ));
@@ -59,9 +52,7 @@ async fn manager_with_wallet() -> (
 }
 
 async fn add_wallet(manager: &PlatformWalletManager<NoPlatformPersistence>) -> Arc<PlatformWallet> {
-    manager
-        .seeded_wallet(dashcore::Network::Testnet, &SEED)
-        .await
+    manager.seeded_wallet(Network::Testnet, &SEED).await
 }
 
 async fn manager_with_bound_wallet(
@@ -82,9 +73,7 @@ async fn manager_with_bound_wallet(
         .await
         .unwrap();
     let coordinator = manager.shielded_coordinator().await.unwrap();
-    let wallet = manager
-        .seeded_wallet(dashcore::Network::Testnet, &SEED)
-        .await;
+    let wallet = manager.seeded_wallet(Network::Testnet, &SEED).await;
     wallet
         .bind_shielded(&SEED, &[0], &coordinator)
         .await
@@ -104,7 +93,7 @@ async fn pay_from_pool(
     payment: PoolPayment,
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     match payment {
         PoolPayment::PrivateContactRequest => pay(wallet, coordinator).await.map(|_| ()),
         PoolPayment::TokenPurchase => buy_token(wallet, coordinator).await.map(|_| ()),
@@ -134,7 +123,7 @@ async fn removal_waits(wallet: &PlatformWallet) -> bool {
 async fn pay(
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
-) -> Result<ResponseMetadata, PlatformWalletError> {
+) -> WalletResult<ResponseMetadata> {
     let keyset = fixtures::orchard_keys(&SEED, 0);
     wallet
         .pay_private_contact_request(
@@ -169,11 +158,7 @@ async fn should_refuse_a_private_payment_from_a_wallet_no_longer_current() {
         Err(PlatformWalletError::WalletRemovedBeforeSend(_))
     );
     let current = pay(&recreated, &coordinator).await;
-    assert_matches!(
-        current,
-        Err(PlatformWalletError::ShieldedNotBound),
-        "the current wallet's payment passes the liveness check: {current:?}"
-    );
+    assert_matches!(current, Err(PlatformWalletError::ShieldedNotBound));
     assert!(!coordinator.has_admitted_operation());
 }
 
@@ -344,7 +329,7 @@ async fn should_coalesce_deferred_restorations_and_keep_a_restored_wallet_availa
 async fn buy_token(
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
-) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+) -> WalletResult<ShieldedTokenPurchaseOutcome> {
     wallet
         .shielded_token_purchase_from_pool(
             coordinator,
@@ -378,11 +363,7 @@ async fn should_refuse_a_shielded_token_purchase_from_a_wallet_no_longer_current
         Err(PlatformWalletError::WalletRemovedBeforeSend(_))
     );
     let current = buy_token(&recreated, &coordinator).await;
-    assert_matches!(
-        current,
-        Err(PlatformWalletError::ShieldedNotBound),
-        "the current wallet's purchase passes the liveness check: {current:?}"
-    );
+    assert_matches!(current, Err(PlatformWalletError::ShieldedNotBound));
     assert!(!coordinator.has_admitted_operation());
 }
 

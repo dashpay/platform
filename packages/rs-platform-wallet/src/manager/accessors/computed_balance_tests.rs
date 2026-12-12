@@ -1,15 +1,9 @@
 use super::*;
-use crate::test_support::fixtures::FixtureWallets;
+use crate::test_support::prelude::*;
 use crate::test_support::{
     NoopTestEventHandler as NoopEventHandler, NoopTestPersister as NoopPersister,
 };
-use key_wallet::account::StandardAccountType;
-use key_wallet::bip32::ChildIndex;
-use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
-
-use crate::events::PlatformEventHandler;
-use crate::wallet::platform_wallet::PlatformWalletInfo;
 
 fn folded_buckets(rows: &[AccountBalanceRow]) -> (u64, u64, u64, u64) {
     rows.iter().fold((0, 0, 0, 0), |(c, u, i, l), row| {
@@ -25,7 +19,7 @@ fn folded_buckets(rows: &[AccountBalanceRow]) -> (u64, u64, u64, u64) {
 async fn manager_over_funded_fixture(
     funded: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
 ) -> Arc<PlatformWalletManager<NoopPersister>> {
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = fixtures::mock_sdk();
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
@@ -34,7 +28,7 @@ async fn manager_over_funded_fixture(
     ));
     let adopted = std::mem::replace(
         &mut *funded.write().await,
-        WalletManager::<PlatformWalletInfo>::new(key_wallet::Network::Testnet),
+        WalletManager::<PlatformWalletInfo>::new(Network::Testnet),
     );
     *manager.wallet_manager.write().await = adopted;
     manager
@@ -154,12 +148,12 @@ async fn should_leave_a_contacts_watch_only_account_out_of_the_account_balances(
         let mut wm = funded.write().await;
         let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
         let contact_xpub = ExtendedPubKey::from_priv(
-            &ExtendedPrivKey::new_master(key_wallet::Network::Testnet, &[7u8; 64]).unwrap(),
+            &ExtendedPrivKey::new_master(Network::Testnet, &[7u8; 64]).unwrap(),
         );
         let mut managed = ManagedCoreFundsAccount::from_account(&key_wallet::Account {
             parent_wallet_id: Some(wallet_id),
             account_type: external_type,
-            network: key_wallet::Network::Testnet,
+            network: Network::Testnet,
             account_xpub: contact_xpub,
             is_watch_only: true,
         })

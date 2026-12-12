@@ -1,15 +1,12 @@
 use super::*;
+use crate::test_support::prelude::*;
 use crate::wallet::address_pool_restore::{derive_through, MAX_RESTORE_GAP_FILL};
-use key_wallet::bip32::{ChildIndex, ExtendedPrivKey, ExtendedPubKey};
-use key_wallet::managed_account::address_pool::AddressState;
-use key_wallet::managed_account::ManagedCoreFundsAccount;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::Network;
-
-const BIP44_0: AccountType = AccountType::Standard {
-    index: ChildIndex::ZERO,
-    standard_account_type: StandardAccountType::BIP44Account,
+use key_wallet::{
+    bip32::{ExtendedPrivKey, ExtendedPubKey},
+    managed_account::{address_pool::AddressState, ManagedCoreFundsAccount},
 };
+
+const BIP44_0: AccountType = fixtures::BIP44;
 
 fn wallet_and_info() -> (Wallet, ManagedWalletInfo) {
     let wallet = Wallet::from_seed_bytes(
@@ -167,7 +164,7 @@ fn should_not_reissue_a_lost_invitation_row_below_the_highest_persisted_row() {
             .unwrap()
             .next_address(None)
             .unwrap();
-        assert_ne!(next, pool.addresses()[&lost].address, "lost index {lost}");
+        assert_ne!(next, pool.addresses()[&lost].address);
         assert_eq!(
             next,
             pool.addresses()[&(highest_used + 1)].address,

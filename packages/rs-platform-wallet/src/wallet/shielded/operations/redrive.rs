@@ -645,27 +645,10 @@ pub(in crate::wallet::shielded) async fn redrive_pending_identity_shields<S: Shi
     }
 }
 
-/// Sync-time re-drive for `id`'s armed unconfirmed spends: for each [`PendingRedrive`] whose anchor
-/// is still in Platform's `recorded` set and whose attempt budget remains, re-broadcast the stored
-/// byte-identical transition (relay-ACK only — the landing itself is detected by the NEXT scan's
-/// nullifier reconcile) and classify:
-///
-/// - accepted / inconclusive → count the attempt; wait for the next scan;
-/// - `NullifierAlreadySpent` → the original executed; the next scan
-///   confirms — touch nothing;
-/// - any other consensus verdict → inconclusive too: a node refusing the
-///   re-broadcast does not show that no other node holds the original,
-///   whose broadcast was ambiguous, so the notes stay reserved;
-/// - pruned anchor / exhausted attempts → leave it to the
-///   prune-backstop release pass, which releases the notes once the
-///   anchor is pruned and the spend can never execute.
-///
-/// A record whose transition does not decode is kept, never dropped: it
-/// may be the only evidence of a payment that can still execute. Its notes
-/// stay reserved until the spend lands or the prune backstop releases them.
-///
-/// Runs after the scan's spent-note reconcile (a landed spend's record was already dropped by the
-/// `mark_spent` hook, so anything still armed here is genuinely unresolved).
+/// After spent-note reconciliation, relay identical saved bytes only within the attempt budget
+/// and recorded anchor set. Count accepted and inconclusive attempts; an already-spent nullifier
+/// awaits the next scan. Another node's refusal cannot disprove earlier delivery. Neither pruning
+/// nor exhaustion releases notes here: the prune backstop owns release.
 pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -840,27 +823,10 @@ impl From<PlatformWalletError> for SpendFailure {
     }
 }
 
-/// Broadcast a built shielded spend transition and wait for its proven result, telling a failure
-/// whose transition never left the wallet from one that may have reached the network:
-///
-/// - `still_dispatchable` runs immediately before every dispatch. When it refuses the first,
-///   nothing was sent and the spend never left the wallet (the check's error,
-///   [`SpendFailure::never_delivered`] set); when it refuses a later one, an earlier dispatch
-///   may have been delivered, so no further one is sent and the spend reads as unconfirmed;
-/// - refused before anything was sent ([`BroadcastDelivery::NeverDelivered`]):
-///   [`PlatformWalletError::ShieldedBroadcastFailed`], with
-///   [`SpendFailure::never_delivered`] set, so the caller retires the saved
-///   record and releases the notes;
-/// - any dispatch that may have reached a node falls through to the result
-///   wait, which either proves the outcome or leaves it unknown;
-/// - any wait failure, a consensus verdict included
-///   ([`classify_spend_wait_failure`]):
-///   [`PlatformWalletError::ShieldedSpendUnconfirmed`], and the caller leaves
-///   the reservations and the saved record in place.
-///
-/// A spend leaves no artifact as cheaply queryable as the identity row
-/// [`broadcast_identity_create`] falls back to, so an unknown outcome is surfaced directly. The
-/// scan, the redrive pass or the pruned-anchor check resolves it later; no single sync is sure to.
+/// Check dispatch eligibility before each attempt. A refusal before any delivery retires the
+/// saved spend and releases its notes. Once a send might have reached a node, even a later
+/// rejection or consensus wait error leaves the spend unconfirmed. Keep reservations and the
+/// saved transition for scan, redrive or anchor pruning.
 pub(in crate::wallet::shielded) async fn broadcast_shielded_spend_classified(
     sdk: &Arc<dash_sdk::Sdk>,
     state_transition: &StateTransition,

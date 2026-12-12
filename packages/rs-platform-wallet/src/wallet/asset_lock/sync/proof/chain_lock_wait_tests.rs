@@ -1,42 +1,45 @@
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::FixtureWallets;
-use crate::test_support::mock_testnet;
-use dpp::consensus::basic::identity::InvalidAssetLockProofTransactionHeightError;
-use dpp::consensus::ConsensusError;
-use std::assert_matches;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use crate::test_support::prelude::*;
+use dpp::consensus::{
+    basic::identity::InvalidAssetLockProofTransactionHeightError, ConsensusError,
+};
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Mutex,
+    },
+};
 
 use async_trait::async_trait;
-use dashcore::bls_sig_utils::BLSSignature;
-use dashcore::ephemerealdata::chain_lock::ChainLock;
-use dashcore::{BlockHash, InstantLock, Network, OutPoint, TxIn, Txid};
-use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
-use dpp::prelude::AssetLockProof;
-use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::account::AccountType;
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
-use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
-use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+use dashcore::{
+    bls_sig_utils::BLSSignature, ephemerealdata::chain_lock::ChainLock, BlockHash, InstantLock,
+    OutPoint, TxIn, Txid,
+};
+use dpp::{
+    identity::state_transition::asset_lock_proof::{
+        chain::ChainAssetLockProof, InstantAssetLockProof,
+    },
+    prelude::AssetLockProof,
+};
+use key_wallet::{
+    managed_account::transaction_record::{TransactionDirection, TransactionRecord},
+    transaction_checking::TransactionType,
+    wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
+};
 use tokio::sync::{Notify, RwLock};
 
-use crate::changeset::PlatformWalletPersistence;
-use crate::error::PlatformWalletError;
-use crate::test_support::AlwaysOkBroadcaster;
-use crate::test_support::{funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister};
-use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::asset_lock::orchestration::{AssetLockFunding, FundingResolution};
-use crate::wallet::asset_lock::sync::locate::{HeaderLookup, Located, MinedHeightLocator};
-use crate::wallet::asset_lock::sync::proof::tests::FakeRecordStore;
-use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::persister::WalletPersister;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
-use key_wallet_manager::WalletManager;
+use crate::{
+    test_support::{AlwaysOkBroadcaster, AlwaysRejectedBroadcaster, NoopTestPersister},
+    wallet::asset_lock::{
+        manager::AssetLockManager,
+        orchestration::{AssetLockFunding, FundingResolution},
+        sync::{
+            locate::{HeaderLookup, Located, MinedHeightLocator},
+            proof::tests::FakeRecordStore,
+        },
+        tracked::{AssetLockStatus, TrackedAssetLock},
+    },
+};
 
 fn hash(byte: u8) -> BlockHash {
     BlockHash::from_byte_array([byte; 32])
@@ -222,8 +225,7 @@ async fn ctx_with_persister(
     locator: Option<Arc<dyn MinedHeightLocator>>,
     persister: impl FnOnce(&TransactionRecord) -> Arc<dyn PlatformWalletPersistence>,
 ) -> Ctx {
-    let (wallet_manager, wallet_id, _generation, _signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, _signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(
         dash_sdk::SdkBuilder::new_mock()
             .with_network(sdk_network)
@@ -248,10 +250,7 @@ async fn ctx_with_persister(
     ));
     let record = TransactionRecord::new(
         transaction.clone(),
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        fixtures::BIP44,
         context,
         TransactionType::Standard,
         TransactionDirection::Outgoing,
@@ -324,8 +323,7 @@ async fn ok_ctx(
     proof: Option<AssetLockProof>,
     locator: Option<Arc<dyn MinedHeightLocator>>,
 ) -> OkCtx {
-    let (wallet_manager, wallet_id, _generation, signer) =
-        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let (wallet_manager, wallet_id, _generation, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let mut manager = AssetLockManager::new(
         sdk,
@@ -352,10 +350,7 @@ async fn ok_ctx(
     let out_point = OutPoint::new(transaction.txid(), 0);
     let record = TransactionRecord::new(
         transaction.clone(),
-        AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        fixtures::BIP44,
         context,
         TransactionType::Standard,
         TransactionDirection::Outgoing,

@@ -7,28 +7,9 @@ use tokio::sync::RwLock;
 
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
-/// Maximum age, in `last_processed_height` blocks, of a held funding reservation before an
-/// operation that would *consume* it (broadcast) is refused. Shared by the two deferred/split
-/// core-send surfaces so they bound a reservation's lifetime against the same TTL with one number:
-///
-/// * the deferred build → broadcast/release registry
-///   ([`SignedPaymentRegistry`](crate::SignedPaymentRegistry)), and
-/// * the atomic finalized-transaction handle path
-///   (`core_wallet_tx_builder_finalize` →
-///   `broadcast_finalized_transaction`).
-///
-/// Kept strictly below key-wallet's `RESERVATION_TTL_BLOCKS` (24, ~1h at the
-/// mainnet block target): a `build_signed` / `finalize_transaction` reservation
-/// is stamped at the wallet's `last_processed_height` (via `set_current_height`)
-/// and swept by a later `reserve`/`reserved` call — itself stamped with the same
-/// `last_processed_height` clock — once it is `RESERVATION_TTL_BLOCKS` old,
-/// silently returning the outpoint to the selectable pool where an unrelated
-/// build can re-select and re-reserve it. `ReservationSet::release` removes an
-/// outpoint unconditionally, with no ownership/generation check, so acting on a
-/// reservation that was already swept could free (or broadcast against) a newer,
-/// unrelated one. Refusing at this lower bound guarantees the guard always trips
-/// **before** the underlying reservation could have been swept, leaving a margin
-/// for `last_processed_height` to lag a few blocks behind the true tip.
+/// Refuse consumption at 20 `last_processed_height` blocks, before key-wallet can sweep the
+/// reservation at 24. The margin accommodates a lagging processed height. Releasing an expired
+/// reservation by outpoint alone could free another attempt's inputs.
 pub(crate) const RESERVATION_MAX_AGE_BLOCKS: u32 = 20;
 
 /// Whether a reservation stamped at `registered_height` is too old to act on at

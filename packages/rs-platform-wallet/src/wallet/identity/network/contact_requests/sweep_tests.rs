@@ -1,20 +1,13 @@
 use super::super::contacts::receiving_scan_checkpoint;
 use super::*;
-use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::{ContactChangeSet, PlatformWalletChangeSet, SentContactRequestKey};
-use crate::test_support::fixtures;
-use crate::test_support::fixtures::identifier;
-use crate::test_support::noop_persistence;
-use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use crate::wallet::platform_wallet::PlatformWalletInfo;
+use crate::{
+    broadcaster::SpvBroadcaster,
+    changeset::{ContactChangeSet, SentContactRequestKey},
+    test_support::prelude::*,
+};
 use dpp::platform_value::Value;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-use key_wallet::wallet::Wallet;
-use key_wallet::Network;
+use key_wallet::wallet::{managed_wallet_info::ManagedWalletInfo, Wallet};
 use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
-use std::collections::BTreeMap;
-use std::sync::Arc;
 
 fn noop_persister() -> WalletPersister {
     WalletPersister::new([0u8; 32], Arc::new(NoPlatformPersistence))
@@ -24,13 +17,13 @@ fn noop_persister() -> WalletPersister {
 /// host bug. The condition the ingest `break`s on.
 struct FailingPersistence;
 
-impl crate::changeset::PlatformWalletPersistence for FailingPersistence {
+impl PlatformWalletPersistence for FailingPersistence {
     fn store(
         &self,
-        _wallet_id: crate::wallet::platform_wallet::WalletId,
+        _wallet_id: WalletId,
         _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), crate::changeset::PersistenceError> {
-        Err(crate::changeset::PersistenceError::backend("disk full"))
+    ) -> Result<(), PersistenceError> {
+        Err(PersistenceError::backend("disk full"))
     }
 
     noop_persistence!(flush, load);
@@ -312,12 +305,12 @@ fn a_sent_ingest_persist_failure_reports_the_pass_incomplete() {
 #[derive(Default)]
 struct CountingPersistence(std::sync::atomic::AtomicUsize);
 
-impl crate::changeset::PlatformWalletPersistence for CountingPersistence {
+impl PlatformWalletPersistence for CountingPersistence {
     fn store(
         &self,
-        _wallet_id: crate::wallet::platform_wallet::WalletId,
-        _changeset: crate::changeset::PlatformWalletChangeSet,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+        _wallet_id: WalletId,
+        _changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
         self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     }

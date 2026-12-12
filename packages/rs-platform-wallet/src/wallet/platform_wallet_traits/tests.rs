@@ -1,11 +1,8 @@
 use super::*;
-use crate::test_support::fixtures;
+use crate::test_support::prelude::*;
 use dashcore::{Block, BlockHash, OutPoint, TxIn, TxOut, Witness};
-use key_wallet::bip32::ChildIndex;
 use key_wallet::test_utils::TestWalletContext;
-use key_wallet::transaction_checking::BlockInfo;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet_manager::{WalletId, WalletInterface, WalletManager};
+use key_wallet_manager::{WalletId, WalletInterface};
 
 fn spending(outpoint: OutPoint) -> Transaction {
     fixtures::transaction(

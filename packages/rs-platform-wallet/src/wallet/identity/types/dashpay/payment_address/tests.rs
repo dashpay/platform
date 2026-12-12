@@ -96,7 +96,7 @@ fn should_store_a_platform_address_of_every_type_under_the_property_of_its_type(
             Network::Testnet,
         )
         .unwrap();
-        assert_eq!(stored, address.to_bytes(), "{address:?}");
+        assert_eq!(stored, address.to_bytes());
         assert_eq!(
             profile_payment_address_to_string(
                 ProfilePaymentAddressKind::Platform,

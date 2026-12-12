@@ -1,9 +1,7 @@
 use super::*;
+use crate::test_support::prelude::*;
 use dpp::util::hash::ripemd160_sha256;
-use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::Wallet;
-use key_wallet::Network;
 
 const TEST_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -28,17 +26,13 @@ fn should_derive_identity_key_bytes_only_for_the_key_types_the_wallet_derives() 
         let key = identity_key(1, key_type, vec![1; key_type.default_size()]);
         let derived =
             IdentityWallet::<SpvBroadcaster>::derive_identity_key_bytes(&wallet, network, 0, &key);
-        assert_eq!(
-            derived.is_ok(),
-            identity_key_derivation(key_type).is_some(),
-            "{key_type}"
-        );
+        assert_eq!(derived.is_ok(), identity_key_derivation(key_type).is_some());
         if let Ok(private_key) = derived {
-            assert_eq!(private_key.len(), key_type.private_key_size(), "{key_type}");
+            assert_eq!(private_key.len(), key_type.private_key_size());
         }
     }
     for key_type in [KeyType::BLS12_381, KeyType::BIP13_SCRIPT_HASH] {
-        assert_eq!(identity_key_derivation(key_type), None, "{key_type}");
+        assert_eq!(identity_key_derivation(key_type), None);
     }
 }
 
@@ -181,8 +175,7 @@ fn should_refuse_seed_tree_keys_in_a_wallet_without_its_seed() {
             IdentityWallet::<SpvBroadcaster>::derive_identity_key_bytes(&wallet, network, 0, &key);
         assert_eq!(
             derived.is_ok(),
-            identity_key_derivation(key_type) == Some(IdentityKeyDerivation::Secp256k1Bip32),
-            "{key_type}"
+            identity_key_derivation(key_type) == Some(IdentityKeyDerivation::Secp256k1Bip32)
         );
     }
 }
@@ -264,8 +257,7 @@ fn should_give_each_derived_key_type_its_path_and_read_its_slot_back() {
         assert_eq!(derived.to_string(), path, "{key_type}");
         assert_eq!(
             identity_key_slot_from_derivation_path(network, key_type, &derived),
-            Some((1, 2)),
-            "{key_type}"
+            Some((1, 2))
         );
     }
 
@@ -304,8 +296,7 @@ fn should_give_each_derived_key_type_its_path_and_read_its_slot_back() {
         let other: DerivationPath = other.parse().unwrap();
         assert_eq!(
             identity_key_slot_from_derivation_path(Network::Testnet, KeyType::ML_DSA_65, &other),
-            None,
-            "{other}"
+            None
         );
     }
 
@@ -475,8 +466,7 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
                 data,
             )
             .unwrap(),
-            None,
-            "{key_type} at another slot's path"
+            None
         );
         let other_type = if key_type == KeyType::ML_DSA_65 {
             KeyType::SLH_DSA_SHA2_128S
@@ -763,7 +753,7 @@ fn app_encryption_rotation_must_fit_a_hardened_index() {
         let err = derive_connect_keypair_from_master(&master, Network::Testnet, key(rotation))
             .err()
             .unwrap();
-        std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+        assert_matches!(err, PlatformWalletError::InvalidParameter(_));
     }
 }
 
@@ -838,6 +828,6 @@ fn connect_key_from_parts_refuses_other_combinations() {
     for purpose in [0, 3] {
         let err = ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, purpose)
             .unwrap_err();
-        std::assert_matches!(&err, PlatformWalletError::InvalidParameter(m) if m.contains(&format!("purpose {purpose}")));
+        assert_matches!(&err, PlatformWalletError::InvalidParameter(m) if m.contains(&format!("purpose {purpose}")));
     }
 }

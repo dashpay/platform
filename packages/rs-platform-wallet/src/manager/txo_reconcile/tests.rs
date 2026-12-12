@@ -1,22 +1,25 @@
 use super::*;
-use std::assert_matches;
+use crate::test_support::prelude::*;
 
-use std::future::pending;
-use std::pin::pin;
-use std::task::{Context, Waker};
+use std::{
+    future::pending,
+    pin::pin,
+    task::{Context, Waker},
+};
 
-use dashcore::ephemerealdata::chain_lock::ChainLock;
-use dashcore::{OutPoint, Txid};
-use key_wallet::account::{AccountType, StandardAccountType};
-use key_wallet::bip32::ChildIndex;
+use dashcore::{ephemerealdata::chain_lock::ChainLock, OutPoint, Txid};
 use key_wallet::test_utils::TestWalletContext;
 use key_wallet_manager::WalletInterface;
 use tokio::time::timeout;
 
-use crate::events::PlatformEventManager;
-use crate::manager::accessors::classify_outpoints;
-use crate::manager::accessors::txo_inventory_tests::{
-    bip44_account_0, collateral_burn, funding, in_block, manager_with, query,
+use crate::{
+    events::PlatformEventManager,
+    manager::accessors::{
+        classify_outpoints,
+        txo_inventory_tests::{
+            bip44_account_0, collateral_burn, funding, in_block, manager_with, query,
+        },
+    },
 };
 
 const TIP: u32 = 2_535_898;
@@ -134,10 +137,7 @@ fn row(height: u32, is_confirmed: bool) -> WalletUtxoRow {
     script.extend([0x5b; 20]);
     script.extend([0x88, 0xac]);
     WalletUtxoRow {
-        account_type: AccountType::Standard {
-            index: ChildIndex::ZERO,
-            standard_account_type: StandardAccountType::BIP44Account,
-        },
+        account_type: fixtures::BIP44,
         outpoint: OutPoint {
             txid: Txid::from_byte_array([0x11; 32]),
             vout: 0,
@@ -197,7 +197,7 @@ fn a_coin_the_store_could_not_file_is_invalid() {
 
 #[test]
 fn an_unknown_wallet_is_an_empty_terminal_heal_page() {
-    let wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
+    let wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let (rows, has_more) = txo_heal_page(&wm, &[0xEE; 32], None, 10, TIP);
     assert!(rows.is_empty());
     assert!(!has_more);
@@ -444,9 +444,7 @@ fn a_run_finishing_after_its_wallet_was_forgotten_restores_no_cadence() {
 }
 
 fn reconciler() -> TxoReconciler {
-    reconciler_over(WalletManager::<PlatformWalletInfo>::new(
-        dashcore::Network::Testnet,
-    ))
+    reconciler_over(WalletManager::<PlatformWalletInfo>::new(Network::Testnet))
 }
 
 fn reconciler_over(wallet_manager: WalletManager<PlatformWalletInfo>) -> TxoReconciler {
@@ -653,7 +651,7 @@ fn due_now(reconciler: &TxoReconciler, wallet_id: &WalletId) -> bool {
 async fn host_run(
     reconciler: &TxoReconciler,
     wallet_id: &WalletId,
-    healed: &mut std::collections::BTreeSet<OutPoint>,
+    healed: &mut BTreeSet<OutPoint>,
 ) -> bool {
     let run = reconciler.claim_without_gate(wallet_id, TIP).unwrap();
     let mut healing = matches!(run.start, TxoReconcileStart::Heal { .. });
@@ -693,7 +691,7 @@ async fn a_run_that_spends_its_budget_mid_cycle_leaves_the_wallet_due() {
     let (wm, wallet_id) = wallet_with_coins(TXO_RECONCILE_PAGE_BUDGET as u8).await;
     let reconciler = reconciler_over(wm);
     assert!(due_now(&reconciler, &wallet_id));
-    let mut healed = std::collections::BTreeSet::new();
+    let mut healed = BTreeSet::new();
 
     assert!(!host_run(&reconciler, &wallet_id, &mut healed).await);
     assert_eq!(healed.len(), TXO_RECONCILE_PAGE_BUDGET as usize);
@@ -721,7 +719,7 @@ async fn a_cycle_larger_than_the_budget_finishes_on_consecutive_polls() {
     let (wm, wallet_id) = wallet_with_coins(coins).await;
     let reconciler = reconciler_over(wm);
     assert!(due_now(&reconciler, &wallet_id));
-    let mut healed = std::collections::BTreeSet::new();
+    let mut healed = BTreeSet::new();
     assert!(!host_run(&reconciler, &wallet_id, &mut healed).await);
     assert!(due_now(&reconciler, &wallet_id));
     assert!(host_run(&reconciler, &wallet_id, &mut healed).await);
@@ -733,14 +731,14 @@ async fn a_cycle_larger_than_the_budget_finishes_on_consecutive_polls() {
         ..reconciler
     };
     assert!(due_now(&reconciler, &wallet_id));
-    let mut healed = std::collections::BTreeSet::new();
+    let mut healed = BTreeSet::new();
     assert!(!host_run(&reconciler, &wallet_id, &mut healed).await);
     let recreated = TxoReconciler {
         schedule: Arc::default(),
         ..reconciler
     };
     assert!(due_now(&recreated, &wallet_id));
-    let mut healed = std::collections::BTreeSet::new();
+    let mut healed = BTreeSet::new();
     let mut polls = 0;
     while due_now(&recreated, &wallet_id) {
         polls += 1;
@@ -1120,8 +1118,7 @@ async fn shutdown_with_a_stopped_spv_releases_a_held_page() {
     let report = timeout(PROCEEDS, manager.shutdown()).await.unwrap();
     assert_eq!(
         report.per_worker.get(&crate::manager::WalletWorker::Spv),
-        Some(&dash_async::WorkerStatus::Ok),
-        "{report:?}"
+        Some(&dash_async::WorkerStatus::Ok)
     );
     assert!(!holds_engine(&reconciler, &wallet_id));
     let writer = timeout(PROCEEDS, reconciler.wallet_manager.write())
