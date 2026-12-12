@@ -204,11 +204,8 @@ impl SyncLoop {
     /// [`drain`](Self::drain) that **seals** the gate: admission never reopens on this coordinator
     /// instance. Returns whether the pass drained.
     pub(crate) async fn drain_sealed(&self, stop: impl FnOnce(), budget: Duration) -> bool {
-        let guard = self.drain(stop, budget).await;
-        let drained = guard.is_some();
         self.seal_admission();
-        drop(guard);
-        drained
+        self.drain(stop, budget).await.is_some()
     }
 
     #[cfg(test)]

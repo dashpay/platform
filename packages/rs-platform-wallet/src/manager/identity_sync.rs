@@ -402,11 +402,8 @@ where
     /// [`quiesce_within`](Self::quiesce_within) that **seals** the gate:
     /// admission never reopens on this coordinator instance.
     pub(crate) async fn quiesce_sealed_within(&self, budget: Duration) -> bool {
-        let guard = self.quiesce_held_within(budget).await;
-        let drained = guard.is_some();
         self.sync.seal_admission();
-        drop(guard);
-        drained
+        self.quiesce_held_within(budget).await.is_some()
     }
 
     async fn persistence_barrier(&self, budget: Duration) -> bool {
