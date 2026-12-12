@@ -39,7 +39,6 @@ use crate::wallet::identity::types::dashpay::profile::validated_shielded_address
 use crate::wallet::identity::ManagedIdentity;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
-use std::sync::Arc;
 
 use super::contact_claim::{generation_info_mut, ContactClaim};
 use super::private_contact_requests::with_journaled_marker;
@@ -60,7 +59,6 @@ use dash_sdk::platform::{DocumentQuery, FetchMany};
 use dpp::document::Document;
 use dpp::identity::KeyID;
 use dpp::platform_value::BinaryData;
-use dpp::state_transition::StateTransition;
 use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use std::collections::BTreeMap;
 
@@ -527,7 +525,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         if let Some(request) = settled {
             return Ok((!adopt_reply).then_some(request));
         }
-        let claim = {
+        let mut claim = {
             let _lifecycle = self.core.generation_payment_guard().await;
             if !self.core.is_current_generation().await {
                 return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
@@ -550,8 +548,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         };
         let sent = Box::pin(self.send_claimed_contact_request(
-            sender_identity_id,
-            recipient_identity_id,
+            &mut claim,
+            (sender_identity_id, recipient_identity_id),
             account_label,
             auto_accept_proof,
             signer,
@@ -632,8 +630,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     async fn send_claimed_contact_request<S, C>(
         &self,
-        sender_identity_id: &Identifier,
-        recipient_identity_id: &Identifier,
+        claim: &mut ContactClaim,
+        (sender_identity_id, recipient_identity_id): (&Identifier, &Identifier),
         account_label: Option<String>,
         auto_accept_proof: AutoAcceptProofSource,
         signer: &S,
@@ -789,6 +787,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             self.check_contact_shielded_address(shielded_address)
                 .await?;
         }
+        claim.dispatching(
+            &state_transition,
+            account_reference,
+            account_index,
+            contact_xpub_ext,
+        );
         let delivery = Box::pin(broadcast_tracking_delivery(
             &self.core.sdk,
             &state_transition,
@@ -797,7 +801,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         .await;
         let confirmed = match delivery {
             BroadcastDelivery::NeverDelivered(error) => {
-                return Err(PlatformWalletError::Sdk(error).before_dispatch())
+                claim.settled();
+                return Err(PlatformWalletError::Sdk(error).before_dispatch());
             }
             BroadcastDelivery::MaybeDelivered(error) if carries_consensus_rejection(&error) => {
                 Err(error)
@@ -811,21 +816,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .await
             }
         };
-        let document = match confirmed {
-            Ok(document) => document,
-            Err(error) => {
-                self.hold_unconfirmed_public_request(
-                    sender_identity_id,
-                    recipient_identity_id,
-                    state_transition,
-                    account_reference,
-                    account_index,
-                    contact_xpub_ext,
-                )
-                .await;
-                return Err(PlatformWalletError::Sdk(unconfirmed(error)));
-            }
-        };
+        let document = confirmed.map_err(|error| PlatformWalletError::Sdk(unconfirmed(error)))?;
 
         let encrypted_public_key = document
             .properties()
@@ -861,14 +852,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .get(ENCRYPTED_SHIELDED_ADDRESS)
             .and_then(|v: &Value| v.to_binary_bytes().ok());
 
-        self.record_sent_contact_request(
-            sender_identity_id,
-            recipient_identity_id,
-            contact_request,
-            account_index,
-            contact_xpub_ext,
-        )
-        .await
+        let recorded = self
+            .record_sent_contact_request(
+                sender_identity_id,
+                recipient_identity_id,
+                contact_request,
+                account_index,
+                contact_xpub_ext,
+            )
+            .await?;
+        claim.settled();
+        Ok(recorded)
     }
 
     pub(super) async fn record_sent_contact_request(
@@ -965,31 +959,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn hold_unconfirmed_public_request(
-        &self,
-        sender: &Identifier,
-        recipient: &Identifier,
-        transition: StateTransition,
-        account_reference: u32,
-        account_index: u32,
-        contact_xpub: ExtendedPubKey,
-    ) {
-        let mut wm = self.core.wallet_manager.write().await;
-        if let Some(managed) =
-            generation_info_mut(&mut wm, &self.core.wallet_id, self.core.generation())
-                .and_then(|info| info.identity_manager.managed_identity_mut(sender))
-        {
-            managed.hold_unconfirmed_public_request(
-                *recipient,
-                transition,
-                account_reference,
-                account_index,
-                contact_xpub,
-            );
-        }
-    }
-
     pub(super) async fn find_sent_contact_request(
         &self,
         sender: &Identifier,
@@ -1032,8 +1001,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         recipient: &Identifier,
     ) -> WalletResult<bool> {
         let wm = self.core.wallet_manager.read().await;
-        Ok(wm
-            .get_wallet_info(&self.core.wallet_id)
+        Ok(self
+            .core
+            .registered_info(&wm)
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?
             .identity_manager
             .managed_identity(sender)
@@ -1077,8 +1047,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ) -> WalletResult<Option<ContactRequest>> {
         let held = {
             let wm = self.core.wallet_manager.read().await;
-            wm.get_wallet_info(&self.core.wallet_id)
-                .filter(|info| Arc::ptr_eq(&info.generation, self.core.generation()))
+            self.core
+                .registered_info(&wm)
                 .and_then(|info| info.identity_manager.managed_identity(sender))
                 .and_then(|managed| {
                     managed
@@ -1165,8 +1135,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         if self.persister.private_payments_unrestored() {
             return false;
         }
-        wm.get_wallet_info(&self.core.wallet_id)
-            .filter(|info| Arc::ptr_eq(&info.generation, self.core.generation()))
+        self.core
+            .registered_info(&wm)
             .and_then(|info| info.identity_manager.managed_identity(sender))
             .is_some_and(|managed| {
                 let dashpay = managed.dashpay();
@@ -1204,8 +1174,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     async fn settle_unconfirmed_public_requests(&self) {
         let pairs: Vec<(Identifier, Identifier)> = {
             let wm = self.core.wallet_manager.read().await;
-            wm.get_wallet_info(&self.core.wallet_id)
-                .filter(|info| Arc::ptr_eq(&info.generation, self.core.generation()))
+            self.core
+                .registered_info(&wm)
                 .map(|info| {
                     info.identity_manager
                         .all_identities()
@@ -1242,7 +1212,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         C: ContactCryptoProvider + Sync,
     {
         let (sender_identity, identity_index) = {
-            let info = self.core.read_info_by_id().await?;
+            let info = self.core.read_info().await?;
             let managed = info
                 .identity_manager
                 .managed_identity(sender_identity_id)
@@ -1345,7 +1315,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //     signer (keyed by the raw scalar at `sender_enc_path`).
         let prior_reference = {
             let wm = self.core.wallet_manager.read().await;
-            wm.get_wallet_info(&self.core.wallet_id)
+            self.core
+                .registered_info(&wm)
                 .and_then(|info| info.identity_manager.managed_identity(sender_identity_id))
                 .and_then(|managed| managed.prior_sent_account_reference(recipient_identity_id))
         };
@@ -1734,7 +1705,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn sync_contact_requests_reporting(&self) -> WalletResult<ContactSyncReport> {
         self.settle_unconfirmed_public_requests().await;
         let identities: Vec<(Identifier, Option<u64>, Option<u64>)> = {
-            let info = self.core.read_info_by_id().await?;
+            let info = self.core.read_info().await?;
             info.identity_manager
                 .all_identities()
                 .into_iter()
@@ -1819,7 +1790,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
             let candidates = {
                 let mut wm = self.core.wallet_manager.write().await;
-                let Some((wallet, info)) = wm.get_wallet_mut_and_info_mut(&self.core.wallet_id)
+                let Some((wallet, info)) = wm
+                    .get_wallet_mut_and_info_mut(&self.core.wallet_id)
+                    .filter(|(_, info)| self.core.owns(info))
                 else {
                     report.unpersisted_identities.push(identity_id);
                     continue;
@@ -2012,7 +1985,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let to_enqueue: Vec<Identifier> = {
             let wm = self.core.wallet_manager.read().await;
-            let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
+            let Some(info) = self.core.registered_info(&wm) else {
                 return;
             };
             let Some(managed) = info.identity_manager.managed_identity(identity_id) else {
@@ -2159,7 +2132,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let is_ours = {
             let wm = self.core.wallet_manager.read().await;
-            wm.get_wallet_info(&self.core.wallet_id)
+            self.core
+                .registered_info(&wm)
                 .and_then(|info| info.identity_manager.managed_identity(identity_id))
                 .map(|managed| managed.identity_index.is_some())
                 .unwrap_or(false)
@@ -2252,7 +2226,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// build a contact's payment account and need a signer unlock to complete.
     pub async fn pending_contact_crypto_count(&self) -> usize {
         let wm = self.core.wallet_manager.read().await;
-        wm.get_wallet_info(&self.core.wallet_id)
+        self.core
+            .registered_info(&wm)
             .map(|info| {
                 info.identity_manager
                     .managed_identities()
@@ -2270,7 +2245,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Signerless / public read; no persistence.
     pub async fn drainable_contact_crypto_count(&self) -> usize {
         let wm = self.core.wallet_manager.read().await;
-        wm.get_wallet_info(&self.core.wallet_id)
+        self.core
+            .registered_info(&wm)
             .map(|info| {
                 info.identity_manager
                     .managed_identities()
@@ -2289,7 +2265,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let entries: Vec<crate::changeset::PendingContactCrypto> = {
             let wm = self.core.wallet_manager.read().await;
-            wm.get_wallet_info(&self.core.wallet_id)
+            self.core
+                .registered_info(&wm)
                 .map(|info| {
                     info.identity_manager
                         .managed_identities()
@@ -2312,7 +2289,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .collect();
             if !owners.is_empty() {
                 let wm = self.core.wallet_manager.read().await;
-                if let Some(info) = wm.get_wallet_info(&self.core.wallet_id) {
+                if let Some(info) = self.core.registered_info(&wm) {
                     for owner in owners {
                         let Some(managed) = info.identity_manager.managed_identity(&owner) else {
                             continue;
@@ -2409,7 +2386,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 } => {
                     let identity_index = {
                         let wm = self.core.wallet_manager.read().await;
-                        wm.get_wallet_info(&self.core.wallet_id)
+                        self.core
+                            .registered_info(&wm)
                             .and_then(|info| {
                                 info.identity_manager
                                     .managed_identity(&entry.owner_identity_id)
@@ -2442,7 +2420,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
                     let our_identity = {
                         let wm = self.core.wallet_manager.read().await;
-                        wm.get_wallet_info(&self.core.wallet_id)
+                        self.core
+                            .registered_info(&wm)
                             .and_then(|info| {
                                 info.identity_manager
                                     .managed_identity(&entry.owner_identity_id)
@@ -2778,7 +2757,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let removed: Vec<crate::changeset::PendingContactCryptoKey> = {
             let mut wm = self.core.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.core.wallet_id) {
+            match self.core.registered_info_mut(&mut wm) {
                 Some(info) => {
                     let mut removed = Vec::new();
                     for snap in &cleared_snapshots {
@@ -2833,7 +2812,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let entries: Vec<crate::changeset::PendingContactCrypto> = {
             let wm = self.core.wallet_manager.read().await;
-            wm.get_wallet_info(&self.core.wallet_id)
+            self.core
+                .registered_info(&wm)
                 .map(|info| {
                     info.identity_manager
                         .managed_identities()
@@ -2879,7 +2859,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
             let request = {
                 let wm = self.core.wallet_manager.read().await;
-                wm.get_wallet_info(&self.core.wallet_id)
+                self.core
+                    .registered_info(&wm)
                     .and_then(|info| info.identity_manager.managed_identity(&owner))
                     .and_then(|mi| {
                         mi.dashpay()
@@ -2987,7 +2968,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         {
             let mut wm = self.core.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
+            if let Some(info) = self.core.registered_info_mut(&mut wm) {
                 if !cleared.is_empty() {
                     let mut cleared_owners: Vec<Identifier> =
                         cleared.iter().map(|k| k.owner_identity_id).collect();
@@ -3445,7 +3426,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     pub(super) async fn needs_private_reply(&self, request: &ContactRequest) -> bool {
         let wm = self.core.wallet_manager.read().await;
-        wm.get_wallet_info(&self.core.wallet_id)
+        self.core
+            .registered_info(&wm)
             .and_then(|info| {
                 info.identity_manager
                     .managed_identity(&request.recipient_id)
@@ -3475,7 +3457,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let sender_id = request.sender_id;
 
         let (_, already_reciprocated) = {
-            let info = self.core.read_info_by_id().await?;
+            let info = self.core.read_info().await?;
             let managed = info
                 .identity_manager
                 .managed_identity(&our_identity_id)
@@ -3614,8 +3596,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let (our_identity, identity_index) = {
             let wm = self.core.wallet_manager.read().await;
-            let managed = wm
-                .get_wallet_info(&self.core.wallet_id)
+            let managed = self
+                .core
+                .registered_info(&wm)
                 .and_then(|info| info.identity_manager.managed_identity(our_identity_id))
                 .ok_or(PlatformWalletError::IdentityNotFound(*our_identity_id))?;
             let index = managed
@@ -3786,7 +3769,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         identity_id: &Identifier,
         contact_identity_id: &Identifier,
     ) -> WalletResult<()> {
-        let mut info = self.core.write_info_by_id().await?;
+        let mut info = self.core.write_info().await?;
         let managed = info
             .identity_manager
             .managed_identity_mut(identity_id)
@@ -3826,7 +3809,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         identity_id: &Identifier,
         contact_identity_id: &Identifier,
     ) -> WalletResult<()> {
-        let mut info = self.core.write_info_by_id().await?;
+        let mut info = self.core.write_info().await?;
         let managed = info
             .identity_manager
             .managed_identity_mut(identity_id)

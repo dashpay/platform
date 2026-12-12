@@ -88,26 +88,53 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         &self.generation
     }
 
-    pub(crate) async fn read_info_by_id(
+    pub(crate) fn registered_info<'manager>(
         &self,
-    ) -> WalletResult<RwLockReadGuard<'_, PlatformWalletInfo>> {
+        manager: &'manager WalletManager<PlatformWalletInfo>,
+    ) -> Option<&'manager PlatformWalletInfo> {
+        manager
+            .get_wallet_info(&self.wallet_id)
+            .filter(|info| self.owns(info))
+    }
+
+    pub(crate) fn registered_info_mut<'manager>(
+        &self,
+        manager: &'manager mut WalletManager<PlatformWalletInfo>,
+    ) -> Option<&'manager mut PlatformWalletInfo> {
+        manager
+            .get_wallet_info_mut(&self.wallet_id)
+            .filter(|info| self.owns(info))
+    }
+
+    pub(crate) fn owns(&self, info: &PlatformWalletInfo) -> bool {
+        Arc::ptr_eq(&info.generation, &self.generation)
+    }
+
+    pub(crate) async fn read_info(&self) -> WalletResult<RwLockReadGuard<'_, PlatformWalletInfo>> {
         RwLockReadGuard::try_map(self.wallet_manager.read().await, |manager| {
-            manager
-                .get_wallet_info(&self.wallet_id)
-                .filter(|info| Arc::ptr_eq(&info.generation, self.generation()))
+            self.registered_info(manager)
         })
         .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
     }
 
-    pub(crate) async fn write_info_by_id(
+    pub(crate) async fn write_info(
         &self,
     ) -> WalletResult<RwLockMappedWriteGuard<'_, PlatformWalletInfo>> {
         RwLockWriteGuard::try_map(self.wallet_manager.write().await, |manager| {
-            manager
-                .get_wallet_info_mut(&self.wallet_id)
-                .filter(|info| Arc::ptr_eq(&info.generation, self.generation()))
+            self.registered_info_mut(manager)
         })
         .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+    }
+
+    pub(crate) async fn checked_payment_guard(&self) -> WalletResult<RwLockReadGuard<'_, ()>> {
+        let guard = self.generation_payment_guard().await;
+        if self.is_current_generation().await {
+            Ok(guard)
+        } else {
+            Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )))
+        }
     }
 
     /// Enter THIS generation's lifecycle gate as a payment operation — see
@@ -292,8 +319,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// it gates; on its own this is a point-in-time observation.
     pub async fn is_current_generation(&self) -> bool {
         let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
-            .is_some_and(|info| Arc::ptr_eq(&info.generation, self.generation()))
+        self.registered_info(&wm).is_some()
     }
 }
 
@@ -386,5 +412,16 @@ mod tests {
             &generation_a.wallet_manager,
             &generation_b.wallet_manager
         ));
+        manager
+            .write()
+            .await
+            .get_wallet_info_mut(&wallet_id)
+            .unwrap()
+            .generation = Arc::clone(generation_b.generation());
+        assert!(generation_a.read_info().await.is_err());
+        assert!(alias.write_info().await.is_err());
+        assert!(generation_a.checked_payment_guard().await.is_err());
+        assert!(generation_b.read_info().await.is_ok());
+        assert!(generation_b.write_info().await.is_ok());
     }
 }

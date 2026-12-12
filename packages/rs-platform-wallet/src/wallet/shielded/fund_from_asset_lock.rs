@@ -485,7 +485,8 @@ impl PlatformWallet {
                 let _ = out_point_tx.send(out_point);
             },
         );
-        let (resolution, speculative) = resolve_while_speculating(resolve, speculate).await;
+        let (resolution, speculative) =
+            resolve_while_speculating(Box::pin(resolve), speculate).await;
         let ResolvedFunding {
             proof,
             path,

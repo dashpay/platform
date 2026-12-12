@@ -299,7 +299,7 @@ impl PageEntry<'_> {
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     async fn private_document_key_paths(&self) -> WalletResult<KeyPathsOfWallet> {
-        let info = self.core.read_info_by_id().await?;
+        let info = self.core.read_info().await?;
         let mut identities = Vec::new();
         let mut paths = PrivateDocumentKeyPaths::default();
         let mut registered = RegisteredKeys::new();

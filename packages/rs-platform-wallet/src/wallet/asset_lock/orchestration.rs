@@ -219,7 +219,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         self.status_needing_a_send(out_point).await?;
         let amount = {
             let wm = self.core.wallet_manager.read().await;
-            wm.get_wallet_info(&self.core.wallet_id)
+            self.core
+                .registered_info(&wm)
                 .and_then(|info| info.tracked_asset_locks.get(out_point))
                 .map(|lock| lock.amount)
         }?;
@@ -983,8 +984,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     )?;
                 }
                 on_out_point(out_point);
-                match self
-                    .resume_asset_lock(&out_point, Some(Duration::from_secs(300)))
+                match Box::pin(self.resume_asset_lock(&out_point, Some(Duration::from_secs(300))))
                     .await
                 {
                     Ok((proof, path)) => Ok(FundingResolution::Resolved(ResolvedFunding {

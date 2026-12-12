@@ -1230,6 +1230,33 @@ async fn should_discharge_a_journal_record_a_restoration_finds_settled() {
 }
 
 #[tokio::test]
+async fn should_hold_the_signed_public_request_when_cancelled_during_delivery() {
+    let (alice, bob) = participants();
+    let (_manager, wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+    let view = wallet.test_dashpay();
+    let mut claim = view
+        .claim_public_pair(&alice.id(), &bob.id(), false, false)
+        .await
+        .unwrap()
+        .unwrap();
+    let xpub = crypto_for(ALICE_PHRASE)
+        .receiving_xpub(&"m/9'/1'/15'/0'".parse::<DerivationPath>().unwrap())
+        .await
+        .unwrap();
+    let signed = StateTransition::Batch(BatchTransition::V0(Default::default()));
+    claim.dispatching(&signed, 71, 0, xpub);
+    drop(claim);
+    assert_eq!(
+        unconfirmed_to(&wallet, ALICE, &bob).await,
+        Some((signed, 71))
+    );
+    assert!(view
+        .claim_public_pair(&alice.id(), &bob.id(), false, false)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn should_refuse_claiming_a_public_pair_once_the_read_before_it_is_rewound() {
     let (alice, bob) = participants();
     let (_manager, wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;

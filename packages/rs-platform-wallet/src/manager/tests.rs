@@ -633,6 +633,24 @@ async fn should_deliver_a_balance_event_through_the_manager_fanout_to_a_live_wal
     assert_eq!(wallet.balance().confirmed(), snapshot.confirmed());
 }
 
+#[tokio::test]
+async fn should_rejoin_the_adapter_after_a_cancelled_shutdown() {
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    let mut slot = Some(tokio::spawn(async move { blocked.await.unwrap() }));
+    let worker = WalletWorker::EventAdapter;
+    {
+        let mut drain = Box::pin(join_worker(&mut slot, EVENT_ADAPTER_JOIN_BUDGET, worker));
+        assert!(futures::poll!(drain.as_mut()).is_pending());
+    }
+    assert!(slot.is_some());
+    release.send(()).unwrap();
+    assert_matches!(
+        join_worker(&mut slot, EVENT_ADAPTER_JOIN_BUDGET, worker).await,
+        WorkerStatus::Ok
+    );
+    assert!(slot.is_none());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropping_the_manager_does_not_abort_the_adapter_task() {
     let manager = make_manager();

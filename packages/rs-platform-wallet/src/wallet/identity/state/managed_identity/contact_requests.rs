@@ -935,15 +935,16 @@ impl ManagedIdentity {
         Some(attempt)
     }
 
-    pub(crate) fn release_public_contact_request(&mut self, recipient: &Identifier, attempt: u64) {
-        if self
-            .dashpay
-            .public_contact_request_claims
-            .get(recipient)
-            .is_some_and(|claimed| *claimed == attempt)
-        {
-            self.dashpay.public_contact_request_claims.remove(recipient);
+    pub(crate) fn release_public_contact_request(
+        &mut self,
+        recipient: &Identifier,
+        attempt: u64,
+    ) -> bool {
+        if self.dashpay.public_contact_request_claims.get(recipient) != Some(&attempt) {
+            return false;
         }
+        self.dashpay.public_contact_request_claims.remove(recipient);
+        true
     }
 
     pub(crate) fn hold_unconfirmed_public_request(

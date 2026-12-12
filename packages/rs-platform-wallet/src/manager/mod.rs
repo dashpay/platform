@@ -1096,33 +1096,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             self.shielded_balance_emitter_cancel.cancel();
             let emitter_status = {
                 let mut slot = self.shielded_balance_emitter_join.lock().await;
-                match slot.as_mut() {
-                    None => WorkerStatus::NotRunning,
-                    Some(handle) => {
-                        #[cfg(test)]
-                        self.shielded_balance_emitter_join_reached.notify_one();
-                        match tokio::time::timeout(SHIELDED_BALANCE_EMITTER_JOIN_BUDGET, handle)
-                            .await
-                        {
-                            Ok(joined) => {
-                                *slot = None;
-                                match joined {
-                                    Ok(()) => WorkerStatus::Ok,
-                                    Err(e) if e.is_panic() => WorkerStatus::Panicked(e.to_string()),
-                                    Err(e) => WorkerStatus::Stopped(Some(e.to_string())),
-                                }
-                            }
-                            Err(_) => {
-                                tracing::warn!(
-                                    "shielded balance emitter did not join within {:?}; kept for a \
-                                     later shutdown",
-                                    SHIELDED_BALANCE_EMITTER_JOIN_BUDGET
-                                );
-                                WorkerStatus::Timeout
-                            }
-                        }
-                    }
+                #[cfg(test)]
+                if slot.is_some() {
+                    self.shielded_balance_emitter_join_reached.notify_one();
                 }
+                join_worker(
+                    &mut slot,
+                    SHIELDED_BALANCE_EMITTER_JOIN_BUDGET,
+                    WalletWorker::ShieldedBalanceEmitter,
+                )
+                .await
             };
             report
                 .per_worker
@@ -1140,24 +1123,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         self.event_adapter_cancel.cancel();
         let adapter_status = {
             let mut slot = self.event_adapter_join.lock().await;
-            match slot.take() {
-                None => WorkerStatus::NotRunning,
-                Some(mut handle) => {
-                    match tokio::time::timeout(EVENT_ADAPTER_JOIN_BUDGET, &mut handle).await {
-                        Ok(Ok(())) => WorkerStatus::Ok,
-                        Ok(Err(e)) if e.is_panic() => WorkerStatus::Panicked(e.to_string()),
-                        Ok(Err(e)) => WorkerStatus::Stopped(Some(e.to_string())),
-                        Err(_) => {
-                            tracing::warn!(
-                                "wallet event adapter did not join within {:?}; re-parking",
-                                EVENT_ADAPTER_JOIN_BUDGET
-                            );
-                            *slot = Some(handle);
-                            WorkerStatus::Timeout
-                        }
-                    }
-                }
-            }
+            join_worker(
+                &mut slot,
+                EVENT_ADAPTER_JOIN_BUDGET,
+                WalletWorker::EventAdapter,
+            )
+            .await
         };
         report
             .per_worker
@@ -1167,8 +1138,38 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
+async fn join_worker(
+    slot: &mut Option<JoinHandle<()>>,
+    budget: Duration,
+    worker: WalletWorker,
+) -> WorkerStatus {
+    let Some(handle) = slot.as_mut() else {
+        return WorkerStatus::NotRunning;
+    };
+    let Ok(joined) = tokio::time::timeout(budget, handle).await else {
+        tracing::warn!(
+            ?worker,
+            ?budget,
+            "Wallet worker still running; retained for next shutdown"
+        );
+        return WorkerStatus::Timeout;
+    };
+    *slot = None;
+    match joined {
+        Ok(()) => WorkerStatus::Ok,
+        Err(error) if error.is_panic() => WorkerStatus::Panicked(error.to_string()),
+        Err(error) => WorkerStatus::Stopped(Some(error.to_string())),
+    }
+}
+
 impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
     fn drop(&mut self) {
+        self.platform_address_sync_manager.stop();
+        self.identity_sync_manager.stop();
+        self.dashpay_sync_manager.stop();
+        self.dpns_sync_manager.stop();
+        #[cfg(feature = "shielded")]
+        self.shielded_sync_manager.stop();
         #[cfg(feature = "spv-context")]
         self.withdraw_spv_quorums();
         self.event_adapter_cancel.cancel();

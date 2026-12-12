@@ -730,18 +730,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             attempt,
             Some((&self.persister, &reservation.payment_started)),
         );
-        let sent = self
-            .send_reserved_private_contact_request(
-                sender_identity_id,
-                recipient_identity_id,
-                account_label,
-                auto_accept_proof,
-                signer,
-                crypto,
-                &mut reservation,
-                pay,
-            )
-            .await;
+        let sent = Box::pin(self.send_reserved_private_contact_request(
+            sender_identity_id,
+            recipient_identity_id,
+            account_label,
+            auto_accept_proof,
+            signer,
+            crypto,
+            &mut reservation,
+            pay,
+        ))
+        .await;
         let keep_pending = reservation.payment_may_have_executed
             || matches!(
                 sent.as_ref()
@@ -1319,8 +1318,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         reservation.payment_started.mark();
         paid?;
 
-        if let Err(error) =
-            Box::pin(self.sync_private_contact_requests(crypto, POST_SEND_SYNC_PAGES)).await
+        if let Err(error) = self
+            .sync_private_contact_requests(crypto, POST_SEND_SYNC_PAGES)
+            .await
         {
             tracing::warn!(
                 sender = %sender_identity_id,
@@ -1440,7 +1440,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     async fn private_scan_identities(
         &self,
     ) -> WalletResult<(Vec<ScannedIdentity>, PrivateDocumentKeyPaths)> {
-        let info = self.core.read_info_by_id().await?;
+        let info = self.core.read_info().await?;
         let mut identities = Vec::new();
         let mut paths = PrivateDocumentKeyPaths::default();
         for identity in info.identity_manager.all_identities() {
@@ -1503,6 +1503,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         C: ContactCryptoProvider + Sync,
     {
+        Box::pin(self.scan_private_contacts(crypto, max_pages)).await
+    }
+
+    async fn scan_private_contacts<C: ContactCryptoProvider + Sync>(
+        &self,
+        crypto: &C,
+        max_pages: usize,
+    ) -> WalletResult<PrivateContactSyncReport> {
         self.release_discharged_private_requests().await?;
         self.reconcile_private_scan_keys().await?;
         let (mut identities, paths) = self.private_scan_identities().await?;
@@ -1956,7 +1964,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 (*sender, *recipient, account_reference, commitment, None)
             })
             .collect();
-        let mut info = self.core.write_info_by_id().await?;
+        let mut info = self.core.write_info().await?;
         if info.identity_manager.managed_identity(sender).is_none() {
             return Err(PlatformWalletError::IdentityNotFound(*sender));
         }
@@ -2075,7 +2083,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 None,
             ));
         }
-        let mut info = self.core.write_info_by_id().await?;
+        let mut info = self.core.write_info().await?;
         let reserved = reserve_unresolved_private_payments(
             &mut info,
             self.core.generation(),

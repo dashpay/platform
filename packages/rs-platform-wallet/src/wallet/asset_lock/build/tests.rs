@@ -2581,7 +2581,7 @@ async fn cancelling_after_an_observable_resume_send_keeps_cleanup_excluded() {
             .await
             .unwrap();
 
-        let wallet_write = wallet_manager.write().await;
+        let block_status_write = wallet_manager.read().await;
         tokio::time::timeout(Duration::from_secs(30), broadcaster.transport_gate.wait())
             .await
             .unwrap();
@@ -2596,7 +2596,7 @@ async fn cancelling_after_an_observable_resume_send_keeps_cleanup_excluded() {
             .await
             .expect_err("the resume must be cancelled")
             .is_cancelled());
-        drop(wallet_write);
+        drop(block_status_write);
         tokio::time::timeout(Duration::from_secs(30), broadcaster.reject_gate.wait())
             .await
             .unwrap();

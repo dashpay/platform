@@ -148,7 +148,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// within a tokio async context.
     pub fn list_tracked_locks_blocking(&self) -> Vec<TrackedAssetLock> {
         let wm = self.core.wallet_manager.blocking_read();
-        wm.get_wallet_info(&self.core.wallet_id)
+        self.core
+            .registered_info(&wm)
             .map(|info| info.tracked_asset_locks.values().cloned().collect())
             .unwrap_or_default()
     }
@@ -156,7 +157,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// List all tracked asset locks (async version).
     pub async fn list_tracked_locks(&self) -> Vec<TrackedAssetLock> {
         let wm = self.core.wallet_manager.read().await;
-        wm.get_wallet_info(&self.core.wallet_id)
+        self.core
+            .registered_info(&wm)
             .map(|info| info.tracked_asset_locks.values().cloned().collect())
             .unwrap_or_default()
     }
@@ -164,7 +166,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_lock_amount(&self, out_point: &OutPoint) -> Option<u64> {
         let wm = self.core.wallet_manager.read().await;
-        wm.get_wallet_info(&self.core.wallet_id)
+        self.core
+            .registered_info(&wm)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .map(|lock| lock.amount)
     }

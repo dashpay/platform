@@ -2017,6 +2017,31 @@ async fn a_deferred_retry_stands_down_when_the_row_moved_on_meanwhile() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn should_not_dispatch_a_previous_registrations_lock_after_reconnecting() {
+    for status in [AssetLockStatus::Built, AssetLockStatus::Broadcast] {
+        let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(2));
+        let fixture = tracked_lock_at(broadcaster.clone(), status.clone()).await;
+        let mut resume = Box::pin(
+            fixture
+                .manager
+                .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(30))),
+        );
+        assert!(futures::poll!(resume.as_mut()).is_pending());
+        assert_eq!(broadcaster.readiness_budgets().len(), 1);
+        fixture
+            .wallet_manager
+            .write()
+            .await
+            .info_mut(&fixture.wallet_id)
+            .generation = Arc::default();
+        assert!(resume.await.is_err());
+        assert!(broadcaster.attempts().is_empty());
+        assert_eq!(fixture.status().await, Some(status));
+        assert!(!fixture.retry_deferred());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_lock_consumed_while_the_resume_awaits_the_transport_keeps_its_tombstone() {
     let broadcaster = Arc::new(StartingUpBroadcaster::comes_up_after(
         TRANSPORT_COMES_UP_AFTER_POLLS,

@@ -4,10 +4,13 @@
 use std::sync::Arc;
 use std::{future::Future, sync::Mutex};
 
+use crate::manager::PAYMENT_ABORT_GRACE;
 use dash_spv::EventHandler;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet_manager::{WalletEvent, WalletId, WalletManager};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex as AsyncMutex, RwLock};
+use tokio::task::JoinHandle;
+use tokio::time::{timeout, timeout_at, Instant};
 
 use crate::changeset::traits::PlatformWalletPersistence;
 use crate::events::PlatformEventHandler;
@@ -21,23 +24,16 @@ pub(crate) struct DashPayPaymentHandler {
     tasks: PaymentTaskTracker,
 }
 
-struct PaymentTaskState {
-    accepting: bool,
-    handles: Vec<tokio::task::JoinHandle<()>>,
-}
-
-/// Admission gate and join barrier for asynchronous payment hooks.
 struct PaymentTaskTracker {
-    state: Mutex<PaymentTaskState>,
+    accepting: Mutex<Option<Vec<JoinHandle<()>>>>,
+    draining: AsyncMutex<Vec<JoinHandle<()>>>,
 }
 
 impl PaymentTaskTracker {
     fn new() -> Self {
         Self {
-            state: Mutex::new(PaymentTaskState {
-                accepting: true,
-                handles: Vec::new(),
-            }),
+            accepting: Mutex::new(Some(Vec::new())),
+            draining: AsyncMutex::default(),
         }
     }
 
@@ -45,13 +41,12 @@ impl PaymentTaskTracker {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        let mut state = self.state.lock().expect("payment task mutex poisoned");
-        if !state.accepting {
+        let mut state = self.accepting.lock().expect("payment task mutex poisoned");
+        let Some(handles) = state.as_mut() else {
             return false;
-        }
-
-        state.handles.retain(|handle| !handle.is_finished());
-        state.handles.push(tokio::spawn(future));
+        };
+        handles.retain(|handle| !handle.is_finished());
+        handles.push(tokio::spawn(future));
         true
     }
 
@@ -63,57 +58,43 @@ impl PaymentTaskTracker {
     }
 
     async fn quiesce_within(&self, budget: std::time::Duration) -> bool {
-        let handles = {
-            let mut state = self.state.lock().expect("payment task mutex poisoned");
-            state.accepting = false;
-            std::mem::take(&mut state.handles)
+        let deadline = Instant::now() + budget;
+        let Ok(mut handles) = timeout_at(deadline, self.draining.lock()).await else {
+            return false;
         };
-
-        let deadline = tokio::time::Instant::now() + budget;
-        let mut survivors = Vec::new();
-        for mut handle in handles {
-            match tokio::time::timeout_at(deadline, &mut handle).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => tracing::warn!(?error, "DashPay payment task join error"),
-                Err(_) => survivors.push(handle),
-            }
+        if let Some(tasks) = self
+            .accepting
+            .lock()
+            .expect("payment task mutex poisoned")
+            .take()
+        {
+            *handles = tasks;
         }
-
-        if survivors.is_empty() {
+        if timeout_at(deadline, Self::join(&mut handles)).await.is_ok() {
             return true;
         }
-
-        for handle in &survivors {
-            handle.abort();
+        for task in handles.iter() {
+            task.abort();
         }
-        let abort_deadline = tokio::time::Instant::now() + crate::manager::PAYMENT_ABORT_GRACE;
-        let mut still_live = Vec::new();
-        for mut handle in survivors {
-            match tokio::time::timeout_at(abort_deadline, &mut handle).await {
-                Ok(Err(error)) if !error.is_cancelled() => {
-                    tracing::warn!(?error, "DashPay payment task abort join error");
+        timeout(PAYMENT_ABORT_GRACE, Self::join(&mut handles))
+            .await
+            .is_ok()
+    }
+
+    async fn join(handles: &mut Vec<JoinHandle<()>>) {
+        while let Some(task) = handles.last_mut() {
+            if let Err(error) = task.await {
+                if !error.is_cancelled() {
+                    tracing::warn!(?error, "DashPay payment task join error");
                 }
-                Ok(_) => {}
-                Err(_) => still_live.push(handle),
             }
+            handles.pop();
         }
-
-        if still_live.is_empty() {
-            return true;
-        }
-        tracing::warn!(
-            survivors = still_live.len(),
-            "DashPay payment tasks did not terminate within the drain budget; \
-             keeping them tracked for a retry"
-        );
-        let mut state = self.state.lock().expect("payment task mutex poisoned");
-        state.handles.extend(still_live);
-        false
     }
 
     #[cfg(test)]
     fn is_accepting(&self) -> bool {
-        self.state.lock().unwrap().accepting
+        self.accepting.lock().unwrap().is_some()
     }
 }
 

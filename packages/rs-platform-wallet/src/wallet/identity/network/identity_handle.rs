@@ -700,8 +700,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         wm: &'w mut WalletManager<PlatformWalletInfo>,
     ) -> WalletResult<&'w mut PlatformWalletInfo> {
-        wm.get_wallet_info_mut(&self.core.wallet_id)
-            .filter(|info| Arc::ptr_eq(&info.generation, self.core.generation()))
+        self.core
+            .registered_info_mut(wm)
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
     }
 
@@ -710,15 +710,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         wm: &'w WalletManager<PlatformWalletInfo>,
     ) -> Option<(&'w Wallet, &'w PlatformWalletInfo)> {
         wm.get_wallet_and_info(&self.core.wallet_id)
-            .filter(|(_, info)| Arc::ptr_eq(&info.generation, self.core.generation()))
+            .filter(|(_, info)| self.core.owns(info))
     }
 
     pub(crate) fn current_wallet_info<'w>(
         &self,
         wm: &'w WalletManager<PlatformWalletInfo>,
     ) -> WalletResult<&'w PlatformWalletInfo> {
-        wm.get_wallet_info(&self.core.wallet_id)
-            .filter(|info| Arc::ptr_eq(&info.generation, self.core.generation()))
+        self.core
+            .registered_info(wm)
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
     }
 
@@ -727,7 +727,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         wm: &'w mut WalletManager<PlatformWalletInfo>,
     ) -> WalletResult<(&'w mut Wallet, &'w mut PlatformWalletInfo)> {
         wm.get_wallet_mut_and_info_mut(&self.core.wallet_id)
-            .filter(|(_, info)| Arc::ptr_eq(&info.generation, self.core.generation()))
+            .filter(|(_, info)| self.core.owns(info))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
     }
 

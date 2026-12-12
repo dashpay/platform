@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
 use dpp::prelude::Identifier;
+use dpp::state_transition::StateTransition;
+use key_wallet::bip32::ExtendedPubKey;
 use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
@@ -23,6 +25,14 @@ struct Release {
     recipient: Identifier,
     attempt: u64,
     private: Option<WalletPersister>,
+    dispatched: Option<Box<DispatchedRequest>>,
+}
+
+struct DispatchedRequest {
+    transition: StateTransition,
+    account_reference: u32,
+    account_index: u32,
+    contact_xpub: ExtendedPubKey,
 }
 
 impl Release {
@@ -41,7 +51,17 @@ impl Release {
                 &self.sender,
             );
         } else if let Some(sender) = sender {
-            sender.release_public_contact_request(&self.recipient, self.attempt);
+            if sender.release_public_contact_request(&self.recipient, self.attempt) {
+                if let Some(request) = self.dispatched {
+                    sender.hold_unconfirmed_public_request(
+                        self.recipient,
+                        request.transition,
+                        request.account_reference,
+                        request.account_index,
+                        request.contact_xpub,
+                    );
+                }
+            }
         }
     }
 }
@@ -63,8 +83,32 @@ impl ContactClaim {
                 recipient,
                 attempt,
                 private: private.map(|(persister, _)| persister.clone()),
+                dispatched: None,
             }),
             keep_if_started: private.map(|(_, started)| started.clone()),
+        }
+    }
+
+    pub(super) fn dispatching(
+        &mut self,
+        transition: &StateTransition,
+        account_reference: u32,
+        account_index: u32,
+        contact_xpub: ExtendedPubKey,
+    ) {
+        if let Some(release) = &mut self.release {
+            release.dispatched = Some(Box::new(DispatchedRequest {
+                transition: transition.clone(),
+                account_reference,
+                account_index,
+                contact_xpub,
+            }));
+        }
+    }
+
+    pub(super) fn settled(&mut self) {
+        if let Some(release) = &mut self.release {
+            release.dispatched = None;
         }
     }
 

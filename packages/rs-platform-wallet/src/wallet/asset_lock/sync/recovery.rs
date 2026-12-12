@@ -43,7 +43,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) {
         let in_memory_record = {
             let mut wm = self.core.wallet_manager.blocking_write();
-            let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
+            let Some(info) = self.core.registered_info_mut(&mut wm) else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
@@ -76,7 +76,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         let cs = {
             let mut wm = self.core.wallet_manager.blocking_write();
-            let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
+            let Some(info) = self.core.registered_info_mut(&mut wm) else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
@@ -316,7 +316,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
     ) -> Option<AssetLockStatus> {
         let wm = self.core.wallet_manager.read().await;
-        wm.get_wallet_info(&self.core.wallet_id)
+        self.core
+            .registered_info(&wm)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .map(|lock| lock.status.clone())
             .filter(|status| matches!(status, AssetLockStatus::Built | AssetLockStatus::Broadcast))
@@ -419,7 +420,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
 
         let wm = self.core.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.core.wallet_id)?;
+        let info = self.core.registered_info(&wm)?;
         let lock = info.tracked_asset_locks.get(out_point)?;
         {
             use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
@@ -642,7 +643,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         tracing::info!(outpoint = %out_point, ?timeout, "resume_asset_lock: entered");
 
         let (tx, status, existing_proof, account_index, input_conflict, mut dispatch_claim) = {
-            let info = self.core.read_info_by_id().await?;
+            let info = self.core.read_info().await?;
             let tracked_count = info.tracked_asset_locks.len();
             let lock = info.tracked_asset_locks.get(out_point).ok_or_else(|| {
                 tracing::warn!(
@@ -813,11 +814,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 let mut local_proof = None;
                 let mut maybe_sent_reason = None;
                 let mut undispatched = None;
+                let generation = self.core.checked_payment_guard().await?;
                 dispatch_claim
                     .as_mut()
                     .expect("Built resumes hold a cleanup-exclusion claim")
                     .preserve_on_drop();
-                match self.core.broadcaster.broadcast(&tx).await {
+                let delivery = self.core.broadcaster.broadcast(&tx).await;
+                drop(generation);
+                match delivery {
                     Ok(_) => {}
                     Err(BroadcastError::MaybeSent { reason }) => {
                         tracing::warn!(
@@ -1065,7 +1069,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // the status advance), which is precisely why the `Built` arm
                 // above reaches the same verdict from the same position.
                 let mut local_proof = None;
-                if let Err(e) = self.core.broadcaster.broadcast(&tx).await {
+                let delivery = {
+                    let _generation = self.core.checked_payment_guard().await?;
+                    self.core.broadcaster.broadcast(&tx).await
+                };
+                if let Err(e) = delivery {
                     if matches!(e, BroadcastError::Rejected { .. }) {
                         match self.wait_for_proof(out_point, Some(Duration::ZERO)).await {
                             Ok(proof) => {
@@ -1100,7 +1108,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
                                         let attached_proof = {
                                             let wm = self.core.wallet_manager.read().await;
-                                            wm.get_wallet_info(&self.core.wallet_id)
+                                            self.core
+                                                .registered_info(&wm)
                                                 .and_then(|info| {
                                                     info.tracked_asset_locks.get(out_point)
                                                 })
@@ -1277,7 +1286,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         //    queued writer, which then waits for this guard — a deadlock
         //    that froze a host's main thread for good).
         let path = {
-            let info = self.core.read_info_by_id().await?;
+            let info = self.core.read_info().await?;
             let lock = info
                 .tracked_asset_locks
                 .get(out_point)

@@ -125,7 +125,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     // / Returns a flat list; each element includes the contact's identity ID.
     pub async fn established_contacts(&self) -> Vec<EstablishedContact> {
         let wm = self.core.wallet_manager.read().await;
-        let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
+        let Some(info) = self.core.registered_info(&wm) else {
             return Vec::new();
         };
         let mut out: Vec<EstablishedContact> = info
@@ -247,7 +247,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         address: &dashcore::Address,
     ) -> Option<DashpayAddressMatch> {
         let wm = self.core.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.core.wallet_id)?;
+        let info = self.core.registered_info(&wm)?;
         Self::match_in_collection(info, address)
     }
 
@@ -259,7 +259,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         address: &dashcore::Address,
     ) -> Option<DashpayAddressMatch> {
         let wm = self.core.wallet_manager.blocking_read();
-        let info = wm.get_wallet_info(&self.core.wallet_id)?;
+        let info = self.core.registered_info(&wm)?;
         Self::match_in_collection(info, address)
     }
 
@@ -273,7 +273,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         address: &dashcore::Address,
     ) -> Result<Option<DashpayAddressMatch>, ()> {
         let wm = self.core.wallet_manager.try_read().map_err(|_| ())?;
-        let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
+        let Some(info) = self.core.registered_info(&wm) else {
             return Ok(None);
         };
         Ok(Self::match_in_collection(info, address))

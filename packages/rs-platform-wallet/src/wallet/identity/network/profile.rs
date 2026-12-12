@@ -80,7 +80,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// identities and cache them on [`ManagedIdentity`].
     pub async fn sync_profiles(&self) -> WalletResult<u32> {
         let identity_ids: Vec<Identifier> = {
-            let info = self.core.read_info_by_id().await?;
+            let info = self.core.read_info().await?;
             info.identity_manager
                 .all_identities()
                 .into_iter()

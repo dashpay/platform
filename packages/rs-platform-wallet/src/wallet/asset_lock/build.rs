@@ -249,6 +249,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut wm = self.core.wallet_manager.write().await;
         let (wallet, info) = wm
             .get_wallet_mut_and_info_mut(&self.core.wallet_id)
+            .filter(|(_, info)| self.core.owns(info))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
 
         if funding_type == AssetLockFundingType::IdentityTopUp {
@@ -985,6 +986,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             GateGauge(&self.operations.build_serial_gate)
         };
+        let _generation = self.core.checked_payment_guard().await?;
         let build_persist_guard = self.operations.build_persist_serial.lock().await;
 
         let (tx, path, reservation_token, funding_accounts, in_broadcast_pin, funding_pools, fee) =
@@ -1044,7 +1046,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .await;
                 {
                     let mut wm = self.core.wallet_manager.write().await;
-                    if let Some((_, info)) = wm.get_wallet_mut_and_info_mut(&self.core.wallet_id) {
+                    if let Some((_, info)) = wm
+                        .get_wallet_mut_and_info_mut(&self.core.wallet_id)
+                        .filter(|(_, info)| self.core.owns(info))
+                    {
                         if in_broadcast_pin.is_on(&info.generation) {
                             Self::release_discarded_funding_index(
                                 &mut info.core_wallet,

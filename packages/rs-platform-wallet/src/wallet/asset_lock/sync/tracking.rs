@@ -80,7 +80,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Option<crate::changeset::ShieldedRecipientRaw>,
     )> {
         let wm = self.core.wallet_manager.read().await;
-        wm.get_wallet_info(&self.core.wallet_id)
+        self.core
+            .registered_info(&wm)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .map(|lock| {
                 (
@@ -94,7 +95,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     pub(crate) async fn built_here_for_no_wallet_drain(&self, out_point: &OutPoint) -> bool {
         let wm = self.core.wallet_manager.read().await;
-        wm.get_wallet_info(&self.core.wallet_id)
+        self.core
+            .registered_info(&wm)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .is_some_and(|lock| lock.shielded_recipient.is_some() && lock.operation_id.is_none())
     }
@@ -102,7 +104,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_operation_id(&self, out_point: &OutPoint) -> Option<[u8; 16]> {
         let wm = self.core.wallet_manager.read().await;
-        wm.get_wallet_info(&self.core.wallet_id)
+        self.core
+            .registered_info(&wm)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .and_then(|lock| lock.operation_id)
     }
@@ -110,7 +113,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     pub(crate) async fn track_asset_lock(&self, lock: TrackedAssetLock) -> AssetLockChangeSet {
         let mut wm = self.core.wallet_manager.write().await;
         let mut cs = AssetLockChangeSet::default();
-        if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
+        if let Some(info) = self.core.registered_info_mut(&mut wm) {
             let out_point = lock.out_point;
             cs.asset_locks.insert(out_point, (&lock).into());
             info.tracked_asset_locks.insert(out_point, lock);
@@ -124,7 +127,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut wm = self.core.wallet_manager.write().await;
         let cleanup_excluded = self.resume_cleanup_excluded(out_point);
         let mut cs = AssetLockChangeSet::default();
-        if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
+        if let Some(info) = self.core.registered_info_mut(&mut wm) {
             match info.tracked_asset_locks.get(out_point) {
                 Some(_) if cleanup_excluded => tracing::warn!(
                     outpoint = %out_point,
@@ -162,7 +165,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
     ) -> WalletResult<AssetLockChangeSet> {
         let cs = {
-            let mut info = self.core.write_info_by_id().await?;
+            let mut info = self.core.write_info().await?;
             let mut cs = AssetLockChangeSet::default();
             match info.tracked_asset_locks.get_mut(out_point) {
                 Some(entry) if entry.operation_id.is_some() => {
@@ -224,7 +227,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
 
         let (previous, candidate, cs) = {
-            let mut info = self.core.write_info_by_id().await?;
+            let mut info = self.core.write_info().await?;
             let entry = info
                 .tracked_asset_locks
                 .get_mut(out_point)
@@ -267,8 +270,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 return Err(PlatformWalletError::Persistence(error));
             }
             let mut wm = self.core.wallet_manager.write().await;
-            if let Some(current) = wm
-                .get_wallet_info_mut(&self.core.wallet_id)
+            if let Some(current) = self
+                .core
+                .registered_info_mut(&mut wm)
                 .and_then(|info| info.tracked_asset_locks.get_mut(out_point))
             {
                 // Do not overwrite a concurrent lifecycle advance. Roll back
@@ -301,7 +305,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         new_status: AssetLockStatus,
         proof: Option<dpp::prelude::AssetLockProof>,
     ) -> WalletResult<Option<AssetLockChangeSet>> {
-        let mut info = self.core.write_info_by_id().await?;
+        let mut info = self.core.write_info().await?;
         let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
             PlatformWalletError::AssetLockProofWait(format!(
                 "Asset lock {} is not tracked",
@@ -358,7 +362,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         expected: impl FnOnce(&AssetLockStatus) -> bool,
         new_status: AssetLockStatus,
     ) -> WalletResult<Option<AssetLockChangeSet>> {
-        let mut info = self.core.write_info_by_id().await?;
+        let mut info = self.core.write_info().await?;
         let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
             PlatformWalletError::AssetLockProofWait(format!(
                 "Asset lock {} is not tracked",
@@ -407,7 +411,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         let current = {
             let wm = self.core.wallet_manager.read().await;
-            wm.get_wallet_info(&self.core.wallet_id)
+            self.core
+                .registered_info(&wm)
                 .and_then(|info| info.tracked_asset_locks.get(out_point))
                 .map(|lock| lock.status.clone())
         };

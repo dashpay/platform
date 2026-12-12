@@ -263,7 +263,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .find(|lock| lock.operation_id == Some(operation_id))
             .map(snapshot_for_lock);
         let live = {
-            let info = self.core.read_info_by_id().await?;
+            let info = self.core.read_info().await?;
             info.tracked_asset_locks
                 .values()
                 .find(|lock| lock.operation_id == Some(operation_id))
@@ -386,7 +386,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             self.persist_drain_lock_snapshot(&candidate)?;
             candidate
         };
-        let mut info = self.core.write_info_by_id().await?;
+        let mut info = self.core.write_info().await?;
         let current = info
             .tracked_asset_locks
             .entry(out_point)

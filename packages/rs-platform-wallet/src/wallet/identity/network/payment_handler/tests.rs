@@ -3,11 +3,29 @@ use crate::test_support::fixtures;
 use dashcore::TxIn;
 use key_wallet::account::account_type::StandardAccountType;
 use key_wallet::account::AccountType;
+
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::transaction_record::TransactionDirection;
 use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 use key_wallet::WalletCoreBalance;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+#[tokio::test]
+async fn should_keep_payment_tasks_tracked_across_concurrent_and_cancelled_drains() {
+    let tasks = PaymentTaskTracker::new();
+    let (release, blocked) = tokio::sync::oneshot::channel();
+    assert!(tasks.spawn(async move { blocked.await.unwrap() }));
+    let mut retry = Box::pin(tasks.quiesce());
+    {
+        let mut first = Box::pin(tasks.quiesce());
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        assert!(futures::poll!(retry.as_mut()).is_pending());
+    }
+    assert!(futures::poll!(retry.as_mut()).is_pending());
+    assert!(!tasks.spawn(async {}));
+    release.send(()).unwrap();
+    retry.await;
+}
 
 fn record(seed: u8) -> TransactionRecord {
     let tx = fixtures::transaction(

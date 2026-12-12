@@ -199,7 +199,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         sender_identity_id: &Identifier,
     ) -> WalletResult<SenderCandidates> {
         let (identity, identity_index) = {
-            let info = self.core.read_info_by_id().await?;
+            let info = self.core.read_info().await?;
             let managed = info
                 .identity_manager
                 .wallet_managed_identities(&self.core.wallet_id)

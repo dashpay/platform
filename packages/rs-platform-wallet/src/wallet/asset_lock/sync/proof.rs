@@ -344,7 +344,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
 
         let in_memory = {
-            let info = self.core.read_info_by_id().await?;
+            let info = self.core.read_info().await?;
             funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
         };
 
@@ -404,7 +404,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let txid = out_point.txid;
 
         let account_index = {
-            let info = self.core.read_info_by_id().await?;
+            let info = self.core.read_info().await?;
             info.tracked_asset_locks
                 .get(out_point)
                 .map(|lock| lock.account_index)
@@ -417,7 +417,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         };
 
         let in_memory = {
-            let info = self.core.read_info_by_id().await?;
+            let info = self.core.read_info().await?;
             funding_tx_record(&info.core_wallet.accounts, account_index, &txid)
         };
 
@@ -486,7 +486,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
             let in_memory = {
                 let wm = self.core.wallet_manager.read().await;
-                wm.get_wallet_info(&self.core.wallet_id).and_then(|info| {
+                self.core.registered_info(&wm).and_then(|info| {
                     funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
                 })
             };
@@ -561,8 +561,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     async fn tracked_chain_proof_height(&self, out_point: &OutPoint) -> Option<u32> {
         let wm = self.core.wallet_manager.read().await;
-        let lock = wm
-            .get_wallet_info(&self.core.wallet_id)?
+        let lock = self
+            .core
+            .registered_info(&wm)?
             .tracked_asset_locks
             .get(out_point)?;
         match &lock.proof {
@@ -683,7 +684,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
         let wm = self.core.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.core.wallet_id);
+        let info = self.core.registered_info(&wm);
         let wallet_cl_height = info
             .and_then(|i| i.core_wallet.metadata.last_applied_chain_lock.as_ref())
             .map(|cl| cl.block_height);
@@ -830,7 +831,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut locate_state = LocateState::default();
 
         let (account_index, tracked_tx) = {
-            let info = self.core.read_info_by_id().await?;
+            let info = self.core.read_info().await?;
             let lock = info.tracked_asset_locks.get(out_point).ok_or_else(|| {
                 PlatformWalletError::AssetLockProofWait(format!(
                     "Asset lock {} is not tracked",
@@ -848,7 +849,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
             let (wallet_cl_height, in_memory_tx_ctx, in_memory_tx_height) = {
                 let wm = self.core.wallet_manager.read().await;
-                let info = wm.get_wallet_info(&self.core.wallet_id);
+                let info = self.core.registered_info(&wm);
                 let cl_h = info
                     .as_ref()
                     .and_then(|i| i.core_wallet.metadata.last_applied_chain_lock.as_ref())
@@ -870,7 +871,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             );
             let in_memory = {
                 let wm = self.core.wallet_manager.read().await;
-                wm.get_wallet_info(&self.core.wallet_id).and_then(|info| {
+                self.core.registered_info(&wm).and_then(|info| {
                     funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
                 })
             };
