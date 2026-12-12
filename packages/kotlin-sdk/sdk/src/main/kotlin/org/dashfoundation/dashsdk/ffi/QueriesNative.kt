@@ -139,7 +139,12 @@ internal object QueriesNative {
      */
     external fun dataContractJsonExpandPropertyTypeShorthands(contractJson: String): String?
 
-    /** JSON array of documents. whereJson/orderByJson may be null. */
+    /**
+     * JSON object `{"documents":[…],"total_count":n}`.
+     * whereJson/orderByJson/startAfter may be null.
+     * [startAfter] is the base58 id of the last document of the previous
+     * page; [startAt] above 0 is refused by the FFI.
+     */
     external fun documentSearch(
         sdk: Long,
         contractHandle: Long,
@@ -148,6 +153,7 @@ internal object QueriesNative {
         orderByJson: String?,
         limit: Int,
         startAt: Int,
+        startAfter: String?,
     ): String?
 
     /**
@@ -444,6 +450,13 @@ internal object QueriesNative {
 
     /** Group info (required power + members) at a position, as JSON, or null. */
     external fun groupGetInfo(sdk: Long, contractId: String, groupContractPosition: Int): String?
+
+    /**
+     * A contract group's owner, admins, name and description, proved, as JSON
+     * (`dash_sdk_contract_group_get_info`). Null without an exception when the proof shows
+     * no such group; a malformed [contractGroupId] (base58) or a failed fetch throws.
+     */
+    external fun contractGroupGetInfo(sdk: Long, contractGroupId: String): String?
 
     /**
      * Group actions at a position filtered by [status] (u8 enum discriminant).

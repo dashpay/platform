@@ -2431,6 +2431,11 @@ fn apply_changeset_to_tx(
             &cs.pending_contact_crypto_cleared,
         )?;
     }
+    // Asset-lock lifecycle rows land before core so history repair sees
+    // same-changeset credit ownership evidence when no pool row exists.
+    if let Some(locks) = cs.asset_locks.as_ref() {
+        schema::asset_locks::apply(tx, wallet_id, locks)?;
+    }
     if let Some(core) = cs.core.as_ref() {
         schema::core_state::apply(tx, wallet_id, core)?;
     }
@@ -2449,9 +2454,6 @@ fn apply_changeset_to_tx(
     }
     if let Some(addrs) = cs.platform_addresses.as_ref() {
         schema::platform_addrs::apply(tx, wallet_id, addrs)?;
-    }
-    if let Some(locks) = cs.asset_locks.as_ref() {
-        schema::asset_locks::apply(tx, wallet_id, locks)?;
     }
     if let Some(invitations) = cs.invitations.as_ref() {
         schema::invitations::apply(tx, wallet_id, invitations)?;

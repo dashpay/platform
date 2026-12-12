@@ -14,7 +14,7 @@ use platform_wallet::wallet::platform_wallet::WalletId;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::accounts::{DASHPAY_EXTERNAL_LABEL, PLATFORM_PAYMENT_LABEL};
-use super::{blob, core_state, wallets};
+use super::{asset_locks, blob, core_state, wallets};
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::LoadCtx;
 use crate::sqlite::util::safe_cast::i64_to_u64;
@@ -323,11 +323,18 @@ fn repair_record(
     Ok(())
 }
 
-/// The credit scripts of `record`'s asset-lock payload owned by the wallet's
-/// own Core accounts, answered from the union of `core_address_pool` and
-/// `core_credit_key_evidence`. That matches the live projection's domain:
-/// key-wallet's `all_accounts()` minus a contact's watch-only chain, so
-/// `PlatformPayment` pools (held outside it) do not count either.
+/// The credit scripts of `record`'s asset-lock payload that belong to the
+/// wallet's own Core accounts: either held by the union of
+/// `core_address_pool` and `core_credit_key_evidence` (when V027 is present)
+/// or vouched for at that exact credit index by a validated tracked row in
+/// `asset_locks`.
+///
+/// The pool and V027 `core_credit_key_evidence` lookup mirrors the live
+/// projection's domain (key-wallet's `all_accounts()` minus a contact's
+/// watch-only chain, excluding `PlatformPayment`), while the `asset_locks`
+/// lifecycle fallback preserves ownership for restored wallets whose credit
+/// key is absent from both tables (persisted before core history repair in
+/// the same batch so same-changeset lifecycle evidence is visible).
 fn owned_credit_scripts(
     conn: &Connection,
     wallet_id: &WalletId,
@@ -348,14 +355,22 @@ fn owned_credit_scripts(
              WHERE wallet_id = ?1 AND script = ?2 AND account_type NOT IN (?3, ?4))"
     };
     let mut probe = conn.prepare_cached(sql)?;
-    for output in credits {
+    for (credit_index, output) in credits.iter().enumerate() {
         let key = params![
             wallet_id.as_slice(),
             output.script_pubkey.as_bytes(),
             DASHPAY_EXTERNAL_LABEL,
             PLATFORM_PAYMENT_LABEL
         ];
-        if probe.query_row(key, |row| row.get::<_, bool>(0))? {
+        if probe.query_row(key, |row| row.get::<_, bool>(0))?
+            || asset_locks::has_validated_credit_lock(
+                conn,
+                wallet_id,
+                record,
+                credit_index,
+                output,
+            )?
+        {
             owned.insert(output.script_pubkey.clone());
         }
     }
