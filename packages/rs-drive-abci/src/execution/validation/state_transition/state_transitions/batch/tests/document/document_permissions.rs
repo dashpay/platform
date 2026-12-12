@@ -21,6 +21,7 @@ mod document_permissions_tests {
     use crate::platform_types::platform::PlatformRef;
     use crate::platform_types::platform_state::PlatformState;
     use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
+    use dpp::consensus::basic::BasicError;
     use dpp::consensus::codes::ErrorWithCode;
     use dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
@@ -30,15 +31,14 @@ mod document_permissions_tests {
     use dpp::identifier::Identifier;
     use dpp::identity::signer::Signer;
     use dpp::identity::IdentityPublicKey;
+    use dpp::identity::SecurityLevel;
     use dpp::platform_value::to_value;
     use dpp::prelude::DataContract;
-    use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
-    use dpp::state_transition::StateTransition;
-    use dpp::consensus::basic::BasicError;
-    use dpp::identity::SecurityLevel;
     use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
     use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
     use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionMutRef;
+    use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+    use dpp::state_transition::StateTransition;
     use dpp::tests::fixtures::document_permissions::{
         contract_json, find_by_identity, membership_type, versioned_role,
     };
@@ -858,26 +858,13 @@ mod document_permissions_tests {
         );
     }
 
-    /// Leaving a generated property out of what a grant must cover does not let a writer choose
-    /// its value: a create sending a `normalizedName` its function does not generate is still
-    /// refused, by the generated check.
-    #[tokio::test]
-    async fn should_refuse_a_generated_property_its_function_does_not_generate() {
-        let mut setup = Setup::new().await;
-        let author = &mut setup.author;
-        let nonce = author.next_nonce();
-        let (_, mut transition) = create_transition(
-            &setup.contract,
-            "tag",
-            &[("name", "Gold".into())],
-            author.id,
-            &author.key,
-            nonce,
-            &author.signer,
-            &mut setup.rng,
-            PlatformVersion::latest(),
-        )
-        .await;
+    /// `transition` with its document's `normalizedName` set to `value`, signed again with `key`.
+    async fn sending_normalized_name(
+        mut transition: StateTransition,
+        value: &str,
+        key: &IdentityPublicKey,
+        signer: &SimpleSigner,
+    ) -> StateTransition {
         {
             let StateTransition::Batch(batch) = &mut transition else {
                 panic!("expected a batch transition");
@@ -889,26 +876,88 @@ mod document_permissions_tests {
             };
             document_transition
                 .data_mut()
-                .expect("the create carries data")
-                .insert("normalizedName".to_string(), Value::from("GOLD"));
+                .expect("the transition carries data")
+                .insert("normalizedName".to_string(), Value::from(value));
         }
         transition
-            .sign_external(
-                &author.key,
-                &author.signer,
-                Some(|_, _| Ok(SecurityLevel::HIGH)),
-            )
+            .sign_external(key, signer, Some(|_, _| Ok(SecurityLevel::HIGH)))
             .await
             .expect("expected to sign the transition again");
+        transition
+    }
 
-        let result = process(&setup.platform, &setup.platform_state, &transition);
+    /// The transition was refused, paid, by the generated check.
+    fn assert_not_generated(result: &StateTransitionsProcessingResult, because: &str) {
         match result.execution_results().as_slice() {
             [StateTransitionExecutionResult::PaidConsensusError {
                 error: ConsensusError::BasicError(BasicError::DocumentPropertyNotGeneratedError(_)),
                 ..
             }] => {}
-            other => panic!("expected the generated check to refuse the create, got {other:?}"),
+            other => panic!("{because}: expected the generated check to refuse it, got {other:?}"),
         }
+    }
+
+    /// Leaving a generated property out of what a grant must cover does not let a writer choose
+    /// its value: a create, or a grantee's rename of another's tag, sending a `normalizedName`
+    /// its function does not generate is still refused, by the generated check, and the stored
+    /// tag keeps the value its name generates.
+    #[tokio::test]
+    async fn should_refuse_a_generated_property_its_function_does_not_generate() {
+        let mut setup = Setup::new().await;
+        let author = &mut setup.author;
+        let nonce = author.next_nonce();
+        let (_, transition) = create_transition(
+            &setup.contract,
+            "tag",
+            &[("name", "Gold".into())],
+            author.id,
+            &author.key,
+            nonce,
+            &author.signer,
+            &mut setup.rng,
+            PlatformVersion::latest(),
+        )
+        .await;
+        let transition =
+            sending_normalized_name(transition, "GOLD", &author.key, &author.signer).await;
+        let result = process(&setup.platform, &setup.platform_state, &transition);
+        assert_not_generated(&result, "the author's create");
+
+        let (tag, result) = setup
+            .create(Who::Author, "tag", &[("name", "Gold".into())])
+            .await;
+        assert_successful(&result, "anyoneNames");
+        let mut renamed = setup.stored("tag", tag.id()).expect("the tag is stored");
+        renamed.set("name", "Silver".into());
+        renamed.increment_revision().expect("revision increments");
+        let stranger = &mut setup.stranger;
+        let nonce = stranger.next_nonce();
+        let transition = BatchTransition::new_document_replacement_transition_from_document(
+            renamed,
+            setup
+                .contract
+                .document_type_for_name("tag")
+                .expect("the type"),
+            &stranger.key,
+            nonce,
+            0,
+            None,
+            &stranger.signer,
+            PlatformVersion::latest(),
+            Some(StateTransitionCreationOptions {
+                signer_identity_id: Some(stranger.id),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("expected the replace transition");
+        let transition =
+            sending_normalized_name(transition, "SILVER", &stranger.key, &stranger.signer).await;
+        let result = process(&setup.platform, &setup.platform_state, &transition);
+        assert_not_generated(&result, "a grantee's rename");
+        let stored = setup.stored("tag", tag.id()).expect("the tag is stored");
+        assert_eq!(stored.get("name"), Some(&Value::from("Gold")));
+        assert_eq!(stored.get("normalizedName"), Some(&Value::from("gold")));
     }
 
     /// An editor's annotation keeps the item listed, since the editor may not reprice it; the
