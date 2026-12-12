@@ -451,7 +451,7 @@ impl IdentityWallet {
     pub async fn persist_new_identity_keys(
         &self,
         keys: Vec<NewIdentityKey>,
-        mut persist: impl FnMut(&NewIdentityKey) -> WalletResult<()>,
+        mut persist: impl FnMut(&NewIdentityKey) -> Result<(), PlatformWalletError>,
     ) -> WalletResult<Vec<PersistedNewIdentityKey>> {
         let _gate = self.core.generation().payment_guard().await;
         let mut persisted = Vec::with_capacity(keys.len());

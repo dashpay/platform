@@ -33,11 +33,10 @@ and payment operations and `wallet.platform()` for Platform payment addresses.
   When a wallet is removed and registered again, the wallet ID can match but
   the generation changes. Use `CoreWallet::is_same_generation` when comparing
   handles across operations.
-- **Events target generations.** The SPV broadcaster keeps the runtime alive.
-  Its handlers read the live wallet directory until the manager drops, when
-  registration can no longer change. They atomically switch to the final
-  generations, so surviving handles still receive balance and spend events
-  without the runtime holding every wallet and broadcaster alive.
+- **The manager owns event delivery.** SPV handlers hold weak references to
+  the live wallet directory. Keep the manager alive for updates and await
+  `shutdown()` before releasing the backend. Dropping the manager requests
+  cancellation but does not wait for callbacks to finish.
 - **One admission gate per sync worker.** The periodic loop and manual passes
   use the same slot. `stop()` requests cancellation; `quiesce().await` also
   waits for the in-flight pass. A timeout is not a successful drain. The
