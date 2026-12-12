@@ -748,7 +748,14 @@ impl FetchedDocuments {
     /// Whether `value` is an element of `list_reference`'s list on the
     /// document [`Self::document`] fetched for the same key, collected into a
     /// set the first time; `false` when no such document was fetched or it
-    /// does not exist.
+    /// does not exist. The first time, before the value is checked, each
+    /// element the collection reads is billed to `execution_context`
+    /// ([`bill_where_list_elements`], the rate a `where` entry's list element
+    /// pays), so a value that is not listed pays for it too; later checks
+    /// against the same list with these fetched documents (a write's
+    /// references, or a permission decision's role leaves) are set lookups
+    /// and bill nothing.
+    #[allow(clippy::too_many_arguments)]
     fn is_listed(
         &mut self,
         contract_id: Identifier,
@@ -756,7 +763,9 @@ impl FetchedDocuments {
         document_id: Identifier,
         list_reference: &ListElementReference,
         value: &[u8; 32],
-    ) -> bool {
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
         let Some(FetchedDocument {
             document: Some(document),
             lists,
@@ -765,17 +774,22 @@ impl FetchedDocuments {
             .get_mut(&(contract_id, document_id))
             .and_then(|by_type| by_type.get_mut(document_type_name))
         else {
-            return false;
+            return Ok(false);
         };
         if !lists.contains_key(&list_reference.in_list) {
+            bill_where_list_elements(
+                list_reference.listed_elements(document.properties()),
+                execution_context,
+                platform_version,
+            )?;
             lists.insert(
                 list_reference.in_list.clone(),
                 list_reference.listed_values(document.properties()),
             );
         }
-        lists
+        Ok(lists
             .get(&list_reference.in_list)
-            .is_some_and(|listed| listed.contains(value))
+            .is_some_and(|listed| listed.contains(value)))
     }
 }
 
@@ -1841,12 +1855,14 @@ fn validate_reference_target_v2(
             match (list_reference, document_id) {
                 (Some(list_reference), Some(document_id)) if document_exists => fetched_documents
                     .is_listed(
-                        effective_contract_id,
-                        document_type_name,
-                        Identifier::from(document_id),
-                        list_reference,
-                        &referenced_id,
-                    ),
+                    effective_contract_id,
+                    document_type_name,
+                    Identifier::from(document_id),
+                    list_reference,
+                    &referenced_id,
+                    execution_context,
+                    platform_version,
+                )?,
                 (Some(_), _) => false,
                 (None, _) => document_exists,
             }
@@ -2229,8 +2245,9 @@ fn condition_mismatch(
 
 /// Bills `elements`, the list elements a `where` entry comparing typed arrays
 /// reads (`where_lists_elements_read`, `WhereCondition::list_elements_read`),
-/// before it compares them: `where_list_credits_per_element` each, of the
-/// fee schedule's document reference group. Nothing for an entry comparing
+/// before it compares them, or that collecting an `inList` list reads
+/// ([`FetchedDocuments::is_listed`]): `where_list_credits_per_element` each,
+/// of the fee schedule's document reference group. Nothing for an entry comparing
 /// single values, which reads none. Every list holds at most
 /// `max_typed_array_items` elements, so the product never nears overflow; an
 /// overflow is still an error rather than a wrapped bill.
