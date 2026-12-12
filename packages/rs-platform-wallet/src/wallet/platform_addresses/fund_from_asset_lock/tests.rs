@@ -1,0 +1,632 @@
+use super::*;
+use crate::test_support::{fund_test_platform_wallet, test_platform_wallet_manager};
+use dash_sdk::query_types::AddressInfo;
+use dashcore::OutPoint;
+use dpp::version::LATEST_PLATFORM_VERSION;
+use key_wallet::account::account_collection::PlatformPaymentAccountKey;
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
+use std::assert_matches;
+use std::sync::Mutex;
+
+#[derive(Debug)]
+struct NullAddressSigner;
+
+#[async_trait::async_trait]
+impl Signer<PlatformAddress> for NullAddressSigner {
+    async fn sign(
+        &self,
+        _key: &PlatformAddress,
+        _data: &[u8],
+    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+        unreachable!("underfunded fresh asset lock must fail before address signing")
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &PlatformAddress,
+        _data: &[u8],
+    ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
+        unreachable!("underfunded fresh asset lock must fail before address signing")
+    }
+
+    fn can_sign_with(&self, _key: &PlatformAddress) -> bool {
+        false
+    }
+}
+
+struct NullAssetLockSigner;
+
+#[async_trait::async_trait]
+impl key_wallet::signer::Signer for NullAssetLockSigner {
+    type Error = String;
+
+    fn supported_methods(&self) -> &[key_wallet::signer::SignerMethod] {
+        &[]
+    }
+
+    async fn sign_ecdsa(
+        &self,
+        _path: &key_wallet::DerivationPath,
+        _sighash: [u8; 32],
+    ) -> Result<
+        (
+            dashcore::crypto::ecdsa::EcdsaSignature,
+            dashcore::crypto::ecdsa::EcdsaPublicKey,
+        ),
+        Self::Error,
+    > {
+        unreachable!("underfunded fresh asset lock must fail before asset-lock signing")
+    }
+
+    async fn public_key(
+        &self,
+        _path: &key_wallet::DerivationPath,
+    ) -> Result<dashcore::crypto::ecdsa::EcdsaPublicKey, Self::Error> {
+        unreachable!("underfunded fresh asset lock must fail before asset-lock signing")
+    }
+}
+
+#[async_trait::async_trait]
+impl key_wallet::signer::ExtendedPubKeySigner for NullAssetLockSigner {
+    async fn extended_public_key(
+        &self,
+        _path: &key_wallet::DerivationPath,
+    ) -> Result<key_wallet::bip32::ExtendedPubKey, Self::Error> {
+        unreachable!("underfunded fresh asset lock must fail before xpub export")
+    }
+}
+
+fn p2pkh(b: u8) -> PlatformAddress {
+    PlatformAddress::P2pkh([b; 20])
+}
+
+fn info(addr: PlatformAddress) -> AddressInfo {
+    AddressInfo {
+        address: addr,
+        balance: 1_000,
+        nonce: 0,
+    }
+}
+
+fn owned(tags: &[u8]) -> impl Fn(&PlatformP2PKHAddress) -> bool + '_ {
+    move |addr: &PlatformP2PKHAddress| {
+        tags.iter()
+            .any(|t| PlatformP2PKHAddress::new([*t; 20]) == *addr)
+    }
+}
+
+fn check(
+    addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
+    ownership: RecipientOwnership,
+    owned_tags: &[u8],
+) -> Result<(), PlatformWalletError> {
+    validate_recipient_map(addresses, ownership, 0, owned(owned_tags))
+}
+
+#[test]
+fn all_owned_rejects_external_explicit_recipient() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(0xBB), Some(500)); // Bob — not ours
+    addresses.insert(p2pkh(0xAA), None); // our change
+    let err = check(&addresses, RecipientOwnership::AllOwned, &[0xAA]).unwrap_err();
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("does not belong to platform account index"),
+        "unexpected error: {msg}"
+    );
+}
+
+#[test]
+fn all_owned_accepts_fully_owned_recipient_set() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(0xAA), Some(500));
+    addresses.insert(p2pkh(0xAB), None);
+    check(&addresses, RecipientOwnership::AllOwned, &[0xAA, 0xAB]).unwrap();
+}
+
+#[test]
+fn external_accepts_external_explicit_with_owned_remainder() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(0xBB), Some(500)); // Bob — external
+    addresses.insert(p2pkh(0xAA), None); // Alice's change
+    check(
+        &addresses,
+        RecipientOwnership::ExternalExplicitOutputs,
+        &[0xAA],
+    )
+    .unwrap();
+}
+
+#[test]
+fn external_accepts_several_external_explicit_recipients() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(0xBB), Some(500));
+    addresses.insert(p2pkh(0xCC), Some(700));
+    addresses.insert(p2pkh(0xAA), None);
+    check(
+        &addresses,
+        RecipientOwnership::ExternalExplicitOutputs,
+        &[0xAA],
+    )
+    .unwrap();
+}
+
+#[test]
+fn external_rejects_external_remainder() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(0xAA), Some(500)); // ours, explicit
+    addresses.insert(p2pkh(0xBB), None); // Bob would get the change
+    let err = check(
+        &addresses,
+        RecipientOwnership::ExternalExplicitOutputs,
+        &[0xAA],
+    )
+    .unwrap_err();
+    let msg = format!("{err}");
+    assert_matches!(
+        err,
+        PlatformWalletError::AddressNotFound(_),
+        "expected AddressNotFound, got: {msg}"
+    );
+    assert!(
+        msg.contains("Remainder (change) address"),
+        "the error must name the remainder output: {msg}"
+    );
+}
+
+#[test]
+fn external_rejects_when_nothing_is_owned() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(0xBB), Some(500));
+    addresses.insert(p2pkh(0xCC), None);
+    check(&addresses, RecipientOwnership::ExternalExplicitOutputs, &[]).unwrap_err();
+}
+
+#[test]
+fn rejects_p2sh_recipient_in_both_modes() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(PlatformAddress::P2sh([0xBB; 20]), Some(500));
+    addresses.insert(p2pkh(0xAA), None);
+    for ownership in [
+        RecipientOwnership::AllOwned,
+        RecipientOwnership::ExternalExplicitOutputs,
+    ] {
+        let err = check(&addresses, ownership, &[0xAA]).unwrap_err();
+        assert!(
+            format!("{err}").contains("Only P2PKH addresses are supported"),
+            "{ownership:?}: unexpected error: {err}"
+        );
+    }
+}
+
+#[test]
+fn rejects_zero_remainders() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(0xAA), Some(500));
+    addresses.insert(p2pkh(0xBB), Some(700));
+    for ownership in [
+        RecipientOwnership::AllOwned,
+        RecipientOwnership::ExternalExplicitOutputs,
+    ] {
+        let err = check(&addresses, ownership, &[0xAA, 0xBB]).unwrap_err();
+        assert!(
+            format!("{err}").contains("found 0"),
+            "unexpected error: {err}"
+        );
+    }
+}
+
+#[test]
+fn rejects_two_remainders() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(0xAA), None);
+    addresses.insert(p2pkh(0xBB), None);
+    for ownership in [
+        RecipientOwnership::AllOwned,
+        RecipientOwnership::ExternalExplicitOutputs,
+    ] {
+        let err = check(&addresses, ownership, &[0xAA, 0xBB]).unwrap_err();
+        assert!(
+            format!("{err}").contains("found 2"),
+            "unexpected error: {err}"
+        );
+    }
+}
+
+#[test]
+fn rejects_empty_recipient_map() {
+    let addresses = BTreeMap::new();
+    for ownership in [
+        RecipientOwnership::AllOwned,
+        RecipientOwnership::ExternalExplicitOutputs,
+    ] {
+        let err = check(&addresses, ownership, &[]).unwrap_err();
+        assert!(
+            format!("{err}").contains("at least one recipient address"),
+            "unexpected error: {err}"
+        );
+    }
+}
+
+#[test]
+fn remainder_fee_strategy_targets_the_remainder_output() {
+    let alice = p2pkh(0x0A);
+    let bob = p2pkh(0xBB);
+    let carol = p2pkh(0xCC);
+
+    let mut addresses = BTreeMap::new();
+    addresses.insert(bob, Some(500));
+    addresses.insert(carol, Some(700));
+    addresses.insert(alice, None);
+
+    let keys: Vec<PlatformAddress> = addresses.keys().copied().collect();
+    assert_eq!(keys, vec![alice, bob, carol]);
+
+    let strategy = remainder_fee_strategy(&addresses).unwrap();
+    assert_eq!(strategy, vec![AddressFundsFeeStrategyStep::ReduceOutput(0)]);
+
+    let mut addresses = BTreeMap::new();
+    addresses.insert(carol, None);
+    addresses.insert(alice, Some(500));
+    addresses.insert(bob, Some(700));
+
+    let strategy = remainder_fee_strategy(&addresses).unwrap();
+    assert_eq!(strategy, vec![AddressFundsFeeStrategyStep::ReduceOutput(2)]);
+
+    let keys: Vec<PlatformAddress> = addresses.keys().copied().collect();
+    let AddressFundsFeeStrategyStep::ReduceOutput(index) = strategy[0] else {
+        panic!("expected a ReduceOutput step");
+    };
+    assert_eq!(keys[index as usize], carol);
+    assert_eq!(addresses[&keys[index as usize]], None);
+}
+
+#[test]
+fn remainder_fee_strategy_handles_a_middle_remainder() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(0xCC), Some(700));
+    addresses.insert(p2pkh(0x0A), Some(500));
+    addresses.insert(p2pkh(0xBB), None);
+    addresses.insert(p2pkh(0xDD), Some(900));
+
+    let strategy = remainder_fee_strategy(&addresses).unwrap();
+    assert_eq!(strategy, vec![AddressFundsFeeStrategyStep::ReduceOutput(1)]);
+
+    let keys: Vec<PlatformAddress> = addresses.keys().copied().collect();
+    assert_eq!(addresses[&keys[1]], None);
+}
+
+#[test]
+fn remainder_fee_strategy_orders_p2pkh_before_p2sh() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(PlatformAddress::P2sh([0x01; 20]), Some(500));
+    addresses.insert(p2pkh(0xFF), None);
+
+    let keys: Vec<PlatformAddress> = addresses.keys().copied().collect();
+    assert_eq!(keys, vec![p2pkh(0xFF), PlatformAddress::P2sh([0x01; 20])]);
+
+    let strategy = remainder_fee_strategy(&addresses).unwrap();
+    assert_eq!(strategy, vec![AddressFundsFeeStrategyStep::ReduceOutput(0)]);
+}
+
+#[test]
+fn remainder_fee_strategy_rejects_a_map_with_no_remainder() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(0x0A), Some(500));
+    addresses.insert(p2pkh(0xBB), Some(700));
+
+    let err = remainder_fee_strategy(&addresses).unwrap_err();
+    assert!(
+        format!("{err}").contains("exactly one remainder"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn address_funding_floor_rounds_credits_up_to_duffs() {
+    assert_eq!(ceil_credits_to_duffs(0), 0);
+    assert_eq!(ceil_credits_to_duffs(CREDITS_PER_DUFF), 1);
+    assert_eq!(ceil_credits_to_duffs(CREDITS_PER_DUFF + 1), 2);
+}
+
+#[test]
+fn address_funding_floor_uses_current_dpp_min_fee_for_output_count() {
+    assert_eq!(
+        minimum_address_funding_asset_lock_duffs(1, LATEST_PLATFORM_VERSION),
+        56_000
+    );
+    assert_eq!(
+        minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION),
+        62_000
+    );
+}
+
+#[test]
+fn fresh_asset_lock_floor_rejects_undersized_exact_amount() {
+    let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION);
+    let funding = AssetLockFunding::FromWalletBalance {
+        amount_duffs: required - 1,
+        account_index: 0,
+    };
+
+    let err =
+        enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
+            .unwrap_err();
+
+    match err {
+        PlatformWalletError::AssetLockInsufficientFunds {
+            available,
+            required: actual_required,
+        } => {
+            assert_eq!(available, required - 1);
+            assert_eq!(actual_required, required);
+        }
+        other => panic!("expected AssetLockInsufficientFunds, got {other:?}"),
+    }
+}
+
+#[test]
+fn fresh_asset_lock_floor_accepts_exact_minimum() {
+    let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION);
+    let funding = AssetLockFunding::FromWalletBalance {
+        amount_duffs: required,
+        account_index: 0,
+    };
+
+    let funding =
+        enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
+            .unwrap();
+
+    assert_matches!(
+        funding,
+        AssetLockFunding::FromWalletBalance {
+            amount_duffs,
+            account_index: 0
+        } if amount_duffs == required);
+}
+
+#[test]
+fn address_funding_floor_is_installed_for_fresh_drain_builds() {
+    let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION);
+    let funding = AssetLockFunding::DrainAccountBalance {
+        account: AssetLockFundingAccount::Bip44 { account_index: 0 },
+        minimum_lock_duffs: None,
+    };
+
+    let funding =
+        enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
+            .unwrap();
+
+    match funding {
+        AssetLockFunding::DrainAccountBalance {
+            minimum_lock_duffs, ..
+        } => assert_eq!(minimum_lock_duffs, Some(required)),
+        other => panic!("expected DrainAccountBalance, got {other:?}"),
+    }
+}
+
+#[test]
+fn address_funding_floor_preserves_higher_fresh_drain_floor() {
+    let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION);
+    let higher_floor = required + 1;
+    let funding = AssetLockFunding::DrainAccountBalance {
+        account: AssetLockFundingAccount::Bip44 { account_index: 0 },
+        minimum_lock_duffs: Some(higher_floor),
+    };
+
+    let funding =
+        enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
+            .unwrap();
+
+    match funding {
+        AssetLockFunding::DrainAccountBalance {
+            minimum_lock_duffs, ..
+        } => assert_eq!(minimum_lock_duffs, Some(higher_floor)),
+        other => panic!("expected DrainAccountBalance, got {other:?}"),
+    }
+}
+
+#[test]
+fn address_funding_floor_does_not_block_existing_asset_lock_resume() {
+    let funding = AssetLockFunding::FromExistingAssetLock {
+        out_point: dashcore::OutPoint::null(),
+        consume_invitation_voucher: false,
+    };
+
+    let funding =
+        enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
+            .unwrap();
+
+    assert_matches!(
+        funding,
+        AssetLockFunding::FromExistingAssetLock {
+            out_point,
+            consume_invitation_voucher: false
+        } if out_point == dashcore::OutPoint::null());
+}
+
+#[tokio::test]
+async fn fund_from_asset_lock_rejects_underfloor_fresh_lock_before_broadcast() {
+    let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let address = wallet
+        .platform()
+        .next_unused_receive_address(
+            key_wallet::account::account_collection::PlatformPaymentAccountKey {
+                account: 0,
+                key_class: 0,
+            },
+        )
+        .await
+        .unwrap();
+    let required = minimum_address_funding_asset_lock_duffs(1, LATEST_PLATFORM_VERSION);
+    let mut addresses = BTreeMap::new();
+    addresses.insert(address, None);
+
+    let err = wallet
+        .platform()
+        .fund_from_asset_lock(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: required - 1,
+                account_index: 0,
+            },
+            0,
+            addresses,
+            vec![],
+            &NullAddressSigner,
+            &NullAssetLockSigner,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    match err {
+        PlatformWalletError::AssetLockInsufficientFunds {
+            available,
+            required: actual_required,
+        } => {
+            assert_eq!(available, required - 1);
+            assert_eq!(actual_required, required);
+        }
+        other => panic!("expected AssetLockInsufficientFunds, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock() {
+    let (manager, wallet_id) = test_platform_wallet_manager().await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
+    let address = wallet
+        .platform()
+        .next_unused_receive_address(PlatformPaymentAccountKey {
+            account: 0,
+            key_class: 0,
+        })
+        .await
+        .unwrap();
+    let mut addresses = BTreeMap::new();
+    addresses.insert(address, None);
+    let seen = Mutex::new(Vec::new());
+    let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+
+    let error = wallet
+        .platform()
+        .fund_from_asset_lock(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: minimum_address_funding_asset_lock_duffs(1, LATEST_PLATFORM_VERSION),
+                account_index: 0,
+            },
+            0,
+            addresses,
+            vec![],
+            &NullAddressSigner,
+            &signer,
+            None,
+            Some(&observer),
+        )
+        .await
+        .unwrap_err();
+
+    let seen = seen.into_inner().unwrap();
+    assert_eq!(seen.len(), 1, "{error:?}");
+    let wm = wallet.wallet_manager().read().await;
+    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    assert!(!info.tracked_asset_locks.contains_key(&seen[0]));
+}
+
+#[tokio::test]
+async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock_external() {
+    let (manager, wallet_id) = test_platform_wallet_manager().await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
+    let address = wallet
+        .platform()
+        .next_unused_receive_address(PlatformPaymentAccountKey {
+            account: 0,
+            key_class: 0,
+        })
+        .await
+        .unwrap();
+    let mut addresses = BTreeMap::new();
+    addresses.insert(address, None);
+    let seen = Mutex::new(Vec::new());
+    let observer = |out_point: OutPoint| seen.lock().unwrap().push(out_point);
+
+    let error = wallet
+        .platform()
+        .fund_from_asset_lock_external(
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: minimum_address_funding_asset_lock_duffs(1, LATEST_PLATFORM_VERSION),
+                account_index: 0,
+            },
+            0,
+            addresses,
+            &NullAddressSigner,
+            &signer,
+            None,
+            Some(&observer),
+        )
+        .await
+        .unwrap_err();
+
+    let seen = seen.into_inner().unwrap();
+    assert_eq!(seen.len(), 1, "{error:?}");
+    let wm = wallet.wallet_manager().read().await;
+    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    assert!(!info.tracked_asset_locks.contains_key(&seen[0]));
+}
+
+#[test]
+fn rejects_empty_address_infos_for_non_empty_recipients() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(1), None);
+    let address_infos: AddressInfos = AddressInfos::new();
+    let err = validate_address_infos_complete(&addresses, &address_infos).unwrap_err();
+    let msg = format!("{}", err);
+    assert!(
+        msg.contains("returned no address infos"),
+        "unexpected error: {msg}"
+    );
+}
+
+#[test]
+fn rejects_recipient_with_none_address_info() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(1), None);
+    let mut address_infos: AddressInfos = AddressInfos::new();
+    address_infos.insert(p2pkh(1), None);
+    let err = validate_address_infos_complete(&addresses, &address_infos).unwrap_err();
+    let msg = format!("{}", err);
+    assert!(
+        msg.contains("omitted usable AddressInfo"),
+        "unexpected: {msg}"
+    );
+}
+
+#[test]
+fn rejects_recipient_absent_from_address_infos() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(1), Some(500));
+    addresses.insert(p2pkh(2), None);
+    let mut address_infos: AddressInfos = AddressInfos::new();
+    address_infos.insert(p2pkh(1), Some(info(p2pkh(1))));
+    let err = validate_address_infos_complete(&addresses, &address_infos).unwrap_err();
+    let msg = format!("{}", err);
+    assert!(
+        msg.contains("omitted usable AddressInfo"),
+        "unexpected: {msg}"
+    );
+}
+
+#[test]
+fn accepts_every_recipient_with_some_address_info() {
+    let mut addresses = BTreeMap::new();
+    addresses.insert(p2pkh(1), Some(500));
+    addresses.insert(p2pkh(2), None);
+    let mut address_infos: AddressInfos = AddressInfos::new();
+    address_infos.insert(p2pkh(1), Some(info(p2pkh(1))));
+    address_infos.insert(p2pkh(2), Some(info(p2pkh(2))));
+    validate_address_infos_complete(&addresses, &address_infos).unwrap();
+}

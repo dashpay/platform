@@ -1,0 +1,599 @@
+use super::*;
+use crate::test_support::fixtures;
+use crate::test_support::{
+    empty_manager as make_manager, noop_persistence, observed_spend_event, p2pkh_spend_tx,
+    test_platform_wallet_manager, NoopTestEventHandler as NoopEventHandler,
+    NoopTestPersister as NoopPersister,
+};
+use std::assert_matches;
+
+use std::sync::OnceLock;
+
+use dash_async::WorkerStatus;
+
+use crate::changeset::flush_ledger::FlushLedgers;
+use crate::changeset::{
+    FlushLedger, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
+    PlatformWalletPersistence,
+};
+use crate::events::{EventHandler, PlatformEventHandler};
+#[cfg(feature = "shielded")]
+use crate::wallet::shielded::store::ShieldedStore;
+
+/// Records the highest `synced_height` any `store()` carried, into state held OUTSIDE the persister
+/// — so a test can read the outcome after the persister itself has been released.
+struct WatermarkPersister {
+    highest_synced_height: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl PlatformWalletPersistence for WatermarkPersister {
+    fn store(
+        &self,
+        _wallet_id: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
+        if let Some(height) = changeset.core.as_ref().and_then(|core| core.synced_height) {
+            self.highest_synced_height
+                .fetch_max(height, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok(())
+    }
+    noop_persistence!(flush, load);
+}
+
+/// A buffering backend whose flush fails for good, dropping its buffer.
+struct FatalFlushPersister;
+
+impl PlatformWalletPersistence for FatalFlushPersister {
+    noop_persistence!(store, load);
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+        Err(PersistenceError::backend("the database is corrupt"))
+    }
+}
+
+#[cfg(feature = "shielded")]
+#[tokio::test]
+async fn should_count_its_backfill_flush_in_the_wallet_ids_flush_ledger() {
+    use crate::wallet::persister::{NotDurable, WalletPersister};
+
+    let persister = Arc::new(FatalFlushPersister);
+    let mgr = PlatformWalletManager::new(
+        Arc::new(dash_sdk::Sdk::new_mock()),
+        Arc::clone(&persister),
+        Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
+    );
+    let wallet_id: WalletId = [7; 32];
+    let earlier = WalletPersister::new(
+        wallet_id,
+        Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
+    );
+    assert!(!earlier.buffered_writes_lost());
+
+    let mut cursors = mgr.durable_cursors.lock().await;
+    let settled = mgr.settle_published_backfill(
+        &mut cursors,
+        wallet_id,
+        DashPayBackfillRecord::default(),
+        true,
+        5,
+        5,
+    );
+    assert!(settled.is_err());
+
+    assert!(earlier.buffered_writes_lost());
+    assert_matches!(earlier.flush_durably(), Err(NotDurable::Lost));
+    let later = WalletPersister::new(
+        wallet_id,
+        Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
+    );
+    assert!(!later.buffered_writes_lost());
+}
+
+/// A buffering backend whose every store is taken at once by a flush of another handle of the
+/// wallet id, as one from another thread would take it before the storer's own flush. That flush
+/// fails, for good or keeping what it took, and the storer's own then succeeds over a buffer that
+/// does not hold the record.
+struct OvertakenPersister {
+    ledger: OnceLock<Arc<FlushLedger>>,
+    for_good: bool,
+}
+
+/// A buffering backend whose flush fails keeping what it took.
+struct TransientFlushPersister;
+
+impl PlatformWalletPersistence for TransientFlushPersister {
+    noop_persistence!(store, load);
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+        Err(PersistenceError::backend_with_kind(
+            PersistenceErrorKind::Transient,
+            "the database is locked",
+        ))
+    }
+}
+
+impl PlatformWalletPersistence for OvertakenPersister {
+    fn store(
+        &self,
+        wallet_id: WalletId,
+        _changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
+        if let Some(ledger) = self.ledger.get() {
+            let overtaking = if self.for_good {
+                ledger.flush(&FatalFlushPersister, wallet_id)
+            } else {
+                ledger.flush(&TransientFlushPersister, wallet_id)
+            };
+            assert!(overtaking.is_err());
+        }
+        Ok(())
+    }
+    noop_persistence!(flush, load);
+}
+
+#[tokio::test]
+async fn should_not_publish_over_a_backfill_record_another_flush_took() {
+    for for_good in [true, false] {
+        let persister = Arc::new(OvertakenPersister {
+            ledger: OnceLock::new(),
+            for_good,
+        });
+        let mgr = PlatformWalletManager::new(
+            Arc::new(dash_sdk::Sdk::new_mock()),
+            Arc::clone(&persister),
+            Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
+        );
+        let wallet_id: WalletId = [7; 32];
+        persister
+            .ledger
+            .set(
+                FlushLedgers::of_backend(
+                    &(Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>),
+                )
+                .of(wallet_id),
+            )
+            .unwrap();
+
+        let mut cursors = mgr.durable_cursors.lock().await;
+        let settled = mgr.settle_published_backfill(
+            &mut cursors,
+            wallet_id,
+            DashPayBackfillRecord::default(),
+            true,
+            5,
+            5,
+        );
+
+        match settled {
+            Err(PlatformWalletError::PersisterFlush(error)) => {
+                assert_eq!(error.is_transient(), !for_good)
+            }
+            other => panic!("the wallet is not published, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn should_release_registered_wallet_and_runtime_when_manager_drops() {
+    let (manager, id) = test_platform_wallet_manager().await;
+    let wallet = Arc::downgrade(&manager.registered_wallet(&id).await);
+    let runtime = Arc::downgrade(&manager.spv_arc());
+    drop(manager);
+    assert!(wallet.upgrade().is_none());
+    assert!(runtime.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn should_deliver_balance_and_spends_to_a_wallet_outliving_its_manager() {
+    let (manager, id) = test_platform_wallet_manager().await;
+    let wallet = manager.registered_wallet(&id).await;
+    let events = Arc::clone(&manager.event_manager);
+    let directory = Arc::downgrade(&manager.wallets);
+    let (transaction, _) = p2pkh_spend_tx();
+    let generation = wallet.generation();
+    generation
+        .pin_in_broadcast(&transaction)
+        .settle_pending_spend();
+    generation.balance().set(100, 0, 0, 0);
+    drop(manager);
+    assert!(directory.upgrade().is_none());
+    assert!(generation.in_broadcast_conflict(&transaction).is_some());
+    events.on_wallet_event(&observed_spend_event(id, &transaction));
+    assert!(generation.in_broadcast_conflict(&transaction).is_none());
+    assert_eq!(wallet.balance().confirmed(), 0);
+}
+
+#[tokio::test]
+async fn constructor_wires_spend_observation_into_the_event_fanout() {
+    let mgr = make_manager();
+
+    let (wallet_manager, wallet_id, generation, _signer) =
+        crate::test_support::funded_wallet_manager(
+            key_wallet::account::account_type::StandardAccountType::BIP44Account,
+        )
+        .await;
+    let spv = Arc::new(SpvRuntime::new(
+        Arc::clone(&wallet_manager),
+        Arc::new(PlatformEventManager::new(Vec::new())),
+    ));
+    let wallet = Arc::new(PlatformWallet::new(
+        Arc::new(dash_sdk::Sdk::new_mock()),
+        wallet_id,
+        wallet_manager,
+        Arc::clone(&generation),
+        Arc::new(Notify::new()),
+        Arc::new(NoopPersister) as Arc<dyn PlatformWalletPersistence>,
+        Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        crate::changeset::DurableCursors::default(),
+    ));
+    mgr.wallets.rcu(|wallets| {
+        let mut next = std::collections::BTreeMap::clone(wallets);
+        next.insert(wallet_id, Arc::clone(&wallet));
+        next
+    });
+
+    let tx = fixtures::transaction(
+        2,
+        vec![dashcore::TxIn {
+            previous_output: dashcore::OutPoint {
+                txid: dashcore::Txid::from_slice(&[9u8; 32]).unwrap(),
+                vout: 0,
+            },
+            script_sig: dashcore::ScriptBuf::new(),
+            sequence: 0xffff_ffff,
+            witness: dashcore::Witness::new(),
+        }],
+        Vec::new(),
+    );
+    generation.pin_in_broadcast(&tx).settle_pending_spend();
+    assert!(generation.in_broadcast_conflict(&tx).is_some());
+
+    mgr.event_manager
+        .on_wallet_event(&observed_spend_event(wallet_id, &tx));
+
+    assert!(generation.in_broadcast_conflict(&tx).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn shutdown_joins_started_coordinators_and_is_idempotent() {
+    let mgr = make_manager();
+    Arc::clone(&mgr.identity_sync_manager).start();
+    Arc::clone(&mgr.platform_address_sync_manager).start();
+    Arc::clone(&mgr.dashpay_sync_manager).start();
+
+    let report = mgr.shutdown().await;
+    assert!(report.all_clean(), "clean shutdown: {report:?}");
+    for worker in [
+        WalletWorker::IdentitySync,
+        WalletWorker::PlatformAddressSync,
+        WalletWorker::DashPaySync,
+    ] {
+        assert_eq!(
+            report.per_worker.get(&worker),
+            Some(&WorkerStatus::Ok),
+            "{worker:?} must join cleanly"
+        );
+    }
+    for worker in [
+        WalletWorker::Spv,
+        WalletWorker::DashPayPayments,
+        WalletWorker::EventAdapter,
+    ] {
+        assert!(
+            report
+                .per_worker
+                .get(&worker)
+                .is_some_and(WorkerStatus::is_clean),
+            "{worker:?} must be present and clean in the report: {report:?}"
+        );
+    }
+
+    let again = mgr.shutdown().await;
+    assert!(again.all_clean(), "idempotent shutdown: {again:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_joined_shutdown_commits_the_watermarks_a_live_manager_buffered() {
+    use key_wallet::mnemonic::Mnemonic;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet_manager::WalletInterface;
+
+    const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
+         abandon abandon abandon abandon abandon about";
+    const TIP: u32 = 64;
+
+    let highest_synced_height = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let persister = Arc::new(WatermarkPersister {
+        highest_synced_height: Arc::clone(&highest_synced_height),
+    });
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let manager = PlatformWalletManager::new(
+        sdk,
+        persister,
+        Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
+    );
+
+    let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+    let wallet_id = manager
+        .create_wallet_from_seed_bytes(
+            key_wallet::Network::Testnet,
+            &seed,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap()
+        .wallet_id();
+
+    {
+        let mut wallet_manager = manager.wallet_manager.write().await;
+        for height in 1..=TIP {
+            wallet_manager.update_wallet_synced_height(&wallet_id, height);
+        }
+    }
+
+    let report = manager.shutdown().await;
+    assert_eq!(
+        report.per_worker.get(&WalletWorker::EventAdapter),
+        Some(&WorkerStatus::Ok),
+        "the adapter must have been joined, not timed out: {report:?}"
+    );
+    assert_eq!(
+        highest_synced_height.load(std::sync::atomic::Ordering::SeqCst),
+        TIP
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn reset_platform_address_state_fails_closed_on_a_wedged_pass() {
+    let mgr = make_manager();
+
+    assert!(mgr.platform_address_sync().wedge_sync_slot_for_test());
+
+    let error = tokio::time::timeout(
+        Duration::from_secs(30),
+        mgr.reset_platform_address_sync_state(),
+    )
+    .await
+    .expect("the reset must be bounded by the drain budget, not hang")
+    .unwrap_err();
+    assert_matches!(
+        error,
+        crate::error::PlatformWalletError::ShutdownIncomplete(_),
+        "expected ShutdownIncomplete so the FFI surfaces the typed code, got {error:?}"
+    );
+
+    assert!(!mgr.registry.is_clearing(WalletWorker::PlatformAddressSync));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_drain_keeps_gate_closed_across_another_holders_drop() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let gate = Arc::new(QuiesceGate::default());
+    let is_syncing = Arc::new(AtomicBool::new(false));
+
+    let guard_a = drain_pass(&gate, &is_syncing, || {}, Duration::from_secs(1))
+        .await
+        .unwrap();
+
+    is_syncing.store(true, Ordering::Release);
+    let gate_b = Arc::clone(&gate);
+    let is_syncing_b = Arc::clone(&is_syncing);
+    let (b_drained_tx, b_drained_rx) = tokio::sync::oneshot::channel::<bool>();
+    let (b_release_tx, b_release_rx) = tokio::sync::oneshot::channel::<()>();
+    let b = tokio::spawn(async move {
+        let guard = drain_pass(&gate_b, &is_syncing_b, || {}, Duration::from_secs(5)).await;
+        let _ = b_drained_tx.send(guard.is_some());
+        let _ = b_release_rx.await;
+        drop(guard);
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    drop(guard_a);
+    assert!(gate.is_closed());
+
+    is_syncing.store(false, Ordering::Release);
+    let b_drained = tokio::time::timeout(Duration::from_secs(2), b_drained_rx)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(b_drained);
+    assert!(gate.is_closed());
+
+    b_release_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), b)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!gate.is_closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_out_drain_latches_gate_closed_until_a_successful_drain() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let gate = QuiesceGate::default();
+    let is_syncing = AtomicBool::new(true);
+
+    assert!(
+        drain_pass(&gate, &is_syncing, || {}, Duration::from_millis(50))
+            .await
+            .is_none()
+    );
+    assert!(gate.is_closed());
+
+    is_syncing.store(false, Ordering::Release);
+    let guard = drain_pass(&gate, &is_syncing, || {}, Duration::from_millis(50))
+        .await
+        .unwrap();
+    assert!(gate.is_closed());
+    drop(guard);
+    assert!(!gate.is_closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let gate = QuiesceGate::default();
+    let is_syncing = AtomicBool::new(true);
+
+    assert!(
+        drain_pass(&gate, &is_syncing, || {}, Duration::from_millis(50))
+            .await
+            .is_none()
+    );
+    assert!(gate.is_closed());
+
+    assert!(!gate.reopen_if_drained(&is_syncing));
+    assert!(gate.is_closed());
+
+    is_syncing.store(false, Ordering::Release);
+    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(!gate.is_closed());
+
+    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(!gate.is_closed());
+
+    is_syncing.store(true, Ordering::Release);
+    assert!(
+        drain_pass(&gate, &is_syncing, || {}, Duration::from_millis(50))
+            .await
+            .is_none()
+    );
+    is_syncing.store(false, Ordering::Release);
+    let hold = gate.hold();
+    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.is_closed());
+    drop(hold);
+    assert!(!gate.is_closed());
+
+    gate.seal();
+    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.is_closed());
+}
+
+#[test]
+fn sync_slot_guard_clears_flag_on_panic_unwind() {
+    let flag = std::sync::atomic::AtomicBool::new(true);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _slot = SyncSlotGuard(&flag);
+        panic!("pass body panicked");
+    }));
+    assert!(result.is_err());
+    assert!(!flag.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn balance_snapshot_survives_wallets_map_write_contention() {
+    use std::collections::BTreeMap;
+
+    use crate::wallet::core::BalanceUpdateHandler;
+    use key_wallet::wallet::balance::WalletCoreBalance;
+
+    let (manager, wallet_id) = test_platform_wallet_manager().await;
+    let wallet = manager.registered_wallet(&wallet_id).await;
+
+    let handler = BalanceUpdateHandler::new(Arc::clone(&manager.wallets));
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let wallets_for_writer = Arc::clone(&manager.wallets);
+    let writer = std::thread::spawn(move || {
+        // `rcu` re-runs its closure if the compare-and-swap loses, so the
+        // release must be waited on ONCE: a second `recv()` would block
+        // forever on a channel the test only sends to once, and
+        // `writer.join()` below would hang the suite instead of failing
+        // it. Nothing else writes this map today, so the retry is latent
+        // — which is exactly why it must not be able to wedge the test.
+        let mut parked = false;
+        wallets_for_writer.rcu(|current| {
+            if !parked {
+                parked = true;
+                let _ = entered_tx.send(());
+                let _ = release_rx.recv();
+            }
+            Arc::clone(current)
+        });
+    });
+    entered_rx.recv().unwrap();
+
+    let corrected = WalletCoreBalance::new(1_234, 0, 0, 0);
+    handler.on_wallet_event(&crate::events::WalletEvent::BlockProcessed {
+        wallet_id,
+        height: 1_000,
+        chain_lock: None,
+        inserted: vec![],
+        updated: vec![],
+        matured: vec![],
+        balance: corrected,
+        account_balances: BTreeMap::new(),
+        addresses_derived: vec![],
+    });
+
+    assert_eq!(wallet.balance().confirmed(), corrected.confirmed());
+
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
+}
+
+#[cfg(feature = "shielded")]
+const REFUSAL_WAIT: Duration = Duration::from_secs(10);
+
+#[cfg(feature = "shielded")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operation_is_admitted() {
+    let manager = make_manager();
+    let dir = tempfile::tempdir().unwrap();
+    manager
+        .configure_shielded(dir.path().join("tree.sqlite"))
+        .await
+        .unwrap();
+    let coordinator = manager.shielded_coordinator().await.unwrap();
+    coordinator
+        .store()
+        .write()
+        .await
+        .append_commitment(&[7u8; 32], true)
+        .unwrap();
+    manager.shielded_sync_arc().start();
+    assert!(manager.shielded_sync().is_running());
+
+    let operation = coordinator.operation_guard().await;
+    let refused = tokio::time::timeout(REFUSAL_WAIT, manager.clear_shielded())
+        .await
+        .expect("a refused Clear returns without waiting for the operation");
+    assert_matches!(
+        refused,
+        Err(PlatformWalletError::ShieldedOperationInProgress)
+    );
+    assert!(manager.shielded_sync().is_running());
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 1);
+
+    drop(operation);
+    manager.clear_shielded().await.unwrap();
+    assert!(!manager.shielded_sync().is_running());
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dropping_the_manager_does_not_abort_the_adapter_task() {
+    let manager = make_manager();
+
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    let sentinel = tokio::spawn(async move {
+        let _ = release_rx.await;
+        let _ = done_tx.send(());
+    });
+    manager.event_adapter_join.lock().await.replace(sentinel);
+
+    drop(manager);
+
+    release_tx.send(()).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), done_rx)
+        .await
+        .unwrap()
+        .unwrap();
+}

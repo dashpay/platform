@@ -1,0 +1,249 @@
+use super::*;
+#[cfg(feature = "shielded")]
+use crate::test_support::fixtures;
+
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+use dash_spv::EventHandler;
+use drive_proof_verifier::types::{
+    ShieldedEncryptedNote, ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery,
+};
+
+use crate::events::PlatformEventHandler;
+use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
+
+/// Counts `on_shielded_sync_completed` dispatches, standing in for the
+/// host's FFI handler.
+struct CompletionCounter {
+    completions: AtomicUsize,
+}
+
+impl EventHandler for CompletionCounter {}
+
+impl PlatformEventHandler for CompletionCounter {
+    fn on_shielded_sync_completed(&self, _summary: &ShieldedSyncPassSummary) {
+        self.completions.fetch_add(1, AtomicOrdering::SeqCst);
+    }
+}
+
+fn make_manager() -> (Arc<ShieldedSyncManager>, Arc<CompletionCounter>) {
+    let counter = Arc::new(CompletionCounter {
+        completions: AtomicUsize::new(0),
+    });
+    let event_manager = Arc::new(PlatformEventManager::new(vec![
+        Arc::clone(&counter) as Arc<dyn PlatformEventHandler>
+    ]));
+    (
+        Arc::new(ShieldedSyncManager::new(
+            event_manager,
+            Arc::new(RwLock::new(None)),
+            ThreadRegistry::<WalletWorker>::new(),
+        )),
+        counter,
+    )
+}
+
+async fn make_manager_over_pool(
+    dir: &std::path::Path,
+    gap: bool,
+) -> (Arc<ShieldedSyncManager>, Arc<CompletionCounter>) {
+    let mut sdk = dash_sdk::Sdk::new_mock();
+    let count = 2048
+        * u32::from(
+            sdk.version()
+                .drive_abci
+                .query
+                .shielded_queries
+                .max_query_chunks,
+        );
+    let opaque = |n: u8| {
+        let mut cmx = [0u8; 32];
+        cmx[0] = n;
+        ShieldedEncryptedNote {
+            cmx: cmx.to_vec(),
+            nullifier: vec![0xAA; 32],
+            cv_net: vec![],
+            encrypted_note: vec![],
+        }
+    };
+    let total_count = if gap { u64::from(count) + 1 } else { 2 };
+    for range in 0..16u64 {
+        let notes = match range {
+            0 => vec![opaque(1), opaque(2)],
+            1 if gap => vec![opaque(3)],
+            _ => Vec::new(),
+        };
+        sdk.mock()
+            .expect_fetch(
+                ShieldedEncryptedNotesQuery {
+                    start_index: u64::from(count) * range,
+                    count,
+                },
+                Some(ShieldedEncryptedNotes { notes, total_count }),
+            )
+            .await
+            .unwrap();
+    }
+    let db_path = dir.join("tree.sqlite");
+    let coordinator = NetworkShieldedCoordinator::new(
+        Arc::new(sdk),
+        dashcore::Network::Testnet,
+        db_path.clone(),
+        fixtures::open_store(&db_path),
+    );
+    let wallet_id: WalletId = [0x11; 32];
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
+    coordinator
+        .register_wallet(
+            wallet_id,
+            BTreeMap::from([(0u32, views)]),
+            WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence)),
+        )
+        .await
+        .unwrap();
+
+    let counter = Arc::new(CompletionCounter {
+        completions: AtomicUsize::new(0),
+    });
+    let event_manager = Arc::new(PlatformEventManager::new(vec![
+        Arc::clone(&counter) as Arc<dyn PlatformEventHandler>
+    ]));
+    (
+        Arc::new(ShieldedSyncManager::new(
+            event_manager,
+            Arc::new(RwLock::new(Some(Arc::new(coordinator)))),
+            ThreadRegistry::<WalletWorker>::new(),
+        )),
+        counter,
+    )
+}
+
+#[tokio::test]
+async fn should_report_no_completion_for_a_pass_whose_scan_stops_at_a_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mgr, counter) = make_manager_over_pool(dir.path(), true).await;
+
+    let summary = mgr.sync_now(true).await;
+
+    assert!(summary.is_empty(), "{summary:?}");
+    assert_eq!(summary.sync_unix_seconds, 0);
+    assert_eq!(mgr.last_sync_unix_seconds(), None);
+    assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 0);
+    assert!(!mgr.is_syncing());
+    assert!(mgr.sync_wallet(&[0x11; 32], true).await.unwrap().is_none());
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mgr, counter) = make_manager_over_pool(dir.path(), false).await;
+
+    let summary = mgr.sync_now(true).await;
+
+    assert_eq!(summary.success_count(), 1, "{summary:?}");
+    assert!(mgr.last_sync_unix_seconds().is_some());
+    assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 1);
+}
+
+fn wedge_sync_slot(mgr: &ShieldedSyncManager) {
+    assert!(mgr
+        .control
+        .is_syncing
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_resumes_passes_once_a_timed_out_drains_pass_clears() {
+    let (mgr, counter) = make_manager();
+
+    wedge_sync_slot(&mgr);
+    assert!(!mgr.quiesce_within(Duration::from_millis(50)).await);
+    assert!(mgr.control.quiescing.is_closed());
+
+    Arc::clone(&mgr).start();
+    assert!(mgr.is_running());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(mgr.control.quiescing.is_closed());
+    assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 0);
+
+    mgr.control.is_syncing.store(false, Ordering::Release);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while counter.completions.load(AtomicOrdering::SeqCst) == 0 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!mgr.control.quiescing.is_closed());
+
+    mgr.stop();
+    assert!(mgr.quiesce().await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn start_reopens_a_latched_gate_when_the_wedged_pass_is_gone() {
+    let (mgr, counter) = make_manager();
+
+    wedge_sync_slot(&mgr);
+    assert!(!mgr.quiesce_within(Duration::from_millis(50)).await);
+    mgr.control.is_syncing.store(false, Ordering::Release);
+    assert!(mgr.control.quiescing.is_closed());
+
+    Arc::clone(&mgr).start();
+    assert!(!mgr.control.quiescing.is_closed());
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while counter.completions.load(AtomicOrdering::SeqCst) == 0 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    mgr.stop();
+    assert!(mgr.quiesce().await);
+}
+
+#[tokio::test]
+async fn sync_now_reopens_a_drained_latch() {
+    let (mgr, counter) = make_manager();
+
+    wedge_sync_slot(&mgr);
+    assert!(!mgr.quiesce_within(Duration::from_millis(50)).await);
+    assert!(mgr.sync_now(true).await.is_empty());
+    assert!(mgr.control.quiescing.is_closed());
+
+    mgr.control.is_syncing.store(false, Ordering::Release);
+    mgr.sync_now(true).await;
+    assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 1);
+    assert!(!mgr.control.quiescing.is_closed());
+}
+
+#[tokio::test]
+async fn should_cancel_current_pass_token_on_stop_and_rotate() {
+    let (mgr, _counter) = make_manager();
+
+    let in_flight = mgr.pass_token();
+    assert!(!in_flight.is_cancelled());
+
+    mgr.stop();
+    assert!(in_flight.is_cancelled());
+    assert!(!mgr.pass_token().is_cancelled());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_quiesce_promptly_when_pass_observes_cancellation() {
+    let (mgr, _counter) = make_manager();
+
+    let holder = Arc::clone(&mgr);
+    let pass = tokio::spawn(async move {
+        let pass_cancel = holder.pass_token();
+        wedge_sync_slot(&holder);
+        let _slot = SyncSlotGuard(&holder.control.is_syncing);
+        pass_cancel.cancelled().await;
+    });
+    while !mgr.is_syncing() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let drained = tokio::time::timeout(Duration::from_secs(2), mgr.quiesce())
+        .await
+        .unwrap();
+    assert!(drained);
+    assert!(!mgr.is_syncing());
+    pass.await.unwrap();
+}

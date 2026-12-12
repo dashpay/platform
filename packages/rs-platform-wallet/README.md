@@ -1,111 +1,55 @@
 # platform-wallet
 
-A Dash Platform wallet implementation that extends traditional wallet functionality with Platform identity management.
+`PlatformWalletManager` manages Dash Core and Platform state for wallets on one
+network. A registered `PlatformWallet` gives you the Core wallet, Platform
+addresses, identities and DashPay, asset locks, and (with the `shielded` feature)
+shielded accounts. `PlatformWalletInfo` is the state the manager stores, not a
+second wallet to construct alongside the handle.
 
-## Overview
-
-`platform-wallet` provides a `PlatformWalletInfo` struct that combines:
-- Traditional wallet management from `key-wallet` (UTXOs, addresses, transactions)
-- Dash Platform identity management (identities, credits, public keys)
-
-This allows applications to manage both Layer 1 (blockchain) and Layer 2 (Platform) assets in a unified interface.
-
-## Features
-
-- **Wallet Management**: Full support for HD wallets, UTXO tracking, and transaction building
-- **Identity Management**: Store and manage multiple Platform identities per wallet
-- **SPV Support**: Compatible with SPVWalletManager for light client functionality
-- **Identity Metadata**: Track per-identity metadata including credits, revision, and sync status
-
-## Usage
+## Using a registered wallet
 
 ```rust
-use platform_wallet::PlatformWalletInfo;
-use key_wallet_manager::wallet_manager::WalletManager;
-use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-use dpp::prelude::Identifier;
+use platform_wallet::PlatformWallet;
 
-// Create a platform wallet
-let wallet_id = [1u8; 32];
-let mut wallet = PlatformWalletInfo::new(wallet_id, "My Wallet".to_string());
-
-// Use with WalletManager
-let mut manager = WalletManager::<PlatformWalletInfo>::new();
-
-// Add identities (would come from Platform in real usage)
-// let identity = load_identity_from_platform();
-// wallet.add_identity(identity)?;
-
-// Access wallet information
-let balance = wallet.get_balance();
-let addresses = wallet.monitored_addresses(Network::Mainnet);
-
-// Access identity information
-let identities = wallet.identities(); // Returns IndexMap<Identifier, Identity>
-let primary = wallet.primary_identity();
-
-// Access managed identities with metadata
-let managed = wallet.managed_identities(); // Returns &IndexMap<Identifier, ManagedIdentity>
-for (id, managed_identity) in managed {
-    println!("Identity {}: label={:?}, active={}", 
-             id, managed_identity.label, managed_identity.is_active);
-}
-
-// Manage identity metadata
-if let Some(identity) = primary {
-    let identity_id = identity.id();
-    wallet.identity_manager.set_label(&identity_id, "Primary Identity".to_string())?;
-    
-    // Credit balance and revision are accessed directly from the identity
-    let balance = identity.balance();
-    let revision = identity.revision();
+async fn wallet_summary(wallet: &PlatformWallet) -> (u64, usize) {
+    let balance = wallet.balance().total();
+    let state = wallet.state().await;
+    let identities = state.identity_manager.wallet_managed_identities(&wallet.wallet_id()).count();
+    (balance, identities)
 }
 ```
 
-## Architecture
+The Core balance is a lock-free snapshot. `state()` borrows the manager under a
+read lock; release the guard before awaiting other wallet operations. These two
+reads are not an atomic snapshot. Use `wallet.identity().dashpay()` for contact
+and payment operations and `wallet.platform()` for Platform payment addresses.
 
-The package is structured as follows:
+## Ownership and lifecycle
 
-### Core Components
-
-- **`PlatformWalletInfo`**: Main struct that wraps `ManagedWalletInfo` and adds identity support
-  - Implements `WalletInfoInterface` for compatibility with wallet managers
-  - Delegates wallet operations to the underlying `ManagedWalletInfo`
-  - Manages identities through the `IdentityManager`
-
-- **`IdentityManager`**: Handles storage and management of Platform identities
-  - Uses `Identifier` type from DPP for all identity IDs
-  - Maintains primary identity selection
-  - Stores `ManagedIdentity` instances
-
-- **`ManagedIdentity`**: Combines a Platform Identity with wallet-specific metadata
-  - Contains the Platform `Identity` object
-  - Last sync timestamp and height
-  - User-defined labels
-  - Active/inactive status
-  - Note: Credit balance and revision are accessed from the Identity itself
-
-## Key Features
-
-### Wallet Operations (via ManagedWalletInfo)
-- HD wallet support (BIP32/BIP44)
-- UTXO tracking and management
-- Transaction building and fee estimation
-- Address generation with gap limit
-- Multiple account types (standard, coinjoin, identity)
-
-### Identity Operations
-- Add/remove identities
-- Primary identity selection
-- Access identity balance and revision (from Identity object)
-- Custom labeling for identities
-- Active/inactive status tracking
-- Last sync timestamp/height tracking
-
-### Compatibility
-- Works with `WalletManager<PlatformWalletInfo>` for standard wallet management
-- Works with `SPVWalletManager<PlatformWalletInfo>` for SPV/light client functionality
-- Fully compatible with existing `key-wallet-manager` infrastructure
+- **One registration, one session.** Cloning `PlatformWallet` shares the session;
+  it does not duplicate balances, keys, reservations, or worker threads. The
+  identity, asset-lock, and Platform address handles use the same `CoreWallet`
+  that `wallet.core()` returns.
+  When a wallet is removed and registered again, the wallet ID can match but
+  the generation changes. Use `CoreWallet::is_same_generation` when comparing
+  handles across operations.
+- **Events target generations.** The SPV broadcaster keeps the runtime alive.
+  Its handlers read the live wallet directory until the manager drops, when
+  registration can no longer change. They atomically switch to the final
+  generations, so surviving handles still receive balance and spend events
+  without the runtime holding every wallet and broadcaster alive.
+- **One admission gate per sync worker.** The periodic loop and manual passes
+  use the same slot. `stop()` requests cancellation; `quiesce().await` also
+  waits for the in-flight pass. A timeout is not a successful drain. The
+  manager holds admission closed across resets and seals it on shutdown.
+- **Persistence follows the operation.** A `WalletPersister` binds writes to a
+  wallet ID. Clones share payment coordination, while the flush ledger follows
+  the backend and wallet ID across registrations. A network confirmation and a
+  successful local write are distinct outcomes.
+- **Claims follow the attempt.** A cancelled contact request releases only its
+  own claim on its original generation. A private payment that might have been
+  submitted keeps its reservation for reconciliation. Similarly, an ambiguous
+  shielded payout must not make its input notes available for another spend.
 
 ## Identity-funded shield recovery
 

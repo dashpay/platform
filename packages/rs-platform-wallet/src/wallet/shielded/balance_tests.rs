@@ -1,3 +1,5 @@
+use crate::test_support::fixtures;
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,8 +11,8 @@ use super::balance::{
     ShieldedLocalBalanceState, ShieldedOrdinaryBalance,
 };
 use super::{
-    shielded_identity_account_index, FileBackedShieldedStore, NetworkShieldedCoordinator,
-    OrchardKeySet, ShieldedNote, ShieldedStore, SubwalletId,
+    shielded_identity_account_index, NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote,
+    ShieldedStore, SubwalletId,
 };
 use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
 use crate::error::PlatformWalletError;
@@ -19,12 +21,11 @@ use drive_proof_verifier::types::{ShieldedEncryptedNotes, ShieldedEncryptedNotes
 use tokio_util::sync::CancellationToken;
 
 fn tree_path() -> PathBuf {
-    // Clock resolution alone does not distinguish parallel test invocations.
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
+        .unwrap()
         .as_nanos();
     std::env::temp_dir().join(format!(
         "shielded_local_balance_{}_{nonce}_{sequence}.sqlite",
@@ -32,28 +33,21 @@ fn tree_path() -> PathBuf {
     ))
 }
 
-/// Run a Clear on `coordinator`, whose store is the file at `path`, that
-/// resets the commitment tree and then fails in the purge: a real SQLite
-/// schema error (the pending-spends table renamed away) for the length of
-/// the Clear. Requires that the purge is the step that failed.
 pub(super) async fn clear_failing_at_the_purge(
     coordinator: &NetworkShieldedCoordinator,
     path: &std::path::Path,
 ) {
-    let conn = rusqlite::Connection::open(path).expect("open db");
+    let conn = rusqlite::Connection::open(path).unwrap();
     conn.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends;")
-        .expect("break schema");
+        .unwrap();
     let cleared = coordinator.clear().await;
     conn.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends;")
-        .expect("restore schema");
-    assert!(
-        matches!(
+        .unwrap();
+    assert_matches!(
             cleared,
             Err(PlatformWalletError::ShieldedStoreError(ref message))
-                if message.contains("purge_all_subwallets failed")
-        ),
-        "the Clear must fail in the purge: {cleared:?}"
-    );
+                if message.contains("purge_all_subwallets failed"),
+        "the Clear must fail in the purge: {cleared:?}");
 }
 
 fn coordinator(path: &std::path::Path) -> NetworkShieldedCoordinator {
@@ -61,7 +55,7 @@ fn coordinator(path: &std::path::Path) -> NetworkShieldedCoordinator {
         Arc::new(dash_sdk::Sdk::new_mock()),
         dashcore::Network::Testnet,
         path.to_path_buf(),
-        FileBackedShieldedStore::open_path(path, 100).expect("open test store"),
+        fixtures::open_store(path),
     )
 }
 
@@ -72,7 +66,7 @@ async fn register(coordinator: &NetworkShieldedCoordinator, wallet_id: [u8; 32],
             (
                 *account,
                 OrchardKeySet::from_seed(&[42; 64], dashcore::Network::Testnet, *account)
-                    .expect("test viewing key")
+                    .unwrap()
                     .viewing_keys(),
             )
         })
@@ -84,7 +78,7 @@ async fn register(coordinator: &NetworkShieldedCoordinator, wallet_id: [u8; 32],
             WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence)),
         )
         .await
-        .expect("register test wallet");
+        .unwrap();
 }
 
 fn note(n: u8, value: u64, is_spent: bool) -> ShieldedNote {
@@ -103,11 +97,7 @@ async fn ready(
     coordinator: &NetworkShieldedCoordinator,
     wallet: [u8; 32],
 ) -> ShieldedLocalBalanceSnapshot {
-    match coordinator
-        .local_balance_snapshot(wallet)
-        .await
-        .expect("snapshot")
-    {
+    match coordinator.local_balance_snapshot(wallet).await.unwrap() {
         ShieldedLocalBalanceState::Ready(snapshot) => snapshot,
         other => panic!("expected ready ledger, got {other:?}"),
     }
@@ -169,10 +159,7 @@ async fn local_balance_distinguishes_availability_and_explicit_empty_scan() {
         ShieldedBalanceSource::Restored
     );
     assert_eq!(restored.accounts[&1].spendable_credits, 0);
-    assert_eq!(
-        restored.accounts[&1].last_scanned_index, None,
-        "legacy notes do not invent scan coverage"
-    );
+    assert_eq!(restored.accounts[&1].last_scanned_index, None);
     assert_eq!(
         restored.accounts[&1].source,
         ShieldedBalanceSource::Restored
@@ -211,8 +198,6 @@ async fn empty_pool_sdk() -> dash_sdk::Sdk {
                 .shielded_queries
                 .max_query_chunks,
         );
-    // The stream seeds a 16-request window before the empty first chunk
-    // establishes the pool size. All speculative chunks see the same empty pool.
     for chunk in 0..16 {
         sdk.mock()
             .expect_fetch(
@@ -226,7 +211,7 @@ async fn empty_pool_sdk() -> dash_sdk::Sdk {
                 }),
             )
             .await
-            .expect("empty mock network response");
+            .unwrap();
     }
     sdk
 }
@@ -239,7 +224,7 @@ async fn local_balance_successful_empty_scan_marks_known_zero() {
         Arc::new(sdk),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     );
     let wallet = [6; 32];
     register(&coordinator, wallet, &[0]).await;
@@ -267,7 +252,7 @@ async fn local_balance_successful_scan_covers_unhydrated_registration() {
         Arc::new(empty_pool_sdk().await),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     );
     let wallet = [7; 32];
     register(&coordinator, wallet, &[0]).await;
@@ -281,10 +266,7 @@ async fn local_balance_successful_scan_covers_unhydrated_registration() {
     assert_eq!(account.spendable_credits, 0);
     assert_eq!(account.source, ShieldedBalanceSource::ScannedThisSession);
     assert_eq!(account.last_scanned_index, Some(0));
-    assert!(
-        !coordinator.is_hydrated(wallet).await,
-        "scan coverage must not fast-path a later host snapshot restore"
-    );
+    assert!(!coordinator.is_hydrated(wallet).await);
 }
 
 #[tokio::test]
@@ -294,7 +276,7 @@ async fn local_balance_recovers_after_failed_clear_and_completed_scan() {
         Arc::new(empty_pool_sdk().await),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
+        fixtures::open_store(&path),
     );
     let wallet = [8; 32];
     register(&coordinator, wallet, &[0]).await;
@@ -311,8 +293,6 @@ async fn local_balance_recovers_after_failed_clear_and_completed_scan() {
         900
     );
 
-    // FileBacked's SQL-first ordering keeps the live subwallet ledger intact
-    // when its purge fails; the host keeps its rows.
     clear_failing_at_the_purge(&coordinator, &path).await;
     assert!(!coordinator.is_hydrated(wallet).await);
     assert_eq!(coordinator.registered_subwallets().await, vec![id]);
@@ -328,12 +308,6 @@ async fn local_balance_recovers_after_failed_clear_and_completed_scan() {
     assert!(!coordinator.is_hydrated(wallet).await);
 }
 
-/// A Clear resets the commitment tree before it purges the ledger. When the
-/// reset lands and the purge fails, the notes stay, and so did the evidence
-/// of a scan completed in this session: with it, an account read as known
-/// with its pre-Clear amount, against a tree that Clear had emptied. A failed
-/// Clear forgets that evidence, so the wallet reads as incomplete until a
-/// scan completes again. The notes are kept.
 #[tokio::test]
 async fn should_forget_scan_evidence_when_a_clear_resets_the_tree_but_fails_to_purge() {
     let path = tree_path();
@@ -345,8 +319,6 @@ async fn should_forget_scan_evidence_when_a_clear_resets_the_tree_but_fails_to_p
         let mut store = coordinator.store().write().await;
         store.save_note(id, &note(1, 900, false)).unwrap();
         store.append_commitment(&[7; 32], true).unwrap();
-        // A scan completed in this session: the account's ledger is
-        // established with no host hydration behind it.
         store.set_last_synced_note_index(id, 1).unwrap();
     }
     assert!(!coordinator.is_hydrated(wallet).await);
@@ -358,17 +330,12 @@ async fn should_forget_scan_evidence_when_a_clear_resets_the_tree_but_fails_to_p
 
     assert_eq!(
         coordinator.local_balance_snapshot(wallet).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete,
-        "evidence of a scan of the tree as it was must not outlive the reset"
+        ShieldedLocalBalanceState::RestoreIncomplete
     );
     {
         let store = coordinator.store().read().await;
-        assert_eq!(store.tree_size().unwrap(), 0, "the tree reset landed");
-        assert_eq!(
-            store.get_all_notes(id).unwrap().len(),
-            1,
-            "the failed purge kept the notes"
-        );
+        assert_eq!(store.tree_size().unwrap(), 0);
+        assert_eq!(store.get_all_notes(id).unwrap().len(), 1);
         let account = store.local_account_balance(id).unwrap();
         assert_eq!(account.source, ShieldedBalanceSource::NoHistory);
         assert_eq!(account.last_scanned_index, None);
@@ -377,7 +344,6 @@ async fn should_forget_scan_evidence_when_a_clear_resets_the_tree_but_fails_to_p
     }
     assert_eq!(coordinator.registered_subwallets().await, vec![id]);
 
-    // A scan that completes afterwards establishes the ledger again.
     coordinator
         .store()
         .write()
@@ -405,8 +371,7 @@ async fn local_balance_unhydrated_requires_scan_coverage_for_every_account() {
     register(&coordinator, wallet, &[0, 1]).await;
     assert_eq!(
         coordinator.local_balance_snapshot(wallet).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete,
-        "an added account without scan coverage keeps the wallet incomplete"
+        ShieldedLocalBalanceState::RestoreIncomplete
     );
     coordinator
         .store()
@@ -419,8 +384,7 @@ async fn local_balance_unhydrated_requires_scan_coverage_for_every_account() {
     register(&coordinator, wallet, &[0, 1]).await;
     assert_eq!(
         coordinator.local_balance_snapshot(wallet).await.unwrap(),
-        ShieldedLocalBalanceState::RestoreIncomplete,
-        "successful Clear must not retain the previous scan evidence"
+        ShieldedLocalBalanceState::RestoreIncomplete
     );
 }
 
@@ -430,23 +394,12 @@ async fn local_balance_restores_funds_and_durable_pending_reservations_offline()
     let wallet = [2; 32];
     let id = SubwalletId::new(wallet, 0);
     let other_wallet = [3; 32];
-    // Only the redrive reservation belongs to the tree DB. Decrypted notes
-    // below are the host persister's snapshot, as on a real cold bind.
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store
             .arm_redrive(
                 id,
-                super::store::PendingRedrive {
-                    activity_id: [9; 32],
-                    anchor: [8; 32],
-                    nullifiers: vec![[2; 32]],
-                    st_bytes: vec![7; 32],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    anchor_height: None,
-                },
+                fixtures::redrive([9; 32], [8; 32], vec![[2; 32]], vec![7; 32]),
             )
             .unwrap();
     }
@@ -487,10 +440,7 @@ async fn local_balance_restores_funds_and_durable_pending_reservations_offline()
         .unwrap();
     coordinator.mark_hydrated(wallet, true).await;
     let restored = ready(&coordinator, wallet).await;
-    assert_eq!(
-        restored.accounts[&0].spendable_credits, 100,
-        "reserved and spent notes are excluded after reopen"
-    );
+    assert_eq!(restored.accounts[&0].spendable_credits, 100);
     assert_eq!(restored.accounts[&0].last_scanned_index, Some(50));
     assert_eq!(
         restored.accounts[&0].source,
@@ -503,13 +453,10 @@ async fn local_balance_restores_funds_and_durable_pending_reservations_offline()
         restored.accounts[&0].spendable_credits,
         store.spendable_balance(id).unwrap()
     );
-    assert!(
-        store
-            .get_all_notes(SubwalletId::new(other_wallet, 0))
-            .unwrap()
-            .is_empty(),
-        "another wallet is not restored by this bind"
-    );
+    assert!(store
+        .get_all_notes(SubwalletId::new(other_wallet, 0))
+        .unwrap()
+        .is_empty());
     drop(store);
     coordinator.unregister_wallet(wallet).await;
     assert_eq!(
@@ -530,16 +477,12 @@ async fn should_release_lifecycle_while_snapshot_waits_for_store_and_revalidate_
 
     let mut store = coordinator.store().write().await;
     let mut read = Box::pin(coordinator.local_balance_snapshot(wallet));
-    assert!(matches!(futures::poll!(&mut read), Poll::Pending));
-    // The actual snapshot is now parked behind a scan's store writer. An
-    // unrelated wallet's idempotent registration must keep its store-free path.
+    assert_matches!(futures::poll!(&mut read), Poll::Pending);
     let mut rebind = Box::pin(register(&coordinator, other_wallet, &[0]));
-    assert!(matches!(futures::poll!(&mut rebind), Poll::Ready(())));
+    assert_matches!(futures::poll!(&mut rebind), Poll::Ready(()));
 
-    // Registration may also change while the snapshot waits. Its eventual
-    // read must re-enumerate accounts and re-check the invalidated hydration.
     let mut add_account = Box::pin(register(&coordinator, wallet, &[0, 1]));
-    assert!(matches!(futures::poll!(&mut add_account), Poll::Ready(())));
+    assert_matches!(futures::poll!(&mut add_account), Poll::Ready(()));
     store
         .save_note(SubwalletId::new(wallet, 0), &note(1, 100, false))
         .unwrap();
@@ -572,7 +515,7 @@ async fn local_balance_waits_for_atomic_store_and_lifecycle_updates() {
     let mut store = coordinator.store().write().await;
     store.save_note(id, &note(1, 100, false)).unwrap();
     let mut read = Box::pin(coordinator.local_balance_snapshot(wallet));
-    assert!(matches!(futures::poll!(&mut read), Poll::Pending));
+    assert_matches!(futures::poll!(&mut read), Poll::Pending);
     store.mark_pending(id, &[1; 32]).unwrap();
     store.set_last_synced_note_index(id, 42).unwrap();
     drop(store);
@@ -588,17 +531,13 @@ async fn local_balance_waits_for_atomic_store_and_lifecycle_updates() {
 
     let install = coordinator.begin_install(wallet).await;
     let mut read = Box::pin(coordinator.local_balance_snapshot(wallet));
-    assert!(matches!(futures::poll!(&mut read), Poll::Pending));
-    assert!(
-        coordinator.store().try_write().is_ok(),
-        "a snapshot waiting for lifecycle must not hold the store lock"
-    );
+    assert_matches!(futures::poll!(&mut read), Poll::Pending);
+    assert!(coordinator.store().try_write().is_ok());
     install.mark_hydrated(false).await;
     drop(install);
     assert_eq!(
         read.await.unwrap(),
-        ShieldedLocalBalanceState::Ready(snapshot),
-        "completed scan evidence survives invalidated host hydration"
+        ShieldedLocalBalanceState::Ready(snapshot)
     );
 }
 
@@ -629,14 +568,11 @@ async fn should_reject_restored_local_balance_overflow() {
         .local_balance_snapshot(wallet)
         .await
         .unwrap_err();
-    assert!(matches!(
+    assert_matches!(
         error,
         PlatformWalletError::ShieldedStoreError(message)
-            if message == "spendable shielded balance exceeds u64"
-    ));
+            if message == "spendable shielded balance exceeds u64");
 
-    // Reservations and spent notes are excluded before checked aggregation.
-    // The largest representable spendable balance remains valid.
     coordinator
         .store()
         .write()
@@ -712,26 +648,23 @@ fn should_report_an_established_zero_ordinary_balance_without_an_ordinary_accoun
         snapshot_with_sources(&[(identity_account, 900, ShieldedBalanceSource::NoHistory)])
             .ordinary_balance()
             .unwrap(),
-        zero,
-        "an identity account without history does not unsettle the ordinary balance"
+        zero
     );
 }
 
 #[test]
 fn should_refuse_an_ordinary_balance_past_u64() {
     let identity_account = shielded_identity_account_index(0).unwrap();
-    // The identity account's balance does not count toward the overflow.
     let fits = snapshot_of(&[(0, u64::MAX - 1), (identity_account, u64::MAX)]);
     assert_eq!(
         fits.ordinary_balance().unwrap().spendable_credits,
         u64::MAX - 1
     );
     let overflows = snapshot_of(&[(0, u64::MAX - 1), (1, 2), (identity_account, u64::MAX)]);
-    assert!(matches!(
+    assert_matches!(
         overflows.ordinary_balance(),
         Err(PlatformWalletError::ShieldedStoreError(message))
-            if message == "wallet-wide shielded balance exceeds u64"
-    ));
+            if message == "wallet-wide shielded balance exceeds u64");
 }
 
 #[test]
@@ -762,7 +695,7 @@ async fn should_not_establish_a_hydrated_empty_ledger_until_an_empty_scan_comple
         Arc::new(empty_pool_sdk().await),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     );
     let wallet = [16; 32];
     register(&coordinator, wallet, &[0]).await;
@@ -775,8 +708,7 @@ async fn should_not_establish_a_hydrated_empty_ledger_until_an_empty_scan_comple
         ShieldedOrdinaryBalance {
             spendable_credits: 0,
             established: false,
-        },
-        "a hydrated ledger with no notes and no scan is not a known zero"
+        }
     );
     let outcome = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(outcome.success_count(), 1, "{outcome:?}");
@@ -788,7 +720,6 @@ async fn should_not_establish_a_hydrated_empty_ledger_until_an_empty_scan_comple
         ShieldedOrdinaryBalance {
             spendable_credits: 0,
             established: true,
-        },
-        "a completed empty scan makes the zero known"
+        }
     );
 }

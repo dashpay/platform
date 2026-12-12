@@ -1,0 +1,334 @@
+use super::*;
+use dpp::util::hash::ripemd160_sha256;
+use key_wallet::mnemonic::Mnemonic;
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use key_wallet::wallet::Wallet;
+use key_wallet::Network;
+
+const TEST_MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+fn mnemonic_wallet(network: Network) -> Wallet {
+    let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
+    Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::None)
+        .expect("from_mnemonic should build a Mnemonic wallet")
+}
+
+fn master_for(network: Network) -> ExtendedPrivKey {
+    let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
+    let seed = mnemonic.to_seed("");
+    ExtendedPrivKey::new_master(network, &*seed).unwrap()
+}
+
+#[test]
+fn master_hash_matches_resident_wallet_hash() {
+    for network in [Network::Mainnet, Network::Testnet] {
+        let wallet = mnemonic_wallet(network);
+        let master = master_for(network);
+
+        for identity_index in 0..6u32 {
+            let resident =
+                derive_identity_auth_key_hash(&wallet, network, identity_index, MASTER_KEY_INDEX)
+                    .unwrap();
+
+            let from_master = derive_identity_auth_key_hash_from_master(
+                &master,
+                network,
+                identity_index,
+                MASTER_KEY_INDEX,
+            )
+            .unwrap();
+
+            assert_eq!(
+                resident, from_master,
+                "master-based hash must equal resident-wallet hash \
+                 (network={network:?}, identity_index={identity_index})"
+            );
+        }
+
+        let resident = derive_identity_auth_key_hash(&wallet, network, 3, 7).unwrap();
+        let from_master =
+            derive_identity_auth_key_hash_from_master(&master, network, 3, 7).unwrap();
+        assert_eq!(resident, from_master);
+    }
+}
+
+#[test]
+fn external_signable_errors_but_master_succeeds() {
+    let network = Network::Testnet;
+
+    let resident_wallet = mnemonic_wallet(network);
+    let expected =
+        derive_identity_auth_key_hash(&resident_wallet, network, 0, MASTER_KEY_INDEX).unwrap();
+
+    let mut external = mnemonic_wallet(network);
+    external.downgrade_to_external_signable();
+
+    let resident_err = derive_identity_auth_key_hash(&external, network, 0, MASTER_KEY_INDEX);
+    let err = resident_err.unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.contains("External signable wallet has no private key"),
+        "error should be the External-signable no-private-key failure, got: {msg}"
+    );
+
+    let master = master_for(network);
+    let from_master =
+        derive_identity_auth_key_hash_from_master(&master, network, 0, MASTER_KEY_INDEX).unwrap();
+    assert_eq!(from_master, expected);
+}
+
+#[test]
+fn master_hash_matches_registration_keypair_pubkey_hash() {
+    let network = Network::Testnet;
+    let master = master_for(network);
+
+    for identity_index in 0..4u32 {
+        let keypair = derive_ecdsa_identity_auth_keypair_from_master(
+            &master,
+            network,
+            identity_index,
+            MASTER_KEY_INDEX,
+        )
+        .unwrap();
+        let expected = ripemd160_sha256(&keypair.public_key);
+
+        let hash = derive_identity_auth_key_hash_from_master(
+            &master,
+            network,
+            identity_index,
+            MASTER_KEY_INDEX,
+        )
+        .unwrap();
+
+        assert_eq!(
+            hash.as_slice(),
+            expected.as_slice(),
+            "rescan hash must be ripemd160_sha256 of the registration \
+             keypair's pubkey (identity_index={identity_index})"
+        );
+    }
+}
+
+const CONNECT_IDENTITY: [u8; 32] = [0x35; 32];
+const CONNECT_LEAF: [u8; 32] = [0x6B; 32];
+
+fn session_key() -> ConnectKey {
+    ConnectKey::SessionAuthentication {
+        identity_id: Identifier::from(CONNECT_IDENTITY),
+        request_id: CONNECT_LEAF,
+    }
+}
+
+fn encryption_key(purpose: ApplicationKeyPurpose, rotation: u32) -> ConnectKey {
+    ConnectKey::AppEncryption {
+        identity_id: Identifier::from(CONNECT_IDENTITY),
+        contract_id: CONNECT_LEAF,
+        purpose,
+        rotation,
+    }
+}
+
+fn legacy_encryption_key(purpose: ApplicationKeyPurpose) -> ConnectKey {
+    ConnectKey::AppEncryptionLegacy {
+        identity_id: Identifier::from(CONNECT_IDENTITY),
+        contract_id: CONNECT_LEAF,
+        purpose,
+    }
+}
+
+fn ascending() -> [u8; 32] {
+    std::array::from_fn(|i| i as u8)
+}
+
+fn descending() -> [u8; 32] {
+    std::array::from_fn(|i| 0xFF - i as u8)
+}
+
+#[test]
+fn connect_keypairs_match_the_pinned_vectors() {
+    use dpp::secp256k1::{PublicKey as SecpPublicKey, SecretKey};
+    use ApplicationKeyPurpose::{Decryption, Encryption};
+
+    let rotated = |identity: [u8; 32], contract, purpose, rotation| ConnectKey::AppEncryption {
+        identity_id: Identifier::from(identity),
+        contract_id: contract,
+        purpose,
+        rotation,
+    };
+    let legacy = |identity: [u8; 32], contract, purpose| ConnectKey::AppEncryptionLegacy {
+        identity_id: Identifier::from(identity),
+        contract_id: contract,
+        purpose,
+    };
+    let (asc, desc) = (ascending(), descending());
+
+    for (network, key, expected) in [
+        (
+            Network::Testnet,
+            session_key(),
+            "022c8b2e806244482374b1caf8306146dc03aad3b99a5954efd5e70a0eddd37a5d",
+        ),
+        (
+            Network::Mainnet,
+            rotated(CONNECT_IDENTITY, CONNECT_LEAF, Encryption, 0),
+            "031a882c119e2b1f8e0349b444d877afa2599efeef49a26930fd25518cb6e9d57a",
+        ),
+        (
+            Network::Mainnet,
+            rotated(CONNECT_IDENTITY, CONNECT_LEAF, Encryption, 1),
+            "03d0f6f0f48d968b9554d8e7fe467d7135bacf29d5c4994ca593bd10ebeed696f6",
+        ),
+        (
+            Network::Mainnet,
+            rotated(asc, desc, Encryption, 0),
+            "02dfed57ddaaea8c0758e8da44513520038eb8d6b0b92109953c14d6ab1087259b",
+        ),
+        (
+            Network::Mainnet,
+            rotated(asc, desc, Decryption, 0),
+            "020bcde800f41ad1f924477a9502f111445224cc9ab70114ae4e5099ba02bdd034",
+        ),
+        (
+            Network::Mainnet,
+            rotated(asc, desc, Decryption, 1),
+            "021b97869c21933673076a938337c28848c8bf8094bbe6883e3a4acbf33c639072",
+        ),
+        (
+            Network::Mainnet,
+            legacy(CONNECT_IDENTITY, CONNECT_LEAF, Encryption),
+            "03e989de1b62f137231cc06659c810c17100becd1f5e23d5710faa7602769fe434",
+        ),
+        (
+            Network::Mainnet,
+            legacy(asc, desc, Encryption),
+            "03c4e462229f176595ec17e28e9096d3cfbc42496fb8ed4d48f8f58355d6105aa9",
+        ),
+        (
+            Network::Mainnet,
+            legacy(asc, desc, Decryption),
+            "031fd0a3cfc01bebb89d43c2e12a6321c37ebdacb62c09495899e5b65a24fa5c99",
+        ),
+    ] {
+        let derived =
+            derive_connect_keypair_from_master(&master_for(network), network, key).unwrap();
+        assert_eq!(hex::encode(derived.public_key), expected, "{key:?}");
+        assert_eq!(
+            derived.derivation_path,
+            key.derivation_path(network).unwrap()
+        );
+
+        let secret: [u8; 32] = *derived.private_key;
+        let sk = SecretKey::from_secret_bytes(secret).unwrap();
+        assert_eq!(
+            SecpPublicKey::from_secret_key(&sk).serialize(),
+            derived.public_key
+        );
+    }
+}
+
+#[test]
+fn app_encryption_path_appends_a_hardened_rotation_to_the_legacy_path() {
+    let legacy = legacy_encryption_key(ApplicationKeyPurpose::Decryption)
+        .derivation_path(Network::Testnet)
+        .unwrap();
+    let rotated = encryption_key(ApplicationKeyPurpose::Decryption, 7)
+        .derivation_path(Network::Testnet)
+        .unwrap();
+
+    assert_eq!(legacy.len(), 8);
+    assert_eq!(rotated.len(), 9);
+    assert_eq!(rotated[..8], legacy[..]);
+    assert_eq!(rotated[8], ChildNumber::Hardened { index: 7 });
+}
+
+#[test]
+fn app_encryption_rotation_must_fit_a_hardened_index() {
+    let key = |rotation| encryption_key(ApplicationKeyPurpose::Encryption, rotation);
+    let master = master_for(Network::Testnet);
+
+    assert!(
+        derive_connect_keypair_from_master(&master, Network::Testnet, key(0x7FFF_FFFF)).is_ok()
+    );
+    for rotation in [0x8000_0000, u32::MAX] {
+        let err = derive_connect_keypair_from_master(&master, Network::Testnet, key(rotation))
+            .err()
+            .unwrap();
+        std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    }
+}
+
+#[test]
+fn connect_keys_are_distinct_per_kind_purpose_and_rotation() {
+    let master = master_for(Network::Testnet);
+    let derive = |key| {
+        derive_connect_keypair_from_master(&master, Network::Testnet, key)
+            .unwrap()
+            .public_key
+    };
+    let all = [
+        derive(session_key()),
+        derive(encryption_key(ApplicationKeyPurpose::Encryption, 0)),
+        derive(encryption_key(ApplicationKeyPurpose::Decryption, 0)),
+        derive(encryption_key(ApplicationKeyPurpose::Encryption, 1)),
+        derive(legacy_encryption_key(ApplicationKeyPurpose::Encryption)),
+    ];
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            assert_ne!(a, b, "connect keys collided (index {i})");
+        }
+    }
+}
+
+#[test]
+fn connect_key_from_parts_builds_the_valid_combinations() {
+    let identity_id = Identifier::from(CONNECT_IDENTITY);
+    assert_eq!(
+        ConnectKey::from_parts(6, identity_id, CONNECT_LEAF, 0, 0).unwrap(),
+        session_key()
+    );
+    assert_eq!(
+        ConnectKey::from_parts(7, identity_id, CONNECT_LEAF, 1, 0).unwrap(),
+        encryption_key(ApplicationKeyPurpose::Encryption, 0)
+    );
+    assert_eq!(
+        ConnectKey::from_parts(7, identity_id, CONNECT_LEAF, 2, 0x7FFF_FFFF).unwrap(),
+        encryption_key(ApplicationKeyPurpose::Decryption, 0x7FFF_FFFF)
+    );
+    assert_eq!(
+        ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, 1).unwrap(),
+        legacy_encryption_key(ApplicationKeyPurpose::Encryption)
+    );
+    assert_eq!(
+        ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, 2).unwrap(),
+        legacy_encryption_key(ApplicationKeyPurpose::Decryption)
+    );
+}
+
+#[test]
+fn connect_key_from_parts_refuses_other_combinations() {
+    let identity_id = Identifier::from(CONNECT_IDENTITY);
+    for (sub_feature, purpose, rotation, expected) in [
+        (7, 3, 0, "purpose 3"),
+        (7, 0, 0, "purpose 0"),
+        (7, 1, 0x8000_0000, "rotation 2147483648"),
+        (7, 2, u32::MAX, "rotation 4294967295"),
+        (6, 1, 0, "sub_feature 6 with purpose 1 and rotation 0"),
+        (6, 0, 1, "sub_feature 6 with purpose 0 and rotation 1"),
+        (5, 0, 0, "sub_feature 5 with purpose 0 and rotation 0"),
+    ] {
+        let err = ConnectKey::from_parts(sub_feature, identity_id, CONNECT_LEAF, purpose, rotation)
+            .unwrap_err();
+        match err {
+            PlatformWalletError::InvalidParameter(message) => {
+                assert!(message.contains(expected), "{message}")
+            }
+            other => panic!("expected InvalidParameter, got {other:?}"),
+        }
+    }
+    for purpose in [0, 3] {
+        let err = ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, purpose)
+            .unwrap_err();
+        std::assert_matches!(&err, PlatformWalletError::InvalidParameter(m) if m.contains(&format!("purpose {purpose}")));
+    }
+}

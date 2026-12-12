@@ -1,20 +1,6 @@
 //! Group-action discovery for token contracts.
-//!
-//! These helpers wrap rs-sdk's `GroupActionsQuery` and
-//! `GroupActionSignersQuery` so the FFI layer can return typed,
-//! Swift-friendly entries instead of raw `dpp` enums. They live here
-//! (next to the rest of the token bookkeeping) rather than in
-//! rs-sdk-ffi because querying pending proposals only makes sense in
-//! the context of a wallet's `Sdk` reference and an identity's role
-//! in a contract's groups — see `swift-sdk/CLAUDE.md`'s "high-level
-//! operations go through platform-wallet" rule.
-//!
-//! Exposed as free functions taking `&Sdk` rather than methods on a
-//! token wallet: these are read-only network queries that don't
-//! touch any wallet bookkeeping (no balance cache, no watch list).
-//! Folding them onto a wallet type would needlessly require a
-//! wallet handle for an operation that only needs an SDK.
 
+use crate::WalletResult;
 use dpp::balances::credits::TokenAmount;
 use dpp::data_contract::{GroupContractPosition, TokenContractPosition};
 use dpp::fee::Credits;
@@ -30,13 +16,6 @@ use crate::error::PlatformWalletError;
 
 /// A pending or closed group-action proposal on a token contract,
 /// flattened for cross-language consumers.
-///
-/// `params` carries only the variants Wave 6 ships co-sign UI for.
-/// Anything else lives in `Other { name }` so the iOS list still has
-/// something readable for proposals it can't replay yet (e.g. claim,
-/// transfer, ConfigUpdate). Adding a co-sign entry point for one of
-/// those just means promoting it out of `Other` here and lighting up
-/// the matching arm in Swift.
 #[derive(Debug, Clone)]
 pub struct GroupActionEntry {
     pub action_id: Identifier,
@@ -47,10 +26,7 @@ pub struct GroupActionEntry {
 }
 
 /// Co-sign-relevant parameters extracted from each `TokenEvent`
-/// variant. Only the fields a co-signer needs to replay the
-/// proposal — encrypted-note blobs are dropped because Platform
-/// validates the signature against the proposal's already-stored
-/// payload, not against re-supplied notes.
+/// variant.
 #[derive(Debug, Clone)]
 pub enum GroupActionParams {
     Mint {
@@ -88,10 +64,9 @@ pub enum GroupActionParams {
         amount: TokenAmount,
         total_cost: Credits,
     },
-    /// Variants the co-sign UI doesn't replay yet — the `name` field
-    /// is the `TokenEvent::associated_document_type_name()` so the
-    /// Swift side can still display "Claim" / "Transfer" /
-    /// "ConfigUpdate" / etc.
+    /// Variants the co-sign UI doesn't replay yet — the `name` field is the
+    /// `TokenEvent::associated_document_type_name()` so the Swift side can still display "Claim" /
+    /// "Transfer" / "ConfigUpdate" / etc.
     Other { name: String },
 }
 
@@ -103,10 +78,9 @@ pub struct GroupActionSignerEntry {
     pub power: u32,
 }
 
-/// Fetch group-action proposals on `(contract_id, group_position)`
-/// filtered by `status`. Returns flat [`GroupActionEntry`] rows
-/// rather than rs-sdk's nested `IndexMap<Identifier, Option<GroupAction>>`
-/// so the FFI shim doesn't need to special-case the `None`
+/// Fetch group-action proposals on `(contract_id, group_position)` filtered by `status`. Returns
+/// flat [`GroupActionEntry`] rows rather than rs-sdk's nested `IndexMap<Identifier,
+/// Option<GroupAction>>` so the FFI shim doesn't need to special-case the `None`
 /// (proof-says-it-existed-but-deleted) case for every field.
 pub async fn pending_group_actions_external(
     sdk: &dash_sdk::Sdk,
@@ -115,7 +89,7 @@ pub async fn pending_group_actions_external(
     status: GroupActionStatus,
     start_at_action_id: Option<(Identifier, bool)>,
     limit: Option<u16>,
-) -> Result<Vec<GroupActionEntry>, PlatformWalletError> {
+) -> WalletResult<Vec<GroupActionEntry>> {
     use dpp::group::action_event::GroupActionEvent;
     use dpp::group::group_action::GroupAction;
     use dpp::tokens::token_event::TokenEvent;
@@ -174,9 +148,6 @@ pub async fn pending_group_actions_external(
                     Some(
                         dpp::tokens::token_pricing_schedule::TokenPricingSchedule::SinglePrice(p),
                     ) => Some(p),
-                    // Tiered schedules aren't surfaced to the simple-form
-                    // co-sign UI yet — expose them as Other so the row at
-                    // least renders, and a future wave can replay them.
                     Some(_) => {
                         out.push(GroupActionEntry {
                             action_id,
@@ -217,16 +188,14 @@ pub async fn pending_group_actions_external(
 }
 
 /// Fetch the signers (identity id + power) currently signed onto
-/// `action_id` on `(contract_id, group_position)`. Status mirrors
-/// the [`pending_group_actions_external`] filter — Platform only
-/// indexes signers under one status at a time.
+/// `action_id` on `(contract_id, group_position)`.
 pub async fn group_action_signers_external(
     sdk: &dash_sdk::Sdk,
     contract_id: Identifier,
     group_contract_position: GroupContractPosition,
     status: GroupActionStatus,
     action_id: Identifier,
-) -> Result<Vec<GroupActionSignerEntry>, PlatformWalletError> {
+) -> WalletResult<Vec<GroupActionSignerEntry>> {
     use dpp::data_contract::group::GroupMemberPower;
 
     let query = GroupActionSignersQuery {

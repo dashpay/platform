@@ -1,0 +1,779 @@
+use crate::test_support::fixtures::FixtureWallets;
+use crate::test_support::mock_testnet;
+use crate::test_support::noop_persistence;
+use std::assert_matches;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use dashcore::OutPoint;
+use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use key_wallet::account::account_type::StandardAccountType;
+use key_wallet_manager::WalletManager;
+use tokio::sync::{Notify, RwLock};
+
+use super::*;
+use crate::changeset::{
+    PersistenceCapabilities, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
+    PlatformWalletPersistence,
+};
+use crate::test_support::{funded_wallet_manager, AlwaysRejectedBroadcaster};
+use crate::wallet::asset_lock::manager::AssetLockManager;
+use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+use crate::wallet::asset_lock::{AssetLockOperationContext, AssetLockOperationRegistration};
+use crate::wallet::persister::WalletPersister;
+use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+
+#[test]
+fn drain_completion_requires_a_fully_consumed_lock_in_the_proof_result() {
+    use dpp::asset_lock::reduced_asset_lock_value::AssetLockValue;
+    use dpp::platform_value::Bytes32;
+    use dpp::version::PlatformVersion;
+    use std::collections::BTreeMap;
+
+    let partial = AssetLockValue::new(
+        1_000_000,
+        vec![0xaa, 0xbb],
+        500_000,
+        vec![Bytes32::new([0x42; 32])],
+        PlatformVersion::latest(),
+    )
+    .unwrap();
+
+    assert!(proof_attests_full_consumption(
+        &StateTransitionProofResult::VerifiedAssetLockConsumed(StoredAssetLockInfo::FullyConsumed)
+    ));
+    assert!(proof_attests_full_consumption(
+        &StateTransitionProofResult::VerifiedAssetLockConsumedWithAddressInfos(
+            StoredAssetLockInfo::FullyConsumed,
+            BTreeMap::new()
+        )
+    ));
+    assert!(!proof_attests_full_consumption(
+        &StateTransitionProofResult::VerifiedAssetLockConsumed(
+            StoredAssetLockInfo::PartiallyConsumed(partial)
+        )
+    ));
+    assert!(!proof_attests_full_consumption(
+        &StateTransitionProofResult::VerifiedAssetLockConsumed(StoredAssetLockInfo::NotPresent)
+    ));
+    assert!(!proof_attests_full_consumption(
+        &StateTransitionProofResult::VerifiedShieldedNullifiers(Vec::new())
+    ));
+}
+
+#[test]
+fn resume_recipient_pays_the_recorded_one_and_refuses_another() {
+    let out_point = OutPoint::null();
+    let recorded = crate::test_support::orchard_address_fixture(0x61);
+    let other = crate::test_support::orchard_address_fixture(0x62);
+    assert_eq!(
+        resume_recipient(out_point, Some(recorded.to_raw_bytes()), recorded).unwrap(),
+        recorded
+    );
+    assert_eq!(resume_recipient(out_point, None, other).unwrap(), other);
+    assert_matches!(
+        resume_recipient(out_point, Some(recorded.to_raw_bytes()), other),
+        Err(PlatformWalletError::AssetLockRecipientMismatch {
+            out_point: o,
+            recorded: r,
+            requested: q,
+        }) if o == out_point && r == recorded.to_raw_bytes() && q == other.to_raw_bytes());
+    assert_matches!(
+        resume_recipient(out_point, Some([0xff; SHIELDED_RECIPIENT_SIZE]), other),
+        Err(PlatformWalletError::AssetLockRecipientMismatch { .. })
+    );
+}
+
+#[test]
+fn validate_rejects_empty_recipients() {
+    let v: Vec<(u8, Option<Credits>)> = Vec::new();
+    let err = validate_shielded_recipients(&v).unwrap_err();
+    assert!(format!("{err}").contains("at least one recipient"));
+}
+
+#[test]
+fn validate_rejects_multi_recipient_for_now() {
+    let v: Vec<(u8, Option<Credits>)> = vec![(1, None), (2, Some(100))];
+    let err = validate_shielded_recipients(&v).unwrap_err();
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("exactly one recipient"),
+        "unexpected error: {msg}"
+    );
+}
+
+#[test]
+fn validate_rejects_explicit_some_for_now() {
+    let v: Vec<(u8, Option<Credits>)> = vec![(0, Some(500_000))];
+    let err = validate_shielded_recipients(&v).unwrap_err();
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("currently ignores explicit recipient credits"),
+        "unexpected error: {msg}"
+    );
+}
+
+#[test]
+fn validate_accepts_single_none_recipient() {
+    let v: Vec<(u8, Option<Credits>)> = vec![(0, None)];
+    validate_shielded_recipients(&v).unwrap();
+}
+
+#[derive(Default)]
+struct RecordingPersistence {
+    stored: Mutex<Vec<PlatformWalletChangeSet>>,
+    fail_next_store: AtomicBool,
+    fail_next_flush: Mutex<Option<PersistenceErrorKind>>,
+    store_commits_inline: AtomicBool,
+    omit_reconciliation_capabilities: AtomicBool,
+    wallet_drain: AtomicBool,
+}
+
+impl PlatformWalletPersistence for RecordingPersistence {
+    fn store_commits_inline(&self) -> bool {
+        self.store_commits_inline.load(Ordering::SeqCst)
+    }
+
+    fn persistence_capabilities(&self) -> PersistenceCapabilities {
+        if self.omit_reconciliation_capabilities.load(Ordering::SeqCst) {
+            PersistenceCapabilities::NONE
+        } else if self.wallet_drain.load(Ordering::SeqCst) {
+            PersistenceCapabilities::WALLET_DRAIN
+        } else {
+            PersistenceCapabilities::ASSET_LOCK_RECONCILIATION
+        }
+    }
+
+    fn store(
+        &self,
+        _wallet_id: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
+        if self.fail_next_store.swap(false, Ordering::SeqCst) {
+            return Err(PersistenceError::backend(
+                "simulated asset-lock store failure",
+            ));
+        }
+        self.stored.lock().unwrap().push(changeset);
+        Ok(())
+    }
+
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+        let failure = self.fail_next_flush.lock().unwrap().take();
+        if let Some(kind) = failure {
+            Err(PersistenceError::backend_with_kind(
+                kind,
+                "simulated asset-lock flush failure",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    noop_persistence!(load);
+}
+
+struct ConsumptionReportContext {
+    manager: AssetLockManager<AlwaysRejectedBroadcaster>,
+    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    out_point: OutPoint,
+    proof: AssetLockProof,
+    persistence: Arc<RecordingPersistence>,
+}
+
+async fn consumption_report_context() -> ConsumptionReportContext {
+    consumption_report_context_for(AssetLockFundingType::AssetLockShieldedAddressTopUp).await
+}
+
+async fn consumption_report_context_for(
+    funding_type: AssetLockFundingType,
+) -> ConsumptionReportContext {
+    let (wallet_manager, wallet_id, _generation, signer) =
+        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let persistence = Arc::new(RecordingPersistence::default());
+    let sdk = Arc::new(mock_testnet());
+    let manager = AssetLockManager::new(
+        sdk,
+        Arc::clone(&wallet_manager),
+        wallet_id,
+        Arc::new(Notify::new()),
+        Arc::new(AlwaysRejectedBroadcaster),
+        WalletPersister::new(wallet_id, Arc::<RecordingPersistence>::clone(&persistence)),
+    );
+    let (transaction, _path) = manager
+        .build_asset_lock_transaction(
+            1_000_000,
+            0,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            &signer,
+        )
+        .await
+        .unwrap();
+    let out_point = OutPoint::new(transaction.txid(), 0);
+    let proof = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: 42,
+        out_point,
+    });
+    {
+        let mut wm = wallet_manager.write().await;
+        let info = wm.info_mut(&wallet_id);
+        info.tracked_asset_locks.insert(
+            out_point,
+            TrackedAssetLock {
+                operation_id: None,
+                shielded_recipient: None,
+                out_point,
+                transaction,
+                account_index: 0,
+                funding_type,
+                identity_index: 0,
+                amount: 1_000_000,
+                status: AssetLockStatus::ChainLocked,
+                proof: Some(proof.clone()),
+            },
+        );
+    }
+
+    ConsumptionReportContext {
+        manager,
+        wallet_manager,
+        wallet_id,
+        out_point,
+        proof,
+        persistence,
+    }
+}
+
+fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {
+    dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
+        IdentityAssetLockTransactionOutPointAlreadyConsumedError::new(
+            out_point.txid,
+            out_point.vout as usize,
+        )
+        .into(),
+    )))
+}
+
+const DRAIN_OPERATION_ID: [u8; 16] = [0x33; 16];
+
+async fn drain_report_context() -> (
+    ConsumptionReportContext,
+    Arc<AssetLockOperationContext>,
+    AssetLockOperationRegistration,
+) {
+    let ctx = consumption_report_context().await;
+    ctx.persistence.wallet_drain.store(true, Ordering::SeqCst);
+    ctx.persistence
+        .store_commits_inline
+        .store(true, Ordering::SeqCst);
+    ctx.wallet_manager
+        .write()
+        .await
+        .info_mut(&ctx.wallet_id)
+        .tracked_asset_locks
+        .get_mut(&ctx.out_point)
+        .unwrap()
+        .operation_id = Some(DRAIN_OPERATION_ID);
+    let operation = Arc::new(AssetLockOperationContext::new(DRAIN_OPERATION_ID));
+    operation.set(AssetLockOperationState::Pending, Some(ctx.out_point));
+    let registration = ctx
+        .manager
+        .register_wallet_drain_operation(operation.clone());
+    (ctx, operation, registration)
+}
+
+async fn live_lock(ctx: &ConsumptionReportContext) -> TrackedAssetLock {
+    ctx.wallet_manager
+        .read()
+        .await
+        .info(&ctx.wallet_id)
+        .tracked_asset_locks
+        .get(&ctx.out_point)
+        .unwrap()
+        .clone()
+}
+
+fn persisted_statuses(ctx: &ConsumptionReportContext) -> Vec<AssetLockStatus> {
+    ctx.persistence
+        .stored
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|cs| cs.asset_locks.as_ref())
+        .filter_map(|asset_locks| asset_locks.asset_locks.get(&ctx.out_point))
+        .map(|entry| entry.status.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn settle_completes_drain_on_exact_outpoint_already_consumed_report() {
+    let (ctx, operation, _registration) = drain_report_context().await;
+    let landed = ctx
+        .manager
+        .settle_asset_lock_submit_result::<()>(
+            Err(already_consumed_error(ctx.out_point)),
+            &ctx.out_point,
+            &ctx.proof,
+            None,
+            Some(DRAIN_OPERATION_ID),
+        )
+        .await
+        .unwrap();
+    assert!(landed.is_none());
+    let lock = live_lock(&ctx).await;
+    assert_eq!(lock.status, AssetLockStatus::DrainCompleted);
+    assert!(lock.proof.is_none());
+    assert_eq!(
+        persisted_statuses(&ctx),
+        vec![AssetLockStatus::DrainCompleted]
+    );
+    assert_eq!(
+        operation.snapshot().state,
+        AssetLockOperationState::Completed
+    );
+    assert_eq!(operation.snapshot().out_point, Some(ctx.out_point));
+}
+
+#[tokio::test]
+async fn settle_defers_to_generic_reconciliation_without_operation_id() {
+    let ctx = consumption_report_context().await;
+    let error = ctx
+        .manager
+        .settle_asset_lock_submit_result::<()>(
+            Err(already_consumed_error(ctx.out_point)),
+            &ctx.out_point,
+            &ctx.proof,
+            None,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(
+        error,
+        PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point);
+    let lock = live_lock(&ctx).await;
+    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
+    assert_matches!(lock.proof, Some(AssetLockProof::Chain(_)));
+}
+
+#[tokio::test]
+async fn settle_leaves_drain_pending_on_foreign_outpoint_or_unrelated_error() {
+    let (ctx, operation, _registration) = drain_report_context().await;
+    let foreign = OutPoint::new(ctx.out_point.txid, ctx.out_point.vout + 1);
+    for error in [
+        already_consumed_error(foreign),
+        dash_sdk::Error::Generic("unrelated".into()),
+    ] {
+        let result = ctx
+            .manager
+            .settle_asset_lock_submit_result::<()>(
+                Err(error),
+                &ctx.out_point,
+                &ctx.proof,
+                None,
+                Some(DRAIN_OPERATION_ID),
+            )
+            .await;
+        assert_matches!(result, Err(PlatformWalletError::Sdk(_)));
+        let lock = live_lock(&ctx).await;
+        assert_eq!(lock.status, AssetLockStatus::ChainLocked);
+        assert_eq!(lock.proof, Some(ctx.proof.clone()));
+        assert!(persisted_statuses(&ctx).is_empty());
+        assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
+    }
+}
+
+#[tokio::test]
+async fn settle_passes_a_landed_result_through_for_a_drain() {
+    let (ctx, operation, _registration) = drain_report_context().await;
+    let landed = ctx
+        .manager
+        .settle_asset_lock_submit_result(
+            Ok::<_, dash_sdk::Error>(42u64),
+            &ctx.out_point,
+            &ctx.proof,
+            None,
+            Some(DRAIN_OPERATION_ID),
+        )
+        .await
+        .unwrap();
+    assert_eq!(landed, Some(42));
+    assert_eq!(live_lock(&ctx).await.status, AssetLockStatus::ChainLocked);
+    assert!(persisted_statuses(&ctx).is_empty());
+    assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
+}
+
+async fn settle_already_consumed(
+    ctx: &ConsumptionReportContext,
+) -> Result<Option<()>, PlatformWalletError> {
+    ctx.manager
+        .settle_asset_lock_submit_result::<()>(
+            Err(already_consumed_error(ctx.out_point)),
+            &ctx.out_point,
+            &ctx.proof,
+            None,
+            Some(DRAIN_OPERATION_ID),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn settle_keeps_drain_pending_when_completion_persistence_fails() {
+    let (ctx, operation, _registration) = drain_report_context().await;
+    let settle = settle_already_consumed;
+
+    ctx.persistence
+        .fail_next_store
+        .store(true, Ordering::SeqCst);
+    assert_matches!(settle(&ctx).await, Err(PlatformWalletError::Persistence(_)));
+    assert_eq!(live_lock(&ctx).await.status, AssetLockStatus::ChainLocked);
+    assert!(persisted_statuses(&ctx).is_empty());
+    assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
+
+    ctx.persistence
+        .store_commits_inline
+        .store(false, Ordering::SeqCst);
+    assert_matches!(
+        settle(&ctx).await,
+        Err(PlatformWalletError::Persistence(message)) if message.contains("inline"));
+    assert_eq!(live_lock(&ctx).await.status, AssetLockStatus::ChainLocked);
+    assert!(persisted_statuses(&ctx).is_empty());
+    assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
+
+    // An inline-committing backend already holds the row: a failed flush
+    // notification must not suppress the live publication.
+    ctx.persistence
+        .store_commits_inline
+        .store(true, Ordering::SeqCst);
+    *ctx.persistence.fail_next_flush.lock().unwrap() = Some(PersistenceErrorKind::Transient);
+    assert!(settle(&ctx).await.unwrap().is_none());
+    assert_eq!(
+        live_lock(&ctx).await.status,
+        AssetLockStatus::DrainCompleted
+    );
+    assert_eq!(
+        operation.snapshot().state,
+        AssetLockOperationState::Completed
+    );
+}
+
+#[tokio::test]
+async fn complete_wallet_drain_is_idempotent_and_refuses_a_foreign_operation_id() {
+    let (ctx, _operation, _registration) = drain_report_context().await;
+    assert_matches!(
+        ctx.manager
+            .complete_wallet_drain(ctx.out_point, [0x44; 16])
+            .await,
+        Err(PlatformWalletError::AssetLockNotTracked(_))
+    );
+    assert_eq!(live_lock(&ctx).await.status, AssetLockStatus::ChainLocked);
+    ctx.manager
+        .complete_wallet_drain(ctx.out_point, DRAIN_OPERATION_ID)
+        .await
+        .unwrap();
+    assert_eq!(
+        persisted_statuses(&ctx),
+        vec![AssetLockStatus::DrainCompleted]
+    );
+    ctx.manager
+        .complete_wallet_drain(ctx.out_point, DRAIN_OPERATION_ID)
+        .await
+        .unwrap();
+    assert_eq!(
+        persisted_statuses(&ctx),
+        vec![AssetLockStatus::DrainCompleted]
+    );
+
+    let (ctx, _operation, _registration) = drain_report_context().await;
+    ctx.persistence.wallet_drain.store(false, Ordering::SeqCst);
+    assert_matches!(
+        ctx.manager
+            .complete_wallet_drain(ctx.out_point, DRAIN_OPERATION_ID)
+            .await,
+        Err(PlatformWalletError::Persistence(_))
+    );
+    assert_eq!(live_lock(&ctx).await.status, AssetLockStatus::ChainLocked);
+    assert!(persisted_statuses(&ctx).is_empty());
+}
+
+#[tokio::test]
+async fn drain_completed_never_regresses() {
+    let (ctx, _operation, _registration) = drain_report_context().await;
+    ctx.manager
+        .complete_wallet_drain(ctx.out_point, DRAIN_OPERATION_ID)
+        .await
+        .unwrap();
+    assert_matches!(
+        ctx.manager
+            .advance_asset_lock_status(
+                &ctx.out_point,
+                AssetLockStatus::ChainLocked,
+                Some(ctx.proof.clone()),
+            )
+            .await,
+        Err(PlatformWalletError::AssetLockAlreadyConsumed(_))
+    );
+    assert_matches!(
+        ctx.manager.consume_asset_lock(&ctx.out_point).await,
+        Err(PlatformWalletError::Persistence(_))
+    );
+    assert_matches!(
+        ctx.manager
+            .resume_asset_lock(&ctx.out_point, Some(Duration::from_secs(1)))
+            .await,
+        Err(PlatformWalletError::AssetLockAlreadyConsumed(_))
+    );
+    assert_eq!(
+        live_lock(&ctx).await.status,
+        AssetLockStatus::DrainCompleted
+    );
+}
+
+#[tokio::test]
+async fn successful_submit_result_passes_through_without_mutation() {
+    let ctx = consumption_report_context().await;
+    let stored_before = ctx.persistence.stored.lock().unwrap().len();
+
+    let value = ctx
+        .manager
+        .reconcile_asset_lock_submit_result(
+            Ok::<_, dash_sdk::Error>(42u64),
+            &ctx.out_point,
+            &ctx.proof,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(value, 42);
+
+    let wm = ctx.wallet_manager.read().await;
+    let lock = wm
+        .info(&ctx.wallet_id)
+        .tracked_asset_locks
+        .get(&ctx.out_point)
+        .unwrap();
+    assert_eq!(lock.status, AssetLockStatus::ChainLocked);
+    assert_eq!(lock.proof, Some(ctx.proof));
+    assert_eq!(ctx.persistence.stored.lock().unwrap().len(), stored_before);
+}
+
+#[tokio::test]
+async fn consumed_report_reconciliation_is_funding_role_agnostic() {
+    for funding_type in [
+        AssetLockFundingType::IdentityRegistration,
+        AssetLockFundingType::IdentityTopUp,
+        AssetLockFundingType::IdentityInvitation,
+        AssetLockFundingType::AssetLockAddressTopUp,
+        AssetLockFundingType::AssetLockShieldedAddressTopUp,
+    ] {
+        let ctx = consumption_report_context_for(funding_type).await;
+        let error = ctx
+            .manager
+            .reconcile_asset_lock_submit_result::<()>(
+                Err(already_consumed_error(ctx.out_point)),
+                &ctx.out_point,
+                &ctx.proof,
+                None,
+            )
+            .await
+            .unwrap_err();
+        assert_matches!(
+            error,
+            PlatformWalletError::AssetLockAlreadyConsumed(actual)
+                if actual == ctx.out_point);
+        let wm = ctx.wallet_manager.read().await;
+        let lock = wm
+            .info(&ctx.wallet_id)
+            .tracked_asset_locks
+            .get(&ctx.out_point)
+            .unwrap();
+        assert_eq!(lock.funding_type, funding_type);
+        assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
+    }
+}
+
+#[tokio::test]
+async fn consumed_report_returns_typed_error_and_persists_nonterminal_state() {
+    let ctx = consumption_report_context().await;
+
+    let error = ctx
+        .manager
+        .reconcile_asset_lock_submit_result::<()>(
+            Err(already_consumed_error(ctx.out_point)),
+            &ctx.out_point,
+            &ctx.proof,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(
+        error,
+        PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point);
+
+    let wm = ctx.wallet_manager.read().await;
+    let lock = wm
+        .info(&ctx.wallet_id)
+        .tracked_asset_locks
+        .get(&ctx.out_point)
+        .unwrap();
+    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
+    assert_matches!(lock.proof, Some(AssetLockProof::Chain(_)));
+    drop(wm);
+
+    let persisted_status = ctx
+        .persistence
+        .stored
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|cs| cs.asset_locks.as_ref())
+        .filter_map(|asset_locks| asset_locks.asset_locks.get(&ctx.out_point))
+        .map(|entry| entry.status.clone())
+        .next_back();
+    assert_eq!(persisted_status, Some(AssetLockStatus::RecoveredFromChain));
+}
+
+#[tokio::test]
+async fn consumed_report_without_persistence_contract_keeps_pending_state() {
+    let ctx = consumption_report_context().await;
+    ctx.persistence
+        .omit_reconciliation_capabilities
+        .store(true, Ordering::SeqCst);
+
+    let error = ctx
+        .manager
+        .reconcile_asset_lock_submit_result::<()>(
+            Err(already_consumed_error(ctx.out_point)),
+            &ctx.out_point,
+            &ctx.proof,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::Persistence(_));
+
+    let wm = ctx.wallet_manager.read().await;
+    let lock = wm
+        .info(&ctx.wallet_id)
+        .tracked_asset_locks
+        .get(&ctx.out_point)
+        .unwrap();
+    assert_eq!(lock.status, AssetLockStatus::ChainLocked);
+    assert_eq!(lock.proof, Some(ctx.proof));
+    assert!(ctx.persistence.stored.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn unrelated_or_mismatched_errors_do_not_mutate_asset_lock() {
+    let ctx = consumption_report_context().await;
+    let stored_before = ctx.persistence.stored.lock().unwrap().len();
+
+    for error in [
+        dash_sdk::Error::Generic("unrelated".to_string()),
+        already_consumed_error(OutPoint::new(ctx.out_point.txid, ctx.out_point.vout + 1)),
+    ] {
+        let mapped = ctx
+            .manager
+            .reconcile_asset_lock_submit_result::<()>(Err(error), &ctx.out_point, &ctx.proof, None)
+            .await
+            .unwrap_err();
+        assert_matches!(mapped, PlatformWalletError::Sdk(_));
+    }
+
+    let wm = ctx.wallet_manager.read().await;
+    let lock = wm
+        .info(&ctx.wallet_id)
+        .tracked_asset_locks
+        .get(&ctx.out_point)
+        .unwrap();
+    assert_eq!(lock.status, AssetLockStatus::ChainLocked);
+    assert_eq!(lock.proof, Some(ctx.proof));
+    assert_eq!(ctx.persistence.stored.lock().unwrap().len(), stored_before);
+}
+
+#[tokio::test]
+async fn persistence_failure_rolls_back_consumption_unknown_state() {
+    let ctx = consumption_report_context().await;
+    ctx.persistence
+        .fail_next_store
+        .store(true, Ordering::SeqCst);
+
+    let error = ctx
+        .manager
+        .reconcile_asset_lock_submit_result::<()>(
+            Err(already_consumed_error(ctx.out_point)),
+            &ctx.out_point,
+            &ctx.proof,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::Persistence(_));
+
+    let wm = ctx.wallet_manager.read().await;
+    let lock = wm
+        .info(&ctx.wallet_id)
+        .tracked_asset_locks
+        .get(&ctx.out_point)
+        .unwrap();
+    assert_eq!(lock.status, AssetLockStatus::ChainLocked);
+    assert_eq!(lock.proof, Some(ctx.proof));
+}
+
+#[tokio::test]
+async fn transient_flush_failure_keeps_buffered_candidate_in_memory() {
+    let ctx = consumption_report_context().await;
+    *ctx.persistence.fail_next_flush.lock().unwrap() = Some(PersistenceErrorKind::Transient);
+
+    let error = ctx
+        .manager
+        .reconcile_asset_lock_submit_result::<()>(
+            Err(already_consumed_error(ctx.out_point)),
+            &ctx.out_point,
+            &ctx.proof,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::Persistence(_));
+
+    let wm = ctx.wallet_manager.read().await;
+    let lock = wm
+        .info(&ctx.wallet_id)
+        .tracked_asset_locks
+        .get(&ctx.out_point)
+        .unwrap();
+    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
+}
+
+#[tokio::test]
+async fn fatal_post_commit_flush_failure_keeps_durable_candidate_in_memory() {
+    let ctx = consumption_report_context().await;
+    ctx.persistence
+        .store_commits_inline
+        .store(true, Ordering::SeqCst);
+    *ctx.persistence.fail_next_flush.lock().unwrap() = Some(PersistenceErrorKind::Fatal);
+
+    let error = ctx
+        .manager
+        .reconcile_asset_lock_submit_result::<()>(
+            Err(already_consumed_error(ctx.out_point)),
+            &ctx.out_point,
+            &ctx.proof,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::Persistence(_));
+
+    let wm = ctx.wallet_manager.read().await;
+    let lock = wm
+        .info(&ctx.wallet_id)
+        .tracked_asset_locks
+        .get(&ctx.out_point)
+        .unwrap();
+    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
+}

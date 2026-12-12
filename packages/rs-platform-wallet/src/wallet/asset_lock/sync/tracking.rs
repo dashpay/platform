@@ -1,6 +1,7 @@
 //! Asset lock state management: tracking, removing, and advancing status.
 
 use crate::broadcaster::TransactionBroadcaster;
+use crate::WalletResult;
 use dashcore::OutPoint;
 use std::collections::BTreeMap;
 
@@ -13,22 +14,6 @@ use super::super::manager::AssetLockManager;
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
 
 /// One resume's hold on an outpoint's cleanup-exclusion window.
-///
-/// Held from the moment the resume snapshots the tracked row until it has
-/// sent the transaction and recorded that send by advancing the row — the
-/// span in which the resume is committed to broadcasting a transaction it
-/// has already read out of the map. While it stands,
-/// [`untrack_asset_lock`](AssetLockManager::untrack_asset_lock) refuses to
-/// remove the row, which is what keeps the initial build's rejection
-/// cleanup from releasing the funding reservation and the in-broadcast
-/// fence under a send that is still coming.
-///
-/// A claim releases on drop until the resume observes local finality or
-/// enters a broadcast that may have side effects. From that point it becomes
-/// sticky: cancellation cannot prove that releasing the inputs is safe, so
-/// the exclusion survives until a status transition makes the `Built`
-/// cleanup inapplicable. Exits proven to be pre-dispatch restore ordinary
-/// RAII release.
 pub(crate) struct ResumeDispatchClaim<'a> {
     claims: &'a std::sync::Mutex<BTreeMap<OutPoint, usize>>,
     out_point: OutPoint,
@@ -36,14 +21,10 @@ pub(crate) struct ResumeDispatchClaim<'a> {
 }
 
 impl ResumeDispatchClaim<'_> {
-    /// Preserve cleanup exclusion if this future is cancelled before it can
-    /// record the transaction's send or proof.
     pub(crate) fn preserve_on_drop(&mut self) {
         self.release_on_drop = false;
     }
 
-    /// Restore ordinary RAII release after the current attempt is proven not
-    /// to have left the device and no local finality was observed.
     pub(crate) fn release_on_drop(&mut self) {
         self.release_on_drop = true;
     }
@@ -54,10 +35,6 @@ impl Drop for ResumeDispatchClaim<'_> {
         if !self.release_on_drop {
             return;
         }
-        // Recover from poisoning rather than skipping the release: a claim
-        // that outlived its resume would block the rejection cleanup — and
-        // with it the funding reservation's release — for the process's
-        // remaining lifetime.
         let mut claims = self.claims.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(count) = claims.get_mut(&self.out_point) {
             *count -= 1;
@@ -69,44 +46,29 @@ impl Drop for ResumeDispatchClaim<'_> {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
-    /// Claim `out_point`'s dispatch window for a resume that is about to
-    /// broadcast.
-    ///
-    /// MUST be called while the resume still holds the wallet read guard it
-    /// snapshotted the tracked row under. That is where the serialization
-    /// against the rejection cleanup comes from: the cleanup reads the claim
-    /// under the wallet WRITE guard, so a claim taken under the read guard is
-    /// either already visible to it — and the row is kept — or the cleanup
-    /// went first, removed the row, and the snapshot the claim would have
-    /// protected never happened.
     pub(crate) fn claim_resume_dispatch(&self, out_point: OutPoint) -> ResumeDispatchClaim<'_> {
         *self
+            .operations
             .resume_dispatch_claims
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .entry(out_point)
             .or_insert(0) += 1;
         ResumeDispatchClaim {
-            claims: &self.resume_dispatch_claims,
+            claims: &self.operations.resume_dispatch_claims,
             out_point,
             release_on_drop: true,
         }
     }
 
-    /// Whether active or sticky resume state excludes rejected-build cleanup.
     fn resume_cleanup_excluded(&self, out_point: &OutPoint) -> bool {
-        self.resume_dispatch_claims
+        self.operations
+            .resume_dispatch_claims
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains_key(out_point)
     }
 
-    /// Snapshot the funding role, bound index and status used to authorize an
-    /// existing-lock resume. Taking all three under one read lock avoids a
-    /// role/status time-of-check/time-of-use split in the resolver.
-    ///
-    /// [`AssetLockFundingType`]:
-    /// key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType
     pub(crate) async fn tracked_resume_metadata(
         &self,
         out_point: &OutPoint,
@@ -115,42 +77,35 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         u32,
         AssetLockStatus,
     )> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
+        let wm = self.core.wallet_manager.read().await;
+        wm.get_wallet_info(&self.core.wallet_id)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .map(|lock| (lock.funding_type, lock.identity_index, lock.status.clone()))
     }
 
-    /// The wallet-drain operation a tracked lock belongs to, if any.
-    #[cfg(any(feature = "shielded", test))]
+    #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_operation_id(&self, out_point: &OutPoint) -> Option<[u8; 16]> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
+        let wm = self.core.wallet_manager.read().await;
+        wm.get_wallet_info(&self.core.wallet_id)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .and_then(|lock| lock.operation_id)
     }
 
-    /// The Orchard recipient a tracked shielded funding was built to pay, if
-    /// the row recorded one (see `TrackedAssetLock::shielded_recipient`).
-    #[cfg(any(feature = "shielded", test))]
+    #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_shielded_recipient(
         &self,
         out_point: &OutPoint,
     ) -> Option<crate::changeset::ShieldedRecipientRaw> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
+        let wm = self.core.wallet_manager.read().await;
+        wm.get_wallet_info(&self.core.wallet_id)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .and_then(|lock| lock.shielded_recipient)
     }
 
-    /// Track a new asset lock in memory, returning a changeset describing
-    /// the inserted entry.
-    ///
-    /// If an entry already exists at `out_point`, it is overwritten.
     pub(crate) async fn track_asset_lock(&self, lock: TrackedAssetLock) -> AssetLockChangeSet {
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let mut cs = AssetLockChangeSet::default();
-        if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+        if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
             let out_point = lock.out_point;
             cs.asset_locks.insert(out_point, (&lock).into());
             info.tracked_asset_locks.insert(out_point, lock);
@@ -160,44 +115,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     /// Remove a tracked asset lock whose funding transaction was
     /// definitively rejected at broadcast (never reached the network).
-    ///
-    /// Unlike [`consume_asset_lock`](Self::consume_asset_lock), the
-    /// persisted row is deleted too (via the changeset's `removed` set):
-    /// a rejected lock's funding transaction never existed on the
-    /// network, so the row has no historical value — and because the
-    /// rejection released the funding UTXO reservation, leaving the
-    /// `Built` row resumable would let a later `resume_asset_lock`
-    /// re-broadcast a transaction whose inputs may have been re-spent.
-    ///
-    /// Idempotent: returns an empty changeset if the outpoint is not
-    /// tracked. Guarded twice over, and both guards mean the same thing —
-    /// that the transaction may be live or committed to dispatch, so the row
-    /// and everything that pins its inputs must stay:
-    ///
-    /// 1. The row must still be [`Built`](AssetLockStatus::Built). A resume
-    ///    that already re-broadcast advanced it, recording an attempt that was
-    ///    not definitely rejected before dispatch.
-    /// 2. No active or sticky cleanup exclusion may remain
-    ///    ([`claim_resume_dispatch`](Self::claim_resume_dispatch)). A resume
-    ///    that has snapshotted the row but not yet sent is still `Built`, and
-    ///    cancellation after a possible send or observed proof can leave it
-    ///    there. Guard 1 alone cannot distinguish either case from a clean
-    ///    pre-dispatch exit.
-    ///
-    /// Refusing on either guard is what the caller reads back out of the
-    /// changeset: an empty `removed` set keeps the funding reservation and
-    /// the in-broadcast fence held and turns the definite-rejection verdict
-    /// into the unknown outcome, whose contract — row tracked, inputs
-    /// reserved, do not retry — is the one that actually holds. The caller
-    /// queues the changeset (call sites live in `asset_lock/build.rs`,
-    /// inside the module).
     pub(crate) async fn untrack_asset_lock(&self, out_point: &OutPoint) -> AssetLockChangeSet {
-        let mut wm = self.wallet_manager.write().await;
-        // Read under the write guard, which is what makes this atomic
-        // against a resume claiming the window under its read guard.
+        let mut wm = self.core.wallet_manager.write().await;
         let cleanup_excluded = self.resume_cleanup_excluded(out_point);
         let mut cs = AssetLockChangeSet::default();
-        if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+        if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
             match info.tracked_asset_locks.get(out_point) {
                 Some(_) if cleanup_excluded => tracing::warn!(
                     outpoint = %out_point,
@@ -230,64 +152,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     // possibly-mined asset lock during an ordinary offline relaunch.
     // `resume_asset_lock` surfaces the typed error and leaves the row untouched.
 
-    /// Mark a tracked asset lock as
-    /// [`Consumed`](AssetLockStatus::Consumed) after a successful
-    /// identity registration or top-up.
-    ///
-    /// Two-sided semantics:
-    ///
-    /// 1. **In-memory** (`tracked_asset_locks`) — the entry is
-    ///    removed. The wallet has no further use for a consumed lock
-    ///    (proof is one-shot, status will never advance again), so
-    ///    keeping it in memory just costs heap.
-    /// 2. **Persisted** (`PersistentAssetLock` on the Swift side) —
-    ///    the row is retained with `status = Consumed`. Historical
-    ///    UI lookups (e.g. the Transactions list mapping a funding
-    ///    tx row back to its locked amount) need this row to
-    ///    survive consumption.
-    ///
-    /// The changeset carries only `asset_locks` (with the consumed
-    /// entry). It deliberately does NOT populate `removed`: that set
-    /// drives the Swift persister to delete the row, which would
-    /// undo (2). Apply-side replay in `apply.rs` detects the
-    /// `Consumed` status and drops the in-memory entry on the
-    /// Rust side, mirroring this method's runtime behavior.
-    ///
-    /// Distinguishes three outcomes via the result:
-    ///
-    /// - `Ok(changeset)` with a populated `asset_locks` entry — the
-    ///   lock was tracked and is now `Consumed`. The changeset has
-    ///   ALREADY been queued for persistence before return; the value
-    ///   is surfaced for tests / future internal callers that want to
-    ///   inspect the diff.
-    /// - `Ok(empty changeset)` — the lock is already marked consumed,
-    ///   or was never tracked. Idempotent; nothing queued.
-    /// - `Err(WalletNotFound)` — the wallet id is unknown to the
-    ///   manager. Always a programmer error / stale handle.
-    ///
-    /// **Why queue internally** (unlike `track_asset_lock` /
-    /// `advance_asset_lock_status`, which return a changeset and let
-    /// the caller queue it): `queue_asset_lock_changeset` is
-    /// `pub(super)` to the `asset_lock` module, so the only callers
-    /// of `consume_asset_lock` — the identity registration and
-    /// top-up flows in `wallet/identity/network/registration.rs` —
-    /// can't queue the changeset themselves. The other mutators are
-    /// only called from inside `asset_lock/build.rs`, which IS in
-    /// the module and queues at the call site. Queueing here closes
-    /// the gap without widening the `pub(super)` visibility.
     pub(crate) async fn consume_asset_lock(
         &self,
         out_point: &OutPoint,
-    ) -> Result<AssetLockChangeSet, PlatformWalletError> {
-        // Build the changeset under the write lock, then release the
-        // lock before queueing — `queue_asset_lock_changeset` calls
-        // the persister synchronously and we don't want to hold the
-        // wallet-manager write lock across that.
+    ) -> WalletResult<AssetLockChangeSet> {
         let cs = {
-            let mut wm = self.wallet_manager.write().await;
-            let info = wm
-                .get_wallet_info_mut(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let mut info = self.core.write_info_by_id().await?;
             let mut cs = AssetLockChangeSet::default();
             match info.tracked_asset_locks.get_mut(out_point) {
                 Some(entry) if entry.operation_id.is_some() => {
@@ -299,11 +169,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     entry.status = AssetLockStatus::Consumed;
                     entry.proof = None; // one-shot — never relevant after consumption
                     cs.asset_locks.insert(*out_point, (&*entry).into());
-                    // A tombstone is beyond rejected-build cleanup, so no
-                    // resume claim — active or sticky — has anything left
-                    // to exclude. Same release `advance_asset_lock_status`
-                    // performs when a row leaves `Built`.
-                    self.resume_dispatch_claims
+                    self.operations
+                        .resume_dispatch_claims
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(out_point);
@@ -327,25 +194,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(cs)
     }
 
-    /// Record that Platform reported an asset lock as already consumed without
-    /// claiming authenticated Platform-side completion.
-    ///
-    /// The supplied proof must be a Core-chain-authenticated ChainLock proof.
-    /// The row moves to [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain),
-    /// whose contract is deliberately nonterminal: Core finality is known, but
-    /// Platform consumption is not. The proof is retained so a future explicit
-    /// recovery remains possible.
-    ///
-    /// Unlike the ordinary queued status updates, this user-visible recovery
-    /// marker is stored and flushed synchronously. A failure rolls back the
-    /// in-memory mutation only when the backend has not committed the store and
-    /// did not retain a transient retry buffer. Before mutating, the backend
-    /// must attest atomic tracked-asset-lock persistence and restart restore.
     pub(crate) async fn mark_asset_lock_consumption_unknown(
         &self,
         out_point: &OutPoint,
         chain_proof: dpp::prelude::AssetLockProof,
-    ) -> Result<AssetLockChangeSet, PlatformWalletError> {
+    ) -> WalletResult<AssetLockChangeSet> {
         if !matches!(&chain_proof, dpp::prelude::AssetLockProof::Chain(_)) {
             return Err(PlatformWalletError::AssetLockProofWait(format!(
                 "Asset lock {} cannot enter consumption-unknown state without a ChainLock proof",
@@ -366,10 +219,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
 
         let (previous, candidate, cs) = {
-            let mut wm = self.wallet_manager.write().await;
-            let info = wm
-                .get_wallet_info_mut(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let mut info = self.core.write_info_by_id().await?;
             let entry = info
                 .tracked_asset_locks
                 .get_mut(out_point)
@@ -398,9 +248,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             if error.is_transient() || !may_rollback {
                 return Err(PlatformWalletError::Persistence(error.to_string()));
             }
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             if let Some(current) = wm
-                .get_wallet_info_mut(&self.wallet_id)
+                .get_wallet_info_mut(&self.core.wallet_id)
                 .and_then(|info| info.tracked_asset_locks.get_mut(out_point))
             {
                 // Do not overwrite a concurrent lifecycle advance. Roll back
@@ -415,53 +265,25 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(cs)
     }
 
-    /// Advance the status of a tracked asset lock and optionally attach the proof.
-    ///
-    /// Returns an [`AssetLockChangeSet`] carrying a full snapshot of the
-    /// updated entry.
-    ///
-    /// [`Consumed`](AssetLockStatus::Consumed) is absorbing: a tombstone is
-    /// never overwritten, and the attempt fails as
-    /// [`PlatformWalletError::AssetLockAlreadyConsumed`]. A resume snapshots
-    /// the row and then suspends — on the transport, the send and the proof
-    /// wait — and an explicit funding flow can consume the very same lock in
-    /// that interval. Letting the stale resume land its `Broadcast` /
-    /// `InstantSendLocked` / `ChainLocked` afterwards would resurrect a
-    /// spent lock in memory, and the wallet would offer it for reuse until
-    /// the next restart or reconciliation put the tombstone back.
     pub(crate) async fn advance_asset_lock_status(
         &self,
         out_point: &OutPoint,
         new_status: AssetLockStatus,
         proof: Option<dpp::prelude::AssetLockProof>,
-    ) -> Result<AssetLockChangeSet, PlatformWalletError> {
+    ) -> WalletResult<AssetLockChangeSet> {
         self.advance_asset_lock_status_if(out_point, |_| true, new_status, proof)
             .await
             .map(|advanced| advanced.expect("an unconditional advance always applies"))
     }
 
-    /// [`advance_asset_lock_status`](Self::advance_asset_lock_status) gated
-    /// on the row's CURRENT status: the transition applies only when
-    /// `expected(&current)` holds, and returns `Ok(None)` — row untouched —
-    /// when it does not. `Consumed` stays absorbing regardless of the
-    /// predicate.
-    ///
-    /// For a transition whose evidence is bound to a particular prior state.
-    /// A `Built` → `Broadcast` advance records an attempt that was not
-    /// definitely rejected before dispatch. A row that a concurrent flow has
-    /// meanwhile carried to a proof-bearing status must not be regressed to;
-    /// the predicate is therefore "still `Built`".
     pub(crate) async fn advance_asset_lock_status_if(
         &self,
         out_point: &OutPoint,
         expected: impl FnOnce(&AssetLockStatus) -> bool,
         new_status: AssetLockStatus,
         proof: Option<dpp::prelude::AssetLockProof>,
-    ) -> Result<Option<AssetLockChangeSet>, PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
-        let info = wm
-            .get_wallet_info_mut(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+    ) -> WalletResult<Option<AssetLockChangeSet>> {
+        let mut info = self.core.write_info_by_id().await?;
         let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
             PlatformWalletError::AssetLockProofWait(format!(
                 "Asset lock {} is not tracked",
@@ -503,10 +325,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let mut cs = AssetLockChangeSet::default();
         cs.asset_locks.insert(*out_point, (&*entry).into());
         if entry.status != AssetLockStatus::Built {
-            // The status now excludes rejected-build cleanup on its own.
-            // Clear both active claims and sticky claims left by cancelled
-            // resumes; their eventual drops tolerate the absent entry.
-            self.resume_dispatch_claims
+            self.operations
+                .resume_dispatch_claims
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(out_point);
@@ -514,23 +334,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(Some(cs))
     }
 
-    /// [`advance_asset_lock_status_if`](Self::advance_asset_lock_status_if)
-    /// that also CLEARS the row's proof.
-    ///
-    /// The sibling treats `None` as "leave the proof alone", which every other
-    /// caller wants. Dropping a proof is its own intent — a row whose proof
-    /// Platform refused must not keep it, or the next resume replays it — so it
-    /// gets its own entry point rather than a flag on that one.
     pub(crate) async fn advance_asset_lock_status_clearing_proof_if(
         &self,
         out_point: &OutPoint,
         expected: impl FnOnce(&AssetLockStatus) -> bool,
         new_status: AssetLockStatus,
-    ) -> Result<Option<AssetLockChangeSet>, PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
-        let info = wm
-            .get_wallet_info_mut(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+    ) -> WalletResult<Option<AssetLockChangeSet>> {
+        let mut info = self.core.write_info_by_id().await?;
         let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
             PlatformWalletError::AssetLockProofWait(format!(
                 "Asset lock {} is not tracked",
@@ -559,13 +369,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(Some(cs))
     }
 
-    /// Whether a rejected submission needs its persisted Chain proof taken
-    /// off the row: the proof submitted was a ChainLock proof, and Platform
-    /// rejected it because the transaction is not in a block at or below its
-    /// height.
-    ///
-    /// An InstantSend submission is not this shape, and any other rejection
-    /// says nothing about the proof's height.
     pub(crate) fn rejected_chain_proof_needs_invalidation(
         submitted: &dpp::prelude::AssetLockProof,
         error: &dash_sdk::Error,
@@ -574,41 +377,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             && crate::error::is_asset_lock_proof_transaction_height_invalid(error)
     }
 
-    /// Take a rejected Chain proof off a `ChainLocked` or `RecoveredFromChain`
-    /// row and put the row on whatever the wallet's own record can still
-    /// support.
-    ///
-    /// Defence in depth: a looked-up height is only used once the SPV header
-    /// chain and the block's merkle root confirm the transaction, but Platform
-    /// judges the proof from its own Core view, which can disagree (a reorg, a
-    /// lagging node). The proof is persisted before it is submitted, so left in
-    /// place [`validate_or_upgrade_proof`](Self::validate_or_upgrade_proof)
-    /// would hand the same rejected proof back on every later resume.
-    ///
-    /// The replacement comes from the record, not from the caller: a
-    /// zero-timeout [`wait_for_proof`](Self::wait_for_proof) reads what local
-    /// finality supports right now.
-    ///
-    /// - an InstantSend proof — the row goes back to `InstantSendLocked` and
-    ///   the next resume runs the height lookup again;
-    /// - a *different* Chain proof — the row keeps `ChainLocked` with that one;
-    /// - the same proof, or none at all — the row drops to `Broadcast` with no
-    ///   proof, which is the arm that rebuilds a proof from scratch
-    ///   (`sync::recovery`'s `(Broadcast, None)`).
-    ///
-    /// A `RecoveredFromChain` row keeps its status, which says Platform-side
-    /// consumption is unknown: it takes a *different* Chain proof from the
-    /// record, or otherwise loses the proof, which sends the next resume
-    /// through its proof-less arm (the record, then the mined-height lookup).
-    ///
-    /// Best-effort by design: a row at any other status is left alone, and no
-    /// failure here is propagated — the caller still returns Platform's
-    /// rejection.
-    ///
-    /// Every funding flow that submits a ChainLock proof calls this on a
-    /// rejection: the proof may be one it upgraded and persisted itself
-    /// ([`upgrade_to_persisted_chain_lock_proof`](Self::upgrade_to_persisted_chain_lock_proof))
-    /// or one a resume loaded from the row.
     pub(crate) async fn invalidate_rejected_chain_proof(
         &self,
         out_point: &OutPoint,
@@ -620,8 +388,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
 
         let current = {
-            let wm = self.wallet_manager.read().await;
-            wm.get_wallet_info(&self.wallet_id)
+            let wm = self.core.wallet_manager.read().await;
+            wm.get_wallet_info(&self.core.wallet_id)
                 .and_then(|info| info.tracked_asset_locks.get(out_point))
                 .map(|lock| lock.status.clone())
         };
@@ -644,8 +412,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 ),
                 Some(proof @ dpp::prelude::AssetLockProof::Chain(_)),
             ) if proof != submitted => (current.clone(), current, Some(proof.clone())),
-            // The record offers nothing better than the proof Platform just
-            // refused, so drop the proof rather than keep replaying it.
             (Some(AssetLockStatus::ChainLocked), _) => (
                 AssetLockStatus::ChainLocked,
                 AssetLockStatus::Broadcast,
@@ -677,8 +443,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 )
                 .await
             }
-            // Nothing better to put there: the refused proof has to go, which
-            // the sibling above would not do.
             None => {
                 self.advance_asset_lock_status_clearing_proof_if(
                     out_point,

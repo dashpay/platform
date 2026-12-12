@@ -1,20 +1,4 @@
 //! DashPay profile models.
-//!
-//! Two structs:
-//!
-//! - [`DashPayProfile`] — the persisted/displayed profile. Stored on
-//!   [`ManagedIdentity`](crate::wallet::identity::ManagedIdentity),
-//!   emitted through [`IdentityEntry`](crate::changeset::IdentityEntry)
-//!   for round-trip via the persister. No raw avatar bytes — only
-//!   the computed hashes survive after document creation.
-//!
-//! - [`ProfileUpdate`] — input for
-//!   [`IdentityWallet::create_profile`](crate::wallet::identity::IdentityWallet)
-//!   / [`IdentityWallet::update_profile`](crate::wallet::identity::IdentityWallet).
-//!   Carries the user-provided fields plus raw avatar bytes
-//!   (pre-downloaded by the app layer). Platform-wallet computes
-//!   SHA-256 hash + DHash fingerprint from the bytes, includes them in
-//!   the document, then drops the bytes.
 
 use orchard::Address as OrchardRawAddress;
 use sha2::{Digest, Sha256};
@@ -43,8 +27,6 @@ pub struct DashPayProfile {
     /// Public message broadcast to contacts.
     pub public_message: Option<String>,
     /// Core P2PKH/P2SH storage address (type byte plus HASH160, 21 bytes).
-    /// The address defaults support map formats such as JSON. Positional
-    /// bincode records require the storage layer's versioned legacy decoder.
     #[cfg_attr(feature = "serde", serde(default))]
     pub core_payment_address: Option<Vec<u8>>,
     /// Platform P2PKH/P2SH storage address (21 bytes).
@@ -56,10 +38,6 @@ pub struct DashPayProfile {
 }
 
 /// Normalize profile data loaded from a host-owned persistence row.
-///
-/// Persistence adapters only marshal the row into this model; acceptance of
-/// payment-address bytes belongs to platform-wallet so restore policy cannot
-/// drift between FFI, JNI, Swift, and native callers.
 pub fn normalize_persisted_profile(mut profile: DashPayProfile) -> DashPayProfile {
     profile.avatar_url = profile
         .avatar_url
@@ -79,11 +57,10 @@ pub fn normalize_persisted_profile(mut profile: DashPayProfile) -> DashPayProfil
 /// A cached **contact** profile, keyed by the contact's identity id on the
 /// owning [`ManagedIdentity`](crate::wallet::identity::ManagedIdentity).
 ///
-/// Unlike the owner's own `dashpay_profile`, this cache is relationship-
-/// independent — it serves established contacts, pending incoming-request
-/// senders, and (later) ignored senders from one map. Holds **only the public
-/// profile fields** parsed from the on-chain `profile` document; it must never
-/// receive anything derived from the encrypted `contactInfo` path.
+/// Unlike the owner's own `dashpay_profile`, this cache is relationship- independent — it serves
+/// established contacts, pending incoming-request senders, and (later) ignored senders from one
+/// map. Holds **only the public profile fields** parsed from the on-chain `profile` document; it
+/// must never receive anything derived from the encrypted `contactInfo` path.
 ///
 /// `profile` distinguishes three states:
 /// - `Some(p)` — fetched and present;
@@ -100,9 +77,8 @@ pub struct ContactProfileEntry {
     pub checked_at_ms: u64,
 }
 
-/// Input for profile create/update operations. Only caller-provided
-/// fields — platform-wallet computes `avatar_hash` + `avatar_fingerprint`
-/// from `avatar_bytes` internally.
+/// Input for profile create/update operations. Only caller-provided fields — platform-wallet
+/// computes `avatar_hash` + `avatar_fingerprint` from `avatar_bytes` internally.
 #[derive(Debug, Clone, Default)]
 pub struct ProfileUpdate {
     /// Display name (max 25 chars per DIP-15).
@@ -112,9 +88,6 @@ pub struct ProfileUpdate {
     /// Avatar URL (HTTPS, max 2048 chars per DIP-15).
     pub avatar_url: Option<String>,
     /// Raw image bytes pre-downloaded by the app layer.
-    /// Platform-wallet computes SHA-256 hash + DHash fingerprint,
-    /// includes them in the document, then drops the bytes.
-    /// `None` = no avatar / remove avatar.
     pub avatar_bytes: Option<Vec<u8>>,
     /// Change to `corePaymentAddress` (21 bytes: type byte, then HASH160).
     pub core_payment_address: PaymentAddressUpdate,
@@ -124,11 +97,6 @@ pub struct ProfileUpdate {
     pub shielded_address: PaymentAddressUpdate,
 }
 
-/// The Orchard address `bytes` encode, if they are the raw 43 bytes of one.
-/// The one definition of a valid `shieldedAddress`: reading a profile and
-/// the shielded publication check both go through it. Independent of
-/// spending support, so a wallet without the `shielded` feature reads other
-/// identities' shielded addresses too.
 pub(crate) fn parse_shielded_address(bytes: &[u8]) -> Option<OrchardRawAddress> {
     let raw: [u8; 43] = bytes.try_into().ok()?;
     OrchardRawAddress::from_raw_address_bytes(&raw).into()
@@ -163,11 +131,10 @@ pub fn calculate_avatar_hash(image_bytes: &[u8]) -> [u8; 32] {
 /// 3. Compare each pixel with its right neighbor
 /// 4. Generate 64-bit hash from comparisons
 ///
-/// Compare fingerprints by Hamming distance, never by equality. The bit
-/// layout matches dashj, but the pixel pipeline differs (grayscale weighting,
-/// resize filter, 9x9 vs 9x8), so the same image hashed by another client
-/// gives a close fingerprint, not an identical one. A cross-client test that
-/// expects identical bytes is wrong by construction.
+/// Compare fingerprints by Hamming distance, never by equality. The bit layout matches dashj, but
+/// the pixel pipeline differs (grayscale weighting, resize filter, 9x9 vs 9x8), so the same image
+/// hashed by another client gives a close fingerprint, not an identical one. A cross-client test
+/// that expects identical bytes is wrong by construction.
 ///
 /// Returns `Err` if the bytes are not a valid image.
 pub fn calculate_dhash_fingerprint(image_bytes: &[u8]) -> Result<[u8; 8], String> {

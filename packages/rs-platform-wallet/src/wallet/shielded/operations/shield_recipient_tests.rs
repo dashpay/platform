@@ -1,0 +1,137 @@
+use super::*;
+use crate::wallet::shielded::keys::OrchardKeySet;
+use dashcore::Network;
+use key_wallet::PlatformP2PKHAddress;
+
+fn keyset(seed_byte: u8) -> OrchardKeySet {
+    OrchardKeySet::from_seed(&[seed_byte; 32], Network::Testnet, 0)
+        .expect("ZIP-32 derivation from a fixed seed should succeed")
+}
+
+#[test]
+fn should_route_payout_fees_and_activity_by_destination() {
+    let recipient = default_orchard_address(&keyset(42).viewing_keys()).unwrap();
+    let raw = recipient.to_raw_bytes();
+    let identity = Identifier::from([6; 32]);
+    let top_up = Payout::IdentityTopUp(identity);
+    assert_eq!(
+        top_up.terms(),
+        (
+            "identity top up from shielded pool",
+            ShieldedFeeKind::IdentityTopUp,
+            ShieldedActivityKind::IdentityTopUp {
+                identity_id: identity.to_buffer()
+            }
+        )
+    );
+    assert_eq!(top_up.counterparty(), identity.to_vec());
+    assert_eq!(top_up.memo(), [0; 36]);
+
+    let transfer = Payout::Transfer {
+        recipient,
+        memo: [7; 36],
+    };
+    assert_eq!(
+        transfer.terms(),
+        (
+            "transfer",
+            ShieldedFeeKind::Base,
+            ShieldedActivityKind::Sent
+        )
+    );
+    assert_eq!(transfer.counterparty(), raw);
+    assert_eq!(transfer.memo(), [7; 36]);
+
+    let address = PlatformAddress::P2pkh([5; 20]);
+    let unshield = Payout::Unshield(address);
+    assert_eq!(
+        unshield.terms(),
+        (
+            "unshield",
+            ShieldedFeeKind::Unshield,
+            ShieldedActivityKind::Unshield
+        )
+    );
+    assert_eq!(unshield.counterparty(), address.to_bytes());
+    assert_eq!(unshield.memo(), [0; 36]);
+
+    let address = PlatformP2PKHAddress::new([5; 20]).to_address(Network::Testnet);
+    let withdrawal = Payout::Withdrawal {
+        address: &address,
+        core_fee_per_byte: 2,
+    };
+    assert_eq!(
+        withdrawal.terms(),
+        (
+            "withdraw",
+            ShieldedFeeKind::Withdrawal,
+            ShieldedActivityKind::Withdrawal
+        )
+    );
+    assert_eq!(
+        withdrawal.counterparty(),
+        address.script_pubkey().to_bytes()
+    );
+    assert_eq!(withdrawal.memo(), [0; 36]);
+}
+
+#[test]
+fn no_recipient_resolves_to_the_default_address_as_shield_in() {
+    let keys = keyset(0x42).viewing_keys();
+
+    let resolved = resolve_shield_recipient(&keys, None).unwrap();
+
+    assert_eq!(
+        resolved.address.to_raw_bytes(),
+        keys.default_address.to_raw_address_bytes()
+    );
+    assert_eq!(resolved.counterparty, None);
+    assert_eq!(resolved.kind, ShieldedActivityKind::Shield);
+    assert_eq!(resolved.direction, ShieldedDirection::In);
+}
+
+#[test]
+fn external_recipient_resolves_as_sent_out_with_raw_counterparty() {
+    let keys = keyset(0x42).viewing_keys();
+    let external = keyset(0x24).viewing_keys().default_address;
+
+    let resolved = resolve_shield_recipient(&keys, Some(&external)).unwrap();
+
+    assert_eq!(
+        resolved.address.to_raw_bytes(),
+        external.to_raw_address_bytes()
+    );
+    assert_eq!(
+        resolved.counterparty,
+        Some(external.to_raw_address_bytes().to_vec())
+    );
+    assert_eq!(resolved.kind, ShieldedActivityKind::Sent);
+    assert_eq!(resolved.direction, ShieldedDirection::Out);
+}
+
+#[test]
+fn own_default_address_as_recipient_is_rejected() {
+    let keys = keyset(0x42).viewing_keys();
+    let own = keys.default_address;
+
+    let error = resolve_shield_recipient(&keys, Some(&own)).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("belongs to this shielded account"),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn own_diversified_address_as_recipient_is_rejected() {
+    let ks = keyset(0x42);
+    let diversified = ks.address_at(7);
+    let keys = ks.viewing_keys();
+    assert_ne!(
+        diversified.to_raw_address_bytes(),
+        keys.default_address.to_raw_address_bytes()
+    );
+
+    resolve_shield_recipient(&keys, Some(&diversified)).unwrap_err();
+}

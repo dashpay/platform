@@ -1,7 +1,4 @@
 //! Contact request between identities in DashPay
-//!
-//! This module provides the `ContactRequest` struct representing a one-way relationship
-//! between a sender identity and a recipient identity.
 
 use dpp::identity::TimestampMillis;
 use dpp::prelude::{CoreBlockHeight, Identifier};
@@ -71,10 +68,7 @@ impl ContactRequest {
     }
 
     /// Whether the request came as a private contact request (protocol
-    /// version 15) rather than a `contactRequest` document. A document always
-    /// carries its Platform-assigned `$createdAtCoreBlockHeight`, which
-    /// DashPay requires and no Core chain puts at 0; a private request's entry
-    /// carries none, so the wallet records it at 0.
+    /// version 15) rather than a `contactRequest` document.
     pub fn came_privately(&self) -> bool {
         self.core_height_created_at == 0
     }

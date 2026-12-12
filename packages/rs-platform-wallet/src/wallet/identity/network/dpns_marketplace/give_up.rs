@@ -1,18 +1,8 @@
 //! Giving up a DPNS name a wallet identity holds, from protocol version 15: a delete, which
 //! frees the name for anybody to register again, or a tombstone, which removes it and keeps
 //! anybody from registering it again.
-//!
-//! Which of the two the network accepts for a name is the protocol's rule (a contested name
-//! can only be tombstoned) and is read from the SDK, as is whether the network serves either
-//! yet ([`dash_sdk::Sdk::dpns_name_give_up_options`]). A host offers what
-//! [`IdentityWallet::dpns_name_give_up_choices`] reports and decides nothing of its own.
-//!
-//! The wallet forgets a name only once the network confirmed it gone: the identity's label
-//! and the name's marketplace row are removed after the delete or the tombstone is proved,
-//! never before, the label last. A give-up whose result was not confirmed, or whose
-//! bookkeeping the backend refused, leaves the label; the next marketplace sync pass then
-//! finds the name gone and removes the label and the row.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::documents::transitions::DocumentDeleteResult;
@@ -31,12 +21,11 @@ use dpp::ProtocolError;
 use crate::changeset::{DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry};
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
 
-use super::super::contact_requests::GatedSigner;
 use super::super::document::allowed_signing_security_levels;
+use super::super::gated_signer::GatedSigner;
 use super::super::usable_authentication_key_for_types;
 use super::{now_ms, DpnsDomainState, IdentityWallet, DPNS_DOCUMENT_TYPE};
 
-/// DPNS document type of a name given up for good, from DPNS v3.
 const DPNS_TOMBSTONE_DOCUMENT_TYPE: &str = "tombstone";
 
 /// The way the identity holding a DPNS name gives it up.
@@ -77,9 +66,7 @@ impl DpnsNameGiveUpChoices {
 /// A name given up, as the network confirmed it ([`IdentityWallet::give_up_dpns_name`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DpnsNameGivenUp {
-    /// The `domain` document checked before signing. A delete removed exactly this one. A
-    /// tombstone consumed the owner's domain of the name at execution, which is this one
-    /// unless the name was deleted and registered again in the moments between.
+    /// The `domain` document checked before signing.
     pub document_id: Identifier,
     /// Display label of the name given up.
     pub label: String,
@@ -110,11 +97,8 @@ impl DpnsNameGiveUpOutcome {
     }
 }
 
-/// Whether a host clears its main-name pick for an identity after the network confirmed that
-/// the identity gave up `given_up_name`: true exactly when `main_name` names the same DPNS
-/// name. Both may be a bare label (`"Alice"`) or a full name (`"alice.dash"`). They are
-/// compared by their DPNS normalized labels, so `"Alice"` and `"a11ce.DASH"` are one name. A
-/// pick whose label is empty (`""`, `".dash"`) names nothing.
+/// Whether a host clears its main-name pick for an identity after the network confirmed that the
+/// identity gave up `given_up_name`: true exactly when `main_name` names the same DPNS name.
 ///
 /// The pick is the host's own preference, not wallet state. Kept after a give-up, it would
 /// become the main name again, unseen, if the identity ever registered the deleted name anew.
@@ -138,28 +122,14 @@ pub(super) struct DpnsGiveUpTarget {
 
 /// Serializes DPNS marketplace mutations and sync reconciliation for one wallet, across its
 /// cloned handles, and remembers the give-ups that were sent but not confirmed.
-///
-/// A give-up whose result was not confirmed may still execute. Until a read shows the name
-/// gone (or held by another identity), no other give-up of it is signed: a tombstone sent
-/// after a pending delete could execute first and retire a name the user only meant to
-/// free, and even a second delete of the same document is a second paid transition. The
-/// record lives for the session (keeping it across a restart is #6072).
-///
-/// Each hold carries the attempt that took it. A read clears a hold only if it is the one
-/// the read saw when it started, so a read that began before a later give-up was signed
-/// can not clear that give-up's hold.
 #[derive(Debug, Default)]
 pub(crate) struct DpnsOperationGate {
     gate: tokio::sync::Mutex<()>,
-    /// The attempt holding each `(owner identity, normalized label)` given up but not
-    /// confirmed.
     unresolved_give_ups: std::sync::Mutex<BTreeMap<(Identifier, String), u64>>,
-    /// The last attempt number handed out; attempts start at 1.
     attempts: std::sync::atomic::AtomicU64,
 }
 
 impl DpnsOperationGate {
-    /// Hold the gate for one DPNS mutation or sync pass.
     pub(crate) async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.gate.lock().await
     }
@@ -170,7 +140,6 @@ impl DpnsOperationGate {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Hold `key` for a new attempt, which it returns.
     pub(super) fn hold(&self, key: (Identifier, String)) -> u64 {
         let attempt = self
             .attempts
@@ -180,13 +149,10 @@ impl DpnsOperationGate {
         attempt
     }
 
-    /// The attempt holding `key`, if any.
     pub(super) fn holder(&self, key: &(Identifier, String)) -> Option<u64> {
         self.unresolved().get(key).copied()
     }
 
-    /// Release `key` if `attempt` still holds it: by the attempt's own outcome, or by a
-    /// read that saw `attempt` holding it when it started.
     pub(super) fn release(&self, key: &(Identifier, String), attempt: Option<u64>) {
         let mut unresolved = self.unresolved();
         if attempt.is_some() && unresolved.get(key).copied() == attempt {
@@ -194,7 +160,6 @@ impl DpnsOperationGate {
         }
     }
 
-    /// Whether nothing is held.
     #[cfg(test)]
     pub(super) fn holds_nothing(&self) -> bool {
         self.unresolved().is_empty()
@@ -245,17 +210,11 @@ where
     }
 }
 
-/// Map a give-up's SDK error. A protocol version refusal stays the SDK's own error, so a
-/// host is told the network does not serve the feature yet rather than that the operation
-/// failed; a balance refusal, an unavailable signing key and an unconfirmed result stay
-/// typed too. Anything else is reported as the failed give-up of `name`.
 fn give_up_error(error: dash_sdk::Error, name: &str) -> PlatformWalletError {
     if matches!(error, dash_sdk::Error::ProtocolVersionNotActive { .. }) {
         return PlatformWalletError::Sdk(error);
     }
     promote_identity_insufficient_balance_or(error, |error| {
-        // A definite consensus verdict stays the SDK's error, so the FFI reports its code
-        // and kind (an unconfirmed result was kept typed above, whatever its cause says)
         if error.consensus_error().is_some() {
             PlatformWalletError::Sdk(error)
         } else {
@@ -266,8 +225,6 @@ fn give_up_error(error: dash_sdk::Error, name: &str) -> PlatformWalletError {
     })
 }
 
-/// The refusal of a give-up while an earlier one of the same name is unconfirmed: the SDK's
-/// unconfirmed outcome, so a host shows it as such (FFI code 20) and offers nothing more.
 fn earlier_give_up_unconfirmed(name: &str) -> PlatformWalletError {
     PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
         dash_sdk::Error::Generic(format!(
@@ -293,35 +250,27 @@ impl IdentityWallet {
         &self,
         owner_identity_id: &Identifier,
         name: &str,
-    ) -> Result<DpnsNameGiveUpChoices, PlatformWalletError> {
+    ) -> WalletResult<DpnsNameGiveUpChoices> {
         self.dpns_give_up_target(owner_identity_id, name)
             .await
             .map(|target| target.choices)
     }
 
-    /// [`Self::dpns_name_give_up_choices`], keeping the `domain` document it read.
-    ///
-    /// It also settles an unconfirmed give-up of the name ([`DpnsOperationGate`]): a read
-    /// showing the name not registered, or held by another identity, shows the earlier one
-    /// executed (or no longer matters), and the record is dropped. A read showing the name
-    /// still held by `owner_identity_id` proves nothing about it, so it is refused as
-    /// unconfirmed again.
     async fn dpns_give_up_target(
         &self,
         owner_identity_id: &Identifier,
         name: &str,
-    ) -> Result<DpnsGiveUpTarget, PlatformWalletError> {
-        // The label the SDK queries, its `.dash` stripped whatever its case, and the give-up
-        // holding it when this read starts: only that one may be settled by what it reads
+    ) -> WalletResult<DpnsGiveUpTarget> {
         let key = (*owner_identity_id, normalize_dpns_label(name));
-        let seen = self.dpns_operation_gate.holder(&key);
+        let seen = self.operations.dpns_operation_gate.holder(&key);
         let options = self
+            .core
             .sdk
             .dpns_name_give_up_options(name)
             .await
             .map_err(|error| give_up_error(error, name))?;
         let Some(options) = options else {
-            self.dpns_operation_gate.release(&key, seen);
+            self.operations.dpns_operation_gate.release(&key, seen);
             return Err(PlatformWalletError::DpnsNameNotFound {
                 name: name.to_string(),
             });
@@ -329,12 +278,12 @@ impl IdentityWallet {
         let state = DpnsDomainState::from_document(&options.domain)?;
         let owner_id = options.domain.owner_id();
         if owner_id != *owner_identity_id {
-            self.dpns_operation_gate.release(&key, seen);
+            self.operations.dpns_operation_gate.release(&key, seen);
             return Err(PlatformWalletError::InvalidParameter(format!(
                 "DPNS name {name:?} is owned by {owner_id}, not by {owner_identity_id}"
             )));
         }
-        if self.dpns_operation_gate.holder(&key).is_some() {
+        if self.operations.dpns_operation_gate.holder(&key).is_some() {
             return Err(earlier_give_up_unconfirmed(name));
         }
         Ok(DpnsGiveUpTarget {
@@ -354,29 +303,11 @@ impl IdentityWallet {
     /// caller showed its user, from [`Self::dpns_name_give_up_choices`].
     ///
     /// Before anything is signed the name is read again: the network must serve the feature
-    /// (protocol version 15, and an SDK not pinned below it), the name must be registered,
-    /// held by `owner_identity_id` and still be `expected_document_id` (a replacement
-    /// registration this read detects is refused before signing; see below for what a
-    /// tombstone consumes at execution), and the network must accept `method` for it (a
-    /// contested name can only be tombstoned). The signing key is selected on the owner, as
-    /// for the other DPNS writes.
-    ///
-    /// A delete is built for that very `domain` document, so the network refuses it once
-    /// the document is gone. A tombstone takes the owner's domain of the name at execution,
-    /// whichever it is: the contract finds it by owner and name. The reported `document_id`
-    /// is therefore the one checked before signing.
-    ///
-    /// The host signs through a signer gated on this wallet's generation: once a signature
-    /// returns the generation's lifecycle gate is held to the end of the call, so a wallet
-    /// removed (or re-created under its id) while the host signed sends nothing
-    /// ([`PlatformWalletError::WalletRemovedBeforeSend`]), and the bookkeeping after a
-    /// confirmed give-up touches only the generation that sent it.
-    ///
-    /// The wallet's stored state changes only once the network confirmed the name gone
-    /// ([`Self::forget_given_up_dpns_name`]), and the owner's balance is refreshed (a
-    /// give-up refunds what is left of the name's storage fee). On any error before that
-    /// nothing stored changes. A confirmed give-up is reported as such even when the backend
-    /// refuses the bookkeeping: broadcasting again would only be refused.
+    /// (protocol version 15, and an SDK not pinned below it), the name must be registered, held by
+    /// `owner_identity_id` and still be `expected_document_id` (a replacement registration this
+    /// read detects is refused before signing; see below for what a tombstone consumes at
+    /// execution), and the network must accept `method` for it (a contested name can only be
+    /// tombstoned). The signing key is selected on the owner, as for the other DPNS writes.
     pub async fn give_up_dpns_name<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -384,11 +315,11 @@ impl IdentityWallet {
         expected_document_id: &Identifier,
         method: DpnsNameGiveUpMethod,
         signer: &S,
-    ) -> Result<DpnsNameGivenUp, PlatformWalletError>
+    ) -> WalletResult<DpnsNameGivenUp>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let _operation = self.dpns_operation_gate.lock().await;
+        let _operation = self.operations.dpns_operation_gate.lock().await;
         let target = self.dpns_give_up_target(owner_identity_id, name).await?;
         if target.choices.document_id != *expected_document_id {
             return Err(PlatformWalletError::InvalidParameter(format!(
@@ -403,12 +334,8 @@ impl IdentityWallet {
                  name can only be tombstoned"
             )));
         }
-        // Both ways are signed by a key selected against the contract the network stores
-        // now, which the SDK fetches checked against the protocol version it proved (an
-        // ordinary fetch can take an older node's contract, which declares no tombstone).
-        // A tombstone consumes the owner's domain, so its key must also be allowed every type
-        // the contract lets a tombstone create consume.
         let current_contract = self
+            .core
             .sdk
             .fetch_current_dpns_contract()
             .await
@@ -438,22 +365,16 @@ impl IdentityWallet {
             )
             .await?;
 
-        // The give-up is held as unresolved from the moment the host's signature returns
-        // and the wallet is still current, the last step before the transition can leave
-        // the wallet ([`HoldWhenSigned`]): a call dropped before that (while the nonce is
-        // read or the host decides) holds nothing, and one dropped while it waits for the
-        // result keeps another give-up of the name from being signed. The SDK's own verdict
-        // on delivery decides the rest: a result it reports unconfirmed keeps the hold, any
-        // other failure releases it.
         let unresolved_key = (*owner_identity_id, target.state.normalized_label.clone());
         let gated = GatedSigner::new(signer, self);
-        // This attempt's number once it holds the name; 0 until then
         let attempt = std::sync::atomic::AtomicU64::new(0);
         let own_attempt =
             || Some(attempt.load(std::sync::atomic::Ordering::Relaxed)).filter(|n| *n != 0);
         let hold = || {
             attempt.store(
-                self.dpns_operation_gate.hold(unresolved_key.clone()),
+                self.operations
+                    .dpns_operation_gate
+                    .hold(unresolved_key.clone()),
                 std::sync::atomic::Ordering::Relaxed,
             );
         };
@@ -463,17 +384,21 @@ impl IdentityWallet {
         };
         let sent_error = |error: dash_sdk::Error| {
             if !error.is_state_transition_result_unconfirmed() || gated.removed() {
-                self.dpns_operation_gate
+                self.operations
+                    .dpns_operation_gate
                     .release(&unresolved_key, own_attempt());
             }
             if gated.removed() {
-                return PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id));
+                return PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                    self.core.wallet_id,
+                ));
             }
             give_up_error(error, name)
         };
         let outcome = match method {
             DpnsNameGiveUpMethod::Delete => {
                 let DocumentDeleteResult::Deleted(_) = self
+                    .core
                     .sdk
                     .delete_dpns_domain(target.domain.clone(), &signing_key, &held)
                     .await
@@ -482,6 +407,7 @@ impl IdentityWallet {
             }
             DpnsNameGiveUpMethod::Tombstone => {
                 let tombstone = self
+                    .core
                     .sdk
                     .tombstone_dpns_name(name, *owner_identity_id, signing_key, &held)
                     .await
@@ -491,10 +417,9 @@ impl IdentityWallet {
                 }
             }
         };
-        self.dpns_operation_gate
+        self.operations
+            .dpns_operation_gate
             .release(&unresolved_key, own_attempt());
-        // Still under the generation's lifecycle gate the signature took (`gated` lives to
-        // the end of this call): the generation that sent the give-up is the current one.
         self.forget_given_up_dpns_name(owner_identity_id, &target)
             .await;
         self.refresh_identity_after_trade(owner_identity_id, "name give-up")
@@ -507,29 +432,11 @@ impl IdentityWallet {
         })
     }
 
-    /// Drop a name the network confirmed gone from this wallet generation's stored state,
-    /// each step committed durably before its in-memory state goes:
-    ///
-    /// 1. the removal of the name's marketplace rows: the checked document's, and any other
-    ///    `Owned` row this identity holds for the same name (same normalized label under the
-    ///    same parent), such as a registration made again from another client;
-    /// 2. the removal of such rows durable storage still holds and memory does not (a wallet
-    ///    loaded cold), asked for one at a time until none is left;
-    /// 3. then the identity's snapshot without the name's label.
-    ///
-    /// The label is the trigger the marketplace sync pass classifies a departed name by, so
-    /// it is dropped last, and only when nothing else needs it: if a step fails, if durable
-    /// storage can not be read, or if the identity still owns the same label under another
-    /// parent (the label list carries no parent), the label stays. The next pass then finds
-    /// the name gone on Platform and finishes the removal through its departure path.
-    /// `Sold`/`Transferred` history is kept, and no step relies on the backend committing a
-    /// changeset atomically.
     pub(super) async fn forget_given_up_dpns_name(
         &self,
         owner_identity_id: &Identifier,
         target: &DpnsGiveUpTarget,
     ) {
-        /// How many rows of one name durable storage is asked for, one at a time.
         const STORED_ROW_LOOKUPS: usize = 8;
 
         let label = &target.state.normalized_label;
@@ -540,7 +447,7 @@ impl IdentityWallet {
                 && entry.normalized_parent_domain_name == *parent
                 && matches!(entry.status, DpnsNameSaleStatus::Owned)
         };
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
             return;
         };
@@ -563,9 +470,6 @@ impl IdentityWallet {
                  the label and a row of the name so the next marketplace sync removes both: \
                  {error:?}"
             );
-            // The departure path removes the row whose id it finds in memory: keep one for
-            // the checked document even on a wallet loaded cold, whose session map does not
-            // hold it, so the removal carries the id this give-up already knew
             info.dpns_name_states
                 .entry(target.choices.document_id)
                 .or_insert_with(|| {
@@ -579,9 +483,6 @@ impl IdentityWallet {
             info.dpns_name_states.remove(document_id);
         }
 
-        // Rows of the name only durable storage holds. Its lookup answers one row for the
-        // owner and label at a time, preferring an `Owned` one, so it is asked again after
-        // each removal until it reports no other `Owned` row of this name.
         let mut keep_label = true;
         for _ in 0..STORED_ROW_LOOKUPS {
             match self.persister.get_dpns_name_state(owner_identity_id, label) {
@@ -601,14 +502,12 @@ impl IdentityWallet {
                     }
                     removed.insert(entry.document_id);
                 }
-                // Another registration of the label (under another parent) still needs it
                 Ok(Some(entry))
                     if matches!(entry.status, DpnsNameSaleStatus::Owned)
                         && entry.normalized_parent_domain_name != *parent =>
                 {
                     break;
                 }
-                // Nothing else of this name is stored as owned
                 Ok(_) => {
                     keep_label = false;
                     break;
@@ -625,8 +524,6 @@ impl IdentityWallet {
                 }
             }
         }
-        // The label list carries no parent: a registration of the same label under another
-        // parent this identity still owns keeps it
         let other_parent_owned = info.dpns_name_states.values().any(|entry| {
             entry.wallet_identity_id == *owner_identity_id
                 && entry.normalized_label == *label
@@ -639,7 +536,7 @@ impl IdentityWallet {
 
         let Some(managed) = info
             .identity_manager
-            .wallet_identity_mut(&self.wallet_id, owner_identity_id)
+            .wallet_identity_mut(&self.core.wallet_id, owner_identity_id)
         else {
             return;
         };
@@ -661,19 +558,13 @@ impl IdentityWallet {
         }
     }
 
-    /// The signing key of a give-up acting on `document_type_names` of `contract`: an
-    /// AUTHENTICATION ECDSA key of `identity_id` at a security level every one of those
-    /// types accepts, whose contract bounds cover all of them
-    /// ([`usable_authentication_key_for_types`]). A key bound to one of the types alone is
-    /// skipped for a later key that covers both, rather than signing a transition the
-    /// network refuses.
     async fn select_give_up_signing_key(
         &self,
         identity_id: &Identifier,
         contract: &DataContract,
         document_type_names: &[&str],
         signer: &impl Signer<IdentityPublicKey>,
-    ) -> Result<IdentityPublicKey, PlatformWalletError> {
+    ) -> WalletResult<IdentityPublicKey> {
         let mut security_levels: Option<Vec<SecurityLevel>> = None;
         for document_type_name in document_type_names {
             let required = contract
@@ -695,10 +586,10 @@ impl IdentityWallet {
         }
         let security_levels = security_levels.unwrap_or_default();
         let identity = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm)?
                 .identity_manager
-                .wallet_identity(&self.wallet_id, identity_id)
+                .wallet_identity(&self.core.wallet_id, identity_id)
                 .map(|managed| managed.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
         };
@@ -708,7 +599,6 @@ impl IdentityWallet {
             contract.id(),
             document_type_names,
             &security_levels,
-            // Both ECDSA representations sign a document batch, as for DashPay profiles
             &[KeyType::ECDSA_SECP256K1, KeyType::ECDSA_HASH160],
         )?
         .cloned()

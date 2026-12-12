@@ -1,15 +1,8 @@
 //! An affected-state result that arrives after a spend was proved failed
 //! (dashpay/platform#6160).
-//!
-//! An identity top-up (type 22) and a private document create (type 29) get
-//! their result as a snapshot: the spend's nullifiers read spent, which does
-//! not say which transition spent them. While such a spend waits, the note
-//! scan can read another transition's action for one of its inputs and fail
-//! its row on that proof, or its anchor can be proven pruned. A snapshot that
-//! arrives afterwards must leave the row failed and report the spend as not
-//! executed. The notes it shows spent are marked spent either way.
 
 use super::*;
+use crate::test_support::fixtures;
 use crate::wallet::shielded::activity::ShieldedActivityEntry;
 use crate::wallet::shielded::store::InMemoryShieldedStore;
 use crate::wallet::shielded::sync::sync_notes_from_stream;
@@ -23,33 +16,25 @@ use tokio_util::sync::CancellationToken;
 type Store = Arc<RwLock<InMemoryShieldedStore>>;
 
 const WALLET: WalletId = [0x68; 32];
-/// The spend's activity row.
 const ROW: [u8; 32] = [0x77; 32];
 const ANCHOR: [u8; 32] = [0x52; 32];
 const TOP_UP: &str = "identity top up from shielded pool";
 
 fn subwallet() -> (SubwalletId, AccountViewingKeys) {
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     (SubwalletId::new(WALLET, 0), views)
 }
 
-/// The nullifier of the wallet's note `n`.
 fn nullifier(n: u8) -> [u8; 32] {
     [n; 32]
 }
 
-/// A commitment the tree accepts: a small value is a valid Pallas element.
 fn cmx(n: u8) -> [u8; 32] {
     let mut cmx = [0u8; 32];
     cmx[0] = n;
     cmx
 }
 
-/// A private document create whose bundle spends each of `inputs` in an
-/// action of its own and holds no padding action: the case in which another
-/// transition can spend every one of its nullifiers.
 fn payment(inputs: &[[u8; 32]]) -> StateTransition {
     let actions = (1u8..)
         .zip(inputs)
@@ -73,29 +58,18 @@ fn payment(inputs: &[[u8; 32]]) -> StateTransition {
         [9; 64],
         PlatformVersion::latest(),
     )
-    .expect("a type 29 transition")
+    .unwrap()
 }
 
 fn pending_row(inputs: &[[u8; 32]]) -> ShieldedActivityEntry {
     ShieldedActivityEntry {
-        id: ROW,
-        kind: ShieldedActivityKind::ShieldedSpend,
-        direction: ShieldedDirection::Out,
-        amount: 0,
         fee: Some(10),
-        counterparty: None,
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![[0x7C; 32]],
         spent_nullifiers: inputs.to_vec(),
+        ..fixtures::outgoing(ROW, ShieldedActivityKind::ShieldedSpend, 0)
     }
 }
 
-/// The store as a spend of `inputs` leaves it once it selected its notes and
-/// recorded its row: the notes reserved, the row pending.
 async fn reserved_spend(
     store: &Store,
     id: SubwalletId,
@@ -115,17 +89,13 @@ async fn reserved_spend(
         .collect();
     let mut locked = store.write().await;
     for note in &notes {
-        locked.save_note(id, note).expect("save the note");
+        locked.save_note(id, note).unwrap();
     }
-    locked
-        .save_activity(id, &pending_row(inputs))
-        .expect("save the row");
-    let reservation = mark_notes_pending(&mut *locked, store, id, &notes).expect("reserved");
+    locked.save_activity(id, &pending_row(inputs)).unwrap();
+    let reservation = mark_notes_pending(&mut *locked, store, id, &notes).unwrap();
     (notes, reservation)
 }
 
-/// A scan pass that reads the whole pool, one action: another transition's
-/// spend of the note with `nullifier`, creating a note of that transition's.
 async fn scan_a_competing_spend(
     store: &Store,
     subwallets: &[(SubwalletId, AccountViewingKeys)],
@@ -152,7 +122,7 @@ async fn scan_a_competing_spend(
         move |_, _| futures::stream::iter([Ok(pool)]),
     )
     .await
-    .expect("the pass succeeds");
+    .unwrap();
 }
 
 async fn row_status(store: &Store, id: SubwalletId) -> ShieldedActivityStatus {
@@ -160,8 +130,8 @@ async fn row_status(store: &Store, id: SubwalletId) -> ShieldedActivityStatus {
         .read()
         .await
         .get_activity_by_entry_id(id, &ROW)
-        .expect("read the row")
-        .expect("the row")
+        .unwrap()
+        .unwrap()
         .status
 }
 
@@ -170,7 +140,7 @@ async fn unspent(store: &Store, id: SubwalletId) -> Vec<[u8; 32]> {
         .read()
         .await
         .get_unspent_notes(id)
-        .expect("unspent notes")
+        .unwrap()
         .into_iter()
         .map(|note| note.nullifier)
         .collect();
@@ -178,10 +148,8 @@ async fn unspent(store: &Store, id: SubwalletId) -> Vec<[u8; 32]> {
     nullifiers
 }
 
-/// Whether every note of `inputs` is marked spent, which a note that is only
-/// reserved is not.
 async fn all_spent(store: &Store, id: SubwalletId, inputs: &[[u8; 32]]) -> bool {
-    let notes = store.read().await.get_all_notes(id).expect("notes");
+    let notes = store.read().await.get_all_notes(id).unwrap();
     inputs.iter().all(|nullifier| {
         notes
             .iter()
@@ -189,8 +157,6 @@ async fn all_spent(store: &Store, id: SubwalletId, inputs: &[[u8; 32]]) -> bool 
     })
 }
 
-/// The snapshot a node answers the result wait with: every nullifier of the
-/// spend reads spent.
 fn snapshot(inputs: &[[u8; 32]]) -> (StateTransitionProofResult, ResponseMetadata) {
     (
         StateTransitionProofResult::VerifiedShieldedNullifiers(
@@ -203,11 +169,6 @@ fn snapshot(inputs: &[[u8; 32]]) -> (StateTransitionProofResult, ResponseMetadat
     )
 }
 
-/// The race of #6160 through the private document flow: the payment is saved
-/// and broadcast, a scan pass reads the other device's spend of its first
-/// note while it waits and fails its row, and then its result arrives as a
-/// snapshot that shows both nullifiers spent. The row stays failed and the
-/// payment is reported as not executed.
 #[tokio::test]
 async fn should_keep_a_payment_failed_when_its_result_arrives_after_the_scan_proved_it_failed() {
     let store: Store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -235,50 +196,22 @@ async fn should_keep_a_payment_failed_when_its_result_arrives_after_the_scan_pro
         },
         |_| async {
             scan_a_competing_spend(&store, &subwallets, inputs[0]).await;
-            assert_eq!(
-                row_status(&store, id).await,
-                ShieldedActivityStatus::Failed,
-                "the scan proved the payment failed while it waited"
-            );
-            assert_eq!(
-                unspent(&store, id).await,
-                vec![inputs[1]],
-                "the scan freed the note the other spend did not take"
-            );
+            assert_eq!(row_status(&store, id).await, ShieldedActivityStatus::Failed);
+            assert_eq!(unspent(&store, id).await, vec![inputs[1]]);
             Ok(snapshot(&inputs))
         },
     )
     .await;
 
-    assert!(
-        matches!(
-            submitted,
-            Err(PlatformWalletError::ShieldedSpendNotExecuted { .. })
-        ),
-        "{submitted:?}"
+    std::assert_matches!(
+        submitted,
+        Err(PlatformWalletError::ShieldedSpendNotExecuted { .. })
     );
-    assert_eq!(
-        row_status(&store, id).await,
-        ShieldedActivityStatus::Failed,
-        "the late result does not confirm a payment proved failed"
-    );
-    assert!(
-        all_spent(&store, id, &inputs).await,
-        "the result proves every nullifier spent, whichever transition spent it"
-    );
-    assert!(store
-        .read()
-        .await
-        .pending_redrives(id)
-        .expect("records")
-        .is_empty());
+    assert_eq!(row_status(&store, id).await, ShieldedActivityStatus::Failed);
+    assert!(all_spent(&store, id, &inputs).await);
+    assert!(store.read().await.pending_redrives(id).unwrap().is_empty());
 }
 
-/// The settlement both spends share, for a top-up: a row that already reads
-/// failed, its notes released as the release of an expired spend leaves them,
-/// stays failed, and the snapshot still marks the notes spent. The release
-/// itself is driven in
-/// `coordinator::tests::should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_it`.
 #[tokio::test]
 async fn should_report_a_top_up_as_not_executed_when_its_row_already_reads_failed() {
     let store: Store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -308,19 +241,13 @@ async fn should_report_a_top_up_as_not_executed_when_its_row_already_reads_faile
     )
     .await;
 
-    assert!(
-        matches!(
+    std::assert_matches!(
             settled,
-            Err(PlatformWalletError::ShieldedSpendNotExecuted { operation }) if operation == TOP_UP
-        ),
-        "{settled:?}"
-    );
+            Err(PlatformWalletError::ShieldedSpendNotExecuted { operation }) if operation == TOP_UP);
     assert_eq!(row_status(&store, id).await, ShieldedActivityStatus::Failed);
     assert!(all_spent(&store, id, &inputs).await);
 }
 
-/// Nothing contradicts the snapshot: the spend is confirmed at once, without
-/// waiting for a scan, and its notes are spent.
 #[tokio::test]
 async fn should_confirm_a_top_up_at_once_when_nothing_proved_it_failed() {
     let store: Store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -339,7 +266,7 @@ async fn should_confirm_a_top_up_at_once_when_nothing_proved_it_failed() {
         TOP_UP,
     )
     .await
-    .expect("the top-up is confirmed");
+    .unwrap();
 
     assert_eq!(
         row_status(&store, id).await,

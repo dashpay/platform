@@ -1,0 +1,877 @@
+use super::*;
+use crate::test_support::empty_address_wallet as build_short_circuit_wallet;
+use dpp::address_funds::AddressWitness;
+use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+use dpp::state_transition::StateTransitionStructureValidation;
+use dpp::version::LATEST_PLATFORM_VERSION;
+use std::assert_matches;
+fn p2pkh(byte: u8) -> PlatformAddress {
+    PlatformAddress::P2pkh([byte; 20])
+}
+
+fn outputs_for(target: PlatformAddress, amount: Credits) -> BTreeMap<PlatformAddress, Credits> {
+    std::iter::once((target, amount)).collect()
+}
+
+fn assert_selection_validates(
+    selected: &BTreeMap<PlatformAddress, Credits>,
+    outputs: &BTreeMap<PlatformAddress, Credits>,
+    fee_strategy: Vec<AddressFundsFeeStrategyStep>,
+    platform_version: &PlatformVersion,
+) {
+    let inputs = selected
+        .iter()
+        .map(|(addr, amount)| (*addr, (0u32, *amount)))
+        .collect();
+    let input_witnesses = (0..selected.len())
+        .map(|_| AddressWitness::P2pkh {
+            signature: vec![0u8; 65].into(),
+        })
+        .collect();
+    let transition = AddressFundsTransferTransitionV0 {
+        inputs,
+        outputs: outputs.clone(),
+        fee_strategy,
+        user_fee_increase: 0,
+        input_witnesses,
+    };
+    let result = transition.validate_structure(platform_version);
+    assert!(
+        result.is_valid(),
+        "validate_structure rejected the selection: {:?}",
+        result.errors,
+    );
+}
+
+#[test]
+fn single_input_oversized_balance_trims_to_output_amount() {
+    let addr = p2pkh(0x11);
+    let target = p2pkh(0x22);
+    let outputs = outputs_for(target, 10_000_000);
+    let total_output = 10_000_000u64;
+    let candidates = vec![(addr, 100_000_000u64)];
+    let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
+    let pv = LATEST_PLATFORM_VERSION;
+
+    let selected =
+        select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
+            .unwrap();
+
+    assert_eq!(selected.get(&addr), Some(&10_000_000));
+    let input_sum: Credits = selected.values().sum();
+    assert_eq!(input_sum, outputs.values().copied().sum::<Credits>());
+
+    assert_selection_validates(&selected, &outputs, fee_strategy, pv);
+}
+
+#[test]
+fn descending_order_picks_single_largest_when_sufficient() {
+    let addr_small = p2pkh(0x01);
+    let addr_large = p2pkh(0xFE);
+    let target = p2pkh(0xCC);
+    let total_output = 30_000_000u64;
+    let outputs = outputs_for(target, total_output);
+    let candidates = vec![(addr_large, 100_000_000), (addr_small, 5_000_000)];
+    let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
+    let pv = LATEST_PLATFORM_VERSION;
+
+    let selected =
+        select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
+            .unwrap();
+
+    assert_eq!(selected.len(), 1);
+    assert_eq!(selected[&addr_large], total_output);
+
+    assert_selection_validates(&selected, &outputs, fee_strategy, pv);
+}
+
+#[test]
+fn pre_fix_buggy_selector_output_is_rejected_by_protocol_fee_deduction() {
+    use dpp::address_funds::fee_strategy::deduct_fee_from_inputs_and_outputs::deduct_fee_from_outputs_or_remaining_balance_of_inputs;
+    use dpp::prelude::AddressNonce;
+
+    let addr_a = p2pkh(0x01);
+    let addr_b = p2pkh(0x02);
+    let target = p2pkh(0xFF);
+    let total_output = 30_000_000u64;
+    let addr_a_balance = 20_000_000u64;
+    let addr_b_balance = 50_000_000u64;
+    let outputs = outputs_for(target, total_output);
+    let fee_strategy: AddressFundsFeeStrategy =
+        vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
+    let pv = LATEST_PLATFORM_VERSION;
+
+    let mut buggy_inputs_consumed: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+    buggy_inputs_consumed.insert(addr_a, 20_000_000);
+    buggy_inputs_consumed.insert(addr_b, 10_000_000);
+
+    let mut input_current_balances: BTreeMap<PlatformAddress, (AddressNonce, Credits)> =
+        BTreeMap::new();
+    input_current_balances.insert(addr_a, (0, addr_a_balance - 20_000_000));
+    input_current_balances.insert(addr_b, (0, addr_b_balance - 10_000_000));
+
+    let fee: Credits = 1_000_000;
+    let added_to_outputs: BTreeMap<PlatformAddress, Credits> = outputs.clone();
+
+    let result = deduct_fee_from_outputs_or_remaining_balance_of_inputs(
+        input_current_balances.clone(),
+        added_to_outputs,
+        &fee_strategy,
+        fee,
+        pv,
+    )
+    .unwrap();
+
+    assert!(!result.fee_fully_covered);
+    assert!(addr_b_balance - 10_000_000 >= fee);
+
+    let fixed = select_inputs_deduct_from_input(
+        vec![(addr_a, addr_a_balance), (addr_b, addr_b_balance)],
+        &outputs,
+        total_output,
+        &fee_strategy,
+        pv,
+    )
+    .unwrap();
+    assert_eq!(fixed.get(&addr_b), Some(&total_output));
+    assert!(!fixed.contains_key(&addr_a));
+    assert_selection_validates(&fixed, &outputs, fee_strategy, pv);
+}
+
+#[test]
+fn fee_headroom_violation_errors() {
+    let addr_tiny = p2pkh(0x01); // lex-smallest → fee target after the prefix grows
+    let addr_b = p2pkh(0xA0);
+    let target = p2pkh(0x99);
+    let pv = LATEST_PLATFORM_VERSION;
+
+    let total_output = 30_000_000u64;
+    let addr_b_balance = 35_000_000u64;
+    let addr_tiny_balance = 6_000_000u64;
+    let outputs = outputs_for(target, total_output);
+    let candidates = vec![(addr_tiny, addr_tiny_balance), (addr_b, addr_b_balance)];
+    let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
+
+    let err =
+        select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
+            .unwrap_err();
+    match err {
+        PlatformWalletError::AddressOperation(msg) => {
+            assert!(msg.contains("Cannot satisfy fee headroom"), "got {msg:?}");
+        }
+        other => panic!("expected AddressOperation, got {other:?}"),
+    }
+}
+
+#[test]
+fn non_fee_target_below_min_input_redistributes() {
+    let addr_x = p2pkh(0x01); // lex-smallest → fee target
+    let addr_y = p2pkh(0x02); // sub-min peer; folds into fee target
+    let addr_z = p2pkh(0x03); // large peer; absorbs the bulk
+    let target = p2pkh(0x99);
+    let pv = LATEST_PLATFORM_VERSION;
+    let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
+
+    let total_output = 4_000_000u64;
+    let addr_x_balance = 10_000_000u64;
+    let addr_y_balance = 80_000u64; // below min_input_amount (100_000)
+    let addr_z_balance = 2_000_000u64;
+    let outputs = outputs_for(target, total_output);
+    let candidates = vec![
+        (addr_x, addr_x_balance),
+        (addr_y, addr_y_balance),
+        (addr_z, addr_z_balance),
+    ];
+    let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
+
+    let selected =
+        select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
+            .unwrap();
+
+    for (addr, amount) in selected.iter() {
+        assert!(*amount >= min_input, "{addr} consumes {amount}");
+    }
+    assert!(!selected.contains_key(&addr_y));
+    let input_sum: Credits = selected.values().sum();
+    assert_eq!(input_sum, total_output);
+
+    assert_selection_validates(&selected, &outputs, fee_strategy, pv);
+}
+
+#[test]
+fn fee_recompute_after_residue_fold_succeeds() {
+    let addr_x = p2pkh(0x01); // lex-smallest → fee target
+    let addr_y = p2pkh(0x02); // sub-min residue, folds away
+    let addr_z = p2pkh(0x03); // peer
+    let target = p2pkh(0x99);
+    let pv = LATEST_PLATFORM_VERSION;
+    let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
+
+    let total_output = 4_000_000u64;
+    let candidates = vec![
+        (addr_x, 10_000_000u64),
+        (addr_y, 80_000u64), // < min_input → folds into fee target
+        (addr_z, 2_000_000u64),
+    ];
+    let outputs = outputs_for(target, total_output);
+    let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
+
+    let selected =
+        select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
+            .unwrap();
+
+    assert_eq!(selected.len(), 2);
+    assert!(!selected.contains_key(&addr_y));
+    for (addr, amount) in &selected {
+        assert!(*amount >= min_input, "{addr} consumes {amount}");
+    }
+    assert_eq!(selected.values().copied().sum::<Credits>(), total_output);
+    assert_selection_validates(&selected, &outputs, fee_strategy, pv);
+}
+
+#[test]
+fn auto_select_inputs_excludes_output_addresses() {
+    let pv = LATEST_PLATFORM_VERSION;
+    let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
+
+    let addr_a = p2pkh(0xA1);
+    let addr_b = p2pkh(0xB2);
+    let outputs = outputs_for(addr_a, min_input);
+
+    let address_balances = vec![(addr_a, min_input * 3), (addr_b, min_input / 2)];
+    let candidates = build_auto_select_candidates(address_balances.clone(), &outputs, min_input);
+    assert!(candidates.is_empty(), "got {candidates:?}");
+
+    let no_outputs = BTreeMap::new();
+    let with_self_spend = build_auto_select_candidates(address_balances, &no_outputs, min_input);
+    assert_eq!(with_self_spend, vec![(addr_a, min_input * 3)]);
+}
+
+#[test]
+fn no_candidates_errors() {
+    let target = p2pkh(0x55);
+    let outputs = outputs_for(target, 1_000_000);
+    let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
+    let pv = LATEST_PLATFORM_VERSION;
+
+    let err = select_inputs_deduct_from_input(Vec::new(), &outputs, 1_000_000, &fee_strategy, pv)
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::AddressOperation(_));
+}
+
+#[test]
+fn auto_select_more_than_max_inputs_cant_fund() {
+    let pv = LATEST_PLATFORM_VERSION;
+    let max_inputs = pv.dpp.state_transitions.max_address_inputs as usize;
+
+    let mut selected: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+    for i in 0..=max_inputs {
+        selected.insert(p2pkh(i as u8), 1_000_000u64);
+    }
+    assert_eq!(selected.len(), max_inputs + 1);
+
+    let err = enforce_max_address_inputs(&selected, pv).unwrap_err();
+    match err {
+        PlatformWalletError::AddressOperation(msg) => assert!(
+            msg.contains("at most") && msg.contains("inputs"),
+            "expected a too-many-inputs message, got: {msg}"
+        ),
+        other => panic!("expected AddressOperation too-many-inputs, got {other:?}"),
+    }
+
+    let mut at_cap: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+    for i in 0..max_inputs {
+        at_cap.insert(p2pkh(i as u8), 1_000_000u64);
+    }
+    assert_eq!(at_cap.len(), max_inputs);
+    enforce_max_address_inputs(&at_cap, pv).unwrap();
+}
+
+#[test]
+fn total_output_below_min_input_amount_errors() {
+    let addr = p2pkh(0x10);
+    let target = p2pkh(0x90);
+    let pv = LATEST_PLATFORM_VERSION;
+    let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
+    let total_output = min_input - 1;
+    let outputs = outputs_for(target, total_output);
+    let candidates = vec![(addr, 100_000_000)];
+    let fee_strategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(0)];
+
+    let err =
+        select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
+            .unwrap_err();
+    match err {
+        PlatformWalletError::AddressOperation(msg) => {
+            assert!(
+                msg.contains("below the protocol minimum input amount"),
+                "{msg:?}"
+            );
+        }
+        other => panic!("expected AddressOperation, got {other:?}"),
+    }
+}
+
+#[test]
+fn reduce_output_happy_path_single_input() {
+    let addr = p2pkh(0x11);
+    let target = p2pkh(0x22);
+    let total_output = 10_000_000u64;
+    let outputs = outputs_for(target, total_output);
+    let candidates = vec![(addr, 100_000_000u64)];
+    let fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
+    let pv = LATEST_PLATFORM_VERSION;
+
+    let selected =
+        select_inputs_reduce_output(candidates, &outputs, total_output, &fee_strategy, pv).unwrap();
+
+    assert_eq!(selected.get(&addr), Some(&total_output));
+    let input_sum: Credits = selected.values().sum();
+    assert_eq!(input_sum, total_output);
+
+    assert_selection_validates(&selected, &outputs, fee_strategy, pv);
+}
+
+#[test]
+fn detect_no_selectable_inputs_classifies_failure_shape() {
+    let pv = LATEST_PLATFORM_VERSION;
+    let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
+
+    let addr_out = p2pkh(0xC3);
+    let addr_dust = p2pkh(0xD4);
+    let outputs = outputs_for(addr_out, min_input);
+
+    let collision_only = [(addr_out, min_input * 5)];
+    match detect_no_selectable_inputs(collision_only.iter().copied(), &outputs, min_input).unwrap()
+    {
+        PlatformWalletError::OnlyOutputAddressesFunded {
+            funded_outputs,
+            sub_min_count,
+            sub_min_aggregate,
+            min_input_amount,
+        } => {
+            assert_eq!(funded_outputs, vec![addr_out]);
+            assert_eq!(sub_min_count, 0);
+            assert_eq!(sub_min_aggregate, 0);
+            assert_eq!(min_input_amount, min_input);
+        }
+        other => panic!("expected OnlyOutputAddressesFunded, got {other:?}"),
+    }
+
+    let no_outputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+    let dust_only = [(addr_dust, min_input / 3)];
+    match detect_no_selectable_inputs(dust_only.iter().copied(), &no_outputs, min_input).unwrap() {
+        PlatformWalletError::OnlyDustInputs {
+            sub_min_count,
+            sub_min_aggregate,
+            min_input_amount,
+        } => {
+            assert_eq!(sub_min_count, 1);
+            assert_eq!(sub_min_aggregate, min_input / 3);
+            assert_eq!(min_input_amount, min_input);
+        }
+        other => panic!("expected OnlyDustInputs, got {other:?}"),
+    }
+
+    let both = [(addr_out, min_input * 5), (addr_dust, min_input / 3)];
+    match detect_no_selectable_inputs(both.iter().copied(), &outputs, min_input).unwrap() {
+        PlatformWalletError::OnlyOutputAddressesFunded {
+            funded_outputs,
+            sub_min_count,
+            sub_min_aggregate,
+            ..
+        } => {
+            assert_eq!(funded_outputs, vec![addr_out]);
+            assert_eq!(sub_min_count, 1);
+            assert_eq!(sub_min_aggregate, min_input / 3);
+        }
+        other => panic!("expected OnlyOutputAddressesFunded, got {other:?}"),
+    }
+
+    let no_funds = [(addr_out, 0u64), (addr_dust, 0u64)];
+    assert!(detect_no_selectable_inputs(no_funds.iter().copied(), &outputs, min_input).is_none());
+}
+
+#[test]
+fn augment_outputs_with_change_adds_residual_output() {
+    let user_target = p2pkh(0x22);
+    let change_addr = p2pkh(0x33);
+    let user_outputs = outputs_for(user_target, 5_000_000);
+    let pv = LATEST_PLATFORM_VERSION;
+    let outputs = augment_outputs_with_change(user_outputs, change_addr, 60_000_000, pv).unwrap();
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(outputs.get(&user_target), Some(&5_000_000));
+    assert_eq!(outputs.get(&change_addr), Some(&55_000_000));
+    let output_sum: Credits = outputs.values().sum();
+    assert_eq!(output_sum, 60_000_000);
+}
+
+#[test]
+fn augment_outputs_with_change_rejects_duplicate_address() {
+    let target = p2pkh(0x44);
+    let user_outputs = outputs_for(target, 5_000_000);
+    let pv = LATEST_PLATFORM_VERSION;
+    let err = augment_outputs_with_change(user_outputs, target, 60_000_000, pv)
+        .expect_err("change_addr equal to user output must be rejected");
+    match err {
+        PlatformWalletError::AddressOperation(msg) => {
+            assert!(
+                msg.contains("already appears in user_outputs"),
+                "unexpected message: {msg}"
+            );
+        }
+        other => panic!("expected AddressOperation, got {other:?}"),
+    }
+}
+
+#[test]
+fn augment_outputs_with_change_rejects_no_surplus() {
+    let target = p2pkh(0x55);
+    let change_addr = p2pkh(0x66);
+    let user_outputs = outputs_for(target, 60_000_000);
+    let pv = LATEST_PLATFORM_VERSION;
+    let err = augment_outputs_with_change(user_outputs, change_addr, 60_000_000, pv)
+        .expect_err("equal sums must be rejected: nothing to route as change");
+    match err {
+        PlatformWalletError::AddressOperation(msg) => {
+            assert!(msg.contains("no surplus"), "unexpected message: {msg}");
+        }
+        other => panic!("expected AddressOperation, got {other:?}"),
+    }
+}
+
+#[test]
+fn augment_outputs_with_change_rejects_sub_minimum_residual() {
+    let target = p2pkh(0x77);
+    let change_addr = p2pkh(0x88);
+    let pv = LATEST_PLATFORM_VERSION;
+    let min_output = pv.dpp.state_transitions.address_funds.min_output_amount;
+    let residual = min_output - 1;
+    let user_output_amount = 5_000_000u64;
+    let user_outputs = outputs_for(target, user_output_amount);
+    let input_sum = user_output_amount + residual;
+
+    let err = augment_outputs_with_change(user_outputs, change_addr, input_sum, pv).unwrap_err();
+    match err {
+        PlatformWalletError::ChangeBelowMinimumOutput {
+            change_amount,
+            min_output_amount,
+        } => {
+            assert_eq!(change_amount, residual);
+            assert_eq!(min_output_amount, min_output);
+        }
+        other => panic!("expected ChangeBelowMinimumOutput, got {other:?}"),
+    }
+}
+
+#[test]
+fn validate_change_address_rejects_both_collision_shapes() {
+    let target = p2pkh(0xAA);
+    let input = p2pkh(0xBB);
+    let other = p2pkh(0xCC);
+    let user_outputs = outputs_for(target, 5_000_000);
+    let input_keys = std::iter::once(&input);
+
+    let err = validate_change_address(&target, &user_outputs, input_keys.clone()).unwrap_err();
+    match err {
+        PlatformWalletError::AddressOperation(msg) => {
+            assert!(msg.contains("already appears in user_outputs"), "{msg}");
+        }
+        other => panic!("expected AddressOperation, got {other:?}"),
+    }
+
+    let err = validate_change_address(&input, &user_outputs, input_keys.clone()).unwrap_err();
+    match err {
+        PlatformWalletError::AddressOperation(msg) => {
+            assert!(msg.contains("also appears in the input map"), "{msg}");
+        }
+        other => panic!("expected AddressOperation, got {other:?}"),
+    }
+
+    validate_change_address(&other, &user_outputs, input_keys).unwrap();
+}
+
+#[test]
+fn reduce_output_phase3_donor_lift_success() {
+    let addr_a = p2pkh(0xA1); // larger balance → donor
+    let addr_b = p2pkh(0xB2); // smaller balance → last (gets trimmed)
+    let target = p2pkh(0x99);
+    let pv = LATEST_PLATFORM_VERSION;
+    let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
+
+    let addr_a_balance = 109_000_000u64;
+    let addr_b_balance = min_input; // exactly min_input
+    let total_output = addr_a_balance + min_input - 90_000;
+    let outputs = outputs_for(target, total_output);
+    let candidates = vec![(addr_a, addr_a_balance), (addr_b, addr_b_balance)];
+    let fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
+
+    let selected =
+        select_inputs_reduce_output(candidates, &outputs, total_output, &fee_strategy, pv).unwrap();
+
+    let consumed_a = selected[&addr_a];
+    let consumed_b = selected[&addr_b];
+    assert_eq!(consumed_b, min_input);
+    assert_eq!(consumed_a, addr_a_balance - 90_000);
+    let input_sum: Credits = selected.values().sum();
+    assert_eq!(input_sum, total_output);
+
+    assert_selection_validates(&selected, &outputs, fee_strategy, pv);
+}
+
+#[test]
+fn reduce_output_phase3_redistribution_fails_when_no_donor() {
+    let addr_a = p2pkh(0x01); // donor candidate (only peer); exactly min_input → no headroom
+    let addr_b = p2pkh(0x02); // last entry, gets trimmed below min_input
+    let target = p2pkh(0x99);
+    let pv = LATEST_PLATFORM_VERSION;
+    let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
+
+    let addr_a_balance = min_input;
+    let addr_b_balance = min_input;
+    let total_output = min_input + (min_input / 10); // 110_000: requires both inputs
+    let outputs = outputs_for(target, total_output);
+    let candidates = vec![(addr_a, addr_a_balance), (addr_b, addr_b_balance)];
+    let fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
+
+    let err = select_inputs_reduce_output(candidates, &outputs, total_output, &fee_strategy, pv)
+        .unwrap_err();
+    match err {
+        PlatformWalletError::AddressOperation(msg) => {
+            assert!(
+                msg.contains("Cannot satisfy per-input minimum"),
+                "unexpected message: {msg}"
+            );
+        }
+        other => panic!("expected AddressOperation, got {other:?}"),
+    }
+}
+
+#[test]
+fn reduce_output_phase1_insufficient_aggregate_balance() {
+    let addr_a = p2pkh(0x01);
+    let addr_b = p2pkh(0x02);
+    let target = p2pkh(0x99);
+    let pv = LATEST_PLATFORM_VERSION;
+    let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
+
+    let candidates = vec![(addr_a, min_input), (addr_b, min_input)];
+    let total_output = min_input * 3; // > Σ balances (= 2 * min_input)
+    let outputs = outputs_for(target, total_output);
+    let fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
+
+    let err = select_inputs_reduce_output(candidates, &outputs, total_output, &fee_strategy, pv)
+        .unwrap_err();
+    match err {
+        PlatformWalletError::AddressOperation(msg) => {
+            assert!(
+                msg.contains("Insufficient balance"),
+                "unexpected message: {msg}"
+            );
+        }
+        other => panic!("expected AddressOperation, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn transfer_with_change_address_rejects_auto_selection() {
+    let wallet = build_short_circuit_wallet();
+    let signer = NullSigner;
+    let target = p2pkh(0x77);
+    let outputs: BTreeMap<PlatformAddress, Credits> = outputs_for(target, 10_000_000);
+    let change_addr = p2pkh(0x88);
+    let fee_strategy = FeeStrategyByAddress::reduce_output(target);
+
+    let err = wallet
+        .transfer_with_change_address(
+            0,
+            InputSelection::Auto,
+            outputs,
+            Some(change_addr),
+            fee_strategy,
+            None,
+            &signer,
+        )
+        .await
+        .expect_err("Auto + Some(change_addr) must error");
+    match err {
+        PlatformWalletError::AddressOperation(msg) => {
+            assert!(
+                msg.contains("InputSelection::Explicit"),
+                "unexpected message: {msg}"
+            );
+        }
+        other => panic!("expected AddressOperation, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn transfer_with_change_address_accepts_btreemap_outputs() {
+    let wallet = build_short_circuit_wallet();
+    let signer = NullSigner;
+    let target = p2pkh(0x77);
+    let outputs: BTreeMap<PlatformAddress, Credits> = outputs_for(target, 10_000_000);
+    let change_addr = p2pkh(0x88);
+    let fee_strategy = FeeStrategyByAddress::reduce_output(target);
+
+    let err = wallet
+        .transfer_with_change_address(
+            0,
+            InputSelection::Auto,
+            outputs,
+            Some(change_addr),
+            fee_strategy,
+            None,
+            &signer,
+        )
+        .await
+        .expect_err("Auto + Some(change_addr) must error");
+    assert_matches!(err, PlatformWalletError::AddressOperation(_));
+}
+
+/// Signer used only by tests that exercise paths which short-circuit
+/// before any signing happens. Never produces a signature.
+#[derive(Debug)]
+pub(super) struct NullSigner;
+
+#[async_trait::async_trait]
+impl dpp::identity::signer::Signer<PlatformAddress> for NullSigner {
+    async fn sign(
+        &self,
+        _key: &PlatformAddress,
+        _data: &[u8],
+    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+        unreachable!("NullSigner used by a test path that should short-circuit before signing")
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _key: &PlatformAddress,
+        _data: &[u8],
+    ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
+        unreachable!("NullSigner used by a test path that should short-circuit before signing")
+    }
+
+    fn can_sign_with(&self, _key: &PlatformAddress) -> bool {
+        false
+    }
+}
+
+fn three_output_map(addrs: [PlatformAddress; 3]) -> BTreeMap<PlatformAddress, Credits> {
+    let mut m = BTreeMap::new();
+    m.insert(addrs[0], 100);
+    m.insert(addrs[1], 200);
+    m.insert(addrs[2], 300);
+    m
+}
+
+fn three_input_map(addrs: [PlatformAddress; 3]) -> BTreeMap<PlatformAddress, Credits> {
+    let mut m = BTreeMap::new();
+    m.insert(addrs[0], 10);
+    m.insert(addrs[1], 20);
+    m.insert(addrs[2], 30);
+    m
+}
+
+#[test]
+fn reduce_output_resolves_smallest_to_index_zero() {
+    let a = p2pkh(0x01);
+    let b = p2pkh(0x02);
+    let c = p2pkh(0x03);
+    let outputs = three_output_map([a, b, c]);
+    let inputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+
+    let indexed = FeeStrategyByAddress::reduce_output(a)
+        .to_indexed(&inputs, &outputs)
+        .unwrap();
+    assert_eq!(indexed, vec![AddressFundsFeeStrategyStep::ReduceOutput(0)]);
+}
+
+#[test]
+fn reduce_output_resolves_middle_to_correct_index() {
+    let a = p2pkh(0x01);
+    let b = p2pkh(0x02);
+    let c = p2pkh(0x03);
+    let outputs = three_output_map([a, b, c]);
+    let inputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+
+    let indexed = FeeStrategyByAddress::reduce_output(b)
+        .to_indexed(&inputs, &outputs)
+        .unwrap();
+    assert_eq!(indexed, vec![AddressFundsFeeStrategyStep::ReduceOutput(1)]);
+}
+
+#[test]
+fn reduce_output_resolves_largest_to_last_index() {
+    let a = p2pkh(0x01);
+    let b = p2pkh(0x02);
+    let c = p2pkh(0x03);
+    let outputs = three_output_map([a, b, c]);
+    let inputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+
+    let indexed = FeeStrategyByAddress::reduce_output(c)
+        .to_indexed(&inputs, &outputs)
+        .unwrap();
+    assert_eq!(indexed, vec![AddressFundsFeeStrategyStep::ReduceOutput(2)]);
+}
+
+#[test]
+fn deduct_from_input_resolves_at_each_position() {
+    let a = p2pkh(0x10);
+    let b = p2pkh(0x20);
+    let c = p2pkh(0x30);
+    let inputs = three_input_map([a, b, c]);
+    let outputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+
+    let cases = [(a, 0u16), (b, 1u16), (c, 2u16)];
+    for (addr, expected) in cases {
+        let indexed = FeeStrategyByAddress::deduct_from_input(addr)
+            .to_indexed(&inputs, &outputs)
+            .unwrap();
+        assert_eq!(
+            indexed,
+            vec![AddressFundsFeeStrategyStep::DeductFromInput(expected)]
+        );
+    }
+}
+
+#[test]
+fn multi_step_resolves_each_independently() {
+    let in_a = p2pkh(0x10);
+    let in_b = p2pkh(0x20);
+    let out_a = p2pkh(0x40);
+    let out_b = p2pkh(0x50);
+    let inputs = {
+        let mut m = BTreeMap::new();
+        m.insert(in_a, 10u64);
+        m.insert(in_b, 20u64);
+        m
+    };
+    let outputs = {
+        let mut m = BTreeMap::new();
+        m.insert(out_a, 100u64);
+        m.insert(out_b, 200u64);
+        m
+    };
+
+    let strategy = FeeStrategyByAddress(vec![
+        FeeStrategyStepByAddress::DeductFromInputAddress(in_b),
+        FeeStrategyStepByAddress::ReduceOutputAddress(out_b),
+    ]);
+    let indexed = strategy.to_indexed(&inputs, &outputs).unwrap();
+    assert_eq!(
+        indexed,
+        vec![
+            AddressFundsFeeStrategyStep::DeductFromInput(1),
+            AddressFundsFeeStrategyStep::ReduceOutput(1),
+        ]
+    );
+}
+
+#[test]
+fn unknown_input_address_yields_input_not_found() {
+    let known = p2pkh(0x10);
+    let unknown = p2pkh(0xFF);
+    let mut inputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+    inputs.insert(known, 10);
+    let outputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+
+    let err = FeeStrategyByAddress::deduct_from_input(unknown)
+        .to_indexed(&inputs, &outputs)
+        .unwrap_err();
+    assert_matches!(
+        err,
+        FeeStrategyResolveError::InputAddressNotFound(addr) if addr == unknown);
+}
+
+#[test]
+fn unknown_output_address_yields_output_not_found() {
+    let known = p2pkh(0x40);
+    let unknown = p2pkh(0xFF);
+    let inputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+    let mut outputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+    outputs.insert(known, 100);
+
+    let err = FeeStrategyByAddress::reduce_output(unknown)
+        .to_indexed(&inputs, &outputs)
+        .unwrap_err();
+    assert_matches!(
+        err,
+        FeeStrategyResolveError::OutputAddressNotFound(addr) if addr == unknown);
+}
+
+#[test]
+fn reduce_output_handles_non_zero_index_shift_after_augmentation() {
+    let change = p2pkh(0x01);
+    let user_a = p2pkh(0x02);
+    let user_b = p2pkh(0x03);
+
+    let mut final_outputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+    final_outputs.insert(change, 50);
+    final_outputs.insert(user_a, 100);
+    final_outputs.insert(user_b, 200);
+
+    let inputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+
+    let indexed = FeeStrategyByAddress::reduce_output(user_b)
+        .to_indexed(&inputs, &final_outputs)
+        .unwrap();
+    assert_eq!(indexed, vec![AddressFundsFeeStrategyStep::ReduceOutput(2)]);
+}
+
+#[test]
+fn reduce_output_targeting_lex_smallest_change_address_is_allowed() {
+    let change = p2pkh(0x01);
+    let user_a = p2pkh(0x02);
+    let user_b = p2pkh(0x03);
+
+    let mut final_outputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+    final_outputs.insert(change, 50);
+    final_outputs.insert(user_a, 100);
+    final_outputs.insert(user_b, 200);
+
+    let inputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+
+    let indexed = FeeStrategyByAddress::reduce_output(change)
+        .to_indexed(&inputs, &final_outputs)
+        .unwrap();
+    assert_eq!(indexed, vec![AddressFundsFeeStrategyStep::ReduceOutput(0)]);
+}
+
+#[tokio::test]
+async fn transfer_with_change_address_rejects_sub_fee_reduce_output_target() {
+    let wallet = build_short_circuit_wallet();
+    let signer = NullSigner;
+    let target = p2pkh(0x77);
+    let input_addr = p2pkh(0x11);
+    let outputs = outputs_for(target, 100_000);
+    let mut inputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
+    inputs.insert(input_addr, 100_000);
+    let fee_strategy = FeeStrategyByAddress::reduce_output(target);
+
+    let err = wallet
+        .transfer_with_change_address(
+            0,
+            InputSelection::Explicit(inputs),
+            outputs,
+            None,
+            fee_strategy,
+            None,
+            &signer,
+        )
+        .await
+        .unwrap_err();
+    match err {
+        PlatformWalletError::AddressOperation(msg) => {
+            assert!(
+                msg.contains("cannot absorb estimated fee"),
+                "unexpected message: {msg}"
+            );
+            assert!(
+                msg.contains("ReduceOutput target at index"),
+                "unexpected message: {msg}"
+            );
+        }
+        other => panic!("expected AddressOperation, got {other:?}"),
+    }
+}

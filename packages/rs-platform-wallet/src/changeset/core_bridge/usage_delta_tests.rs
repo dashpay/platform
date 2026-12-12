@@ -1,0 +1,192 @@
+//! Regression coverage for [`collect_usage_deltas_from_accounts`] —
+//! the matching/resolution seam that rebuilds `mark_address_used`
+//! results the `WalletEvent` bus doesn't carry. Drives a real
+//! `ManagedWalletInfo` through `check_core_transaction` (the same
+//! mutating entry point SPV block processing uses) and then runs
+//! the bridge's derivation over the post-mutation state, exactly
+//! as the event adapter does at runtime.
+
+use super::*;
+use crate::test_support::fixtures;
+use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
+use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::test_utils::TestWalletContext;
+use key_wallet::transaction_checking::{BlockInfo, WalletTransactionChecker};
+
+fn bip44_account_0() -> AccountType {
+    AccountType::Standard {
+        index: 0,
+        standard_account_type: StandardAccountType::BIP44Account,
+    }
+}
+
+fn in_block(height: u32) -> TransactionContext {
+    TransactionContext::InBlock(BlockInfo::new(
+        height,
+        BlockHash::from_slice(&[1u8; 32]).unwrap(),
+        1_234_567_890,
+    ))
+}
+
+fn foreign_script() -> ScriptBuf {
+    const TEST_PUBKEY_G: [u8; 33] = [
+        0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87,
+        0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16,
+        0xf8, 0x17, 0x98,
+    ];
+    let pubkey = dashcore::PublicKey::from_slice(&TEST_PUBKEY_G).unwrap();
+    dashcore::Address::p2pkh(&pubkey, key_wallet::Network::Testnet).script_pubkey()
+}
+
+fn spend_to(previous_output: OutPoint, script_pubkey: ScriptBuf, value: u64) -> Transaction {
+    fixtures::transaction(
+        2,
+        vec![TxIn {
+            previous_output,
+            script_sig: ScriptBuf::new(),
+            sequence: 0xffffffff,
+            witness: Witness::new(),
+        }],
+        vec![TxOut {
+            value,
+            script_pubkey,
+        }],
+    )
+}
+
+#[tokio::test]
+async fn receive_output_marks_address_used_and_advances_highest_used() {
+    let TestWalletContext {
+        mut managed_wallet,
+        mut wallet,
+        receive_address,
+        ..
+    } = TestWalletContext::new_random();
+
+    let funding_outpoint = OutPoint {
+        txid: Txid::from_slice(&[2u8; 32]).unwrap(),
+        vout: 0,
+    };
+    let tx = spend_to(funding_outpoint, receive_address.script_pubkey(), 75_000);
+    let result = managed_wallet
+        .check_core_transaction(&tx, in_block(100_000), &mut wallet, true, true)
+        .await;
+    assert!(result.is_relevant);
+
+    let records: Vec<&TransactionRecord> = result.new_records.iter().collect();
+    let (marked, highest) = collect_usage_deltas_from_accounts(&managed_wallet.accounts, &records);
+
+    let entry = marked
+        .iter()
+        .find(|d| d.info.address == receive_address)
+        .unwrap();
+    assert_eq!(entry.account_type, bip44_account_0());
+    assert_eq!(entry.pool_type, AddressPoolType::External);
+    assert_eq!(entry.info.index, 0);
+    std::assert_matches!(entry.info.state, AddressState::Used);
+
+    let watermarks = highest.get(&bip44_account_0()).unwrap();
+    assert_eq!(watermarks.external, Some(0));
+}
+
+#[tokio::test]
+async fn spent_input_address_is_captured_after_utxo_removal() {
+    let TestWalletContext {
+        mut managed_wallet,
+        mut wallet,
+        receive_address,
+        ..
+    } = TestWalletContext::new_random();
+
+    let funding_outpoint = OutPoint {
+        txid: Txid::from_slice(&[2u8; 32]).unwrap(),
+        vout: 0,
+    };
+    let fund_tx = spend_to(funding_outpoint, receive_address.script_pubkey(), 75_000);
+    let fund_result = managed_wallet
+        .check_core_transaction(&fund_tx, in_block(100_000), &mut wallet, true, true)
+        .await;
+    assert!(fund_result.is_relevant);
+
+    let spend_tx = spend_to(
+        OutPoint {
+            txid: fund_tx.txid(),
+            vout: 0,
+        },
+        foreign_script(),
+        74_000,
+    );
+    let spend_result = managed_wallet
+        .check_core_transaction(&spend_tx, in_block(100_001), &mut wallet, true, true)
+        .await;
+    assert!(spend_result.is_relevant);
+
+    let records: Vec<&TransactionRecord> = spend_result
+        .new_records
+        .iter()
+        .chain(spend_result.updated_records.iter())
+        .collect();
+    assert!(!records.is_empty());
+    let (marked, highest) = collect_usage_deltas_from_accounts(&managed_wallet.accounts, &records);
+
+    let entry = marked
+        .iter()
+        .find(|d| d.info.address == receive_address)
+        .unwrap();
+    assert_eq!(entry.pool_type, AddressPoolType::External);
+    std::assert_matches!(entry.info.state, AddressState::Used);
+    // The foreign output must NOT resolve to any pool.
+    assert!(marked.iter().all(|d| d.info.address != {
+        dashcore::Address::from_script(&foreign_script(), key_wallet::Network::Testnet)
+            .expect("foreign script is a valid P2PKH")
+    }));
+    assert_eq!(
+        highest
+            .get(&bip44_account_0())
+            .expect("account touched via input details")
+            .external,
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn spent_utxo_script_matches_the_real_funding_output() {
+    let TestWalletContext {
+        mut managed_wallet,
+        mut wallet,
+        receive_address,
+        ..
+    } = TestWalletContext::new_random();
+    let funding_script = receive_address.script_pubkey();
+
+    let funding_outpoint = OutPoint {
+        txid: Txid::from_slice(&[2u8; 32]).unwrap(),
+        vout: 0,
+    };
+    let fund_tx = spend_to(funding_outpoint, funding_script.clone(), 75_000);
+    let fund_result = managed_wallet
+        .check_core_transaction(&fund_tx, in_block(100_000), &mut wallet, true, true)
+        .await;
+    assert!(fund_result.is_relevant);
+
+    let spent_outpoint = OutPoint {
+        txid: fund_tx.txid(),
+        vout: 0,
+    };
+    let spend_tx = spend_to(spent_outpoint, foreign_script(), 74_000);
+    let spend_result = managed_wallet
+        .check_core_transaction(&spend_tx, in_block(100_001), &mut wallet, true, true)
+        .await;
+    assert!(spend_result.is_relevant);
+
+    let record = spend_result
+        .new_records
+        .iter()
+        .chain(spend_result.updated_records.iter())
+        .find(|r| !r.input_details.is_empty())
+        .unwrap();
+
+    let spent = derive_spent_utxos(record);
+    let spent_utxo = spent.iter().find(|u| u.outpoint == spent_outpoint).unwrap();
+    assert_eq!(spent_utxo.txout.script_pubkey, funding_script);
+}

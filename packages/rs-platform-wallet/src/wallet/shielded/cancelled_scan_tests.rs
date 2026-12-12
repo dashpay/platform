@@ -1,19 +1,7 @@
 //! A cancelled scan pass publishes nothing (dashpay/platform#5200 review).
-//!
-//! Drives the real coordinator against a mock Platform whose pool spans
-//! two fetch chunks, each holding one owned note, and cancels the pass
-//! from the tree-progress callback after the first chunk lands. The
-//! appended commitments stay in the local tree; no note, spent mark,
-//! watermark, activity entry or completion leaves the scan, and the
-//! ledger stays unavailable. The next pass re-walks from the completed
-//! watermark and yields exactly what an uninterrupted scan yields — one
-//! entry carrying both notes.
-//!
-//! The host side is checked through a recording persister: nothing
-//! reaches the host on a cancelled pass, and a restart restored from
-//! what the host recorded carries no scan coverage until a pass
-//! completes.
 
+use crate::test_support::fixtures;
+use crate::test_support::noop_persistence;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,12 +21,10 @@ use tokio_util::sync::CancellationToken;
 use super::activity::ShieldedActivityEntry;
 use super::balance::{ShieldedBalanceSource, ShieldedLocalBalanceState};
 use super::keys::AccountViewingKeys;
-use super::{
-    FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet, ShieldedStore, SubwalletId,
-};
+use super::{NetworkShieldedCoordinator, ShieldedStore, SubwalletId};
 use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    ShieldedChangeSet, ShieldedSubwalletStartState, ShieldedSyncStartState,
+    PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence, ShieldedChangeSet,
+    ShieldedSubwalletStartState, ShieldedSyncStartState,
 };
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
@@ -61,29 +47,19 @@ impl PlatformWalletPersistence for RecordingPersistence {
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
         if let Some(shielded) = changeset.shielded {
-            self.changesets.lock().expect("recorder").push(shielded);
+            self.changesets.lock().unwrap().push(shielded);
         }
         Ok(())
     }
 
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
+    noop_persistence!(flush, load);
 }
 
 impl RecordingPersistence {
     fn recorded(&self) -> Vec<ShieldedChangeSet> {
-        self.changesets.lock().expect("recorder").clone()
+        self.changesets.lock().unwrap().clone()
     }
 
-    /// Fold the recorded changesets the way a host snapshot does: notes
-    /// accumulate, a spent nullifier marks its note spent, the watermark
-    /// is the highest one received, and sync state exists only if a
-    /// watermark was ever received.
     fn start_state(&self) -> ShieldedSyncStartState {
         let mut per_subwallet: BTreeMap<SubwalletId, ShieldedSubwalletStartState> = BTreeMap::new();
         for changeset in self.recorded() {
@@ -122,7 +98,7 @@ fn tree_path() -> PathBuf {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
+        .unwrap()
         .as_nanos();
     std::env::temp_dir().join(format!(
         "shielded_cancelled_scan_{}_{nonce}_{sequence}.sqlite",
@@ -131,21 +107,13 @@ fn tree_path() -> PathBuf {
 }
 
 fn viewing_keys() -> AccountViewingKeys {
-    OrchardKeySet::from_seed(&[42; 64], dashcore::Network::Testnet, 0)
-        .expect("test viewing key")
-        .viewing_keys()
+    fixtures::orchard_keys(&[42; 64], 0).viewing_keys()
 }
 
-/// A note of `value` sent to the test account by someone else, as the
-/// network serves it. Real IVK encryption so the SDK's driver decryption
-/// finds it; no OVK, so it is a plain receipt and not a self-send; no
-/// proof, since nothing here is admitted to consensus.
 fn owned_note(keys: &AccountViewingKeys, value: u64) -> ShieldedEncryptedNote {
     owned_note_with_nullifier(keys, value).0
 }
 
-/// [`owned_note`] plus the nullifier the account derives for it: the
-/// value a later action carries when it spends this note.
 fn owned_note_with_nullifier(
     keys: &AccountViewingKeys,
     value: u64,
@@ -154,8 +122,6 @@ fn owned_note_with_nullifier(
     (wire, note.nullifier(&keys.full_viewing_key).to_bytes())
 }
 
-/// A note of `value` sent to `recipient` by someone else, as the network
-/// serves it — the same wire form as [`owned_note`], for any address.
 pub(super) fn note_to(
     recipient: grovedb_commitment_tree::PaymentAddress,
     value: u64,
@@ -188,7 +154,7 @@ fn note_parts_to(
     let value = NoteValue::from_raw(value);
     let note = Note::from_parts(recipient, value, rho, rseed)
         .into_option()
-        .expect("valid note parts");
+        .unwrap();
     let cmx = ExtractedNoteCommitment::from(note.commitment());
     let rcv = loop {
         let mut b = [0u8; 32];
@@ -217,9 +183,6 @@ fn note_parts_to(
     )
 }
 
-/// A note nobody owns at tree position `pos`: an empty ciphertext never
-/// decrypts or OVK-recovers, and a distinct small commitment is a valid
-/// Pallas element the tree can append.
 pub(super) fn opaque_note(pos: u64) -> ShieldedEncryptedNote {
     let mut cmx = [0u8; 32];
     cmx[0] = pos as u8;
@@ -233,10 +196,6 @@ pub(super) fn opaque_note(pos: u64) -> ShieldedEncryptedNote {
     }
 }
 
-/// A pool that spans two fetch chunks: the first is full and opens with
-/// the first owned note, the second holds only the second owned note.
-/// Both chunks are proven at the mock's one block height, so the two
-/// receipts fall into the same activity cluster.
 async fn two_chunk_pool(
     first: &ShieldedEncryptedNote,
     second: &ShieldedEncryptedNote,
@@ -244,9 +203,6 @@ async fn two_chunk_pool(
     chunked_pool(&[vec![first.clone()], vec![second.clone()]]).await
 }
 
-/// A pool of full chunks, each opening with the given notes and padded
-/// with opaque ones, except the last chunk, which holds its notes alone
-/// and so ends the pool. Returns the SDK and the chunk size.
 pub(super) async fn chunked_pool(leading: &[Vec<ShieldedEncryptedNote>]) -> (Arc<Sdk>, u64) {
     let mut sdk = Sdk::new_mock();
     let count = 2048
@@ -259,9 +215,6 @@ pub(super) async fn chunked_pool(leading: &[Vec<ShieldedEncryptedNote>]) -> (Arc
         );
     let last = leading.len() as u64 - 1;
     let total_count = count * last + leading[last as usize].len() as u64;
-    // Full chunks let the stream's 16-wide speculative window slide past
-    // them before the short last chunk ends the pool: cover every chunk
-    // it may still request.
     for chunk in 0..(48 + 16 * last) {
         let notes: Vec<ShieldedEncryptedNote> = match leading.get(chunk as usize) {
             Some(notes) if chunk == last => notes.clone(),
@@ -281,7 +234,7 @@ pub(super) async fn chunked_pool(leading: &[Vec<ShieldedEncryptedNote>]) -> (Arc
                 Some(ShieldedEncryptedNotes { notes, total_count }),
             )
             .await
-            .expect("mock pool chunk");
+            .unwrap();
     }
     (Arc::new(sdk), count)
 }
@@ -296,7 +249,7 @@ async fn coordinator_at(
         sdk,
         dashcore::Network::Testnet,
         path.to_path_buf(),
-        FileBackedShieldedStore::open_path(path, 100).expect("open test store"),
+        fixtures::open_store(path),
     );
     coordinator
         .register_wallet(
@@ -305,7 +258,7 @@ async fn coordinator_at(
             WalletPersister::new(WALLET, host),
         )
         .await
-        .expect("register test wallet");
+        .unwrap();
     coordinator
 }
 
@@ -318,7 +271,6 @@ pub(super) async fn coordinator_over(
     (coordinator, host)
 }
 
-/// Cancel once the `after`-th chunk has been committed to the tree.
 fn cancel_after(cancel: &CancellationToken, after: u64) -> Arc<dyn Fn(u64, u64) + Send + Sync> {
     let stop = cancel.clone();
     let committed = Arc::new(AtomicU64::new(0));
@@ -329,7 +281,6 @@ fn cancel_after(cancel: &CancellationToken, after: u64) -> Arc<dyn Fn(u64, u64) 
     })
 }
 
-/// Run one pass that is stopped after `after` chunks, bounded in time.
 async fn cancelled_pass(
     coordinator: &NetworkShieldedCoordinator,
     after: u64,
@@ -341,7 +292,7 @@ async fn cancelled_pass(
         coordinator.sync(true, &cancel),
     )
     .await
-    .expect("a cancelled pass returns");
+    .unwrap();
     coordinator.install_tree_progress_handler(None);
     summary
 }
@@ -370,7 +321,7 @@ async fn activity(coordinator: &NetworkShieldedCoordinator) -> Vec<ShieldedActiv
         .read()
         .await
         .get_activity(SubwalletId::new(WALLET, 0), 0, usize::MAX)
-        .expect("read activity");
+        .unwrap();
     for entry in &mut entries {
         entry.note_cmxs.sort();
     }
@@ -385,7 +336,6 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
     let first = owned_note(&keys, FIRST_VALUE);
     let second = owned_note(&keys, SECOND_VALUE);
 
-    // The same pool, scanned in one go: the reference history.
     let (baseline_sdk, _) = two_chunk_pool(&first, &second).await;
     let (baseline, _) = coordinator_over(baseline_sdk, &keys).await;
     let summary = baseline.sync(true, &CancellationToken::new()).await;
@@ -395,17 +345,16 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
             .read()
             .await
             .get_all_notes(sub)
-            .expect("notes")
+            .unwrap()
             .len(),
         2,
         "the uninterrupted scan finds both receipts: {summary:?}"
     );
     let expected = activity(&baseline).await;
-    assert_eq!(expected.len(), 1, "both receipts share one cluster");
+    assert_eq!(expected.len(), 1);
     assert_eq!(expected[0].amount, FIRST_VALUE + SECOND_VALUE);
     assert_eq!(expected[0].note_cmxs.len(), 2);
 
-    // Pass 1: the stop lands after the first chunk is committed.
     let (sdk, count) = two_chunk_pool(&first, &second).await;
     let (coordinator, host) = coordinator_over(sdk, &keys).await;
     let summary = cancelled_pass(&coordinator, 1).await;
@@ -415,67 +364,38 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
     );
     {
         let store = coordinator.store().read().await;
-        assert_eq!(
-            store.tree_size().expect("tree"),
-            count,
-            "the first chunk's commitments stay appended"
-        );
-        assert!(
-            store.get_all_notes(sub).expect("notes").is_empty(),
-            "a receipt from a consumed prefix does not enter the ledger"
-        );
-        assert_eq!(
-            store.last_synced_note_index(sub).expect("watermark"),
-            0,
-            "the watermark only moves when a pass reaches the tip"
-        );
-        let balance = store.local_account_balance(sub).expect("balance");
+        assert_eq!(store.tree_size().unwrap(), count);
+        assert!(store.get_all_notes(sub).unwrap().is_empty());
+        assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
+        let balance = store.local_account_balance(sub).unwrap();
         assert_eq!(balance.source, ShieldedBalanceSource::NoHistory);
         assert_eq!(balance.last_scanned_index, None);
     }
     assert!(activity(&coordinator).await.is_empty());
-    assert!(host.recorded().is_empty(), "nothing reaches the host");
+    assert!(host.recorded().is_empty());
     assert_eq!(
-        coordinator
-            .local_balance_snapshot(WALLET)
-            .await
-            .expect("snapshot"),
-        ShieldedLocalBalanceState::RestoreIncomplete,
-        "an unhydrated account must not read as ready after a cut-short pass"
+        coordinator.local_balance_snapshot(WALLET).await.unwrap(),
+        ShieldedLocalBalanceState::RestoreIncomplete
     );
 
-    // Pass 2: re-walks from the completed watermark (appends are skipped
-    // by the tree size) and reaches the tip.
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(summary.success_count(), 1);
     {
         let store = coordinator.store().read().await;
-        assert_eq!(store.tree_size().expect("tree"), count + 1);
-        assert_eq!(store.get_all_notes(sub).expect("notes").len(), 2);
-        let balance = store.local_account_balance(sub).expect("balance");
+        assert_eq!(store.tree_size().unwrap(), count + 1);
+        assert_eq!(store.get_all_notes(sub).unwrap().len(), 2);
+        let balance = store.local_account_balance(sub).unwrap();
         assert_eq!(balance.source, ShieldedBalanceSource::ScannedThisSession);
         assert_eq!(balance.last_scanned_index, Some(count + 1));
         assert_eq!(balance.spendable_credits, FIRST_VALUE + SECOND_VALUE);
     }
-    assert_eq!(
-        activity(&coordinator).await,
-        expected,
-        "cancel + re-walk must derive the same history as one uninterrupted scan"
-    );
+    assert_eq!(activity(&coordinator).await, expected);
     assert_eq!(
         host_note_values(&host, sub),
         vec![FIRST_VALUE, SECOND_VALUE]
     );
-    assert_eq!(
-        host_synced_index(&host, sub),
-        Some(count + 1),
-        "the completed pass is the first thing the host sees"
-    );
-    match coordinator
-        .local_balance_snapshot(WALLET)
-        .await
-        .expect("snapshot")
-    {
+    assert_eq!(host_synced_index(&host, sub), Some(count + 1));
+    match coordinator.local_balance_snapshot(WALLET).await.unwrap() {
         ShieldedLocalBalanceState::Ready(snapshot) => {
             assert_eq!(
                 snapshot.accounts[&0].spendable_credits,
@@ -486,79 +406,53 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
     }
 }
 
-/// Cancel → persist → restart → restore, with no owned note in the
-/// cancelled prefix (the worst case: a restored account that reads as
-/// covered would read as an empty, finished scan). The host has nothing
-/// to restore, the reopened tree still holds the appended prefix, and
-/// the first pass after the restart finds the receipt the cancelled
-/// pass never reached.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_not_restore_scan_coverage_from_a_cancelled_prefix() {
     let keys = viewing_keys();
     let sub = SubwalletId::new(WALLET, 0);
-    // No receipt in the first chunk: make the "first" note someone else's
-    // by encrypting it to a different account.
-    let foreign = OrchardKeySet::from_seed(&[43; 64], dashcore::Network::Testnet, 0)
-        .expect("foreign viewing key")
-        .viewing_keys();
+    let foreign = fixtures::orchard_keys(&[43; 64], 0).viewing_keys();
     let first = owned_note(&foreign, FIRST_VALUE);
     let second = owned_note(&keys, SECOND_VALUE);
     let path = tree_path();
 
-    // Session 1: the pass is stopped after the first (foreign-only) chunk.
     let host = Arc::new(RecordingPersistence::default());
     {
         let (sdk, count) = two_chunk_pool(&first, &second).await;
         let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
         cancelled_pass(&coordinator, 1).await;
         let store = coordinator.store().read().await;
-        assert_eq!(store.tree_size().expect("tree"), count);
-        assert_eq!(store.last_synced_note_index(sub).expect("cursor"), 0);
-        assert!(store.get_all_notes(sub).expect("notes").is_empty());
+        assert_eq!(store.tree_size().unwrap(), count);
+        assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
+        assert!(store.get_all_notes(sub).unwrap().is_empty());
     }
     assert!(host.recorded().is_empty());
 
-    // Session 2: reopen the same tree file, restore what the host kept,
-    // and read the ledger offline as a cold bind does.
     let (sdk, count) = two_chunk_pool(&first, &second).await;
     let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
     coordinator
         .restore_for_wallet(WALLET, &host.start_state())
         .await
-        .expect("restore");
+        .unwrap();
     coordinator.mark_hydrated(WALLET, true).await;
-    match coordinator
-        .local_balance_snapshot(WALLET)
-        .await
-        .expect("snapshot")
-    {
+    match coordinator.local_balance_snapshot(WALLET).await.unwrap() {
         ShieldedLocalBalanceState::Ready(snapshot) => {
             let account = snapshot.accounts[&0];
             assert_eq!(account.spendable_credits, 0);
-            assert_eq!(
-                account.last_scanned_index, None,
-                "a cancelled prefix must not come back as scan coverage"
-            );
+            assert_eq!(account.last_scanned_index, None);
             assert_eq!(account.source, ShieldedBalanceSource::NoHistory);
         }
         other => panic!("expected the hydrated ledger, got {other:?}"),
     }
     {
         let store = coordinator.store().read().await;
-        assert_eq!(
-            store.tree_size().expect("tree"),
-            count,
-            "the reopened tree keeps the appended prefix"
-        );
-        assert_eq!(store.last_synced_note_index(sub).expect("cursor"), 0);
+        assert_eq!(store.tree_size().unwrap(), count);
+        assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
     }
 
-    // The first pass after the restart re-walks the prefix (gate-skipped
-    // by the persisted tree) and reaches the receipt.
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(summary.success_count(), 1);
     let store = coordinator.store().read().await;
-    let balance = store.local_account_balance(sub).expect("balance");
+    let balance = store.local_account_balance(sub).unwrap();
     assert_eq!(balance.spendable_credits, SECOND_VALUE);
     assert_eq!(balance.last_scanned_index, Some(count + 1));
     assert_eq!(balance.source, ShieldedBalanceSource::ScannedThisSession);
@@ -568,13 +462,6 @@ async fn should_not_restore_scan_coverage_from_a_cancelled_prefix() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// The receipt is in chunk 0 and the action that spends it in chunk 1.
-/// Session 1 is cancelled after chunk 1 and session 2, after a restart,
-/// after chunk 0 — the one order in which a published prefix would have
-/// shown the receipt as spendable (receipt in, spend not yet replayed).
-/// Neither stop publishes anything, so the receipt never appears
-/// unspent in the ledger, in a balance or at the host; the pass that
-/// reaches the tip records it spent from the start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restarts() {
     let keys = viewing_keys();
@@ -586,63 +473,52 @@ async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restart
     let layout = [vec![receipt], vec![spend], vec![tail]];
     let path = tree_path();
 
-    // Session 1: receipt and its spend consumed, then stopped.
     let host = Arc::new(RecordingPersistence::default());
     {
         let (sdk, count) = chunked_pool(&layout).await;
         let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
         cancelled_pass(&coordinator, 2).await;
         let store = coordinator.store().read().await;
-        assert_eq!(store.tree_size().expect("tree"), 2 * count);
-        assert!(store.get_all_notes(sub).expect("notes").is_empty());
-        assert_eq!(store.spendable_balance(sub).expect("balance"), 0);
+        assert_eq!(store.tree_size().unwrap(), 2 * count);
+        assert!(store.get_all_notes(sub).unwrap().is_empty());
+        assert_eq!(store.spendable_balance(sub).unwrap(), 0);
     }
     assert!(host.recorded().is_empty());
 
-    // Session 2: restart, re-walk chunk 0 only, stop again.
     let (sdk, count) = chunked_pool(&layout).await;
     let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
     coordinator
         .restore_for_wallet(WALLET, &host.start_state())
         .await
-        .expect("restore");
+        .unwrap();
     coordinator.mark_hydrated(WALLET, true).await;
     cancelled_pass(&coordinator, 1).await;
     {
         let store = coordinator.store().read().await;
-        assert!(
-            store.get_all_notes(sub).expect("notes").is_empty(),
-            "a receipt whose spend was not replayed must not enter the ledger"
-        );
-        assert_eq!(store.spendable_balance(sub).expect("balance"), 0);
-        assert_eq!(store.last_synced_note_index(sub).expect("cursor"), 0);
-        assert_eq!(store.tree_size().expect("tree"), 2 * count);
+        assert!(store.get_all_notes(sub).unwrap().is_empty());
+        assert_eq!(store.spendable_balance(sub).unwrap(), 0);
+        assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
+        assert_eq!(store.tree_size().unwrap(), 2 * count);
     }
-    assert!(host.recorded().is_empty(), "nothing reaches the host");
-    match coordinator
-        .local_balance_snapshot(WALLET)
-        .await
-        .expect("snapshot")
-    {
+    assert!(host.recorded().is_empty());
+    match coordinator.local_balance_snapshot(WALLET).await.unwrap() {
         ShieldedLocalBalanceState::Ready(snapshot) => {
             assert_eq!(snapshot.accounts[&0].spendable_credits, 0);
         }
         other => panic!("expected the hydrated ledger, got {other:?}"),
     }
 
-    // The pass that reaches the tip records the receipt spent from the
-    // start and finds the tail.
     coordinator.sync(true, &CancellationToken::new()).await;
     let store = coordinator.store().read().await;
     let mut values: Vec<(u64, bool)> = store
         .get_all_notes(sub)
-        .expect("notes")
+        .unwrap()
         .iter()
         .map(|note| (note.value, note.is_spent))
         .collect();
     values.sort_unstable();
     assert_eq!(values, vec![(FIRST_VALUE, true), (SECOND_VALUE, false)]);
-    assert_eq!(store.spendable_balance(sub).expect("balance"), SECOND_VALUE);
+    assert_eq!(store.spendable_balance(sub).unwrap(), SECOND_VALUE);
     drop(store);
     assert_eq!(
         host_note_values(&host, sub),

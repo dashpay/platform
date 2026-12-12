@@ -41,33 +41,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<dash_sdk::platform::tokens::transitions::MintResult, dash_sdk::Error> {
         use dash_sdk::platform::tokens::builders::mint::TokenMintTransitionBuilder;
 
-        // Contracts with `minting_allow_choosing_destination = false`
-        // reject any mint where `issued_to_identity_id.is_some()` at
-        // execution time (rs-drive's TokenMintTransitionTransformer
-        // rule). The proposer-mode submission is stored as a pending
-        // action and bypasses this check, but the chain stores
-        // `TokenEvent::Mint` with the resolved
-        // `newTokensDestinationIdentity` baked in. The co-sign path
-        // then surfaces that resolved id back to the caller as a
-        // non-optional recipient and replays it, tripping the
-        // validator. Normalize here so neither caller has to think
-        // about it: when the rule forbids choosing, drop the
-        // recipient and let the chain resolve to
-        // `newTokensDestinationIdentity` (or surface
-        // `DestinationIdentityForTokenMintingNotSet` if that's also
-        // unset).
         let recipient_id = if !data_contract
             .expected_token_configuration(token_position)
             .map_err(dash_sdk::Error::Protocol)?
             .distribution_rules()
             .minting_allow_choosing_destination()
         {
-            // Surface the silent override in logs so downstream
-            // debugging doesn't have to reverse-engineer "the helper
-            // ignored my recipient" from a successful mint to
-            // `newTokensDestinationIdentity`. Only emit when we
-            // actually changed something — a pre-existing `None`
-            // is a no-op.
             if let Some(supplied) = recipient_id.as_ref() {
                 tracing::debug!(
                     supplied = %bs58::encode(supplied.to_buffer()).into_string(),
@@ -101,7 +80,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk.token_mint(builder, signing_key, signer).await
+        self.core.sdk.token_mint(builder, signing_key, signer).await
     }
 
     /// Mint tokens with an external signer. Contract fetched internally.
@@ -133,8 +112,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             None,
         )
         .await
-        // Keeps the SDK error, so a consensus rejection reaches the FFI
-        // boundary with its code instead of as rendered text.
         .map_err(|e| PlatformWalletError::token_operation_failed("mint", e))
     }
 }

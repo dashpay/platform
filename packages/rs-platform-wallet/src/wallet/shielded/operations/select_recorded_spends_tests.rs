@@ -1,0 +1,171 @@
+use super::*;
+use crate::test_support::fixtures;
+use dashcore::Network;
+use grovedb_commitment_tree::{ExtractedNoteCommitment, Note, NoteValue, RandomSeed, Rho};
+
+fn temp_tree_path(tag: &str) -> std::path::PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!("select_recorded_spends_{tag}_{nanos}.sqlite"))
+}
+
+fn filler_cmx(b: u8) -> [u8; 32] {
+    let mut c = [0u8; 32];
+    c[0] = b;
+    c
+}
+
+fn real_note(position: u64) -> ShieldedNote {
+    let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0)
+        .expect("ZIP-32 derivation from a fixed seed");
+    let recipient = keys.default_address;
+
+    let rho = (1u16..=u16::MAX)
+        .find_map(|n| {
+            let mut b = [0u8; 32];
+            b[0..2].copy_from_slice(&n.to_le_bytes());
+            Rho::from_bytes(&b).into_option()
+        })
+        .unwrap();
+    let rseed = (1u16..=u16::MAX)
+        .find_map(|m| {
+            let mut b = [0u8; 32];
+            b[2..4].copy_from_slice(&m.to_le_bytes());
+            RandomSeed::from_bytes(b, &rho).into_option()
+        })
+        .unwrap();
+
+    let value = NoteValue::from_raw(100_000);
+    let note = Note::from_parts(recipient, value, rho, rseed)
+        .into_option()
+        .unwrap();
+    let cmx = ExtractedNoteCommitment::from(note.commitment()).to_bytes();
+
+    let mut note_data = Vec::with_capacity(115);
+    note_data.extend_from_slice(&note.recipient().to_raw_address_bytes());
+    note_data.extend_from_slice(&note.value().inner().to_le_bytes());
+    note_data.extend_from_slice(&note.rho().to_bytes());
+    note_data.extend_from_slice(note.rseed().as_bytes());
+
+    ShieldedNote {
+        position,
+        ..fixtures::note(cmx, [0x07; 32], 100_000, note_data)
+    }
+}
+
+#[test]
+fn mid_block_selects_prior_recorded_checkpoint_not_depth0() {
+    let path = temp_tree_path("midblock");
+    let mut store = fixtures::open_store(&path);
+
+    let note = real_note(0);
+
+    store.append_commitment(&note.cmx, true).unwrap();
+    store.append_commitment(&filler_cmx(0xA1), true).unwrap();
+    store.append_commitment(&filler_cmx(0xA2), true).unwrap();
+    store.checkpoint_tree(3).unwrap();
+    let root_block1 = store.tree_anchor().unwrap();
+
+    store.append_commitment(&filler_cmx(0xB1), true).unwrap();
+    store.append_commitment(&filler_cmx(0xB2), true).unwrap();
+    store.append_commitment(&filler_cmx(0xB3), true).unwrap();
+    store.checkpoint_tree(6).unwrap();
+    let root_block2 = store.tree_anchor().unwrap();
+
+    store.append_commitment(&filler_cmx(0xC1), true).unwrap();
+    store.checkpoint_tree(7).unwrap();
+    let root_depth0 = store.tree_anchor().unwrap();
+
+    let recorded: HashSet<[u8; 32]> = [root_block1, root_block2].into_iter().collect();
+
+    let (spends, anchor) =
+        select_recorded_spends(&store, std::slice::from_ref(&note), &recorded).unwrap();
+
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(spends.len(), 1);
+    assert!(recorded.contains(&anchor.to_bytes()));
+    assert_eq!(anchor.to_bytes(), root_block2);
+    assert_ne!(anchor.to_bytes(), root_depth0);
+}
+
+#[test]
+fn fully_synced_returns_depth0_anchor() {
+    let path = temp_tree_path("fastpath");
+    let mut store = fixtures::open_store(&path);
+
+    let note = real_note(0);
+
+    store.append_commitment(&note.cmx, true).unwrap();
+    store.append_commitment(&filler_cmx(0xA1), true).unwrap();
+    store.append_commitment(&filler_cmx(0xA2), true).unwrap();
+    store.checkpoint_tree(3).unwrap();
+    let root_depth0 = store.tree_anchor().unwrap();
+
+    let recorded: HashSet<[u8; 32]> = [root_depth0].into_iter().collect();
+
+    let (spends, anchor) =
+        select_recorded_spends(&store, std::slice::from_ref(&note), &recorded).unwrap();
+
+    let _ = std::fs::remove_file(&path);
+
+    assert_eq!(spends.len(), 1);
+    assert_eq!(anchor.to_bytes(), root_depth0);
+}
+
+#[test]
+fn no_recorded_checkpoint_returns_retryable_error() {
+    let path = temp_tree_path("none");
+    let mut store = fixtures::open_store(&path);
+
+    let note = real_note(0);
+
+    store.append_commitment(&note.cmx, true).unwrap();
+    store.append_commitment(&filler_cmx(0xA1), true).unwrap();
+    store.append_commitment(&filler_cmx(0xA2), true).unwrap();
+    store.checkpoint_tree(3).unwrap();
+
+    let recorded: HashSet<[u8; 32]> = HashSet::new();
+
+    let result = select_recorded_spends(&store, std::slice::from_ref(&note), &recorded);
+
+    let _ = std::fs::remove_file(&path);
+
+    match result {
+        Err(PlatformWalletError::ShieldedNoRecordedAnchor(_)) => {}
+        Err(other) => {
+            panic!("expected ShieldedNoRecordedAnchor, got error: {other:?}")
+        }
+        Ok(_) => panic!("expected ShieldedNoRecordedAnchor, got Ok"),
+    }
+}
+
+#[test]
+fn note_newer_than_recorded_checkpoint_breaks_and_returns_retryable_error() {
+    let path = temp_tree_path("toonew");
+    let mut store = fixtures::open_store(&path);
+
+    store.append_commitment(&filler_cmx(0xA0), true).unwrap();
+    store.append_commitment(&filler_cmx(0xA1), true).unwrap();
+    store.append_commitment(&filler_cmx(0xA2), true).unwrap();
+    store.checkpoint_tree(3).unwrap();
+    let root_block1 = store.tree_anchor().unwrap();
+
+    let note = real_note(3);
+    store.append_commitment(&note.cmx, true).unwrap();
+    store.checkpoint_tree(4).unwrap();
+
+    let recorded: HashSet<[u8; 32]> = [root_block1].into_iter().collect();
+
+    let result = select_recorded_spends(&store, std::slice::from_ref(&note), &recorded);
+
+    let _ = std::fs::remove_file(&path);
+
+    match result {
+        Err(PlatformWalletError::ShieldedNoRecordedAnchor(_)) => {}
+        Err(other) => panic!("expected ShieldedNoRecordedAnchor, got error: {other:?}"),
+        Ok(_) => panic!("expected ShieldedNoRecordedAnchor, got Ok"),
+    }
+}

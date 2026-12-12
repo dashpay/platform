@@ -1,0 +1,292 @@
+use super::*;
+use crate::test_support::fixtures::identifier;
+use crate::wallet::identity::ContactRequest;
+use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
+use dpp::identity::v0::IdentityV0;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+fn noop_persister() -> WalletPersister {
+    WalletPersister::new([0u8; 32], Arc::new(NoPlatformPersistence))
+}
+
+fn create_test_identity() -> Identity {
+    let identity_v0 = IdentityV0 {
+        id: identifier(1u8),
+        public_keys: BTreeMap::new(),
+        balance: 1000,
+        revision: 1,
+    };
+    Identity::V0(identity_v0)
+}
+
+#[test]
+fn test_managed_identity_creation() {
+    let identity = create_test_identity();
+    let managed = ManagedIdentity::new(identity, 0);
+
+    assert_eq!(managed.id(), identifier(1u8));
+    assert_eq!(managed.balance(), 1000);
+    assert_eq!(managed.revision(), 1);
+    assert_eq!(managed.last_updated_balance_block_time, None);
+    assert_eq!(managed.last_synced_keys_block_time, None);
+}
+
+#[test]
+fn test_balance_block_time() {
+    let identity = create_test_identity();
+    let mut managed = ManagedIdentity::new(identity, 0);
+    let p = noop_persister();
+
+    let block_time = BlockTime::new(100000, 900000, 1234567890);
+    managed.update_balance_block_time(block_time, &p);
+
+    assert_eq!(managed.last_updated_balance_block_time, Some(block_time));
+    assert_eq!(
+        managed.last_updated_balance_block_time.unwrap().height,
+        100000
+    );
+    assert_eq!(
+        managed.last_updated_balance_block_time.unwrap().core_height,
+        900000
+    );
+    assert_eq!(
+        managed.last_updated_balance_block_time.unwrap().timestamp,
+        1234567890
+    );
+}
+
+#[test]
+fn test_keys_sync_block_time() {
+    let identity = create_test_identity();
+    let mut managed = ManagedIdentity::new(identity, 0);
+    let p = noop_persister();
+
+    let block_time = BlockTime::new(50000, 450000, 9876543210);
+    managed.update_keys_sync_block_time(block_time, &p);
+
+    assert_eq!(managed.last_synced_keys_block_time, Some(block_time));
+    assert_eq!(managed.last_synced_keys_block_time.unwrap().height, 50000);
+    assert_eq!(
+        managed.last_synced_keys_block_time.unwrap().core_height,
+        450000
+    );
+    assert_eq!(
+        managed.last_synced_keys_block_time.unwrap().timestamp,
+        9876543210
+    );
+}
+
+#[test]
+fn test_needs_balance_update() {
+    let identity = create_test_identity();
+    let mut managed = ManagedIdentity::new(identity, 0);
+    let p = noop_persister();
+
+    assert_eq!(managed.needs_balance_update(1000, 100), true);
+
+    let block_time = BlockTime::new(100, 900, 1000);
+    managed.update_balance_block_time(block_time, &p);
+    assert_eq!(managed.needs_balance_update(1050, 100), false);
+
+    assert_eq!(managed.needs_balance_update(1200, 100), true);
+}
+
+#[test]
+fn test_needs_keys_sync() {
+    let identity = create_test_identity();
+    let mut managed = ManagedIdentity::new(identity, 0);
+    let p = noop_persister();
+
+    assert_eq!(managed.needs_keys_sync(1000, 100), true);
+
+    let block_time = BlockTime::new(100, 900, 1000);
+    managed.update_keys_sync_block_time(block_time, &p);
+    assert_eq!(managed.needs_keys_sync(1050, 100), false);
+
+    assert_eq!(managed.needs_keys_sync(1200, 100), true);
+}
+
+#[test]
+fn test_auto_establish_on_sent_request() {
+    let identity = create_test_identity();
+    let mut managed = ManagedIdentity::new(identity, 0);
+    let p = noop_persister();
+
+    let contact_id = identifier(2u8);
+    let our_id = identifier(1u8);
+
+    let incoming_request = ContactRequest::new(
+        contact_id,
+        our_id,
+        0,
+        0,
+        0,
+        vec![0u8; 96],
+        100000,
+        1234567890,
+    );
+    managed
+        .add_incoming_contact_request(incoming_request, &p)
+        .unwrap();
+
+    assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1);
+    assert_eq!(managed.dashpay.established_contacts.len(), 0);
+
+    let outgoing_request = ContactRequest::new(
+        our_id,
+        contact_id,
+        0,
+        0,
+        0,
+        vec![0u8; 96],
+        100000,
+        1234567891,
+    );
+    managed
+        .add_sent_contact_request(outgoing_request, &p)
+        .unwrap();
+
+    assert_eq!(managed.dashpay.incoming_contact_requests.len(), 0);
+    assert_eq!(managed.dashpay.sent_contact_requests.len(), 0);
+    assert_eq!(managed.dashpay.established_contacts.len(), 1);
+    assert!(managed
+        .dashpay
+        .established_contacts
+        .contains_key(&contact_id));
+}
+
+#[test]
+fn test_auto_establish_on_incoming_request() {
+    let identity = create_test_identity();
+    let mut managed = ManagedIdentity::new(identity, 0);
+    let p = noop_persister();
+
+    let contact_id = identifier(2u8);
+    let our_id = identifier(1u8);
+
+    let outgoing_request = ContactRequest::new(
+        our_id,
+        contact_id,
+        0,
+        0,
+        0,
+        vec![0u8; 96],
+        100000,
+        1234567890,
+    );
+    managed
+        .add_sent_contact_request(outgoing_request, &p)
+        .unwrap();
+
+    assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
+    assert_eq!(managed.dashpay.established_contacts.len(), 0);
+
+    let incoming_request = ContactRequest::new(
+        contact_id,
+        our_id,
+        0,
+        0,
+        0,
+        vec![0u8; 96],
+        100000,
+        1234567891,
+    );
+    managed
+        .add_incoming_contact_request(incoming_request, &p)
+        .unwrap();
+
+    assert_eq!(managed.dashpay.incoming_contact_requests.len(), 0);
+    assert_eq!(managed.dashpay.sent_contact_requests.len(), 0);
+    assert_eq!(managed.dashpay.established_contacts.len(), 1);
+    assert!(managed
+        .dashpay
+        .established_contacts
+        .contains_key(&contact_id));
+}
+
+#[test]
+fn test_no_auto_establish_without_reciprocal() {
+    let identity = create_test_identity();
+    let mut managed = ManagedIdentity::new(identity, 0);
+    let p = noop_persister();
+
+    let contact_id = identifier(2u8);
+    let our_id = identifier(1u8);
+
+    let outgoing_request = ContactRequest::new(
+        our_id,
+        contact_id,
+        0,
+        0,
+        0,
+        vec![0u8; 96],
+        100000,
+        1234567890,
+    );
+    managed
+        .add_sent_contact_request(outgoing_request, &p)
+        .unwrap();
+
+    assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
+    assert_eq!(managed.dashpay.established_contacts.len(), 0);
+
+    let other_contact_id = identifier(3u8);
+    let incoming_request = ContactRequest::new(
+        other_contact_id,
+        our_id,
+        0,
+        0,
+        0,
+        vec![0u8; 96],
+        100000,
+        1234567891,
+    );
+    managed
+        .add_incoming_contact_request(incoming_request, &p)
+        .unwrap();
+
+    assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
+    assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1);
+    assert_eq!(managed.dashpay.established_contacts.len(), 0);
+}
+
+#[test]
+fn test_disable_keys_stamps_disabled_at() {
+    use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+    use dpp::platform_value::BinaryData;
+
+    let make_key = |id: u32| {
+        IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id,
+            key_type: KeyType::ECDSA_SECP256K1,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            read_only: false,
+            data: BinaryData::new(vec![0x02; 33]),
+            disabled_at: None,
+        })
+    };
+
+    let mut identity = create_test_identity();
+    let mut keys = BTreeMap::new();
+    keys.insert(0, make_key(0));
+    keys.insert(1, make_key(1));
+    identity.set_public_keys(keys);
+
+    let mut managed = ManagedIdentity::new(identity, 0);
+    let p = noop_persister();
+
+    managed.disable_keys(&[1, 9], 1_700_000_000, &p);
+
+    let pk0 = managed.identity.get_public_key_by_id(0).unwrap();
+    let pk1 = managed.identity.get_public_key_by_id(1).unwrap();
+    assert_eq!(pk0.disabled_at(), None);
+    assert_eq!(pk1.disabled_at(), Some(1_700_000_000));
+    // The skipped key id must not have materialized a phantom row.
+    assert!(managed.identity.get_public_key_by_id(9).is_none());
+}

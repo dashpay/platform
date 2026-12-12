@@ -1,0 +1,149 @@
+use super::*;
+use crate::test_support::fixtures::identifier;
+
+fn create_test_outgoing_request() -> ContactRequest {
+    ContactRequest::new(
+        identifier(1u8), // sender (us)
+        identifier(2u8), // recipient (them)
+        0,
+        0,
+        0,
+        vec![0u8; 96],
+        100000,
+        1234567890,
+    )
+}
+
+fn create_test_incoming_request() -> ContactRequest {
+    ContactRequest::new(
+        identifier(2u8), // sender (them)
+        identifier(1u8), // recipient (us)
+        0,
+        0,
+        0,
+        vec![0u8; 96],
+        100000,
+        1234567891,
+    )
+}
+
+#[test]
+fn test_established_contact_creation() {
+    let contact = EstablishedContact::new(
+        identifier(2u8),
+        create_test_outgoing_request(),
+        create_test_incoming_request(),
+    );
+
+    assert_eq!(contact.contact_identity_id, identifier(2u8));
+    assert_eq!(contact.alias, None);
+    assert_eq!(contact.note, None);
+    assert_eq!(contact.is_hidden, false);
+    assert_eq!(contact.accepted_accounts.len(), 0);
+    assert_eq!(contact.payment_channel_broken, false);
+}
+
+#[test]
+fn test_reestablish_preserves_user_metadata() {
+    let mut existing = EstablishedContact::new(
+        identifier(2u8),
+        create_test_outgoing_request(),
+        create_test_incoming_request(),
+    );
+    existing.set_alias("Best Friend".to_string());
+    existing.set_note("Met at conference".to_string());
+    existing.hide();
+    existing.add_accepted_account(7);
+    existing.payment_channel_broken = true;
+    existing.contact_account_label = Some("Stale label".to_string());
+
+    let mut newer_outgoing = create_test_outgoing_request();
+    newer_outgoing.created_at = 2_000_000_000;
+    let mut newer_incoming = create_test_incoming_request();
+    newer_incoming.created_at = 2_000_000_001;
+
+    let reestablished = EstablishedContact::reestablish_preserving_metadata(
+        &existing,
+        newer_outgoing.clone(),
+        newer_incoming.clone(),
+    );
+
+    assert_eq!(reestablished.alias, Some("Best Friend".to_string()));
+    assert_eq!(reestablished.note, Some("Met at conference".to_string()));
+    assert_eq!(reestablished.is_hidden, true);
+    assert_eq!(reestablished.accepted_accounts, vec![7]);
+    assert_eq!(reestablished.outgoing_request.created_at, 2_000_000_000);
+    assert_eq!(reestablished.incoming_request.created_at, 2_000_000_001);
+    assert_eq!(reestablished.payment_channel_broken, false);
+    assert_eq!(reestablished.contact_account_label, None);
+}
+
+#[test]
+fn test_alias_management() {
+    let mut contact = EstablishedContact::new(
+        identifier(2u8),
+        create_test_outgoing_request(),
+        create_test_incoming_request(),
+    );
+
+    contact.set_alias("Best Friend".to_string());
+    assert_eq!(contact.alias, Some("Best Friend".to_string()));
+
+    contact.clear_alias();
+    assert_eq!(contact.alias, None);
+}
+
+#[test]
+fn test_note_management() {
+    let mut contact = EstablishedContact::new(
+        identifier(2u8),
+        create_test_outgoing_request(),
+        create_test_incoming_request(),
+    );
+
+    contact.set_note("Met at conference".to_string());
+    assert_eq!(contact.note, Some("Met at conference".to_string()));
+
+    contact.clear_note();
+    assert_eq!(contact.note, None);
+}
+
+#[test]
+fn test_hide_unhide() {
+    let mut contact = EstablishedContact::new(
+        identifier(2u8),
+        create_test_outgoing_request(),
+        create_test_incoming_request(),
+    );
+
+    assert_eq!(contact.is_hidden, false);
+
+    contact.hide();
+    assert_eq!(contact.is_hidden, true);
+
+    contact.unhide();
+    assert_eq!(contact.is_hidden, false);
+}
+
+#[test]
+fn test_accepted_accounts() {
+    let mut contact = EstablishedContact::new(
+        identifier(2u8),
+        create_test_outgoing_request(),
+        create_test_incoming_request(),
+    );
+
+    contact.add_accepted_account(1);
+    contact.add_accepted_account(2);
+    assert_eq!(contact.accepted_accounts.len(), 2);
+    assert!(contact.accepted_accounts.contains(&1));
+    assert!(contact.accepted_accounts.contains(&2));
+
+    contact.add_accepted_account(1);
+    assert_eq!(contact.accepted_accounts.len(), 2);
+
+    contact.remove_accepted_account(1);
+    assert_eq!(contact.accepted_accounts.len(), 1);
+    assert!(!contact.accepted_accounts.contains(&1));
+    assert!(contact.accepted_accounts.contains(&2));
+}

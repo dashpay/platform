@@ -1,15 +1,4 @@
 //! Output details for an asset-lock funding transaction re-inserted at load.
-//!
-//! A persister that restores an unresolved asset lock re-inserts its funding
-//! transaction as a record without the per-account classification the live
-//! checker computes. When that transaction's InstantSend lock or block later
-//! arrives, key-wallet finds the record already present: it updates the
-//! record's context and its own UTXOs, and re-emits the record as it stands.
-//! A store that projects coin flags from the emitted record's
-//! `output_details` (the FFI persisters do) learns nothing from an empty
-//! list, so the funding transaction's change keeps the flags it had when it
-//! was first seen — unconfirmed and not InstantSend-locked — after the
-//! engine has confirmed it.
 
 use dashcore::{Address, OutPoint, Transaction, TxOut};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
@@ -19,21 +8,14 @@ use key_wallet::managed_account::transaction_record::{OutputDetail, OutputRole};
 /// The outputs of `tx` that `account` holds as coins at restore time, with
 /// the role the live checker gives them.
 ///
-/// Roles come from key-wallet's own read-only match of `tx` against the
-/// account, in the order `record_transaction` applies them: a receive
-/// address is [`OutputRole::Received`], a change address
-/// [`OutputRole::Change`].
-///
-/// Only outputs present in the account's `utxos` at restore time are returned.
-/// An output already spent then is left out: a store whose row for it is gone
-/// would insert it again as an unspent coin. A coin spent after restore is the
-/// re-emit's credit verdict to settle, as for any live record. An output
-/// paying another of the wallet's accounts is left out too: it is that
-/// account's coin, not this one's. A held output on an address the match
-/// does not name as receive or change has no role to give it and is left
-/// out, with a warning naming the output, as is a held output whose script
-/// has no address. A transaction the account does not match at all gives no
-/// details, with one warning naming the held outputs.
+/// Only outputs present in the account's `utxos` at restore time are returned. An output already
+/// spent then is left out: a store whose row for it is gone would insert it again as an unspent
+/// coin. A coin spent after restore is the re-emit's credit verdict to settle, as for any live
+/// record. An output paying another of the wallet's accounts is left out too: it is that account's
+/// coin, not this one's. A held output on an address the match does not name as receive or change
+/// has no role to give it and is left out, with a warning naming the output, as is a held output
+/// whose script has no address. A transaction the account does not match at all gives no details,
+/// with one warning naming the held outputs.
 pub fn held_output_details(
     account: &ManagedCoreFundsAccount,
     tx: &Transaction,
@@ -51,8 +33,6 @@ pub fn held_output_details(
     }
     let account_type = account.managed_account_type().to_account_type();
     let Some(account_match) = account.check_transaction_for_match(tx, None) else {
-        // The coins' addresses are missing from the restored address pools,
-        // so nothing will carry their InstantSend lock or block to the store.
         let vouts: Vec<u32> = held.iter().map(|(vout, _)| *vout).collect();
         tracing::warn!(
             %txid,
@@ -76,8 +56,6 @@ pub fn held_output_details(
         .collect();
     let network = account.network();
 
-    // A held output left out here keeps the flags the store has for it:
-    // nothing will carry its InstantSend lock or block there.
     held.into_iter()
         .filter_map(|(index, output)| {
             let address = match Address::from_script(&output.script_pubkey, network) {
@@ -124,16 +102,13 @@ mod tests {
     use key_wallet::Utxo;
     use tracing::Level;
 
-    /// Hold `vout` of `tx` as a coin of `account`, as a store restores it:
-    /// on the address its script pays, whether or not a pool holds it.
     fn hold(account: &mut ManagedCoreFundsAccount, tx: &Transaction, vout: u32) {
         let outpoint = OutPoint {
             txid: tx.txid(),
             vout,
         };
         let output = tx.output[vout as usize].clone();
-        let address = Address::from_script(&output.script_pubkey, account.network())
-            .expect("a test coin pays an address");
+        let address = Address::from_script(&output.script_pubkey, account.network()).unwrap();
         account
             .utxos
             .insert(outpoint, Utxo::new(outpoint, output, address, 0, false));
@@ -147,8 +122,6 @@ mod tests {
             .count()
     }
 
-    /// A held output on an address the match does not name is left out with
-    /// a warning; the change next to it is still named.
     #[test]
     fn should_warn_and_leave_out_a_held_output_the_match_does_not_classify() {
         let mut ctx = TestWalletContext::new_random();
@@ -156,10 +129,8 @@ mod tests {
         let account = ctx
             .managed_wallet
             .first_bip44_managed_account_mut()
-            .expect("bip44 managed account");
-        let change = account
-            .next_change_address(Some(&ctx.xpub), true)
-            .expect("bip44 change address");
+            .unwrap();
+        let change = account.next_change_address(Some(&ctx.xpub), true).unwrap();
         let mut tx = Transaction::dummy(&change, 0..1, &[2_000]);
         tx.output.push(TxOut {
             value: 1_000,
@@ -186,8 +157,6 @@ mod tests {
         );
     }
 
-    /// A transaction the account does not match names no coin, and a coin of
-    /// it the account holds is reported.
     #[test]
     fn should_warn_and_name_nothing_when_the_account_does_not_match_a_held_coins_transaction() {
         let mut ctx = TestWalletContext::new_random();
@@ -196,7 +165,7 @@ mod tests {
         let account = ctx
             .managed_wallet
             .first_bip44_managed_account_mut()
-            .expect("bip44 managed account");
+            .unwrap();
         hold(account, &tx, 0);
 
         let recorder = RecordedEvents::default();

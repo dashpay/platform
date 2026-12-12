@@ -1,0 +1,2023 @@
+use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
+use crate::test_support::mock_testnet;
+use dpp::consensus::basic::identity::InvalidAssetLockProofTransactionHeightError;
+use dpp::consensus::ConsensusError;
+use std::assert_matches;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use dashcore::bls_sig_utils::BLSSignature;
+use dashcore::ephemerealdata::chain_lock::ChainLock;
+use dashcore::{BlockHash, InstantLock, Network, OutPoint, TxIn, Txid};
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
+use dpp::prelude::AssetLockProof;
+use key_wallet::account::account_type::StandardAccountType;
+use key_wallet::account::AccountType;
+use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
+use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+use tokio::sync::{Notify, RwLock};
+
+use crate::changeset::PlatformWalletPersistence;
+use crate::error::PlatformWalletError;
+use crate::test_support::AlwaysOkBroadcaster;
+use crate::test_support::{funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister};
+use crate::wallet::asset_lock::manager::AssetLockManager;
+use crate::wallet::asset_lock::orchestration::{AssetLockFunding, FundingResolution};
+use crate::wallet::asset_lock::sync::locate::{HeaderLookup, Located, MinedHeightLocator};
+use crate::wallet::asset_lock::sync::proof::tests::FakeRecordStore;
+use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
+use crate::wallet::persister::WalletPersister;
+use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+use key_wallet_manager::WalletManager;
+
+fn hash(byte: u8) -> BlockHash {
+    BlockHash::from_byte_array([byte; 32])
+}
+
+fn mined(height: u32) -> Located {
+    Located::Mined {
+        height,
+        block_hash: hash(7),
+    }
+}
+
+fn headers_for(script: &[Located]) -> HashMap<u32, HeaderLookup> {
+    script
+        .iter()
+        .filter_map(|located| match located {
+            Located::Mined { height, block_hash } => {
+                Some((*height, HeaderLookup::Found(*block_hash)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Answers from a script: each call takes the front answer while more
+/// than one is left, then keeps repeating the last. Its SPV header store
+/// holds every scripted `Mined` block until a test changes it.
+struct ScriptedLocator {
+    script: Mutex<Vec<Located>>,
+    calls: AtomicUsize,
+    headers: Mutex<HashMap<u32, HeaderLookup>>,
+    stall_headers: AtomicBool,
+}
+
+impl ScriptedLocator {
+    fn new(script: Vec<Located>) -> Arc<Self> {
+        assert!(!script.is_empty());
+        Arc::new(Self {
+            headers: Mutex::new(headers_for(&script)),
+            script: Mutex::new(script),
+            calls: AtomicUsize::new(0),
+            stall_headers: AtomicBool::new(false),
+        })
+    }
+
+    fn stall_headers(&self, stalled: bool) {
+        self.stall_headers.store(stalled, Ordering::SeqCst);
+    }
+
+    fn set(&self, script: Vec<Located>) {
+        self.headers.lock().unwrap().extend(headers_for(&script));
+        *self.script.lock().unwrap() = script;
+    }
+
+    fn set_header(&self, height: u32, hash: BlockHash) {
+        self.headers
+            .lock()
+            .unwrap()
+            .insert(height, HeaderLookup::Found(hash));
+    }
+
+    fn remove_header(&self, height: u32) {
+        self.headers.lock().unwrap().remove(&height);
+    }
+
+    fn set_header_unreadable(&self, height: u32) {
+        self.headers.lock().unwrap().insert(
+            height,
+            HeaderLookup::Unreadable("scripted read failure".to_string()),
+        );
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl MinedHeightLocator for ScriptedLocator {
+    async fn locate(&self, _txid: &Txid) -> Located {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut script = self.script.lock().unwrap();
+        if script.len() > 1 {
+            script.remove(0)
+        } else {
+            script[0].clone()
+        }
+    }
+
+    async fn header_hash_at(&self, height: u32) -> HeaderLookup {
+        if self.stall_headers.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        self.headers
+            .lock()
+            .unwrap()
+            .get(&height)
+            .cloned()
+            .unwrap_or(HeaderLookup::Absent)
+    }
+}
+
+/// Never answers: a lookup stalled on an unresponsive DAPI node.
+struct HangingLocator;
+
+#[async_trait]
+impl MinedHeightLocator for HangingLocator {
+    async fn locate(&self, _txid: &Txid) -> Located {
+        std::future::pending().await
+    }
+
+    async fn header_hash_at(&self, _height: u32) -> HeaderLookup {
+        HeaderLookup::NoSource
+    }
+}
+
+/// Stalls on its first call, then answers `answer`; records when each
+/// call started.
+struct HangThenScript {
+    answer: Located,
+    call_times: Mutex<Vec<tokio::time::Instant>>,
+}
+
+impl HangThenScript {
+    fn new(answer: Located) -> Arc<Self> {
+        Arc::new(Self {
+            answer,
+            call_times: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn call_times(&self) -> Vec<tokio::time::Instant> {
+        self.call_times.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl MinedHeightLocator for HangThenScript {
+    async fn locate(&self, _txid: &Txid) -> Located {
+        let first = {
+            let mut times = self.call_times.lock().unwrap();
+            times.push(tokio::time::Instant::now());
+            times.len() == 1
+        };
+        if first {
+            std::future::pending::<()>().await;
+        }
+        self.answer.clone()
+    }
+
+    async fn header_hash_at(&self, height: u32) -> HeaderLookup {
+        headers_for(std::slice::from_ref(&self.answer))
+            .get(&height)
+            .cloned()
+            .unwrap_or(HeaderLookup::Absent)
+    }
+}
+
+/// The manager under test plus the wallet state the tests reach into.
+struct Ctx {
+    manager: Arc<AssetLockManager<AlwaysRejectedBroadcaster>>,
+    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    notify: Arc<Notify>,
+    out_point: OutPoint,
+    instant_proof: AssetLockProof,
+}
+
+async fn ctx(
+    context: TransactionContext,
+    sdk_network: Network,
+    locator: Option<Arc<dyn MinedHeightLocator>>,
+) -> Ctx {
+    ctx_with_persister(context, sdk_network, locator, |_| {
+        Arc::new(NoopTestPersister)
+    })
+    .await
+}
+
+async fn ctx_with_persister(
+    context: TransactionContext,
+    sdk_network: Network,
+    locator: Option<Arc<dyn MinedHeightLocator>>,
+    persister: impl FnOnce(&TransactionRecord) -> Arc<dyn PlatformWalletPersistence>,
+) -> Ctx {
+    let (wallet_manager, wallet_id, _generation, _signer) =
+        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let sdk = Arc::new(
+        dash_sdk::SdkBuilder::new_mock()
+            .with_network(sdk_network)
+            .build()
+            .unwrap(),
+    );
+    let notify = Arc::new(Notify::new());
+
+    let transaction = fixtures::transaction(
+        1,
+        vec![TxIn {
+            previous_output: OutPoint::new(Txid::from([0x5a; 32]), 0),
+            ..Default::default()
+        }],
+        Vec::new(),
+    );
+    let out_point = OutPoint::new(transaction.txid(), 0);
+    let instant_proof = AssetLockProof::Instant(InstantAssetLockProof::new(
+        InstantLock::default(),
+        transaction.clone(),
+        0,
+    ));
+    let record = TransactionRecord::new(
+        transaction.clone(),
+        AccountType::Standard {
+            index: 0,
+            standard_account_type: StandardAccountType::BIP44Account,
+        },
+        context,
+        TransactionType::Standard,
+        TransactionDirection::Outgoing,
+        Vec::new(),
+        Vec::new(),
+        0,
+    );
+    let mut manager = AssetLockManager::new(
+        sdk,
+        Arc::clone(&wallet_manager),
+        wallet_id,
+        Arc::clone(&notify),
+        Arc::new(AlwaysRejectedBroadcaster),
+        WalletPersister::new(wallet_id, persister(&record)),
+    );
+    if let Some(locator) = locator {
+        manager = manager.with_mined_height_locator(locator);
+    }
+    {
+        let mut wm = wallet_manager.write().await;
+        let info = wm.info_mut(&wallet_id);
+        info.tracked_asset_locks.insert(
+            out_point,
+            TrackedAssetLock {
+                operation_id: None,
+                shielded_recipient: None,
+                out_point,
+                transaction,
+                account_index: 0,
+                funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                identity_index: 0,
+                amount: 1_000_000,
+                status: AssetLockStatus::InstantSendLocked,
+                proof: Some(instant_proof.clone()),
+            },
+        );
+        info.core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&0)
+            .expect("funded fixture has BIP44 account 0")
+            .transactions_mut()
+            .insert(out_point.txid, record);
+    }
+
+    Ctx {
+        manager: Arc::new(manager),
+        wallet_manager,
+        wallet_id,
+        notify,
+        out_point,
+        instant_proof,
+    }
+}
+
+/// The same fixture with a broadcaster that accepts, for the paths that
+/// re-broadcast before waiting. `Ctx` pins the rejecting broadcaster in its
+/// type, so the accepting one needs its own fixture rather than a flag.
+struct OkCtx {
+    manager: Arc<AssetLockManager<AlwaysOkBroadcaster>>,
+    wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+    wallet_id: WalletId,
+    out_point: OutPoint,
+    signer: crate::test_support::WalletSigner,
+}
+
+async fn ok_ctx(
+    context: TransactionContext,
+    status: AssetLockStatus,
+    proof: Option<AssetLockProof>,
+    locator: Option<Arc<dyn MinedHeightLocator>>,
+) -> OkCtx {
+    let (wallet_manager, wallet_id, _generation, signer) =
+        funded_wallet_manager(StandardAccountType::BIP44Account).await;
+    let sdk = Arc::new(mock_testnet());
+    let mut manager = AssetLockManager::new(
+        sdk,
+        Arc::clone(&wallet_manager),
+        wallet_id,
+        Arc::new(Notify::new()),
+        Arc::new(AlwaysOkBroadcaster),
+        WalletPersister::new(wallet_id, Arc::new(NoopTestPersister)),
+    );
+    if let Some(locator) = locator {
+        manager = manager.with_mined_height_locator(locator);
+    }
+
+    let (transaction, _path) = manager
+        .build_asset_lock_transaction(
+            1_000_000,
+            0,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            &signer,
+        )
+        .await
+        .unwrap();
+    let out_point = OutPoint::new(transaction.txid(), 0);
+    let record = TransactionRecord::new(
+        transaction.clone(),
+        AccountType::Standard {
+            index: 0,
+            standard_account_type: StandardAccountType::BIP44Account,
+        },
+        context,
+        TransactionType::Standard,
+        TransactionDirection::Outgoing,
+        Vec::new(),
+        Vec::new(),
+        0,
+    );
+    {
+        let mut wm = wallet_manager.write().await;
+        let info = wm.info_mut(&wallet_id);
+        info.tracked_asset_locks.insert(
+            out_point,
+            TrackedAssetLock {
+                operation_id: None,
+                shielded_recipient: None,
+                out_point,
+                transaction,
+                account_index: 0,
+                funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                identity_index: 0,
+                amount: 1_000_000,
+                status,
+                proof,
+            },
+        );
+        info.core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&0)
+            .expect("funded fixture has BIP44 account 0")
+            .transactions_mut()
+            .insert(out_point.txid, record);
+    }
+
+    OkCtx {
+        manager: Arc::new(manager),
+        wallet_manager,
+        wallet_id,
+        out_point,
+        signer,
+    }
+}
+
+async fn ok_tracked_row(ctx: &OkCtx) -> TrackedAssetLock {
+    ctx.wallet_manager
+        .read()
+        .await
+        .info(&ctx.wallet_id)
+        .tracked_asset_locks
+        .get(&ctx.out_point)
+        .unwrap()
+        .clone()
+}
+
+async fn set_ok_wallet_chain_lock(ctx: &OkCtx, height: u32) {
+    let mut wm = ctx.wallet_manager.write().await;
+    wm.info_mut(&ctx.wallet_id)
+        .core_wallet
+        .metadata
+        .last_applied_chain_lock = Some(ChainLock {
+        block_height: height,
+        block_hash: BlockHash::all_zeros(),
+        signature: BLSSignature::from([0u8; 96]),
+    });
+}
+
+async fn set_wallet_chain_lock(ctx: &Ctx, height: u32) {
+    let mut wm = ctx.wallet_manager.write().await;
+    wm.info_mut(&ctx.wallet_id)
+        .core_wallet
+        .metadata
+        .last_applied_chain_lock = Some(ChainLock {
+        block_height: height,
+        block_hash: BlockHash::all_zeros(),
+        signature: BLSSignature::from([0u8; 96]),
+    });
+}
+
+async fn set_record_context(ctx: &Ctx, context: TransactionContext) {
+    let mut wm = ctx.wallet_manager.write().await;
+    wm.info_mut(&ctx.wallet_id)
+        .core_wallet
+        .accounts
+        .standard_bip44_accounts
+        .get_mut(&0)
+        .expect("funded fixture has BIP44 account 0")
+        .transactions_mut()
+        .get_mut(&ctx.out_point.txid)
+        .unwrap()
+        .update_context(context);
+}
+
+fn instant_send_context() -> TransactionContext {
+    TransactionContext::InstantSend(InstantLock::default())
+}
+
+fn chain_proof_height(proof: AssetLockProof) -> u32 {
+    match proof {
+        AssetLockProof::Chain(ChainAssetLockProof {
+            core_chain_locked_height,
+            ..
+        }) => core_chain_locked_height,
+        other => panic!("expected a ChainLock proof, got {other:?}"),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_attach_the_upgraded_chain_proof_to_the_row_before_it_is_submitted() {
+    let locator = ScriptedLocator::new(vec![mined(100)]);
+    let store = Arc::new(FakeRecordStore::with_records([]));
+    let ctx = ctx_with_persister(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+        {
+            let store = Arc::clone(&store);
+            move |_| store as Arc<dyn PlatformWalletPersistence>
+        },
+    )
+    .await;
+    store.stored.lock().unwrap().clear();
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let proof = tokio::time::timeout(
+        Duration::from_secs(1),
+        ctx.manager
+            .upgrade_to_persisted_chain_lock_proof(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let row = tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::ChainLocked);
+    assert_eq!(row.proof, Some(proof.clone()));
+    assert_eq!(chain_proof_height(proof.clone()), 100);
+
+    let stored = store.stored.lock().unwrap();
+    let entry = stored
+        .iter()
+        .filter_map(|cs| cs.asset_locks.as_ref())
+        .find_map(|locks| locks.asset_locks.get(&ctx.out_point))
+        .unwrap();
+    assert_eq!(entry.status, AssetLockStatus::ChainLocked);
+    assert_eq!(entry.proof, Some(proof));
+}
+
+mod chain_lock_fallback_submit {
+    use super::*;
+    use dash_sdk::platform::transition::put_settings::PutSettings;
+    use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
+    use std::collections::VecDeque;
+
+    fn oversized() -> dash_sdk::Error {
+        ConsensusError::from(StateTransitionMaxSizeExceededError::new(20_481, 20_480)).into()
+    }
+
+    type Call = (AssetLockProof, bool);
+
+    type Outcome = Result<(Result<u32, dash_sdk::Error>, AssetLockProof), PlatformWalletError>;
+
+    async fn run(script: Vec<Result<u32, dash_sdk::Error>>) -> (Ctx, Outcome, Vec<Call>) {
+        let locator = ScriptedLocator::new(vec![mined(100)]);
+        let store = Arc::new(FakeRecordStore::with_records([]));
+        let ctx = ctx_with_persister(
+            instant_send_context(),
+            Network::Testnet,
+            Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+            {
+                let store = Arc::clone(&store);
+                move |_| store as Arc<dyn PlatformWalletPersistence>
+            },
+        )
+        .await;
+        set_wallet_chain_lock(&ctx, 150).await;
+        store.stored.lock().unwrap().clear();
+
+        let script = Mutex::new(VecDeque::from(script));
+        let calls: Mutex<Vec<Call>> = Mutex::new(Vec::new());
+        let out_point = ctx.out_point;
+        let submit = |proof: AssetLockProof, _settings: Option<PutSettings>| {
+            let stored_chain_locked = store
+                .stored
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|cs| cs.asset_locks.as_ref())
+                .filter_map(|locks| locks.asset_locks.get(&out_point))
+                .any(|entry| entry.status == AssetLockStatus::ChainLocked);
+            calls.lock().unwrap().push((proof, stored_chain_locked));
+            let result = script.lock().unwrap().pop_front().unwrap();
+            async move { result }
+        };
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            ctx.manager.submit_with_chain_lock_fallback(
+                ctx.instant_proof.clone(),
+                None,
+                None,
+                "test",
+                submit,
+            ),
+        )
+        .await
+        .unwrap();
+        let calls = calls.into_inner().unwrap();
+        (ctx, result, calls)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_resubmit_a_size_refusal_with_the_persisted_chain_proof() {
+        let (ctx, result, calls) = run(vec![Err(oversized()), Ok(7)]).await;
+
+        let (submitted, effective) = result.unwrap();
+        assert_eq!(submitted.unwrap(), 7);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0], (ctx.instant_proof.clone(), false));
+        assert_matches!(
+            &calls[1].0,
+            AssetLockProof::Chain(chain) if chain.out_point == ctx.out_point);
+        assert!(calls[1].1);
+        assert_eq!(effective, calls[1].0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn should_leave_the_lock_resumable_when_the_chain_proof_resubmit_fails() {
+        let (ctx, result, calls) = run(vec![
+            Err(oversized()),
+            Err(dash_sdk::Error::Generic("transport failure".into())),
+        ])
+        .await;
+
+        let (submitted, effective) = result.unwrap();
+        assert!(submitted.is_err());
+        assert_eq!(calls.len(), 2);
+        let row = tracked_row(&ctx).await;
+        assert_eq!(row.status, AssetLockStatus::ChainLocked);
+        assert_eq!(row.proof, Some(effective));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn instant_send_record_without_a_locator_cannot_resolve() {
+    let ctx = ctx(instant_send_context(), Network::Testnet, None).await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let err = ctx
+        .manager
+        .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(600)))
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(op) if op == ctx.out_point);
+}
+
+#[tokio::test(start_paused = true)]
+async fn instant_send_record_builds_chain_proof_from_located_height() {
+    let locator = ScriptedLocator::new(vec![mined(100)]);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let proof = tokio::time::timeout(
+        Duration::from_secs(1),
+        ctx.manager
+            .upgrade_to_chain_lock_proof(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+    assert_eq!(locator.calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn mismatched_header_is_not_trusted_until_a_later_lookup_matches() {
+    let locator = ScriptedLocator::new(vec![Located::HeaderMismatch { height: 100 }, mined(100)]);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let proof = tokio::time::timeout(
+        Duration::from_secs(3600),
+        ctx.manager
+            .upgrade_to_chain_lock_proof(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+    assert_eq!(locator.calls(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn located_height_above_wallet_chain_lock_waits_then_builds() {
+    let locator = ScriptedLocator::new(vec![mined(100)]);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 90).await;
+
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait =
+        tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!wait.is_finished());
+
+    set_wallet_chain_lock(&ctx, 120).await;
+    ctx.notify.notify_waiters();
+    let proof = tokio::time::timeout(Duration::from_secs(3600), wait)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+    assert_eq!(locator.calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn network_mismatch_refuses_lookup_path() {
+    let locator = ScriptedLocator::new(vec![mined(100)]);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Mainnet,
+        Some(locator as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let err = ctx
+        .manager
+        .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(600)))
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+}
+
+#[tokio::test(start_paused = true)]
+async fn unmined_tx_keeps_waiting_with_no_timeout() {
+    let locator = ScriptedLocator::new(vec![Located::NotMined]);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait =
+        tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(20 * 60)).await;
+    assert!(!wait.is_finished());
+    let calls = locator.calls();
+    assert!(
+        (15..=25).contains(&calls),
+        "one lookup per retry tick over 20 minutes, got {calls}"
+    );
+
+    locator.set(vec![mined(140)]);
+    let proof = tokio::time::timeout(Duration::from_secs(5 * 60), wait)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(chain_proof_height(proof), 140);
+}
+
+#[tokio::test(start_paused = true)]
+async fn chain_lock_wait_accepts_in_block_record_covered_by_wallet_chain_lock() {
+    let locator = ScriptedLocator::new(vec![Located::Mined {
+        height: 100,
+        block_hash: BlockHash::all_zeros(),
+    }]);
+    let ctx = ctx(
+        TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 0)),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let proof = tokio::time::timeout(
+        Duration::from_secs(1),
+        ctx.manager
+            .upgrade_to_chain_lock_proof(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+    assert_eq!(locator.calls(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn record_with_a_height_never_triggers_a_lookup() {
+    let locator = ScriptedLocator::new(vec![mined(100)]);
+    let ctx = ctx(
+        TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 0)),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 90).await;
+
+    let err = ctx
+        .manager
+        .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(300)))
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_eq!(locator.calls(), 0);
+}
+
+#[test]
+fn transaction_height_rejection_is_recognised() {
+    let height_error = dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
+        ConsensusError::from(InvalidAssetLockProofTransactionHeightError::new(100, None)),
+    )));
+    assert!(crate::error::is_asset_lock_proof_transaction_height_invalid(&height_error));
+    assert!(!crate::error::is_instant_lock_proof_invalid(&height_error));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_lookup_does_not_extend_a_bounded_wait() {
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::new(HangingLocator)),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let started = tokio::time::Instant::now();
+    let err = ctx
+        .manager
+        .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(20)))
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert!(
+        started.elapsed() <= Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn lookup_attempt_is_capped_by_the_remaining_deadline() {
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::new(HangingLocator)),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let started = tokio::time::Instant::now();
+    let err = ctx
+        .manager
+        .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(5)))
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_lookup_cannot_starve_the_record_path() {
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::new(HangingLocator)),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let started = tokio::time::Instant::now();
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait =
+        tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    set_record_context(
+        &ctx,
+        TransactionContext::InChainLockedBlock(BlockInfo::new(120, BlockHash::all_zeros(), 0)),
+    )
+    .await;
+    ctx.notify.notify_waiters();
+
+    let proof = tokio::time::timeout(Duration::from_secs(16), wait)
+        .await
+        .expect("resolves once the stalled lookup is cut off")
+        .unwrap()
+        .unwrap();
+    assert_eq!(chain_proof_height(proof), 120);
+    assert!(
+        started.elapsed() <= Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn timed_out_lookup_is_recorded_as_unavailable_and_throttled() {
+    let locator = HangThenScript::new(mined(100));
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let started = tokio::time::Instant::now();
+    let proof = tokio::time::timeout(
+        Duration::from_secs(3600),
+        ctx.manager
+            .upgrade_to_chain_lock_proof(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+
+    let times = locator.call_times();
+    assert_eq!(times.len(), 2);
+    assert!(
+        times[1].duration_since(started) >= Duration::from_secs(20 + 30),
+        "second lookup at {:?}",
+        times[1].duration_since(started)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn not_included_answer_keeps_waiting_until_a_verified_placement() {
+    let locator = ScriptedLocator::new(vec![Located::NotIncluded { height: 100 }, mined(100)]);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let proof = tokio::time::timeout(
+        Duration::from_secs(3600),
+        ctx.manager
+            .upgrade_to_chain_lock_proof(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+    assert_eq!(locator.calls(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unverifiable_block_is_never_a_proof_height() {
+    let locator = ScriptedLocator::new(vec![Located::BlockUnverifiable {
+        height: 100,
+        reason: "block not served".to_string(),
+    }]);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(locator as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let err = ctx
+        .manager
+        .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(90)))
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stale_placement_is_rejected_after_the_header_at_its_height_changes() {
+    let locator = ScriptedLocator::new(vec![Located::Mined {
+        height: 100,
+        block_hash: hash(7),
+    }]);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 90).await;
+
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait = tokio::spawn(async move {
+        manager
+            .upgrade_to_chain_lock_proof(&out_point, Some(Duration::from_secs(45)))
+            .await
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(locator.calls(), 1);
+
+    locator.set_header(100, hash(8));
+    set_wallet_chain_lock(&ctx, 120).await;
+    ctx.notify.notify_waiters();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    ctx.notify.notify_waiters();
+
+    let err = tokio::time::timeout(Duration::from_secs(60), wait)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert!(locator.calls() >= 2, "calls = {}", locator.calls());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reverified_placement_after_a_header_change_resolves() {
+    let locator = ScriptedLocator::new(vec![Located::Mined {
+        height: 100,
+        block_hash: hash(7),
+    }]);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 90).await;
+
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait = tokio::spawn(async move {
+        manager
+            .upgrade_to_chain_lock_proof(&out_point, Some(Duration::from_secs(45)))
+            .await
+    });
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    locator.set_header(100, hash(8));
+    set_wallet_chain_lock(&ctx, 120).await;
+    ctx.notify.notify_waiters();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!wait.is_finished());
+
+    locator.set(vec![Located::Mined {
+        height: 100,
+        block_hash: hash(8),
+    }]);
+    tokio::time::sleep(Duration::from_secs(29)).await;
+    ctx.notify.notify_waiters();
+
+    let proof = tokio::time::timeout(Duration::from_secs(60), wait)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+}
+
+#[tokio::test(start_paused = true)]
+async fn missing_header_at_use_time_invalidates_the_placement() {
+    let locator = ScriptedLocator::new(vec![mined(100)]);
+    locator.remove_header(100);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let err = ctx
+        .manager
+        .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(20)))
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert!(locator.calls() >= 1);
+}
+
+#[tokio::test]
+async fn unavailable_lookup_logs_once_per_reason() {
+    let out_point = OutPoint::new(Txid::from([1; 32]), 0);
+    let mut state = super::LocateState::default();
+
+    state.record(&out_point, Located::Unavailable("a".to_string()));
+    assert_eq!(state.logged_unavailable_reason.as_deref(), Some("a"));
+    state.record(&out_point, Located::Unavailable("a".to_string()));
+    assert_eq!(state.logged_unavailable_reason.as_deref(), Some("a"));
+    state.record(&out_point, Located::Unavailable("b".to_string()));
+    assert_eq!(state.logged_unavailable_reason.as_deref(), Some("b"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_header_read_does_not_extend_a_bounded_wait() {
+    let locator = ScriptedLocator::new(vec![Located::Mined {
+        height: 100,
+        block_hash: hash(7),
+    }]);
+    locator.stall_headers(true);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let started = tokio::time::Instant::now();
+    let err = ctx
+        .manager
+        .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(5)))
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_eq!(started.elapsed(), Duration::from_secs(5));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_header_read_keeps_the_placement_and_resolves_when_headers_answer() {
+    let locator = ScriptedLocator::new(vec![Located::Mined {
+        height: 100,
+        block_hash: hash(7),
+    }]);
+    locator.stall_headers(true);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait =
+        tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    assert!(!wait.is_finished());
+    locator.stall_headers(false);
+
+    let proof = tokio::time::timeout(Duration::from_secs(600), wait)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+    assert_eq!(locator.calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_header_read_cannot_starve_the_record_path() {
+    let locator = ScriptedLocator::new(vec![Located::Mined {
+        height: 100,
+        block_hash: hash(7),
+    }]);
+    locator.stall_headers(true);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let started = tokio::time::Instant::now();
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait =
+        tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    set_record_context(
+        &ctx,
+        TransactionContext::InChainLockedBlock(BlockInfo::new(120, BlockHash::all_zeros(), 0)),
+    )
+    .await;
+    ctx.notify.notify_waiters();
+
+    let proof = tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("resolves once the stalled read is cut off")
+        .unwrap()
+        .unwrap();
+    assert_eq!(chain_proof_height(proof), 120);
+    assert!(
+        started.elapsed() <= Duration::from_secs(6),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_block_record_with_a_divergent_spv_header_is_not_used() {
+    let locator = ScriptedLocator::new(vec![Located::Mined {
+        height: 100,
+        block_hash: hash(2),
+    }]);
+    let ctx = ctx(
+        TransactionContext::InBlock(BlockInfo::new(100, hash(1), 0)),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let proof = tokio::time::timeout(
+        Duration::from_secs(1),
+        ctx.manager
+            .upgrade_to_chain_lock_proof(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+    assert_eq!(locator.calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_block_record_with_no_stored_header_still_resolves() {
+    let ctx = ctx(
+        TransactionContext::InBlock(BlockInfo::new(100, hash(1), 0)),
+        Network::Testnet,
+        None,
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let proof = tokio::time::timeout(
+        Duration::from_secs(1),
+        ctx.manager
+            .upgrade_to_chain_lock_proof(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+}
+
+async fn tracked_row(ctx: &Ctx) -> TrackedAssetLock {
+    ctx.wallet_manager
+        .read()
+        .await
+        .info(&ctx.wallet_id)
+        .tracked_asset_locks
+        .get(&ctx.out_point)
+        .unwrap()
+        .clone()
+}
+
+fn chain_proof_at(ctx: &Ctx, height: u32) -> AssetLockProof {
+    AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: height,
+        out_point: ctx.out_point,
+    })
+}
+
+async fn persist_chain_proof(ctx: &Ctx, proof: AssetLockProof) {
+    ctx.manager
+        .advance_asset_lock_status(&ctx.out_point, AssetLockStatus::ChainLocked, Some(proof))
+        .await
+        .unwrap();
+}
+
+fn height_rejection() -> dash_sdk::Error {
+    dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
+        ConsensusError::from(InvalidAssetLockProofTransactionHeightError::new(100, None)),
+    )))
+}
+
+fn unrelated_rejection() -> dash_sdk::Error {
+    use dpp::consensus::basic::identity::InvalidInstantAssetLockProofSignatureError;
+
+    dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
+        ConsensusError::from(InvalidInstantAssetLockProofSignatureError::new()),
+    )))
+}
+
+#[tokio::test]
+async fn persisted_chain_proof_rejected_on_first_submit_falls_back_to_the_record_instant_proof() {
+    let ctx = ctx(instant_send_context(), Network::Testnet, None).await;
+    let submitted = chain_proof_at(&ctx, 100);
+    persist_chain_proof(&ctx, submitted.clone()).await;
+
+    ctx.manager
+        .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &height_rejection())
+        .await;
+
+    let row = tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::InstantSendLocked);
+    assert_matches!(row.proof, Some(AssetLockProof::Instant(_)));
+}
+
+#[tokio::test]
+async fn persisted_chain_proof_rejected_without_a_local_proof_reverts_to_broadcast() {
+    let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
+    let submitted = chain_proof_at(&ctx, 100);
+    persist_chain_proof(&ctx, submitted.clone()).await;
+
+    ctx.manager
+        .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &height_rejection())
+        .await;
+
+    let row = tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::Broadcast);
+    assert!(row.proof.is_none());
+}
+
+#[tokio::test]
+async fn rejected_chain_proof_is_replaced_by_the_records_chain_proof() {
+    let ctx = ctx(
+        TransactionContext::InChainLockedBlock(BlockInfo::new(140, BlockHash::all_zeros(), 0)),
+        Network::Testnet,
+        None,
+    )
+    .await;
+    let submitted = chain_proof_at(&ctx, 100);
+    persist_chain_proof(&ctx, submitted.clone()).await;
+
+    ctx.manager
+        .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &height_rejection())
+        .await;
+
+    let row = tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::ChainLocked);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
+}
+
+#[tokio::test]
+async fn invalidation_ignores_instant_submissions_and_other_errors() {
+    let ctx = ctx(instant_send_context(), Network::Testnet, None).await;
+    let submitted = chain_proof_at(&ctx, 100);
+    persist_chain_proof(&ctx, submitted.clone()).await;
+
+    ctx.manager
+        .invalidate_rejected_chain_proof(
+            &ctx.out_point,
+            &ctx.instant_proof.clone(),
+            &height_rejection(),
+        )
+        .await;
+    assert_eq!(tracked_row(&ctx).await.status, AssetLockStatus::ChainLocked);
+
+    ctx.manager
+        .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &unrelated_rejection())
+        .await;
+    let row = tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::ChainLocked);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 100);
+}
+
+#[tokio::test]
+async fn invalidation_leaves_a_row_that_moved_off_chain_locked() {
+    let ctx = ctx(instant_send_context(), Network::Testnet, None).await;
+    let submitted = chain_proof_at(&ctx, 100);
+
+    ctx.manager
+        .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &height_rejection())
+        .await;
+
+    let row = tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::InstantSendLocked);
+    assert_matches!(row.proof, Some(AssetLockProof::Instant(_)));
+}
+
+#[test]
+fn rejected_chain_proof_needs_invalidation_only_for_a_chain_height_rejection() {
+    type Manager = AssetLockManager<AlwaysRejectedBroadcaster>;
+
+    let chain = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: 100,
+        out_point: OutPoint::new(Txid::from([0x5a; 32]), 0),
+    });
+    let instant = AssetLockProof::Instant(InstantAssetLockProof::new(
+        InstantLock::default(),
+        fixtures::transaction(
+            1,
+            vec![TxIn {
+                previous_output: OutPoint::new(Txid::from([0x5a; 32]), 0),
+                ..Default::default()
+            }],
+            Vec::new(),
+        ),
+        0,
+    ));
+
+    assert!(Manager::rejected_chain_proof_needs_invalidation(
+        &chain,
+        &height_rejection()
+    ));
+    assert!(!Manager::rejected_chain_proof_needs_invalidation(
+        &instant,
+        &height_rejection()
+    ));
+    assert!(!Manager::rejected_chain_proof_needs_invalidation(
+        &chain,
+        &unrelated_rejection()
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn is_timeout_fallback_persists_the_rebuilt_chain_proof_before_deriving_the_path() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::Broadcast,
+        None,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_ok_wallet_chain_lock(&ctx, 150).await;
+
+    // A proof wait would burn minutes; this must not.
+    let (proof, _path) = tokio::time::timeout(
+        Duration::from_secs(30),
+        ctx.manager
+            .resolve_chain_proof_after_is_timeout(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 140);
+
+    let row = ok_tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::ChainLocked);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_complete_a_cleared_row_with_a_heightless_record_through_the_lookup() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = cleared_row(&locator).await;
+
+    let resolution = tokio::time::timeout(
+        Duration::from_secs(900),
+        ctx.manager.resolve_funding_with_is_timeout_fallback(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: ctx.out_point,
+                consume_invitation_voucher: false,
+            },
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            None,
+            &ctx.signer,
+            None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let proof = match resolution {
+        FundingResolution::Resolved(resolved) => resolved.proof,
+        FundingResolution::IsTimeout { .. } => panic!("the lookup places the transaction"),
+    };
+    assert_eq!(chain_proof_height(proof), 140);
+
+    let row = ok_tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::ChainLocked);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_hand_a_cleared_row_to_the_chain_lock_fallback_while_the_chain_lock_is_short() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = cleared_row(&locator).await;
+    set_ok_wallet_chain_lock(&ctx, 130).await;
+
+    let resolution = tokio::time::timeout(
+        Duration::from_secs(900),
+        ctx.manager.resolve_funding_with_is_timeout_fallback(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: ctx.out_point,
+                consume_invitation_voucher: false,
+            },
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            None,
+            &ctx.signer,
+            None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let out_point = match resolution {
+        FundingResolution::IsTimeout { out_point } => out_point,
+        FundingResolution::Resolved(_) => panic!("the ChainLock does not cover the block"),
+    };
+
+    set_ok_wallet_chain_lock(&ctx, 150).await;
+    let (proof, _path) = tokio::time::timeout(
+        Duration::from_secs(900),
+        ctx.manager
+            .resolve_chain_proof_after_is_timeout(&out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 140);
+
+    let row = ok_tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::ChainLocked);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
+}
+
+async fn drop_funding_record(ctx: &OkCtx) {
+    let mut wm = ctx.wallet_manager.write().await;
+    let info = wm.info_mut(&ctx.wallet_id);
+    info.core_wallet
+        .accounts
+        .standard_bip44_accounts
+        .get_mut(&0)
+        .expect("funded fixture has BIP44 account 0")
+        .transactions_mut()
+        .remove(&ctx.out_point.txid)
+        .expect("the fixture holds the funding record");
+}
+
+#[tokio::test]
+async fn should_replace_a_recovered_rows_rejected_proof_with_the_records_and_keep_its_status() {
+    let ctx = ok_ctx(
+        TransactionContext::InChainLockedBlock(BlockInfo::new(140, BlockHash::all_zeros(), 0)),
+        AssetLockStatus::RecoveredFromChain,
+        None,
+        None,
+    )
+    .await;
+    let rejected = recovered_chain_proof(&ctx, 100).await;
+
+    ctx.manager
+        .invalidate_rejected_chain_proof(&ctx.out_point, &rejected, &height_rejection())
+        .await;
+
+    let row = ok_tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
+}
+
+async fn recovered_chain_proof(ctx: &OkCtx, height: u32) -> AssetLockProof {
+    let proof = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: height,
+        out_point: ctx.out_point,
+    });
+    ctx.manager
+        .advance_asset_lock_status(
+            &ctx.out_point,
+            AssetLockStatus::RecoveredFromChain,
+            Some(proof.clone()),
+        )
+        .await
+        .unwrap();
+    proof
+}
+
+#[tokio::test]
+async fn should_clear_a_recovered_rows_rejected_proof_when_the_record_offers_no_other() {
+    for (context, label) in [
+        (instant_send_context(), "InstantSend record"),
+        (
+            TransactionContext::InChainLockedBlock(BlockInfo::new(100, BlockHash::all_zeros(), 0)),
+            "record at the refused height",
+        ),
+    ] {
+        let ctx = ok_ctx(context, AssetLockStatus::RecoveredFromChain, None, None).await;
+        let rejected = recovered_chain_proof(&ctx, 100).await;
+
+        ctx.manager
+            .invalidate_rejected_chain_proof(&ctx.out_point, &rejected, &height_rejection())
+            .await;
+
+        let row = ok_tracked_row(&ctx).await;
+        assert_eq!(row.status, AssetLockStatus::RecoveredFromChain, "{label}");
+        assert!(
+            row.proof.is_none(),
+            "{label}: the refused proof must not survive"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_rebuild_a_recovered_rows_rejected_proof_through_the_lookup() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::RecoveredFromChain,
+        None,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_ok_wallet_chain_lock(&ctx, 150).await;
+    let rejected = recovered_chain_proof(&ctx, 100).await;
+
+    ctx.manager
+        .invalidate_rejected_chain_proof(&ctx.out_point, &rejected, &height_rejection())
+        .await;
+    let cleared = ok_tracked_row(&ctx).await;
+    assert_eq!(cleared.status, AssetLockStatus::RecoveredFromChain);
+    assert!(cleared.proof.is_none());
+
+    let (proof, _path) = tokio::time::timeout(
+        Duration::from_secs(900),
+        ctx.manager.resume_asset_lock(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 140);
+
+    let row = ok_tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_resume_a_cleared_recovered_row_with_an_instant_send_record_on_a_chain_proof() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = ok_ctx(
+        instant_send_context(),
+        AssetLockStatus::RecoveredFromChain,
+        None,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_ok_wallet_chain_lock(&ctx, 150).await;
+    let rejected = recovered_chain_proof(&ctx, 100).await;
+    ctx.manager
+        .invalidate_rejected_chain_proof(&ctx.out_point, &rejected, &height_rejection())
+        .await;
+    assert!(ok_tracked_row(&ctx).await.proof.is_none());
+
+    let (proof, _path) = tokio::time::timeout(
+        Duration::from_secs(900),
+        ctx.manager.resume_asset_lock(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 140);
+
+    let row = ok_tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
+}
+
+async fn cleared_row_without_a_record(locator: &Arc<ScriptedLocator>) -> OkCtx {
+    let ctx = cleared_row(locator).await;
+    drop_funding_record(&ctx).await;
+    ctx
+}
+
+async fn cleared_row(locator: &Arc<ScriptedLocator>) -> OkCtx {
+    let rejected = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: 100,
+        out_point: OutPoint::new(Txid::from([0x5a; 32]), 0),
+    });
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::ChainLocked,
+        Some(rejected.clone()),
+        Some(Arc::clone(locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_ok_wallet_chain_lock(&ctx, 150).await;
+
+    ctx.manager
+        .invalidate_rejected_chain_proof(&ctx.out_point, &rejected, &height_rejection())
+        .await;
+    let cleared = ok_tracked_row(&ctx).await;
+    assert_eq!(cleared.status, AssetLockStatus::Broadcast);
+    assert!(cleared.proof.is_none());
+    ctx
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_rebuild_a_cleared_proof_through_the_lookup_when_no_record_is_kept() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = cleared_row_without_a_record(&locator).await;
+
+    let resolution = tokio::time::timeout(
+        Duration::from_secs(900),
+        ctx.manager.resolve_funding_with_is_timeout_fallback(
+            AssetLockFunding::FromExistingAssetLock {
+                out_point: ctx.out_point,
+                consume_invitation_voucher: false,
+            },
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            None,
+            &ctx.signer,
+            None,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let proof = match resolution {
+        FundingResolution::Resolved(resolved) => resolved.proof,
+        FundingResolution::IsTimeout { .. } => panic!("the lookup places the transaction"),
+    };
+    assert_eq!(chain_proof_height(proof), 140);
+
+    let row = ok_tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::ChainLocked);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_complete_a_cleared_row_through_the_lookup_on_the_generic_resume() {
+    for timeout in [None, Some(Duration::from_secs(300))] {
+        let locator = ScriptedLocator::new(vec![mined(140)]);
+        let ctx = cleared_row_without_a_record(&locator).await;
+
+        let (proof, _path) = tokio::time::timeout(
+            Duration::from_secs(900),
+            ctx.manager.resume_asset_lock(&ctx.out_point, timeout),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(chain_proof_height(proof), 140, "timeout {timeout:?}");
+
+        let row = ok_tracked_row(&ctx).await;
+        assert_eq!(row.status, AssetLockStatus::ChainLocked);
+        assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_not_look_up_a_cleared_row_on_a_zero_bound_resume() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = cleared_row_without_a_record(&locator).await;
+
+    let err = ctx
+        .manager
+        .resume_asset_lock(&ctx.out_point, Some(Duration::ZERO))
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_eq!(locator.calls(), 0);
+    assert_eq!(
+        ok_tracked_row(&ctx).await.status,
+        AssetLockStatus::Broadcast
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_not_look_up_a_lock_whose_proof_wait_is_not_a_resume() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = cleared_row_without_a_record(&locator).await;
+
+    let err = ctx
+        .manager
+        .wait_for_proof(&ctx.out_point, Some(Duration::from_secs(300)))
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_eq!(locator.calls(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_complete_a_proofless_recovered_row_without_a_record_through_the_lookup() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::RecoveredFromChain,
+        None,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_ok_wallet_chain_lock(&ctx, 150).await;
+    drop_funding_record(&ctx).await;
+
+    let (proof, _path) = tokio::time::timeout(
+        Duration::from_secs(900),
+        ctx.manager.resume_asset_lock(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 140);
+
+    let row = ok_tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_not_build_a_proof_from_a_contradicted_placement_when_no_record_is_kept() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    locator.set_header(140, hash(2));
+    let ctx = cleared_row_without_a_record(&locator).await;
+
+    let err = ctx
+        .manager
+        .wait_for_resumed_proof(&ctx.out_point, Some(Duration::from_secs(90)))
+        .await
+        .expect_err("the headers hold a different block at the placed height");
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert!(locator.calls() >= 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_build_the_proof_once_the_chain_lock_reaches_a_placement_when_no_record_is_kept() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = cleared_row_without_a_record(&locator).await;
+    set_ok_wallet_chain_lock(&ctx, 130).await;
+
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait = tokio::spawn(async move { manager.wait_for_resumed_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!wait.is_finished());
+
+    set_ok_wallet_chain_lock(&ctx, 150).await;
+    let proof = tokio::time::timeout(Duration::from_secs(3600), wait)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(chain_proof_height(proof), 140);
+    assert_eq!(locator.calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn wait_for_proof_does_not_build_a_chain_proof_from_a_contradicted_record() {
+    let locator = ScriptedLocator::new(vec![mined(100)]);
+    locator.set_header(100, hash(2));
+    let ctx = ctx(
+        TransactionContext::InBlock(BlockInfo::new(100, hash(1), 0)),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let err = ctx
+        .manager
+        .wait_for_proof(&ctx.out_point, Some(Duration::from_secs(90)))
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+}
+
+#[tokio::test(start_paused = true)]
+async fn in_block_record_matching_the_spv_header_still_yields_a_proof_in_wait_for_proof() {
+    let locator = ScriptedLocator::new(vec![Located::Mined {
+        height: 100,
+        block_hash: hash(1),
+    }]);
+    let ctx = ctx(
+        TransactionContext::InBlock(BlockInfo::new(100, hash(1), 0)),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let proof = tokio::time::timeout(
+        Duration::from_secs(1),
+        ctx.manager.wait_for_proof(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+}
+
+#[tokio::test]
+async fn invalidation_does_not_replace_a_rejected_proof_from_a_contradicted_record() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    locator.set_header(140, hash(2));
+    let ctx = ctx(
+        TransactionContext::InBlock(BlockInfo::new(140, hash(1), 0)),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+    let submitted = chain_proof_at(&ctx, 100);
+    persist_chain_proof(&ctx, submitted.clone()).await;
+
+    ctx.manager
+        .invalidate_rejected_chain_proof(&ctx.out_point, &submitted, &height_rejection())
+        .await;
+
+    let row = tracked_row(&ctx).await;
+    assert_eq!(row.status, AssetLockStatus::Broadcast);
+    assert!(row.proof.is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn unreadable_header_does_not_accept_an_in_block_record() {
+    let locator = ScriptedLocator::new(vec![mined(100)]);
+    locator.set_header_unreadable(100);
+    let ctx = ctx(
+        TransactionContext::InBlock(BlockInfo::new(100, hash(1), 0)),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let err = ctx
+        .manager
+        .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(90)))
+        .await
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_eq!(locator.calls(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn unreadable_header_keeps_the_placement_and_resolves_when_readable() {
+    let locator = ScriptedLocator::new(vec![Located::Mined {
+        height: 100,
+        block_hash: hash(7),
+    }]);
+    locator.set_header_unreadable(100);
+    let ctx = ctx(
+        instant_send_context(),
+        Network::Testnet,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait =
+        tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
+    tokio::time::sleep(Duration::from_secs(70)).await;
+    assert!(!wait.is_finished());
+
+    locator.set_header(100, hash(7));
+    let proof = tokio::time::timeout(Duration::from_secs(600), wait)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+    assert_eq!(locator.calls(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn no_header_source_still_accepts_a_covered_in_block_record() {
+    let ctx = ctx(
+        TransactionContext::InBlock(BlockInfo::new(100, hash(1), 0)),
+        Network::Testnet,
+        None,
+    )
+    .await;
+    set_wallet_chain_lock(&ctx, 150).await;
+
+    let proof = tokio::time::timeout(
+        Duration::from_secs(1),
+        ctx.manager
+            .upgrade_to_chain_lock_proof(&ctx.out_point, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(chain_proof_height(proof), 100);
+}
+
+mod evicted_record {
+    use super::*;
+    use crate::wallet::asset_lock::sync::proof::funding_tx_record;
+    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+
+    #[tokio::test]
+    async fn should_build_the_chain_proof_after_a_chain_lock_evicts_the_record() {
+        let in_block = TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 0));
+        let ctx = ctx_with_persister(in_block, Network::Testnet, None, |record| {
+            Arc::new(FakeRecordStore::with_records([record.clone()]))
+        })
+        .await;
+        {
+            let mut wm = ctx.wallet_manager.write().await;
+            let info = wm.info_mut(&ctx.wallet_id);
+            info.apply_chain_lock(ChainLock {
+                block_height: 100,
+                block_hash: BlockHash::all_zeros(),
+                signature: BLSSignature::from([0u8; 96]),
+            });
+            assert_eq!(
+                funding_tx_record(&info.core_wallet.accounts, 0, &ctx.out_point.txid).is_none(),
+                cfg!(not(feature = "keep-finalized-transactions"))
+            );
+        }
+
+        let proof = tokio::time::timeout(
+            Duration::from_secs(5),
+            ctx.manager
+                .upgrade_to_chain_lock_proof(&ctx.out_point, None),
+        )
+        .await
+        .expect("resolves without waiting for another chain lock")
+        .unwrap();
+
+        assert_eq!(chain_proof_height(proof), 100);
+    }
+
+    #[cfg(not(feature = "keep-finalized-transactions"))]
+    #[tokio::test]
+    async fn should_build_the_chain_proof_from_the_locator_when_no_record_is_kept() {
+        let locator = ScriptedLocator::new(vec![mined(100)]);
+        let in_block = TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 0));
+        let ctx = ctx_with_persister(
+            in_block,
+            Network::Testnet,
+            Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+            |_| Arc::new(FakeRecordStore::with_records([])),
+        )
+        .await;
+        {
+            let mut wm = ctx.wallet_manager.write().await;
+            let info = wm.info_mut(&ctx.wallet_id);
+            info.apply_chain_lock(ChainLock {
+                block_height: 150,
+                block_hash: BlockHash::all_zeros(),
+                signature: BLSSignature::from([0u8; 96]),
+            });
+            assert!(
+                funding_tx_record(&info.core_wallet.accounts, 0, &ctx.out_point.txid).is_none()
+            );
+        }
+
+        assert_eq!(
+            ctx.manager
+                .validate_or_upgrade_proof(ctx.instant_proof.clone(), 0, &ctx.out_point)
+                .await
+                .unwrap(),
+            ctx.instant_proof
+        );
+
+        let proof = tokio::time::timeout(
+            Duration::from_secs(5),
+            ctx.manager
+                .upgrade_to_chain_lock_proof(&ctx.out_point, None),
+        )
+        .await
+        .expect("resolves without waiting for another chain lock")
+        .unwrap();
+
+        assert_eq!(chain_proof_height(proof), 100);
+        assert_eq!(locator.calls(), 1);
+    }
+}

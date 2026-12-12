@@ -1,0 +1,558 @@
+use super::super::decision_proposal::tests::proposals_sdk;
+use super::super::signing_key::tests::{
+    available, lock_checking_signer, wallet_with_signing_keys, wallet_with_signing_keys_on,
+    KeyFilter,
+};
+use super::*;
+use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
+use crate::test_support::fixtures::identifier;
+use crate::wallet::persister::NoPlatformPersistence;
+use crate::PlatformWallet;
+use async_trait::async_trait;
+use dash_sdk::query_types::IdentityContractNonceFetcher;
+use dpp::address_funds::AddressWitness;
+use dpp::data_contract::factory::DataContractFactory;
+use dpp::document::DocumentV0;
+use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::v0::IdentityV0;
+use dpp::identity::Identity;
+use dpp::platform_value::platform_value;
+use dpp::platform_value::BinaryData;
+use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
+use std::assert_matches;
+
+fn owner() -> Identifier {
+    Identifier::default()
+}
+
+fn contract_requiring(requirement: SecurityLevel) -> DataContract {
+    DataContractFactory::new(PlatformVersion::latest().protocol_version)
+        .unwrap()
+        .create_with_value_config(
+            identifier(1),
+            1,
+            platform_value!({
+                "note": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "transferable": 1,
+                    "tradeMode": 1,
+                    "signatureSecurityLevelRequirement": requirement as u8,
+                    "properties": {"message": {"type": "string", "maxLength": 64, "position": 0}},
+                    "additionalProperties": false
+                }
+            }),
+            None,
+            None,
+        )
+        .unwrap()
+        .data_contract_owned()
+}
+
+fn note_type(requirement: SecurityLevel) -> DocumentType {
+    contract_requiring(requirement)
+        .document_type_cloned_for_name("note")
+        .unwrap()
+}
+
+fn assert_signer_key_unavailable(error: PlatformWalletError) {
+    assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
+            if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
+}
+
+fn auth_key(id: u32, level: SecurityLevel, key_type: KeyType) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: level,
+        key_type,
+        data: vec![id as u8; key_type.default_size()].into(),
+        ..Default::default()
+    }
+    .into()
+}
+
+async fn hold_identity(
+    wallet: &PlatformWallet,
+    identity_id: Identifier,
+    index: u32,
+    keys: Vec<IdentityPublicKey>,
+) {
+    let identity: Identity = IdentityV0 {
+        id: identity_id,
+        public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
+        balance: 0,
+        revision: 0,
+    }
+    .into();
+    let mut wm = wallet.identity().core.wallet_manager.write().await;
+    wm.get_wallet_info_mut(&wallet.wallet_id())
+        .unwrap()
+        .identity_manager
+        .add_identity(
+            identity,
+            index,
+            wallet.wallet_id(),
+            &wallet.identity().persister,
+        )
+        .unwrap();
+}
+
+async fn automatic_key(wallet: &PlatformWallet, identity_id: Identifier) -> u32 {
+    wallet
+        .identity()
+        .select_document_signing_key(
+            &identity_id,
+            &note_type(SecurityLevel::HIGH),
+            &KeyFilter(|_| true),
+        )
+        .await
+        .unwrap()
+        .id()
+}
+
+#[tokio::test]
+async fn should_skip_an_earlier_key_bound_elsewhere_or_expired() {
+    let wallet = wallet_with_signing_keys().await;
+    let identity_id = identifier(0x31);
+    let mut bound_elsewhere = auth_key(1, SecurityLevel::CRITICAL, KeyType::ECDSA_SECP256K1);
+    if let IdentityPublicKey::V0(key) = &mut bound_elsewhere {
+        key.contract_bounds = Some(ContractBounds::SingleContract {
+            id: identifier(0x0E),
+        });
+    }
+    hold_identity(
+        &wallet,
+        identity_id,
+        1,
+        vec![
+            bound_elsewhere,
+            auth_key(2, SecurityLevel::CRITICAL, KeyType::ECDSA_SECP256K1)
+                .with_limits(None, Some(1)),
+            auth_key(3, SecurityLevel::HIGH, KeyType::ECDSA_SECP256K1)
+                .with_limits(None, Some(u64::MAX)),
+        ],
+    )
+    .await;
+    assert_eq!(automatic_key(&wallet, identity_id).await, 3);
+}
+
+#[tokio::test]
+async fn should_select_an_ecdsa_hash160_authentication_key() {
+    let wallet = wallet_with_signing_keys().await;
+    let identity_id = identifier(0x32);
+    hold_identity(
+        &wallet,
+        identity_id,
+        1,
+        vec![
+            auth_key(0, SecurityLevel::MASTER, KeyType::ECDSA_SECP256K1),
+            auth_key(1, SecurityLevel::HIGH, KeyType::ECDSA_HASH160),
+        ],
+    )
+    .await;
+    assert_eq!(automatic_key(&wallet, identity_id).await, 1);
+}
+
+#[tokio::test]
+async fn should_prefer_a_later_secp256k1_key_over_an_earlier_hash160_key() {
+    let wallet = wallet_with_signing_keys().await;
+    let identity_id = identifier(0x33);
+    hold_identity(
+        &wallet,
+        identity_id,
+        1,
+        vec![
+            auth_key(1, SecurityLevel::HIGH, KeyType::ECDSA_HASH160).with_limits(Some(1_000), None),
+            auth_key(2, SecurityLevel::HIGH, KeyType::ECDSA_SECP256K1)
+                .with_limits(Some(1_000), None),
+        ],
+    )
+    .await;
+    assert_eq!(automatic_key(&wallet, identity_id).await, 2);
+}
+
+#[tokio::test]
+async fn should_prefer_an_unlimited_hash160_key_over_a_limited_secp256k1_key() {
+    let wallet = wallet_with_signing_keys().await;
+    let identity_id = identifier(0x35);
+    hold_identity(
+        &wallet,
+        identity_id,
+        1,
+        vec![
+            auth_key(1, SecurityLevel::HIGH, KeyType::ECDSA_SECP256K1)
+                .with_limits(Some(1_000), None),
+            auth_key(2, SecurityLevel::HIGH, KeyType::ECDSA_HASH160),
+        ],
+    )
+    .await;
+    assert_eq!(automatic_key(&wallet, identity_id).await, 2);
+}
+
+#[tokio::test]
+async fn should_fall_back_to_a_hash160_key_past_an_unavailable_secp256k1_key() {
+    let wallet = wallet_with_signing_keys().await;
+    let identity_id = identifier(0x34);
+    hold_identity(
+        &wallet,
+        identity_id,
+        1,
+        vec![
+            auth_key(1, SecurityLevel::HIGH, KeyType::ECDSA_SECP256K1),
+            auth_key(2, SecurityLevel::HIGH, KeyType::ECDSA_HASH160),
+        ],
+    )
+    .await;
+    let key = wallet
+        .identity()
+        .select_document_signing_key(
+            &identity_id,
+            &note_type(SecurityLevel::HIGH),
+            &available(&[2]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(key.id(), 2);
+}
+
+#[tokio::test]
+async fn should_sign_a_create_with_a_key_covering_every_type_it_consumes() {
+    let contract = dpp::system_data_contracts::load_system_data_contract(
+        dpp::data_contracts::SystemDataContract::DPNS,
+        PlatformVersion::latest(),
+    )
+    .unwrap();
+    let tombstone = contract
+        .document_type_borrowed_for_name("tombstone")
+        .unwrap();
+    assert!(!tombstone
+        .as_ref()
+        .consumable_document_type_names()
+        .is_empty());
+    let bound = |id, bounds| {
+        let mut key = auth_key(id, SecurityLevel::CRITICAL, KeyType::ECDSA_SECP256K1);
+        if let IdentityPublicKey::V0(key) = &mut key {
+            key.contract_bounds = Some(bounds);
+        }
+        key
+    };
+    let tombstone_only = || {
+        bound(
+            1,
+            ContractBounds::SingleContractDocumentType {
+                id: contract.id(),
+                document_type_name: "tombstone".to_string(),
+            },
+        )
+    };
+    let wallet = wallet_with_signing_keys().await;
+    let creator = identifier(0x35);
+    hold_identity(
+        &wallet,
+        creator,
+        1,
+        vec![
+            tombstone_only(),
+            bound(2, ContractBounds::SingleContract { id: contract.id() }),
+        ],
+    )
+    .await;
+    let signer = KeyFilter(|_| true);
+    let create = wallet
+        .identity()
+        .select_document_create_signing_key(&creator, tombstone, &signer)
+        .await
+        .unwrap();
+    assert_eq!(create.id(), 2);
+    let replace = wallet
+        .identity()
+        .select_document_signing_key(&creator, tombstone, &signer)
+        .await
+        .unwrap();
+    assert_eq!(replace.id(), 1);
+
+    let narrow = identifier(0x36);
+    hold_identity(&wallet, narrow, 2, vec![tombstone_only()]).await;
+    let error = wallet
+        .identity()
+        .select_document_create_signing_key(&narrow, tombstone, &signer)
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
+            if message.contains("No ECDSA (or ECDSA_HASH160) authentication key"));
+}
+
+/// Records the keys it is asked to sign with, signing with a fixed
+/// signature.
+#[derive(Debug, Default)]
+struct RecordingSigner(std::sync::Mutex<Vec<IdentityPublicKey>>);
+
+#[async_trait]
+impl Signer<IdentityPublicKey> for RecordingSigner {
+    async fn sign(&self, key: &IdentityPublicKey, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+        self.0.lock().unwrap().push(key.clone());
+        Ok(BinaryData::new(vec![7; 65]))
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _: &IdentityPublicKey,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Err(ProtocolError::Generic(
+            "a document transition has no witness".to_string(),
+        ))
+    }
+
+    fn can_sign_with(&self, _: &IdentityPublicKey) -> bool {
+        true
+    }
+}
+
+const SELLER: [u8; 32] = [0x52; 32];
+const NOTE_ID: [u8; 32] = [0x4E; 32];
+
+fn listed_note() -> Document {
+    DocumentV0 {
+        id: Identifier::from(NOTE_ID),
+        owner_id: Identifier::from(SELLER),
+        properties: BTreeMap::from([("message".to_string(), Value::Text("hi".to_string()))]),
+        revision: Some(1),
+        ..Default::default()
+    }
+    .into()
+}
+
+async fn trading_wallet(
+    contract: &DataContract,
+    nonce_reader: Option<Identifier>,
+) -> Arc<PlatformWallet> {
+    let mut sdk = proposals_sdk();
+    sdk.mock()
+        .expect_fetch(contract.id(), Some(contract.clone()))
+        .await
+        .unwrap();
+    let query = DocumentQuery::new(Arc::new(contract.clone()), "note")
+        .unwrap()
+        .with_document_id(&Identifier::from(NOTE_ID));
+    sdk.mock()
+        .expect_fetch(query, Some(listed_note()))
+        .await
+        .unwrap();
+    if let Some(reader) = nonce_reader {
+        sdk.mock()
+            .expect_fetch(
+                (reader, contract.id()),
+                Some(IdentityContractNonceFetcher(3)),
+            )
+            .await
+            .unwrap();
+    }
+    wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
+}
+
+#[tokio::test]
+async fn should_sign_a_purchase_with_the_buyers_key() {
+    let contract = contract_requiring(SecurityLevel::HIGH);
+    let wallet = trading_wallet(&contract, Some(owner())).await;
+    let signer = RecordingSigner::default();
+
+    let error = wallet
+        .identity()
+        .purchase_document_with_signer(
+            &owner(),
+            &contract.id(),
+            "note",
+            &Identifier::from(NOTE_ID),
+            1_000,
+            &signer,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
+            if message.starts_with("Failed to purchase document")
+                && message.contains("BroadcastStateTransitionRequest"));
+
+    let buyer_key = auth_key(1, SecurityLevel::CRITICAL, KeyType::ECDSA_SECP256K1);
+    assert_eq!(*signer.0.lock().unwrap(), vec![buyer_key]);
+}
+
+#[tokio::test]
+async fn should_refuse_to_transfer_a_document_another_identity_owns() {
+    let contract = contract_requiring(SecurityLevel::HIGH);
+    let wallet = trading_wallet(&contract, None).await;
+    let signer = RecordingSigner::default();
+
+    let error = wallet
+        .identity()
+        .transfer_document_with_signer(
+            &owner(),
+            &contract.id(),
+            "note",
+            &Identifier::from(NOTE_ID),
+            &identifier(0x77),
+            &signer,
+        )
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+            if message.contains("is owned by"));
+    assert!(signer.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn should_select_the_document_key_the_signer_can_sign_with() {
+    let wallet = wallet_with_signing_keys().await;
+    let select = |ids: &'static [u32]| {
+        let wallet = Arc::clone(&wallet);
+        async move {
+            wallet
+                .identity()
+                .select_document_signing_key(
+                    &owner(),
+                    &note_type(SecurityLevel::HIGH),
+                    &available(ids),
+                )
+                .await
+                .map(|key| key.id())
+        }
+    };
+    assert_eq!(select(&[2]).await.unwrap(), 2);
+    assert_eq!(select(&[1, 2]).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn should_refuse_a_document_operation_when_the_signer_holds_no_eligible_key() {
+    let wallet = wallet_with_signing_keys().await;
+    let note = note_type(SecurityLevel::HIGH);
+    let signer = lock_checking_signer(wallet.identity());
+    let error = wallet
+        .identity()
+        .select_document_signing_key(&owner(), &note, &signer)
+        .await
+        .unwrap_err();
+    assert_signer_key_unavailable(error);
+
+    let stranger = identifier(5);
+    let error = wallet
+        .identity()
+        .select_document_signing_key(&stranger, &note, &available(&[1]))
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
+}
+
+#[tokio::test]
+async fn should_skip_document_keys_below_the_type_requirement() {
+    let wallet = wallet_with_signing_keys().await;
+    {
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
+        wm.get_wallet_info_mut(&wallet.wallet_id())
+            .unwrap()
+            .identity_manager
+            .identity_mut(&owner())
+            .unwrap()
+            .identity
+            .add_public_key(
+                IdentityPublicKeyV0 {
+                    id: 0,
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level: SecurityLevel::HIGH,
+                    key_type: KeyType::ECDSA_SECP256K1,
+                    data: vec![9; 33].into(),
+                    ..Default::default()
+                }
+                .into(),
+            );
+    }
+    let select = |requirement, ids: &'static [u32]| {
+        let wallet = Arc::clone(&wallet);
+        async move {
+            wallet
+                .identity()
+                .select_document_signing_key(&owner(), &note_type(requirement), &available(ids))
+                .await
+                .map(|key| key.id())
+        }
+    };
+    assert_eq!(select(SecurityLevel::HIGH, &[0, 2]).await.unwrap(), 0);
+    assert_eq!(select(SecurityLevel::CRITICAL, &[0, 2]).await.unwrap(), 2);
+    assert_signer_key_unavailable(select(SecurityLevel::CRITICAL, &[0]).await.unwrap_err());
+}
+
+#[tokio::test]
+async fn should_reject_unavailable_explicit_document_key_outside_wallet_lock() {
+    let wallet = wallet_with_signing_keys().await;
+    let signer = lock_checking_signer(wallet.identity());
+    let error = wallet
+        .identity()
+        .resolve_authentication_signing_key(&Identifier::default(), 1, &signer)
+        .await
+        .unwrap_err();
+    assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(ref message)))
+            if message.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX));
+}
+
+#[test]
+fn should_refuse_values_that_are_not_a_json_object() {
+    let error = values_from_json("[1, 2]").unwrap_err();
+    assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
+            if message.contains("JSON object"));
+}
+
+#[test]
+fn should_take_the_creation_time_out_of_the_values() {
+    let mut properties = serde_json::json!({ "encryptedPayload": "33" });
+
+    let (values, created_at) = values_from_json(&properties.to_string()).unwrap();
+    assert_eq!(created_at, None);
+    assert_eq!(
+        values.get("encryptedPayload"),
+        Some(&Value::Text("33".to_string()))
+    );
+
+    properties["$createdAt"] = serde_json::json!(1_700_000_000_000u64);
+    let (values, created_at) = values_from_json(&properties.to_string()).unwrap();
+    assert_eq!(created_at, Some(1_700_000_000_000));
+    assert!(!values.contains_key("$createdAt"));
+
+    properties["$createdAt"] = serde_json::json!("yesterday");
+    let error = values_from_json(&properties.to_string()).unwrap_err();
+    assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
+            if message.contains("must be a number of milliseconds"));
+}
+
+#[test]
+fn allowed_levels_high_requirement_admits_critical_and_high_only() {
+    let levels = allowed_signing_security_levels(SecurityLevel::HIGH);
+    assert_eq!(levels, vec![SecurityLevel::CRITICAL, SecurityLevel::HIGH]);
+}
+
+#[test]
+fn allowed_levels_medium_requirement_admits_critical_high_medium() {
+    let levels = allowed_signing_security_levels(SecurityLevel::MEDIUM);
+    assert_eq!(
+        levels,
+        vec![
+            SecurityLevel::CRITICAL,
+            SecurityLevel::HIGH,
+            SecurityLevel::MEDIUM
+        ]
+    );
+}
+
+#[test]
+fn allowed_levels_critical_requirement_admits_only_critical() {
+    let levels = allowed_signing_security_levels(SecurityLevel::CRITICAL);
+    assert_eq!(levels, vec![SecurityLevel::CRITICAL]);
+}
+
+#[test]
+fn allowed_levels_master_requirement_is_master_only() {
+    let levels = allowed_signing_security_levels(SecurityLevel::MASTER);
+    assert_eq!(levels, vec![SecurityLevel::MASTER]);
+}

@@ -1,11 +1,6 @@
 //! Token purchase — buy `amount` of `(contract, token_position)` at
 //! the on-chain pricing schedule. Not group-gated; the buyer's
 //! identity is the only actor.
-//!
-//! `total_agreed_price` is the credits the caller agrees to pay in
-//! total for `amount` tokens — Platform rejects the transition if the
-//! on-chain pricing schedule disagrees, protecting the buyer from
-//! price-change races between fetch and submit.
 
 use std::sync::Arc;
 
@@ -50,7 +45,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk.token_purchase(builder, signing_key, signer).await
+        self.core
+            .sdk
+            .token_purchase(builder, signing_key, signer)
+            .await
     }
 
     /// Purchase with an external signer. Contract fetched internally.
@@ -78,8 +76,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             None,
         )
         .await
-        // Keeps the SDK error, so a consensus rejection reaches the FFI
-        // boundary with its code instead of as rendered text.
         .map_err(|e| PlatformWalletError::token_operation_failed("purchase", e))
     }
 }

@@ -1,8 +1,8 @@
 pub mod balance;
 pub mod balance_handler;
 mod broadcast;
+mod event_targets;
 pub mod generation;
-// Inherent `CoreWallet::sign_message` only — no types to re-export.
 mod sign_message;
 pub mod spend_observer;
 pub mod stored_coin;
@@ -13,6 +13,7 @@ pub mod wallet;
 
 pub use balance::WalletBalance;
 pub use balance_handler::BalanceUpdateHandler;
+pub(crate) use event_targets::EventTargets;
 pub use generation::WalletGeneration;
 pub(crate) use generation::{InBroadcastFences, InBroadcastPin};
 pub use spend_observer::SpendObservationHandler;

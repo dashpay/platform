@@ -1,9 +1,5 @@
 //! `serde::with` adapters for upstream types that don't (yet) derive
 //! their own `Serialize`/`Deserialize`.
-//!
-//! Compiled only when the crate's `serde` feature is on (see the
-//! `#[cfg(feature = "serde")]` gate on the `pub mod` line in
-//! `changeset/mod.rs`).
 
 use dash_sdk::platform::address_sync::AddressFunds;
 use dpp::balances::credits::Credits;
@@ -50,10 +46,6 @@ pub mod private_shielded_addresses {
 }
 
 /// Adapter for `AssetLockFundingType` (upstream has no serde derive).
-///
-/// Encodes each variant as a stable u8 tag — same tag space the
-/// hand-rolled `BlobWriter` used before the serde swap, kept for
-/// forward/backward compatibility of on-disk blobs.
 pub mod asset_lock_funding_type {
     use super::*;
 
@@ -101,9 +93,6 @@ pub mod address_funds {
     struct Wire {
         nonce: AddressNonce,
         balance: Credits,
-        /// Height pin (see `AddressFunds::as_of_height`). Defaults to 0
-        /// ("unknown provenance") when decoding blobs persisted before
-        /// the pin existed.
         #[serde(default)]
         as_of_height: u64,
     }
@@ -134,20 +123,12 @@ pub mod address_funds {
 
 /// Adapter for `Option<AssetLockProof>`.
 ///
-/// `AssetLockProof`'s own serde impl is not self-describing-format
-/// agnostic (deserializing it requires `deserialize_any`, which
-/// bincode-serde rejects with `AnyNotSupported`), so a proof-carrying
-/// `AssetLockEntry` written to the SQLite `lifecycle_blob` could never
-/// be read back. Encode the proof as opaque bytes via dpp's own
-/// bincode `Encode`/`Decode` instead — the exact encoding the FFI
-/// layer already uses for proof round-trips (swift-sdk
-/// `PersistentAssetLock.proofBytes`), so every persistence surface
-/// speaks one proof wire format.
-///
-/// Blob compatibility: `None` encodes identically to the old derive
-/// (`Option` tag byte 0). Old `Some` blobs were unreadable to begin
-/// with (the decode failed before this adapter existed), so no
-/// decodable data changes meaning.
+/// `AssetLockProof`'s own serde impl is not self-describing-format agnostic (deserializing it
+/// requires `deserialize_any`, which bincode-serde rejects with `AnyNotSupported`), so a
+/// proof-carrying `AssetLockEntry` written to the SQLite `lifecycle_blob` could never be read back.
+/// Encode the proof as opaque bytes via dpp's own bincode `Encode`/`Decode` instead — the exact
+/// encoding the FFI layer already uses for proof round-trips (swift-sdk
+/// `PersistentAssetLock.proofBytes`), so every persistence surface speaks one proof wire format.
 pub mod optional_asset_lock_proof {
     use super::*;
     use dpp::prelude::AssetLockProof;
@@ -175,11 +156,6 @@ pub mod optional_asset_lock_proof {
                 let (proof, consumed) =
                     dpp::bincode::decode_from_slice(&b, dpp::bincode::config::standard())
                         .map_err(serde::de::Error::custom)?;
-                // `decode_from_slice` stops at the value's end without
-                // rejecting trailing bytes — but this blob holds exactly
-                // one proof, so a longer payload is corruption (or
-                // smuggled data), not a valid encoding. Fail loudly
-                // rather than silently dropping the tail.
                 if consumed != b.len() {
                     return Err(serde::de::Error::custom(format!(
                         "asset lock proof blob has {} trailing byte(s)",
@@ -210,9 +186,6 @@ mod optional_asset_lock_proof_tests {
         }))
     }
 
-    /// Exact-length payloads round-trip; a payload with appended bytes
-    /// is corruption and must fail decode instead of silently dropping
-    /// the tail.
     #[test]
     fn rejects_trailing_bytes() {
         let encoded = dpp::bincode::serde::encode_to_vec(
@@ -221,40 +194,33 @@ mod optional_asset_lock_proof_tests {
             },
             dpp::bincode::config::standard(),
         )
-        .expect("encode");
+        .unwrap();
         let (decoded, _): (Carrier, _) =
             dpp::bincode::serde::decode_from_slice(&encoded, dpp::bincode::config::standard())
-                .expect("exact payload decodes");
+                .unwrap();
         assert_eq!(decoded.proof, chain_proof());
 
-        // Corrupt the blob by appending a byte INSIDE the proof bytes:
-        // re-encode with a tampered inner vec. The adapter serializes
-        // the proof as Option<Vec<u8>>, so build that shape directly.
         let proof_bytes =
             dpp::bincode::encode_to_vec(chain_proof().unwrap(), dpp::bincode::config::standard())
-                .expect("proof bytes");
+                .unwrap();
         let mut padded = proof_bytes;
         padded.push(0xAA);
         let tampered =
             dpp::bincode::serde::encode_to_vec(&(Some(padded),), dpp::bincode::config::standard())
-                .expect("encode tampered carrier");
+                .unwrap();
         let result: Result<(Carrier, _), _> =
             dpp::bincode::serde::decode_from_slice(&tampered, dpp::bincode::config::standard());
-        assert!(
-            result.is_err(),
-            "a proof blob with trailing bytes must be rejected"
-        );
+        assert!(result.is_err());
     }
 }
 
 /// Adapter for `Option<ShieldedRecipientRaw>` (serde has no impl for
 /// `[u8; 43]`).
 ///
-/// Encodes the raw 43-byte Orchard address as `Option<Vec<u8>>` — the same
-/// bytes `OrchardAddress::to_raw_bytes` gives and every FFI surface already
-/// carries (`recipient_raw_43`). Decoding checks the length only: whether the
-/// bytes are a payable address is decided where the recipient is used, in
-/// shielded code, and a corrupted recipient never matches the one a resume
+/// Encodes the raw 43-byte Orchard address as `Option<Vec<u8>>` — the same bytes
+/// `OrchardAddress::to_raw_bytes` gives and every FFI surface already carries (`recipient_raw_43`).
+/// Decoding checks the length only: whether the bytes are a payable address is decided where the
+/// recipient is used, in shielded code, and a corrupted recipient never matches the one a resume
 /// names, so it refuses the resume rather than paying anyone.
 pub mod optional_shielded_recipient {
     use super::*;

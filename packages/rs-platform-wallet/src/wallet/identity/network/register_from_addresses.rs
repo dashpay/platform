@@ -17,33 +17,24 @@ use crate::error::PlatformWalletError;
 
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Register identity from platform addresses
-// ---------------------------------------------------------------------------
-
 impl IdentityWallet {
     /// Register a new identity funded by Platform-address balances.
     ///
-    /// Address-funded identity creation uses the
-    /// `IdentityCreateFromAddressesTransition` on the SDK side
-    /// (`put_with_address_funding`). Unlike the asset-lock path, no
-    /// Core-chain transaction is built — the inputs are existing
-    /// credits already committed to Platform under the caller's
+    /// Address-funded identity creation uses the `IdentityCreateFromAddressesTransition` on the SDK
+    /// side (`put_with_address_funding`). Unlike the asset-lock path, no Core-chain transaction is
+    /// built — the inputs are existing credits already committed to Platform under the caller's
     /// `PlatformPayment` (DIP-17) addresses.
     ///
-    /// This method is a thin wrapper over `put_with_address_funding`
-    /// plus `IdentityManager::add_identity`. The caller is
-    /// responsible for constructing the placeholder `Identity` (its
-    /// DIP-9 auth pubkeys) and both signers; the wallet struct
-    /// carries no key material.
+    /// This method is a thin wrapper over `put_with_address_funding` plus
+    /// `IdentityManager::add_identity`. The caller is responsible for constructing the placeholder
+    /// `Identity` (its DIP-9 auth pubkeys) and both signers; the wallet struct carries no key
+    /// material.
     ///
-    /// Returns the registered identity alongside the proof-attested
-    /// post-spend `AddressInfos` for the funding addresses. Prefer the
-    /// composite [`PlatformWallet::register_from_addresses`], which feeds
-    /// the returned `AddressInfos` through
-    /// [`PlatformAddressWallet::reconcile_address_infos`] so the spent
-    /// balances and advanced nonces are reflected locally without waiting
-    /// for the next BLAST sync round.
+    /// Returns the registered identity alongside the proof-attested post-spend `AddressInfos` for
+    /// the funding addresses. Prefer the composite [`PlatformWallet::register_from_addresses`],
+    /// which feeds the returned `AddressInfos` through
+    /// [`PlatformAddressWallet::reconcile_address_infos`] so the spent balances and advanced nonces
+    /// are reflected locally without waiting for the next BLAST sync round.
     ///
     /// [`PlatformWallet::register_from_addresses`]:
     /// crate::wallet::PlatformWallet::register_from_addresses
@@ -94,12 +85,9 @@ impl IdentityWallet {
             ));
         }
 
-        // Route through the auto-fetching SDK variant so the caller
-        // doesn't need to maintain its own nonce cache — Platform is
-        // always the source of truth at submit time.
         let (mut registered_identity, address_infos, proof_height) = identity
             .put_with_address_funding_fetching_nonces(
-                &self.sdk,
+                &self.core.sdk,
                 inputs,
                 output,
                 identity_signer,
@@ -108,10 +96,6 @@ impl IdentityWallet {
             )
             .await
             .map_err(|e| {
-                // Preserve a structured key-unavailable signer failure (from the
-                // identity signer) so the FFI boundary can still restore code 31;
-                // otherwise fall through to the existing nonce-promotion /
-                // stringifying wrapper unchanged.
                 crate::error::preserve_signer_key_unavailable_or(e, |e| {
                     crate::error::promote_address_nonce_error(&e).unwrap_or_else(|| {
                         PlatformWalletError::InvalidIdentityData(format!(
@@ -122,19 +106,6 @@ impl IdentityWallet {
                 })
             })?;
 
-        // The SDK return path for `put_with_address_funding_fetching_nonces`
-        // can hand back an `Identity` whose `public_keys` map is empty
-        // (the pre-broadcast stub doesn't echo the registered keys
-        // back). The caller-built placeholder we just submitted IS the
-        // canonical record of what the registration transition put on
-        // chain — its `public_keys` was serialized into the state
-        // transition that Platform just accepted. Copy it onto the
-        // returned identity so the in-memory `ManagedIdentity` (and
-        // every downstream auth-key check, e.g. the DPNS
-        // HIGH/CRITICAL gate) sees the same set of keys without
-        // waiting for the next identity-fetch round to repopulate
-        // them. The state transition itself signed those exact keys,
-        // so id (`Identifier`) reproducibility is preserved.
         if registered_identity.public_keys().is_empty() {
             registered_identity.set_public_keys(identity.public_keys().clone());
         }
@@ -153,13 +124,13 @@ impl IdentityWallet {
         // which likewise treat post-acceptance local bookkeeping as
         // best-effort.
         {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            match wm.get_wallet_info_mut(&self.core.wallet_id) {
                 Some(info) => {
                     if let Err(e) = info.identity_manager.add_identity(
                         identity.clone(),
                         identity_index,
-                        self.wallet_id,
+                        self.core.wallet_id,
                         &self.persister,
                     ) {
                         tracing::warn!(
@@ -181,10 +152,6 @@ impl IdentityWallet {
             }
         }
 
-        // The spent platform-address balances are reconciled by the
-        // composite `PlatformWallet::register_from_addresses`, which routes
-        // the returned `AddressInfos` (pinned at `proof_height`) through
-        // the platform-address wallet's shared reconciliation seam.
         Ok((identity, address_infos, proof_height))
     }
 }

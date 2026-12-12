@@ -14,9 +14,8 @@ use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Transfer tokens using a caller-supplied signer + key. Returns
-    /// the SDK's `TransferResult` so the caller can inspect the
-    /// proof-verified outcome.
+    /// Transfer tokens using a caller-supplied signer + key. Returns the SDK's `TransferResult` so
+    /// the caller can inspect the proof-verified outcome.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_transfer_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -50,12 +49,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk.token_transfer(builder, signing_key, signer).await
+        self.core
+            .sdk
+            .token_transfer(builder, signing_key, signer)
+            .await
     }
 
-    /// Transfer tokens using an external signer. The contract is
-    /// fetched internally and the signing key is selected via the
-    /// shared `token_resolve_signing_key` helper.
+    /// Transfer tokens using an external signer. The contract is fetched internally and the signing
+    /// key is selected via the shared `token_resolve_signing_key` helper.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_transfer_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -84,8 +85,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             None,
         )
         .await
-        // Keeps the SDK error, so a consensus rejection reaches the FFI
-        // boundary with its code instead of as rendered text.
         .map_err(|e| PlatformWalletError::token_operation_failed("transfer", e))
     }
 }

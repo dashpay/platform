@@ -1,6 +1,7 @@
+use crate::test_support::fixtures;
+use std::assert_matches;
 use std::sync::Mutex;
 
-use dashcore::Network;
 use grovedb_commitment_tree::{
     DashMemo, Domain, ExtractedNoteCommitment, Note, NoteValue, Nullifier, OrchardDomain,
     RandomSeed, Rho, ValueCommitTrapdoor, ValueCommitment,
@@ -8,8 +9,6 @@ use grovedb_commitment_tree::{
 use rand::{rngs::OsRng, RngCore};
 
 use super::*;
-use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::OrchardKeySet;
 use crate::wallet::shielded::store::ShieldedStore;
 
 const WALLET: WalletId = [0x11; 32];
@@ -20,8 +19,8 @@ struct TestTables(Mutex<Connection>);
 
 impl TestTables {
     fn new() -> RwLock<Self> {
-        let conn = Connection::open_in_memory().expect("open in-memory sqlite");
-        create_tables(&conn).expect("create tables");
+        let conn = Connection::open_in_memory().unwrap();
+        create_tables(&conn).unwrap();
         RwLock::new(Self(Mutex::new(conn)))
     }
 }
@@ -31,24 +30,19 @@ impl TokenPoolConnection for TestTables {
         &self,
         f: impl FnOnce(&mut Connection) -> Result<T, PlatformWalletError>,
     ) -> Result<T, PlatformWalletError> {
-        f(&mut self.0.lock().expect("test connection"))
+        f(&mut self.0.lock().unwrap())
     }
 }
 
-/// Something to run while a chunk read is on the network.
 type ReadHook = Box<dyn FnOnce() + Send>;
 
 /// A token pool served from memory, one chunk per request.
 struct TestPool {
     notes: Mutex<Vec<ShieldedEncryptedNote>>,
     capacity: u32,
-    /// Notes the pool claims at the next requests from a start: the answer
-    /// a node one block behind gives, as many as the slice says.
     behind: Mutex<BTreeMap<u64, usize>>,
     failing: Mutex<bool>,
     requests: Mutex<Vec<u64>>,
-    /// Run once when the chunk at this start is read, before it is
-    /// answered: a purge landing while the scan is on the network.
     on_read: Mutex<Option<(u64, ReadHook)>>,
 }
 
@@ -81,7 +75,7 @@ impl TokenPoolNoteSource for TestPool {
         start_index: u64,
         count: u32,
     ) -> Result<TokenPoolChunk, PlatformWalletError> {
-        assert_eq!(start_index % CHUNK_SIZE, 0, "start must be chunk-aligned");
+        assert_eq!(start_index % CHUNK_SIZE, 0);
         self.requests.lock().unwrap().push(start_index);
         let hook = {
             let mut slot = self.on_read.lock().unwrap();
@@ -104,7 +98,6 @@ impl TokenPoolNoteSource for TestPool {
         let notes = self.notes.lock().unwrap();
         let start = start_index as usize;
         let mut end = (start + count as usize).min(notes.len());
-        // A node a block behind proves a shorter tree, at a lower height.
         let (total_count, height) = match self.behind.lock().unwrap().remove(&start_index) {
             Some(short) => {
                 end = end.min(start + short);
@@ -134,9 +127,7 @@ fn token() -> ShieldedTokenPoolWatch {
 }
 
 fn views(seed: u8, account: u32) -> AccountViewingKeys {
-    OrchardKeySet::from_seed(&[seed; 64], Network::Testnet, account)
-        .expect("derive keys")
-        .viewing_keys()
+    fixtures::orchard_keys(&[seed; 64], account).viewing_keys()
 }
 
 fn random_rho() -> ([u8; 32], Rho) {
@@ -153,9 +144,6 @@ fn random_rho() -> ([u8; 32], Rho) {
     }
 }
 
-/// A pool entry paying `value` to `to`'s default address. Its action spends
-/// `spends` when given (the entry reveals that nullifier), a random one
-/// otherwise. Returns the entry and the nullifier that spends the new note.
 fn note_to(
     to: &AccountViewingKeys,
     value: u64,
@@ -163,7 +151,7 @@ fn note_to(
 ) -> (ShieldedEncryptedNote, [u8; 32]) {
     let mut rng = OsRng;
     let (nf, rho) = match spends {
-        Some(nf) => (nf, Rho::from_bytes(&nf).into_option().expect("rho")),
+        Some(nf) => (nf, Rho::from_bytes(&nf).into_option().unwrap()),
         None => random_rho(),
     };
     let rseed = loop {
@@ -176,7 +164,7 @@ fn note_to(
     let note_value = NoteValue::from_raw(value);
     let note = Note::from_parts(to.default_address, note_value, rho, rseed)
         .into_option()
-        .expect("valid note");
+        .unwrap();
     let cmx = ExtractedNoteCommitment::from(note.commitment());
     let rcv = loop {
         let mut b = [0u8; 32];
@@ -206,12 +194,10 @@ fn note_to(
     )
 }
 
-/// An entry no wallet here decrypts, revealing a random nullifier.
 fn foreign_entry() -> ShieldedEncryptedNote {
     let (nf, _) = random_rho();
     let mut cmx = [0u8; 32];
     OsRng.fill_bytes(&mut cmx);
-    // Below 2^254, so a valid Pallas base field element, as a commitment is.
     cmx[31] &= 0x3F;
     ShieldedEncryptedNote {
         cmx: cmx.to_vec(),
@@ -226,7 +212,7 @@ async fn watch(tables: &RwLock<TestTables>, wallet_id: WalletId) {
         .read()
         .await
         .with_token_pool_conn(|conn| insert_watch(conn, wallet_id, &token()))
-        .expect("watch");
+        .unwrap();
 }
 
 async fn balance_rows(
@@ -238,7 +224,7 @@ async fn balance_rows(
         .read()
         .await
         .with_token_pool_conn(|conn| balances(conn, wallet_id, accounts))
-        .expect("balances")
+        .unwrap()
 }
 
 #[tokio::test]
@@ -259,8 +245,6 @@ async fn should_find_a_wallet_s_token_notes_and_drop_the_ones_the_pool_shows_spe
     assert_eq!(row.scanned_note_count, Some(3));
     assert_eq!(row.pool_note_count, Some(3));
 
-    // A later action spends the first note: its nullifier shows up in the
-    // pool, and the change it pays back is found.
     let (change, _) = note_to(&mine, 30, Some(first_nf));
     pool.push(change);
     let summary = sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
@@ -290,9 +274,6 @@ async fn should_end_spent_a_note_received_and_spent_within_one_chunk() {
     assert_eq!((row.balance, row.unspent_note_count), (0, 0));
 }
 
-/// The gap #6109 is about: a chunk answered a block behind comes back short
-/// while the pool already holds notes past it. The scan must not read past
-/// the short chunk, and the next pass must pick up every note it skipped.
 #[tokio::test]
 async fn should_not_scan_past_a_short_chunk_and_recover_its_notes_next_pass() {
     let tables = TestTables::new();
@@ -310,11 +291,7 @@ async fn should_not_scan_past_a_short_chunk_and_recover_its_notes_next_pass() {
     let accounts = vec![(SubwalletId::new(WALLET, 0), mine)];
 
     sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
-    assert_eq!(
-        pool.requests(),
-        vec![0],
-        "the short chunk ends the pass: the next chunk is never read"
-    );
+    assert_eq!(pool.requests(), vec![0]);
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!(row.scanned_note_count, Some(5));
     assert_eq!(row.balance, 0);
@@ -326,10 +303,6 @@ async fn should_not_scan_past_a_short_chunk_and_recover_its_notes_next_pass() {
     assert_eq!((row.balance, row.unspent_note_count), (12, 2));
 }
 
-/// A page answered by a node a block behind proves a shorter tree. After a
-/// full page proved the pool larger, such a page does not end the scan as
-/// the pool's end: the pool is not counted complete for the sweep, and what
-/// the full page proved is kept. The next pass, reaching the end, is.
 #[tokio::test]
 async fn should_not_count_a_pool_complete_from_a_page_behind_a_larger_one() {
     let tables = TestTables::new();
@@ -344,10 +317,7 @@ async fn should_not_count_a_pool_complete_from_a_page_behind_a_larger_one() {
 
     let summary = sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
     assert_eq!(pool.requests(), vec![0, CHUNK_SIZE]);
-    assert!(
-        !summary.completed.contains(&token().token_id),
-        "the page behind ends short of the count the first page proved"
-    );
+    assert!(!summary.completed.contains(&token().token_id));
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!(row.pool_note_count, Some(CHUNK_SIZE + 2));
     assert_eq!(row.scanned_height, Some(100 + CHUNK_SIZE + 2));
@@ -373,7 +343,7 @@ async fn should_scan_an_account_added_later_from_the_start_without_counting_note
         (SubwalletId::new(WALLET, 1), second),
     ];
     let summary = sync_token_pools(&pool, &tables, &both, &CancellationToken::new()).await;
-    assert_eq!(summary.new_notes, 1, "only the new account's note is new");
+    assert_eq!(summary.new_notes, 1);
     let rows = balance_rows(&tables, WALLET, &[0, 1]).await;
     assert_eq!(rows[0].balance, 3);
     assert_eq!(rows[1].balance, 4);
@@ -415,7 +385,7 @@ async fn should_keep_a_failed_scan_s_error_until_a_read_succeeds() {
         .last_error
         .as_deref()
         .is_some_and(|e| e.contains("node unreachable")));
-    assert_eq!(row.scanned_note_count, None, "never scanned");
+    assert_eq!(row.scanned_note_count, None);
 
     *pool.failing.lock().unwrap() = false;
     sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
@@ -463,88 +433,74 @@ async fn should_forget_a_wallet_s_notes_and_an_unwatched_pool_s_leaves_on_unwatc
     let store = tables.read().await;
     store
         .with_token_pool_conn(|conn| remove_watch(conn, WALLET, token().token_id))
-        .expect("unwatch");
+        .unwrap();
     assert!(store
         .with_token_pool_conn(|conn| notes(conn, SubwalletId::new(WALLET, 0), token().token_id))
-        .expect("notes")
+        .unwrap()
         .is_empty());
-    assert_eq!(
-        store.with_token_pool_conn(leaf_count).expect("count"),
-        1,
-        "another wallet still watches the pool"
-    );
+    assert_eq!(store.with_token_pool_conn(leaf_count).unwrap(), 1);
     store
         .with_token_pool_conn(|conn| remove_watch(conn, OTHER_WALLET, token().token_id))
-        .expect("unwatch");
-    assert_eq!(store.with_token_pool_conn(leaf_count).expect("count"), 0);
+        .unwrap();
+    assert_eq!(store.with_token_pool_conn(leaf_count).unwrap(), 0);
 }
 
-/// The file store keeps token pools across a reopen, drops a removed
-/// wallet's, and drops all of them on a Clear.
 #[tokio::test]
 async fn should_keep_token_pools_in_the_store_file_until_purged() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tree.sqlite");
     let mine = views(1, 0);
     let (note, _) = note_to(&mine, 6, None);
     let pool = TestPool::new(vec![note]);
     let accounts = vec![(SubwalletId::new(WALLET, 0), mine)];
     {
-        let store = RwLock::new(FileBackedShieldedStore::open_path(&path, 100).expect("open"));
+        let store = RwLock::new(fixtures::open_store(&path));
         store
             .read()
             .await
             .with_token_pool_conn(|conn| insert_watch(conn, WALLET, &token()))
-            .expect("watch");
+            .unwrap();
         sync_token_pools(&pool, &store, &accounts, &CancellationToken::new()).await;
     }
-    let store = RwLock::new(FileBackedShieldedStore::open_path(&path, 100).expect("reopen"));
+    let store = RwLock::new(fixtures::open_store(&path));
     let rows = store
         .read()
         .await
         .with_token_pool_conn(|conn| balances(conn, WALLET, &[0]))
-        .expect("balances");
-    assert_eq!(rows[0].balance, 6, "kept across a reopen");
+        .unwrap();
+    assert_eq!(rows[0].balance, 6);
 
     store
         .write()
         .await
         .purge_subwallet(SubwalletId::new(WALLET, 0))
-        .expect("purge account");
+        .unwrap();
     let rows = store
         .read()
         .await
         .with_token_pool_conn(|conn| balances(conn, WALLET, &[0]))
-        .expect("balances");
+        .unwrap();
     assert_eq!(
         (rows.len(), rows[0].balance, rows[0].scanned_note_count),
-        (1, 0, None),
-        "the wallet still watches the pool, the account starts over"
+        (1, 0, None)
     );
 
-    store.write().await.purge_all_subwallets().expect("clear");
+    store.write().await.purge_all_subwallets().unwrap();
     let watched = store
         .read()
         .await
         .with_token_pool_conn(|conn| watches(conn))
-        .expect("watches");
-    assert_eq!(
-        watched.get(&WALLET).map(Vec::len),
-        Some(1),
-        "a Clear keeps the watches, so the next sync scans the pool again"
-    );
+        .unwrap();
+    assert_eq!(watched.get(&WALLET).map(Vec::len), Some(1));
     sync_token_pools(&pool, &store, &accounts, &CancellationToken::new()).await;
     let rows = store
         .read()
         .await
         .with_token_pool_conn(|conn| balances(conn, WALLET, &[0]))
-        .expect("balances");
-    assert_eq!(rows[0].balance, 6, "found again after the Clear");
+        .unwrap();
+    assert_eq!(rows[0].balance, 6);
 }
 
-/// An unwatch that lands while a chunk is on the network is not undone by
-/// that chunk: nothing is written for the unwatched pool, and a later watch
-/// scans it from the start and finds every note.
 #[tokio::test]
 async fn should_not_undo_an_unwatch_that_lands_mid_scan() {
     let tables = std::sync::Arc::new(TestTables::new());
@@ -564,9 +520,9 @@ async fn should_not_undo_an_unwatch_that_lands_mid_scan() {
         Box::new(move || {
             purging
                 .try_read()
-                .expect("no writer")
+                .unwrap()
                 .with_token_pool_conn(|conn| remove_watch(conn, WALLET, token().token_id))
-                .expect("unwatch");
+                .unwrap();
         }),
     ));
     let id = SubwalletId::new(WALLET, 0);
@@ -588,12 +544,8 @@ async fn should_not_undo_an_unwatch_that_lands_mid_scan() {
                 count("shielded_token_pool_leaves")?,
             ))
         })
-        .expect("counts");
-    assert_eq!(
-        (notes_left, watermark_left, leaves_left),
-        (0, 0, 0),
-        "the chunk read across the unwatch writes nothing"
-    );
+        .unwrap();
+    assert_eq!((notes_left, watermark_left, leaves_left), (0, 0, 0));
     drop(store);
 
     watch(&tables, WALLET).await;
@@ -618,19 +570,15 @@ fn owned(id: SubwalletId, position: u64, value: u64) -> TokenPoolNote {
     }
 }
 
-/// Record that `token`'s pool was scanned up to `height`, as a completed scan
-/// would.
 fn record_scan(conn: &Connection, token_id: Identifier, height: i64) {
     conn.execute(
         "INSERT INTO shielded_token_pool_scans (token_id, pool_note_count, scanned_height) \
          VALUES (?1, 0, ?2) ON CONFLICT(token_id) DO UPDATE SET scanned_height = ?2",
         params![token_id.as_slice(), height],
     )
-    .expect("scan row");
+    .unwrap();
 }
 
-/// The sweep as the coordinator runs it: find the orphaned reservations, then
-/// release them.
 fn sweep_all(
     conn: &Connection,
     owners: &BTreeSet<SubwalletId>,
@@ -655,7 +603,7 @@ async fn tables_with(notes: &[TokenPoolNote]) -> RwLock<TestTables> {
             .read()
             .await
             .with_token_pool_conn(|conn| insert_note_for_test(conn, note))
-            .expect("insert");
+            .unwrap();
     }
     tables
 }
@@ -666,11 +614,10 @@ async fn should_reserve_the_largest_token_notes_and_leave_them_out_of_the_balanc
     let tables = tables_with(&[owned(id, 0, 5), owned(id, 1, 50), owned(id, 2, 20)]).await;
 
     let (selected, reservation) =
-        reserve_token_notes(&*tables.read().await, id, token().token_id, 60, 3).expect("reserve");
+        reserve_token_notes(&*tables.read().await, id, token().token_id, 60, 3).unwrap();
     assert_eq!(
         selected.iter().map(|note| note.value).collect::<Vec<_>>(),
-        vec![50, 20],
-        "largest first, as few as cover the amount"
+        vec![50, 20]
     );
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!(
@@ -688,38 +635,27 @@ async fn should_refuse_a_token_spend_its_notes_cannot_cover_or_fit_without_reser
     let id = SubwalletId::new(WALLET, 0);
     let tables = tables_with(&[owned(id, 0, 5), owned(id, 1, 6)]).await;
 
-    let err = reserve_token_notes(&*tables.read().await, id, token().token_id, 12, 3)
-        .expect_err("11 does not cover 12");
-    assert!(
-        matches!(
-            err,
-            PlatformWalletError::TokenShieldedInsufficientBalance {
-                available: 11,
-                required: 12,
-                ..
-            }
-        ),
-        "got {err:?}"
+    let err = reserve_token_notes(&*tables.read().await, id, token().token_id, 12, 3).unwrap_err();
+    assert_matches!(
+        err,
+        PlatformWalletError::TokenShieldedInsufficientBalance {
+            available: 11,
+            required: 12,
+            ..
+        }
     );
-    let err = reserve_token_notes(&*tables.read().await, id, token().token_id, 11, 1)
-        .expect_err("two notes are needed, one fits");
-    assert!(
-        matches!(
-            err,
-            PlatformWalletError::ShieldedTooManyNotes {
-                required_notes: 2,
-                max_notes: 1
-            }
-        ),
-        "got {err:?}"
+    let err = reserve_token_notes(&*tables.read().await, id, token().token_id, 11, 1).unwrap_err();
+    assert_matches!(
+        err,
+        PlatformWalletError::ShieldedTooManyNotes {
+            required_notes: 2,
+            max_notes: 1
+        }
     );
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!((row.balance, row.reserved_balance), (11, 0));
 }
 
-/// The sweep releases a reservation neither a spend in flight nor a saved
-/// record holds, only in a pool scanned this pass; a rekeyed reservation
-/// whose record is live stays.
 #[tokio::test]
 async fn should_release_only_orphaned_token_reservations_in_scanned_pools() {
     let id = SubwalletId::new(WALLET, 0);
@@ -735,15 +671,13 @@ async fn should_release_only_orphaned_token_reservations_in_scanned_pools() {
             record_scan(conn, token().token_id, 50);
             Ok(())
         })
-        .expect("scan");
+        .unwrap();
     let (_, in_flight_reservation) =
-        reserve_token_notes(&*tables.read().await, id, token().token_id, 9, 1).expect("reserve");
+        reserve_token_notes(&*tables.read().await, id, token().token_id, 9, 1).unwrap();
     let (_, mut recorded) =
-        reserve_token_notes(&*tables.read().await, id, token().token_id, 7, 1).expect("reserve");
+        reserve_token_notes(&*tables.read().await, id, token().token_id, 7, 1).unwrap();
     let record = [0xEC; 32];
-    recorded
-        .rekey(&*tables.read().await, record, true)
-        .expect("rekey");
+    recorded.rekey(&*tables.read().await, record, true).unwrap();
     drop(recorded);
 
     let tables_ref = &tables;
@@ -754,18 +688,14 @@ async fn should_release_only_orphaned_token_reservations_in_scanned_pools() {
             .with_token_pool_conn(|conn| {
                 sweep_all(conn, &BTreeSet::from([id]), &scanned, 50, &live)
             })
-            .expect("sweep")
+            .unwrap()
     };
-    assert!(
-        sweep(BTreeSet::new(), BTreeSet::from([record]))
-            .await
-            .is_empty(),
-        "a pool not scanned this pass keeps its reservations"
-    );
+    assert!(sweep(BTreeSet::new(), BTreeSet::from([record]))
+        .await
+        .is_empty());
     assert_eq!(
         sweep(BTreeSet::from([token().token_id]), BTreeSet::from([record])).await,
-        BTreeSet::from([(id, [0xD1; 32])]),
-        "only the orphan comes back"
+        BTreeSet::from([(id, [0xD1; 32])])
     );
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!((row.balance, row.reserved_balance), (5, 16));
@@ -784,26 +714,19 @@ async fn should_release_only_orphaned_token_reservations_in_scanned_pools() {
                 &BTreeSet::new(),
             )
         })
-        .expect("read");
+        .unwrap();
     assert_eq!(found.len(), 2);
-    assert!(
-        found
-            .iter()
-            .all(|orphan| orphan.fee_anchor_pruned == (orphan.marker == record)),
-        "only the hold whose fee anchor was marked pruned says so; a rekey alone does not"
-    );
+    assert!(found
+        .iter()
+        .all(|orphan| orphan.fee_anchor_pruned == (orphan.marker == record)));
     assert_eq!(
         sweep(BTreeSet::from([token().token_id]), BTreeSet::new())
             .await
             .len(),
-        2,
-        "with its spend gone and no record, every reservation comes back"
+        2
     );
 }
 
-/// The re-key to a spend's record keeps whether the spend was signed at a
-/// version that binds its token bundle to its fee bundle, as the sweep reads
-/// it back.
 #[tokio::test]
 async fn should_keep_the_signing_era_a_rekey_records() {
     let id = SubwalletId::new(WALLET, 0);
@@ -815,14 +738,13 @@ async fn should_keep_the_signing_era_a_rekey_records() {
             record_scan(conn, token().token_id, 50);
             Ok(())
         })
-        .expect("scan");
+        .unwrap();
     for (record, signed_bound) in [([0xE1; 32], true), ([0xE2; 32], false)] {
         let (_, mut reservation) =
-            reserve_token_notes(&*tables.read().await, id, token().token_id, 5, 1)
-                .expect("reserve");
+            reserve_token_notes(&*tables.read().await, id, token().token_id, 5, 1).unwrap();
         reservation
             .rekey(&*tables.read().await, record, signed_bound)
-            .expect("rekey");
+            .unwrap();
         drop(reservation);
         let found = tables
             .read()
@@ -836,7 +758,7 @@ async fn should_keep_the_signing_era_a_rekey_records() {
                     &BTreeSet::new(),
                 )
             })
-            .expect("read");
+            .unwrap();
         assert_eq!(
             found
                 .iter()
@@ -848,13 +770,10 @@ async fn should_keep_the_signing_era_a_rekey_records() {
             .read()
             .await
             .with_token_pool_conn(|conn| release_reservations(conn, &found))
-            .expect("release");
+            .unwrap();
     }
 }
 
-/// A reservation whose notes the scan has seen spent is still judged: at
-/// protocol 15 a competing spend of those notes means its own spend can
-/// never execute, so its record must still be settled.
 #[tokio::test]
 async fn should_report_a_reservation_whose_notes_were_spent() {
     let id = SubwalletId::new(WALLET, 0);
@@ -877,7 +796,7 @@ async fn should_report_a_reservation_whose_notes_were_spent() {
                 &BTreeSet::new(),
             )
         })
-        .expect("read");
+        .unwrap();
     assert_eq!(
         found
             .into_iter()
@@ -887,8 +806,6 @@ async fn should_report_a_reservation_whose_notes_were_spent() {
     );
 }
 
-/// The Merkle paths a spend gets lead from each note to the root of the
-/// leaves kept, which is the anchor returned; a note past them has none.
 #[tokio::test]
 async fn should_give_token_notes_paths_to_the_root_of_the_kept_leaves() {
     let tables = TestTables::new();
@@ -903,21 +820,17 @@ async fn should_give_token_notes_paths_to_the_root_of_the_kept_leaves() {
     let store = tables.read().await;
     let owned_notes = store
         .with_token_pool_conn(|conn| notes(conn, id, token().token_id))
-        .expect("notes");
+        .unwrap();
     let (paths, anchor) = store
         .with_token_pool_conn(|conn| spend_paths(conn, token().token_id, &owned_notes))
-        .expect("paths");
-    assert_eq!(owned_notes.len(), 2, "the scan found both owned notes");
-    assert_eq!(
-        paths.len(),
-        owned_notes.len(),
-        "every owned note has a path"
-    );
+        .unwrap();
+    assert_eq!(owned_notes.len(), 2);
+    assert_eq!(paths.len(), owned_notes.len());
     for (note, (position, path)) in owned_notes.iter().zip(&paths) {
         assert_eq!(*position, note.position);
         let cmx = grovedb_commitment_tree::ExtractedNoteCommitment::from_bytes(&note.cmx)
             .into_option()
-            .expect("cmx");
+            .unwrap();
         assert_eq!(path.root(cmx).to_bytes(), anchor.to_bytes());
     }
 
@@ -927,16 +840,13 @@ async fn should_give_token_notes_paths_to_the_root_of_the_kept_leaves() {
     };
     let err = store
         .with_token_pool_conn(|conn| spend_paths(conn, token().token_id, &[beyond]))
-        .expect_err("position 9 is past the kept leaves");
-    assert!(matches!(
+        .unwrap_err();
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedMerkleWitnessUnavailable(_)
-    ));
+    );
 }
 
-/// The sweep judges only the accounts it was given: a reservation of an
-/// account not registered now (its records unread) is kept, even in a pool
-/// another account's scan completed.
 #[tokio::test]
 async fn should_keep_the_reservations_of_accounts_outside_the_sweep() {
     let scanned_account = SubwalletId::new(WALLET, 0);
@@ -959,19 +869,16 @@ async fn should_keep_the_reservations_of_accounts_outside_the_sweep() {
                 &BTreeSet::new(),
             )
         })
-        .expect("sweep");
+        .unwrap();
     assert!(released.is_empty());
     let held = tables
         .read()
         .await
         .with_token_pool_conn(|conn| notes(conn, absent_account, token().token_id))
-        .expect("notes");
+        .unwrap();
     assert_eq!(held[0].reserved_by, Some([0xD2; 32]));
 }
 
-/// A token pool scan answered from below the height the credit pool scan read
-/// may not show a landed spend's token notes spent yet: its reservations are
-/// kept until a scan reaches that height.
 #[tokio::test]
 async fn should_keep_reservations_until_the_token_scan_reaches_the_credit_scan() {
     let id = SubwalletId::new(WALLET, 0);
@@ -992,83 +899,63 @@ async fn should_keep_reservations_until_the_token_scan_reaches_the_credit_scan()
                     &BTreeSet::new(),
                 )
             })
-            .expect("sweep")
+            .unwrap()
     };
-    assert!(
-        sweep_from(0).is_empty(),
-        "a pool with no scan recorded keeps its holds"
-    );
+    assert!(sweep_from(0).is_empty());
     store
         .with_token_pool_conn(|conn| {
             record_scan(conn, token().token_id, 99);
             Ok(())
         })
-        .expect("scan");
-    assert!(
-        sweep_from(100).is_empty(),
-        "a token scan one block behind the credit scan keeps its holds"
-    );
-    assert!(
-        sweep_from(99).is_empty(),
-        "a later credit scan answered from below keeps the height reached"
-    );
+        .unwrap();
+    assert!(sweep_from(100).is_empty());
+    assert!(sweep_from(99).is_empty());
     store
         .with_token_pool_conn(|conn| {
             record_scan(conn, token().token_id, 100);
             Ok(())
         })
-        .expect("scan");
+        .unwrap();
     assert_eq!(sweep_from(99), BTreeSet::from([(id, [0xD3; 32])]));
 }
 
-/// A pool cannot be unwatched while a spend holds some of the wallet's notes
-/// there: watching it again would offer them to another spend. Once nothing
-/// is held, it can.
 #[tokio::test]
 async fn should_refuse_to_unwatch_a_pool_while_a_spend_holds_its_notes() {
     let id = SubwalletId::new(WALLET, 0);
     let tables = tables_with(&[owned(id, 0, 5)]).await;
     let (_, reservation) =
-        reserve_token_notes(&*tables.read().await, id, token().token_id, 5, 1).expect("reserve");
+        reserve_token_notes(&*tables.read().await, id, token().token_id, 5, 1).unwrap();
     let err = tables
         .read()
         .await
         .with_token_pool_conn(|conn| remove_watch(conn, WALLET, token().token_id))
-        .expect_err("a spend holds a note");
-    assert!(
-        matches!(
-            err,
-            PlatformWalletError::TokenShieldedPoolSpendPending { .. }
-        ),
-        "got {err:?}"
+        .unwrap_err();
+    assert_matches!(
+        err,
+        PlatformWalletError::TokenShieldedPoolSpendPending { .. }
     );
     assert_eq!(
         balance_rows(&tables, WALLET, &[0]).await[0].reserved_balance,
         5
     );
 
-    // Another spend used the held note: the hold still links the sweep to
-    // the activity it settles, so the pool stays watched.
     tables
         .read()
         .await
         .with_token_pool_conn(|conn| {
             conn.execute("UPDATE shielded_token_pool_notes SET spent = 1", [])
-                .expect("mark spent");
+                .unwrap();
             Ok(())
         })
-        .expect("spent");
+        .unwrap();
     let err = tables
         .read()
         .await
         .with_token_pool_conn(|conn| remove_watch(conn, WALLET, token().token_id))
-        .expect_err("a spent note is still held");
-    assert!(
-        matches!(
-            err,
-            PlatformWalletError::TokenShieldedPoolSpendPending { .. }
-        ),
-        "got {err:?}"
+        .unwrap_err();
+    assert_matches!(
+        err,
+        PlatformWalletError::TokenShieldedPoolSpendPending { .. }
     );
 
     reservation.release(&*tables.read().await);
@@ -1076,6 +963,6 @@ async fn should_refuse_to_unwatch_a_pool_while_a_spend_holds_its_notes() {
         .read()
         .await
         .with_token_pool_conn(|conn| remove_watch(conn, WALLET, token().token_id))
-        .expect("nothing held");
+        .unwrap();
     assert!(balance_rows(&tables, WALLET, &[0]).await.is_empty());
 }

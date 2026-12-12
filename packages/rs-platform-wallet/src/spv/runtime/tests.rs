@@ -1,0 +1,1208 @@
+use crate::test_support::fixtures;
+use dashcore::sml::quorum_validation_error::QuorumValidationError;
+use std::assert_matches;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use dash_spv::error::{NetworkError, SpvError};
+use dashcore::Network;
+use key_wallet_manager::WalletManager;
+use tokio::sync::RwLock;
+
+use super::{
+    classify_spv_send_error, is_synced_to_tip, quorum_lookup_key, SpvRuntime,
+    MASTERNODE_LIST_TIP_LAG,
+};
+use crate::broadcaster::BroadcastError;
+use crate::error::PlatformWalletError;
+use crate::events::{EventHandler, PlatformEventHandler, PlatformEventManager};
+use crate::wallet::platform_wallet::PlatformWalletInfo;
+use dash_spv::{BlockHeadersProgress, ClientConfig, MasternodesProgress, SyncProgress, SyncState};
+
+fn unstarted_runtime() -> SpvRuntime {
+    let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
+        Network::Testnet,
+    )));
+    SpvRuntime::new(wallet_manager, Arc::new(PlatformEventManager::new(vec![])))
+}
+
+async fn wait_until(what: &str, ready: impl Fn() -> bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !ready() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+#[tokio::test]
+async fn should_refuse_a_start_while_a_parked_run_loop_is_live() {
+    let runtime = unstarted_runtime();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let parked = tokio::spawn(async move {
+        let _ = release_rx.await;
+    });
+    *runtime.task.lock().unwrap() = Some(parked);
+
+    let result = runtime.start(ClientConfig::testnet()).await;
+
+    assert!(
+        is_retryable(&result),
+        "a start over a live parked run loop must ask for a stop, got {result:?}"
+    );
+    assert!(!runtime.is_started());
+    assert!(runtime.task.lock().unwrap().is_some());
+    let _ = release_tx.send(());
+}
+
+#[tokio::test]
+async fn should_refuse_a_start_while_a_stop_is_joining_the_run_loop() {
+    let runtime = Arc::new(unstarted_runtime());
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let run_loop = tokio::spawn(async move {
+        let _ = release_rx.await;
+    });
+    *runtime.task.lock().unwrap() = Some(run_loop);
+
+    let stopping = {
+        let runtime = Arc::clone(&runtime);
+        tokio::spawn(async move { runtime.stop().await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while runtime.task.lock().unwrap().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let result = runtime.start(ClientConfig::testnet()).await;
+
+    assert_matches!(
+        result,
+        Err(PlatformWalletError::SpvError(_)),
+        "a start during a stop must fail, got {result:?}"
+    );
+    assert!(!runtime.is_started());
+
+    release_tx
+        .send(())
+        .expect("the run loop is still waiting to be released");
+    stopping.await.unwrap().unwrap();
+    assert!(runtime.ensure_no_live_run_loop().is_ok());
+}
+
+#[tokio::test]
+async fn should_not_finish_a_second_stop_while_the_first_is_joining() {
+    let runtime = Arc::new(unstarted_runtime());
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let run_loop = tokio::spawn(async move {
+        let _ = release_rx.await;
+    });
+    *runtime.task.lock().unwrap() = Some(run_loop);
+
+    let first = {
+        let runtime = Arc::clone(&runtime);
+        tokio::spawn(async move { runtime.stop().await })
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while runtime.task.lock().unwrap().is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let second = {
+        let runtime = Arc::clone(&runtime);
+        tokio::spawn(async move { runtime.stop().await })
+    };
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!second.is_finished());
+
+    release_tx
+        .send(())
+        .expect("the run loop is still waiting to be released");
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn should_join_a_completed_startup_before_allowing_restart() {
+    let runtime = unstarted_runtime();
+    let exited = tokio::spawn(async {});
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !exited.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    *runtime.task.lock().unwrap() = Some(exited);
+
+    assert!(runtime.ensure_no_live_run_loop().is_err());
+    runtime.stop().await.unwrap();
+    assert!(runtime.ensure_no_live_run_loop().is_ok());
+    assert!(runtime.task.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn should_retain_client_after_successful_startup() {
+    let (runtime, _storage) = offline_runtime().await;
+    runtime.finish_startup(Ok(())).await.unwrap();
+    *runtime.task.lock().unwrap() = Some(tokio::spawn(async {}));
+    assert_matches!(
+        runtime.start(ClientConfig::testnet()).await,
+        Err(PlatformWalletError::SpvAlreadyRunning)
+    );
+    let retained = runtime.is_started();
+    let progress = runtime.sync_progress().await;
+    let broadcast = runtime
+        .broadcast_transaction_and_wait(&dummy_tx(), None)
+        .await;
+    assert_matches!(broadcast, Err(BroadcastError::Rejected { reason }) if reason.contains("no connected peers"));
+    runtime.stop().await.unwrap();
+    assert!(retained);
+    assert!(progress.is_some());
+}
+
+#[tokio::test]
+async fn should_track_shutdown_after_stop_caller_is_cancelled() {
+    let runtime = Arc::new(unstarted_runtime());
+    let (release, pending) = tokio::sync::oneshot::channel();
+    *runtime.task.lock().unwrap() = Some(tokio::spawn(async move {
+        let _ = pending.await;
+    }));
+    let stopping = {
+        let runtime = Arc::clone(&runtime);
+        tokio::spawn(async move { runtime.stop().await })
+    };
+    wait_until("stop to take the startup task", || {
+        runtime.task.lock().unwrap().is_none()
+    })
+    .await;
+    stopping.abort();
+    let _ = stopping.await;
+    let blocked = runtime.ensure_no_live_run_loop().is_err();
+    let retry = tokio::time::timeout(Duration::from_millis(10), runtime.stop()).await;
+    let _ = release.send(());
+    runtime.stop().await.unwrap();
+    assert!(blocked);
+    assert!(retry.is_err());
+}
+
+fn is_retryable(result: &Result<(), PlatformWalletError>) -> bool {
+    matches!(result, Err(PlatformWalletError::ShutdownIncomplete(_)))
+}
+
+fn needs_restart(result: &Result<(), PlatformWalletError>) -> bool {
+    matches!(
+        result,
+        Err(PlatformWalletError::SpvProcessRestartRequired(_))
+    )
+}
+
+async fn offline_runtime() -> (Arc<SpvRuntime>, tempfile::TempDir) {
+    let storage = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(unstarted_runtime());
+    runtime
+        .start(
+            ClientConfig::testnet()
+                .with_storage_path(storage.path())
+                .with_restrict_to_configured_peers(true),
+        )
+        .await
+        .unwrap();
+    (runtime, storage)
+}
+
+async fn assert_no_storage_writer_survives(storage: &tempfile::TempDir) {
+    std::fs::remove_dir_all(storage.path()).unwrap();
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    assert!(!storage.path().exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_leave_no_storage_writer_after_clearing_a_client_that_never_ran() {
+    let (runtime, storage) = offline_runtime().await;
+    runtime.clear_storage().await.unwrap();
+    assert_no_storage_writer_survives(&storage).await;
+}
+
+const QUORUM_FIXTURE_PLATFORM_HASH: [u8; 32] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26, 27, 28, 29, 30, 31,
+];
+
+const QUORUM_FIXTURE_HEIGHT: u32 = 1_000;
+
+async fn hold_quorum(
+    runtime: &SpvRuntime,
+    status: dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus,
+) {
+    use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature};
+    use dashcore::hash_types::QuorumVVecHash;
+    use dashcore::sml::llmq_type::LLMQType;
+    use dashcore::sml::masternode_list::MasternodeList;
+    use dashcore::sml::quorum_entry::qualified_quorum_entry::QualifiedQuorumEntry;
+    use dashcore::transaction::special_transaction::quorum_commitment::QuorumEntry;
+    use dashcore::{BlockHash, QuorumHash};
+
+    let engine = {
+        let client = runtime.client.read().await;
+        dash_spv::test_utils::masternode_list_engine(client.as_ref().unwrap()).unwrap()
+    };
+    let mut quorum_hash = QUORUM_FIXTURE_PLATFORM_HASH;
+    quorum_hash.reverse();
+    let quorum_hash = QuorumHash::from_byte_array(quorum_hash);
+    let mut quorum: QualifiedQuorumEntry = QuorumEntry {
+        version: 2,
+        llmq_type: LLMQType::Llmqtype25_67,
+        quorum_hash,
+        quorum_index: None,
+        signers: vec![true; 4],
+        valid_members: vec![true; 4],
+        quorum_public_key: BLSPublicKey::from([9; 48]),
+        quorum_vvec_hash: QuorumVVecHash::all_zeros(),
+        threshold_sig: BLSSignature::from([1; 96]),
+        all_commitment_aggregated_signature: BLSSignature::from([1; 96]),
+    }
+    .into();
+    quorum.verified = status;
+    let quorums = BTreeMap::from([(
+        LLMQType::Llmqtype25_67,
+        BTreeMap::from([(quorum_hash, Arc::new(quorum))]),
+    )]);
+    let list = MasternodeList::build(
+        BTreeMap::new(),
+        quorums,
+        BlockHash::from_byte_array([3; 32]),
+        QUORUM_FIXTURE_HEIGHT,
+    )
+    .build();
+    engine
+        .write()
+        .await
+        .masternode_lists
+        .insert(QUORUM_FIXTURE_HEIGHT, list);
+}
+
+#[tokio::test]
+async fn should_return_the_quorum_status_with_its_key() {
+    use dashcore::sml::llmq_entry_verification::{
+        LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
+    };
+
+    let (runtime, _storage) = offline_runtime().await;
+    for status in [
+        LLMQEntryVerificationStatus::Unknown,
+        LLMQEntryVerificationStatus::Skipped(
+            LLMQEntryVerificationSkipStatus::NotMarkedForVerification,
+        ),
+        LLMQEntryVerificationStatus::Skipped(LLMQEntryVerificationSkipStatus::MissedList(992)),
+        LLMQEntryVerificationStatus::Verified,
+    ] {
+        hold_quorum(&runtime, status.clone()).await;
+        let quorum = runtime
+            .get_quorum_public_key_with_status(
+                6,
+                QUORUM_FIXTURE_PLATFORM_HASH,
+                QUORUM_FIXTURE_HEIGHT,
+            )
+            .await
+            .unwrap();
+        assert_eq!(quorum.public_key, [9; 48]);
+        assert_eq!(quorum.status, status);
+    }
+
+    hold_quorum(
+        &runtime,
+        LLMQEntryVerificationStatus::Invalid(QuorumValidationError::InvalidQuorumPublicKey),
+    )
+    .await;
+    assert!(runtime
+        .get_quorum_public_key_with_status(6, QUORUM_FIXTURE_PLATFORM_HASH, QUORUM_FIXTURE_HEIGHT)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
+    use dashcore::sml::llmq_entry_verification::{
+        LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
+    };
+
+    let (runtime, _storage) = offline_runtime().await;
+    for status in [
+        LLMQEntryVerificationStatus::Unknown,
+        LLMQEntryVerificationStatus::Skipped(
+            LLMQEntryVerificationSkipStatus::NotMarkedForVerification,
+        ),
+        LLMQEntryVerificationStatus::Skipped(LLMQEntryVerificationSkipStatus::MissedList(992)),
+    ] {
+        hold_quorum(&runtime, status.clone()).await;
+        match runtime
+            .get_quorum_public_key(6, QUORUM_FIXTURE_PLATFORM_HASH, QUORUM_FIXTURE_HEIGHT)
+            .await
+        {
+            Err(PlatformWalletError::QuorumNotVerified {
+                quorum_type,
+                quorum_hash,
+                status: reported,
+            }) => {
+                assert_eq!(quorum_type, 6);
+                assert_eq!(quorum_hash, QUORUM_FIXTURE_PLATFORM_HASH);
+                assert_eq!(reported, status);
+            }
+            other => panic!("expected QuorumNotVerified for {status}, got {other:?}"),
+        }
+    }
+
+    hold_quorum(&runtime, LLMQEntryVerificationStatus::Verified).await;
+    assert_eq!(
+        runtime
+            .get_quorum_public_key(6, QUORUM_FIXTURE_PLATFORM_HASH, QUORUM_FIXTURE_HEIGHT)
+            .await
+            .unwrap(),
+        [9; 48]
+    );
+
+    let unknown_hash = [0xee; 32];
+    let missing = runtime
+        .get_quorum_public_key(6, unknown_hash, QUORUM_FIXTURE_HEIGHT)
+        .await;
+    assert_matches!(
+        missing,
+        Err(PlatformWalletError::SpvError(_)),
+        "a quorum dash-spv does not hold is not found, got {missing:?}"
+    );
+
+    hold_quorum(
+        &runtime,
+        LLMQEntryVerificationStatus::Invalid(QuorumValidationError::InvalidQuorumPublicKey),
+    )
+    .await;
+    let invalid = runtime
+        .get_quorum_public_key(6, QUORUM_FIXTURE_PLATFORM_HASH, QUORUM_FIXTURE_HEIGHT)
+        .await;
+    assert_matches!(
+        invalid,
+        Err(PlatformWalletError::SpvError(_)),
+        "an Invalid quorum is not found, got {invalid:?}"
+    );
+}
+
+#[tokio::test]
+async fn should_reject_a_quorum_type_above_one_byte() {
+    use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus;
+
+    let (runtime, _storage) = offline_runtime().await;
+    hold_quorum(&runtime, LLMQEntryVerificationStatus::Verified).await;
+
+    for quorum_type in [0, 7, 255, 6 + 256, u32::MAX] {
+        let with_status = runtime
+            .get_quorum_public_key_with_status(
+                quorum_type,
+                QUORUM_FIXTURE_PLATFORM_HASH,
+                QUORUM_FIXTURE_HEIGHT,
+            )
+            .await;
+        assert_matches!(
+            with_status,
+            Err(PlatformWalletError::InvalidParameter(_)),
+            "quorum type {quorum_type} must be rejected, got {with_status:?}"
+        );
+
+        let verified = runtime
+            .get_quorum_public_key(
+                quorum_type,
+                QUORUM_FIXTURE_PLATFORM_HASH,
+                QUORUM_FIXTURE_HEIGHT,
+            )
+            .await;
+        assert_matches!(
+            verified,
+            Err(PlatformWalletError::InvalidParameter(_)),
+            "quorum type {quorum_type} must be rejected, got {verified:?}"
+        );
+    }
+}
+
+fn synced_progress(tip: u32, list_height: u32) -> SyncProgress {
+    let mut headers = BlockHeadersProgress::default();
+    headers.set_state(SyncState::Synced);
+    headers.update_tip_height(tip);
+    let mut masternodes = MasternodesProgress::default();
+    masternodes.set_state(SyncState::Synced);
+    masternodes.update_block_header_tip_height(tip);
+    masternodes.update_current_height(list_height);
+    let mut progress = SyncProgress::default();
+    progress.update_headers(headers);
+    progress.update_masternodes(masternodes);
+    progress
+}
+
+#[test]
+fn should_not_be_ready_while_the_masternode_list_trails_the_header_tip() {
+    let tip = 1_100_000;
+    assert!(is_synced_to_tip(&synced_progress(tip, tip)));
+    assert!(is_synced_to_tip(&synced_progress(
+        tip,
+        tip - MASTERNODE_LIST_TIP_LAG
+    )));
+    assert!(!is_synced_to_tip(&synced_progress(
+        tip,
+        tip - MASTERNODE_LIST_TIP_LAG - 1
+    )));
+    assert!(!is_synced_to_tip(&synced_progress(tip, 0)));
+}
+
+async fn run_offline(runtime: &Arc<SpvRuntime>) {
+    runtime.spawn_run_loop();
+    wait_until("the startup task to finish", || {
+        runtime
+            .task
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|task| task.is_finished())
+    })
+    .await;
+}
+
+fn offline_config(storage: &tempfile::TempDir) -> ClientConfig {
+    ClientConfig::testnet()
+        .with_storage_path(storage.path())
+        .with_restrict_to_configured_peers(true)
+}
+
+#[tokio::test]
+async fn should_publish_the_run_loop_before_a_concurrent_stop_can_run() {
+    type StopFuture = std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<(), PlatformWalletError>> + Send>,
+    >;
+
+    let storage = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(unstarted_runtime());
+    let (stop_tx, stop_rx) = std::sync::mpsc::channel::<StopFuture>();
+    let stopper = Arc::clone(&runtime);
+
+    let published = runtime
+        .start_and_spawn(offline_config(&storage), move || {
+            let mut racing: StopFuture = Box::pin(async move { stopper.stop().await });
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(racing.as_mut().poll(&mut cx).is_pending());
+            stop_tx.send(racing).unwrap();
+            true
+        })
+        .await
+        .unwrap();
+    assert!(published);
+
+    let racing = stop_rx.try_recv().unwrap();
+    racing.await.unwrap();
+    assert!(!runtime.is_started());
+
+    runtime.start(offline_config(&storage)).await.unwrap();
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn should_refuse_to_start_a_client_for_another_network_than_its_wallets() {
+    let storage = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(unstarted_runtime());
+    let mainnet = ClientConfig::mainnet()
+        .with_storage_path(storage.path())
+        .with_restrict_to_configured_peers(true);
+
+    let refused = runtime.start(mainnet.clone()).await;
+    assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
+    let refused = runtime
+        .start_and_spawn(mainnet, || {
+            panic!("publish must not run for a client that was never built")
+        })
+        .await;
+    assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
+
+    assert!(!runtime.is_started());
+    assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn should_refuse_a_restricted_start_whose_peers_all_have_port_zero() {
+    let storage = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(unstarted_runtime());
+    let mut config = ClientConfig::testnet()
+        .with_storage_path(storage.path())
+        .with_restrict_to_configured_peers(true);
+    config.peers = vec![
+        "192.0.2.1:0".parse().unwrap(),
+        "[2001:db8::1]:0".parse().unwrap(),
+    ];
+
+    let refused = runtime.start(config.clone()).await;
+    assert_matches!(&refused, Err(PlatformWalletError::InvalidParameter(m)) if m.contains("port 0"));
+    let refused = runtime
+        .start_and_spawn(config.clone(), || {
+            panic!("publish must not run for a client that was never built")
+        })
+        .await;
+    assert_matches!(&refused, Err(PlatformWalletError::InvalidParameter(m)) if m.contains("port 0"));
+    assert!(!runtime.is_started());
+    assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 0);
+
+    config.restrict_to_configured_peers = false;
+    assert!(runtime.ensure_startable(&config).await.is_ok());
+    config.restrict_to_configured_peers = true;
+    config.peers.push("192.0.2.2:19999".parse().unwrap());
+    assert!(runtime.ensure_startable(&config).await.is_ok());
+}
+
+#[tokio::test]
+async fn should_refuse_a_start_on_a_running_client_before_reading_the_wallet_manager() {
+    let (runtime, _storage) = offline_runtime().await;
+    let held = runtime.wallet_manager.write().await;
+
+    let refused = tokio::time::timeout(
+        Duration::from_secs(5),
+        runtime.start(ClientConfig::mainnet()),
+    )
+    .await;
+    drop(held);
+    assert_matches!(refused, Ok(Err(PlatformWalletError::SpvAlreadyRunning)));
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn should_not_open_the_store_when_its_owner_is_gone_before_the_lock() {
+    let storage = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(unstarted_runtime());
+    runtime.release_owner();
+
+    let published = runtime
+        .start_and_spawn(offline_config(&storage), || {
+            panic!("publish must not run for a start that never built a client")
+        })
+        .await
+        .unwrap();
+
+    assert!(!published);
+    assert!(!runtime.is_started());
+    assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn should_stop_the_built_client_when_its_owner_is_gone_at_publication() {
+    let storage = tempfile::tempdir().unwrap();
+    let runtime = Arc::new(unstarted_runtime());
+    assert!(!runtime.owner_released());
+
+    let owner = Arc::clone(&runtime);
+    let published = runtime
+        .start_and_spawn(offline_config(&storage), move || {
+            owner.release_owner();
+            !owner.owner_released()
+        })
+        .await
+        .unwrap();
+
+    assert!(!published);
+    assert!(!runtime.is_started());
+    runtime.start(offline_config(&storage)).await.unwrap();
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn should_run_the_real_startup_and_stop_a_running_client() {
+    let (runtime, storage) = offline_runtime().await;
+    assert!(!runtime.is_running());
+
+    run_offline(&runtime).await;
+    assert!(runtime.is_started());
+    assert!(runtime.is_running());
+    assert!(runtime.sync_progress().await.is_some());
+
+    runtime.stop().await.unwrap();
+    assert!(!runtime.is_started());
+    assert!(!runtime.is_running());
+    runtime.start(offline_config(&storage)).await.unwrap();
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn should_not_report_running_after_upstream_background_sync_fails() {
+    /// Reports the error and what a host callback sees when it queries
+    /// the running state from inside the callback.
+    struct ErrorObserver {
+        runtime: std::sync::Weak<SpvRuntime>,
+        report: Mutex<Option<tokio::sync::oneshot::Sender<(String, bool)>>>,
+    }
+
+    impl EventHandler for ErrorObserver {
+        fn on_error(&self, error: &str) {
+            if let Some(report) = self.report.lock().unwrap().take() {
+                let running = self.runtime.upgrade().is_some_and(|spv| spv.is_running());
+                let _ = report.send((error.to_owned(), running));
+            }
+        }
+    }
+
+    impl PlatformEventHandler for ErrorObserver {}
+
+    let (runtime, storage) = offline_runtime().await;
+    let (sender, error) = tokio::sync::oneshot::channel();
+    runtime.event_manager.add_handler(Arc::new(ErrorObserver {
+        runtime: Arc::downgrade(&runtime),
+        report: Mutex::new(Some(sender)),
+    }));
+    run_offline(&runtime).await;
+    assert!(runtime.is_running());
+
+    *runtime.wallet_manager.write().await = WalletManager::new(Network::Testnet);
+    let (error, running_in_callback) = tokio::time::timeout(Duration::from_secs(5), error)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!running_in_callback);
+    assert!(
+        error.contains("WalletEvent monitor channel closed unexpectedly"),
+        "expected a wallet event monitor failure, got {error}"
+    );
+
+    assert!(runtime.is_started());
+    for _ in 0..1000 {
+        assert!(!runtime.is_running());
+        tokio::task::yield_now().await;
+    }
+    runtime.stop().await.unwrap();
+    assert!(!runtime.is_started());
+    assert!(!runtime.is_running());
+    runtime.start(offline_config(&storage)).await.unwrap();
+    run_offline(&runtime).await;
+    assert!(runtime.is_running());
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_keep_timed_out_upstream_stop_alive_until_retry_joins_it() {
+    let (runtime, storage) = offline_runtime().await;
+    let (release, pending) = tokio::sync::oneshot::channel();
+    let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let completed = Arc::clone(&stopped);
+    let result = runtime
+        .stop_with(move |client| async move {
+            let _ = pending.await;
+            client.stop().await;
+            completed.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+        .await;
+    assert!(
+        is_retryable(&result),
+        "an incomplete upstream stop must time out as retryable, got {result:?}"
+    );
+    assert!(is_retryable(&runtime.start(ClientConfig::testnet()).await));
+    assert!(is_retryable(&runtime.clear_storage().await));
+    assert!(is_retryable(&runtime.stop().await));
+    release
+        .send(())
+        .expect("timed out stop must still own its future");
+    runtime.stop().await.unwrap();
+    assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
+    runtime
+        .start(
+            ClientConfig::testnet()
+                .with_storage_path(storage.path())
+                .with_restrict_to_configured_peers(true),
+        )
+        .await
+        .unwrap();
+    runtime.stop().await.unwrap();
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn should_keep_upstream_stop_alive_when_its_caller_is_cancelled() {
+    let (runtime, _storage) = offline_runtime().await;
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (release, pending) = tokio::sync::oneshot::channel();
+    let stopping = {
+        let runtime = Arc::clone(&runtime);
+        tokio::spawn(async move {
+            runtime
+                .stop_with(move |client| async move {
+                    entered.send(()).unwrap();
+                    let _ = pending.await;
+                    client.stop().await;
+                })
+                .await
+        })
+    };
+    started.await.unwrap();
+    stopping.abort();
+    let _ = stopping.await;
+    assert!(is_retryable(&runtime.start(ClientConfig::testnet()).await));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), runtime.stop())
+            .await
+            .is_err()
+    );
+    release.send(()).unwrap();
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn should_leave_spv_stopped_and_restartable_after_clearing_a_running_client() {
+    let (runtime, storage) = offline_runtime().await;
+    runtime.finish_startup(Ok(())).await.unwrap();
+    *runtime.task.lock().unwrap() = Some(tokio::spawn(async {}));
+
+    runtime.clear_storage().await.unwrap();
+
+    assert!(!runtime.is_started());
+    runtime
+        .start(
+            ClientConfig::testnet()
+                .with_storage_path(storage.path())
+                .with_restrict_to_configured_peers(true),
+        )
+        .await
+        .unwrap();
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn should_drop_the_persisted_chain_when_clearing_a_running_client() {
+    use crate::wallet::asset_lock::sync::locate::HeaderLookup;
+
+    let storage = tempfile::tempdir().unwrap();
+    let starting_at = |height| {
+        let mut config = offline_config(&storage);
+        config.start_from_height = Some(height);
+        config
+    };
+    let genesis = dashcore::blockdata::constants::genesis_block(Network::Testnet).header;
+
+    let runtime = Arc::new(unstarted_runtime());
+    runtime.start(starting_at(u32::MAX)).await.unwrap();
+    run_offline(&runtime).await;
+    let checkpoint_time = runtime.tip_block_time().await;
+    assert!(
+        checkpoint_time.is_some_and(|time| time > genesis.time),
+        "the first run must anchor at a checkpoint, got tip time {checkpoint_time:?}"
+    );
+    assert_eq!(runtime.header_hash_at(0).await, HeaderLookup::Absent);
+    runtime.stop().await.unwrap();
+
+    runtime.start(starting_at(0)).await.unwrap();
+    assert_eq!(runtime.tip_block_time().await, checkpoint_time);
+    run_offline(&runtime).await;
+    assert!(runtime.is_running());
+    runtime.clear_storage().await.unwrap();
+    assert!(!runtime.is_started());
+    assert!(!runtime.is_running());
+
+    runtime.start(starting_at(0)).await.unwrap();
+    assert_eq!(runtime.tip_block_time().await, Some(genesis.time));
+    assert_eq!(
+        runtime.header_hash_at(0).await,
+        HeaderLookup::Found(genesis.block_hash())
+    );
+    assert_eq!(runtime.header_hash_at(1).await, HeaderLookup::Absent);
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn should_keep_teardown_tracked_when_a_clear_storage_caller_is_cancelled() {
+    let (runtime, storage) = offline_runtime().await;
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let (release, pending) = tokio::sync::oneshot::channel();
+    let clearing = {
+        let runtime = Arc::clone(&runtime);
+        tokio::spawn(async move {
+            runtime
+                .clear_storage_with(move |client| async move {
+                    entered.send(()).unwrap();
+                    let _ = pending.await;
+                    client.stop().await;
+                })
+                .await
+        })
+    };
+    started.await.unwrap();
+    clearing.abort();
+    let _ = clearing.await;
+    assert!(is_retryable(&runtime.start(ClientConfig::testnet()).await));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), runtime.clear_storage())
+            .await
+            .is_err()
+    );
+    release.send(()).unwrap();
+    runtime.clear_storage().await.unwrap();
+    runtime
+        .start(
+            ClientConfig::testnet()
+                .with_storage_path(storage.path())
+                .with_restrict_to_configured_peers(true),
+        )
+        .await
+        .unwrap();
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn should_wait_for_startup_before_stopping_its_client() {
+    let (runtime, _storage) = offline_runtime().await;
+    let (release, pending) = tokio::sync::oneshot::channel();
+    let startup_done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let completed = Arc::clone(&startup_done);
+    *runtime.task.lock().unwrap() = Some(tokio::spawn(async move {
+        let _ = pending.await;
+        completed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }));
+    assert!(runtime.is_running());
+    let stopping = {
+        let runtime = Arc::clone(&runtime);
+        tokio::spawn(async move {
+            runtime
+                .stop_with(move |client| async move {
+                    assert!(startup_done.load(std::sync::atomic::Ordering::SeqCst));
+                    client.stop().await;
+                })
+                .await
+        })
+    };
+    wait_until("stop to take the startup task", || {
+        runtime.task.lock().unwrap().is_none()
+    })
+    .await;
+    assert!(!stopping.is_finished());
+    runtime.spawn_run_loop();
+    assert!(runtime.task.lock().unwrap().is_none());
+    release.send(()).unwrap();
+    stopping.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn should_clean_up_failed_startup_and_allow_restart_after_stop() {
+    let (runtime, storage) = offline_runtime().await;
+    let config = || {
+        ClientConfig::testnet()
+            .with_storage_path(storage.path())
+            .with_restrict_to_configured_peers(true)
+    };
+    let startup = {
+        let runtime = Arc::clone(&runtime);
+        tokio::spawn(async move {
+            let failure = PlatformWalletError::SpvError("mock startup failure".into());
+            assert!(runtime.finish_startup(Err(failure)).await.is_err());
+        })
+    };
+    *runtime.task.lock().unwrap() = Some(startup);
+    wait_until("the failed startup to finish its cleanup", || {
+        runtime
+            .task
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|task| task.is_finished())
+    })
+    .await;
+
+    assert!(!runtime.is_started());
+    assert!(is_retryable(&runtime.start(config()).await));
+    runtime.stop().await.unwrap();
+    runtime.start(config()).await.unwrap();
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn should_never_report_clean_after_a_startup_task_panics() {
+    let runtime = Arc::new(unstarted_runtime());
+    *runtime.task.lock().unwrap() = Some(tokio::spawn(async { panic!("mock startup panic") }));
+    assert!(needs_restart(&runtime.stop().await));
+    assert!(needs_restart(&runtime.stop().await));
+    assert!(needs_restart(&runtime.start(ClientConfig::testnet()).await));
+    assert!(needs_restart(&runtime.clear_storage().await));
+    runtime.spawn_run_loop();
+    assert!(runtime.task.lock().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn should_preserve_ownership_when_cancelled_while_waiting_for_client_access() {
+    let (runtime, _storage) = offline_runtime().await;
+    let guard = runtime.client.read().await;
+    let stopping = {
+        let runtime = Arc::clone(&runtime);
+        tokio::spawn(async move { runtime.stop().await })
+    };
+    wait_until("stop to take the shutdown lock", || {
+        runtime.shutdown.try_lock().is_err()
+    })
+    .await;
+    stopping.abort();
+    let _ = stopping.await;
+    assert!(guard.is_some());
+    drop(guard);
+    runtime.stop().await.unwrap();
+    assert!(!runtime.is_started());
+}
+
+#[tokio::test]
+async fn should_keep_teardown_panics_non_clean_on_every_retry() {
+    let (runtime, _storage) = offline_runtime().await;
+    let failed = runtime
+        .stop_with(|_client| async { panic!("mock teardown panic") })
+        .await;
+    assert!(needs_restart(&failed));
+    assert!(needs_restart(&runtime.stop().await));
+    assert!(needs_restart(&runtime.start(ClientConfig::testnet()).await));
+    assert!(needs_restart(&runtime.clear_storage().await));
+}
+
+#[tokio::test]
+async fn should_keep_lifecycle_usable_after_the_task_mutex_is_poisoned() {
+    let runtime = Arc::new(unstarted_runtime());
+    let poisoner = Arc::clone(&runtime);
+    let _ = std::thread::spawn(move || {
+        let _guard = poisoner.task.lock().unwrap();
+        panic!("mock panic while holding the task mutex");
+    })
+    .join();
+    assert!(runtime.task.is_poisoned());
+
+    runtime.spawn_run_loop();
+    runtime.stop().await.unwrap();
+    assert!(runtime.ensure_no_live_run_loop().is_ok());
+}
+
+fn dummy_tx() -> dashcore::Transaction {
+    fixtures::transaction(2, vec![], vec![])
+}
+
+#[tokio::test]
+async fn broadcast_and_wait_on_unstarted_client_is_never_sent() {
+    let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
+        Network::Testnet,
+    )));
+    let runtime = SpvRuntime::new(wallet_manager, Arc::new(PlatformEventManager::new(vec![])));
+
+    let result = runtime
+        .broadcast_transaction_and_wait(&dummy_tx(), None)
+        .await;
+    assert_matches!(
+        result,
+        Err(BroadcastError::Rejected { .. }),
+        "unstarted client must classify never-sent on the acceptance path, got {result:?}"
+    );
+}
+
+#[test]
+fn not_connected_classifies_never_sent_on_acceptance_path() {
+    let result = classify_spv_send_error(SpvError::Network(NetworkError::NotConnected));
+    assert_matches!(
+        result,
+        BroadcastError::Rejected { .. },
+        "NotConnected must classify never-sent on the acceptance path, got {result:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_is_not_reached_while_the_client_is_unstarted() {
+    let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
+        Network::Testnet,
+    )));
+    let runtime = SpvRuntime::new(wallet_manager, Arc::new(PlatformEventManager::new(vec![])));
+
+    assert!(!runtime.wait_until_ready(Duration::from_secs(30)).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_extreme_readiness_budget_does_not_panic() {
+    let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
+        Network::Testnet,
+    )));
+    let runtime = SpvRuntime::new(wallet_manager, Arc::new(PlatformEventManager::new(vec![])));
+
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(1),
+        runtime.wait_until_ready(Duration::MAX),
+    )
+    .await;
+
+    assert!(outcome.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_arrives_when_a_started_client_reports_its_first_peer() {
+    use dash_spv::network::NetworkEvent;
+    use dash_spv::{ClientConfig, EventHandler};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    let storage = std::env::temp_dir().join(format!(
+        "platform-wallet-spv-readiness-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&storage).unwrap();
+    let wallet_manager = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
+        Network::Testnet,
+    )));
+    let runtime = SpvRuntime::new(wallet_manager, Arc::new(PlatformEventManager::new(vec![])));
+    runtime
+        .start(
+            ClientConfig::testnet()
+                .with_storage_path(&storage)
+                .with_restrict_to_configured_peers(true),
+        )
+        .await
+        .unwrap();
+    assert!(runtime.is_started());
+
+    assert!(!runtime.wait_until_ready(Duration::from_secs(30)).await);
+
+    runtime
+        .peer_tracker
+        .on_network_event(&NetworkEvent::PeersUpdated {
+            addresses: vec![SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)),
+                19999,
+            )],
+            best_height: 1_100_000,
+        });
+
+    assert!(runtime.wait_until_ready(Duration::from_secs(30)).await);
+
+    runtime.stop().await.unwrap();
+    let _ = std::fs::remove_dir_all(&storage);
+}
+
+fn one_peer_connected() -> dash_spv::network::NetworkEvent {
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    dash_spv::network::NetworkEvent::PeersUpdated {
+        addresses: vec![SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(1, 2, 3, 4)),
+            19999,
+        )],
+        best_height: 1_100_000,
+    }
+}
+
+async fn parked_readiness_wait(runtime: &Arc<SpvRuntime>) -> tokio::task::JoinHandle<bool> {
+    let waiter = {
+        let runtime = Arc::clone(runtime);
+        tokio::spawn(async move { runtime.wait_until_ready(Duration::from_secs(30)).await })
+    };
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert!(!waiter.is_finished());
+    waiter
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_resolve_a_parked_wait_on_the_first_peers_updated_event() {
+    use dash_spv::EventHandler;
+
+    let (runtime, _storage) = offline_runtime().await;
+    let waiter = parked_readiness_wait(&runtime).await;
+    let parked_at = tokio::time::Instant::now();
+
+    runtime.peer_tracker.on_network_event(&one_peer_connected());
+
+    assert!(waiter.await.unwrap());
+    assert_eq!(parked_at.elapsed(), Duration::ZERO);
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_resolve_a_parked_wait_when_the_client_starts() {
+    use dash_spv::EventHandler;
+
+    let runtime = Arc::new(unstarted_runtime());
+    runtime.peer_tracker.on_network_event(&one_peer_connected());
+    let waiter = parked_readiness_wait(&runtime).await;
+    let parked_at = tokio::time::Instant::now();
+
+    let storage = tempfile::tempdir().unwrap();
+    runtime
+        .start(
+            ClientConfig::testnet()
+                .with_storage_path(storage.path())
+                .with_restrict_to_configured_peers(true),
+        )
+        .await
+        .unwrap();
+
+    assert!(waiter.await.unwrap());
+    assert_eq!(parked_at.elapsed(), Duration::ZERO);
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_not_recheck_readiness_while_nothing_changes() {
+    use dash_spv::EventHandler;
+    use std::future::Future;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let runtime = unstarted_runtime();
+    runtime.peer_tracker.on_network_event(&one_peer_connected());
+
+    let polls = AtomicUsize::new(0);
+    let mut wait = std::pin::pin!(runtime.wait_until_ready(Duration::from_secs(30)));
+    let ready = std::future::poll_fn(|cx| {
+        polls.fetch_add(1, Ordering::Relaxed);
+        wait.as_mut().poll(cx)
+    })
+    .await;
+
+    assert!(!ready);
+    let polls = polls.into_inner();
+    assert!(
+        polls <= 2,
+        "the wait re-checked {polls} times with no change"
+    );
+}
+
+#[test]
+fn other_acceptance_path_errors_classify_maybe_sent() {
+    for error in [
+        SpvError::Network(NetworkError::Timeout),
+        SpvError::Network(NetworkError::PeerDisconnected),
+        SpvError::Config("bad config".to_string()),
+    ] {
+        let result = classify_spv_send_error(error);
+        assert_matches!(
+            result,
+            BroadcastError::MaybeSent { .. },
+            "non-NotConnected errors must stay MaybeSent, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn quorum_hash_reversed_to_internal_order_before_lookup() {
+    use dashcore::QuorumHash;
+
+    let display_bytes: [u8; 32] = std::array::from_fn(|i| (i as u8) + 1);
+    let mut internal_bytes = display_bytes;
+    internal_bytes.reverse();
+
+    let pubkey = [0xABu8; 48];
+    let mut quorums: BTreeMap<QuorumHash, [u8; 48]> = BTreeMap::new();
+    quorums.insert(QuorumHash::from_byte_array(internal_bytes), pubkey);
+
+    assert_eq!(
+        quorums.get(&quorum_lookup_key(display_bytes)),
+        Some(&pubkey)
+    );
+
+    assert_eq!(
+        quorums.get(&QuorumHash::from_byte_array(display_bytes)),
+        None
+    );
+}

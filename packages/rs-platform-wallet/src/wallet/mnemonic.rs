@@ -1,9 +1,7 @@
 //! Answers about a recovery phrase that are needed before any wallet exists,
 //! such as when importing, migrating or repairing a phrase.
-//!
-//! Every phrase is read in any supported BIP-39 language and without a
-//! passphrase, like the wallets the manager creates.
 
+use crate::WalletResult;
 use std::fmt::Display;
 
 use dashcore::{Address, Network};
@@ -20,10 +18,7 @@ use crate::error::PlatformWalletError;
 
 /// Returns the id the manager gives the wallet of `mnemonic` on `network`,
 /// without creating a wallet. One phrase has a distinct id per network.
-pub fn wallet_id_for_mnemonic(
-    mnemonic: &str,
-    network: Network,
-) -> Result<WalletId, PlatformWalletError> {
+pub fn wallet_id_for_mnemonic(mnemonic: &str, network: Network) -> WalletResult<WalletId> {
     let seed = seed_for_mnemonic(mnemonic)?;
     let root = RootExtendedPrivKey::new_master(&*seed).map_err(key_derivation)?;
     Ok(Wallet::compute_wallet_id_from_root_extended_pub_key(
@@ -37,7 +32,7 @@ pub fn wallet_id_for_mnemonic(
 pub fn first_receive_address_for_mnemonic(
     mnemonic: &str,
     network: Network,
-) -> Result<Address, PlatformWalletError> {
+) -> WalletResult<Address> {
     let account_type = AccountType::Standard {
         index: 0,
         standard_account_type: StandardAccountType::BIP44Account,
@@ -61,16 +56,12 @@ pub(super) fn key_derivation(e: impl Display) -> PlatformWalletError {
 }
 
 /// Parses a BIP-39 mnemonic in any supported language.
-///
-/// Since rust-dashcore#981 `Mnemonic::from_phrase` is the auto-detecting
-/// parse, with English diagnostics kept when nothing matches. This reduces its
-/// error to the one message every caller reports.
 pub fn parse_mnemonic_any_language(phrase: &str) -> Result<Mnemonic, &'static str> {
     Mnemonic::from_phrase(phrase).map_err(|_| "phrase does not match any supported BIP-39 wordlist")
 }
 
 /// Returns the 64-byte BIP-39 seed of `mnemonic`, wiped when dropped.
-pub fn seed_for_mnemonic(mnemonic: &str) -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
+pub fn seed_for_mnemonic(mnemonic: &str) -> WalletResult<Zeroizing<[u8; 64]>> {
     let mnemonic = parse_mnemonic_any_language(mnemonic)
         .map_err(|e| PlatformWalletError::InvalidParameter(e.to_string()))?;
     Ok(mnemonic.to_seed(""))
@@ -78,10 +69,7 @@ pub fn seed_for_mnemonic(mnemonic: &str) -> Result<Zeroizing<[u8; 64]>, Platform
 
 /// Returns the BIP-32 master key of `mnemonic` on `network`, wiped when
 /// dropped.
-pub fn master_key_for_mnemonic(
-    mnemonic: &str,
-    network: Network,
-) -> Result<ExtendedPrivKey, PlatformWalletError> {
+pub fn master_key_for_mnemonic(mnemonic: &str, network: Network) -> WalletResult<ExtendedPrivKey> {
     let seed = seed_for_mnemonic(mnemonic)?;
     ExtendedPrivKey::new_master(network, &*seed).map_err(key_derivation)
 }
@@ -120,10 +108,10 @@ mod tests {
             wallet_id_for_mnemonic(ENGLISH, Network::Mainnet).unwrap(),
             wallet_id_for_mnemonic(ENGLISH, Network::Testnet).unwrap()
         );
-        assert!(matches!(
+        std::assert_matches!(
             wallet_id_for_mnemonic(GIBBERISH, Network::Mainnet),
             Err(PlatformWalletError::InvalidParameter(_))
-        ));
+        );
     }
 
     #[test]
@@ -152,9 +140,9 @@ mod tests {
                 expected
             );
         }
-        assert!(matches!(
+        std::assert_matches!(
             first_receive_address_for_mnemonic(GIBBERISH, Network::Mainnet),
             Err(PlatformWalletError::InvalidParameter(_))
-        ));
+        );
     }
 }

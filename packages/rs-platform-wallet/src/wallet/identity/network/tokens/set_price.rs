@@ -1,12 +1,5 @@
 //! Token set-price — configures the direct-purchase pricing schedule
 //! for `(contract, token_position)`. Group-gateable.
-//!
-//! The simple-form FFI takes a single `price_per_token`: a non-zero
-//! value is lifted into `TokenPricingSchedule::SinglePrice(price)`,
-//! while `0` clears the schedule (`None` — disables direct purchase).
-//! The richer `TokenPricingSchedule::SetPrices` variant (tiered /
-//! volume-discount pricing) is intentionally not surfaced through this
-//! entry point yet.
 
 use std::sync::Arc;
 
@@ -61,14 +54,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk
+        self.core
+            .sdk
             .token_set_price_for_direct_purchase(builder, signing_key, signer)
             .await
     }
 
-    /// Set price with an external signer. Contract fetched internally.
-    /// `price_per_token == 0` clears the schedule (disables direct
-    /// purchase); any other value lifts to `SinglePrice`.
+    /// Set price with an external signer.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_set_price_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -103,8 +95,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             None,
         )
         .await
-        // Keeps the SDK error, so a consensus rejection reaches the FFI
-        // boundary with its code instead of as rendered text.
         .map_err(|e| PlatformWalletError::token_operation_failed("set price", e))
     }
 }
