@@ -152,7 +152,9 @@ impl Drive {
                 Self::proof_carries_owner_balance(query_platform_version)?,
                 Self::proof_document_history_layout(query_platform_version)?,
                 Self::producer_registers_contracts_from_definitions(query_platform_version)?,
-                true,
+                // Every generation knows how the producer writes a replace, though this one
+                // reads every proof by the rules of a producer writing in the owner's name
+                Self::producer_writes_in_the_owners_name(query_platform_version).map(|_| true)?,
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
@@ -498,6 +500,13 @@ mod tests {
             .verify_state_transition_was_executed_with_proof = 255;
         let mut unknown_prover = PlatformVersion::latest().clone();
         unknown_prover.drive.methods.prove.prove_state_transition = 255;
+        let mut unknown_replace_writer = PlatformVersion::latest().clone();
+        unknown_replace_writer
+            .drive
+            .methods
+            .state_transitions
+            .convert_to_high_level_operations
+            .document_replace_transition = 255;
         let known = PlatformVersion::latest();
 
         for (query_platform_version, platform_version, unknown_method) in [
@@ -507,6 +516,13 @@ mod tests {
                 "verify_state_transition_was_executed_with_proof",
             ),
             (&unknown_prover, known, "prove_state_transition"),
+            // Every verifier generation reads how the producer writes a replace, the latest
+            // one included, so an unknown way is refused by each
+            (
+                &unknown_replace_writer,
+                known,
+                "document_replace_transition",
+            ),
         ] {
             let result =
                 verify_empty_credit_transfer_proof(query_platform_version, platform_version);
