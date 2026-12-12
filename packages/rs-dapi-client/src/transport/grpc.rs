@@ -951,8 +951,12 @@ impl_transport_request_grpc!(
 
 // rpc getPrivateDocumentEntries(GetPrivateDocumentEntriesRequest) returns (GetPrivateDocumentEntriesResponse);
 impl_transport_request_grpc!(
-    // A 5.0 node does not know the method.
-    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_1);
+    // A 5.0 node does not know the method, and request V1, which names a bucket, exists from
+    // protocol version 16: a node before it refuses V1 as a version it does not take.
+    needs_protocol_version: |request| match &request.version {
+        Some(platform_proto::get_private_document_entries_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_2),
+        Some(platform_proto::get_private_document_entries_request::Version::V0(_)) | None => Some(PROTOCOL_VERSION_OF_5_1),
+    };
     platform_proto::GetPrivateDocumentEntriesRequest,
     platform_proto::GetPrivateDocumentEntriesResponse,
     PlatformGrpcClient,

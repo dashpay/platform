@@ -17,6 +17,8 @@ use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use dpp::data_contract::document_type::definition::DocumentTypeDefinition;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::DataContract;
 use dpp::data_contracts::SystemDataContract;
 use dpp::platform_value::string_encoding::Encoding;
@@ -27,13 +29,16 @@ use dpp::shielded::builder::{
 };
 use dpp::shielded::{
     compute_private_document_create_from_shielded_pool_fee,
-    private_document_create_from_shielded_pool_extra_sighash_data_v0, SerializedAction,
+    private_document_create_from_shielded_pool_extra_sighash_data_v0,
+    private_document_create_in_bucket_extra_sighash_data_v0, SerializedAction,
 };
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
 use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::load_system_data_contract;
+use dpp::version::TryFromPlatformVersioned;
 use drive::drive::Drive;
 use grovedb_commitment_tree::{
     Builder, BundleType, ClientMemoryCommitmentTree, DashMemo, ExtractedNoteCommitment,
@@ -114,6 +119,17 @@ fn proven_transition(
     document_type_name: &str,
     entries: Vec<BinaryData>,
 ) -> (StateTransition, [u8; 32]) {
+    proven_transition_in(data_contract_id, document_type_name, None, entries)
+}
+
+/// [`proven_transition`], of version 1 naming `bucket` when it is given, its sighash binding
+/// the bucket too.
+fn proven_transition_in(
+    data_contract_id: Identifier,
+    document_type_name: &str,
+    bucket: Option<u16>,
+    entries: Vec<BinaryData>,
+) -> (StateTransition, [u8; 32]) {
     let fee = fee(&entries);
     let mut rng = StdRng::seed_from_u64(0);
     let pk = get_proving_key();
@@ -148,11 +164,19 @@ fn proven_transition(
         .unwrap();
     let (unauthorized, _) = builder.build::<i64>(&mut rng).unwrap().unwrap();
 
-    let extra_sighash_data = private_document_create_from_shielded_pool_extra_sighash_data_v0(
-        &data_contract_id.to_buffer(),
-        document_type_name,
-        &entries,
-    );
+    let extra_sighash_data = match bucket {
+        None => private_document_create_from_shielded_pool_extra_sighash_data_v0(
+            &data_contract_id.to_buffer(),
+            document_type_name,
+            &entries,
+        ),
+        Some(bucket) => private_document_create_in_bucket_extra_sighash_data_v0(
+            &data_contract_id.to_buffer(),
+            document_type_name,
+            bucket,
+            &entries,
+        ),
+    };
     let bundle_commitment: [u8; 32] = unauthorized.commitment().into();
     let sighash = compute_platform_sighash(&bundle_commitment, &extra_sighash_data);
     let proven = unauthorized.create_proof(pk, &mut rng).unwrap();
@@ -162,8 +186,8 @@ fn proven_transition(
         serialize_authorized_bundle_i64(&bundle);
     assert_eq!(actions.len(), BUNDLE_ACTIONS);
     assert_eq!(value_balance as u64, fee, "the bundle pays exactly the fee");
-    (
-        transition(
+    let st = match bucket {
+        None => transition(
             data_contract_id,
             document_type_name,
             entries,
@@ -173,8 +197,86 @@ fn proven_transition(
             proof,
             binding_signature,
         ),
-        anchor,
+        Some(bucket) => PrivateDocumentCreateFromShieldedPoolTransition::V1(
+            PrivateDocumentCreateFromShieldedPoolTransitionV1 {
+                data_contract_id,
+                document_type_name: document_type_name.to_string(),
+                bucket,
+                entries,
+                actions,
+                value_balance: value_balance as u64,
+                anchor,
+                proof,
+                binding_signature,
+            },
+        )
+        .into(),
+    };
+    (st, anchor)
+}
+
+/// Registers the contract of [`register_contract`], its private `secret` type spreading its
+/// entries over `buckets`, as a contract carries it from protocol version 16: as typed
+/// definitions, the only form that declares buckets.
+fn register_contract_in_buckets(
+    platform: &TempPlatform<MockCoreRPCLike>,
+    buckets: u16,
+) -> DataContract {
+    let platform_version = PlatformVersion::latest();
+    let contract = DataContract::from_value(
+        dpp::platform_value::to_value(json!({
+            "$formatVersion": "1",
+            "id": Identifier::from(CONTRACT_ID).to_string(Encoding::Base58),
+            "ownerId": Identifier::from([8; 32]).to_string(Encoding::Base58),
+            "version": 1,
+            "documentSchemas": {
+                "secret": {
+                    "type": "object",
+                    "private": { "entrySize": ENTRY_SIZE },
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "properties": {
+                        "accountReference": { "type": "u32", "position": 0 }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        }))
+        .expect("the contract converts"),
+        true,
+        platform_version,
     )
+    .expect("the contract registers");
+    let mut definitions =
+        DataContractInSerializationFormat::try_from_platform_versioned(contract, platform_version)
+            .expect("the contract serializes")
+            .try_as_definitions(platform_version)
+            .expect("the schemas read as definitions");
+    match definitions.document_definitions.get_mut("secret") {
+        Some(DocumentTypeDefinition::V0(secret)) => {
+            secret.private.as_mut().expect("private").buckets = Some(buckets)
+        }
+        other => panic!("expected the secret type's definition, got {other:?}"),
+    }
+    let contract = DataContract::try_from_platform_versioned(
+        DataContractInSerializationFormat::V3(definitions),
+        true,
+        &mut vec![],
+        platform_version,
+    )
+    .expect("the contract registers");
+    platform
+        .drive
+        .apply_contract(
+            &contract,
+            BlockInfo::default(),
+            true,
+            None,
+            None,
+            platform_version,
+        )
+        .expect("expected to register the contract");
+    contract
 }
 
 /// Registers the contract holding the private `secret` type of `ENTRY_SIZE`-byte entries and
@@ -316,7 +418,7 @@ fn should_append_the_entries_behind_the_block_header_and_pay_exactly_the_fee() {
         .expect("the secret type");
     let page = platform
         .drive
-        .fetch_private_document_entries(CONTRACT_ID, secret, 0, None, platform_version)
+        .fetch_private_document_entries(CONTRACT_ID, secret, 0, 0, None, platform_version)
         .expect("expected to read the store");
     assert_eq!(page.total_count, 3);
     for (i, (stored, entry)) in page.entries.iter().zip(&entries).enumerate() {
@@ -366,6 +468,7 @@ fn should_append_private_contact_requests_to_dashpay() {
         .fetch_private_document_entries(
             dashpay.id().to_buffer(),
             private_contact_request,
+            0,
             0,
             None,
             platform_version,
@@ -521,7 +624,7 @@ fn should_execute_the_transition_the_sdk_builder_builds() {
         .expect("the secret type");
     let page = platform
         .drive
-        .fetch_private_document_entries(CONTRACT_ID, secret, 0, None, platform_version)
+        .fetch_private_document_entries(CONTRACT_ID, secret, 0, 0, None, platform_version)
         .expect("expected to read the store");
     assert_eq!(
         page.entries
@@ -648,5 +751,140 @@ fn should_refuse_a_target_that_is_no_private_type_taking_the_entries() {
         single_unpaid_error(&platform, st),
         ConsensusError::StateError(StateError::PrivateDocumentEntrySizeMismatchError(e))
             if e.entry_size() == ENTRY_SIZE && e.size() == ENTRY_SIZE + 1
+    );
+}
+
+// ==========================================
+// Buckets (protocol version 16)
+// ==========================================
+
+/// How many entries bucket `bucket` of the `secret` type of `contract` holds.
+fn bucket_count(
+    platform: &TempPlatform<MockCoreRPCLike>,
+    contract: &DataContract,
+    bucket: u16,
+) -> u64 {
+    platform
+        .drive
+        .fetch_private_document_entries(
+            CONTRACT_ID,
+            contract
+                .document_type_for_name("secret")
+                .expect("the secret type"),
+            bucket,
+            0,
+            None,
+            PlatformVersion::latest(),
+        )
+        .expect("expected to read the bucket")
+        .total_count
+}
+
+/// A transition of version 1 appends its entries to the bucket it names and to no other, and
+/// one of version 0 appends to bucket 0 of the same type.
+#[test]
+fn should_append_to_the_bucket_a_version_1_transition_names() {
+    let platform = setup_platform();
+    let contract = register_contract_in_buckets(&platform, 16);
+    let (st, anchor) =
+        proven_transition_in(contract.id(), "secret", Some(5), entries(3, ENTRY_SIZE));
+    seed_pool(&platform, &anchor);
+    let platform_state = platform.state.load();
+    let (fee_results, _) =
+        process_state_transitions(&platform, &[st], BlockInfo::default(), &platform_state);
+    assert_eq!(
+        fee_results[0].total_base_fee(),
+        fee(&entries(3, ENTRY_SIZE))
+    );
+    assert_eq!(bucket_count(&platform, &contract, 5), 3);
+    for bucket in [0, 4, 6, 15] {
+        assert_eq!(
+            bucket_count(&platform, &contract, bucket),
+            0,
+            "bucket {bucket}"
+        );
+    }
+}
+
+/// A bucket the type does not have is refused before execution, without a fee, as every
+/// other check of the target is.
+#[test]
+fn should_refuse_a_bucket_the_type_does_not_have() {
+    let platform = setup_platform();
+    let contract = register_contract_in_buckets(&platform, 16);
+    let (st, anchor) =
+        proven_transition_in(contract.id(), "secret", Some(16), entries(1, ENTRY_SIZE));
+    seed_pool(&platform, &anchor);
+    assert_matches!(
+        single_unpaid_error(&platform, st),
+        ConsensusError::StateError(StateError::PrivateDocumentBucketNotFoundError(e))
+            if e.buckets() == 16 && e.bucket() == 16
+    );
+    // A type without buckets has bucket 0 alone
+    let platform = setup_platform();
+    let contract = register_contract(&platform);
+    let (st, anchor) =
+        proven_transition_in(contract.id(), "secret", Some(1), entries(1, ENTRY_SIZE));
+    seed_pool(&platform, &anchor);
+    assert_matches!(
+        single_unpaid_error(&platform, st),
+        ConsensusError::StateError(StateError::PrivateDocumentBucketNotFoundError(e))
+            if e.buckets() == 1 && e.bucket() == 1
+    );
+}
+
+/// The bucket is bound into the bundle's sighash: a relay that moves a signed transition to
+/// another bucket breaks its proof.
+#[test]
+fn should_refuse_a_bucket_changed_after_the_bundle_was_signed() {
+    let platform = setup_platform();
+    let contract = register_contract_in_buckets(&platform, 16);
+    let (mut st, anchor) =
+        proven_transition_in(contract.id(), "secret", Some(5), entries(1, ENTRY_SIZE));
+    seed_pool(&platform, &anchor);
+    let StateTransition::PrivateDocumentCreateFromShieldedPool(
+        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1),
+    ) = &mut st
+    else {
+        panic!("expected a private document create of version 1");
+    };
+    v1.bucket = 6;
+    assert_matches!(
+        single_unpaid_error(&platform, st),
+        ConsensusError::StateError(StateError::InvalidShieldedProofError(_))
+    );
+}
+
+/// Version 1 exists from protocol version 16: at protocol version 15 it is refused without a
+/// fee, before any proof is verified.
+#[test]
+fn should_refuse_version_1_before_protocol_version_16() {
+    let platform = setup_platform_at_protocol_version(15);
+    let entries = entries(1, ENTRY_SIZE);
+    let value_balance = fee(&entries);
+    let st: StateTransition = PrivateDocumentCreateFromShieldedPoolTransition::V1(
+        PrivateDocumentCreateFromShieldedPoolTransitionV1 {
+            data_contract_id: Identifier::from(CONTRACT_ID),
+            document_type_name: "secret".to_string(),
+            bucket: 0,
+            entries,
+            actions: vec![create_dummy_serialized_action()],
+            value_balance,
+            anchor: [42u8; 32],
+            proof: vec![7u8; 100],
+            binding_signature: [0u8; 64],
+        },
+    )
+    .into();
+    let result = process_transition(
+        &platform,
+        st,
+        PlatformVersion::get(15).expect("protocol version 15"),
+    );
+    assert_matches!(
+        result.execution_results().as_slice(),
+        [StateTransitionExecutionResult::UnpaidConsensusError(
+            ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
+        )]
     );
 }

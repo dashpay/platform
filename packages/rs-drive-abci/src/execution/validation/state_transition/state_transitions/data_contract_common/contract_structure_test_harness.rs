@@ -80,6 +80,24 @@ pub(in crate::execution) fn max_private_entry_size(protocol_version: ProtocolVer
     )
 }
 
+/// What registration refuses a private type declaring more buckets than
+/// `max_private_document_buckets` with.
+pub(in crate::execution) const PRIVATE_BUCKETS_OVER_CAP_MESSAGE: &str =
+    "above the most buckets a private document type may declare";
+
+/// [`private_schema`] of 585-byte entries spread over `buckets` (protocol version 16).
+pub(in crate::execution) fn private_schema_in_buckets(buckets: u64) -> Value {
+    let mut schema = private_schema(585);
+    if let Value::Map(entries) = &mut schema {
+        for (key, value) in entries.iter_mut() {
+            if key.as_text() == Some("private") {
+                *value = platform_value!({ "entrySize": 585u64, "buckets": buckets });
+            }
+        }
+    }
+    schema
+}
+
 /// A private document type (protocol version 15) whose entries take `entry_size` bytes.
 pub(in crate::execution) fn private_schema(entry_size: u64) -> Value {
     platform_value!({
