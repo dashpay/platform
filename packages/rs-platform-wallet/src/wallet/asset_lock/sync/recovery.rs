@@ -3,7 +3,6 @@
 use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
 use crate::WalletResult;
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -301,14 +300,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-        missed: &AtomicBool,
-    ) -> Option<Duration> {
+    ) -> (Option<Duration>, bool) {
         let budget = timeout.map_or(BROADCAST_TRANSPORT_READY_WAIT, |t| {
             t.min(BROADCAST_TRANSPORT_READY_WAIT)
         });
         let started = tokio::time::Instant::now();
-        if !self.core.broadcaster.wait_until_ready(budget).await {
-            missed.store(true, Ordering::Relaxed);
+        let ready = self.core.broadcaster.wait_until_ready(budget).await;
+        if !ready {
             tracing::warn!(
                 outpoint = %out_point,
                 ?budget,
@@ -322,7 +320,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             ?waited,
             "resume_asset_lock: broadcast transport wait finished"
         );
-        timeout.map(|t| t.saturating_sub(waited))
+        (timeout.map(|limit| limit.saturating_sub(waited)), ready)
     }
 
     pub(crate) async fn status_needing_a_send(
@@ -540,11 +538,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
     ) -> WalletResult<(AssetLockProof, DerivationPath)> {
-        let transport_missed = AtomicBool::new(false);
+        let mut transport_missed = false;
         let result = self
-            .resume_asset_lock_with(out_point, timeout, &transport_missed)
+            .resume_asset_lock_with(out_point, timeout, &mut transport_missed)
             .await;
-        if transport_missed.load(Ordering::Relaxed) {
+        if transport_missed {
             if let Some(deferred_from) = self.status_needing_a_send(out_point).await {
                 self.resume_when_transport_ready(*out_point, deferred_from, timeout);
             }
@@ -584,7 +582,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
     ) -> WalletResult<(AssetLockProof, DerivationPath)> {
-        self.resume_asset_lock_with(out_point, timeout, &AtomicBool::new(false))
+        self.resume_asset_lock_with(out_point, timeout, &mut false)
             .await
     }
 
@@ -593,7 +591,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         pending: PendingDispatch<'_>,
         timeout: Option<Duration>,
-        transport_missed: &AtomicBool,
+        transport_missed: &mut bool,
     ) -> WalletResult<AssetLockProof> {
         let PendingDispatch {
             transaction,
@@ -604,11 +602,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if let Some(error) = input_cap_violation(&transaction, self.core.sdk.version(), true) {
             return Err(error);
         }
-        let timeout = self
-            .await_broadcast_ready(out_point, timeout, transport_missed)
-            .await;
+        let (timeout, ready) = self.await_broadcast_ready(out_point, timeout).await;
         let delivery = {
-            let _generation = self.core.checked_payment_guard().await?;
+            let _generation = self.core.try_asset_lock_dispatch_guard().await?;
+            *transport_missed = !ready;
             if built {
                 claim.preserve_on_drop();
             }
@@ -618,13 +615,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if let Err(rejection @ BroadcastError::Rejected { .. }) = &delivery {
             claim.release_on_drop();
             if let Some(proof) = self
-                .probe_rejection(
-                    out_point,
-                    rejection,
-                    built,
-                    conflict,
-                    transport_missed.load(Ordering::Relaxed),
-                )
+                .probe_rejection(out_point, rejection, built, conflict, !ready)
                 .await?
             {
                 if built {
@@ -733,7 +724,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-        transport_missed: &AtomicBool,
+        transport_missed: &mut bool,
     ) -> WalletResult<(AssetLockProof, DerivationPath)> {
         let (step, status, account_index) = {
             let info = self.core.read_info().await?;

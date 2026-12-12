@@ -35,7 +35,7 @@ use crate::{
         manager::AssetLockManager,
         tracked::{AssetLockStatus, TrackedAssetLock},
     },
-    AssetLockFundingType,
+    AssetLockFundingType, PaymentDelivery,
 };
 
 /// Persistence stub that records every stored changeset so the test
@@ -1947,6 +1947,51 @@ async fn a_deferred_retry_stands_down_when_the_row_moved_on_meanwhile() {
     tokio::time::sleep(Duration::from_secs(400)).await;
     assert_eq!(broadcaster.attempts().len(), 2);
     assert!(!fixture.retry_deferred());
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_end_funding_without_dispatch_if_teardown_queued_before_reconnect() {
+    for (status, reconnect) in [
+        (AssetLockStatus::Built, true),
+        (AssetLockStatus::Broadcast, true),
+        (AssetLockStatus::Built, false),
+    ] {
+        let broadcaster = Arc::new(if reconnect {
+            StartingUpBroadcaster::comes_up_after(2)
+        } else {
+            StartingUpBroadcaster::never_comes_up()
+        });
+        let fixture = tracked_lock_with(
+            mock_testnet(),
+            broadcaster.clone(),
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            status.clone(),
+        )
+        .await;
+        let mut resume = Box::pin(fixture.manager.resume_asset_lock(&fixture.out_point, None));
+        assert!(futures::poll!(resume.as_mut()).is_pending());
+        let generation = fixture.manager.core.generation();
+        let binding = generation.payment_guard().await;
+        let mut removal = Box::pin(generation.teardown_guard());
+        assert!(futures::poll!(removal.as_mut()).is_pending());
+        let error = tokio::time::timeout(
+            BROADCAST_TRANSPORT_READY_WAIT + Duration::from_secs(1),
+            resume,
+        )
+        .await
+        .expect("reconnect does not wait on teardown")
+        .unwrap_err();
+        assert_eq!(
+            error.payment_delivery(),
+            PaymentDelivery::LockHeld(fixture.out_point)
+        );
+        assert_eq!(broadcaster.ready.load(Ordering::SeqCst), reconnect);
+        assert!(broadcaster.attempts().is_empty());
+        assert_eq!(fixture.status().await, Some(status));
+        assert!(!fixture.retry_deferred());
+        drop(binding);
+        drop(removal.await);
+    }
 }
 
 #[tokio::test(start_paused = true)]

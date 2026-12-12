@@ -2,9 +2,10 @@
 
 use crate::broadcaster::TransactionBroadcaster;
 use crate::WalletResult;
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 
 use dashcore::{BlockHash, OutPoint, Txid};
+use dpp::prelude::AssetLockProof;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
@@ -329,6 +330,31 @@ pub(super) struct PollReadState {
     transient_misses: crate::wallet::persister::TransientMissTally,
 }
 
+async fn wait_for_proof_event(
+    notified: impl Future<Output = ()>,
+    retry_lookup: bool,
+    deadline: Option<tokio::time::Instant>,
+    out_point: &OutPoint,
+) -> WalletResult<()> {
+    let event = async {
+        tokio::select! {
+            _ = notified => {},
+            _ = tokio::time::sleep(LOCATE_RETRY_INTERVAL), if retry_lookup => {},
+        }
+    };
+    if let Some(limit) = deadline {
+        if limit <= tokio::time::Instant::now() {
+            return Err(PlatformWalletError::FinalityTimeout(*out_point));
+        }
+        tokio::time::timeout_at(limit, event)
+            .await
+            .map_err(|_| PlatformWalletError::FinalityTimeout(*out_point))
+    } else {
+        event.await;
+        Ok(())
+    }
+}
+
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     pub(crate) async fn validate_or_upgrade_proof(
         &self,
@@ -403,9 +429,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         let txid = out_point.txid;
 
-        let account_index = {
+        let (account_index, in_memory) = {
             let info = self.core.read_info().await?;
-            info.tracked_asset_locks
+            let index = info
+                .tracked_asset_locks
                 .get(out_point)
                 .map(|lock| lock.account_index)
                 .ok_or_else(|| {
@@ -413,12 +440,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         "Asset lock {} is not tracked",
                         out_point
                     ))
-                })?
-        };
-
-        let in_memory = {
-            let info = self.core.read_info().await?;
-            funding_tx_record(&info.core_wallet.accounts, account_index, &txid)
+                })?;
+            (
+                index,
+                funding_tx_record(&info.core_wallet.accounts, index, &txid),
+            )
         };
 
         let record = record_or_persister_tolerating_transient(in_memory, &self.persister, &txid)
@@ -475,20 +501,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            if let Some(h) = self.tracked_chain_proof_height(out_point).await {
-                tracing::info!(
-                    "ChainLock wait for tx {} resolved from the tracked lock's chain proof ({})",
-                    out_point.txid,
-                    h,
-                );
-                return Ok(h);
-            }
-
             let in_memory = {
-                let wm = self.core.wallet_manager.read().await;
-                self.core.registered_info(&wm).and_then(|info| {
-                    funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
-                })
+                let info = self.core.read_info().await?;
+                if let Some(AssetLockProof::Chain(proof)) = info
+                    .tracked_asset_locks
+                    .get(out_point)
+                    .and_then(|lock| lock.proof.as_ref())
+                {
+                    return Ok(proof.core_chain_locked_height);
+                }
+                funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
             };
             let record = record_or_persister_for_poll(
                 in_memory,
@@ -534,43 +556,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            let retry_tick = tokio::time::sleep(LOCATE_RETRY_INTERVAL);
-            match deadline {
-                Some(dl) => {
-                    let remaining = dl.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        return Err(PlatformWalletError::FinalityTimeout(*out_point));
-                    }
-                    tokio::select! {
-                        _ = &mut notified => continue,
-                        _ = retry_tick => continue,
-                        _ = tokio::time::sleep(remaining) => {
-                            return Err(PlatformWalletError::FinalityTimeout(*out_point));
-                        }
-                    }
-                }
-                None => {
-                    tokio::select! {
-                        _ = &mut notified => {}
-                        _ = retry_tick => {}
-                    }
-                }
-            }
-        }
-    }
-
-    async fn tracked_chain_proof_height(&self, out_point: &OutPoint) -> Option<u32> {
-        let wm = self.core.wallet_manager.read().await;
-        let lock = self
-            .core
-            .registered_info(&wm)?
-            .tracked_asset_locks
-            .get(out_point)?;
-        match &lock.proof {
-            Some(dpp::prelude::AssetLockProof::Chain(proof)) => {
-                Some(proof.core_chain_locked_height)
-            }
-            _ => None,
+            wait_for_proof_event(notified, true, deadline, out_point).await?;
         }
     }
 
@@ -847,34 +833,27 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            let (wallet_cl_height, in_memory_tx_ctx, in_memory_tx_height) = {
-                let wm = self.core.wallet_manager.read().await;
-                let info = self.core.registered_info(&wm);
-                let cl_h = info
+            let (wallet_cl_height, in_memory) = {
+                let info = self.core.read_info().await?;
+                let core = &info.core_wallet;
+                let height = core
+                    .metadata
+                    .last_applied_chain_lock
                     .as_ref()
-                    .and_then(|i| i.core_wallet.metadata.last_applied_chain_lock.as_ref())
-                    .map(|cl| cl.block_height);
-                let rec = info.as_ref().and_then(|i| {
-                    funding_tx_record(&i.core_wallet.accounts, account_index, &out_point.txid)
-                });
-                let ctx = rec.as_ref().map(|r| format!("{:?}", r.context));
-                let h = rec.as_ref().and_then(|r| r.height());
-                (cl_h, ctx, h)
+                    .map(|lock| lock.block_height);
+                (
+                    height,
+                    funding_tx_record(&core.accounts, account_index, &out_point.txid),
+                )
             };
             tracing::debug!(
                 outpoint = %out_point,
                 iter,
                 wallet_cl_height = ?wallet_cl_height,
-                in_memory_tx_ctx = ?in_memory_tx_ctx,
-                in_memory_tx_height = ?in_memory_tx_height,
+                in_memory_tx_ctx = ?in_memory.as_ref().map(|record| &record.context),
+                in_memory_tx_height = ?in_memory.as_ref().and_then(TransactionRecord::height),
                 "wait_for_proof: iteration"
             );
-            let in_memory = {
-                let wm = self.core.wallet_manager.read().await;
-                self.core.registered_info(&wm).and_then(|info| {
-                    funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
-                })
-            };
             let record = record_or_persister_for_poll(
                 in_memory,
                 &self.persister,
@@ -949,29 +928,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            let retry_tick = tokio::time::sleep(LOCATE_RETRY_INTERVAL);
-            match deadline {
-                Some(dl) => {
-                    let remaining = dl.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        return Err(PlatformWalletError::FinalityTimeout(*out_point));
-                    }
-                    tokio::select! {
-                        _ = &mut notified => continue,
-                        _ = retry_tick, if look_up => continue,
-                        _ = tokio::time::sleep(remaining) => {
-                            return Err(PlatformWalletError::FinalityTimeout(*out_point));
-                        }
-                    }
-                }
-                None => {
-                    tokio::select! {
-                        _ = &mut notified => {}
-                        _ = retry_tick, if look_up => {}
-                    }
-                    continue;
-                }
-            }
+            wait_for_proof_event(notified, look_up, deadline, out_point).await?;
         }
     }
 }

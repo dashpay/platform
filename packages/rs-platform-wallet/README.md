@@ -33,6 +33,11 @@ and payment operations and `wallet.platform()` for Platform payment addresses.
   When a wallet is removed and registered again, the wallet ID can match but
   the generation changes. Use `CoreWallet::is_same_generation` when comparing
   handles across operations.
+- **Asset locks belong to the registration.** A new build or rebroadcast
+  refuses dispatch if teardown is queued. This lets a shielded rebind finish
+  even when it is waiting for funding to release its lock. Removal wakes
+  pending proof waits. If the transaction may have been sent, reconcile the
+  original outpoint through the current wallet before starting another payment.
 - **The manager owns event delivery.** SPV handlers hold weak references to
   the live wallet directory. Before releasing callback state, await `shutdown()`
   and check `all_clean()` on the report. If shutdown times out or is cancelled,

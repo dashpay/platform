@@ -984,7 +984,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             GateGauge(&self.operations.build_serial_gate)
         };
-        let _generation = self.core.checked_payment_guard().await?;
+        let _generation = self.core.try_asset_lock_dispatch_guard().await?;
         let build_persist_guard = self.operations.build_persist_serial.lock().await;
 
         let (tx, path, reservation_token, funding_accounts, in_broadcast_pin, funding_pools, fee) =

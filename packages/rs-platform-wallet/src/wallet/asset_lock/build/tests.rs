@@ -1,5 +1,6 @@
 use crate::{test_support::prelude::*, WalletResult};
 use dpp::prelude::AssetLockProof;
+use futures::FutureExt;
 use key_wallet::signer::ExtendedPubKeySigner;
 use std::sync::{atomic::Ordering, mpsc, Mutex};
 
@@ -42,7 +43,7 @@ use crate::{
         },
         core::core_fee_rate,
     },
-    AssetLockFundingType, ASSET_LOCK_FUNDING_SOURCES,
+    AssetLockFundingType, PaymentDelivery, ASSET_LOCK_FUNDING_SOURCES,
 };
 
 use crate::{
@@ -1141,6 +1142,32 @@ async fn funded_asset_lock_manager_with_persistence<
     ));
 
     (manager, signer)
+}
+
+#[tokio::test]
+async fn should_end_funding_before_building_a_new_lock_when_teardown_is_queued() {
+    let broadcaster = Arc::new(CountingOkBroadcaster::default());
+    let (manager, signer, persistence) = funded_asset_lock_manager(broadcaster.clone()).await;
+    let generation = manager.core.generation();
+    let binding = generation.payment_guard().await;
+    let mut removal = Box::pin(generation.teardown_guard());
+    assert!(futures::poll!(removal.as_mut()).is_pending());
+    let error = manager
+        .broadcast_funded_asset_lock(
+            1_000_000,
+            0,
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            0,
+            &signer,
+        )
+        .now_or_never()
+        .expect("funding must not wait behind teardown")
+        .unwrap_err();
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(broadcaster.calls(), 0);
+    assert!(persistence.stored.lock().unwrap().is_empty());
+    drop(binding);
+    drop(removal.await);
 }
 
 #[tokio::test]

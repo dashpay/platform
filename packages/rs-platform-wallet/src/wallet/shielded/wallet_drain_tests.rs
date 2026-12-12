@@ -35,14 +35,20 @@ use crate::{
     error::PaymentDelivery,
     events::PlatformEventManager,
     spv::SpvRuntime,
-    test_support::{cold_mock_sdk_on_network_at, pinned_mock_sdk_on_network_at, WalletSigner},
+    test_support::{
+        cold_mock_sdk_on_network_at, fund_test_platform_wallet, pinned_mock_sdk_on_network_at,
+        test_platform_wallet_manager_with, WalletSigner,
+    },
     wallet::asset_lock::{
         tracked::{AssetLockStatus, TrackedAssetLock},
         AssetLockFunding, AssetLockOperationContext, AssetLockOperationState,
     },
 };
 
-use super::{keys::AccountViewingKeys, NetworkShieldedCoordinator};
+use super::{
+    keys::AccountViewingKeys, prover::CachedOrchardProver,
+    viewing_key_bind_tests::CapturingPersistence, NetworkShieldedCoordinator, SubwalletId,
+};
 
 const OPERATION_ID: [u8; 16] = [0x33; 16];
 
@@ -937,6 +943,71 @@ async fn status_reads_durable_state_without_network_or_guards() {
             .state,
         AssetLockOperationState::Completed
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn should_end_funding_when_removal_queues_behind_a_rebind_during_transport_wait() {
+    let persistence = Arc::new(CapturingPersistence::default());
+    let (manager, id) = test_platform_wallet_manager_with(persistence.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    manager
+        .configure_shielded(dir.path().join("tree.sqlite"))
+        .await
+        .unwrap();
+    let coordinator = manager.shielded_coordinator().await.unwrap();
+    let wallet = manager.registered_wallet(&id).await;
+    let signer = fund_test_platform_wallet(wallet.wallet_manager(), &id, 100_000_000).await;
+    let (mut lock, keys) = drain_lock_fixture();
+    let recipient = keys[&0].default_address.into();
+    persistence.serve_viewing_keys(BTreeMap::from([(
+        SubwalletId::new(id, 0),
+        keys[&0].to_fvk_bytes().to_vec(),
+    )]));
+    lock.status = AssetLockStatus::Built;
+    lock.operation_id = None;
+    lock.proof = None;
+    let out_point = lock.out_point;
+    wallet
+        .core()
+        .write_info()
+        .await
+        .unwrap()
+        .tracked_asset_locks
+        .insert(out_point, lock);
+    let mut funding = Box::pin(wallet.shielded_fund_from_asset_lock(
+        &coordinator,
+        AssetLockFunding::FromExistingAssetLock {
+            out_point,
+            consume_invitation_voucher: false,
+        },
+        vec![(recipient, None)],
+        &signer,
+        &CachedOrchardProver,
+        None,
+        0,
+        None,
+        None,
+        None,
+    ));
+    assert!(futures::poll!(funding.as_mut()).is_pending());
+    assert!(wallet.shielded().funding.try_lock().is_err());
+    let mut bind = Box::pin(wallet.bind_shielded_from_persisted(&[0], &coordinator));
+    assert!(futures::poll!(bind.as_mut()).is_pending());
+    assert!(wallet.shielded().config.try_lock().is_err());
+    let mut removal = Box::pin(manager.remove_wallet(&id));
+    assert!(futures::poll!(removal.as_mut()).is_pending());
+    let (result, bound, removed) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(funding, bind, removal)
+    })
+    .await
+    .expect("dispatch must not queue a generation reader behind removal");
+    assert_eq!(
+        result.unwrap_err().payment_delivery(),
+        PaymentDelivery::LockHeld(out_point)
+    );
+    assert!(bound.unwrap());
+    assert!(Arc::ptr_eq(&wallet, &removed.unwrap()));
+    assert!(coordinator.registered_subwallets().await.is_empty());
 }
 
 #[tokio::test]

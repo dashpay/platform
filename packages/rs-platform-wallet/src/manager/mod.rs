@@ -468,6 +468,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ) -> Result<(), key_wallet_manager::WalletError> {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
         let (_, info) = wm.remove_wallet(wallet_id)?;
+        self.lock_notify.notify_waiters();
         let retiring = info
             .rewind_barrier
             .retire(WalletInfoInterface::account_generation(&info));

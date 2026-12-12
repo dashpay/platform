@@ -163,6 +163,10 @@ impl WalletGeneration {
         self.lifecycle.read().await
     }
 
+    pub(super) fn try_payment_guard(&self) -> Option<RwLockReadGuard<'_, ()>> {
+        self.lifecycle.try_read().ok()
+    }
+
     pub(crate) async fn payment_guard_owned(&self) -> OwnedRwLockReadGuard<()> {
         Arc::clone(&self.lifecycle).read_owned().await
     }

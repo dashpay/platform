@@ -50,7 +50,7 @@ impl CapturingPersistence {
         out
     }
 
-    fn serve_viewing_keys(&self, rows: BTreeMap<SubwalletId, Vec<u8>>) {
+    pub(super) fn serve_viewing_keys(&self, rows: BTreeMap<SubwalletId, Vec<u8>>) {
         *self.serve.lock().unwrap() = rows;
     }
 

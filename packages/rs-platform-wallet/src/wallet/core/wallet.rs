@@ -126,8 +126,14 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
     }
 
-    pub(crate) async fn checked_payment_guard(&self) -> WalletResult<RwLockReadGuard<'_, ()>> {
-        let guard = self.generation_payment_guard().await;
+    pub(crate) async fn try_asset_lock_dispatch_guard(
+        &self,
+    ) -> WalletResult<RwLockReadGuard<'_, ()>> {
+        let guard = self.generation.try_payment_guard().ok_or_else(|| {
+            PlatformWalletError::TransactionBroadcast(
+                "wallet teardown requested before asset lock dispatch".into(),
+            )
+        })?;
         if self.is_current_generation().await {
             Ok(guard)
         } else {
@@ -420,7 +426,7 @@ mod tests {
             .generation = Arc::clone(generation_b.generation());
         assert!(generation_a.read_info().await.is_err());
         assert!(alias.write_info().await.is_err());
-        assert!(generation_a.checked_payment_guard().await.is_err());
+        assert!(generation_a.try_asset_lock_dispatch_guard().await.is_err());
         assert!(generation_b.read_info().await.is_ok());
         assert!(generation_b.write_info().await.is_ok());
     }
