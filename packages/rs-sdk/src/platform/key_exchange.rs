@@ -23,7 +23,9 @@
 //!   written, and the 31 buckets an identity reads.
 //! - [`prepare_key_exchange`], then [`PreparedKeyExchange::sign_and_seal`]: write one.
 //! - [`open_key_exchange_as_initiator`], [`open_key_exchange_as_recipient`] and
-//!   [`open_key_exchange_with_secret`], then [`UnverifiedKeyExchange::verify`]: read one.
+//!   [`open_key_exchange_with_secret`], then [`Sdk::fetch_key_exchange_identities`] and
+//!   [`UnverifiedKeyExchange::verify`]: read one, against its two identities proved at or after
+//!   the block that appended it ([`KeyExchangeCheck`]).
 //! - [`Sdk::fetch_key_exchange_counts`], [`KeyExchangeCursors`] and
 //!   [`Sdk::fetch_key_exchange_page`]: find new ones, counts first.
 //! - [`KeyExchange::use_key`]: the key of one use of an exchange's secret.
@@ -37,8 +39,9 @@
 //! The envelope, the routing and the use key are client conventions, new compositions of
 //! standard parts, and have not been reviewed by a cryptographer.
 
+use crate::platform::dashpay::{fetch_proved_identities, fetch_proved_identity, ProvedIdentity};
 use crate::platform::private_document_entries::{
-    PrivateDocumentEntries, PrivateDocumentEntriesQuery,
+    PrivateDocumentEntries, PrivateDocumentEntriesQuery, PrivateDocumentEntry,
 };
 use crate::platform::{Fetch, FetchMany, Identifier};
 use crate::{Error, Sdk};
@@ -63,6 +66,7 @@ use platform_encryption::{
     KEY_EXCHANGE_KEM_CIPHERTEXT_LEN, KEY_EXCHANGE_RECOVERY_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN,
     KEY_EXCHANGE_SIGNATURE_LEN,
 };
+use std::collections::BTreeMap;
 use std::fmt;
 use zeroize::Zeroizing;
 
@@ -111,6 +115,29 @@ pub enum KeyExchangeError {
     /// The recipient's key that opened the entry is not the one the entry names.
     #[error("key {opened_with} opened the entry, which names key {named}")]
     OtherRecipientKey { opened_with: KeyID, named: KeyID },
+    /// An identity the entry names does not exist, as proved at or after the block that
+    /// appended the entry.
+    #[error("the identity {0} the entry names does not exist")]
+    IdentityNotFound(Identifier),
+}
+
+/// What checking an opened exchange against its two identities gives
+/// ([`UnverifiedKeyExchange::verify`]).
+#[derive(Debug)]
+pub enum KeyExchangeCheck {
+    /// The exchange, checked.
+    Verified(KeyExchange),
+    /// An identity was proved at a block before the one that appended the entry, so its keys
+    /// may predate a change made in that block: nothing is judged. Fetch it again, later or
+    /// from another node, and check again. This is never a refusal of the entry.
+    NotYetProvable {
+        /// The identity proved too early.
+        identity: Identifier,
+        /// The height of the block that appended the entry: a proof at or after it is needed.
+        entry_height: u64,
+        /// The height of the block the proof given is of.
+        proved_at_height: u64,
+    },
 }
 
 impl From<KeyExchangeError> for Error {
@@ -138,7 +165,9 @@ fn bounds_authorize_key_exchange(bounds: Option<&ContractBounds>) -> bool {
 }
 
 /// Whether `key` is in force at the block time `time_ms`: not disabled at or before it, and not
-/// expired at it.
+/// expired at it. `key` is as the identity holds it now: its `disabled_at` and `expires_at` are
+/// its current ones, compared with `time_ms` (see [`UnverifiedKeyExchange::verify`] for what
+/// that does not establish).
 fn in_force_at(key: &IdentityPublicKey, time_ms: TimestampMillis) -> bool {
     key.disabled_at()
         .is_none_or(|disabled_at| disabled_at > time_ms)
@@ -236,6 +265,11 @@ pub fn key_exchange_recipient_key(
 /// The keys of `identity` an exchange can be written to at the block time `at_ms`, lowest key
 /// id first: `ML_KEM_768_ECDH_P384` DECRYPTION keys bound to `keyExchange`, in force. An
 /// identity without one cannot be sent a first exchange.
+///
+/// They are found by going through every key of the identity, as proved. The contract keys
+/// query (`getIdentitiesContractKeys`) is not enough on its own: it gives one key per identity
+/// and purpose, the newest bound, so an exchange written to an older key that is still in
+/// force would not be found through it.
 pub fn key_exchange_recipient_keys(
     identity: &Identity,
     at_ms: TimestampMillis,
@@ -617,7 +651,8 @@ pub fn open_key_exchange_as_initiator(
 
 /// The keys of `recipient` to try an entry appended at the block time `block_time_ms` with, in
 /// the order to try them: the keys an exchange could have been written to then, the cheapest
-/// check first. What the key's metadata rules out costs nothing; each key left costs one
+/// check first. `recipient` is the identity as proved, every key of it gone through
+/// ([`key_exchange_recipient_keys`]), not the one key the contract keys query names. What the key's metadata rules out costs nothing; each key left costs one
 /// decapsulation (ML-KEM-768 and ECDH on P-384) and one AEAD check of 3,934 bytes, so an
 /// identity holding `n` such keys pays `n` of each for an entry that is not for it. An identity
 /// keeps one, and disables a replaced one once its exchanges are read.
@@ -667,26 +702,61 @@ impl UnverifiedKeyExchange {
         Identifier::new(self.header.recipient_id)
     }
 
-    /// The exchange, once the entry is checked against the two identities as the network proves
-    /// them (`initiator` and `recipient`), the bucket it was read from and its proved append
-    /// time `block_time_ms`, the time its 16-byte Drive header holds: never the time of the
-    /// response, the reader's clock or a time the entry gives.
+    /// Checks the entry against its two identities as the network proves them (`initiator` and
+    /// `recipient`, [`Sdk::fetch_key_exchange_identities`]), the bucket it was read from, and
+    /// `entry`, the proved page entry it was opened from, whose 16-byte Drive header gives the
+    /// height and time of the block that appended it: never the time of the response, the
+    /// reader's clock or a time the entry's own bytes give.
     ///
-    /// - the entry names the bucket it was read from, and the two identities given;
-    /// - the recipient's key that opened it, when one did, is the one it names;
-    /// - the initiator's key it names signs exchanges and was in force at the append time, and
-    ///   both halves of its signature verify;
-    /// - the recipient's key it names takes exchanges and was in force at the append time.
+    /// - Each identity must be proved at or after the block that appended the entry. A node may
+    ///   serve a snapshot from the block before (the SDK's default height tolerance), whose keys
+    ///   predate a key disabled in that block: for such a proof nothing is judged, and the
+    ///   result is [`KeyExchangeCheck::NotYetProvable`], to check again with a newer proof.
+    /// - The entry names the bucket it was read from, and the two identities given, which exist.
+    /// - The recipient's key that opened it, when one did, is the one it names.
+    /// - The initiator's key it names signs exchanges, both halves of its signature verify, and
+    ///   the recipient's key it names takes exchanges.
+    /// - Each of the two keys was in force at the append time: its `disabled_at` and
+    ///   `expires_at`, as the identity holds them now, are after the entry's block time. A key
+    ///   disabled or expired later leaves the entry readable; one disabled or expired at or
+    ///   before it refuses it.
     ///
-    /// A key disabled or expired later leaves the entry readable; one disabled or expired at or
-    /// before its append time refuses it.
+    /// This does not establish that the keys were eligible when the entry was appended. Only
+    /// their current state is proved: their type, purpose, security level and bounds are their
+    /// current ones, and Platform records when a key was disabled, not when it was added, so a
+    /// key added after the entry is judged as if it had been there. Adding a key takes the
+    /// identity's master key, so a key added later still speaks for the identity's owner. A
+    /// key's expiry is the limit it carries now: an identity that extends an expired key's
+    /// expiry revives it, so an entry refused against a proof read before the extension reads
+    /// against one read after it, once the new expiry is past the entry's block time.
     pub fn verify(
-        self,
-        initiator: &Identity,
-        recipient: &Identity,
+        &self,
+        initiator: &ProvedIdentity,
+        recipient: &ProvedIdentity,
         read_from_bucket: u8,
-        block_time_ms: TimestampMillis,
-    ) -> Result<KeyExchange, KeyExchangeError> {
+        entry: &PrivateDocumentEntry,
+    ) -> Result<KeyExchangeCheck, KeyExchangeError> {
+        for (named, proved) in [
+            (self.initiator_id(), initiator),
+            (self.recipient_id(), recipient),
+        ] {
+            if proved.proved_at_height < entry.block_height {
+                return Ok(KeyExchangeCheck::NotYetProvable {
+                    identity: named,
+                    entry_height: entry.block_height,
+                    proved_at_height: proved.proved_at_height,
+                });
+            }
+        }
+        let block_time_ms = entry.block_time_ms;
+        let initiator = initiator
+            .identity
+            .as_ref()
+            .ok_or_else(|| KeyExchangeError::IdentityNotFound(self.initiator_id()))?;
+        let recipient = recipient
+            .identity
+            .as_ref()
+            .ok_or_else(|| KeyExchangeError::IdentityNotFound(self.recipient_id()))?;
         if self.header.bucket != read_from_bucket {
             return Err(KeyExchangeError::WrongBucket {
                 read_from: read_from_bucket,
@@ -728,15 +798,15 @@ impl UnverifiedKeyExchange {
             initiator_key.data().as_slice(),
         )
         .map_err(|e| KeyExchangeError::Signature(e.to_string()))?;
-        Ok(KeyExchange {
+        Ok(KeyExchangeCheck::Verified(KeyExchange {
             exchange_id: self.header.exchange_id,
             initiator_id: self.initiator_id(),
             recipient_id: self.recipient_id(),
             initiator_key_id: self.header.initiator_key_id,
             recipient_key_id: self.header.recipient_key_id,
             bucket: self.header.bucket,
-            shared_secret: self.shared_secret,
-        })
+            shared_secret: Zeroizing::new(*self.shared_secret),
+        }))
     }
 }
 
@@ -865,6 +935,23 @@ impl Sdk {
         Ok(counts)
     }
 
+    /// The identities `needed` lists, each with the height of the latest block whose entry it
+    /// checks, proved at or after that height ([`UnverifiedKeyExchange::verify`]): fetched a
+    /// few at a time, and once more when a node served a proof from an earlier block (the SDK's
+    /// height tolerance). A proof still earlier the second time fails the fetch with the
+    /// retryable `Error::StaleNode(StaleNodeError::Height)`: the reader then checks those
+    /// entries later, and refuses none of them. The private contact request reader proves its
+    /// identities the same way.
+    pub async fn fetch_key_exchange_identities(
+        &self,
+        needed: &BTreeMap<Identifier, u64>,
+    ) -> Result<BTreeMap<Identifier, ProvedIdentity>, Error> {
+        fetch_proved_identities(needed, |identity_id| {
+            fetch_proved_identity(self, identity_id)
+        })
+        .await
+    }
+
     /// A proved page of bucket `bucket` of the `keyExchange` type, from `start_position`.
     /// Each entry carries the height and time of the block that appended it, which
     /// [`UnverifiedKeyExchange::verify`] judges the keys at.
@@ -916,6 +1003,47 @@ mod tests {
     const INITIATOR_KEY_ID: KeyID = 2;
     const RECIPIENT_KEY_ID: KeyID = 3;
     const APPENDED_AT: TimestampMillis = 1_800_000_000_000;
+    /// The height of the block that appended the test entries.
+    const APPENDED_AT_HEIGHT: u64 = 500;
+
+    /// `identity` as proved at `height`.
+    fn proved_at(identity: &Identity, height: u64) -> ProvedIdentity {
+        ProvedIdentity {
+            identity: Some(identity.clone()),
+            proved_at_height: height,
+        }
+    }
+
+    /// The header of the proved page entry the test entries are read from: appended at
+    /// [`APPENDED_AT_HEIGHT`] and [`APPENDED_AT`]. `verify` reads only the header.
+    fn appended() -> PrivateDocumentEntry {
+        PrivateDocumentEntry {
+            position: 0,
+            block_height: APPENDED_AT_HEIGHT,
+            block_time_ms: APPENDED_AT,
+            data: Vec::new(),
+        }
+    }
+
+    impl UnverifiedKeyExchange {
+        /// [`Self::verify`] with both identities proved at the entry's height, as checked.
+        fn verify_proved(
+            &self,
+            initiator: &Identity,
+            recipient: &Identity,
+            read_from_bucket: u8,
+        ) -> Result<KeyExchange, KeyExchangeError> {
+            match self.verify(
+                &proved_at(initiator, APPENDED_AT_HEIGHT),
+                &proved_at(recipient, APPENDED_AT_HEIGHT),
+                read_from_bucket,
+                &appended(),
+            )? {
+                KeyExchangeCheck::Verified(exchange) => Ok(exchange),
+                other => panic!("proved at the entry's height, yet {other:?}"),
+            }
+        }
+    }
 
     /// Signs with the one composite key it holds, as a wallet's signer signs with an identity
     /// key.
@@ -1085,11 +1213,11 @@ mod tests {
             private_key_of,
         )
         .expect("the recipient opens it")
-        .verify(&initiator(), &recipient(), 108, APPENDED_AT)
+        .verify_proved(&initiator(), &recipient(), 108)
         .expect("it verifies");
         let as_initiator = open_key_exchange_as_initiator(&sealed.entry, &RECOVERY_SECRET)
             .expect("the initiator opens it")
-            .verify(&initiator(), &recipient(), 108, APPENDED_AT)
+            .verify_proved(&initiator(), &recipient(), 108)
             .expect("it verifies");
         for opened in [&as_recipient, &as_initiator] {
             assert_eq!(opened.exchange_id, EXCHANGE_ID);
@@ -1184,9 +1312,34 @@ mod tests {
         };
         let opened = open_key_exchange_as_recipient(&sealed.entry, &two_keys, APPENDED_AT, keys)
             .expect("the second key opens it")
-            .verify(&initiator(), &two_keys, sealed.bucket, APPENDED_AT)
+            .verify_proved(&initiator(), &two_keys, sealed.bucket)
             .expect("it verifies");
         assert_eq!(opened.recipient_key_id, 7);
+
+        // An entry written to the older key, while a newer one is held too: the contract keys
+        // query would name only the newer, so the keys are found by going through the proved
+        // identity's keys, and the older one opens it
+        let to_first = prepare_key_exchange_with(
+            &initiator(),
+            INITIATOR_KEY_ID,
+            &two_keys,
+            RECIPIENT_KEY_ID,
+            &RECOVERY_SECRET,
+            APPENDED_AT,
+            [0x67; 32],
+            &RANDOMNESS,
+        )
+        .expect("prepared");
+        let signature =
+            ml_dsa_65_ecdsa_p384::sign(to_first.signing_message(), &INITIATOR_PRIVATE_KEY)
+                .expect("signed");
+        let sealed_to_first = to_first.seal(&signature).expect("sealed");
+        let opened =
+            open_key_exchange_as_recipient(&sealed_to_first.entry, &two_keys, APPENDED_AT, keys)
+                .expect("the older key opens it")
+                .verify_proved(&initiator(), &two_keys, sealed_to_first.bucket)
+                .expect("it verifies");
+        assert_eq!(opened.recipient_key_id, RECIPIENT_KEY_ID);
 
         let stranger = identity([0x34; 32], vec![recipient_key(1, &[0x46; 112], None)]);
         assert_eq!(
@@ -1196,6 +1349,79 @@ mod tests {
             .map(|_| ()),
             Err(KeyExchangeError::NotForRecipient)
         );
+    }
+
+    /// An identity proved at a block before the one that appended the entry is not judged: the
+    /// check says to prove it again, for either party, whatever its keys show. Proved at the
+    /// entry's block or after, it is judged; an identity that does not exist then refuses it.
+    #[test]
+    fn should_defer_until_both_identities_are_proved_at_the_entry_height() {
+        let sealed = guide_entry();
+        let opened =
+            open_key_exchange_as_initiator(&sealed.entry, &RECOVERY_SECRET).expect("it opens");
+        let before = APPENDED_AT_HEIGHT - 1;
+        for (initiator_at, recipient_at, too_early) in [
+            (before, APPENDED_AT_HEIGHT, INITIATOR_ID),
+            (APPENDED_AT_HEIGHT, before, RECIPIENT_ID),
+        ] {
+            match opened.verify(
+                &proved_at(&initiator(), initiator_at),
+                &proved_at(&recipient(), recipient_at),
+                108,
+                &appended(),
+            ) {
+                Ok(KeyExchangeCheck::NotYetProvable {
+                    identity,
+                    entry_height,
+                    proved_at_height,
+                }) => {
+                    assert_eq!(identity, Identifier::new(too_early));
+                    assert_eq!(
+                        (entry_height, proved_at_height),
+                        (APPENDED_AT_HEIGHT, before)
+                    );
+                }
+                other => panic!("expected a deferral, got {other:?}"),
+            }
+        }
+        // A proof too early is not judged even where its keys would refuse the entry
+        let disabled = identity(INITIATOR_ID, vec![initiator_key(Some(APPENDED_AT - 1))]);
+        assert!(matches!(
+            opened.verify(
+                &proved_at(&disabled, before),
+                &proved_at(&recipient(), APPENDED_AT_HEIGHT),
+                108,
+                &appended()
+            ),
+            Ok(KeyExchangeCheck::NotYetProvable { .. })
+        ));
+        for at in [APPENDED_AT_HEIGHT, APPENDED_AT_HEIGHT + 5] {
+            assert!(
+                matches!(
+                    opened.verify(
+                        &proved_at(&initiator(), at),
+                        &proved_at(&recipient(), at),
+                        108,
+                        &appended()
+                    ),
+                    Ok(KeyExchangeCheck::Verified(_))
+                ),
+                "proved at {at}"
+            );
+        }
+        let missing = ProvedIdentity {
+            identity: None,
+            proved_at_height: APPENDED_AT_HEIGHT,
+        };
+        assert!(matches!(
+            opened.verify(
+                &missing,
+                &proved_at(&recipient(), APPENDED_AT_HEIGHT),
+                108,
+                &appended()
+            ),
+            Err(KeyExchangeError::IdentityNotFound(id)) if id == Identifier::new(INITIATOR_ID)
+        ));
     }
 
     /// The initiator reads back an exchange it wrote with its recovery secret alone; another
@@ -1212,16 +1438,16 @@ mod tests {
         ));
     }
 
-    /// Keys are judged at the entry's append time: a key disabled after it leaves the entry
-    /// readable, one disabled at or before it refuses it, for either side, and an expiry
-    /// alike.
+    /// Keys are judged at the entry's append time, by their current state: a key the identity
+    /// now shows disabled after it leaves the entry readable, one disabled at or before it
+    /// refuses it, for either side, and an expiry alike.
     #[test]
     fn should_judge_both_keys_at_the_append_time() {
         let sealed = guide_entry();
         let verify = |initiator: &Identity, recipient: &Identity| {
             open_key_exchange_as_initiator(&sealed.entry, &RECOVERY_SECRET)
                 .expect("it opens")
-                .verify(initiator, recipient, 108, APPENDED_AT)
+                .verify_proved(initiator, recipient, 108)
                 .map(|_| ())
         };
         let later = identity(INITIATOR_ID, vec![initiator_key(Some(APPENDED_AT + 1))]);
@@ -1290,7 +1516,7 @@ mod tests {
             || open_key_exchange_as_initiator(&sealed.entry, &RECOVERY_SECRET).expect("it opens");
         assert_eq!(
             opened()
-                .verify(&initiator(), &recipient(), 109, APPENDED_AT)
+                .verify_proved(&initiator(), &recipient(), 109)
                 .map(|_| ()),
             Err(KeyExchangeError::WrongBucket {
                 read_from: 109,
@@ -1306,7 +1532,7 @@ mod tests {
             )],
         );
         assert!(matches!(
-            opened().verify(&initiator(), &stranger, 108, APPENDED_AT),
+            opened().verify_proved(&initiator(), &stranger, 108),
             Err(KeyExchangeError::OtherParties { .. })
         ));
         let wrongly_opened = open_key_exchange_with_secret(
@@ -1316,7 +1542,7 @@ mod tests {
         )
         .expect("it opens");
         assert!(matches!(
-            wrongly_opened.verify(&initiator(), &recipient(), 108, APPENDED_AT),
+            wrongly_opened.verify_proved(&initiator(), &recipient(), 108),
             Err(KeyExchangeError::OtherRecipientKey { .. })
         ));
 
@@ -1332,12 +1558,7 @@ mod tests {
             None,
         );
         assert!(matches!(
-            opened().verify(
-                &identity(INITIATOR_ID, vec![other_key]),
-                &recipient(),
-                108,
-                APPENDED_AT
-            ),
+            opened().verify_proved(&identity(INITIATOR_ID, vec![other_key]), &recipient(), 108),
             Err(KeyExchangeError::Signature(_))
         ));
 
@@ -1347,12 +1568,7 @@ mod tests {
             assert!(
                 open_key_exchange_as_initiator(&tampered, &RECOVERY_SECRET).is_err()
                     || open_key_exchange_as_initiator(&tampered, &RECOVERY_SECRET)
-                        .and_then(|opened| opened.verify(
-                            &initiator(),
-                            &recipient(),
-                            108,
-                            APPENDED_AT
-                        ))
+                        .and_then(|opened| opened.verify_proved(&initiator(), &recipient(), 108))
                         .is_err(),
                 "byte {at}"
             );

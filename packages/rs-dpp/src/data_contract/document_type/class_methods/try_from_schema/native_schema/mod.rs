@@ -496,17 +496,20 @@ struct Checker<'a> {
     /// Whether a `type` may name the integer type a value is stored as, `u8` to `i64`
     /// (`integer_type_names`, from protocol version 16).
     integer_type_names: bool,
-    /// Only generation 1 of the private keyword admits `buckets` in a schema.
-    private_buckets: bool,
+    /// The private declaration uses the same version slot as its parser.
+    platform_version: &'a PlatformVersion,
 }
 
 type Checked = Result<(), ProtocolError>;
 
-impl Checker<'_> {
+impl<'a> Checker<'a> {
     /// The check of a document schema against `rules`, under the limits of
     /// `platform_version`. Refuses a generation of `integer_type_names` this check does not
     /// know, as the parser and the validation schema's builder do.
-    fn new(rules: SchemaRules, platform_version: &PlatformVersion) -> Result<Self, ProtocolError> {
+    fn new(
+        rules: SchemaRules,
+        platform_version: &'a PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
         let integer_type_names = reads_integer_type_names(platform_version)?;
         Ok(Self {
             parent: None,
@@ -520,13 +523,7 @@ impl Checker<'_> {
                     .max_document_type_requirement_condition_text_length,
             ),
             integer_type_names,
-            private_buckets: platform_version
-                .dpp
-                .contract_versions
-                .document_type_versions
-                .schema
-                .parse_private_document
-                == Some(1),
+            platform_version,
         })
     }
 
@@ -553,7 +550,7 @@ impl Checker<'_> {
             max_index_property_name_bytes: self.max_index_property_name_bytes,
             max_requirement_condition_text_length: self.max_requirement_condition_text_length,
             integer_type_names: self.integer_type_names,
-            private_buckets: self.private_buckets,
+            platform_version: self.platform_version,
         })
     }
 

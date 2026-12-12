@@ -34,9 +34,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use dash_sdk::platform::dashpay::ProvedIdentity;
 use dash_sdk::platform::key_exchange::{
     key_exchange_recipient_key, open_key_exchange_with_secret, recipient_keys_to_try,
-    KeyExchangeError, UnverifiedKeyExchange,
+    KeyExchangeCheck, KeyExchangeError, UnverifiedKeyExchange,
 };
 use dash_sdk::platform::private_document_entries::{PrivateDocumentEntries, PrivateDocumentEntry};
 use dash_sdk::platform::Fetch;
@@ -119,8 +120,9 @@ pub(crate) trait KeyExchangeSource: Send + Sync {
         bucket: u8,
         start_position: u64,
     ) -> Result<PrivateDocumentEntries, PlatformWalletError>;
-    /// The identity `id` as the network proves it.
-    async fn identity(&self, id: Identifier) -> Result<Option<Identity>, PlatformWalletError>;
+    /// The identity `id` as the network proves it, with the height of the block its proof is
+    /// of: one proved fetch, which a node may serve from the block before the latest.
+    async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError>;
 }
 
 #[async_trait::async_trait]
@@ -137,8 +139,12 @@ impl KeyExchangeSource for dash_sdk::Sdk {
         Ok(self.fetch_key_exchange_page(bucket, start_position).await?)
     }
 
-    async fn identity(&self, id: Identifier) -> Result<Option<Identity>, PlatformWalletError> {
-        Ok(Identity::fetch(self, id).await?)
+    async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError> {
+        let (identity, metadata) = Identity::fetch_with_metadata(self, id, None).await?;
+        Ok(ProvedIdentity {
+            identity,
+            proved_at_height: metadata.height,
+        })
     }
 }
 
@@ -154,6 +160,21 @@ pub struct KeyExchangeSyncReport {
     /// Entries refused because their initiator reused an exchange id it had used in another
     /// entry.
     pub conflicting_reuses: u64,
+    /// Entries left for a later sync because an identity they are checked against was proved
+    /// only at a block before the one that appended them. Their bucket's cursor stops at the
+    /// first such entry, so the next sync reads it again.
+    pub deferred_entries: u64,
+}
+
+/// What reading one entry for one of the wallet's identities gave.
+enum OpenedEntry {
+    /// An exchange the identity is a party to, checked.
+    Exchange(Box<StoredKeyExchange>),
+    /// Not an exchange the identity is a party to, or one that does not check: passed over.
+    PassedOver,
+    /// An identity it is checked against was proved before the block that appended it: to be
+    /// read again by a later sync, never refused.
+    NotYetProvable,
 }
 
 /// A key exchange one of the wallet's identities wrote, as
@@ -254,7 +275,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .iter()
             .flat_map(|reader| reader.buckets.iter().copied())
             .collect();
-        let mut identities: BTreeMap<Identifier, Option<Identity>> = BTreeMap::new();
+        let mut identities: BTreeMap<Identifier, ProvedIdentity> = BTreeMap::new();
 
         for bucket in buckets {
             let count = counts[bucket as usize];
@@ -286,19 +307,36 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         entry.position
                     )));
                 }
-                let next = position + page.entries.len() as u64;
+                let mut next = position + page.entries.len() as u64;
+                let mut deferred = false;
                 let mut changeset = KeyExchangeChangeSet::default();
-                for entry in &page.entries {
+                'entries: for entry in &page.entries {
                     report.entries_read += 1;
                     for reader in readers.iter() {
                         if !reader.reads(bucket) || entry.position < reader.next_position(bucket) {
                             continue;
                         }
-                        let Some(exchange) = self
+                        let exchange = match self
                             .open_entry(source, crypto, reader, bucket, entry, &mut identities)
                             .await?
-                        else {
-                            continue;
+                        {
+                            OpenedEntry::Exchange(exchange) => *exchange,
+                            OpenedEntry::PassedOver => continue,
+                            OpenedEntry::NotYetProvable => {
+                                // Nothing past this entry is kept as read: the cursor stops
+                                // here and a later sync reads the entry again
+                                next = entry.position;
+                                deferred = true;
+                                report.deferred_entries += 1;
+                                tracing::debug!(
+                                    bucket,
+                                    position = entry.position,
+                                    block_height = entry.block_height,
+                                    "key exchange entry whose identities are not proved at its \
+                                     block yet; left for a later sync"
+                                );
+                                break 'entries;
+                            }
                         };
                         let in_this_page = changeset.exchanges.iter().any(|record| {
                             record.owner_id == reader.id
@@ -344,6 +382,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     }
                 }
                 self.keep_key_exchange_page(changeset).await?;
+                if deferred {
+                    break;
+                }
                 position = next;
             }
         }
@@ -400,8 +441,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         reader: &Reader,
         bucket: u8,
         entry: &PrivateDocumentEntry,
-        identities: &mut BTreeMap<Identifier, Option<Identity>>,
-    ) -> Result<Option<StoredKeyExchange>, PlatformWalletError>
+        identities: &mut BTreeMap<Identifier, ProvedIdentity>,
+    ) -> Result<OpenedEntry, PlatformWalletError>
     where
         C: KeyExchangeCryptoProvider + Sync,
     {
@@ -410,7 +451,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             Err(e) => {
                 tracing::debug!(bucket, position = entry.position, error = %e,
                     "key exchange entry of another format; passed over");
-                return Ok(None);
+                return Ok(OpenedEntry::PassedOver);
             }
         };
         let mut opened: Option<UnverifiedKeyExchange> = None;
@@ -425,12 +466,19 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             }
         }
         if opened.is_none() && bucket & 0x0F == reader.column {
-            // The keys are the reader's as the network proves them, so a key added since the
-            // wallet last read the identity is tried too.
-            let Some(own) = proved_identity(source, identities, reader.id).await? else {
-                return Ok(None);
+            // The keys are the reader's as the network proves them, at or after the entry's
+            // block, so a key added since the wallet last read the identity is tried too, and
+            // one disabled in that block shows as disabled. Every key of the identity is gone
+            // through, not the one the contract keys query names.
+            let proved_own =
+                proved_identity(source, identities, reader.id, entry.block_height).await?;
+            if proved_own.proved_at_height < entry.block_height {
+                return Ok(OpenedEntry::NotYetProvable);
+            }
+            let Some(own) = proved_own.identity.as_ref() else {
+                return Ok(OpenedEntry::PassedOver);
             };
-            for key in recipient_keys_to_try(&own, entry.block_time_ms) {
+            for key in recipient_keys_to_try(own, entry.block_time_ms) {
                 match crypto
                     .key_exchange_decapsulate(reader.identity_index, key, &kem_ciphertext)
                     .await?
@@ -456,31 +504,42 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             }
         }
         let Some(unverified) = opened else {
-            return Ok(None);
+            return Ok(OpenedEntry::PassedOver);
         };
-        let (Some(initiator), Some(recipient)) = (
-            proved_identity(source, identities, unverified.initiator_id()).await?,
-            proved_identity(source, identities, unverified.recipient_id()).await?,
-        ) else {
-            return Ok(None);
-        };
-        match unverified.verify(&initiator, &recipient, bucket, entry.block_time_ms) {
-            Ok(exchange) => Ok(Some(StoredKeyExchange {
-                exchange_id: exchange.exchange_id,
-                initiator_id: exchange.initiator_id,
-                recipient_id: exchange.recipient_id,
-                initiator_key_id: exchange.initiator_key_id,
-                recipient_key_id: exchange.recipient_key_id,
-                bucket: exchange.bucket,
-                position: entry.position,
-                block_height: entry.block_height,
-                block_time_ms: entry.block_time_ms,
-                entry: entry.data.clone(),
-            })),
+        let initiator = proved_identity(
+            source,
+            identities,
+            unverified.initiator_id(),
+            entry.block_height,
+        )
+        .await?;
+        let recipient = proved_identity(
+            source,
+            identities,
+            unverified.recipient_id(),
+            entry.block_height,
+        )
+        .await?;
+        match unverified.verify(&initiator, &recipient, bucket, entry) {
+            Ok(KeyExchangeCheck::Verified(exchange)) => {
+                Ok(OpenedEntry::Exchange(Box::new(StoredKeyExchange {
+                    exchange_id: exchange.exchange_id,
+                    initiator_id: exchange.initiator_id,
+                    recipient_id: exchange.recipient_id,
+                    initiator_key_id: exchange.initiator_key_id,
+                    recipient_key_id: exchange.recipient_key_id,
+                    bucket: exchange.bucket,
+                    position: entry.position,
+                    block_height: entry.block_height,
+                    block_time_ms: entry.block_time_ms,
+                    entry: entry.data.clone(),
+                })))
+            }
+            Ok(KeyExchangeCheck::NotYetProvable { .. }) => Ok(OpenedEntry::NotYetProvable),
             Err(e) => {
                 tracing::debug!(bucket, position = entry.position, error = %e,
                     "key exchange entry does not check; passed over");
-                Ok(None)
+                Ok(OpenedEntry::PassedOver)
             }
         }
     }
@@ -652,15 +711,22 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 /// `id` as the network proves it, read once per sync.
 async fn proved_identity(
     source: &dyn KeyExchangeSource,
-    identities: &mut BTreeMap<Identifier, Option<Identity>>,
+    identities: &mut BTreeMap<Identifier, ProvedIdentity>,
     id: Identifier,
-) -> Result<Option<Identity>, PlatformWalletError> {
-    if let Some(identity) = identities.get(&id) {
-        return Ok(identity.clone());
+    at_least_height: u64,
+) -> Result<ProvedIdentity, PlatformWalletError> {
+    if let Some(proved) = identities.get(&id) {
+        if proved.proved_at_height >= at_least_height {
+            return Ok(proved.clone());
+        }
     }
-    let identity = source.identity(id).await?;
-    identities.insert(id, identity.clone());
-    Ok(identity)
+    // A node may serve the block before the latest: ask once more, then let the check defer
+    let mut proved = source.identity(id).await?;
+    if proved.proved_at_height < at_least_height {
+        proved = source.identity(id).await?;
+    }
+    identities.insert(id, proved.clone());
+    Ok(proved)
 }
 
 #[cfg(test)]
