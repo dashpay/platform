@@ -179,7 +179,8 @@ pub unsafe extern "C" fn platform_address_wallet_p2pqkh_receive_address(
 /// address or to find what its further addresses hold.
 ///
 /// No seed is read and no network call is made. Fails on a host that does
-/// not store `P2pqkh` addresses.
+/// not store `P2pqkh` addresses, and for a key type no such address may
+/// use.
 ///
 /// # Safety
 /// `out_count` must be valid for writes.
@@ -204,9 +205,11 @@ pub unsafe extern "C" fn platform_address_wallet_p2pqkh_addresses_to_derive(
 ///
 /// The seed is resolved through `mnemonic_resolver_handle` keyed by the
 /// wallet's id, must be the wallet's own, and is wiped when the call
-/// returns. The wallet is asked first whether it holds such addresses at
-/// all: on a host that does not store them the call fails without the
-/// resolver being asked for anything.
+/// returns. The wallet is asked first how many addresses it would derive:
+/// on a host that does not store them, or for a key type no such address
+/// may use, the call fails without the resolver being asked for anything,
+/// and when none is left to derive it succeeds the same way, with nothing
+/// returned.
 ///
 /// The new addresses are stored before the wallet holds them, so a failure
 /// to store them fails the call and the same call derives them again. On
@@ -238,9 +241,14 @@ pub unsafe extern "C" fn platform_address_wallet_derive_p2pqkh_addresses(
     // Before the seed is read: a wallet that takes no seed for these
     // addresses says so here, and the host's keychain is left alone.
     let asked = wallet.clone();
-    unwrap_result_or_return!(block_on_worker(async move {
+    let to_derive = unwrap_result_or_return!(block_on_worker(async move {
         asked.p2pqkh_addresses_to_derive(key_type).await
     }));
+    // The wallet holds them all: the call would derive nothing, so the
+    // seed is not read for it.
+    if to_derive == 0 {
+        return PlatformWalletFFIResult::ok();
+    }
 
     let wallet_id = wallet.wallet_id();
     let seed = unwrap_result_or_return!(resolve_seed_from_resolver(
@@ -311,7 +319,14 @@ pub unsafe extern "C" fn platform_address_wallet_p2pqkh_addresses_awaiting_stora
 ///
 /// On success `out_entries` and `out_count` are a heap array, null and zero
 /// when nothing was recorded. Free it with
-/// `platform_address_wallet_free_p2pqkh_addresses`.
+/// `platform_address_wallet_free_p2pqkh_addresses`. The rows are not in the
+/// order of `hashes` and are not one per hash: find a row by its own hash,
+/// and take its `as_of_height` as the height of what it says.
+///
+/// A failure returns no rows, and the wallet may still hold what an
+/// earlier lookup of the call recorded. Read the list
+/// (`platform_address_wallet_p2pqkh_addresses`) and the addresses awaiting
+/// storage again after one.
 ///
 /// # Safety
 /// `hashes` must point to `hashes_count` 32-byte hashes, or be null with a
@@ -614,10 +629,15 @@ mod tests {
         );
         assert_eq!(list(handle).len(), 2 * P2PQKH_GAP_LIMIT as usize);
         assert_eq!(to_derive(handle, key_type).expect("counted"), 0);
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+
+        // With none left to derive the seed is not read.
+        let asked = AtomicUsize::new(0);
+        let resolver = counting_resolver(&asked);
         assert!(derive(handle, key_type, resolver)
             .expect("nothing left to derive")
             .is_empty());
-
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
         unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
         PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
     }
@@ -672,27 +692,65 @@ mod tests {
     }
 
     #[test]
-    fn should_refuse_a_key_type_that_does_not_exist_and_an_unknown_handle() {
+    fn should_refuse_a_key_type_no_address_may_use_before_the_seed_is_read() {
         let handle = wallet_handle_on(p2pqkh_storing_persister());
+        let asked = AtomicUsize::new(0);
+        let resolver = counting_resolver(&asked);
+
         let no_key_type = u8::MAX;
         for refused in [
             receive_address(handle, no_key_type).expect_err("no key type"),
             to_derive(handle, no_key_type).expect_err("no key type"),
-            derive(handle, no_key_type, test_mnemonic_resolver()).expect_err("no key type"),
+            derive(handle, no_key_type, resolver).expect_err("no key type"),
         ] {
             assert_eq!(
                 refused.code,
                 PlatformWalletFFIResultCode::ErrorInvalidParameter
             );
         }
-        PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
+        // A key type that exists and that no P2PQKH address may use.
+        let classical = KeyType::ECDSA_SECP256K1 as u8;
+        assert!(to_derive(handle, classical).is_err());
+        assert!(derive(handle, classical, resolver).is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the seed is not asked for");
 
-        // The handle is gone now.
-        assert!(to_derive(handle, DEFAULT_KEY_TYPE).is_err());
-        assert!(refresh(handle, &[]).is_err());
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+        PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
+    }
+
+    #[test]
+    fn should_fail_every_export_for_a_handle_that_was_removed() {
+        let handle = wallet_handle_on(p2pqkh_storing_persister());
+        PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
+        let asked = AtomicUsize::new(0);
+        let resolver = counting_resolver(&asked);
+
         assert!(entries_of(|entries, count| unsafe {
             platform_address_wallet_p2pqkh_addresses(handle, entries, count)
         })
         .is_err());
+        let mut balance = P2pqkhBalanceFFI {
+            proven: 0,
+            unproven_addresses: 0,
+        };
+        let result = unsafe { platform_address_wallet_p2pqkh_balance(handle, &mut balance) };
+        assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+        assert!(receive_address(handle, DEFAULT_KEY_TYPE).is_err());
+        assert!(to_derive(handle, DEFAULT_KEY_TYPE).is_err());
+        assert!(derive(handle, DEFAULT_KEY_TYPE, resolver).is_err());
+        let mut hashes: *mut [u8; 32] = std::ptr::null_mut();
+        let mut count = 0;
+        let result = unsafe {
+            platform_address_wallet_p2pqkh_addresses_awaiting_storage(
+                handle,
+                &mut hashes,
+                &mut count,
+            )
+        };
+        assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
+        assert!(refresh(handle, &[]).is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "the seed is not asked for");
+
+        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
 }

@@ -10,6 +10,7 @@ use dash_sdk::platform::address_sync::AddressFunds;
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::PlatformAddress;
 use dpp::identity::signer::Signer;
+use dpp::identity::KeyType;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::mnemonic::Mnemonic;
@@ -278,6 +279,14 @@ async fn should_hold_and_store_the_first_addresses_of_a_registered_wallet() {
             .expect("the wallet is registered"),
         0
     );
+
+    // A key type no address may use is refused here, before a host goes for the seed.
+    assert!(matches!(
+        platform
+            .p2pqkh_addresses_to_derive(KeyType::ECDSA_SECP256K1)
+            .await,
+        Err(PlatformWalletError::KeyDerivation(_))
+    ));
 
     // Registration stored every one of them, with no proven state.
     let stored = persister.take();
