@@ -639,8 +639,18 @@ impl BatchTransitionInternalTransformerV0 for BatchTransition {
             .state_transitions
             .batch_state_transition
             .transform_into_action;
-        let reads_storage_holders =
-            per_document_generation == 3 && document_type.permissions().is_some();
+        // Chosen with the per-document generation itself, so a new generation names both
+        let reads_storage_holders = match per_document_generation {
+            0..=2 => false,
+            3 => document_type.permissions().is_some(),
+            version => {
+                return Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                    method: "documents batch transition: transform_document_transition".to_string(),
+                    known_versions: vec![0, 1, 2, 3],
+                    received: version,
+                }))
+            }
+        };
         let (replaced_documents, storage_holders) = if reads_storage_holders {
             let mut replaced_documents = Vec::with_capacity(replace_and_transfer_transitions.len());
             let mut storage_holders = BTreeMap::new();
