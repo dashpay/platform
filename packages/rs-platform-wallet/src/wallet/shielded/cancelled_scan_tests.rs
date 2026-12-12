@@ -7,7 +7,7 @@
 //! watermark, activity entry or completion leaves the scan, and the
 //! ledger stays unavailable. The next pass re-walks from the completed
 //! watermark and yields exactly what an uninterrupted scan yields — one
-//! entry carrying both notes.
+//! entry per receipt.
 //!
 //! The host side is checked through a recording persister: nothing
 //! reaches the host on a cancelled pass, and a restart restored from
@@ -30,7 +30,7 @@ use grovedb_commitment_tree::{
 use rand::{rngs::OsRng, RngCore};
 use tokio_util::sync::CancellationToken;
 
-use super::activity::ShieldedActivityEntry;
+use super::activity::{ShieldedActivityEntry, ShieldedActivityKind};
 use super::balance::{ShieldedBalanceSource, ShieldedLocalBalanceState};
 use super::keys::AccountViewingKeys;
 use super::{
@@ -235,8 +235,7 @@ pub(super) fn opaque_note(pos: u64) -> ShieldedEncryptedNote {
 
 /// A pool that spans two fetch chunks: the first is full and opens with
 /// the first owned note, the second holds only the second owned note.
-/// Both chunks are proven at the mock's one block height, so the two
-/// receipts fall into the same activity cluster.
+/// Both chunks are proven at the mock's one block height.
 async fn two_chunk_pool(
     first: &ShieldedEncryptedNote,
     second: &ShieldedEncryptedNote,
@@ -401,9 +400,15 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
         "the uninterrupted scan finds both receipts: {summary:?}"
     );
     let expected = activity(&baseline).await;
-    assert_eq!(expected.len(), 1, "both receipts share one cluster");
-    assert_eq!(expected[0].amount, FIRST_VALUE + SECOND_VALUE);
-    assert_eq!(expected[0].note_cmxs.len(), 2);
+    assert_eq!(expected.len(), 2);
+    for (note, amount) in [(&first, FIRST_VALUE), (&second, SECOND_VALUE)] {
+        assert!(expected.iter().any(|row| {
+            row.kind == ShieldedActivityKind::Received
+                && row.amount == amount
+                && row.note_cmxs.len() == 1
+                && row.note_cmxs[0].as_slice() == note.cmx.as_slice()
+        }));
+    }
 
     // Pass 1: the stop lands after the first chunk is committed.
     let (sdk, count) = two_chunk_pool(&first, &second).await;

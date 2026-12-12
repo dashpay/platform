@@ -4322,7 +4322,7 @@ mod tests {
             // The live row was lost. A batch includes an unrelated output and
             // only part of the original payment, which cannot yet retire its guard.
             for (position, cmx) in [unrelated, cmxs[0]].into_iter().enumerate() {
-                let mut note = test_note([position as u8; 32], position as u64, false);
+                let mut note = test_note([position as u8 + 1; 32], position as u64, false);
                 note.cmx = cmx;
                 store.save_note(id, &note).unwrap();
             }
@@ -4336,12 +4336,13 @@ mod tests {
             let mut store = coordinator.store().write().await;
             assert_eq!(store.pending_redrives(id).unwrap(), vec![guard.clone()]);
             let entries = store.get_activity(id, 0, usize::MAX).unwrap();
-            assert_eq!(entries.len(), 1);
-            assert_ne!(
-                entries[0].id, guard.activity_id,
-                "scan batch has a different aggregate id"
-            );
-            let mut note = test_note([2; 32], 2, false);
+            assert_eq!(entries.len(), 2);
+            for cmx in [unrelated, cmxs[0]] {
+                let receipt_id = compute_activity_id(&[cmx]);
+                assert_ne!(receipt_id, guard.activity_id);
+                assert!(entries.iter().any(|entry| entry.id == receipt_id));
+            }
+            let mut note = test_note([3; 32], 2, false);
             note.cmx = cmxs[1];
             store.save_note(id, &note).unwrap();
         }
@@ -4351,13 +4352,15 @@ mod tests {
                 .derive_activity_into_changeset(&subwallets, &mut changeset)
                 .await
                 .unwrap();
-            assert!(coordinator
-                .store()
-                .read()
-                .await
-                .pending_redrives(id)
-                .unwrap()
-                .is_empty());
+            let store = coordinator.store().read().await;
+            assert!(store.pending_redrives(id).unwrap().is_empty());
+            let entries = store.get_activity(id, 0, usize::MAX).unwrap();
+            assert_eq!(entries.len(), 3);
+            for cmx in [unrelated, cmxs[0], cmxs[1]] {
+                assert!(entries
+                    .iter()
+                    .any(|entry| entry.id == compute_activity_id(&[cmx])));
+            }
         }
         let path = coordinator.db_path.clone();
         drop(coordinator);
