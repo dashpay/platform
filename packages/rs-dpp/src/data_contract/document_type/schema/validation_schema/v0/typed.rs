@@ -53,7 +53,11 @@ impl ValidationSchema {
         // The schema a definition writes back to always converts to the JSON the validator
         // compiles: its numbers are finite or 64-bit and its keys are text
         let written = Written::new(definition, definitions, platform_version)?;
-        let mut reached = Reached::default();
+        // A definition names the integer type a value is stored as wherever it is built
+        let mut reached = Reached {
+            integer_type_names: true,
+            ..Default::default()
+        };
         let root_node = written.build_root(&mut reached)?;
         written.refuse_identifiers_that_may_move_a_reference()?;
         let mut references = BTreeMap::new();

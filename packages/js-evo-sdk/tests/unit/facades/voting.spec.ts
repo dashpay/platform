@@ -94,6 +94,7 @@ describe('VotingFacade', () => {
         totalEvonodes: 8,
         pauseTiersFired: 1,
         pausedUntilMs: 1800000000000n,
+        paused: true,
         off: false,
       },
     ]);

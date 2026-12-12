@@ -6,6 +6,7 @@
 //!
 //! Kotlin counterpart: `org.dashfoundation.dashsdk.ffi.QueriesNative`.
 
+use crate::destinations::{decode_rows, parse_address_rows};
 use crate::results::{
     throw_sdk_error, unwrap_address_info, unwrap_address_info_map, unwrap_handle,
     unwrap_identity_balance_map, unwrap_string,
@@ -846,8 +847,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
 
 // ── Addresses ────────────────────────────────────────────────────────────
 
-/// Fetch a single Platform address's balance + nonce. `address` is the raw
-/// 21-byte address (type byte + 20-byte hash). Returns a JSON object
+/// Fetch a single Platform address's balance + nonce. `address` is the
+/// address in storage form (type byte then the hash: 21 bytes for P2PKH or
+/// P2SH, 33 for P2PQKH or P2PQSH), passed whole; Rust decodes it and refuses
+/// a malformed one. Returns a JSON object
 /// `{"addressHex":..,"nonce":..,"balance":..,"found":..}`, or null after
 /// throwing.
 #[no_mangle]
@@ -876,53 +879,41 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_address
     })
 }
 
-/// Fetch balance + nonce for many Platform addresses. `addresses` is a flat
-/// `byte[]` of `count * addressLen` bytes (each address of identical
-/// `addressLen`, typically 21). Returns a JSON array of per-address objects,
-/// or null after throwing.
+/// Fetch balance + nonce for many Platform addresses. Returns a JSON array of
+/// per-address objects in input order, or null after throwing: code 1 for a
+/// null or malformed `addresses` BLOB, the rs-sdk-ffi code for a refused
+/// address or a failed query.
+///
+/// `addresses` layout (big-endian): `u32 rowCount` then per row
+/// `u8 addressLen, u8[addressLen] address`, each address in storage form
+/// (21 or 33 bytes, types may be mixed), as the typed destination rows frame
+/// them. The frame reads no type byte; Rust decodes each address and refuses
+/// a malformed one.
+///
+/// Renamed from `addressesFetchInfos` when its `addressLen` argument was
+/// dropped: a JNI short symbol does not encode the arguments, so the new name
+/// makes a stale native library fail with `UnsatisfiedLinkError` instead of
+/// receiving mismatched arguments.
 #[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_addressesFetchInfos(
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_addressesFetchInfosRows(
     mut env: JNIEnv,
     _class: JClass,
     sdk: jlong,
     addresses: JByteArray,
-    address_len: jint,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
-        let addr_len = address_len.max(0) as usize;
-        let bytes = match env.convert_byte_array(&addresses) {
-            Ok(b) => b,
-            Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 1, "addresses byte[] was null/invalid");
-                return ptr::null_mut();
-            }
-        };
-        if addr_len == 0 || bytes.len() % addr_len != 0 {
-            throw_sdk_exception(
-                env,
-                1,
-                &format!(
-                    "addresses length ({}) must be a positive multiple of addressLen ({})",
-                    bytes.len(),
-                    addr_len
-                ),
-            );
+        let Some(rows) = decode_rows(env, &addresses, "addresses", parse_address_rows) else {
             return ptr::null_mut();
-        }
-        let count = bytes.len() / addr_len;
-        // Build the pointer + length arrays the FFI expects.
-        let ptrs: Vec<*const u8> = (0..count)
-            .map(|i| unsafe { bytes.as_ptr().add(i * addr_len) })
-            .collect();
-        let lengths: Vec<usize> = std::iter::repeat_n(addr_len, count).collect();
-        // SAFETY: `bytes`, `ptrs`, and `lengths` all outlive the call.
+        };
+        let ptrs: Vec<*const u8> = rows.iter().map(|row| row.as_ptr()).collect();
+        let lengths: Vec<usize> = rows.iter().map(Vec::len).collect();
+        // SAFETY: `rows`, `ptrs`, and `lengths` all outlive the call.
         let result = unsafe {
             dash_sdk_addresses_fetch_infos(
                 sdk as *const SDKHandle,
                 ptrs.as_ptr(),
                 lengths.as_ptr(),
-                count,
+                rows.len(),
             )
         };
         unsafe { unwrap_address_info_map(env, result) }

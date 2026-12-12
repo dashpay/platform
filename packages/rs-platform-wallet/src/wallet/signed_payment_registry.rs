@@ -672,6 +672,7 @@ mod tests {
     use async_trait::async_trait;
     use dashcore::{Address as DashAddress, Network, Transaction, Txid};
     use key_wallet::account::account_type::StandardAccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::signer::Signer;
     use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
@@ -819,6 +820,8 @@ mod tests {
         outputs: &[(DashAddress, u64)],
         signer: &S,
     ) -> Result<SignedCoreTransaction, PlatformWalletError> {
+        let account_index =
+            ChildIndex::new(account_index).expect("test account index is a valid child index");
         let mut wm = core.wallet_manager.write().await;
         let (wallet, info) = wm
             .get_wallet_and_info_mut(&core.wallet_id())
@@ -1885,7 +1888,7 @@ mod tests {
         info.core_wallet
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip44 managed account")
             .release_reservation(tx);
     }

@@ -62,7 +62,8 @@ private final class MaskedMnemonicUTF8 {
 
 /// Swift bridge backing the Rust-side `MnemonicResolverHandle`.
 ///
-/// The Rust derivation loop in
+/// The Rust derivation loops in
+/// `platform_wallet_derive_and_persist_new_identity_keys` and
 /// `dash_sdk_derive_and_persist_identity_keys` (and the
 /// platform-address signing path in
 /// `dash_sdk_sign_with_mnemonic_resolver_and_path`) calls back
@@ -244,18 +245,32 @@ private func mnemonicResolverDestroyTrampoline(_: UnsafeMutableRawPointer?) {}
 /// payload; this class translates that into a
 /// `KeychainManager.storeIdentityPrivateKey(...)` call.
 ///
+/// The private key is always 32 bytes, in the form dpp signs the key's
+/// type with: a secp256k1 scalar for `key_type` 0, the seed of the key
+/// pair for an ML-DSA-65 key (`key_type` 5). It is stored as Rust gave it,
+/// with the key's type in the item's metadata, so `KeychainSigner` signs it
+/// in that type's scheme; nothing here reads it as a secp256k1 scalar.
+///
 /// Per-key DPP metadata (key_type, purpose, security_level) is
 /// computed entirely on the Rust side — Swift just stamps
 /// whatever bytes it's told into Keychain. This is the inverse of
 /// the prior shape, where Swift hardcoded `keyId 0 -> MASTER,
 /// else HIGH` plus the DPP discriminant bytes.
 ///
+/// For `platform_wallet_derive_and_persist_new_identity_keys` the callback
+/// runs while Rust holds the wallet's lifecycle gate, which a wallet removal
+/// (`PlatformWalletManager.deleteWallet`) waits for. So it writes the
+/// Keychain and nothing else: it calls no wallet or manager API, never
+/// removes the wallet (that would wait for itself), and does not wait on the
+/// main actor, where a deletion may be blocked waiting for this loop.
+///
 /// Same `passUnretained` lifetime contract as
 /// [`MnemonicResolver`] — see that type's docs.
 public final class IdentityKeyPersister: @unchecked Sendable {
     /// Per-key metadata captured as a side effect of each persist
-    /// callback firing during a `dash_sdk_derive_and_persist_identity_keys`
-    /// call. Read this AFTER the FFI returns to recover the
+    /// callback firing during a `platform_wallet_derive_and_persist_new_identity_keys`
+    /// or `dash_sdk_derive_and_persist_identity_keys` call. Read this
+    /// AFTER the FFI returns to recover the
     /// `(keyType, purpose, securityLevel)` triple Rust decided per
     /// key — useful for building `IdentityPubkey` rows without
     /// recreating the MASTER-vs-HIGH policy on the Swift side.
@@ -341,10 +356,10 @@ public final class IdentityKeyPersister: @unchecked Sendable {
         // The 32 raw private bytes have to enter Swift `Data` to hand
         // to `KeychainManager.storeIdentityPrivateKey`, which takes
         // `Data` (Keychain APIs are iOS-only and Rust can't call
-        // `SecItemAdd` directly). Swift `Data` cannot be securely
-        // zeroed, so we keep this allocation as the only place the
-        // secret bytes touch the Swift heap and let it drop with the
-        // function frame as soon as Keychain has taken its copy.
+        // `SecItemAdd` directly). This allocation is the only place the
+        // secret bytes touch the Swift heap; it is zeroed once Keychain
+        // has taken its copy. Copies the Security framework makes are
+        // out of reach.
         //
         // Earlier revisions also hex-encoded the private bytes
         // into a `String` to call
@@ -356,7 +371,8 @@ public final class IdentityKeyPersister: @unchecked Sendable {
         // against ABI drift between the two sides — so the only
         // observable effect was an extra non-zeroizable Swift
         // `String` of the private scalar. Removed for that reason.
-        let privateKeyData = Data(bytes: privKeyPtr, count: 32)
+        var privateKeyData = Data(bytes: privKeyPtr, count: 32)
+        defer { privateKeyData.resetBytes(in: 0..<privateKeyData.count) }
 
         // Identity-id is unknown pre-registration — Rust will
         // recompute it from the input addresses at submit time.

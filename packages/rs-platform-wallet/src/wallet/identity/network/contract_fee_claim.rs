@@ -11,16 +11,19 @@
 //! rs-sdk's [`ModerationTeam`] for an elected contract's seated team.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::moderation_charters::ModerationTeam;
 use dash_sdk::platform::transition::contract_fee_claim::{
     ClaimContractFeesWithMetadata, ClaimedContractFees,
 };
+use dash_sdk::platform::transition::contract_user_moderation::signing_key_for_moderation;
 use dash_sdk::platform::Fetch;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::document_type::action_fees::ContractFeePot;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey};
 use dpp::prelude::{DataContract, Identifier};
@@ -28,6 +31,7 @@ use dpp::prelude::{DataContract, Identifier};
 use crate::error::PlatformWalletError;
 
 use super::document::SignerRef;
+use super::signing_key::SigningAttempts;
 use super::*;
 
 /// Who a contract's moderators pot belongs to when it is read, which decides who may claim
@@ -105,16 +109,24 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let claimant = self.wallet_signing_identity(claimant_identity_id).await?;
-
-        let (claimed, metadata) = claimant
-            .claim_contract_fees_with_metadata(
-                &self.sdk,
-                *contract_id,
-                pot,
-                None,
-                SignerRef(signer),
-                None,
+        let attempts = SigningAttempts::new(signer);
+        let attempts = &attempts;
+        let (claimed, metadata) = self
+            .sign_with_a_moderation_key(
+                claimant_identity_id,
+                attempts,
+                |claimant, key| async move {
+                    Ok(claimant
+                        .claim_contract_fees_with_metadata(
+                            &self.sdk,
+                            *contract_id,
+                            pot,
+                            Some(&key),
+                            SignerRef(attempts),
+                            None,
+                        )
+                        .await?)
+                },
             )
             .await?;
 
@@ -160,22 +172,21 @@ impl IdentityWallet {
         ))
     }
 
-    /// The signing identity `identity_id` this wallet holds, cloned out of the wallet manager
-    /// so the lock is released before anything is signed.
+    /// The signing identity `identity_id` this wallet holds, as this handle's wallet generation
+    /// holds it now, cloned out of the wallet manager so the lock is released before anything
+    /// is signed.
     ///
     /// # Errors
-    /// [`PlatformWalletError::IdentityNotFound`] when this wallet holds no signing identity
-    /// `identity_id` (an observed one does not count).
+    /// * [`PlatformWalletError::WalletNotFound`] when the wallet was removed, or removed and
+    ///   created again, since this handle was taken;
+    /// * [`PlatformWalletError::IdentityNotFound`] when this wallet holds no signing identity
+    ///   `identity_id` (an observed one does not count).
     pub(super) async fn wallet_signing_identity(
         &self,
         identity_id: &Identifier,
     ) -> Result<Identity, PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-            PlatformWalletError::WalletNotFound(
-                "Wallet info not found in wallet manager".to_string(),
-            )
-        })?;
+        let info = self.current_wallet_info(&wm)?;
         info.identity_manager
             .wallet_identity(&self.wallet_id, identity_id)
             .map(|managed| managed.identity.clone())
@@ -193,6 +204,69 @@ impl IdentityWallet {
             )
         })?;
         Ok(info.identity_manager.wallet_identity_ids(&self.wallet_id))
+    }
+
+    /// Runs a contract user moderation or a contract fee claim of `identity_id`, an identity
+    /// this wallet holds, that signs with the key the SDK's rule chooses
+    /// (`signing_key_for_moderation`): `submit` signs (through `attempts`), broadcasts and
+    /// waits, as the identity it is given, with the key it is given. A key the signer reports
+    /// unavailable when asked to sign is passed over and `submit` runs again with the next key
+    /// the rule chooses ([`SigningAttempts`]): rs-sdk signs before it broadcasts, so nothing
+    /// was sent with a key passed over. Each key is chosen from the identity as the wallet
+    /// holds it then, which `submit` is given, so a key disabled while the host refused the
+    /// previous one is not chosen.
+    pub(super) async fn sign_with_a_moderation_key<S, T, Submit, Submitted>(
+        &self,
+        identity_id: &Identifier,
+        attempts: &SigningAttempts<'_, S>,
+        submit: Submit,
+    ) -> Result<T, PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + ?Sized,
+        Submit: Fn(Identity, IdentityPublicKey) -> Submitted,
+        Submitted: Future<Output = Result<T, PlatformWalletError>>,
+    {
+        let chosen = std::sync::Mutex::new(None);
+        let (chosen, submit) = (&chosen, &submit);
+        attempts
+            .sign_with_a_usable_key(
+                || async {
+                    // The identity as this handle's wallet generation holds it now: a wallet
+                    // removed and imported again while the host signed supplies no key. The
+                    // lock is released before the signer is asked.
+                    let identity = self.wallet_signing_identity(identity_id).await?;
+                    let key_id = signing_key_for_moderation(&identity, attempts)?;
+                    let key = identity
+                        .public_keys()
+                        .get(&key_id)
+                        .cloned()
+                        .ok_or_else(|| {
+                            PlatformWalletError::InvalidIdentityData(format!(
+                                "identity {identity_id} holds no key {key_id}"
+                            ))
+                        })?;
+                    *chosen
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(identity);
+                    Ok::<_, PlatformWalletError>(key)
+                },
+                |key| {
+                    // The identity the key was chosen from, just now.
+                    let identity = chosen
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone();
+                    async move {
+                        let identity = identity.ok_or_else(|| {
+                            PlatformWalletError::InvalidIdentityData(
+                                "no key was chosen to sign with".to_string(),
+                            )
+                        })?;
+                        submit(identity, key).await
+                    }
+                },
+            )
+            .await
     }
 
     /// `contract_id` and, when it declares elected moderation, the team of its seated charter
@@ -890,5 +964,41 @@ mod tests {
             ),
             "{error:?}"
         );
+    }
+
+    /// A claim whose first signing key the host reports unavailable when asked to sign is
+    /// signed with the next key the SDK's rule chooses (#6588): one transition is signed, so
+    /// one is sent (see `assert_sent_once_with_the_next_key`).
+    #[tokio::test]
+    async fn should_claim_with_the_next_key_the_signer_holds() {
+        use super::super::signing_key::tests::{
+            assert_sent_once_with_the_next_key, MismatchedStoredKeys,
+        };
+
+        let mut contract = contract_with(Some(ContractModerators::ContractOwner));
+        contract.set_owner_id(owner());
+        let contract_id = contract.id();
+        let mut sdk = proposals_sdk();
+        sdk.mock()
+            .expect_fetch(contract_id, Some(contract))
+            .await
+            .expect("expects the contract read");
+        sdk.mock()
+            .expect_fetch(
+                (owner(), contract_id),
+                Some(IdentityContractNonceFetcher(STORED_NONCE)),
+            )
+            .await
+            .expect("expects the nonce read");
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
+        let signer = MismatchedStoredKeys::new(&[1]);
+
+        let error = wallet
+            .identity()
+            .claim_contract_fees_with_signer(&owner(), &contract_id, ContractFeePot::Owner, &signer)
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
     }
 }

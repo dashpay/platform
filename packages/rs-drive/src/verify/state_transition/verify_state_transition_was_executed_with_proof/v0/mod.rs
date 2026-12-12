@@ -105,6 +105,10 @@ use crate::query::{ContractLookupFn, SingleDocumentDriveQuery, SingleDocumentDri
 ///   read as the definitions they declare, and compared with the contract's. Schemas that do
 ///   not read as definitions are no contract a node holds as definitions.
 ///
+/// A definition names the type each integer property is stored as, and schemas written before
+/// protocol version 16 leave it to their bounds: wherever schemas are read as definitions
+/// here, those types are named first (`DataContract::naming_integer_types`).
+///
 /// A transition carrying format version 2, which only state holds, is no transition a node
 /// accepts: decoding one refuses it at its tag, and no protocol version has it active. One a
 /// caller built in memory is refused as a format mismatch before any declaration is read,
@@ -115,9 +119,12 @@ fn first_mismatch_with_carried(
     carried: &DataContractInSerializationFormat,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DataContractMismatch>, Error> {
+    // The proved contract may hold schemas written before protocol version 16, which leave
+    // the type of an integer property to its bounds: written as definitions, each names the
+    // type it is stored as
     let as_definitions = || {
         DataContractInSerializationFormat::try_from_data_contract_with_definitions(
-            contract,
+            &contract.naming_integer_types(platform_version)?,
             platform_version,
         )
     };
@@ -130,7 +137,13 @@ fn first_mismatch_with_carried(
         }
         DataContractInSerializationFormat::V0(_) | DataContractInSerializationFormat::V1(_) => {
             if contract.is_held_as_definitions() {
-                match carried.try_as_definitions(platform_version) {
+                // The carried schemas, of a transition built before protocol version 16, leave
+                // the type of an integer property to its bounds too
+                match carried
+                    .clone()
+                    .naming_integer_types(platform_version)
+                    .and_then(|named| named.try_as_definitions(platform_version))
+                {
                     Ok(carried) => as_definitions()?
                         .first_mismatch(&DataContractInSerializationFormat::V3(carried)),
                     Err(_) => Some(DataContractMismatch::DocumentSchemas),

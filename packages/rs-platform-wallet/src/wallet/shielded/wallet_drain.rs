@@ -190,6 +190,7 @@ mod tests {
     };
     use crate::wallet::persister::NoPlatformPersistence;
     use key_wallet::account::StandardAccountType;
+    use key_wallet::bip32::ChildIndex;
     use std::sync::Arc;
     use tokio::sync::Notify;
 
@@ -293,7 +294,7 @@ mod tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .unwrap();
             for utxo in account.utxos.values_mut() {
                 if utxo.value() == 200_000 {

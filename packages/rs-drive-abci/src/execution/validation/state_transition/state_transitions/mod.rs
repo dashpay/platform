@@ -127,6 +127,7 @@ pub(crate) mod test_helpers;
 
 #[cfg(test)]
 pub(in crate::execution) mod tests {
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::dpns::set_dpns_preorder_hashes;
     use dpp::data_contract::associated_token::token_configuration::accessors::v1::TokenConfigurationV1Setters;
@@ -134,13 +135,15 @@ pub(in crate::execution) mod tests {
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contracts::SystemDataContract;
     use dpp::fee::Credits;
-    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::identity_public_key::accessors::v0::{IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0};
     use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyID, KeyType, Purpose, SecurityLevel, TimestampMillis};
     use dpp::prelude::{BlockHeight, Identifier, IdentityNonce};
     use dpp::state_transition::data_contract_create_transition::methods::DataContractCreateTransitionMethodsV0;
     use dpp::state_transition::data_contract_create_transition::DataContractCreateTransition;
     use dpp::system_data_contracts::load_system_data_contract;
-    use dpp::tests::json_document::json_document_to_contract_with_ids;
+    use dpp::tests::json_document::{
+        json_document_to_contract_with_ids, written_for_protocol_version,
+    };
     use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
     use drive::query::DriveDocumentQuery;
     use platform_version::version::PlatformVersion;
@@ -775,7 +778,7 @@ pub(in crate::execution) mod tests {
                     revocation_reason: 0,
                     owner_address: Some(owner_address),
                     voting_address: rng.gen(),
-                    payout_address: Some(payout_address),
+                    payout_address: Some(stored_payout_address(payout_address)),
                     payouts: None,
                     pub_key_operator: vec![],
                     operator_payout_address: None,
@@ -799,13 +802,66 @@ pub(in crate::execution) mod tests {
         seed: u64,
         platform_version: &PlatformVersion,
     ) -> (Identifier, Identity, SimpleSigner, IdentityPublicKey) {
-        let mut signer = SimpleSigner::default();
-
         let mut rng = StdRng::seed_from_u64(seed);
 
         let (voting_key, voting_private_key) =
             IdentityPublicKey::random_voting_key_with_rng(0, &mut rng, platform_version)
                 .expect("expected to get key pair");
+
+        setup_masternode_voting_identity_with_key(
+            platform,
+            &mut rng,
+            voting_key,
+            voting_private_key,
+            platform_version,
+        )
+    }
+
+    /// As [`setup_masternode_voting_identity`], with a voting key of `key_type` in the shape
+    /// the system writes a masternode's voting key in: VOTING, HIGH, read only.
+    ///
+    /// The masternode is listed with the hash the key is found by as its voting address
+    /// (`IdentityPublicKey::public_key_hash`), which is what lets a vote signed with a key of
+    /// any type pass the checks a vote is held to. It is a test fixture for those checks: it
+    /// says nothing of how Core would name a voting key that is not an ECDSA key.
+    pub(in crate::execution) fn setup_masternode_voting_identity_with_key_type(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        seed: u64,
+        key_type: KeyType,
+        platform_version: &PlatformVersion,
+    ) -> (Identifier, Identity, SimpleSigner, IdentityPublicKey) {
+        let mut rng = StdRng::seed_from_u64(seed);
+
+        let (mut voting_key, voting_private_key) =
+            IdentityPublicKey::random_key_with_known_attributes(
+                0,
+                &mut rng,
+                Purpose::VOTING,
+                SecurityLevel::HIGH,
+                key_type,
+                None,
+                platform_version,
+            )
+            .expect("expected to get key pair");
+        voting_key.set_read_only(true);
+
+        setup_masternode_voting_identity_with_key(
+            platform,
+            &mut rng,
+            voting_key,
+            voting_private_key,
+            platform_version,
+        )
+    }
+
+    fn setup_masternode_voting_identity_with_key(
+        platform: &mut TempPlatform<MockCoreRPCLike>,
+        rng: &mut StdRng,
+        voting_key: IdentityPublicKey,
+        voting_private_key: [u8; 32],
+        platform_version: &PlatformVersion,
+    ) -> (Identifier, Identity, SimpleSigner, IdentityPublicKey) {
+        let mut signer = SimpleSigner::default();
 
         signer.add_identity_public_key(voting_key.clone(), voting_private_key);
 
@@ -868,7 +924,7 @@ pub(in crate::execution) mod tests {
                     revocation_reason: 0,
                     owner_address: Some(rng.gen()),
                     voting_address,
-                    payout_address: Some(rng.gen()),
+                    payout_address: Some(stored_payout_address(rng.gen::<[u8; 20]>())),
                     payouts: None,
                     pub_key_operator: vec![],
                     operator_payout_address: None,
@@ -976,6 +1032,10 @@ pub(in crate::execution) mod tests {
         let contract_id = DataContract::generate_data_contract_id_v0(identity_cow.id(), nonce);
 
         data_contract.set_id(contract_id);
+        // The contract's bytes were written before a property named its integer type: a
+        // contract registered from protocol version 16 names each
+        let data_contract = written_for_protocol_version(data_contract, platform_version)
+            .expect("expected the contract to name its integer types");
 
         // Create and sign the data contract create transition
         let state_transition = DataContractCreateTransition::new_from_data_contract(

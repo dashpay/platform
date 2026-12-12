@@ -126,6 +126,25 @@ internal object CreditsNative {
     ): Long
 
     /**
+     * [transferCreditsToAddresses] to recipients of any address type; binds
+     * `platform_wallet_transfer_credits_to_addresses_with_signer_typed`. The
+     * fixed-row sibling names P2PKH or P2SH addresses only, which protocol
+     * version 16 no longer credits.
+     *
+     * @param outputsBlob big-endian: `u32 rowCount` then per row
+     *   `u8 addressLen, u8[addressLen] address, u64 credits`, each address a
+     *   `PlatformAddress`'s storage bytes (see
+     *   [org.dashfoundation.dashsdk.wallet.PlatformAddressDestination]).
+     *   Rust decodes every address and refuses a malformed or repeated one.
+     */
+    external fun transferCreditsToAddressesTyped(
+        walletHandle: Long,
+        fromIdentityId: ByteArray,
+        outputsBlob: ByteArray,
+        signerHandle: Long,
+    ): Long
+
+    /**
      * Top up [identityId] (32 bytes) by building + broadcasting a **new
      * Core asset lock** — the ID-05 funding path, distinct from
      * [topUpFromAddresses] (ID-06). [amountDuffs] is the Dash amount in

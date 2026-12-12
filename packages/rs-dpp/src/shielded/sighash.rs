@@ -234,7 +234,8 @@ pub fn identity_top_up_from_shielded_extra_sighash_data_v0(
 /// Builds the transparent `extra_data` bound into an `IdentityCreateFromShieldedPool`'s platform
 /// sighash, with the byte layout
 /// `identity_id (32) || denomination (u64 LE)
-///   || send_to_address_on_creation_failure (tag u8: 0=P2pkh, 1=P2sh || hash 20)
+///   || send_to_address_on_creation_failure (tag u8: 0=P2pkh, 1=P2sh || hash 20, or tag 2=P2pqkh,
+///   3=P2pqsh || hash 32)
 ///   || num_keys (u16 LE)
 ///   || for each key in supplied order: key_id (u32 LE) || purpose (u8) || security_level (u8)
 ///   || key_type (u8) || key_data_len (u16 LE) || key_data || read_only (u8)
@@ -300,7 +301,7 @@ pub fn identity_create_from_shielded_extra_sighash_data_v0(
     let mut data = Vec::with_capacity(32 + 8 + 21 + 2 + public_keys.len() * 44);
     data.extend_from_slice(identity_id);
     data.extend_from_slice(&denomination.to_le_bytes());
-    // Bind the fallback address (type tag || 20-byte hash) so a relayer cannot redirect the
+    // Bind the fallback address (type tag || hash) so a relayer cannot redirect the
     // failure credit. Mirrors the way `unshield`/`withdrawal` bind their output address.
     match send_to_address_on_creation_failure {
         PlatformAddress::P2pkh(hash) => {
@@ -309,6 +310,19 @@ pub fn identity_create_from_shielded_extra_sighash_data_v0(
         }
         PlatformAddress::P2sh(hash) => {
             data.push(1u8);
+            data.extend_from_slice(hash);
+        }
+        // A P2PQKH address (protocol version 16) binds its type tag and its 32 byte hash, the
+        // bytes it is stored under. A transition naming one is not active before that version
+        // (`StateTransition::active_version_range`), so the bytes of every input an earlier
+        // version reaches are unchanged.
+        PlatformAddress::P2pqkh(hash) => {
+            data.push(2u8);
+            data.extend_from_slice(hash);
+        }
+        // A P2PQSH address (protocol version 16), in the same way.
+        PlatformAddress::P2pqsh(hash) => {
+            data.push(3u8);
             data.extend_from_slice(hash);
         }
     }
@@ -647,6 +661,61 @@ pub fn private_document_create_from_shielded_pool_extra_sighash_data_v0(
     data
 }
 
+/// Extra sighash data of a private document create of version 1, which names the bucket of the
+/// type its entries go to (protocol version 16): the version 0 data with the bucket bound in,
+/// so a relay can move the payment neither to other entries nor to another bucket.
+pub fn private_document_create_in_bucket_extra_sighash_data(
+    data_contract_id: &[u8; 32],
+    document_type_name: &str,
+    bucket: u16,
+    entries: &[BinaryData],
+    platform_version: &PlatformVersion,
+) -> Result<Vec<u8>, ProtocolError> {
+    match platform_version.dpp.methods.shielded_extra_sighash_data {
+        0 => Ok(private_document_create_in_bucket_extra_sighash_data_v0(
+            data_contract_id,
+            document_type_name,
+            bucket,
+            entries,
+        )),
+        version => Err(ProtocolError::UnknownVersionMismatch {
+            method: "private_document_create_in_bucket_extra_sighash_data".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
+}
+
+/// Version 0 layout: `state transition type (1, = 29) || transition version (1, = 1) ||
+/// SHA-256(data_contract_id (32) || type name length (4, LE) || type name || bucket (2, LE) ||
+/// entry count (4, LE) || for each entry, in order: its length (4, LE) || the entry)`, 34 bytes.
+/// The transition version byte makes it one byte longer than the data of a create of version 0
+/// (`private_document_create_from_shielded_pool_extra_sighash_data_v0`, 33 bytes), so the two
+/// never commit to the same bytes and neither can be passed off as the other. Frozen.
+pub fn private_document_create_in_bucket_extra_sighash_data_v0(
+    data_contract_id: &[u8; 32],
+    document_type_name: &str,
+    bucket: u16,
+    entries: &[BinaryData],
+) -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    hasher.update(data_contract_id);
+    hasher.update((document_type_name.len() as u32).to_le_bytes());
+    hasher.update(document_type_name.as_bytes());
+    hasher.update(bucket.to_le_bytes());
+    hasher.update((entries.len() as u32).to_le_bytes());
+    for entry in entries {
+        hasher.update((entry.len() as u32).to_le_bytes());
+        hasher.update(entry.as_slice());
+    }
+    let digest: [u8; 32] = hasher.finalize().into();
+    let mut data = Vec::with_capacity(2 + 32);
+    data.push(PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_TYPE);
+    data.push(1);
+    data.extend_from_slice(&digest);
+    data
+}
+
 /// Extra sighash data of the credit pool fee bundle of an identity-less token pool transition:
 /// the state transition type, the token id and a digest of the token bundle's actions, so the
 /// fee bundle can only ever pay for that exact token bundle.
@@ -880,7 +949,8 @@ pub fn token_pool_output_only_extra_sighash_data_v0(
 /// credit pool's outputs-only bundles bind anything at all.
 ///
 /// A `Shield` has no identity, so its owner is its funding: the SHA-256 of its input addresses,
-/// each in its 21-byte encoding ([`PlatformAddress::to_bytes`]), in the order the `inputs` map
+/// each in its storage encoding ([`PlatformAddress::to_bytes`]: a type byte and the hash, 21 bytes
+/// for a P2PKH or a P2SH address and 33 for a P2PQKH address), in the order the `inputs` map
 /// holds them. That order is part of the wire format. It is the map's key order, which is also
 /// the order the transition serializes its inputs in, so a client that assembles the same set in
 /// any other order still binds the same bytes.
@@ -915,8 +985,9 @@ pub fn shield_extra_sighash_data(
     }
 }
 
-/// The version 0 owner of a `Shield` bundle: SHA-256 over the 21-byte encoding of each input
-/// address, in the map's key order. Frozen: never mutate; see [`shield_extra_sighash_data`].
+/// The version 0 owner of a `Shield` bundle: SHA-256 over the storage encoding of each input
+/// address, in the map's key order. The type byte an encoding starts with says how long it is,
+/// so the concatenation reads one way only. Frozen: never mutate; see [`shield_extra_sighash_data`].
 fn shield_funding_digest_v0(
     inputs: &BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
 ) -> [u8; 32] {

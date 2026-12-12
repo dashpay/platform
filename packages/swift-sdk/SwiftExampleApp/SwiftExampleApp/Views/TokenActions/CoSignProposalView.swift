@@ -31,6 +31,11 @@ struct CoSignProposalView: View {
     @State private var signers: [TokenGroupActionSigner] = []
     @State private var isLoadingSigners: Bool = false
     @State private var loadError: String?
+    /// Whether `signers` is what Platform last answered. False while the
+    /// list loads, after a failed lookup, and after a submission that did
+    /// not confirm, when the list on screen may miss this identity's own
+    /// signature.
+    @State private var signersLoaded: Bool = false
     @State private var isSubmitting: Bool = false
     @State private var submitMessage: AlertMessage?
     /// Generation counter so a late `MainActor.run` from a previous
@@ -145,6 +150,12 @@ struct CoSignProposalView: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
+                if isConfigUpdate && !signersLoaded && !isLoadingSigners {
+                    Button("Reload signers") {
+                        Task { await reload() }
+                    }
+                    .disabled(isSubmitting)
+                }
             }
         }
         .navigationTitle("Co-sign Proposal")
@@ -205,6 +216,14 @@ struct CoSignProposalView: View {
             case .directPurchase(let amount, let totalCost):
                 LabeledContent("Amount", value: "\(amount)")
                 LabeledContent("Total cost", value: "\(totalCost) credits")
+            case .configUpdate(let configUpdate):
+                Text(configUpdate.description)
+                    .font(.subheadline)
+                    .accessibilityIdentifier("coSign.configUpdate.description")
+                Text("Token amounts are in base units, the token's smallest unit, without its decimal places.")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                if let note = configUpdate.publicNote { LabeledContent("Note", value: note) }
             case .other:
                 Text("This proposal type isn't supported by the co-sign UI yet.")
                     .font(.subheadline)
@@ -273,6 +292,11 @@ struct CoSignProposalView: View {
         proposal.proposer == identity.identityId
     }
 
+    private var isConfigUpdate: Bool {
+        if case .configUpdate = proposal.params { return true }
+        return false
+    }
+
     private var canCoSign: Bool {
         guard managedWallet != nil else { return false }
         guard isUserMember else { return false }
@@ -280,6 +304,13 @@ struct CoSignProposalView: View {
         switch proposal.params {
         case .directPurchase, .other:
             return false
+        case .configUpdate(let configUpdate):
+            // Rust returns no change to send back for an item it cannot
+            // replay. The proposer signed by proposing, and is known
+            // before the signer list loads, or when it fails to. Anyone
+            // else may already be on a list this screen does not have, and
+            // Platform charges for a second signature it refuses.
+            return configUpdate.change != nil && !isUserProposer && signersLoaded
         default:
             return true
         }
@@ -298,6 +329,15 @@ struct CoSignProposalView: View {
         switch proposal.params {
         case .directPurchase, .other:
             return "This proposal type isn't supported by the co-sign UI yet."
+        case .configUpdate(let configUpdate):
+            if configUpdate.change == nil {
+                return "This configuration change can't be co-signed from this app."
+            }
+            if isUserProposer { return "You signed this proposal by proposing it." }
+            if isLoadingSigners { return "Checking who signed this proposal." }
+            return signersLoaded
+                ? nil
+                : "The signer list could not be loaded, so it is unknown whether you already signed."
         default:
             return nil
         }
@@ -311,6 +351,7 @@ struct CoSignProposalView: View {
               let position = groupPosition
         else { return }
         isLoadingSigners = true
+        signersLoaded = false
         loadError = nil
         defer { isLoadingSigners = false }
 
@@ -321,6 +362,7 @@ struct CoSignProposalView: View {
                 status: .pending,
                 actionId: proposal.actionId
             )
+            signersLoaded = true
         } catch {
             loadError = error.localizedDescription
         }
@@ -354,7 +396,7 @@ struct CoSignProposalView: View {
 
         Task {
             do {
-                try await dispatch(
+                let notice = try await dispatch(
                     wallet: wallet,
                     mode: mode,
                     signer: signer,
@@ -367,7 +409,9 @@ struct CoSignProposalView: View {
                     self.isSubmitting = false
                     self.submitMessage = .init(
                         title: "Signed",
-                        message: "Your signature was broadcast."
+                        message: ["Your signature was broadcast.", notice]
+                            .compactMap { $0 }
+                            .joined(separator: " ")
                     )
                 }
             } catch {
@@ -378,6 +422,12 @@ struct CoSignProposalView: View {
                         title: "Co-sign failed",
                         message: error.localizedDescription
                     )
+                    // Platform may have recorded the signature although the
+                    // call failed here.
+                    self.signersLoaded = false
+                }
+                if isConfigUpdate {
+                    await reload()
                 }
             }
         }
@@ -386,6 +436,8 @@ struct CoSignProposalView: View {
     /// Route to the right `tokenXxx` wrapper based on the proposal's
     /// payload. Each branch passes the original proposal's params
     /// straight through — the co-signer doesn't get to edit them.
+    ///
+    /// - Returns: something to tell the user besides "signed", or nil.
     private func dispatch(
         wallet: ManagedPlatformWallet,
         mode: GroupActionMode,
@@ -393,7 +445,7 @@ struct CoSignProposalView: View {
         identityId: Data,
         contractId: Data,
         tokenPosition: UInt16
-    ) async throws {
+    ) async throws -> String? {
         switch proposal.params {
         case .mint(let amount, let recipient, let note):
             // A co-signature that CLOSES the group mint returns the
@@ -501,6 +553,35 @@ struct CoSignProposalView: View {
                 groupAction: mode,
                 signer: signer
             )
+        case .configUpdate(let configUpdate):
+            guard let change = configUpdate.change else {
+                throw NSError(
+                    domain: "CoSignProposalView",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "This configuration change can't be co-signed from this app."]
+                )
+            }
+            guard case .signExisting(let groupPosition, let actionId, _) = mode else {
+                throw NSError(
+                    domain: "CoSignProposalView",
+                    code: -1,
+                    userInfo: [NSLocalizedDescriptionKey: "A co-signature needs the proposal it signs."]
+                )
+            }
+            // The change goes back as Rust returned it. Rust says whether
+            // this signature applied the change and hands back the contract
+            // it produced, as it does for the proposer's form.
+            let outcome = try await wallet.tokenUpdateConfig(
+                identityId: identityId,
+                contractId: contractId,
+                tokenPosition: tokenPosition,
+                proposedChange: change,
+                publicNote: configUpdate.publicNote,
+                groupPosition: groupPosition,
+                actionId: actionId,
+                signer: signer
+            )
+            return storeCoSignedConfigUpdate(outcome, contractId: contractId)
         case .directPurchase, .other:
             throw NSError(
                 domain: "CoSignProposalView",
@@ -508,6 +589,32 @@ struct CoSignProposalView: View {
                 userInfo: [NSLocalizedDescriptionKey: "Proposal type not supported by co-sign UI."]
             )
         }
+        return nil
+    }
+
+    /// Store the contract a co-signed configuration update produced, when
+    /// the signature applied it; a proposal still waiting for signatures
+    /// changes nothing.
+    ///
+    /// - Returns: what to tell the user: that the change is applied, and
+    ///   why the stored contract still shows the old configuration when it
+    ///   could not be saved; nil while the proposal is still pending.
+    @MainActor
+    private func storeCoSignedConfigUpdate(
+        _ outcome: TokenConfigUpdateOutcome,
+        contractId: Data
+    ) -> String? {
+        if case .pending = outcome { return nil }
+        if let reason = ContractDownloader.storeConfigUpdateOutcome(
+            outcome,
+            contractId: contractId,
+            modelContext: modelContext
+        ) {
+            return "The change is applied, but the updated contract could not be saved on this "
+                + "device (\(reason)). It keeps showing the old configuration until the contract "
+                + "is refreshed."
+        }
+        return "The change is applied."
     }
 
     /// Persist the proof-verified post-action balance a co-signed group

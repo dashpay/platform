@@ -236,4 +236,29 @@ mod tests {
             }
         }
     }
+
+    /// From protocol version 16 the largest withdrawal applies to the output: a withdrawal that
+    /// reserves the most it may at its rate pays out `max_withdrawal_amount` exactly, 4000
+    /// Dash, the collateral of an evonode.
+    #[test]
+    fn largest_withdrawal_pays_out_exactly_the_limit() {
+        use crate::withdrawal::max_withdrawal_amount_with_core_fee;
+
+        let platform_version = PlatformVersion::latest();
+        for core_fee_per_byte in [1u32, 5, 6_765] {
+            let amount = max_withdrawal_amount_with_core_fee(core_fee_per_byte, platform_version)
+                .expect("expected the maximum");
+            let mut document = withdrawal_document(Some(1), amount);
+            document.properties_mut().insert(
+                withdrawal::properties::CORE_FEE_PER_BYTE.to_string(),
+                core_fee_per_byte.into(),
+            );
+            let tx = document
+                .try_into_asset_unlock_base_transaction_info(1, platform_version)
+                .expect("asset unlock info");
+
+            assert_eq!(tx.output[0].value, 4_000 * 100_000_000);
+            assert_eq!(tx.base_payload.fee, 190 * core_fee_per_byte);
+        }
+    }
 }

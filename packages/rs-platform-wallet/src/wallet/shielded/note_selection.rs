@@ -33,7 +33,7 @@ use dpp::state_transition::token_unshield_with_shielded_fee_transition::v0::Toke
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
 use dpp::state_transition::{validate_state_transition_size, StateTransition, StateTransitionType};
 use dpp::version::PlatformVersion;
-use dpp::withdrawal::preflight_shielded_withdrawal;
+use dpp::withdrawal::{max_withdrawal_amount_with_core_fee, preflight_shielded_withdrawal};
 use dpp::ProtocolError;
 use grovedb_commitment_tree::Proof;
 use sha2::{Digest, Sha256};
@@ -73,7 +73,8 @@ pub(crate) fn ensure_token_purchase_count(
 
 /// Refuse a `TokenUnshieldWithShieldedFee` amount its basic structure validation refuses (DPP's
 /// `is_valid_amount`: zero, or above [`MAX_DISTRIBUTION_PARAM`], the most one transition moves
-/// out of a token pool). A
+/// out of a token pool). The unshield an identity pays for (`TokenTransition::Unshield`) is
+/// held to the same bound by its own structure validation and is refused with this too. A
 /// token shielded transfer moves nothing out of the pool and has no such bound. Store- and
 /// network-free, so an unshield is refused with it before anything is reserved or proved.
 pub(crate) fn ensure_token_unshield_amount(amount: TokenAmount) -> Result<(), PlatformWalletError> {
@@ -123,10 +124,11 @@ fn token_purchase_wire_size(fee_actions: usize) -> Result<u64, ProtocolError> {
 /// The most credit pool notes a `TokenPurchaseFromShieldedPool`'s fee bundle may spend at
 /// `platform_version`: the fee bundle has `max(notes, 2)` actions, each bundle at most
 /// `max_shielded_transition_actions`, and the transition must fit `max_state_transition_size`,
-/// which every node and DAPI enforce. The size binds first: the token bundle's two-action proof
-/// and a four-action fee proof alone take 19,072 of the 20,480 bytes, so a purchase pays from
-/// three notes at most. A purchase needing more is refused before anything is reserved or
-/// proved.
+/// which every node and DAPI enforce. Through protocol version 15 the size binds first: the
+/// token bundle's two-action proof and a four-action fee proof alone take 19,072 of the 20,480
+/// bytes, so a purchase pays from three notes at most. From protocol version 16 a transition
+/// is up to 65,535 bytes and the action cap binds: sixteen notes. A purchase needing more is
+/// refused before anything is reserved or proved.
 pub fn max_token_purchase_fee_notes(
     platform_version: &PlatformVersion,
 ) -> Result<usize, ProtocolError> {
@@ -278,7 +280,7 @@ impl TokenPoolSpendKind {
 }
 
 /// A serialized action with every field at its largest.
-fn largest_action() -> SerializedAction {
+pub(super) fn largest_action() -> SerializedAction {
     SerializedAction {
         nullifier: [0; 32],
         rk: [0; 32],
@@ -290,7 +292,7 @@ fn largest_action() -> SerializedAction {
 }
 
 /// The most actions one shielded bundle may carry at `platform_version`.
-fn max_bundle_actions(platform_version: &PlatformVersion) -> usize {
+pub(super) fn max_bundle_actions(platform_version: &PlatformVersion) -> usize {
     usize::from(
         platform_version
             .system_limits
@@ -833,10 +835,12 @@ pub fn plan_spend(
         ShieldedSpendAmount::Sweep => {
             let sweep = sweep_amount(unspent, fee_kind, platform_version)?;
             match kind {
-                // Capped at the largest withdrawal, so the plan stays executable.
-                ShieldedSpendKind::Withdrawal { .. } => {
-                    sweep.min(platform_version.system_limits.max_withdrawal_amount)
-                }
+                // Capped at the most a withdrawal may reserve at its rate, so the plan stays
+                // executable.
+                ShieldedSpendKind::Withdrawal { core_fee_per_byte } => sweep.min(
+                    max_withdrawal_amount_with_core_fee(core_fee_per_byte, platform_version)
+                        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?,
+                ),
                 ShieldedSpendKind::Transfer
                 | ShieldedSpendKind::Unshield
                 | ShieldedSpendKind::IdentityTopUp => sweep,
@@ -1185,12 +1189,24 @@ mod tests {
         ));
     }
 
-    /// A token purchase pays from three notes at most: with the token bundle's two-action proof,
-    /// a fee bundle of three actions fits the 20,480-byte transition limit and one of four does
-    /// not, at every protocol version that has the transition.
+    /// Through protocol version 15 a token purchase pays from three notes at most: with the
+    /// token bundle's two-action proof, a fee bundle of three actions fits the 20,480-byte
+    /// transition limit and one of four does not. From protocol version 16 the limit is 65,535
+    /// bytes, a fee bundle of the action cap fits it, and the cap is the bound.
     #[test]
     fn should_bound_a_token_purchase_to_the_notes_that_fit_the_size_limit() {
-        for protocol_version in [14, PlatformVersion::latest().protocol_version] {
+        let latest = PlatformVersion::latest();
+        let action_cap = usize::from(latest.system_limits.max_shielded_transition_actions);
+        assert_eq!(
+            max_token_purchase_fee_notes(latest).expect("the bound"),
+            action_cap
+        );
+        assert!(
+            token_purchase_wire_size(action_cap).expect("the size")
+                <= latest.system_limits.max_state_transition_size
+        );
+
+        for protocol_version in [14, 15] {
             let platform_version = PlatformVersion::get(protocol_version).expect("the version");
             let max = platform_version.system_limits.max_state_transition_size;
             assert_eq!(
@@ -1901,11 +1917,11 @@ mod tests {
         );
     }
 
-    /// The 20 KiB transition-size limit, not the action cap, bounds a spend: an amount that
-    /// needs 7 notes is refused with a maximum of 6.
+    /// At protocol version 15 the 20 KiB transition-size limit, not the action cap, bounds a
+    /// spend: an amount that needs 7 notes is refused with a maximum of 6.
     #[test]
     fn should_refuse_an_amount_that_needs_more_notes_than_fit_the_transition_size() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
         let notes: Vec<ShieldedNote> = (0..10).map(|i| test_note(NOTE, i)).collect();
 
         for kind in [
@@ -1945,10 +1961,10 @@ mod tests {
         }
     }
 
-    /// A sweep of 10 equal notes plans the 6 that fit one transition.
+    /// At protocol version 15 a sweep of 10 equal notes plans the 6 that fit one transition.
     #[test]
     fn should_sweep_no_more_notes_than_fit_the_transition_size() {
-        let platform_version = PlatformVersion::latest();
+        let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
         let notes: Vec<ShieldedNote> = (0..10).map(|i| test_note(NOTE, i)).collect();
 
         for kind in [
@@ -1960,6 +1976,44 @@ mod tests {
             let plan = plan_spend(&notes, kind, ShieldedSpendAmount::Sweep, platform_version)
                 .expect("plans");
             assert_eq!(plan.note_count(), 6, "{kind:?}");
+        }
+    }
+
+    /// From protocol version 16 a transition is up to 65,535 bytes and the action cap bounds a
+    /// spend: of 20 equal notes a sweep plans 16, and an amount that needs 17 is refused with a
+    /// maximum of 16.
+    #[test]
+    fn should_bound_a_spend_by_the_action_cap_from_protocol_version_16() {
+        let platform_version = PlatformVersion::latest();
+        assert_eq!(max_notes_per_transition(platform_version), 16);
+        let notes: Vec<ShieldedNote> = (0..20).map(|i| test_note(NOTE, i)).collect();
+
+        for kind in [
+            ShieldedSpendKind::Transfer,
+            ShieldedSpendKind::Unshield,
+            withdrawal(1),
+            ShieldedSpendKind::IdentityTopUp,
+        ] {
+            let plan = plan_spend(&notes, kind, ShieldedSpendAmount::Sweep, platform_version)
+                .expect("plans");
+            assert_eq!(plan.note_count(), 16, "{kind:?}");
+
+            let planned = plan_spend(
+                &notes,
+                kind,
+                ShieldedSpendAmount::Exact(16 * NOTE),
+                platform_version,
+            );
+            assert!(
+                matches!(
+                    planned,
+                    Err(PlatformWalletError::ShieldedSpendTooManyNotes {
+                        needed: 17,
+                        max: 16
+                    })
+                ),
+                "{kind:?}: got {planned:?}"
+            );
         }
     }
 
@@ -2050,7 +2104,7 @@ mod tests {
         let platform_version = PlatformVersion::latest();
         let rate = 5;
         let min = dpp::withdrawal::min_withdrawal_amount_with_core_fee(rate, platform_version);
-        let max = platform_version.system_limits.max_withdrawal_amount;
+        let max = max_withdrawal_amount_with_core_fee(rate, platform_version).expect("maximum");
         let notes = vec![test_note(2 * max, 0)];
         for amount in [1, min - 1, max + 1] {
             let planned = plan_spend(
@@ -2085,7 +2139,7 @@ mod tests {
     #[test]
     fn should_cap_a_withdrawal_sweep_at_the_protocol_maximum_and_refuse_one_below_the_minimum() {
         let platform_version = PlatformVersion::latest();
-        let max = platform_version.system_limits.max_withdrawal_amount;
+        let max = max_withdrawal_amount_with_core_fee(5, platform_version).expect("maximum");
         let plan = plan_spend(
             &[test_note(2 * max, 0)],
             withdrawal(5),

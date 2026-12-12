@@ -329,29 +329,30 @@ impl DocumentDeleteTransitionBuilder {
             creation_options.validate_base_carries_action_fee_agreement(platform_version)?;
         }
 
-        let identity_contract_nonce = sdk
-            .get_identity_contract_nonce(
-                self.owner_id,
-                self.data_contract.id(),
-                true,
-                self.settings,
-            )
-            .await?;
+        let (owner_id, contract_id) = (self.owner_id, self.data_contract.id());
+        sdk.sign_with_identity_contract_nonce(
+            owner_id,
+            contract_id,
+            self.settings,
+            |identity_contract_nonce| async move {
+                let state_transition =
+                    BatchTransition::new_document_deletion_transition_from_document(
+                        document,
+                        document_type,
+                        identity_public_key,
+                        identity_contract_nonce,
+                        self.user_fee_increase.unwrap_or_default(),
+                        self.token_payment_info.clone(),
+                        signer,
+                        platform_version,
+                        self.state_transition_creation_options,
+                    )
+                    .await?;
 
-        let state_transition = BatchTransition::new_document_deletion_transition_from_document(
-            document,
-            document_type,
-            identity_public_key,
-            identity_contract_nonce,
-            self.user_fee_increase.unwrap_or_default(),
-            self.token_payment_info.clone(),
-            signer,
-            platform_version,
-            self.state_transition_creation_options,
+                Ok(state_transition)
+            },
         )
-        .await?;
-
-        Ok(state_transition)
+        .await
     }
 }
 

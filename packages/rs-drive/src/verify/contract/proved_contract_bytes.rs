@@ -32,6 +32,15 @@ impl ProvedContractBytes {
         Self(bytes)
     }
 
+    /// The bytes a verifier gave ([`Self::into_bytes`]), held apart from this type since, as a
+    /// binding that hands them across a language boundary holds them: back as the bytes of a
+    /// proved contract, to build the contract from. Whoever held them answers for their being
+    /// the bytes a verifier gave under a root that was then checked, which this type cannot
+    /// know. The build is the bounded one either way.
+    pub fn from_bytes_a_verifier_gave(bytes: Vec<u8>) -> Self {
+        Self(bytes)
+    }
+
     /// The bytes as the proof carries them: those a node stores the contract in.
     pub fn as_bytes(&self) -> &[u8] {
         &self.0

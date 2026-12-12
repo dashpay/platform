@@ -178,12 +178,13 @@ fn parse_private_key(raw: &str) -> Option<[u8; 32]> {
 
 async fn discover(
     idw: &IdentityWallet,
+    seed: &[u8; 64],
     master: &ExtendedPrivKey,
     sdk: &Arc<dash_sdk::Sdk>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     println!("== discover: HD identities (index 0..=9) ==");
     for index in 0..10u32 {
-        match idw.load_identity_by_index_from_master(index, master).await {
+        match idw.load_identity_by_index_from_seed(index, seed).await {
             Ok(Some(identity)) => {
                 let key_summary: Vec<String> = identity
                     .public_keys()
@@ -304,6 +305,7 @@ fn check(name: &str, ok: bool, detail: impl std::fmt::Display) {
 #[allow(clippy::too_many_lines)]
 async fn run_flow(
     idw: &IdentityWallet,
+    seed: &[u8; 64],
     master: &ExtendedPrivKey,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let seller_index: u32 = std::env::var("DPNS_SELLER_INDEX")
@@ -315,16 +317,16 @@ async fn run_flow(
         .and_then(|v| v.parse().ok())
         .unwrap_or(1);
 
-    // `_from_master`: the manager-created wallet is external-signable
+    // `_from_seed`: the manager-created wallet is external-signable
     // (no seed retained Rust-side), so the plain by-index loader cannot
-    // derive the lookup key hash; the master-xpriv variant exists for
-    // exactly this shape.
+    // derive the lookup key hash; the seed variant exists for exactly
+    // this shape.
     let seller = idw
-        .load_identity_by_index_from_master(seller_index, master)
+        .load_identity_by_index_from_seed(seller_index, seed)
         .await?
         .ok_or_else(|| format!("no identity at seller index {seller_index}"))?;
     let buyer = idw
-        .load_identity_by_index_from_master(buyer_index, master)
+        .load_identity_by_index_from_seed(buyer_index, seed)
         .await?
         .ok_or_else(|| format!("no identity at buyer index {buyer_index}"))?;
     let seller_id = seller.id();
@@ -585,11 +587,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let idw = wallet.identity();
 
     let mnemonic: key_wallet::Mnemonic = phrase.parse()?;
-    let master = ExtendedPrivKey::new_master(key_wallet::Network::Testnet, &*mnemonic.to_seed(""))?;
+    let seed = mnemonic.to_seed("");
+    let master = ExtendedPrivKey::new_master(key_wallet::Network::Testnet, &*seed)?;
 
     match std::env::var("DPNS_PHASE").as_deref() {
-        Ok("run") => run_flow(idw, &master).await,
-        _ => discover(idw, &master, &sdk).await,
+        Ok("run") => run_flow(idw, &seed, &master).await,
+        _ => discover(idw, &seed, &master, &sdk).await,
     }
 }
 

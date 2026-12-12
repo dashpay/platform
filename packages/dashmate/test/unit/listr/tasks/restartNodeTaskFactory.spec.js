@@ -86,6 +86,14 @@ describe('restartNodeTask', () => {
     expect(startNodeTask).to.have.been.calledOnceWithExactly(config);
   });
 
+  it('should pass the last restart check to the stop task', async () => {
+    const beforeStop = () => {};
+
+    await restartNodeTask(config, { beforeStop }).run({});
+
+    expect(stopNodeTask).to.have.been.calledOnceWithExactly(config, { beforeStop });
+  });
+
   it('should not pull images of services a platform only restart leaves alone', async () => {
     await restartNodeTask(config).run({ platformOnly: true });
 

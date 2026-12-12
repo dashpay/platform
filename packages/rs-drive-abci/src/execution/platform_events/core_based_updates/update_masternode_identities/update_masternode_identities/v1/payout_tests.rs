@@ -1,6 +1,7 @@
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::stored_payout_address;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
 use crate::rpc::core::MockCoreRPCLike;
@@ -47,7 +48,7 @@ const UPDATE_TIME: u64 = 1_200_002_000;
 
 fn payout(address: [u8; 20], reward: u16) -> DMNPayout {
     DMNPayout {
-        address,
+        address: Some(stored_payout_address(address)),
         script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(address)),
         reward,
     }
@@ -440,7 +441,7 @@ async fn should_revoke_p2pkh_authority_for_unsupported_or_inconsistent_payout_sc
     ] {
         fixture.update(
             vec![DMNPayout {
-                address,
+                address: Some(stored_payout_address(address)),
                 script,
                 reward: 10000,
             }],
@@ -577,7 +578,7 @@ fn should_reject_mixed_payout_representations_without_changing_identity() {
     assert_matches!(
         fixture.apply_diff(
             DMNStateDiff {
-                payout_address: Some([0x76; 20]),
+                payout_address: Some(stored_payout_address([0x76; 20])),
                 payouts: Some(vec![payout([0x77; 20], 10000)]),
                 ..empty_diff()
             },

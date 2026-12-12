@@ -66,6 +66,7 @@ use crate::ProtocolError::{PlatformDeserializationError, PlatformSerializationEr
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 pub use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::ensure_private_document_stores_within_limit;
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use crate::data_contract::group::Group;
 use crate::data_contract::v0::DataContractV0;
@@ -84,6 +85,41 @@ pub type DataContractWithSerialization = (DataContract, Vec<u8>);
 type PropertyPath = String;
 
 pub const INITIAL_DATA_CONTRACT_VERSION: u32 = 1;
+
+/// Whether this build of dpp makes the full validation of a contract at `platform_version`,
+/// the rules of registration, which `full_validation: true` asks of the constructors and
+/// decoders of a [`DataContract`].
+///
+/// It makes none without the `validation` feature. With it, it makes none at protocol
+/// versions 1 to 14 unless it also has `legacy-schema-validation`: full validation there
+/// holds a document type's schema to JSON Schema, which only a node builds, and asking a
+/// build without it returns `ProtocolError::NotSupported`
+/// ([`leaves_out_the_schema_checks_of`]). An SDK is built that way.
+///
+/// A caller that publishes a contract asks for full validation and takes that error. A
+/// caller that loads a contract it already trusts, one it stored itself, passes this as
+/// `full_validation`: the contract is checked wherever this build checks one, and loaded as
+/// it is where it does not.
+pub fn full_validation_is_built_in(platform_version: &PlatformVersion) -> bool {
+    cfg!(feature = "validation") && !leaves_out_the_schema_checks_of(platform_version)
+}
+
+/// Whether this build refuses the full validation of a document type's schema at
+/// `platform_version` as not supported: a build with `validation` and without
+/// `legacy-schema-validation`, at a protocol version whose full validation holds a schema to
+/// JSON Schema (`check_document_type_schema` 0, protocol versions 1 to 14).
+pub(crate) fn leaves_out_the_schema_checks_of(platform_version: &PlatformVersion) -> bool {
+    let holds_schemas_to_json_schema = platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .check_document_type_schema
+        == 0;
+    cfg!(feature = "validation")
+        && !cfg!(feature = "legacy-schema-validation")
+        && holds_schemas_to_json_schema
+}
 
 // Define static empty BTreeMaps and Vecs
 static EMPTY_GROUPS: Lazy<BTreeMap<GroupContractPosition, Group>> = Lazy::new(BTreeMap::new);
@@ -151,6 +187,11 @@ impl PlatformSerializableWithPlatformVersion for DataContract {
     /// ([`DataContractInSerializationFormat::try_from_data_contract_for_client`]): from
     /// protocol version 16 a contract held as typed definitions as them, and read back held
     /// as them.
+    ///
+    /// This is the write a node answers a query with, and it lowers a contract to what
+    /// `platform_version` carries without an error. A client saving a contract it holds calls
+    /// [`DataContract::serialize_whole_to_bytes`] instead, which gives these bytes or refuses
+    /// where they would read back as another contract.
     fn serialize_to_bytes_with_platform_version(
         &self,
         platform_version: &PlatformVersion,
@@ -207,13 +248,18 @@ impl DataContract {
         })
     }
 
-    /// Holds every private document type of the contract to the largest entry a private type
-    /// may declare, refusing a larger one with the error registration refuses it with.
-    /// Registration parses with full validation, which holds the types to it there. A parse
-    /// that does not validate, as check tx's, skips it, and a fee estimate would then price a
-    /// store for entries GroveDB refuses. Nothing for a contract without a private type, which
-    /// is every contract before protocol version 15.
-    pub fn ensure_private_entry_sizes(
+    /// Holds every private document type of the contract to the largest entry and the most
+    /// buckets a private type may declare, and the private types together to the most stores a
+    /// contract's private types may hold (`max_private_document_stores_per_contract`), refusing
+    /// a contract over any of them with the error registration refuses it with. A parse with
+    /// full validation, from schemas or from definitions, holds the types to all three as it
+    /// builds them. A parse that does not
+    /// validate, as check tx's, skips them, and a fee estimate would then price stores for
+    /// entries GroveDB refuses, or a store for a bucket no store key names: an internal error
+    /// where a block gives a consensus one. Nothing for a contract without a private type,
+    /// which is every contract before protocol version 15, and no bucket refusal for a type of
+    /// one bucket, which every private type is before protocol version 16.
+    pub fn ensure_private_document_limits(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {
@@ -225,8 +271,13 @@ impl DataContract {
                     .map(|private_document| (name, private_document))
             })
             .try_for_each(|(name, private_document)| {
-                private_document.ensure_entry_size_within_limit(name, platform_version)
-            })
+                private_document.ensure_entry_size_within_limit(name, platform_version)?;
+                private_document.ensure_buckets_within_limit(name, platform_version)
+            })?;
+        ensure_private_document_stores_within_limit(
+            self.document_types().values(),
+            platform_version,
+        )
     }
 
     /// [`Self::serialize_to_storage_bytes`], with the two sizes the protocol holds a stored
@@ -379,8 +430,10 @@ fn decode_serialization_format_trusted<C: Config>(
 /// ([`DataContractInSerializationFormat::ensure_one_form`]).
 ///
 /// A contract of typed definitions (format version 3) is decoded from at most
-/// `max_serialized_size` bytes: a transition is smaller than that and carries the whole
-/// contract, and a node stores one in no more, so a longer one is no node's. The bound is on
+/// `max_serialized_size` bytes: a node stores one in no more, so a longer one is no node's. A
+/// transition, which carries the whole contract, is decoded as a transition and not here:
+/// from protocol version 16 it takes up to 65,535 bytes, and registration refuses the longer
+/// contract one carries (`DataContractMaxSerializedSizeExceededError`). The bound is on
 /// what the decoder is given, so a longer contract is refused before its definitions are
 /// decoded or checked for their one form, and it is what bounds the walk of registration that
 /// runs before a document type is built, which visits the contract's definitions once for
@@ -424,13 +477,19 @@ const DEFINITIONS_FORMAT_VERSION: u32 = 3;
 
 /// The contract an untrusted entry point builds from `format`.
 ///
-/// Fully validated, it is built under the rules of registration, a contract in the stored
-/// format from its schemas with its compiled types checked against what they compile to,
-/// and one of typed definitions stopped once its document types compile to more than a node
-/// stores, which is no rule of registration but a check of its own after the build
-/// (`DataContract::try_from_untrusted_format_under_registration_rules`). Without
-/// validation nothing vouches for the bytes and no
-/// rule is applied, so the build is the one for bytes nothing has authenticated
+/// Asked for full validation, it is built under the rules of registration, a contract in the
+/// stored format from its schemas with its compiled types checked against what they compile
+/// to, and one of typed definitions stopped once its document types compile to more than a
+/// node stores, which is no rule of registration but a check of its own after the build
+/// ([`build_untrusted_under_registration_rules`]). The rules of registration are compiled
+/// with the `validation` feature. A build without it reads a contract of schemas (format
+/// versions 0 to 2) with the checks it has, fewer than the rules of registration, as it
+/// always did. It has none for a contract of typed definitions (format version 3), which
+/// it refuses as not supported: for that format full validation means the same in every
+/// build, the contract is validated or it is not read.
+///
+/// Asked for none, nothing vouches for the bytes and no rule is applied, so the build is the
+/// one for bytes nothing has authenticated
 /// ([`DataContract::try_from_unauthenticated_stored_format`]): a contract in the stored
 /// format is read from its schemas
 /// ([`DataContractInSerializationFormat::into_schema_form`]), and one of typed definitions
@@ -438,25 +497,37 @@ const DEFINITIONS_FORMAT_VERSION: u32 = 3;
 /// is held to what a node stores before and while its document types are built. A contract a
 /// node stores builds to the contract a node reads.
 ///
-/// The rules of registration are compiled with the `validation` feature. A build without it
-/// that asks for full validation reads a contract of schemas with the checks it has, as it
-/// always did. The build of a contract of typed definitions has none without the feature and
-/// refuses to register one, so such a contract is read here without validation, with the
-/// bounded build: a client built without the feature reads the contract a node answers with
-/// from protocol version 16, and what it wrote with one, as it reads a contract of schemas.
-/// The reader with a decoding limit of its own promises validation and does not fall back
-/// ([`build_untrusted_under_registration_rules`]).
+/// A caller that holds a contract a node stored or answered with, and wants it read with
+/// whatever checks its build has, reopens it ([`DataContract::reopen_untrusted`]).
 fn build_untrusted(
     format: DataContractInSerializationFormat,
     full_validation: bool,
     platform_version: &PlatformVersion,
 ) -> Result<DataContract, ProtocolError> {
-    let registration_rules_apply = full_validation
-        && (cfg!(feature = "validation")
-            || !matches!(format, DataContractInSerializationFormat::V3(_)));
-    if registration_rules_apply {
+    if full_validation {
         return build_untrusted_under_registration_rules(format, platform_version);
     }
+    build_untrusted_without_validation(format, platform_version)
+}
+
+/// The contract an untrusted entry point builds from `format` under the rules of
+/// registration, bounded as [`build_untrusted`] says, and with no other read to fall back
+/// on: in a build without the `validation` feature a contract of typed definitions is
+/// refused as not supported.
+fn build_untrusted_under_registration_rules(
+    format: DataContractInSerializationFormat,
+    platform_version: &PlatformVersion,
+) -> Result<DataContract, ProtocolError> {
+    DataContract::try_from_untrusted_format_under_registration_rules(format, platform_version)
+        .map_err(untrusted_build_error)
+}
+
+/// The contract an untrusted entry point builds from `format` without validation: the build
+/// for bytes nothing has authenticated, bounded as [`build_untrusted`] says.
+fn build_untrusted_without_validation(
+    format: DataContractInSerializationFormat,
+    platform_version: &PlatformVersion,
+) -> Result<DataContract, ProtocolError> {
     DataContract::try_from_unauthenticated_stored_format(
         format.into_schema_form(),
         platform_version,
@@ -464,16 +535,26 @@ fn build_untrusted(
     .map_err(untrusted_build_error)
 }
 
-/// The contract an untrusted entry point builds from `format` under the rules of
-/// registration, bounded as [`build_untrusted`] says, and with no other read to fall back
-/// on: in a build without the `validation` feature a contract of typed definitions is
-/// refused as not supported. For a reader whose callers are promised validation.
-fn build_untrusted_under_registration_rules(
+/// The contract [`DataContract::reopen_untrusted`] builds from `format`: under the rules of
+/// registration where this build has them for the format, and otherwise without validation,
+/// bounded. The one format a build can lack them for is format version 3, without the
+/// `validation` feature.
+///
+/// A contract of JSON schemas is always built under them. In a build with `validation` and
+/// without `legacy-schema-validation`, at protocol versions 1 to 14, that build is refused as
+/// not supported ([`leaves_out_the_schema_checks_of`]): a contract of schemas is not built
+/// there without the rules of registration, which bound what it is built into.
+fn reopen_untrusted_format(
     format: DataContractInSerializationFormat,
     platform_version: &PlatformVersion,
 ) -> Result<DataContract, ProtocolError> {
-    DataContract::try_from_untrusted_format_under_registration_rules(format, platform_version)
-        .map_err(untrusted_build_error)
+    let has_the_rules_of_registration =
+        cfg!(feature = "validation") || !matches!(format, DataContractInSerializationFormat::V3(_));
+    if has_the_rules_of_registration {
+        build_untrusted_under_registration_rules(format, platform_version)
+    } else {
+        build_untrusted_without_validation(format, platform_version)
+    }
 }
 
 /// The error an untrusted entry point gives for a contract its bounded build refused.
@@ -627,9 +708,8 @@ impl PlatformLimitDeserializableFromVersionedStructureUntrusted for DataContract
             platform_version,
         )?;
         // we always want to validate when we have a limit, because limit means the data isn't coming from Drive.
-        // With no read to fall back on: a build without the rules of registration refuses a
-        // contract of typed definitions here, where the other untrusted readers read it
-        // without validation
+        // A build without the rules of registration refuses a contract of typed definitions
+        // here, as every untrusted reader asked for full validation does
         build_untrusted_under_registration_rules(
             data_contract_in_serialization_format,
             platform_version,
@@ -638,6 +718,64 @@ impl PlatformLimitDeserializableFromVersionedStructureUntrusted for DataContract
 }
 
 impl DataContract {
+    /// Reads a contract a node stored or answered with, from bytes nothing vouches for, with
+    /// whatever checks this build has: reopens it.
+    ///
+    /// The bytes are those of a contract in state, as a client holds them: the answer of a
+    /// query without a proof, the bytes a proof carried, the contract an extended document
+    /// was written with. The contract was registered once, under the rules of its time. A
+    /// reader that opens it again is not registering it, and wants a contract it can use,
+    /// built within bounds:
+    ///
+    /// * in a build with the rules of registration (the `validation` feature), it is read
+    ///   under them, as [`versioned_deserialize_untrusted`] asked for full validation reads
+    ///   it;
+    /// * in a build without them, a contract of JSON schemas (format versions 0 to 2) is read
+    ///   with the checks such a build has, as that reader reads it too, and a contract of
+    ///   typed definitions (format version 3), for which such a build has none, is read
+    ///   without validation, held to what a node stores before and while its document types
+    ///   are built, as that reader reads it when asked for no validation.
+    ///
+    /// So the two differ for one format in one build: a contract of typed definitions, in a
+    /// build without the rules of registration. [`versioned_deserialize_untrusted`] asked
+    /// for full validation refuses it there as not supported, and this reads it without
+    /// validation. A contract of JSON schemas is read the same by both, in every build: in a
+    /// build with `validation` and without `legacy-schema-validation`, as an SDK's is, both
+    /// refuse one at protocol versions 1 to 14 as not supported. A caller that must have a
+    /// contract of definitions validated asks that reader, and a caller that wants no
+    /// validation of any format asks it for none.
+    ///
+    /// Building a contract of typed definitions takes the `json-conversion` feature: without
+    /// it one that declares a document type or `$defs` is refused as not supported, here as
+    /// by every reader.
+    ///
+    /// [`versioned_deserialize_untrusted`]: PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted::versioned_deserialize_untrusted
+    pub fn reopen_untrusted(
+        data: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
+        Self::reopen_with_bytes_len_untrusted(data, platform_version)
+            .map(|(data_contract, _)| data_contract)
+    }
+
+    /// [`Self::reopen_untrusted`], for bytes that go on after the contract: the contract, and
+    /// how many bytes it took.
+    pub fn reopen_with_bytes_len_untrusted(
+        data: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<(Self, usize), ProtocolError> {
+        let (data_contract_in_serialization_format, len) = decode_serialization_format_untrusted(
+            data,
+            no_limit_config(),
+            "DataContract",
+            platform_version,
+        )?;
+        Ok((
+            reopen_untrusted_format(data_contract_in_serialization_format, platform_version)?,
+            len,
+        ))
+    }
+
     /// Whether the contract keeps the actions its seated moderation team votes on (protocol
     /// version 14): one of its document types lets the team delete its settled documents
     /// (`moderatorAbilities.deleteSettled`). Such a contract gets the team actions tree with its
@@ -737,6 +875,9 @@ impl DataContract {
     /// activation of protocol version 16 hashes otherwise than it did before. To tell whether
     /// two contracts are the same, compare their ids and versions, or what they declare
     /// ([`Self::declares_the_same_as`]).
+    ///
+    /// The bytes hashed are the plain write's, lowered to what `platform_version` carries. A
+    /// client hashing a contract it holds calls [`Self::hash_whole`].
     pub fn hash(&self, platform_version: &PlatformVersion) -> Result<Vec<u8>, ProtocolError> {
         Ok(hash_double_to_vec(
             self.serialize_to_bytes_with_platform_version(platform_version)?,
@@ -872,6 +1013,50 @@ mod tests {
                 .expect("untrusted limit deserialize");
         assert_eq!(trusted, untrusted);
         assert_eq!(trusted, data_contract);
+    }
+
+    /// In a build with the rules of registration, reopening a contract a node answered with
+    /// reads it under them, as the reader of untrusted bytes asked for full validation does:
+    /// the same contract, held in the same form, and the same count of bytes where others
+    /// follow. Both forms a node answers in are read.
+    #[test]
+    fn should_reopen_a_contract_as_the_validating_reader_reads_it() {
+        let platform_version = PlatformVersion::latest();
+        let held_as_definitions = load_system_data_contract(Dashpay, platform_version)
+            .expect("expected dashpay contract");
+        assert!(held_as_definitions.is_held_as_definitions());
+        let held_as_schemas = held_as_definitions.clone().into_schema_holding();
+        for (contract, format) in [(held_as_definitions, 3), (held_as_schemas, 1)] {
+            let serialized = contract
+                .serialize_to_bytes_with_platform_version(platform_version)
+                .expect("expected to serialize data contract");
+            assert_eq!(serialized[0], format);
+            let validated =
+                DataContract::versioned_deserialize_untrusted(&serialized, true, platform_version)
+                    .expect("expected the validating reader to read the contract");
+            assert_eq!(validated, contract);
+            assert_eq!(
+                DataContract::reopen_untrusted(&serialized, platform_version)
+                    .expect("expected the contract to be reopened"),
+                validated,
+                "format version {format}"
+            );
+
+            let mut followed = serialized.clone();
+            followed.extend_from_slice(b"what follows");
+            let (reopened, consumed) =
+                DataContract::reopen_with_bytes_len_untrusted(&followed, platform_version)
+                    .expect("expected the contract to be reopened");
+            assert_eq!(reopened, validated, "format version {format}");
+            assert_eq!(consumed, serialized.len(), "format version {format}");
+        }
+
+        for input in [vec![0xFFu8; 16], vec![]] {
+            assert!(matches!(
+                DataContract::reopen_untrusted(&input, platform_version),
+                Err(ProtocolError::PlatformDeserializationError(_))
+            ));
+        }
     }
 
     #[test]

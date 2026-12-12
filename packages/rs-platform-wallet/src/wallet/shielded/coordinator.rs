@@ -1084,6 +1084,25 @@ impl NetworkShieldedCoordinator {
                         .to_owned(),
                 });
             }
+            // A token pool spend an identity paid for goes with its account
+            // too, record and held notes, while it may still execute.
+            if !stale.is_empty() {
+                let spending = store.with_token_pool_conn(|conn| {
+                    super::token_pool_identity_spend::accounts_with_open_spends(conn, wallet_id)
+                })?;
+                if let Some((id, _)) = stale
+                    .iter()
+                    .find(|(id, _)| spending.contains(&id.account_index))
+                {
+                    return Err(PlatformWalletError::ShieldedRecoveryKeysRequired {
+                        account_index: id.account_index,
+                        reason: "an unresolved token pool spend holds its notes, and dropping or \
+                                 re-keying the account would drop the spend's record; a shielded \
+                                 sync resolves the spend"
+                            .to_owned(),
+                    });
+                }
+            }
             let guards = store
                 .pending_redrives_for_wallet(wallet_id)
                 .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
@@ -1547,7 +1566,13 @@ impl NetworkShieldedCoordinator {
                     }
                 }
             }
+            // A spend an identity paid for has no saved record: what keeps its
+            // notes held is its own row, until a sync settles it. The rows are
+            // read under the lock the holds are read under: a spend writes its
+            // row before it gives up the hold of this process, so a hold that
+            // is neither in flight nor recorded there is no spend's.
             let orphaned = match store.with_token_pool_conn(|conn| {
+                live.extend(super::token_pool_identity_spend::open_spend_markers(conn)?);
                 super::token_pool::orphaned_reservations(conn, &owners, scanned, floor, &live)
             }) {
                 Ok(orphaned) => orphaned,
@@ -2367,6 +2392,18 @@ impl NetworkShieldedCoordinator {
             let token_pools =
                 super::token_pool::sync_token_pools(&*self.sdk, &self.store, &subwallets, cancel)
                     .await;
+            // Before the sweep: a spend an identity paid for that is over gives
+            // its record up here, and the sweep then releases its notes.
+            // A stopped pass leaves the records it has not judged to the next
+            // one: every write of the settlement is whole between its reads.
+            cancel
+                .run_until_cancelled(
+                    super::token_pool_identity_spend::settle_identity_signed_token_spends(
+                        &self.sdk,
+                        &self.store,
+                    ),
+                )
+                .await;
             self.release_orphaned_token_reservations(
                 &subwallets,
                 &token_pools.completed,
@@ -5403,7 +5440,7 @@ mod tests {
 
         // The kept height is on disk: a store reopened on the same file reads it.
         let reopened =
-            FileBackedShieldedStore::open_path(dir.join("tree.sqlite"), 100).expect("reopen");
+            FileBackedShieldedStore::open_file_view(dir.join("tree.sqlite"), 100).expect("reopen");
         assert_eq!(
             reopened
                 .with_token_pool_conn(|conn| raise_sweep_height(conn, 0))
@@ -5978,7 +6015,7 @@ mod tests {
         // Reopen the persisted file with a FRESH handle: this reads the
         // on-disk tables cold (no shared in-memory frontier), so a non-zero
         // size here would mean clear() never wrote the disk.
-        let reopened = FileBackedShieldedStore::open_path(&db_path, 100)
+        let reopened = FileBackedShieldedStore::open_file_view(&db_path, 100)
             .expect("reopen persisted store after clear");
         assert_eq!(
             reopened.tree_size().unwrap(),
@@ -8312,8 +8349,8 @@ mod tests {
             stale(&coordinator).await,
             vec![(nullifier, anchor, Some(activity), Some(20))],
         );
-        let reopened =
-            FileBackedShieldedStore::open_path(dir.join("tree.sqlite"), 100).expect("reopened");
+        let reopened = FileBackedShieldedStore::open_file_view(dir.join("tree.sqlite"), 100)
+            .expect("reopened");
         assert_eq!(
             reopened.pending_redrives(id).expect("records")[0].anchor_height,
             Some(20),

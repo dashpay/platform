@@ -1938,6 +1938,7 @@ mod tests {
     use crate::events::PlatformEventHandler;
     use crate::manager::WalletWorker;
     use crate::test_support::NoopTestEventHandler;
+    use key_wallet::bip32::ChildIndex;
 
     /// Strong `Arc<P>` clones a freshly built [`PlatformWalletManager`] holds:
     /// its `persister` field, the `DashPayPaymentHandler`, and the
@@ -2192,7 +2193,7 @@ mod tests {
         let account = |seed: u8| key_wallet::Account {
             parent_wallet_id: None,
             account_type: AccountType::DashpayExternalAccount {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [0xAA; 32],
                 friend_identity_id: [0x01; 32],
             },
@@ -2463,20 +2464,41 @@ mod private_payment_hold_tests {
         assert!(!held(&manager, bound).await, "restored by the load");
         assert!(pair_held(&manager, bound).await, "the pair is held");
     }
+
+    /// A second manager configuring the store a live manager holds is refused
+    /// with the store's own error, naming the file, and the live manager keeps
+    /// its store.
+    #[tokio::test]
+    async fn should_refuse_a_second_manager_configuring_a_live_store() {
+        let (first, _, _) = manager();
+        let (second, _, _) = manager();
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("tree.sqlite");
+        first.configure_shielded(&path).await.expect("configured");
+        match second.configure_shielded(&path).await {
+            Err(crate::error::PlatformWalletError::ShieldedStoreError(message)) => assert!(
+                message.contains("already open") && message.contains(&path.display().to_string()),
+                "{message}"
+            ),
+            other => panic!("expected the store to be refused: {other:?}"),
+        }
+        assert!(second.shielded_coordinator().await.is_none());
+        assert!(first.shielded_coordinator().await.is_some());
+    }
 }
 
 #[cfg(test)]
 mod address_pool_restore_tests {
     use super::*;
     use crate::wallet::address_pool_restore::{derive_through, MAX_RESTORE_GAP_FILL};
-    use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
+    use key_wallet::bip32::{ChildIndex, ExtendedPrivKey, ExtendedPubKey};
     use key_wallet::managed_account::address_pool::AddressState;
     use key_wallet::managed_account::ManagedCoreFundsAccount;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
     const BIP44_0: AccountType = AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     };
 
@@ -2494,7 +2516,7 @@ mod address_pool_restore_tests {
     fn external_pool(info: &mut ManagedWalletInfo) -> &mut AddressPool {
         info.accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("BIP44 account 0")
             .managed_account_type_mut()
             .address_pools_mut()
@@ -2738,7 +2760,9 @@ mod address_pool_restore_tests {
             &wallet,
             &mut info,
             vec![entry(
-                AccountType::CoinJoin { index: 9 },
+                AccountType::CoinJoin {
+                    index: ChildIndex::new_const(9),
+                },
                 AddressPoolType::External,
                 vec![row],
             )],
@@ -2782,7 +2806,7 @@ mod address_pool_restore_tests {
     fn should_not_reissue_a_lost_dashpay_payment_address_after_restart() {
         let (mut wallet, mut info) = wallet_and_info();
         let key = DashpayAccountKey {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: [0xAA; 32],
             friend_identity_id: [0x01; 32],
         };

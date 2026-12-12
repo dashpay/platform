@@ -8,7 +8,7 @@ import org.dashfoundation.dashsdk.wallet.ShieldedTipReview
 import org.dashfoundation.dashsdk.wallet.ShieldedTipSource
 import org.dashfoundation.example.ui.shielded.ShieldedPaymentOutcome
 import org.dashfoundation.example.ui.wallet.formatCreditsExact
-import org.dashfoundation.example.ui.wallet.shieldedOperationMayHaveGoneThrough
+import org.dashfoundation.example.util.paymentMayHaveGoneThrough
 import org.dashfoundation.example.util.Base58
 
 // How the app words a shielded tip to a DashPay username. The wallet
@@ -240,7 +240,7 @@ internal object ShieldedTipMessages {
     fun outcome(error: Throwable?): ShieldedPaymentOutcome = when {
         error == null -> ShieldedPaymentOutcome.Submitted
         error is CancellationException -> throw error
-        shieldedOperationMayHaveGoneThrough(error) -> ShieldedPaymentOutcome.MayHaveGoneThrough
+        paymentMayHaveGoneThrough(error) -> ShieldedPaymentOutcome.MayHaveGoneThrough
         else -> ShieldedPaymentOutcome.Failed(
             refusal(error) ?: error.message ?: "The tip was not sent.",
         )

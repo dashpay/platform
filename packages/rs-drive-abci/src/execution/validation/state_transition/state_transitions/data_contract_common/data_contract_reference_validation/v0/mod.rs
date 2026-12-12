@@ -1204,6 +1204,14 @@ fn validate_reference_target_declaration_v0(
             WhereCondition::Constant(_)
             | WhereCondition::In(_)
             | WhereCondition::NotEqual(WhereNotEqualBound::Constant(_)) => {}
+            // Only `apply_property_reference` 2 parses the actor, which no table selecting this
+            // generation selects: it is never checked as the writer
+            WhereCondition::NotEqual(WhereNotEqualBound::Actor) => {
+                return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "the actor is read only by `apply_property_reference` 2, which no table \
+                     selecting this generation selects",
+                )));
+            }
             WhereCondition::NotEqual(WhereNotEqualBound::Writer) => {
                 if literal_kind != WhereLiteralKind::Identifier {
                     return Ok(invalid(

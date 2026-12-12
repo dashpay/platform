@@ -290,8 +290,8 @@ Set at the same level as `type` / `properties` / `indices` on a document type:
     "documentsSummable": "amount",
     "properties": {
       "recipient": { "type": "identifier", "position": 0 },
-      "amount":    { "type": "integer", "minimum": 1, "maximum": 4294967295, "position": 1 },
-      "sentAt":    { "type": "integer", "minimum": 0, "position": 2 }
+      "amount":    { "type": "u32", "minimum": 1, "maximum": 4294967295, "position": 1 },
+      "sentAt":    { "type": "u64", "minimum": 0, "position": 2 }
     },
     "required": ["recipient", "amount", "sentAt"],
     "additionalProperties": false

@@ -58,13 +58,15 @@ impl ShieldFromIdentityTransitionMethodsV0 for ShieldFromIdentityTransitionV0 {
             }
             // Only a CRITICAL transfer key can sign this transition (see
             // `identity_signed.rs`), so restrict the automatic lookup to keys
-            // `sign_external` will accept instead of failing on the first match.
+            // `sign_external` will accept instead of failing on the first match. For the same
+            // reason a disabled key is never offered: Platform refuses one at every protocol
+            // version (`PublicKeyIsDisabledError`).
             None => identity
                 .get_first_public_key_matching(
                     Purpose::TRANSFER,
                     [SecurityLevel::CRITICAL].into(),
                     KeyType::all_key_types().into(),
-                    true,
+                    false,
                 )
                 .ok_or_else(|| {
                     ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(

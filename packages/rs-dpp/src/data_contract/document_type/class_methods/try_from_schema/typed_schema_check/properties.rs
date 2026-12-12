@@ -21,6 +21,7 @@ use crate::data_contract::document_type::definition::v0::reference::ReferenceTar
 use crate::data_contract::document_type::definition::v0::support::{
     Number, OneOrMany, OrderedMap, SortedMap,
 };
+use crate::data_contract::document_type::property::integer_type_names;
 use crate::data_contract::document_type::schema::validation_schema::validator_regex_within;
 
 /// Checks the contract's `definitions`, each a property a `$ref` may name.
@@ -115,6 +116,20 @@ fn of_type(place: &Place<'_>, property: &Property, value_type: ValueType) -> Che
     place.ensure(is_of_type(property, value_type), || {
         format!("requires `type` to be `{}`", value_type.name())
     })
+}
+
+/// Requires `property` to declare `type` as one of the integer types.
+#[track_caller]
+fn of_an_integer_type(place: &Place<'_>, property: &Property) -> Checked {
+    place.ensure(
+        matches!(&property.value_type, Some(ValueTypes::One(declared)) if declared.names_an_integer_type()),
+        || {
+            format!(
+                "requires `type` to be an integer type, one of {}",
+                integer_type_names()
+            )
+        },
+    )
 }
 
 /// Whether `property` is an identifier: a byte array of the identifier media type.
@@ -220,8 +235,65 @@ fn property_schema(place: &Place<'_>, property: &Property) -> Checked {
         })?;
     }
     value_keywords(place, property)?;
+    integer_type(place, property)?;
     property_dependencies(place, property)?;
     property_conditions(place, property)
+}
+
+/// The integer type of a property, or of the element of a typed array, each a value that is
+/// stored: it names the type it is stored as, where a schema of protocol version 15 and below
+/// wrote `integer` and left the type to its bounds, and its `minimum`, `maximum`, `enum` and
+/// `const` are whole numbers inside that type. A `contains` stores nothing and is not held
+/// to this: `integer` there is any whole number.
+fn integer_type(place: &Place<'_>, property: &Property) -> Checked {
+    let Some(ValueTypes::One(value_type)) = property.value_type else {
+        return Ok(());
+    };
+    place.at("type", |place| {
+        place.ensure(value_type != ValueType::Integer, || {
+            format!(
+                "`integer` names no type a value is stored as: it is one of {}",
+                integer_type_names()
+            )
+        })
+    })?;
+    if !value_type.names_an_integer_type() {
+        return Ok(());
+    }
+    let outside = || {
+        format!(
+            "is not a whole number of the type {}",
+            value_type.integer_type_description()
+        )
+    };
+    let holds = |number: Number| {
+        json_number(number).is_some_and(|number| value_type.holds_whole_number(&number))
+    };
+    for (keyword, bound) in [("minimum", property.minimum), ("maximum", property.maximum)] {
+        if let Some(bound) = bound {
+            place.at(keyword, |place| place.ensure(holds(bound), outside))?;
+        }
+    }
+    let holds_literal = |literal: &Literal| match literal {
+        Literal::Unsigned(integer) => holds(Number::Unsigned(*integer)),
+        Literal::Signed(integer) => holds(Number::Signed(*integer)),
+        Literal::Float(number) => holds(Number::Float(*number)),
+        _ => false,
+    };
+    if let Some(members) = &property.allowed_values {
+        place.at("enum", |place| {
+            for (index, member) in members.iter().enumerate() {
+                place.at(index, |place| place.ensure(holds_literal(member), outside))?;
+            }
+            Ok(())
+        })?;
+    }
+    if let Some(constant) = &property.constant {
+        place.at("const", |place| {
+            place.ensure(holds_literal(constant), outside)
+        })?;
+    }
+    Ok(())
 }
 
 /// The keywords a property and the element of a typed array share whose values the grammar
@@ -276,19 +348,20 @@ fn property_dependencies(place: &Place<'_>, property: &Property) -> Checked {
     }
     if let Some(generated_from) = &property.generated_from {
         place.at("generatedFrom", |place| {
-            let generated = if generated_from.function == SystemFunction::TokenDecimals {
-                ValueType::Integer
+            if generated_from.function == SystemFunction::TokenDecimals {
+                of_an_integer_type(place, property)?;
             } else {
-                ValueType::String
-            };
-            of_type(place, property, generated)?;
+                of_type(place, property, ValueType::String)?;
+            }
             place.excludes(property.reference.is_some(), "$ref")
         })?;
     }
     if let Some(reference) = &property.refers_to {
         place.at("refersTo", |place| {
             if reference.identity_property.is_some() {
-                of_type(place, property, ValueType::Integer)?;
+                // A key id is stored in 32 bits, whatever its contract's `sizedIntegerTypes`
+                // says: the type a property with these bounds was given before it named one
+                of_type(place, property, ValueType::U32)?;
                 place.ensure(
                     property
                         .minimum
@@ -398,9 +471,8 @@ fn property_conditions(place: &Place<'_>, property: &Property) -> Checked {
     Ok(())
 }
 
-/// The kinds an element of a typed array may be.
-const ELEMENT_TYPES: [ValueType; 5] = [
-    ValueType::Integer,
+/// The kinds an element of a typed array may be, beside an integer type.
+const ELEMENT_TYPES: [ValueType; 4] = [
     ValueType::Number,
     ValueType::String,
     ValueType::Boolean,
@@ -419,9 +491,13 @@ fn array_item(place: &Place<'_>, items: &Property) -> Checked {
         Some(ValueTypes::One(element_type)) => Some(*element_type),
         _ => None,
     };
+    // An element of `integer`, which names no type, is refused with the others below, as a
+    // property's is (`integer_type`)
     place.at("type", |place| {
         place.ensure(
-            element_type.is_some_and(|element_type| ELEMENT_TYPES.contains(&element_type)),
+            element_type.is_some_and(|element_type| {
+                element_type.is_whole_number() || ELEMENT_TYPES.contains(&element_type)
+            }),
             || "an element is an integer, a number, a string, a boolean or bytes".to_string(),
         )
     })?;
@@ -454,6 +530,7 @@ fn array_item(place: &Place<'_>, items: &Property) -> Checked {
         })?;
     }
     value_keywords(place, items)?;
+    integer_type(place, items)?;
     if items.refers_to.is_some() || items.distinct_from.is_some() {
         identifier_array(place, items)?;
     }
@@ -485,17 +562,7 @@ fn array_item(place: &Place<'_>, items: &Property) -> Checked {
             Ok(())
         })?;
     }
-    if element_type == Some(ValueType::Integer) {
-        for (keyword, bound) in [("minimum", items.minimum), ("maximum", items.maximum)] {
-            if let Some(bound) = bound {
-                place.at(keyword, |place| {
-                    place.ensure(is_integer_number(bound), || {
-                        "the bound of an integer is an integer".to_string()
-                    })
-                })?;
-            }
-        }
-    }
+    // The bounds of an integer element are whole numbers of its type (`integer_type`)
     Ok(())
 }
 
@@ -513,7 +580,7 @@ fn is_of_element_type(member: &Literal, element_type: ValueType) -> bool {
             member,
             Literal::Unsigned(_) | Literal::Signed(_) | Literal::Float(_)
         ),
-        ValueType::Integer => match member {
+        integer if integer.is_whole_number() => match member {
             Literal::Unsigned(_) | Literal::Signed(_) => true,
             Literal::Float(number) => is_integer_number(Number::Float(*number)),
             _ => false,

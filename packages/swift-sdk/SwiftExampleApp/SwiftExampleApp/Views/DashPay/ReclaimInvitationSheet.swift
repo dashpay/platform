@@ -37,12 +37,6 @@ struct ReclaimInvitationSheet: View {
         case register
     }
 
-    /// Default identity auth-key count for the register arm (mirrors
-    /// `CreateIdentityView` / `ClaimInvitationSheet`). No DashPay enc/dec pair is
-    /// appended — a reclaim recovers funds into a fresh identity and sends no
-    /// contact request.
-    private static let authKeyCount: UInt32 = 4
-
     init(invitation: PersistentInvitation, walletId: Data, network: Network) {
         self.invitation = invitation
         self.walletId = walletId
@@ -236,11 +230,14 @@ struct ReclaimInvitationSheet: View {
                     let signer = KeychainSigner(modelContainer: modelContext.container)
                     let identityIndex = nextUnusedIdentityIndex()
                     // Pre-broadcast local work — BEFORE the marker is set, so a
-                    // failure here leaves no in-flight marker.
-                    let keys = try wallet.prePersistIdentityKeysForRegistration(
-                        identityIndex: identityIndex,
-                        keyCount: Self.authKeyCount,
-                        network: network
+                    // failure here leaves no in-flight marker. The register arm
+                    // registers the new identity's own keys only, the set Rust
+                    // decides from the network's protocol version, as returned;
+                    // no DashPay enc/dec pair is appended, since a reclaim
+                    // recovers funds into a fresh identity and sends no contact
+                    // request.
+                    let keys = try await wallet.prePersistIdentityKeysForRegistration(
+                        identityIndex: identityIndex
                     )
                     try markInFlight()
                     _ = try await wallet.resumeIdentityWithAssetLock(

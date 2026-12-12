@@ -22,7 +22,8 @@
 use crate::identity::ManagedIdentityHandleGuard;
 use crate::pubkey_rows::decode_registration_pubkeys_blob;
 use crate::support::{
-    guard, read_jcstring, take_pwffi_error, throw_pwffi_result, throw_sdk_exception, JCStringError,
+    guard, paid_jstring, read_jcstring, take_pwffi_error, throw_handback_failure,
+    throw_pwffi_result, throw_sdk_exception, JCStringError,
 };
 use jni::objects::{JByteArray, JClass, JString, JValue};
 use jni::sys::{
@@ -753,7 +754,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createO
         unsafe {
             platform_wallet_ffi::dashpay_profile_ffi_free(&mut profile as *mut DashPayProfileFFI)
         };
-        new_jstring(env, json)
+        paid_jstring(env, &json)
     })
 }
 
@@ -1152,7 +1153,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_createI
             throw_pwffi_result(env, &failure);
             return ptr::null_mut();
         };
-        new_jstring(env, value)
+        paid_jstring(env, &value)
     })
 }
 
@@ -1233,7 +1234,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_claimIn
         let identity_id = match env.byte_array_from_slice(&out_id) {
             Ok(value) => value,
             Err(_) => {
-                throw_sdk_exception(env, 99, "identity result byte[] allocation failed");
+                // The invitation is claimed: a handback failure.
+                throw_handback_failure(
+                    env,
+                    PlatformWalletFFIResultCode::ErrorSerialization,
+                    "identity result byte[] allocation failed",
+                );
                 return ptr::null_mut();
             }
         };
@@ -1251,8 +1257,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_DashpayNative_claimIn
                 value.into_raw()
             }
             Err(_) => {
-                let _ = env.exception_clear();
-                throw_sdk_exception(env, 99, "identity result object allocation failed");
+                throw_handback_failure(
+                    env,
+                    PlatformWalletFFIResultCode::ErrorSerialization,
+                    "identity result object allocation failed",
+                );
                 ptr::null_mut()
             }
         }

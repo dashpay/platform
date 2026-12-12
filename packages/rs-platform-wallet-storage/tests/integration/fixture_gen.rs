@@ -29,6 +29,7 @@ use std::path::{Path, PathBuf};
 use common::wid;
 use dpp::prelude::Identifier;
 use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
@@ -73,7 +74,10 @@ fn first_external_info(byte: u8) -> key_wallet::AddressInfo {
     for managed in info.all_managed_accounts() {
         if !matches!(
             managed.managed_account_type().to_account_type(),
-            AccountType::Standard { index: 0, .. }
+            AccountType::Standard {
+                index: ChildIndex::ZERO,
+                ..
+            }
         ) {
             continue;
         }
@@ -106,7 +110,7 @@ fn one_tx_record() -> key_wallet::managed_account::transaction_record::Transacti
             special_transaction_payload: None,
         },
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -164,13 +168,13 @@ fn seed_base_shaped_rows(conn: &rusqlite::Connection) {
     .unwrap();
     let registration = AccountRegistrationEntry {
         account_type: AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         account_xpub: key_wallet
             .accounts
             .account_of_type(AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             })
             .unwrap()

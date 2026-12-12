@@ -214,30 +214,31 @@ impl DocumentCreateTransitionBuilder {
         )
         .await?;
 
-        let identity_contract_nonce = sdk
-            .get_identity_contract_nonce(
-                self.document.owner_id(),
-                self.data_contract.id(),
-                true,
-                self.settings,
-            )
-            .await?;
+        let (owner_id, contract_id) = (self.document.owner_id(), self.data_contract.id());
+        sdk.sign_with_identity_contract_nonce(
+            owner_id,
+            contract_id,
+            self.settings,
+            |identity_contract_nonce| async move {
+                let state_transition =
+                    BatchTransition::new_document_creation_transition_from_document(
+                        self.document.clone(),
+                        document_type,
+                        self.document_state_transition_entropy,
+                        identity_public_key,
+                        identity_contract_nonce,
+                        self.user_fee_increase.unwrap_or_default(),
+                        self.token_payment_info.clone(),
+                        signer,
+                        platform_version,
+                        state_transition_creation_options,
+                    )
+                    .await?;
 
-        let state_transition = BatchTransition::new_document_creation_transition_from_document(
-            self.document.clone(),
-            document_type,
-            self.document_state_transition_entropy,
-            identity_public_key,
-            identity_contract_nonce,
-            self.user_fee_increase.unwrap_or_default(),
-            self.token_payment_info.clone(),
-            signer,
-            platform_version,
-            state_transition_creation_options,
+                Ok(state_transition)
+            },
         )
-        .await?;
-
-        Ok(state_transition)
+        .await
     }
 }
 

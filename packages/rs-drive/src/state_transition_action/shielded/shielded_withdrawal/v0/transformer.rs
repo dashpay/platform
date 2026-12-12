@@ -11,6 +11,7 @@ use dpp::platform_value::platform_value;
 use dpp::prelude::ConsensusValidationResult;
 use dpp::state_transition::state_transitions::shielded::shielded_withdrawal_transition::v0::ShieldedWithdrawalTransitionV0;
 use dpp::version::PlatformVersion;
+use dpp::withdrawal::max_withdrawal_amount_with_core_fee_or_unsupported;
 
 impl ShieldedWithdrawalTransitionActionV0 {
     /// Transforms the shielded withdrawal transition into an action
@@ -37,7 +38,17 @@ impl ShieldedWithdrawalTransitionActionV0 {
         // or future caller that bypasses validation fails loudly instead of silently
         // constructing an out-of-range withdrawal document.
         let min_withdrawal_amount = platform_version.system_limits.min_withdrawal_amount;
-        let max_withdrawal_amount = platform_version.system_limits.max_withdrawal_amount;
+        // The maximum is read through `max_withdrawal_amount_with_core_fee`, which is
+        // `system_limits.max_withdrawal_amount` at every protocol version up to 15, the number
+        // read here before, and that plus the withdrawal's Core fee from protocol version 16,
+        // which applies the limit to the output.
+        let max_withdrawal_amount = match max_withdrawal_amount_with_core_fee_or_unsupported(
+            value.core_fee_per_byte,
+            platform_version,
+        ) {
+            Ok(max_withdrawal_amount) => max_withdrawal_amount,
+            Err(error) => return ConsensusValidationResult::new_with_error(error),
+        };
         let net_withdrawal_amount = match value.unshielding_amount.checked_sub(fee_amount) {
             Some(net) if net >= min_withdrawal_amount && net <= max_withdrawal_amount => net,
             Some(net) if net > max_withdrawal_amount => {

@@ -864,6 +864,9 @@ impl Comparison {
         self.frozen("maxProperties", &old.max_properties, &new.max_properties)?;
         self.dependent_required(&old.dependent_required, &new.dependent_required);
         // `$comment` is free
+        // No version that reads a definition without `permissions` builds a type declaring
+        // them, so the rule refuses only where the keyword is read
+        self.frozen("permissions", &old.permissions, &new.permissions)?;
         Ok(())
     }
 }

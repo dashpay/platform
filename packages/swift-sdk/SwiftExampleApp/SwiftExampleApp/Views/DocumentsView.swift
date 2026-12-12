@@ -2239,8 +2239,9 @@ struct CreateDocumentView: View {
     /// fields arrive as the editor's raw JSON `String`; they are parsed
     /// back into a nested object so they serialize as objects, not as a
     /// JSON string. Other values are JSON-native and pass through,
-    /// typed arrays included: their elements are already `Int` / `Double` /
-    /// `Bool` / `String`, which the same sanitize step narrows or decodes
+    /// typed arrays included: their elements are already `Int` (`UInt64`
+    /// above `Int.max`) / `Double` / `Bool` / `String`, which the same
+    /// sanitize step narrows or decodes
     /// per element.
     ///
     /// Throws, so that nothing is broadcast, when a typed array failed its

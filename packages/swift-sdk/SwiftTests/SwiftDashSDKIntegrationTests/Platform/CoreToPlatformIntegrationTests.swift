@@ -221,22 +221,22 @@ final class CoreToPlatformIntegrationTests: IntegrationTestCase {
 
         let wallet = alice.getPlatformWallet()
         let identityIndex: UInt32 = 0
-        let keyCount: UInt32 = 3
 
-        let pubkeys = try wallet.prePersistIdentityKeysForRegistration(
-            identityIndex: identityIndex,
-            keyCount: keyCount,
-            network: .regtest
+        // Rust decides the keys from the network's protocol version; they
+        // come back numbered from 0 in key id order.
+        let pubkeys = try await wallet.prePersistIdentityKeysForRegistration(
+            identityIndex: identityIndex
         )
-        XCTAssertEqual(pubkeys.count, Int(keyCount))
+        XCTAssertFalse(pubkeys.isEmpty)
+        XCTAssertEqual(pubkeys.map(\.keyId), Array(0..<UInt32(pubkeys.count)))
 
         let signer = KeychainSigner(
             modelContainer: env.modelContainer,
             network: .regtest
         )
 
-        // 0.1 DASH of credits — comfortably above the ~221.5k-duff
-        // floor for three keys.
+        // 0.1 DASH of credits: far above the asset-lock minimum for any
+        // key set a new identity registers.
         let assetLockDuffs: UInt64 = 10_000_000
         let (identityId, identity) = try await wallet.registerIdentityWithFunding(
             amountDuffs: assetLockDuffs,

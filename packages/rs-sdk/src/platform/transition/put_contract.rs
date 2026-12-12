@@ -130,10 +130,6 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
 ) -> Result<StateTransition, Error> {
     ensure_private_document_entries_fit(contract, None)?;
 
-    let new_identity_nonce = sdk
-        .get_identity_nonce(contract.owner_id(), true, settings)
-        .await?;
-
     let key_id = identity_public_key.id();
 
     let partial_identity = PartialIdentity {
@@ -143,19 +139,26 @@ async fn prepare_contract_state_transition<S: Signer<IdentityPublicKey>>(
         revision: None,
         not_found_public_keys: Default::default(),
     };
-    let transition = DataContractCreateTransition::new_from_data_contract(
-        contract.clone(),
-        new_identity_nonce,
-        &partial_identity,
-        key_id,
-        signer,
-        sdk.version(),
-        None,
+    let partial_identity = &partial_identity;
+    sdk.sign_with_identity_nonce(
+        contract.owner_id(),
+        settings,
+        |new_identity_nonce| async move {
+            let transition = DataContractCreateTransition::new_from_data_contract(
+                contract.clone(),
+                new_identity_nonce,
+                partial_identity,
+                key_id,
+                signer,
+                sdk.version(),
+                None,
+            )
+            .await?;
+            ensure_valid_state_transition_structure(&transition, sdk.version())?;
+            Ok(transition)
+        },
     )
-    .await?;
-    ensure_valid_state_transition_structure(&transition, sdk.version())?;
-
-    Ok(transition)
+    .await
 }
 
 #[cfg(all(test, feature = "mocks"))]

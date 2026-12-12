@@ -47,6 +47,7 @@ use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTop
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use tokio::sync::{Notify, Semaphore};
 
@@ -964,8 +965,8 @@ async fn confirmed_top_up_wallet(
     let spent = wallet
         .platform()
         .next_unused_receive_address(PlatformPaymentAccountKey {
-            account: 0,
-            key_class: 0,
+            account: ChildIndex::ZERO,
+            key_class: ChildIndex::ZERO,
         })
         .await
         .expect("a wallet address");

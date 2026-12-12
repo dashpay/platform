@@ -418,8 +418,10 @@ public enum DashSchemaV5: VersionedSchema {
 
 /// Current schema: a DashPay contact request keeps the encrypted shielded
 /// address it carries (`encryptedShieldedAddress`) and the address the wallet
-/// read from it (`contactShieldedAddress`). Both columns are optional, so a
-/// lightweight migration preserves every existing row.
+/// read from it (`contactShieldedAddress`), and the request reference its
+/// contact's outbound payment account was built from
+/// (`externalAccountReference`). Every one of these columns is optional, so
+/// a lightweight migration preserves every existing row.
 public enum DashSchemaV6: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(6, 0, 0) }
     public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }

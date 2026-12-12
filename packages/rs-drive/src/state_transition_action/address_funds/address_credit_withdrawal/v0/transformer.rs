@@ -7,6 +7,7 @@ use dpp::document::{Document, DocumentV0};
 use dpp::fee::Credits;
 use dpp::platform_value::platform_value;
 use dpp::prelude::{AddressNonce, ConsensusValidationResult};
+use dpp::state_transition::StateTransitionWitnessSigned;
 use dpp::state_transition::state_transitions::address_funds::address_credit_withdrawal_transition::v0::AddressCreditWithdrawalTransitionV0;
 use std::collections::BTreeMap;
 
@@ -115,6 +116,7 @@ impl AddressCreditWithdrawalTransitionActionV0 {
 
         ConsensusValidationResult::new_with_data(AddressCreditWithdrawalTransitionActionV0 {
             inputs_with_remaining_balance,
+            input_public_keys_to_store: value.public_keys_to_store(),
             output: *output,
             fee_strategy: fee_strategy.clone(),
             user_fee_increase: *user_fee_increase,

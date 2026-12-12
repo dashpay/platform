@@ -155,9 +155,9 @@ pub const PROTOCOL_VERSION_15: ProtocolVersion = 15;
 ///    token's holders list it and make offers for it. This version decodes the mode and admits
 ///    no token that has it: a contract whose token is tradeable, and a `TokenConfigUpdate` that
 ///    makes a token tradeable, are refused unpaid as not active (`StateTransitionNotActiveError`,
-///    10603) below `TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION` (16), the refusal
+///    10603) below `TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION` (17), the refusal
 ///    software older than this version gives by failing to decode the mode. The transitions
-///    that place and fill orders come with protocol version 16, and the stored form of the mode
+///    that place and fill orders come with protocol version 17, and the stored form of the mode
 ///    is not final before them, so no contract stores it under this version. The rules a
 ///    tradeable token is held to are in place for the version that admits one: it must be
 ///    transferable (`NonTransferableTokenTradeableError`, 10281), which contract create and
@@ -169,7 +169,7 @@ pub const PROTOCOL_VERSION_15: ProtocolVersion = 15;
 /// 6. **Documents checked natively**: `CONTRACT_VERSIONS_V7` selects
 ///    `validate_document` 2, which checks a document against its type's typed
 ///    validation schema (`document_type::schema::validation_schema`, built by
-///    `validation_schema` 0) instead of the `jsonschema` crate, reaching the same verdicts and error codes but for
+///    `validation_schema` 0) instead of its schema as JSON Schema, reaching the same verdicts and error codes but for
 ///    two rules of its own, and reporting an `enum` violation in a bounded form. First, in a `uniqueItems` list, `0.0` and `-0.0` are
 ///    one value however long the list. Second, a `format: regex` value is
 ///    checked for its syntax alone: whether it parses as a regular expression,
@@ -205,13 +205,13 @@ pub const PROTOCOL_VERSION_15: ProtocolVersion = 15;
 ///    error check_tx returns.
 ///    A document type whose schema the validation
 ///    schema does not represent has its documents refused
-///    (`InvalidContractStructure`): no document is checked through the
-///    `jsonschema` crate. Protocol v14 and earlier keep `validate_document` 1.
+///    (`InvalidContractStructure`): no document is held to a schema as JSON
+///    Schema. Protocol v14 and earlier keep `validate_document` 1.
 ///
 /// 7. **Schemas checked natively at registration**: `CONTRACT_VERSIONS_V7`
 ///    selects `check_document_type_schema` 1: full validation checks a
 ///    document type's schema with the rules of document meta-schema v3 in
-///    Platform's own code instead of through the `jsonschema` crate, refusing
+///    written out in code instead of the meta-schema as JSON Schema, refusing
 ///    with the same `JsonSchemaError`. It holds an index property name to 255
 ///    bytes, where the meta-schema admitted 256 characters, treats `0.0` and
 ///    `-0.0` as one value in a list that must be unique, such as an `enum`'s
@@ -479,15 +479,15 @@ pub const PROTOCOL_VERSION_15: ProtocolVersion = 15;
 ///     the complete evidence policy at activation, including a zero byte budget.
 ///     Protocol v14 and earlier retain their existing evidence limits.
 ///
-/// 17. **No token marketplace yet**: the token marketplace starts with protocol version 16
+/// 17. **No token marketplace yet**: the token marketplace starts with protocol version 17
 ///     (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), and nothing of it is part of this version.
 ///     Its escrow trees are not created (`create_initial_state_structure` stays at 4 and
 ///     `transition_to_version_15` inserts none), the token conservation check does not read an
 ///     escrow (`calculate_total_tokens_balance` stays at 1), the escrow methods (`order_escrow`)
 ///     are `None`, the token market contract does not exist (`token_market: 0`, registered
 ///     neither at genesis nor by the upgrade, and absent from the system contract cache), and
-///     no tradeable token is admitted (note 5). Protocol version 16 selects all of it (v16
-///     note 1). The data trigger `bindings` 3
+///     no tradeable token is admitted (note 5). Protocol version 16 selects none of it either
+///     (v16 note 1). The data trigger `bindings` 3
 ///     (`DRIVE_ABCI_VALIDATION_VERSIONS_V11`), which this version selects for DashPay (note
 ///     24), also list the rejects of a replace or a delete of a token market order: they match
 ///     the token market contract's id only, so nothing reaches them before that contract exists.
@@ -969,7 +969,7 @@ pub const PROTOCOL_VERSION_15: ProtocolVersion = 15;
 ///     The numbers are in every system limits table: `check_tx` holds a contract to them
 ///     before the balance pre-check at every protocol version, as mempool policy where
 ///     consensus has no such rule, and there also keeps a schema declaring `format: regex` out
-///     of the mempool, whose values the `jsonschema` crate compiles. Protocol v14 selects no
+///     of the mempool, whose values the document check there compiles. Protocol v14 selects no
 ///     `validate_schema_patterns` and `registration_cost` 2, so a block accepts there what it
 ///     accepted before, and a contract registered earlier is not checked again when it is
 ///     read.

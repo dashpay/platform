@@ -12,61 +12,111 @@ class RegistrationKeysTest {
     /** Deterministic fixture pubkey for slot [keyId]: 33 bytes of `keyId + 2`. */
     private fun fixturePubkey(keyId: Int): ByteArray = ByteArray(33) { (keyId + 2).toByte() }
 
-    private fun fixturePubkeys(count: Int): List<ByteArray> = (0 until count).map(::fixturePubkey)
+    /**
+     * The classical answer Rust gives before protocol version 16, as rows:
+     * 0 AUTH MASTER, 1 AUTH CRITICAL, 2 AUTH HIGH, 3 TRANSFER CRITICAL, all
+     * secp256k1. A fixture of Rust's answer, not a table the SDK keeps.
+     */
+    private fun classicalAnswer(): List<IdentityPubkey> = listOf(
+        KeyPurpose.AUTHENTICATION to SecurityLevel.MASTER,
+        KeyPurpose.AUTHENTICATION to SecurityLevel.CRITICAL,
+        KeyPurpose.AUTHENTICATION to SecurityLevel.HIGH,
+        KeyPurpose.TRANSFER to SecurityLevel.CRITICAL,
+    ).mapIndexed { keyId, (purpose, securityLevel) ->
+        IdentityPubkey(
+            keyId = keyId,
+            keyType = KeyType.ECDSA_SECP256K1,
+            purpose = purpose,
+            securityLevel = securityLevel,
+            pubkeyBytes = fixturePubkey(keyId),
+        )
+    }
 
-    @Test
-    fun `base four rows carry the canonical auth and transfer roles`() {
-        val rows = RegistrationKeys.buildRegistrationRows(fixturePubkeys(4), includeDashPayKeys = false)
-        assertEquals(4, rows.size)
-        assertEquals(
-            listOf(0, 1, 2, 3),
-            rows.map { it.keyId },
+    /**
+     * Rust's answer from protocol version 16: [count] ML_DSA_65 keys with
+     * 1,952-byte public keys. The roles are arbitrary on purpose: whatever
+     * Rust gives is registered as it is.
+     */
+    private fun postQuantumAnswer(count: Int): List<IdentityPubkey> = (0 until count).map { keyId ->
+        IdentityPubkey(
+            keyId = keyId,
+            keyType = KeyType.ML_DSA_65,
+            purpose = if (keyId == 3) KeyPurpose.TRANSFER else KeyPurpose.AUTHENTICATION,
+            securityLevel = SecurityLevel.entries[keyId % SecurityLevel.entries.size],
+            pubkeyBytes = ByteArray(1952) { keyId.toByte() },
         )
-        assertEquals(
-            listOf(
-                Triple(KeyPurpose.AUTHENTICATION, SecurityLevel.MASTER, null),
-                Triple(KeyPurpose.AUTHENTICATION, SecurityLevel.CRITICAL, null),
-                Triple(KeyPurpose.AUTHENTICATION, SecurityLevel.HIGH, null),
-                Triple(KeyPurpose.TRANSFER, SecurityLevel.CRITICAL, null),
-            ),
-            rows.map { Triple(it.purpose, it.securityLevel, it.contractBounds) },
-        )
-        rows.forEach {
-            assertEquals(KeyType.ECDSA_SECP256K1, it.keyType)
-            assertEquals(false, it.readOnly)
-        }
     }
 
     @Test
-    fun `six rows append the DashPay encryption and decryption pair`() {
-        val rows = RegistrationKeys.buildRegistrationRows(fixturePubkeys(6), includeDashPayKeys = true)
-        assertEquals(6, rows.size)
+    fun `should register the own rows unchanged without a DashPay pair`() {
+        val own = postQuantumAnswer(4)
+        assertEquals(own, RegistrationKeys.buildRegistrationRows(own))
+        val classical = classicalAnswer()
+        assertEquals(classical, RegistrationKeys.buildRegistrationRows(classical, emptyList()))
+    }
 
-        val enc = rows[4]
-        val dec = rows[5]
-        assertEquals(KeyPurpose.ENCRYPTION, enc.purpose)
-        assertEquals(KeyPurpose.DECRYPTION, dec.purpose)
-        for (row in listOf(enc, dec)) {
-            assertEquals(KeyType.ECDSA_SECP256K1, row.keyType)
-            assertEquals(SecurityLevel.MEDIUM, row.securityLevel)
-            assertEquals(false, row.readOnly)
-            val bounds = row.contractBounds
-            assertTrue(bounds is ContractBounds.SingleContractDocumentType)
-            bounds as ContractBounds.SingleContractDocumentType
-            assertArrayEquals(RegistrationKeys.DASHPAY_CONTRACT_ID, bounds.contractId)
-            assertEquals(
-                RegistrationKeys.DASHPAY_CONTACT_REQUEST_DOCUMENT_TYPE,
-                bounds.documentTypeName,
+    @Test
+    fun `should place the DashPay pair at the key ids after the own keys`() {
+        for (ownCount in listOf(1, 4, 5)) {
+            val own = postQuantumAnswer(ownCount)
+            val rows = RegistrationKeys.buildRegistrationRows(
+                own,
+                listOf(fixturePubkey(40), fixturePubkey(41)),
             )
+            assertEquals(ownCount, RegistrationKeys.dashPayFirstKeyId(own))
+            assertEquals(ownCount + RegistrationKeys.DASHPAY_KEY_COUNT, rows.size)
+            // The own rows come first, exactly as Rust gave them.
+            assertEquals(own, rows.take(ownCount))
+
+            val enc = rows[ownCount]
+            val dec = rows[ownCount + 1]
+            assertEquals(ownCount, enc.keyId)
+            assertEquals(ownCount + 1, dec.keyId)
+            assertEquals(KeyPurpose.ENCRYPTION, enc.purpose)
+            assertEquals(KeyPurpose.DECRYPTION, dec.purpose)
+            assertArrayEquals(fixturePubkey(40), enc.pubkeyBytes)
+            assertArrayEquals(fixturePubkey(41), dec.pubkeyBytes)
+            for (row in listOf(enc, dec)) {
+                assertEquals(KeyType.ECDSA_SECP256K1, row.keyType)
+                assertEquals(RegistrationKeys.DASHPAY_KEY_TYPE, row.keyType)
+                assertEquals(SecurityLevel.MEDIUM, row.securityLevel)
+                assertEquals(false, row.readOnly)
+                val bounds = row.contractBounds
+                assertTrue(bounds is ContractBounds.SingleContractDocumentType)
+                bounds as ContractBounds.SingleContractDocumentType
+                assertArrayEquals(RegistrationKeys.DASHPAY_CONTRACT_ID, bounds.contractId)
+                assertEquals(
+                    RegistrationKeys.DASHPAY_CONTACT_REQUEST_DOCUMENT_TYPE,
+                    bounds.documentTypeName,
+                )
+            }
+            // The own keys stay unbounded.
+            (0 until ownCount).forEach { assertNull(rows[it].contractBounds) }
         }
-        // The base four keep their auth/transfer roles unbounded.
-        (0..3).forEach { assertNull(rows[it].contractBounds) }
     }
 
     @Test
-    fun `wrong key count is rejected`() {
+    fun `should refuse a DashPay pair of the wrong size`() {
         val failure = runCatching {
-            RegistrationKeys.buildRegistrationRows(fixturePubkeys(5), includeDashPayKeys = true)
+            RegistrationKeys.buildRegistrationRows(classicalAnswer(), listOf(fixturePubkey(4)))
+        }
+        assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun `should refuse an empty own key set`() {
+        val failure = runCatching {
+            RegistrationKeys.buildRegistrationRows(emptyList(), listOf(fixturePubkey(0), fixturePubkey(1)))
+        }
+        assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun `should refuse own keys that already use a DashPay key id`() {
+        // Two own keys numbered 0 and 2: the pair would start at 2.
+        val own = listOf(classicalAnswer()[0], classicalAnswer()[2])
+        val failure = runCatching {
+            RegistrationKeys.buildRegistrationRows(own, listOf(fixturePubkey(4), fixturePubkey(5)))
         }
         assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
     }
@@ -85,7 +135,12 @@ class RegistrationKeysTest {
         val golden = javaClass.getResourceAsStream("/golden/registration_pubkeys_v2.bin")
             .use { requireNotNull(it) { "golden fixture resource missing" }.readBytes() }
 
-        val rows = RegistrationKeys.buildRegistrationRows(fixturePubkeys(6), includeDashPayKeys = true)
+        // The classical answer plus the DashPay pair at key ids 4 and 5: the
+        // six rows the fixture was recorded from.
+        val rows = RegistrationKeys.buildRegistrationRows(
+            classicalAnswer(),
+            listOf(fixturePubkey(4), fixturePubkey(5)),
+        )
         val encoded = IdentityPubkeyCodec.encode(rows)
 
         assertArrayEquals(

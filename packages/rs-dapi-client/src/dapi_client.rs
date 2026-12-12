@@ -32,6 +32,10 @@ pub(crate) const MIN_RATE_LIMIT_BAN_SECS: u64 = 1;
 /// an unreasonably long time.
 pub(crate) const MAX_RATE_LIMIT_BAN_SECS: u64 = 600;
 
+/// The INVALID_ARGUMENT message a request that lacks its version is refused with, without a
+/// node; rs-dapi refuses the requests it serves itself with the same words.
+const MISSING_REQUEST_VERSION: &str = "missing request version";
+
 /// General DAPI request error type.
 #[derive(Debug, thiserror::Error, Clone)]
 #[cfg_attr(feature = "mocks", derive(serde::Serialize, serde::Deserialize))]
@@ -337,7 +341,11 @@ mod tests {
         let client = DapiClient::new(AddressList::new(), RequestSettings::default());
         assert!(client.address_list().is_empty());
 
-        let request = dapi_grpc::platform::v0::GetIdentityRequest::default();
+        let request = dapi_grpc::platform::v0::GetIdentityRequest {
+            version: Some(dapi_grpc::platform::v0::get_identity_request::Version::V0(
+                Default::default(),
+            )),
+        };
         let err = client
             .execute(request, RequestSettings::default())
             .await
@@ -1135,9 +1143,15 @@ impl DapiRequestExecutor for DapiClient {
         R::Response: Mockable,
         TransportError: Mockable,
     {
-        // Every node refuses a proof of nothing, so it is refused here, without a node, the
-        // same way; see `TransportRequest::names_nothing`.
-        if let Some(refusal) = request.names_nothing() {
+        // Every node refuses a request that lacks its version, or asks a proof of nothing, so
+        // it is refused here, without a node; see `TransportRequest::lacks_version` and
+        // `TransportRequest::names_nothing`.
+        let refusal = if request.lacks_version() {
+            Some(MISSING_REQUEST_VERSION)
+        } else {
+            request.names_nothing()
+        };
+        if let Some(refusal) = refusal {
             return Err(ExecutionError {
                 possibly_accepted: false,
                 inner: DapiClientError::Transport(TransportError::Grpc(Status::invalid_argument(

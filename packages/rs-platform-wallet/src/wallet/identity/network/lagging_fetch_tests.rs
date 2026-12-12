@@ -26,7 +26,6 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use dash_sdk::platform::transition::update_identity_key_limits::raised_key_limits;
-use dash_sdk::platform::types::identity::PublicKeyHash;
 use dash_sdk::query_types::IdentityNonceFetcher;
 use dpp::address_funds::AddressWitness;
 use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
@@ -48,8 +47,11 @@ use key_wallet::bip32::ExtendedPrivKey;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
 
-use super::super::identity_handle::{derive_identity_auth_key_hash_from_master, MASTER_KEY_INDEX};
-use super::super::signing_key::tests::CapturingStore;
+use super::super::identity_handle::{
+    derive_ecdsa_identity_auth_keypair_from_master, MASTER_KEY_INDEX,
+};
+use super::super::master_key_lookup::test_support::expect_index_lookups;
+use super::super::signing_key::tests::{CapturingStore, MismatchedStoredKeys};
 use super::IdentityWallet;
 use crate::changeset::{
     ClientStartState, Merge, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
@@ -69,12 +71,22 @@ const BALANCE_AFTER: u64 = 9_000_000;
 const LANDED_AT: u64 = 100;
 
 fn key(id: u32, level: SecurityLevel) -> IdentityPublicKey {
+    // Key 0 is the MASTER key the seed derives at identity index 0, which a load by index
+    // finds the identity by; the others are placeholders.
+    let data = if id == MASTER_KEY_INDEX {
+        derive_ecdsa_identity_auth_keypair_from_master(&master(), Network::Testnet, 0, id)
+            .unwrap()
+            .public_key
+            .to_vec()
+    } else {
+        vec![id as u8 + 1; KeyType::ECDSA_SECP256K1.default_size()]
+    };
     IdentityPublicKeyV0 {
         id,
         purpose: Purpose::AUTHENTICATION,
         security_level: level,
         key_type: KeyType::ECDSA_SECP256K1,
-        data: vec![id as u8 + 1; KeyType::ECDSA_SECP256K1.default_size()].into(),
+        data: data.into(),
         ..Default::default()
     }
     .into()
@@ -110,14 +122,6 @@ fn identity_at_revision_2() -> Identity {
 
 fn master() -> ExtendedPrivKey {
     ExtendedPrivKey::new_master(Network::Testnet, &SEED).unwrap()
-}
-
-/// The unique-hash probe a load by index 0 sends.
-fn probe() -> PublicKeyHash {
-    PublicKeyHash(
-        derive_identity_auth_key_hash_from_master(&master(), Network::Testnet, 0, MASTER_KEY_INDEX)
-            .unwrap(),
-    )
 }
 
 /// A wallet from `SEED` holding the identity at revision 1 at index 0, as a
@@ -245,10 +249,14 @@ async fn sdk_answering(fetch: Fetch, answer: Identity) -> dash_sdk::Sdk {
     let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
     match fetch {
         Fetch::Load => {
-            sdk.mock()
-                .expect_fetch(probe(), Some(answer))
-                .await
-                .unwrap();
+            expect_index_lookups(
+                &mut sdk,
+                &SEED,
+                Network::Testnet,
+                0,
+                &[(KeyType::ECDSA_SECP256K1, answer)],
+            )
+            .await;
         }
         Fetch::Refresh => {
             sdk.mock()
@@ -264,7 +272,7 @@ async fn run_fetch(wallet: &IdentityWallet, fetch: Fetch) {
     match fetch {
         Fetch::Load => {
             wallet
-                .load_identity_by_index_from_master(0, &master())
+                .load_identity_by_index_from_seed(0, &SEED)
                 .await
                 .unwrap()
                 .unwrap();
@@ -617,6 +625,109 @@ async fn should_authorize_an_update_with_a_master_key_added_elsewhere() {
     assert_eq!(signed, signable_update(3, &[], &[1]));
 }
 
+/// One signature a [`PrivateKeySigner`] made: the key id, the bytes signed and
+/// the signature.
+type MadeSignature = (u32, Vec<u8>, Vec<u8>);
+
+/// Signs, through dpp, with the private keys it holds for the listed key ids,
+/// and records each signature with the bytes it signed.
+#[derive(Debug, Default)]
+struct PrivateKeySigner {
+    private_keys: Vec<(u32, [u8; 32])>,
+    signed: Mutex<Vec<MadeSignature>>,
+}
+
+#[async_trait]
+impl Signer<IdentityPublicKey> for PrivateKeySigner {
+    async fn sign(
+        &self,
+        key: &IdentityPublicKey,
+        data: &[u8],
+    ) -> Result<BinaryData, ProtocolError> {
+        let (_, private_key) = self
+            .private_keys
+            .iter()
+            .find(|(id, _)| *id == key.id())
+            .expect("asked only for a key it holds");
+        let signature = key.sign_with_private_key(private_key, data, Network::Testnet)?;
+        self.signed
+            .lock()
+            .unwrap()
+            .push((key.id(), data.to_vec(), signature.to_vec()));
+        Ok(signature)
+    }
+
+    async fn sign_create_witness(
+        &self,
+        _: &IdentityPublicKey,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        panic!("an identity update creates no witness")
+    }
+
+    fn can_sign_with(&self, key: &IdentityPublicKey) -> bool {
+        self.private_keys.iter().any(|(id, _)| *id == key.id())
+    }
+}
+
+/// The identity replaced its ECDSA MASTER key 0 with an ML_DSA_65 MASTER key
+/// 4 and disabled key 0; the signer still holds both. The next update is
+/// authorized with the ML_DSA_65 key, not the disabled one, and its
+/// signature is an ML-DSA-65 signature over the update's signable bytes
+/// that verifies against key 4.
+#[tokio::test]
+async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced_ecdsa() {
+    use dpp::util::ml_dsa_65;
+
+    let ml_dsa_seed = [0x44u8; 32];
+    let ml_dsa_master: IdentityPublicKey = IdentityPublicKeyV0 {
+        id: 4,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::MASTER,
+        key_type: KeyType::ML_DSA_65,
+        data: ml_dsa_65::public_key_from_seed(&ml_dsa_seed).into(),
+        ..Default::default()
+    }
+    .into();
+    let mut chain = identity_at_revision_1();
+    let mut old_master = chain.public_keys()[&0].clone();
+    old_master.set_disabled_at(1_700_000_000_000);
+    chain.add_public_key(old_master);
+    chain.add_public_key(ml_dsa_master.clone());
+    chain.set_revision(2);
+    let wallet = wallet_on(sdk_for_update(Some(chain), true).await).await;
+    let wallet = wallet.identity();
+
+    let signer = PrivateKeySigner {
+        // Key 0's private key is no longer the key's concern: it is disabled.
+        private_keys: vec![(0, [0x11; 32]), (4, ml_dsa_seed)],
+        ..Default::default()
+    };
+    let error = wallet
+        .update_identity_with_external_signer(
+            &Identifier::default(),
+            vec![],
+            vec![1],
+            &signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, PlatformWalletError::InvalidIdentityData(text)
+            if text.starts_with("Failed to broadcast identity update")),
+        "{error:?}"
+    );
+
+    let signed = signer.signed.lock().unwrap().clone();
+    let (signing_key, signed_bytes, signature) = signed.last().expect("the update was signed");
+    assert_eq!(*signing_key, 4);
+    assert_eq!(*signed_bytes, signable_update(3, &[], &[1]));
+    assert_eq!(signature.len(), ml_dsa_65::SIGNATURE_SIZE);
+    ml_dsa_65::verify_data_signature(signed_bytes, signature, ml_dsa_master.data().as_slice())
+        .expect("expected the update's signature to verify against the ML_DSA_65 master key");
+}
+
 /// The cache already holds an update at revision 2 and the node answering
 /// the refresh lags at revision 1: the fetch takes nothing back, and the next
 /// update is built at the cache's revision + 1, which is the chain's.
@@ -832,4 +943,100 @@ async fn assert_persisted_refresh_after_update(landed: bool) {
         assert!(!keys.contains_key(&(id, 2)));
         assert_eq!(held.public_keys(), chain.public_keys());
     }
+}
+
+/// The stored private key of the first MASTER key is not that key's: the update passes
+/// over it and is signed with the next MASTER key, then sent once. The broadcast is the
+/// only thing the update sends, and it is reached after the second key signed.
+#[tokio::test]
+async fn should_send_an_update_once_signed_with_the_next_master_key() {
+    let mut chain = identity_at_revision_1();
+    chain.add_public_key(key(4, SecurityLevel::MASTER));
+    let wallet = wallet_on(sdk_for_update(Some(chain), true).await).await;
+    let signer = MismatchedStoredKeys::new(&[0]);
+
+    let error = wallet
+        .identity()
+        .update_identity_with_external_signer(
+            &Identifier::default(),
+            vec![],
+            vec![1],
+            &signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(signer.asked(), vec![0, 4]);
+    assert!(
+        matches!(&error, PlatformWalletError::InvalidIdentityData(text)
+            if text.starts_with("Failed to broadcast identity update")),
+        "{error:?}"
+    );
+}
+
+/// An update also signs with each key it adds. When the signer reports an added key
+/// unavailable, the update ends there: no MASTER key is passed over for it, none is asked
+/// to sign, and nothing is sent.
+#[tokio::test]
+async fn should_end_an_update_when_a_key_it_adds_is_unavailable() {
+    let mut chain = identity_at_revision_1();
+    chain.add_public_key(key(4, SecurityLevel::MASTER));
+    let wallet = wallet_on(sdk_for_update(Some(chain), true).await).await;
+    let signer = MismatchedStoredKeys::new(&[3]);
+
+    let error = wallet
+        .identity()
+        .update_identity_with_external_signer(
+            &Identifier::default(),
+            vec![key(3, SecurityLevel::HIGH)],
+            vec![],
+            &signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(signer.asked(), vec![3]);
+    assert_key_unavailable(&error, 3);
+}
+
+/// When the signer reports every MASTER key unavailable, the update ends in its report
+/// about the last one, typed so that the host reads it as key unavailable (FFI code 31),
+/// and nothing is sent.
+#[tokio::test]
+async fn should_end_an_update_key_unavailable_when_no_master_key_signs() {
+    let mut chain = identity_at_revision_1();
+    chain.add_public_key(key(4, SecurityLevel::MASTER));
+    let wallet = wallet_on(sdk_for_update(Some(chain), true).await).await;
+    let signer = MismatchedStoredKeys::new(&[0, 4]);
+
+    let error = wallet
+        .identity()
+        .update_identity_with_external_signer(
+            &Identifier::default(),
+            vec![],
+            vec![1],
+            &signer,
+            None,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(signer.asked(), vec![0, 4]);
+    assert_key_unavailable(&error, 4);
+}
+
+/// Asserts `error` is the signer's own key-unavailable report about `key_id`, in the typed
+/// form the FFI boundary maps to code 31.
+fn assert_key_unavailable(error: &PlatformWalletError, key_id: u32) {
+    assert!(
+        matches!(
+            error,
+            PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(text)))
+                if text.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
+                    && text.contains(&format!("is not key {key_id}'s"))
+        ),
+        "{error:?}"
+    );
 }

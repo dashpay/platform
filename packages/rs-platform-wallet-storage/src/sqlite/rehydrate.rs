@@ -11,7 +11,7 @@ use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use platform_wallet::changeset::provider_key_account::{
     rebuild_provider_key_account, ProviderAccountRebuildError,
@@ -24,7 +24,7 @@ use crate::sqlite::provider_accounts::{insert_platform_node_pool_entry, Platform
 
 use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::accounts::{self, AccountManifest};
-use crate::sqlite::schema::core_pool::{self, OwningAccount};
+use crate::sqlite::schema::core_pool::{self, OwningAccount, StaleContactAddresses};
 use crate::WalletStorageError;
 
 /// Build a [`Wallet`] that will be provided to the platform-wallet during rehydration.
@@ -159,9 +159,6 @@ pub(crate) fn restore_provider_platform_node_pool(
             .map_err(|error| match error {
                 PlatformNodePoolError::NoManagedAccount => {
                     WalletStorageError::blob_decode("provider platform account is not managed")
-                }
-                PlatformNodePoolError::InvalidAccountPath { source } => {
-                    WalletStorageError::AccountRecordInvalid { e: source }
                 }
                 PlatformNodePoolError::MissingHardenedPool => WalletStorageError::blob_decode(
                     "provider platform account has no AbsentHardened pool",
@@ -310,6 +307,30 @@ pub fn apply_persisted_core_state(
     used_pool_addresses: &std::collections::HashMap<key_wallet::Address, Option<OwningAccount>>,
     ctx: &LoadCtx,
 ) -> Result<(), WalletStorageError> {
+    apply_persisted_core_state_with_stale_contacts(
+        wallet_info,
+        manifest,
+        core,
+        utxo_accounts,
+        used_pool_addresses,
+        &StaleContactAddresses::new(),
+        ctx,
+    )
+}
+
+/// [`apply_persisted_core_state`] for a wallet with stale external contact
+/// addresses: their coins and used marks go through the bounded funds-account
+/// search, and a coin no funds account reaches is withheld from the balance
+/// instead of falling back.
+pub(crate) fn apply_persisted_core_state_with_stale_contacts(
+    wallet_info: &mut ManagedWalletInfo,
+    manifest: &[AccountRegistrationEntry],
+    core: &CoreChangeSet,
+    utxo_accounts: &std::collections::HashMap<dashcore::OutPoint, OwningAccount>,
+    used_pool_addresses: &std::collections::HashMap<key_wallet::Address, Option<OwningAccount>>,
+    stale: &StaleContactAddresses,
+    ctx: &LoadCtx,
+) -> Result<(), WalletStorageError> {
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
     // Captured before the mutable account borrow below so it can flow into
@@ -366,11 +387,19 @@ pub fn apply_persisted_core_state(
     // rather than silently reconstructing a zero balance.
     let spent_outpoints: std::collections::HashSet<dashcore::OutPoint> =
         core.spent_utxos.iter().map(|u| u.outpoint).collect();
-    let unspent: Vec<&key_wallet::Utxo> = core
+    let mut unspent: Vec<&key_wallet::Utxo> = core
         .new_utxos
         .iter()
         .filter(|u| !spent_outpoints.contains(&u.outpoint))
         .collect();
+    let mut withheld: BTreeMap<AccountType, usize> = BTreeMap::new();
+    let mut withhold = |utxo: &key_wallet::Utxo| match stale.get(&utxo.address) {
+        Some(contact) => {
+            *withheld.entry(*contact).or_default() += 1;
+            false
+        }
+        None => true,
+    };
 
     let account_keys: Vec<OwningAccount> = wallet_info
         .accounts
@@ -431,6 +460,10 @@ pub fn apply_persisted_core_state(
     }
 
     let mut funding = wallet_info.accounts.all_funding_accounts_mut();
+    if funding.is_empty() {
+        // No funds account can claim a stale contact coin.
+        unspent.retain(|utxo| withhold(utxo));
+    }
     if !unspent.is_empty() && funding.is_empty() {
         return Err(WalletStorageError::MissingAccount { wallet_id });
     }
@@ -572,6 +605,7 @@ pub fn apply_persisted_core_state(
                 )?;
             }
         }
+        unmatched.retain(|utxo| withhold(utxo));
         if !unmatched.is_empty() {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
@@ -585,10 +619,9 @@ pub fn apply_persisted_core_state(
         // except used addresses already restored in a non-funding pool.
         let unresolved = outside_funds_pools(
             wallet_info,
-            (unmatched.iter().map(|u| &u.address)).chain(
-                used.iter()
-                    .filter(|addr| !non_funding_used.contains_key(*addr)),
-            ),
+            (unmatched.iter().map(|u| &u.address)).chain(used.iter().filter(|addr| {
+                !non_funding_used.contains_key(*addr) && !stale.contains_key(*addr)
+            })),
         )
         .len();
         let mut funding = wallet_info.accounts.all_funding_accounts_mut();
@@ -620,6 +653,20 @@ pub fn apply_persisted_core_state(
                  xpub within its reach; they re-warm on the next full sync",
             );
         }
+    }
+
+    for (contact, affected) in withheld {
+        ctx.note_degraded(
+            LoadSite::StaleContactUtxo,
+            SiteCoords {
+                wallet_id: Some(wallet_id),
+                account_type: &contact,
+                contact: contact_log_id(&wallet_id, &contact),
+                affected,
+                detail: None,
+            },
+            "unspent outputs on stale external contact addresses that no funds account derives",
+        );
     }
 
     // Replay persisted InstantSend locks AFTER the UTXO restore: this marks the
@@ -1439,6 +1486,7 @@ fn ensure_derived(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::address_pool::MAX_GAP_LIMIT;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 
@@ -1788,14 +1836,14 @@ mod tests {
         let bip44_type = wallet_info
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .unwrap()
             .managed_account_type()
             .to_account_type();
         let coinjoin_type = wallet_info
             .accounts
             .coinjoin_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .unwrap()
             .managed_account_type()
             .to_account_type();
@@ -1849,13 +1897,19 @@ mod tests {
                 wallet_info
                     .accounts
                     .standard_bip44_accounts
-                    .get(&0)
+                    .get(&ChildIndex::ZERO)
                     .unwrap(),
             ),
         );
         utxo_accounts.insert(
             coinjoin_op,
-            owning_account_of(wallet_info.accounts.coinjoin_accounts.get(&0).unwrap()),
+            owning_account_of(
+                wallet_info
+                    .accounts
+                    .coinjoin_accounts
+                    .get(&ChildIndex::ZERO)
+                    .unwrap(),
+            ),
         );
 
         let core = platform_wallet::changeset::CoreChangeSet {
@@ -1878,9 +1932,13 @@ mod tests {
         let bip44 = wallet_info
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .unwrap();
-        let coinjoin = wallet_info.accounts.coinjoin_accounts.get(&0).unwrap();
+        let coinjoin = wallet_info
+            .accounts
+            .coinjoin_accounts
+            .get(&ChildIndex::ZERO)
+            .unwrap();
 
         assert!(
             bip44.utxos.contains_key(&bip44_op),
@@ -1943,7 +2001,7 @@ mod tests {
         let coinjoin_type = wallet_info
             .accounts
             .coinjoin_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .unwrap()
             .managed_account_type()
             .to_account_type();
@@ -1971,7 +2029,11 @@ mod tests {
         used.insert(
             coinjoin_used.clone(),
             Some(owning_account_of(
-                wallet_info.accounts.coinjoin_accounts.get(&0).unwrap(),
+                wallet_info
+                    .accounts
+                    .coinjoin_accounts
+                    .get(&ChildIndex::ZERO)
+                    .unwrap(),
             )),
         );
 
@@ -1991,7 +2053,11 @@ mod tests {
         )
         .unwrap();
 
-        let coinjoin = wallet_info.accounts.coinjoin_accounts.get(&0).unwrap();
+        let coinjoin = wallet_info
+            .accounts
+            .coinjoin_accounts
+            .get(&ChildIndex::ZERO)
+            .unwrap();
         let cj_external = coinjoin
             .managed_account_type()
             .address_pools()
@@ -2010,7 +2076,7 @@ mod tests {
         let bip44 = wallet_info
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .unwrap();
         for pool in bip44.managed_account_type().address_pools() {
             assert!(
@@ -2090,7 +2156,9 @@ mod tests {
     fn should_report_a_missing_owner_even_when_a_provider_pool_holds_the_used_address() {
         assert_provider_used_address_restored(
             true,
-            Some(owning_account_for(&AccountType::CoinJoin { index: 9 })),
+            Some(owning_account_for(&AccountType::CoinJoin {
+                index: ChildIndex::new_const(9),
+            })),
         );
     }
 
@@ -2458,7 +2526,7 @@ mod tests {
 
         // CoinJoin-only wallet: no BIP44, one CoinJoin account at index 0.
         let mut cj_set = BTreeSet::new();
-        cj_set.insert(0u32);
+        cj_set.insert(ChildIndex::ZERO);
         let opts = WalletAccountCreationOptions::SpecificAccounts(
             BTreeSet::new(),
             BTreeSet::new(),
@@ -3576,7 +3644,7 @@ mod tests {
         let bip44_type = wallet_info
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .unwrap()
             .managed_account_type()
             .to_account_type();
@@ -3652,7 +3720,7 @@ mod tests {
         let restored = wallet_info
             .accounts
             .standard_bip44_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .and_then(|a| a.utxos.get(&outpoint))
             .expect("the restored UTXO must be present on the BIP44 account");
         assert!(
@@ -3665,6 +3733,7 @@ mod tests {
         use super::*;
         use dashcore::blockdata::transaction::txout::TxOut;
         use dashcore::{BlockHash, OutPoint, Transaction, TxIn, Txid};
+        use key_wallet::bip32::ChildIndex;
         use key_wallet::managed_account::address_pool::AddressPool;
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
         use key_wallet::transaction_checking::{
@@ -3678,12 +3747,14 @@ mod tests {
         const HEIGHT: u32 = 1_000;
 
         fn cj() -> AccountType {
-            AccountType::CoinJoin { index: 0 }
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO,
+            }
         }
 
         fn bip44() -> AccountType {
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
             }
         }
@@ -3692,9 +3763,9 @@ mod tests {
         /// registration window (0..=99) only, as a reloaded store's rows do.
         fn fixture(seed: u8) -> (Wallet, Vec<AccountRegistrationEntry>) {
             let opts = WalletAccountCreationOptions::SpecificAccounts(
-                BTreeSet::from([0]),
+                BTreeSet::from([ChildIndex::ZERO]),
                 BTreeSet::new(),
-                BTreeSet::from([0]),
+                BTreeSet::from([ChildIndex::ZERO]),
                 BTreeSet::new(),
                 BTreeSet::new(),
                 None,
@@ -4071,7 +4142,7 @@ mod tests {
         fn a_coin_on_a_contacts_address_stays_out_of_the_funds_accounts() {
             let (mut wallet, _) = fixture(29);
             let contact = AccountType::DashpayExternalAccount {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [0xaa; 32],
                 friend_identity_id: [0xbb; 32],
             };
@@ -4265,7 +4336,7 @@ mod tests {
         fn unrefillable_contact_fixture() -> (Wallet, Vec<AccountRegistrationEntry>, Utxo) {
             let (mut wallet, _) = fixture(36);
             let contact = AccountType::DashpayExternalAccount {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [0xaa; 32],
                 friend_identity_id: [0xbb; 32],
             };
@@ -4614,12 +4685,12 @@ mod tests {
             let (mut wallet, _) = fixture(seed);
             let (us, them) = ([0xaa; 32], [0xbb; 32]);
             let receiving = AccountType::DashpayReceivingFunds {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: us,
                 friend_identity_id: them,
             };
             let reverse = AccountType::DashpayExternalAccount {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: them,
                 friend_identity_id: us,
             };
@@ -4637,7 +4708,7 @@ mod tests {
         fn should_skip_discovery_for_a_used_contact_with_an_unrelated_receiving_account() {
             let (mut wallet, _) = fixture(59);
             let receiving = AccountType::DashpayReceivingFunds {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [0xaa; 32],
                 friend_identity_id: [0xcc; 32],
             };
@@ -4712,7 +4783,7 @@ mod tests {
         fn should_restore_a_deeper_coin_with_shared_keys_and_unrelated_contact_ids() {
             let (mut wallet, manifest, receiving, _, shared) = befriended_both_ways(58);
             let reverse = AccountType::DashpayExternalAccount {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [0xcc; 32],
                 friend_identity_id: [0xdd; 32],
             };
@@ -4884,7 +4955,7 @@ mod tests {
 
         fn contact() -> AccountType {
             AccountType::DashpayExternalAccount {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [0xaa; 32],
                 friend_identity_id: [0xbb; 32],
             }

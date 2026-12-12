@@ -28,7 +28,7 @@
 //!
 //! Per-call, never resident. The contact-crypto provider is built for exactly
 //! this call and dropped after — the same contract the drain already uses. The
-//! master xpriv is not even that: the caller hands over a [`ScanKeyResolver`]
+//! wallet seed is not even that: the caller hands over a [`ScanKeyResolver`]
 //! and this module invokes it only on the branch that scans, so a launch with
 //! nothing to discover never touches the Keychain at all, and what is resolved
 //! is erased when its guard drops rather than on the paths that happen to
@@ -42,7 +42,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
-use key_wallet::bip32::ExtendedPrivKey;
+use zeroize::Zeroizing;
 
 use crate::changeset::PlatformWalletPersistence;
 use crate::error::PlatformWalletError;
@@ -87,7 +87,10 @@ async fn within_budget<F: std::future::Future>(deadline: Instant, future: F) -> 
     tokio::time::timeout(remaining, future).await.ok()
 }
 
-/// Produces the master xpriv an identity scan needs, on demand.
+/// Produces the BIP39 seed an identity scan needs, on demand: the scan probes
+/// with the ECDSA master key built from it, and derives the found keys'
+/// breadcrumb candidates by key type, the keys of the hardened tree and the
+/// P-384 tree from the seed those trees start at.
 ///
 /// **Lazy is the point.** Which branches scan is this module's decision — a
 /// wallet with an identity on file does not — and a caller that resolves up
@@ -102,7 +105,7 @@ async fn within_budget<F: std::future::Future>(deadline: Instant, future: F) -> 
 /// `None` means the wallet holds resident keys and discovery derives
 /// in-process. An `Err` is classified by [`ScanKeyError`] rather than assumed.
 pub type ScanKeyResolver<'a> =
-    &'a (dyn Fn() -> Result<ExtendedPrivKey, ScanKeyError> + Send + Sync);
+    &'a (dyn Fn() -> Result<Zeroizing<[u8; 64]>, ScanKeyError> + Send + Sync);
 
 /// Why a [`ScanKeyResolver`] could not produce a key — and, the part that
 /// matters, whether asking again could ever change the answer.
@@ -117,8 +120,8 @@ pub enum ScanKeyError {
     /// retryable, and the next launch may well succeed.
     Unavailable(String),
     /// The key material itself is wrong: a mnemonic that is not valid BIP-39,
-    /// bytes that are not UTF-8, a master key that cannot be built from the
-    /// seed. Reported as terminal — no number of retries edits what is stored.
+    /// bytes that are not UTF-8. Reported as terminal — no number of retries
+    /// edits what is stored.
     Invalid(String),
 }
 
@@ -128,17 +131,6 @@ impl std::fmt::Display for ScanKeyError {
             Self::Unavailable(detail) => write!(f, "scan key unavailable: {detail}"),
             Self::Invalid(detail) => write!(f, "scan key invalid: {detail}"),
         }
-    }
-}
-
-/// Owns a resolved master xpriv whose secret key zeroizes on drop.
-struct ScanKeyGuard(ExtendedPrivKey);
-
-impl std::ops::Deref for ScanKeyGuard {
-    type Target = ExtendedPrivKey;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0
     }
 }
 
@@ -825,10 +817,11 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
         // holds no private key would fail locally and be classified terminal,
         // telling the client to stop trying over a condition that clears
         // itself on the next unlock.
-        let master = match scan_key {
+        // The seed is wiped when it drops, on every path out of this call.
+        let seed = match scan_key {
             None => None,
             Some(resolve) => match resolve() {
-                Ok(master) => Some(ScanKeyGuard(master)),
+                Ok(seed) => Some(seed),
                 // Retryable: the key is there, this moment was wrong.
                 Err(e @ ScanKeyError::Unavailable(_)) => {
                     tracing::warn!(
@@ -863,7 +856,7 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
             // steps have — otherwise one attempt can outlast the whole budget
             // this call promises.
             let attempt_future = async {
-                match master.as_ref() {
+                match seed.as_ref() {
                     // `Some(deadline)` bounds the DPNS enrichment tail only,
                     // never the scan. The outer `within_budget` below still
                     // owns the scan's ceiling; what this adds is a way for
@@ -873,9 +866,9 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
                     // arrives here as a scan that recorded nothing, sending
                     // `record_identity_scan_cut_off` to overwrite it and set a
                     // sticky `unlocated_gap`.
-                    Some(master) => {
+                    Some(seed) => {
                         identity_wallet
-                            .discover_from_master_until(opts, master, Some(deadline))
+                            .discover_from_seed_until(opts, seed, Some(deadline))
                             .await
                     }
                     None => identity_wallet.discover_until(opts, Some(deadline)).await,
@@ -890,7 +883,7 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
                 // budget-expiry path hides a second identity in its own right
                 // — it consults local state, finds the sighting that was
                 // persisted before cancellation, and records a warm launch.
-                self.record_identity_scan_cut_off(wallet_id).await;
+                self.record_identity_scan_cut_off(identity_wallet).await;
                 // Sightings persist incrementally, so an abandoned scan may
                 // still have folded an identity in before it was cut off.
                 if let Some(known) = self.local_identity_id(wallet_id).await {
@@ -997,34 +990,26 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
     /// needed separately because a scan dropped mid-await never reaches its own
     /// bookkeeping. This is the verdict least affordable to lose — the one that
     /// re-opens the identity question on the next launch.
-    async fn record_identity_scan_cut_off(&self, wallet_id: &WalletId) {
+    ///
+    /// Published through the scan's own writer
+    /// (`IdentityWallet::publish_scan_verdict`), so it is recorded and stored
+    /// for the wallet the scan ran for and for no wallet re-created under its
+    /// id, as a verdict a scan publishes for itself is. A failed store is
+    /// logged there and swallowed: an abandoned scan must not turn a shutdown
+    /// into an error.
+    async fn record_identity_scan_cut_off(
+        &self,
+        identity_wallet: &crate::wallet::identity::IdentityWallet,
+    ) {
         // Coverage of nothing: the scan was dropped mid-await, so it answered
         // no index and may not clear one an earlier scan left open.
-        let recorded = {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(wallet_id) {
-                Some(info) => info.identity_manager.record_identity_scan(
-                    *wallet_id,
-                    crate::changeset::IdentityScanStateEntry::incomplete(0, 0, Vec::new()),
-                ),
-                None => return,
-            }
-        };
-        let changeset = crate::changeset::PlatformWalletChangeSet {
-            identity_scan_state: Some(recorded),
-            ..Default::default()
-        };
-        // Single attempt, not retried — the outcome is logged and swallowed
-        // either way: an abandoned scan must not turn a shutdown into an error.
-        if let Err(e) = self.persister.store(*wallet_id, changeset) {
-            tracing::warn!(
-                wallet_id = %hex::encode(wallet_id),
-                transient = e.is_transient(),
-                error = %e,
-                "abandoned scan's verdict could not be persisted; the next launch will take \
-                 the warm shortcut over an identity set nothing proved complete"
-            );
-        }
+        identity_wallet
+            .publish_scan_verdict(crate::changeset::IdentityScanStateEntry::incomplete(
+                0,
+                0,
+                Vec::new(),
+            ))
+            .await;
     }
 }
 

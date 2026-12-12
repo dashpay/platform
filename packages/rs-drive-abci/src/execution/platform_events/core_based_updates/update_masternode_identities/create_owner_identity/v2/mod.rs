@@ -1,4 +1,5 @@
 use crate::error::Error;
+use crate::platform_types::masternode::payout_address::payout_hash;
 use crate::platform_types::platform::Platform;
 use crate::rpc::core::CoreRPCLike;
 use dpp::dashcore::{PubkeyHash, ScriptBuf};
@@ -70,21 +71,27 @@ where
 ///
 /// The stored masternode list does not keep payout lists, so this is only meaningful for a
 /// masternode as Core reported it, never for one read from the stored list.
+///
+/// Inert for every protocol version selecting this generation: it reads the 20 bytes of each
+/// address, which are what Core's RPC client gave here before it gave the address, and Core
+/// prints an address with every entry of a payout list. An entry without one has no TRANSFER
+/// authority.
 fn effective_payout_address(state: &DMNState) -> Option<[u8; 20]> {
-    match (state.payout_address, state.payouts.as_deref()) {
+    match (
+        payout_hash(state.payout_address.as_ref()),
+        state.payouts.as_deref(),
+    ) {
         (Some(payout_address), _) => Some(payout_address),
-        (None, Some([payout]))
-            if payout.script
-                == ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(payout.address)) =>
-        {
-            Some(payout.address)
-        }
+        (None, Some([payout])) => payout_hash(payout.address.as_ref()).filter(|address| {
+            payout.script == ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(*address))
+        }),
         _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform::Platform;
     use crate::rpc::core::MockCoreRPCLike;
     use dpp::dashcore::hashes::Hash;
@@ -126,7 +133,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address,
                 voting_address: [0x23; 20],
-                payout_address,
+                payout_address: payout_address.map(stored_payout_address),
                 payouts,
                 pub_key_operator: vec![0x26; 48],
                 operator_payout_address: None,
@@ -142,7 +149,7 @@ mod tests {
 
     fn p2pkh_payout(key_hash: [u8; 20], reward: u16) -> DMNPayout {
         DMNPayout {
-            address: key_hash,
+            address: Some(stored_payout_address(key_hash)),
             script: ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(key_hash)),
             reward,
         }
@@ -163,7 +170,7 @@ mod tests {
                     Some(OWNER_ADDRESS),
                     None,
                     Some(vec![DMNPayout {
-                        address: PAYOUT_ADDRESS,
+                        address: Some(stored_payout_address(PAYOUT_ADDRESS)),
                         script,
                         reward: 10000,
                     }]),

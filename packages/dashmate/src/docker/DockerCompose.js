@@ -286,9 +286,19 @@ export default class DockerCompose {
   async stop(config, options = {}) {
     await this.throwErrorIfNotInstalled();
 
+    const { beforeStop, ...composeOptions } = options;
+    beforeStop?.();
+
     try {
-      await this.#removeDisabledTor(config, options);
-      await dockerCompose.stop(this.#createOptions(config, options));
+      await this.#removeDisabledTor(config, composeOptions);
+    } catch (e) {
+      throw new DockerComposeError(e);
+    }
+
+    beforeStop?.();
+
+    try {
+      await dockerCompose.stop(this.#createOptions(config, composeOptions));
     } catch (e) {
       throw new DockerComposeError(e);
     }
@@ -367,7 +377,7 @@ export default class DockerCompose {
    *
    * @param {Config} config
    * @param {string} serviceName
-   * @param {string} command
+   * @param {string|string[]} command
    * @param {string[]} [commandOptions]
    * @return {Promise<object>}
    */
@@ -396,6 +406,28 @@ export default class DockerCompose {
     }
 
     return commandOutput;
+  }
+
+  /**
+   * Read the replica counts from the same active Compose model used by up.
+   *
+   * @param {Config} config
+   * @return {Promise<Object<string, number>>}
+   */
+  async getServiceReplicas(config) {
+    await this.throwErrorIfNotInstalled();
+
+    let services;
+    try {
+      const { data } = await dockerCompose.config(this.#createOptions(config));
+      ({ services } = data.config);
+    } catch (e) {
+      throw new DockerComposeError(e);
+    }
+
+    return Object.fromEntries(Object.entries(services).map(([name, service]) => [
+      name, service.scale ?? service.deploy?.replicas ?? 1,
+    ]));
   }
 
   /**

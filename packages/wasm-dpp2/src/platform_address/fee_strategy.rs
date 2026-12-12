@@ -1,5 +1,6 @@
 use crate::error::{WasmDppError, WasmDppResult};
 use crate::impl_wasm_type_info;
+use crate::serialization::conversions::from_object;
 use crate::utils::{IntoWasm, try_from_options_optional_with, try_to_array};
 use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep};
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,9 @@ const FEE_STRATEGY_STEP_TS_TYPES: &str = r#"
  * Fee strategy step in Object form (output of a transition's `toObject()`).
  *
  * Discriminated by `type`: "deductFromInput" reduces an input's contribution
- * by the fee, "reduceOutput" reduces an output's amount by the fee. The
+ * by the fee, "reduceOutput" reduces an output's amount by the fee. The index
+ * counts the inputs or outputs in `PlatformAddress` order (their sorted,
+ * canonical order), not in the order of the array a caller passed. The
  * `index` selects the input/output position.
  */
 export type FeeStrategyStepObject =
@@ -47,7 +50,9 @@ pub struct FeeStrategyStepWasm(AddressFundsFeeStrategyStep);
 impl FeeStrategyStepWasm {
     /// Creates a step that deducts the fee from the input at the given index.
     ///
-    /// The input must have remaining balance after its contribution to outputs.
+    /// The input must have remaining balance after its contribution to outputs. The index
+    /// counts the inputs in `PlatformAddress` order (their sorted, canonical order), not in the
+    /// order of the array the caller passed.
     ///
     /// @param index - The index of the input address to deduct fee from
     #[wasm_bindgen(js_name = "deductFromInput")]
@@ -57,7 +62,9 @@ impl FeeStrategyStepWasm {
 
     /// Creates a step that reduces the output at the given index by the fee amount.
     ///
-    /// The output amount will be reduced to cover the fee.
+    /// The output amount will be reduced to cover the fee. The index counts the outputs in
+    /// `PlatformAddress` order (their sorted, canonical order), not in the order of the array
+    /// the caller passed.
     ///
     /// @param index - The index of the output address to reduce
     #[wasm_bindgen(js_name = "reduceOutput")]
@@ -120,7 +127,8 @@ pub fn fee_strategy_from_steps_or_default(
         .unwrap_or_else(default_fee_strategy)
 }
 
-/// Extract an optional Vec<FeeStrategyStepWasm> from a JS options object property.
+/// Extract an optional Vec<FeeStrategyStepWasm> from a JS options object property: each step a
+/// `FeeStrategyStep` instance or its plain object form (`{ $type, index }`).
 ///
 /// Returns None if the property is undefined or null.
 pub fn fee_strategy_from_js_options(
@@ -133,14 +141,17 @@ pub fn fee_strategy_from_js_options(
             .iter()
             .enumerate()
             .map(|(i, item)| {
-                item.to_wasm::<FeeStrategyStepWasm>("FeeStrategyStep")
-                    .map(|r| (*r).clone())
-                    .map_err(|_| {
-                        WasmDppError::invalid_argument(format!(
-                            "{}[{}] is not a FeeStrategyStep",
-                            field_name, i
-                        ))
-                    })
+                if let Ok(step) = item.to_wasm::<FeeStrategyStepWasm>("FeeStrategyStep") {
+                    return Ok((*step).clone());
+                }
+                // The decoder the SDK always used for plain steps, which takes the index as a
+                // number or a bigint and leaves its range to dpp.
+                from_object::<FeeStrategyStepWasm>(item).map_err(|e| {
+                    WasmDppError::invalid_argument(format!(
+                        "{}[{}] is not a FeeStrategyStep or its object form: {}",
+                        field_name, i, e
+                    ))
+                })
             })
             .collect()
     })

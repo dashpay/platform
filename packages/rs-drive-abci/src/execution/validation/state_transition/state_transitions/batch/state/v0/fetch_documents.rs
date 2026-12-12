@@ -500,7 +500,9 @@ impl BilledLookupKey {
 /// property carrying the reference, which the key names by its path) and
 /// `"$ownerId"` the writer, and bills it as the double SHA-256 it is
 /// (`ValidationOperation::DoubleSha256`, by the blocks it hashes). `None`, with
-/// nothing hashed or billed, when the preimage cannot be assembled.
+/// nothing hashed or billed, when the preimage cannot be assembled. A key no
+/// generation can evaluate, one reading the actor, is an internal error
+/// ([`LookupHashKey::ensure_evaluable`]), not a key that finds nothing.
 pub(crate) fn hash_lookup_key(
     key: &LookupHashKey,
     declaring_document_type: DocumentTypeRef,
@@ -508,17 +510,18 @@ pub(crate) fn hash_lookup_key(
     writer_id: Identifier,
     document_data: &BTreeMap<String, Value>,
     execution_context: &mut StateTransitionExecutionContext,
-) -> Option<BilledLookupKey> {
-    let (digest, blocks) = key
-        .key_value(
-            declaring_document_type,
-            reference_id,
-            writer_id,
-            document_data,
-        )
-        .ok()?;
+) -> Result<Option<BilledLookupKey>, Error> {
+    key.ensure_evaluable().map_err(Error::Protocol)?;
+    let Ok((digest, blocks)) = key.key_value(
+        declaring_document_type,
+        reference_id,
+        writer_id,
+        document_data,
+    ) else {
+        return Ok(None);
+    };
     execution_context.add_operation(ValidationOperation::DoubleSha256(blocks));
-    Some(BilledLookupKey(digest))
+    Ok(Some(BilledLookupKey(digest)))
 }
 
 /// The document a `refersTo` lookup resolves to for one value: the one the
@@ -577,25 +580,28 @@ pub(crate) fn fetch_document_through_lookup(
         Value::Identifier(id) => Some(Identifier::from(*id)),
         _ => None,
     };
-    let billed_key = billed_key.or_else(|| {
-        lookup.hash_key().and_then(|(_, key)| {
-            hash_lookup_key(
-                key,
-                declaring_document_type,
-                reference_id,
-                owner_id,
-                document_data,
-                execution_context,
-            )
-        })
-    });
+    let billed_key = match (billed_key, lookup.hash_key()) {
+        (Some(billed_key), _) => Some(billed_key),
+        (None, Some((_, key))) => hash_lookup_key(
+            key,
+            declaring_document_type,
+            reference_id,
+            owner_id,
+            document_data,
+            execution_context,
+        )?,
+        (None, None) => None,
+    };
     let computed_key = billed_key.map(|key| Value::Bytes32(key.digest()));
-    let Some(key_values) = lookup.key_values(
-        reference_value,
-        document_data,
-        owner_id,
-        computed_key.as_ref(),
-    ) else {
+    let Some(key_values) = lookup
+        .key_values(
+            reference_value,
+            document_data,
+            owner_id,
+            computed_key.as_ref(),
+        )
+        .map_err(Error::Protocol)?
+    else {
         return Ok(None);
     };
     // A key part no index entry can hold finds no document. Serializing it is

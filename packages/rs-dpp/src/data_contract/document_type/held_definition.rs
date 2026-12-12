@@ -80,7 +80,7 @@ pub(in crate::data_contract::document_type) fn record_definitions_written_back()
 /// [`DocumentTypeDefinition::to_schema`] writes, without holding the schema to the depth a
 /// protocol version registers, which a held definition was held to when it was built. A
 /// definition writes unless it nests deeper than one decodes, which no held definition does:
-/// each was decoded, read from a schema, or written back once when its document type was
+/// each was decoded, read from a schema, or held to writing back when its document type was
 /// built.
 ///
 /// Written in every build of this crate, whatever its features: a contract read back from
@@ -103,7 +103,7 @@ pub struct HeldDefinition {
 
 impl HeldDefinition {
     /// Holds `definition`, with no schema written. Only this crate holds one: a definition
-    /// that was decoded, read from a schema, or written back once when its document type was
+    /// that was decoded, read from a schema, or held to writing back when its document type was
     /// built, so that [`written_back`] always writes it. A definition built by hand may nest
     /// deeper than one serializes, which would write back as no schema at all.
     pub(in crate::data_contract) fn new(definition: DocumentTypeDefinition) -> Self {

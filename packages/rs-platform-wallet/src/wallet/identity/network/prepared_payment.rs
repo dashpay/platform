@@ -61,6 +61,7 @@ use dashcore::Address;
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::account::AccountType;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
@@ -84,7 +85,7 @@ use crate::SEND_FUNDING_SOURCES;
 
 /// The DashPay contact account index every contact payment uses, the same one
 /// [`DashPayView::send_payment`] pins.
-pub(super) const CONTACT_ACCOUNT_INDEX: u32 = 0;
+pub(super) const CONTACT_ACCOUNT_INDEX: ChildIndex = ChildIndex::ZERO;
 
 /// A signed DashPay contact payment that has not been broadcast yet.
 ///
@@ -246,7 +247,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .finalize_transaction(
                 builder,
                 &SEND_FUNDING_SOURCES,
-                CONTACT_ACCOUNT_INDEX,
+                CONTACT_ACCOUNT_INDEX.get(),
                 signer,
             )
             .await?;

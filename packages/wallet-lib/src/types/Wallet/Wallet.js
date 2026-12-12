@@ -104,7 +104,10 @@ class Wallet extends EventEmitter {
     } else if ('address' in opts) {
       this.fromAddress(opts.address, this.network);
     } else {
-      this.fromMnemonic(generateNewMnemonic());
+      // The HD root on the configured network, as `mnemonic: null` and every restore of this
+      // mnemonic or its seed build it (the network label decides the identity key path and the
+      // wallet id). No passphrase, as before: the root's keys stay the same.
+      this.fromMnemonic(generateNewMnemonic(), this.network);
       createdFromNewMnemonic = true;
     }
 

@@ -8,12 +8,15 @@ import java.nio.ByteBuffer
  * Reads a big-endian BLOB a JNI export wrote, refusing anything malformed with
  * [DashSdkError.SerializationError]: a truncated BLOB, a length past what is left (so a
  * corrupt length never allocates), and bytes left over after [finish]. `bytes` is a `u32`
- * length and that many bytes, `str` the same as UTF-8.
+ * length and that many bytes, `str` the same as UTF-8, and `shortBytes` a `u16` length and
+ * that many bytes.
  */
 internal class BlobReader(blob: ByteArray, private val what: String) {
     private val buffer = ByteBuffer.wrap(blob)
 
     fun u8(): Int = guard { buffer.get().toInt() and 0xFF }
+
+    fun u16(): Int = guard { buffer.short.toInt() and 0xFFFF }
 
     fun u32(): Long = guard { buffer.int.toLong() and 0xFFFF_FFFFL }
 
@@ -44,6 +47,15 @@ internal class BlobReader(blob: ByteArray, private val what: String) {
     }
 
     fun str(): String = String(bytes(), Charsets.UTF_8)
+
+    /** A `u16` length and that many bytes, refusing a length past what is left. */
+    fun shortBytes(): ByteArray {
+        val length = u16()
+        if (length > buffer.remaining()) {
+            throw DashSdkError.SerializationError("$what: length $length exceeds the ${buffer.remaining()} bytes left")
+        }
+        return fixed(length)
+    }
 
     /** Refuse bytes left after the last field. */
     fun finish() {

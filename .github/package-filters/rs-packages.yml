@@ -259,9 +259,19 @@ wasm-drive-verify:
   - packages/wasm-drive-verify/**
   - *drive
 
+dpp-default-features-tests:
+  - .github/workflows/tests*
+  - packages/rs-dpp-default-features-tests/**
+  - *dpp
+
 check-features:
   - .github/workflows/tests*
   - packages/check-features/**
+
+sdk-address-scan-tests:
+  - .github/workflows/tests*
+  - packages/rs-sdk-address-scan-tests/**
+  - *sdk
 
 dash-platform-balance-checker:
   - .github/workflows/tests*

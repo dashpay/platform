@@ -29,7 +29,7 @@
 //!   bytes to the 48-byte ciphertext floor — a reader dispatches on `version`
 //!   and ignores them.
 
-use key_wallet::bip32::ChildNumber;
+use key_wallet::bip32::{ChildIndex, ChildNumber};
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
 use zeroize::Zeroizing;
@@ -105,16 +105,20 @@ pub fn derive_contact_info_keys(
 
     let derive_child = |feature: u32| -> Result<Zeroizing<[u8; 32]>, PlatformWalletError> {
         let path = root_path.extend([
-            ChildNumber::from_hardened_idx(feature).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Invalid contactInfo feature index: {e}"
-                ))
-            })?,
-            ChildNumber::from_hardened_idx(derivation_index).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Invalid contactInfo derivation index: {e}"
-                ))
-            })?,
+            ChildIndex::new(feature)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Invalid contactInfo feature index: {e}"
+                    ))
+                })?,
+            ChildIndex::new(derivation_index)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Invalid contactInfo derivation index: {e}"
+                    ))
+                })?,
         ]);
         let ext = wallet.derive_extended_private_key(&path).map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(

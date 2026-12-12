@@ -26,7 +26,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.DashSdkError
-import org.dashfoundation.dashsdk.identity.RegistrationKeys
 import org.dashfoundation.dashsdk.tokens.InvitationPreview
 import org.dashfoundation.example.di.LocalAppContainer
 import org.dashfoundation.example.di.LocalAppState
@@ -47,9 +46,10 @@ import org.dashfoundation.example.util.toHex
  *
  * Claim wallet selection pins the iOS rule: the active identity's wallet,
  * else the first loaded wallet (a fresh invitee has no identity yet).
- * The claim registers the full 6-key set (base four + the DashPay
- * ENCRYPTION/DECRYPTION pair) so the new identity can send contact
- * requests immediately. On success, a link that carried a `du` username
+ * The claim registers the new identity's own keys, the set Rust decides from
+ * the network's protocol version, plus the DashPay ENCRYPTION/DECRYPTION pair
+ * at the next two key ids, so the new identity can send contact requests
+ * immediately. On success, a link that carried a `du` username
  * prompts "Add <username>?" — confirm resolves the inviter via DPNS and
  * sends a normal contact request from the new identity.
  *
@@ -148,24 +148,27 @@ fun ClaimInvitationSheet(
                             .filter { it.walletId?.contentEquals(wallet.walletId) == true }
                             .map { it.identityIndex } + heldByCoordinator,
                     )
-                    // Full fresh-registration set: base four + the DashPay
-                    // enc/dec pair, pre-persisted before the broadcast.
-                    val previews = mgr.identityRegistration.previewRegistrationKeySet(
+                    // Full fresh-registration set: the own keys Rust decides
+                    // from the network's protocol version, registered as they
+                    // come, plus the DashPay enc/dec pair after them, all
+                    // pre-persisted before the broadcast.
+                    val keySet = mgr.identityRegistration.newIdentityKeys(
                         walletHandle = wallet.handle,
                         mnemonicResolverHandle = mgr.mnemonicResolverHandle,
                         identityIndex = identityIndex,
-                        count = RegistrationKeys.keyCount(includeDashPayKeys = true),
-                    )
-                    val keySet = DashpayKeyProvisioning.provision(
-                        previews = previews,
-                        includeDashPayKeys = true,
-                        walletId = wallet.walletId,
-                        persister = { keyHex, priv, owner ->
-                            container.walletStorage.storePrivateKey(
-                                keyHex, priv, ownerWalletId = owner,
-                            )
-                        },
-                    )
+                    ).use { ownKeys ->
+                        DashpayKeyProvisioning.provision(
+                            keys = ownKeys,
+                            includeDashPayKeys = true,
+                            walletId = wallet.walletId,
+                            persister = { keyHex, priv, owner ->
+                                container.walletStorage.storePrivateKey(
+                                    keyHex, priv, ownerWalletId = owner,
+                                )
+                            },
+                            dashPayKeyDeriver = DashpayKeyProvisioning.slotKeyDeriver(mgr, wallet.walletId),
+                        )
+                    }
                     try {
                         mgr.identityRegistration.claimInvitation(
                             walletHandle = wallet.handle,
