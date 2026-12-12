@@ -88,8 +88,11 @@ pub struct StateTransitionCreationOptions {
 pub enum DocumentWriteKind {
     /// A create, signed by the document's new owner.
     Create,
-    /// A write of a stored document: a replace, delete, erase, transfer or price update.
+    /// A write of a stored document: a replace, delete, transfer or price update.
     StoredDocument,
+    /// An erase, whose continuation any identity may send on any document type
+    /// ([`StateTransitionCreationOptions::erase_batch_owner_id`]).
+    Erase,
 }
 
 impl StateTransitionCreationOptions {
@@ -196,9 +199,10 @@ impl StateTransitionCreationOptions {
 
     /// The identity a `write` of a document of `document_type` owned by `document_owner_id` is
     /// signed as, which a rule reads as `$actorId`: on a create the document's owner, whom the
-    /// create makes its owner, whatever signer the options name; on a write of a stored
-    /// document [`Self::batch_owner_id`], refused as it refuses. The builders sign with it and
-    /// the client pre-checks judge with it, so the two cannot disagree on who acts.
+    /// create makes its owner, whatever signer the options name; on another write of a stored
+    /// document [`Self::batch_owner_id`], refused as it refuses; on an erase
+    /// [`Self::erase_batch_owner_id`], as the erase builder signs it. The builders sign with it
+    /// and the client pre-checks judge with it, so the two cannot disagree on who acts.
     pub fn write_signer_id(
         &self,
         write: DocumentWriteKind,
@@ -210,6 +214,9 @@ impl StateTransitionCreationOptions {
             DocumentWriteKind::Create => Ok(document_owner_id),
             DocumentWriteKind::StoredDocument => {
                 self.batch_owner_id(document_type, document_owner_id, platform_version)
+            }
+            DocumentWriteKind::Erase => {
+                self.erase_batch_owner_id(document_owner_id, platform_version)
             }
         }
     }
@@ -1896,7 +1903,8 @@ mod signer_option_tests {
 
     /// A create makes its signer the document's owner, so naming another signer must not
     /// change who a pre-check judges as acting, while every other write is signed as named on
-    /// a type with permissions and refused on one without, as the builders refuse it.
+    /// a type with permissions and refused on one without, as the builders refuse it, but an
+    /// erase, whose continuation any identity may send.
     #[test]
     fn should_sign_a_create_as_its_owner_and_any_other_write_as_named() {
         let version = PlatformVersion::latest();
@@ -1957,6 +1965,14 @@ mod signer_option_tests {
             named.write_signer_id(stored, owner_only, OWNER, version),
             Err(ProtocolError::NotSupported(_))
         ));
+        // Any identity may continue a committed erasure, on a type without permissions too, as
+        // the erase builder signs it
+        assert_eq!(
+            named
+                .write_signer_id(DocumentWriteKind::Erase, owner_only, OWNER, version)
+                .ok(),
+            Some(EDITOR)
+        );
     }
 }
 
