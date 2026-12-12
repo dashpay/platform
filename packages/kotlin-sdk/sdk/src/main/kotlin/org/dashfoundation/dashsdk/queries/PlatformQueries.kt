@@ -563,6 +563,26 @@ class Groups internal constructor(private val sdk: Sdk) {
         }
 
     /**
+     * The owner, admins, name and description of the contract group [contractGroupId]
+     * (base58), read with a proof (`dash_sdk_contract_group_get_info`) — port of Swift
+     * `SDK.getContractGroupInfo` (`FFI/PlatformQueryExtensions.swift`).
+     *
+     * Not [info]: that is a token group's required power and members at a contract position.
+     *
+     * Returns null when the proof shows no such group (Swift throws `SDKError.notFound`).
+     * Throws when the group was not read: a malformed id as [DashSdkError.InvalidParameter]
+     * before anything is sent, a failed fetch as the SDK's error, and an answer that does not
+     * decode as [DashSdkError.SerializationError]. Keep the two apart: a group that could not
+     * be read is not a group that does not exist.
+     */
+    suspend fun contractGroupInfo(contractGroupId: String): ContractGroupInfo? =
+        sdk.queryGate.op {
+            ContractGroupInfo.decode(
+                mapNativeErrors { QueriesNative.contractGroupGetInfo(sdk.handle, contractGroupId) },
+            )
+        }
+
+    /**
      * Group actions at a position filtered by [status] (u8 enum discriminant).
      * [startAtActionId] may be null. Returns JSON, or null.
      */
