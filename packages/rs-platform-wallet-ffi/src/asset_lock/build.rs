@@ -36,6 +36,11 @@ use std::os::raw::c_char;
 ///
 /// Free tx bytes with `asset_lock_manager_free_tx_bytes`.
 ///
+/// `funding_type` 2 (`IdentityTopUpNotBound`) is refused with
+/// `ErrorInvalidParameter` (2): an unbound top-up lock pays only the
+/// identity its tracked row records, and this export tracks nothing. Build
+/// it with `platform_wallet_top_up_external_identity_with_funding_signer`.
+///
 /// # Safety
 /// - `core_signer_handle` must be a valid, non-destroyed
 ///   `*mut MnemonicResolverHandle` produced by
@@ -114,6 +119,12 @@ pub unsafe extern "C" fn asset_lock_manager_build_transaction(
 /// - `out_txid`: 32-byte transaction ID
 ///
 /// Free proof bytes with `asset_lock_manager_free_proof_bytes`.
+///
+/// `funding_type` 2 (`IdentityTopUpNotBound`) is refused with
+/// `ErrorInvalidParameter` (2): this export takes no identity for the lock
+/// to record, and an unbound top-up lock pays only the identity its row
+/// records. Build it with
+/// `platform_wallet_top_up_external_identity_with_funding_signer`.
 ///
 /// # Safety
 /// - `core_signer_handle` must be a valid, non-destroyed

@@ -10,11 +10,11 @@ use crate::event_handler::{
 use crate::handle::*;
 use crate::persistence::{
     FFIPersister, FreePrivateContactScanStateFn, FreePrivateContactScanStateWalletsFn,
-    FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn, LoadAssetLockOperationIdFn,
-    LoadAssetLockShieldedRecipientFn, LoadIdentityBalanceBlockTimeFn,
+    FreeTrackedMasternodesFn, FreeWalletLockedOutpointsFn, LoadAssetLockIdentityRecipientFn,
+    LoadAssetLockOperationIdFn, LoadAssetLockShieldedRecipientFn, LoadIdentityBalanceBlockTimeFn,
     LoadPrivateContactScanStateFn, LoadPrivateContactScanStateWalletsFn, LoadTrackedMasternodesFn,
-    LoadWalletLockedOutpointsFn, PersistAssetLockOperationIdFn,
-    PersistAssetLockShieldedRecipientFn, PersistDpnsNameStatesFn,
+    LoadWalletLockedOutpointsFn, PersistAssetLockIdentityRecipientFn,
+    PersistAssetLockOperationIdFn, PersistAssetLockShieldedRecipientFn, PersistDpnsNameStatesFn,
     PersistIdentityBalanceBlockTimeFn, PersistPrivateContactScanStateFn,
     PersistTrackedMasternodesFn, PersistWalletChangesetChainLockHeightFn,
     PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
@@ -425,6 +425,14 @@ unsafe fn persistence_extension_callbacks(
         reset_account_address_pools: slot!(
             on_reset_account_address_pools_fn,
             ResetAccountAddressPoolsFn
+        ),
+        persist_asset_lock_identity_recipient: slot!(
+            on_persist_asset_lock_identity_recipient_fn,
+            PersistAssetLockIdentityRecipientFn
+        ),
+        load_asset_lock_identity_recipient: slot!(
+            on_load_asset_lock_identity_recipient_fn,
+            LoadAssetLockIdentityRecipientFn
         ),
     }
 }

@@ -442,13 +442,17 @@ pub fn embedded_migrations_sql() -> Vec<String> {
         .collect()
 }
 
-/// Undo V022 and the migrations after it, so the next [`run`] replays them
-/// over the current rows. That includes every request column of `contacts`
-/// (V024 and whatever later migration added one); the requests in them are
-/// lost, so only a database with no contact requests rewinds without loss.
-/// The `P2pqkh` addresses of V025 are lost with their table too.
+/// Rewind the schema to V021: undo V022 and every later migration (V023
+/// `core_locked_outpoints`, V024's `contacts` request columns, V025
+/// `platform_p2pqkh_addresses`, V026 `asset_locks.identity_recipient`) so the
+/// next [`run`] replays them over the current rows. Refinery refuses to apply
+/// V022 below a higher applied version, so each later migration is undone here
+/// too; a new migration adds its own undo here. Named for the version it
+/// leaves, so it does not go stale when one is added. The contact requests in
+/// V024's columns and the `P2pqkh` addresses in V025's table are lost, so only
+/// a database with neither rewinds without loss.
 #[cfg(test)]
-pub(crate) fn rewind_v022(conn: &rusqlite::Connection) {
+pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
     use crate::sqlite::schema::contacts::RequestSide;
 
     let request_columns: String = [RequestSide::Outgoing, RequestSide::Incoming]
@@ -458,6 +462,8 @@ pub(crate) fn rewind_v022(conn: &rusqlite::Connection) {
         .collect();
     conn.execute_batch(&format!(
         "DROP TABLE core_transaction_inputs; DROP TABLE core_transaction_record_originals; \
+         DROP TRIGGER asset_locks_identity_recipient_immutable; \
+         ALTER TABLE asset_locks DROP COLUMN identity_recipient; \
          DROP TABLE core_locked_outpoints; \
          DROP TABLE platform_p2pqkh_addresses; \
          {request_columns}\

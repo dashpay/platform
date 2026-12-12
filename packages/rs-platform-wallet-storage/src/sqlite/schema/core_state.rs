@@ -17,7 +17,7 @@ use platform_wallet::wallet::platform_wallet::WalletId;
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{LoadCtx, LoadSite};
 use crate::sqlite::schema::blob::impl_persistable_blob;
-use crate::sqlite::schema::core_pool::{owning_account_for_script, OwningAccount};
+use crate::sqlite::schema::core_pool::{self, owning_account_for_script, OwningAccount};
 use crate::sqlite::schema::{blob, core_history};
 
 // PUBLIC material only: core-chain state reaching `record_blob` /
@@ -114,9 +114,38 @@ pub fn apply(
             core_history::index_record(tx, wallet_id, &record)?;
         }
     }
-    // `addresses_derived` is intentionally NOT persisted here — the pool
+    // `addresses_derived` is otherwise NOT persisted here — the pool
     // snapshot (`account_address_pools`) is the derived-address source used
-    // to resolve UTXO ownership during rehydration.
+    // to resolve UTXO ownership during rehydration. Only asset-lock funding
+    // accounts' derivations are kept, as unused rows: their pools are
+    // restored from stored rows alone, and the window a seen lock moved would
+    // otherwise be lost (`core_pool::insert_derived_funding_address`).
+    for derived in &cs.addresses_derived {
+        core_pool::insert_derived_funding_address(
+            tx,
+            wallet_id,
+            &derived.account_type,
+            derived.pool_type,
+            derived.derivation_index,
+            derived.address.script_pubkey().as_bytes(),
+            &derived.public_key.inner.to_compressed(),
+        )?;
+    }
+    // After the derived rows, so a mark lands on the row its derivation added.
+    // The other accounts' marks reach `core_address_pool` through the pool
+    // snapshots and their UTXOs; a funding address has no UTXO, and sync can
+    // mark it used with no snapshot following before the wallet closes.
+    for marked in &cs.addresses_marked_used {
+        core_pool::mark_funding_address_used(
+            tx,
+            wallet_id,
+            &marked.account_type,
+            marked.pool_type,
+            marked.info.index,
+            marked.info.address.script_pubkey().as_bytes(),
+            marked.info.public_key.as_ref(),
+        )?;
+    }
     if !cs.new_utxos.is_empty() {
         // Blob-bearing records always win; height-only writes never overwrite them.
         // Placeholder confirmation is `height IS NOT NULL`; `finalized` stays 0.
@@ -1421,7 +1450,7 @@ pub fn list_unspent_utxos(
 mod tests {
     use super::*;
     use crate::sqlite::config::LoadPolicy;
-    use crate::sqlite::migrations::{self, insert_test_wallet, rewind_v022, wallet_db};
+    use crate::sqlite::migrations::{self, insert_test_wallet, rewind_to_v021, wallet_db};
     use dashcore::address::Payload;
     use dashcore::{BlockHash, OutPoint, PubkeyHash, Transaction, TxOut, Txid};
     use key_wallet::account::{AccountType, StandardAccountType};
@@ -1467,7 +1496,7 @@ mod tests {
             conn.execute("INSERT INTO core_transactions (wallet_id, txid, finalized, record_blob) VALUES (?1, ?2, 0, ?3)",
                 params![wallet.as_slice(), txid.as_byte_array().as_slice(), bytes]).unwrap();
         }
-        rewind_v022(&conn);
+        rewind_to_v021(&conn);
         migrations::run_for_open(&mut conn, LoadPolicy::Strict).unwrap();
         for (txid, bytes, original) in &rows {
             let loaded = get_tx_record(&conn, &wallet, txid, &LoadCtx::strict())
@@ -1558,7 +1587,7 @@ mod tests {
                 get_tx_record(&conn, &wallet, &key, &LoadCtx::strict()).is_err(),
                 "{mutation}"
             );
-            rewind_v022(&conn);
+            rewind_to_v021(&conn);
             assert!(
                 migrations::run_for_open(&mut conn, LoadPolicy::Strict).is_err(),
                 "{mutation}"
@@ -1757,7 +1786,7 @@ mod tests {
                 (coin, sync)
             };
             let before = snapshot(&conn);
-            rewind_v022(&conn);
+            rewind_to_v021(&conn);
 
             migrations::run_for_open(&mut conn, LoadPolicy::Strict).unwrap();
 
@@ -1810,7 +1839,7 @@ mod tests {
         )
         .unwrap();
         tx.commit().unwrap();
-        rewind_v022(&conn);
+        rewind_to_v021(&conn);
 
         migrations::run_for_open(&mut conn, LoadPolicy::Recovery).unwrap();
 
@@ -1854,7 +1883,7 @@ mod tests {
         let tx = conn.transaction().unwrap();
         apply(&tx, &wallet_id, &round(vec![spending.clone()], vec![])).unwrap();
         tx.commit().unwrap();
-        rewind_v022(&conn);
+        rewind_to_v021(&conn);
         migrations::run_for_open(&mut conn, LoadPolicy::Strict).unwrap();
 
         let tx = conn.transaction().unwrap();
@@ -1959,7 +1988,7 @@ mod tests {
         )
         .unwrap();
         tx.commit().unwrap();
-        rewind_v022(&conn);
+        rewind_to_v021(&conn);
         conn.execute(
             "UPDATE core_transactions SET record_blob = x'00' WHERE txid = ?1",
             [pending.txid.as_byte_array().to_vec()],
@@ -2004,10 +2033,16 @@ mod tests {
         migrations::run_for_open(&mut conn, LoadPolicy::Recovery)
             .expect("Recovery must complete V022 past an undecodable kept record");
 
+        // Every later migration runs too, up to the latest embedded one.
+        let latest = migrations::embedded_migrations()
+            .into_iter()
+            .map(|(version, _)| version)
+            .max()
+            .expect("embedded migrations");
         assert_eq!(
+            i64::from(latest),
             schema_version(&conn),
-            25,
-            "the upgrade runs on through the migrations after V022"
+            "the upgrade must complete V022 and every migration after it"
         );
     }
 
