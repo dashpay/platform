@@ -401,8 +401,10 @@ impl DocumentGeneratedFromErrorCodeWasm {
 /// The code is there when the node refuses the transition as it is broadcast: no rule could
 /// permit it whatever the roles and totals, the transition never enters the mempool, and
 /// nothing is paid and no nonce spent. A batch whose signer can pay only through a gas
-/// sponsor is judged in full when it is broadcast, so any refusal of it comes back that way.
-/// Any other refusal that needs the roles or totals a block reads is made in the block, paid
+/// sponsor is judged in full when it is broadcast, so a refusal found then comes back that
+/// way. The state can change while such a batch waits in the mempool, for example when its
+/// signer loses a role: a refusal that arises then is not reported to the broadcast, since the
+/// recheck only drops the batch, and the wait for its result gets none. Any other refusal that needs the roles or totals a block reads is made in the block, paid
 /// with the nonce spent, and comes back while the SDK waits for the result, as an
 /// unconfirmed result whose `code` is -1 and whose message carries the node's error: that
 /// message is what the node reported, not a proved refusal.
