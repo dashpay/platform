@@ -1,5 +1,6 @@
 //! A cancelled scan pass publishes nothing (dashpay/platform#5200 review).
 
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -20,9 +21,7 @@ use tokio_util::sync::CancellationToken;
 use super::activity::ShieldedActivityEntry;
 use super::balance::{ShieldedBalanceSource, ShieldedLocalBalanceState};
 use super::keys::AccountViewingKeys;
-use super::{
-    FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet, ShieldedStore, SubwalletId,
-};
+use super::{NetworkShieldedCoordinator, ShieldedStore, SubwalletId};
 use crate::changeset::{
     PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence, ShieldedChangeSet,
     ShieldedSubwalletStartState, ShieldedSyncStartState,
@@ -108,9 +107,7 @@ fn tree_path() -> PathBuf {
 }
 
 fn viewing_keys() -> AccountViewingKeys {
-    OrchardKeySet::from_seed(&[42; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys()
+    fixtures::orchard_keys(&[42; 64], 0).viewing_keys()
 }
 
 fn owned_note(keys: &AccountViewingKeys, value: u64) -> ShieldedEncryptedNote {
@@ -252,7 +249,7 @@ async fn coordinator_at(
         sdk,
         dashcore::Network::Testnet,
         path.to_path_buf(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     );
     coordinator
         .register_wallet(
@@ -413,9 +410,7 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
 async fn should_not_restore_scan_coverage_from_a_cancelled_prefix() {
     let keys = viewing_keys();
     let sub = SubwalletId::new(WALLET, 0);
-    let foreign = OrchardKeySet::from_seed(&[43; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let foreign = fixtures::orchard_keys(&[43; 64], 0).viewing_keys();
     let first = owned_note(&foreign, FIRST_VALUE);
     let second = owned_note(&keys, SECOND_VALUE);
     let path = tree_path();

@@ -52,14 +52,6 @@ fn profile_signing_key<'a>(
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Fetch DashPay profile documents from Platform for all managed
     /// identities and cache them on [`ManagedIdentity`].
-    ///
-    /// Fetches through [`Sdk::get_profiles`](dash_sdk::Sdk::get_profiles) (`In`
-    /// queries, not N+1; a failed fetch leaves the cache as is for the next
-    /// sweep), and persists only when the
-    /// fetched profile differs from the cached one — a `None` result clears the
-    /// cache only when a profile is currently stored (both arms guarded so a
-    /// no-change sweep writes nothing). Returns the number of identities whose
-    /// cached profile changed.
     pub async fn sync_profiles(&self) -> Result<u32, PlatformWalletError> {
         let identity_ids: Vec<Identifier> = {
             let info = self.core.read_info_by_id().await?;
@@ -526,9 +518,7 @@ mod tests;
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Which payment addresses a profile write may set on the connected
     /// network: the fields the network's DashPay `profile` type has, and the
-    /// shielded address only in a build with shielded support. Fetches the
-    /// DashPay contract from the network, because the bundled latest schema
-    /// does not prove the network has activated it.
+    /// shielded address only in a build with shielded support.
     pub async fn payment_address_support(
         &self,
     ) -> Result<ProfilePaymentAddressSupport, PlatformWalletError> {

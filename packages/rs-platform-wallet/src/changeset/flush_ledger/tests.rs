@@ -1,4 +1,5 @@
 use crate::test_support::noop_persistence;
+use std::assert_matches;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::*;
@@ -190,11 +191,11 @@ fn should_count_a_failed_commit_of_a_store_made_in_one_step_as_a_failed_flush() 
 
     assert!(backend.step().is_ok());
     assert_eq!(counted(&backend), (0, 0));
-    std::assert_matches!(backend.step(), Err(StoreAndCommitError::NotStaged(_)));
+    assert_matches!(backend.step(), Err(StoreAndCommitError::NotStaged(_)));
     assert_eq!(counted(&backend), (0, 0));
-    std::assert_matches!(backend.step(), Err(StoreAndCommitError::NotCommitted(_)));
+    assert_matches!(backend.step(), Err(StoreAndCommitError::NotCommitted(_)));
     assert_eq!(counted(&backend), (1, 0));
-    std::assert_matches!(backend.step(), Err(StoreAndCommitError::NotCommitted(_)));
+    assert_matches!(backend.step(), Err(StoreAndCommitError::NotCommitted(_)));
     assert_eq!(counted(&backend), (2, 1));
 
     let inline = InOneStep::answering(

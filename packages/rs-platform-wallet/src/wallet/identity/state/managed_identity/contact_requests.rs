@@ -54,17 +54,6 @@ pub(crate) fn freshness(request: &ContactRequest) -> (u32, u64, u32) {
 impl ManagedIdentity {
     /// The masked `accountReference` of the most recent request WE sent
     /// to `recipient`, or `None` if we've never sent one.
-    ///
-    /// Load-bearing for rotation: the next request's rotation version
-    /// is derived by un-masking this prior reference and bumping it. The
-    /// prior request lives in `sent_contact_requests` while pending but is
-    /// moved into `established_contacts[..].outgoing_request` once the
-    /// contact establishes — and rotation (re-keying) happens precisely on
-    /// an established relationship. Consulting only the pending map would
-    /// return `None` for every established contact, resetting the version
-    /// to 0 and reproducing the original reference, which the contract's
-    /// `($ownerId, toUserId, accountReference)` unique index rejects. So
-    /// this checks both maps.
     pub fn prior_sent_account_reference(&self, recipient: &Identifier) -> Option<u32> {
         self.dashpay
             .sent_contact_requests
@@ -104,10 +93,6 @@ impl ManagedIdentity {
     }
 
     /// Add a sent contact request.
-    ///
-    /// If there's already an incoming request from the recipient, the
-    /// contact is auto-established. Persists the resulting
-    /// [`ContactChangeSet`] via `persister` and returns `()`.
     ///
     /// **Sent-side ingest guard.** A recurring sweep re-ingests the
     /// identity's own sent requests on every pass; without a guard that
@@ -243,15 +228,6 @@ impl ManagedIdentity {
     }
 
     /// Ignore `sender_id` (per-sender mute, = block, reversible).
-    ///
-    /// Drops the sender's pending incoming entry (if present) and records
-    /// the sender in `ignored_senders` so the recurring sync ingest path
-    /// won't resurrect *any* of that sender's still-on-platform immutable
-    /// `contactRequest` documents — including rotated ones with a bumped
-    /// `accountReference`. Suppression is per-sender by design (unlike the
-    /// old per-`(sender, accountReference)` reject). Returns the
-    /// [`ContactChangeSet`] carrying the ignore (the caller is responsible
-    /// for persisting it through the same write guard it holds).
     pub fn ignore_sender(&mut self, sender_id: &Identifier) -> ContactChangeSet {
         let owner_id = self.id();
         let removed = self
@@ -291,17 +267,13 @@ impl ManagedIdentity {
         cs
     }
 
-    /// Whether `sender_id` is ignored (per-sender). When `true`, ALL of
-    /// the sender's incoming requests are suppressed from the main pending
-    /// list — including rotated (bumped-`accountReference`) ones.
+    /// Whether `sender_id` is ignored (per-sender).
     pub fn is_sender_ignored(&self, sender_id: &Identifier) -> bool {
         self.dashpay.ignored_senders.contains(sender_id)
     }
 
     /// Marker key for the auto-accept verify-failed set:
-    /// `SHA256(sender_id ‖ proof_bytes)`. Keying on the proof bytes (not the
-    /// sender alone) means a DIFFERENT proof from the same sender is not
-    /// suppressed by a prior bad one.
+    /// `SHA256(sender_id ‖ proof_bytes)`.
     pub fn auto_accept_verify_failed_key(sender_id: &Identifier, proof: &[u8]) -> [u8; 32] {
         use dashcore::hashes::{sha256, HashEngine};
         let mut engine = sha256::Hash::engine();
@@ -386,13 +358,6 @@ impl ManagedIdentity {
     /// sweep's incremental `$createdAt >` query would never re-fetch them
     /// and the un-ignored sender's request would never reappear. `None`
     /// forces one full re-fetch (safe — ingest is a fixpoint).
-    ///
-    /// Returns a [`ContactChangeSet`] carrying the ignore tombstone removal
-    /// (the caller persists it through its write guard). The cursor reset
-    /// is in-memory only (the high-water mark is not itself persisted; it
-    /// resets to `None` on cold restart anyway), so no changeset field is
-    /// needed for it. A no-op (empty changeset) when the sender wasn't
-    /// ignored.
     pub fn unignore_sender(&mut self, sender_id: &Identifier) -> ContactChangeSet {
         let owner_id = self.id();
         let was_ignored = self.dashpay.ignored_senders.remove(sender_id);
@@ -426,10 +391,6 @@ impl ManagedIdentity {
     }
 
     /// Add an incoming contact request.
-    ///
-    /// If there's already a sent request to the sender, the contact is
-    /// auto-established. Persists the resulting [`ContactChangeSet`] via
-    /// `persister` and returns `()`.
     ///
     /// **Persist before committing to memory** — the same order as
     /// [`Self::set_contact_metadata`] and the two rotation branches of
@@ -672,11 +633,6 @@ impl ManagedIdentity {
     }
 
     /// Accept an incoming contact request and establish the contact.
-    ///
-    /// Returns the established contact (if both incoming and outgoing
-    /// requests exist) and a changeset describing the transition. Returns
-    /// `(None, empty)` without modifying state if either request is
-    /// missing.
     pub fn accept_incoming_request(
         &mut self,
         sender_id: &Identifier,
@@ -733,13 +689,6 @@ fn advance_high_water(current: Option<u64>, max_fetched: Option<u64>) -> Option<
     }
 }
 
-/// Advance the cursor only if it still holds `snapshot` — the value read at the
-/// start of the sweep. If it changed mid-sweep (an `unignore_sender` resets it
-/// to `None` to force a re-fetch of a sender whose docs predate the cursor),
-/// this sweep's `max_fetched` is stale — its fetch ran before the reset and
-/// excluded that sender — so leave the new value rather than clobber the rewind.
-/// Without this, a concurrent un-ignore is lost and the sender stays invisible
-/// until a cold restart.
 fn advance_if_unchanged(
     current: Option<u64>,
     snapshot: Option<u64>,
@@ -759,11 +708,6 @@ impl ManagedIdentity {
     /// [`Self::unignore_sender`] rewind (reset to `None`) must not be
     /// clobbered by a stale sweep max, or the un-ignored sender stays
     /// invisible until a cold restart.
-    ///
-    /// Caller contract (unchanged from when this lived at the sweep call
-    /// site): invoke only when the paginate exhausted without error AND
-    /// every ingest reached disk — fetch/persist-success gating stays at
-    /// the call site.
     pub fn advance_high_water_received(&mut self, snapshot: Option<u64>, max_fetched: Option<u64>) {
         self.dashpay.high_water_received_ms =
             advance_if_unchanged(self.dashpay.high_water_received_ms, snapshot, max_fetched);
@@ -846,11 +790,6 @@ impl ManagedIdentity {
     /// (`ContactChangeSet::private_contact_requests_positions`): the loader's
     /// replay, for a backend attesting
     /// [`PRIVATE_CONTACT_REQUEST_SCAN_STATE`](crate::changeset::PersistenceCapabilities::PRIVATE_CONTACT_REQUEST_SCAN_STATE).
-    /// The record replayed last decides the identity's load-time hold, so a
-    /// later record cleared lifts an earlier marked one; the live
-    /// per-recipient reservations are left alone, and a restoration from
-    /// the shielded store's journal holds every pair whose payment may still
-    /// execute whatever the marker says.
     pub fn apply_private_contact_requests_position(
         &mut self,
         position: PrivateContactRequestsPosition,
@@ -872,8 +811,7 @@ impl ManagedIdentity {
     /// The fingerprint of the keys a private sync scans DashPay's private
     /// contact request store with for this identity: SHA-256 over its HD
     /// index and each `ECDSA_SECP256K1` `ENCRYPTION` or `DECRYPTION` key, by
-    /// id, purpose and data, in key id order. Disabled keys count, as an
-    /// entry sealed before a key was disabled still opens with it.
+    /// id, purpose and data, in key id order.
     pub fn private_scan_key_fingerprint(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
         match self.identity_index {
@@ -1238,9 +1176,7 @@ impl ManagedIdentity {
         self.dashpay.incoming_contact_requests.remove(sender_id);
     }
 
-    /// Reproduce a persisted ignore marker. Does NOT drop pending incoming
-    /// requests or emit a tombstone changeset — that already happened in
-    /// [`Self::ignore_sender`] before the marker was persisted.
+    /// Reproduce a persisted ignore marker.
     pub fn apply_ignored_sender(&mut self, sender_id: Identifier) {
         self.dashpay.ignored_senders.insert(sender_id);
     }

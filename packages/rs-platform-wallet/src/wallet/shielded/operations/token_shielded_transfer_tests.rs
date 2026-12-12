@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use crate::test_support::UnreachableProver;
 use crate::wallet::shielded::file_store::FileBackedShieldedStore;
 use crate::wallet::shielded::token_pool::{insert_note_for_test, TokenPoolNote};
@@ -10,6 +11,7 @@ use dpp::data_contract::config::DataContractConfig;
 use dpp::data_contract::v1::DataContractV1;
 use dpp::data_contract::TokenConfiguration;
 use drive_proof_verifier::types::{NoParamQuery, ShieldedAnchors, TokenShieldedPoolQuery};
+use std::assert_matches;
 
 use std::collections::BTreeMap;
 
@@ -38,12 +40,12 @@ fn token_id() -> Identifier {
 fn credit_note(value: u64, index: u8) -> ShieldedNote {
     ShieldedNote {
         position: u64::from(index),
-        cmx: [index.wrapping_add(1); 32],
-        nullifier: [0x6B ^ index; 32],
-        block_height: 1,
-        is_spent: false,
-        value,
-        note_data: vec![],
+        ..fixtures::note(
+            [index.wrapping_add(1); 32],
+            [0x6B ^ index; 32],
+            value,
+            vec![],
+        )
     }
 }
 
@@ -141,7 +143,7 @@ async fn transfer(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     amount: TokenAmount,
 ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x43; 64], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x43; 64], 0);
     let recipient = default_orchard_address(&keys.viewing_keys()).unwrap();
     token_shielded_transfer(
         sdk,
@@ -164,7 +166,7 @@ async fn unshield(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     amount: TokenAmount,
 ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x43; 64], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x43; 64], 0);
     token_unshield(
         sdk,
         store,
@@ -198,7 +200,7 @@ async fn should_refuse_a_zero_token_transfer_before_any_request() {
     let sdk = Arc::new(SdkBuilder::new_mock().build().unwrap());
     let store = store_with(&dir, &[], &[]).await;
     let err = transfer(&sdk, &store, 0).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedBuildError(_),
         "got {err:?}"
@@ -217,7 +219,7 @@ async fn should_refuse_a_token_transfer_its_token_notes_cannot_cover_without_res
     .await;
 
     let err = transfer(&sdk, &store, 11).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedInsufficientBalance {
             available: 10,
@@ -236,7 +238,7 @@ async fn should_release_the_token_notes_when_the_fee_cannot_be_paid() {
     let store = store_with(&dir, &[credit_note(1, 0)], &[token_note(10, 0)]).await;
 
     let err = transfer(&sdk, &store, 5).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedInsufficientBalance { .. },
         "got {err:?}"
@@ -300,19 +302,11 @@ fn pending_transfer_entry(
     fee_note: &ShieldedNote,
 ) -> super::super::activity::ShieldedActivityEntry {
     super::super::activity::ShieldedActivityEntry {
-        id: [0xE2; 32],
-        kind: ShieldedActivityKind::TokenShieldedTransfer,
-        direction: ShieldedDirection::Out,
-        amount: 5,
         fee: Some(1_000),
         counterparty: Some(token_id().to_vec()),
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![[0xC2; 32]],
         spent_nullifiers: vec![fee_note.nullifier],
+        ..fixtures::outgoing([0xE2; 32], ShieldedActivityKind::TokenShieldedTransfer, 5)
     }
 }
 
@@ -423,7 +417,7 @@ async fn should_keep_an_unconfirmed_transfer_pending_with_its_notes_held() {
     )
     .await
     .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedSpendUnconfirmed { .. },
         "got {err:?}"
@@ -449,7 +443,7 @@ async fn should_release_both_reservations_of_a_transfer_never_delivered() {
     )
     .await
     .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedBroadcastFailed(_),
         "got {err:?}"
@@ -471,7 +465,7 @@ async fn should_refuse_and_release_a_token_unshield_as_the_transfer_does() {
     )
     .await;
     let err = unshield(&sdk, &store, 11).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedInsufficientBalance { .. },
         "got {err:?}"
@@ -498,13 +492,13 @@ async fn should_preview_the_refusals_a_token_pool_spend_meets_on_its_notes() {
     let err = token_pool_spend_preview(&store, subwallet(), token_id(), kind, 0, platform_version)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedBuildError(_),
         "got {err:?}"
     );
     let err = preview(&store).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedInsufficientBalance { .. },
         "got {err:?}"
@@ -522,7 +516,7 @@ async fn should_preview_the_refusals_a_token_pool_spend_meets_on_its_notes() {
     let err = preview(&store)
         .await
         .expect_err("the fee needs more notes than fit");
-    std::assert_matches!(
+    assert_matches!(
             err,
             PlatformWalletError::ShieldedTooManyNotes { max_notes, .. }
                 if max_notes == max_fee_notes,
@@ -555,7 +549,7 @@ async fn should_refuse_a_token_spend_preview_when_the_sdk_is_not_at_the_network_
     let err = token_pool_spend_preview_for(&skewed, &store, subwallet(), token_id(), kind, 5)
         .await
         .expect_err("the SDK is not at the network's version");
-    std::assert_matches!(
+    assert_matches!(
             err,
             PlatformWalletError::ShieldedProtocolVersionMismatch { sdk_version, network_version }
                 if sdk_version == latest.protocol_version
@@ -599,7 +593,7 @@ async fn should_bound_a_token_unshield_amount_and_not_a_transfer() {
     let over = preview(TokenPoolSpendKind::Unshield, MAX_DISTRIBUTION_PARAM + 1)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         over,
         PlatformWalletError::InvalidParameter(_),
         "got {over:?}"
@@ -612,7 +606,7 @@ async fn should_bound_a_token_unshield_amount_and_not_a_transfer() {
         ),
     ] {
         let err = preview(kind, amount).await.unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
             err,
             PlatformWalletError::TokenShieldedInsufficientBalance { .. },
             "{kind:?} {amount}: got {err:?}"
@@ -623,7 +617,7 @@ async fn should_bound_a_token_unshield_amount_and_not_a_transfer() {
     let err = unshield(&sdk, &store, MAX_DISTRIBUTION_PARAM + 1)
         .await
         .unwrap_err();
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_), "got {err:?}");
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_), "got {err:?}");
     assert_nothing_held(&store, 1).await;
 }
 
@@ -710,7 +704,7 @@ async fn should_preview_a_token_pool_spend_without_reserving() {
     )
     .await
     .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedInsufficientBalance { .. },
         "got {err:?}"

@@ -1,14 +1,20 @@
 use super::*;
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
+use crate::test_support::fixtures::identifier;
 use crate::wallet::persister::NoPlatformPersistence;
 use crate::PlatformWallet;
 use dash_sdk::dapi_grpc::platform::v0::GetDocumentHistoryRequest;
 use dash_sdk::drive::query::document_history_drive_query::DocumentHistoryLifecycleTimes;
 use dash_sdk::platform::Query;
+use dpp::data_contract::factory::DataContractFactory;
 use dpp::document::DocumentV0Setters;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
+use dpp::platform_value::platform_value;
 use dpp::version::PlatformVersion;
+use std::assert_matches;
+use std::sync::atomic::Ordering;
 
 fn observed(state: DocumentHistoryState) -> DocumentLifecycleObservation {
     let remaining_revisions = if state == DocumentHistoryState::Absent {
@@ -25,8 +31,8 @@ fn observed(state: DocumentHistoryState) -> DocumentLifecycleObservation {
 
 #[test]
 fn should_never_pay_without_an_eligible_preflight() {
-    let submitter = Identifier::from([1; 32]);
-    let other = Identifier::from([2; 32]);
+    let submitter = identifier(1);
+    let other = identifier(2);
     for (before, owner, expected) in [
         (
             observed(DocumentHistoryState::Active),
@@ -82,14 +88,14 @@ fn should_never_pay_without_an_eligible_preflight() {
 #[test]
 fn should_release_the_in_flight_guard_on_drop() {
     let gate = DocumentEraseGate::default();
-    let contract = Identifier::from([1; 32]);
-    let document = Identifier::from([2; 32]);
+    let contract = identifier(1);
+    let document = identifier(2);
     let guard = gate.enter(contract, document).unwrap();
     assert!(matches!(
         gate.enter(contract, document),
         Err(PlatformWalletError::DocumentEraseBusy)
     ));
-    assert!(gate.enter(contract, Identifier::from([3; 32])).is_ok());
+    assert!(gate.enter(contract, identifier(3)).is_ok());
     drop(guard);
     assert!(gate.enter(contract, document).is_ok());
 }
@@ -119,12 +125,10 @@ fn contract() -> DataContract {
 }
 
 fn contract_with_requirement(requirement: dpp::identity::SecurityLevel) -> DataContract {
-    use dpp::data_contract::factory::DataContractFactory;
-    use dpp::platform_value::platform_value;
     DataContractFactory::new(PlatformVersion::latest().protocol_version)
         .unwrap()
         .create_with_value_config(
-            Identifier::from([1; 32]),
+            identifier(1),
             1,
             platform_value!({
                 "note": { "type": "object", "documentsKeepHistory": true,
@@ -143,7 +147,6 @@ fn should_select_only_usable_erase_keys_for_the_real_type() {
     use super::super::signing_key::tests::available;
     use dpp::identity::accessors::IdentitySettersV0;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-    use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
     use dpp::identity::{Identity, SecurityLevel};
     let contract = contract();
     let document_type = contract.document_type_cloned_for_name("note").unwrap();
@@ -151,9 +154,7 @@ fn should_select_only_usable_erase_keys_for_the_real_type() {
     let mut wrong_contract = key(1, SecurityLevel::CRITICAL);
     bounds(
         &mut wrong_contract,
-        Some(ContractBounds::SingleContract {
-            id: Identifier::from([9; 32]),
-        }),
+        Some(ContractBounds::SingleContract { id: identifier(9) }),
     );
     let mut wrong_type = key(2, SecurityLevel::CRITICAL);
     bounds(
@@ -200,7 +201,7 @@ fn should_select_only_usable_erase_keys_for_the_real_type() {
     assert!(error.to_string().contains(SIGNER_KEY_UNAVAILABLE_PREFIX));
     identity.set_public_keys(Default::default());
     identity.add_public_key(key(0, SecurityLevel::MASTER));
-    std::assert_matches!(
+    assert_matches!(
         select_erase_key(&identity, &document_type, contract.id(), &signer),
         Err(PlatformWalletError::InvalidIdentityData(_))
     );
@@ -266,7 +267,7 @@ fn history_query(contract: &DataContract, filter: DocumentHistoryFilter) -> Docu
     DocumentHistoryQuery {
         data_contract_id: contract.id(),
         document_type_name: "note".into(),
-        document_id: Identifier::from([2; 32]),
+        document_id: identifier(2),
         filter,
         limit: Some(1),
     }
@@ -297,7 +298,7 @@ fn history(state: DocumentHistoryState, owner: Identifier, newest: bool) -> Docu
                 time_ms: 1,
                 revision: if newest { 3 } else { 1 },
                 document: dpp::document::DocumentV0 {
-                    id: Identifier::from([2; 32]),
+                    id: identifier(2),
                     owner_id: owner,
                     revision: Some(if newest { 3 } else { 1 }),
                     ..Default::default()
@@ -343,13 +344,13 @@ async fn should_register_the_contract_before_skipping_an_active_document() {
             &Identifier::default(),
             &contract.id(),
             "note",
-            &Identifier::from([2; 32]),
+            &identifier(2),
             &available(&[]),
             |_, _| async { panic!("ACTIVE must not submit") },
         )
         .await
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         outcome,
         DocumentEraseOutcome::NotSubmitted {
             reason: DocumentEraseNotSubmittedReason::Active,
@@ -395,11 +396,7 @@ async fn should_observe_once_after_submission_and_keep_closing_failure_separate(
         sdk.mock()
             .expect_fetch(
                 query.clone(),
-                Some(history(
-                    DocumentHistoryState::Erasing,
-                    Identifier::from([9; 32]),
-                    true,
-                )),
+                Some(history(DocumentHistoryState::Erasing, identifier(9), true)),
             )
             .await
             .unwrap();
@@ -412,10 +409,10 @@ async fn should_observe_once_after_submission_and_keep_closing_failure_separate(
                 &Identifier::default(),
                 &contract.id(),
                 "note",
-                &Identifier::from([2; 32]),
+                &identifier(2),
                 &available(&[1]),
                 |_, _| async {
-                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    calls.fetch_add(1, Ordering::SeqCst);
                     control
                         .mock()
                         .remove_fetch_expectation::<DocumentHistory, _>(query.clone())
@@ -423,10 +420,7 @@ async fn should_observe_once_after_submission_and_keep_closing_failure_separate(
                     if let Some(state) = closing_state {
                         control
                             .mock()
-                            .expect_fetch(
-                                query,
-                                Some(history(state, Identifier::from([9; 32]), true)),
-                            )
+                            .expect_fetch(query, Some(history(state, identifier(9), true)))
                             .await
                             .unwrap();
                     }
@@ -435,7 +429,7 @@ async fn should_observe_once_after_submission_and_keep_closing_failure_separate(
             )
             .await
             .unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(
             outcome,
             DocumentEraseOutcome::Submitted {
@@ -451,7 +445,7 @@ async fn should_observe_once_after_submission_and_keep_closing_failure_separate(
 #[tokio::test]
 async fn should_check_the_newest_deleted_owner_and_fail_closed_on_unread_preflight() {
     use super::super::signing_key::tests::{available, wallet_with_signing_keys_on};
-    let other = Identifier::from([9; 32]);
+    let other = identifier(9);
     for (state, metadata, newest, owner, owner_read, expected) in [
         (
             DocumentHistoryState::Absent,
@@ -533,13 +527,13 @@ async fn should_check_the_newest_deleted_owner_and_fail_closed_on_unread_preflig
                 &Identifier::default(),
                 &contract.id(),
                 "note",
-                &Identifier::from([2; 32]),
+                &identifier(2),
                 &available(&[]),
                 |_, _| async { panic!("ineligible preflight must not submit") },
             )
             .await
             .unwrap();
-        std::assert_matches!(outcome, DocumentEraseOutcome::NotSubmitted { reason, .. } if reason == expected);
+        assert_matches!(outcome, DocumentEraseOutcome::NotSubmitted { reason, .. } if reason == expected);
     }
 }
 
@@ -559,14 +553,9 @@ async fn should_not_pay_to_erase_gapped_history_as_its_oldest_owner() {
     retained.lifecycle.as_mut().unwrap().remaining_revisions = 2;
     retained.entries[0].revision = 2;
     retained.entries[0].document.set_revision(Some(2));
-    retained.entries.extend(
-        history(
-            DocumentHistoryState::Deleted,
-            Identifier::from([9; 32]),
-            true,
-        )
-        .entries,
-    );
+    retained
+        .entries
+        .extend(history(DocumentHistoryState::Deleted, identifier(9), true).entries);
     retained.entries.truncate(1);
     sdk.mock()
         .expect_fetch(
@@ -583,17 +572,17 @@ async fn should_not_pay_to_erase_gapped_history_as_its_oldest_owner() {
             &Identifier::default(),
             &contract.id(),
             "note",
-            &Identifier::from([2; 32]),
+            &identifier(2),
             &available(&[1]),
             |_, _| async {
-                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                calls.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             },
         )
         .await
         .unwrap();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-    std::assert_matches!(
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_matches!(
         outcome,
         DocumentEraseOutcome::NotSubmitted {
             reason: DocumentEraseNotSubmittedReason::PreflightUnavailable,
@@ -605,16 +594,13 @@ async fn should_not_pay_to_erase_gapped_history_as_its_oldest_owner() {
 #[test]
 fn should_skip_each_ineligible_key_even_when_the_signer_has_it() {
     use super::super::signing_key::tests::{available, identity};
-    use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
     use dpp::identity::{Purpose, SecurityLevel};
     let contract = contract();
     let document_type = contract.document_type_cloned_for_name("note").unwrap();
     let mut wrong_contract = key(1, SecurityLevel::HIGH);
     bounds(
         &mut wrong_contract,
-        Some(ContractBounds::SingleContract {
-            id: Identifier::from([9; 32]),
-        }),
+        Some(ContractBounds::SingleContract { id: identifier(9) }),
     );
     let mut wrong_type = key(1, SecurityLevel::HIGH);
     bounds(
@@ -654,11 +640,10 @@ fn should_skip_each_ineligible_key_even_when_the_signer_has_it() {
 #[test]
 fn should_refuse_a_stored_contested_type_even_when_it_allows_erasure() {
     use dpp::data_contract::config::DataContractConfig;
-    use dpp::platform_value::platform_value;
     let version = PlatformVersion::latest();
     let config = DataContractConfig::default_for_version(version).unwrap();
     let document_type = DocumentType::try_from_schema(
-        Identifier::from([1; 32]),
+        identifier(1),
         1,
         config.version(),
         "note",
@@ -692,15 +677,13 @@ fn should_refuse_a_stored_contested_type_even_when_it_allows_erasure() {
 #[tokio::test]
 async fn should_refuse_contract_types_before_reading_or_signing() {
     use super::super::signing_key::tests::{available, wallet_with_signing_keys_on};
-    use dpp::data_contract::factory::DataContractFactory;
-    use dpp::platform_value::platform_value;
     for keeps_history in [false, true] {
         let contract = DataContractFactory::new(
             PlatformVersion::latest().protocol_version,
         )
         .unwrap()
         .create_with_value_config(
-            Identifier::from([1; 32]),
+            identifier(1),
             1,
             platform_value!({
                 "note": { "type": "object", "documentsKeepHistory": keeps_history,
@@ -727,12 +710,12 @@ async fn should_refuse_contract_types_before_reading_or_signing() {
                 &Identifier::default(),
                 &contract.id(),
                 "note",
-                &Identifier::from([2; 32]),
+                &identifier(2),
                 &available(&[]),
                 |_, _| async { panic!("contract refusal must not submit") },
             )
             .await;
-        std::assert_matches!(result, Err(PlatformWalletError::InvalidIdentityData(_)));
+        assert_matches!(result, Err(PlatformWalletError::InvalidIdentityData(_)));
         assert_eq!(
             history_reads(
                 &mut control,
@@ -763,11 +746,7 @@ async fn should_submit_deleted_only_for_the_newest_owner_and_release_lock_before
         sdk.mock()
             .expect_fetch(
                 history_query(&contract, DocumentHistoryFilter::StartAtTime(0)),
-                Some(history(
-                    DocumentHistoryState::Deleted,
-                    Identifier::from([9; 32]),
-                    false,
-                )),
+                Some(history(DocumentHistoryState::Deleted, identifier(9), false)),
             )
             .await
             .unwrap();
@@ -791,7 +770,7 @@ async fn should_submit_deleted_only_for_the_newest_owner_and_release_lock_before
                     &Identifier::default(),
                     &contract.id(),
                     "note",
-                    &Identifier::from([2; 32]),
+                    &identifier(2),
                     &signer,
                     |_, _| async { panic!("unavailable key must not submit") },
                 )
@@ -805,13 +784,13 @@ async fn should_submit_deleted_only_for_the_newest_owner_and_release_lock_before
                     &Identifier::default(),
                     &contract.id(),
                     "note",
-                    &Identifier::from([2; 32]),
+                    &identifier(2),
                     &available(&[1]),
                     |_, _| async { Ok(()) },
                 )
                 .await
                 .unwrap();
-            std::assert_matches!(outcome, DocumentEraseOutcome::Submitted { .. });
+            assert_matches!(outcome, DocumentEraseOutcome::Submitted { .. });
         }
     }
 }
@@ -835,13 +814,13 @@ async fn should_not_submit_when_the_preflight_read_fails() {
             &Identifier::default(),
             &contract.id(),
             "note",
-            &Identifier::from([2; 32]),
+            &identifier(2),
             &available(&[]),
             |_, _| async { panic!("unread preflight must not submit") },
         )
         .await
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         outcome,
         DocumentEraseOutcome::NotSubmitted {
             reason: DocumentEraseNotSubmittedReason::PreflightUnavailable,
@@ -940,11 +919,7 @@ async fn erasing_wallet() -> (Arc<PlatformWallet>, DataContract) {
     sdk.mock()
         .expect_fetch(
             history_query(&contract, DocumentHistoryFilter::StartAtTime(0)),
-            Some(history(
-                DocumentHistoryState::Erasing,
-                Identifier::from([9; 32]),
-                false,
-            )),
+            Some(history(DocumentHistoryState::Erasing, identifier(9), false)),
         )
         .await
         .unwrap();
@@ -960,7 +935,7 @@ async fn should_reject_a_concurrent_erase_while_the_first_submission_is_pending(
     let (wallet, contract) = erasing_wallet().await;
     let submitter = Identifier::default();
     let contract_id = contract.id();
-    let document_id = Identifier::from([2; 32]);
+    let document_id = identifier(2);
     let signer = available(&[1]);
     let entered = tokio::sync::Notify::new();
     let mut first = Box::pin(wallet.identity().erase_and_observe_with_submit(
@@ -989,7 +964,7 @@ async fn should_reject_a_concurrent_erase_while_the_first_submission_is_pending(
             |_, _| async { panic!("concurrent operation must not submit") },
         )
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::DocumentEraseBusy));
+    assert_matches!(result, Err(PlatformWalletError::DocumentEraseBusy));
     drop(first);
 }
 
@@ -999,7 +974,7 @@ async fn should_release_the_in_flight_guard_when_cancelled_during_submission() {
     let (wallet, contract) = erasing_wallet().await;
     let submitter = Identifier::default();
     let contract_id = contract.id();
-    let document_id = Identifier::from([2; 32]);
+    let document_id = identifier(2);
     let signer = available(&[1]);
     let entered = tokio::sync::Notify::new();
     let mut first = Box::pin(wallet.identity().erase_and_observe_with_submit(
@@ -1028,14 +1003,14 @@ async fn should_release_the_in_flight_guard_when_cancelled_during_submission() {
             &document_id,
             &signer,
             |_, _| async {
-                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                calls.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             },
         )
         .await
         .unwrap();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    std::assert_matches!(outcome, DocumentEraseOutcome::Submitted { .. });
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_matches!(outcome, DocumentEraseOutcome::Submitted { .. });
 }
 
 #[tokio::test]
@@ -1053,11 +1028,7 @@ async fn should_not_submit_when_the_newest_owner_page_has_a_different_lifecycle(
     sdk.mock()
         .expect_fetch(
             history_query(&contract, DocumentHistoryFilter::StartAtTime(0)),
-            Some(history(
-                DocumentHistoryState::Deleted,
-                Identifier::from([9; 32]),
-                false,
-            )),
+            Some(history(DocumentHistoryState::Deleted, identifier(9), false)),
         )
         .await
         .unwrap();
@@ -1081,17 +1052,17 @@ async fn should_not_submit_when_the_newest_owner_page_has_a_different_lifecycle(
             &Identifier::default(),
             &contract.id(),
             "note",
-            &Identifier::from([2; 32]),
+            &identifier(2),
             &available(&[1]),
             |_, _| async {
-                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                calls.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             },
         )
         .await
         .unwrap();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-    std::assert_matches!(
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_matches!(
         outcome,
         DocumentEraseOutcome::NotSubmitted {
             reason: DocumentEraseNotSubmittedReason::PreflightUnavailable,

@@ -249,8 +249,6 @@ fn parse_address(address_str: &str, network: Network) -> Result<Address, Platfor
         })
 }
 
-/// Derives the private key at `path` from `master`, or from `wallet`'s
-/// resident keys when it is `None` (see the module docs).
 fn private_key_at(
     path: DerivationPath,
     address: &Address,

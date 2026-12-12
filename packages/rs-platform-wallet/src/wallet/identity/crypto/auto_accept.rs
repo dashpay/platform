@@ -104,18 +104,15 @@ pub fn derive_auto_accept_private_key(
 ) -> Result<SecretKey, PlatformWalletError> {
     let path = auto_accept_derivation_path(network, timestamp)?;
 
-    let ext_priv = wallet.derive_extended_private_key(&path).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!("Failed to derive auto-accept key: {}", e))
-    })?;
+    let ext_priv = wallet.derive_extended_private_key(&path).map_err(
+        PlatformWalletError::identity_failure("Failed to derive auto-accept key"),
+    )?;
 
     let secret_bytes = ext_priv.private_key.to_bytes();
 
-    SecretKey::from_secret_bytes(*secret_bytes).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!(
-            "Invalid derived auto-accept private key: {}",
-            e
-        ))
-    })
+    SecretKey::from_secret_bytes(*secret_bytes).map_err(PlatformWalletError::identity_failure(
+        "Invalid derived auto-accept private key",
+    ))
 }
 
 /// Sign an auto-accept proof with the `secret_key` handed out in the QR.
@@ -263,10 +260,6 @@ fn invalid(msg: impl Into<String>) -> PlatformWalletError {
 
 /// Encode the DIP-15 `dapk` key blob:
 /// `key_type(1) | expiry(4 BE) | key_size(1) | key(32)` (38 bytes for ECDSA).
-///
-/// The blob carries the auto-accept **private** key — a deliberate, expiry-
-/// bounded bearer credential the owner shares in the QR so any scanner can
-/// produce a per-sender-bound proof (DIP-15). Scoped to auto-accept only.
 pub fn encode_auto_accept_key_blob(secret_key: &SecretKey, expiry: u32) -> Vec<u8> {
     let mut blob = Vec::with_capacity(KEY_BLOB_LEN);
     blob.push(KEY_TYPE_ECDSA);

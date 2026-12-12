@@ -1,9 +1,11 @@
 use super::*;
+use crate::test_support::fixtures;
 use crate::test_support::{
     empty_manager as make_manager, noop_persistence, observed_spend_event, p2pkh_spend_tx,
     test_platform_wallet_manager, NoopTestEventHandler as NoopEventHandler,
     NoopTestPersister as NoopPersister,
 };
+use std::assert_matches;
 
 use std::sync::OnceLock;
 
@@ -80,7 +82,7 @@ async fn should_count_its_backfill_flush_in_the_wallet_ids_flush_ledger() {
     assert!(settled.is_err());
 
     assert!(earlier.buffered_writes_lost());
-    std::assert_matches!(earlier.flush_durably(), Err(NotDurable::Lost));
+    assert_matches!(earlier.flush_durably(), Err(NotDurable::Lost));
     let later = WalletPersister::new(
         wallet_id,
         Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
@@ -232,10 +234,9 @@ async fn constructor_wires_spend_observation_into_the_event_fanout() {
         next
     });
 
-    let tx = dashcore::Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![dashcore::TxIn {
+    let tx = fixtures::transaction(
+        2,
+        vec![dashcore::TxIn {
             previous_output: dashcore::OutPoint {
                 txid: dashcore::Txid::from_slice(&[9u8; 32]).unwrap(),
                 vout: 0,
@@ -244,9 +245,8 @@ async fn constructor_wires_spend_observation_into_the_event_fanout() {
             sequence: 0xffff_ffff,
             witness: dashcore::Witness::new(),
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    };
+        Vec::new(),
+    );
     generation.pin_in_broadcast(&tx).settle_pending_spend();
     assert!(generation.in_broadcast_conflict(&tx).is_some());
 
@@ -359,7 +359,7 @@ async fn reset_platform_address_state_fails_closed_on_a_wedged_pass() {
     .await
     .expect("the reset must be bounded by the drain budget, not hang")
     .expect_err("a wedged pass must abort the reset");
-    std::assert_matches!(
+    assert_matches!(
         error,
         crate::error::PlatformWalletError::ShutdownIncomplete(_),
         "expected ShutdownIncomplete so the FFI surfaces the typed code, got {error:?}"
@@ -568,7 +568,7 @@ async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operatio
     let refused = tokio::time::timeout(REFUSAL_WAIT, manager.clear_shielded())
         .await
         .expect("a refused Clear returns without waiting for the operation");
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress)
     );

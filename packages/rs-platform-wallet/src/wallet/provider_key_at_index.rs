@@ -250,9 +250,7 @@ pub struct ProviderDerivedKey {
     /// The 20-byte platform node id — `SHA256(ed25519 pubkey)[..20]`, the
     /// Tenderdash/CometBFT convention (rust-dashcore #884), which the
     /// ProRegTx `platform_node_id` field carries and the pool matcher
-    /// compares against. `Some` for [`ProviderKeyKind::PlatformNode`];
-    /// `None` for [`ProviderKeyKind::Operator`] (whose on-chain field is
-    /// the raw 48-byte BLS public key, not a hash).
+    /// compares against.
     pub node_id: Option<[u8; 20]>,
     /// Raw private-key scalar (32 bytes), present only when the caller
     /// asked for it. BLS / Ed25519 keys have no WIF, so for those this is
@@ -270,8 +268,6 @@ pub struct ProviderDerivedKey {
     pub private_key_wif: Option<Zeroizing<String>>,
 }
 
-/// The operator seed↔xpub cross-check guard, factored out so it can be
-/// unit-tested without a full [`PlatformWallet`].
 fn checked_operator_private_bytes_at(
     xpub_modern: &[u8],
     seed: &[u8],

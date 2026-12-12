@@ -38,11 +38,7 @@ use super::balance::WalletBalance;
 #[derive(Debug)]
 pub struct WalletGeneration {
     balance: WalletBalance,
-    /// This generation's lifecycle gate — held across whole *operations* rather
-    /// than around individual state mutations.
     lifecycle: Arc<RwLock<()>>,
-    /// Outpoints currently fenced against re-selection because a broadcast
-    /// dispatch owns them ([`pin_in_broadcast`](Self::pin_in_broadcast)).
     in_broadcast: Arc<InBroadcastFences>,
     #[cfg(test)]
     settle_boundary_hook: SettleBoundaryHook,
@@ -89,7 +85,6 @@ impl InBroadcastFence {
         self.dispatching > 0 || self.pending
     }
 
-    /// Open the pending-spend phase.
     fn open_pending(&mut self) {
         if self.observed_spent {
             return;
@@ -97,8 +92,6 @@ impl InBroadcastFence {
         self.pending = true;
     }
 
-    /// Record that the wallet observed this outpoint spent and retire the
-    /// pending-spend phase.
     fn observe_spent(&mut self) {
         self.observed_spent = true;
         self.pending = false;
@@ -116,15 +109,6 @@ enum PendingSpendSettle {
     /// The transaction may be on the network — the broadcaster returned
     /// something other than a definitive pre-send rejection, or the dispatch
     /// stopped without returning at all (cancelled or unwound mid-`broadcast`).
-    /// Both open the pending-spend phase, which then waits for an observed
-    /// spend.
-    ///
-    /// The two cases need no distinction. A height-derived bound would need
-    /// one — a cancelled dispatch has no post-await sample to anchor on, so it
-    /// would have to fence unanchored and borrow a later selection's clock —
-    /// but with no bound to anchor there is nothing to sample, and a `Drop`
-    /// that can reach neither a lock nor an await settles identically to a
-    /// normal return.
     #[default]
     Pending,
     /// A definitive pre-send rejection — the one outcome that proves the
@@ -191,14 +175,6 @@ impl WalletGeneration {
 
     /// Enter this generation's lifecycle gate as a *teardown*.
     ///
-    /// Acquiring it waits for payment operations that have already entered their
-    /// liveness-check/publish section. It does **not** wait for an operation
-    /// still awaiting an external signer where that operation acquires the gate
-    /// only *after* the signature returns, as the Core payments, contact
-    /// requests and name trades do, precisely so an open signing prompt cannot
-    /// stall teardown. Such a late finalizer then observes the removed
-    /// generation at its liveness check and abandons instead of publishing.
-    ///
     /// Four operations take the gate *before* they sign and hold it through
     /// the signature, so teardown does wait for their signer: a DashPay profile
     /// write, and the shielded spends that sign with a host signer (a shield
@@ -221,8 +197,6 @@ impl WalletGeneration {
         self.in_broadcast.lock()
     }
 
-    /// Pin `transaction`'s inputs as **in-broadcast** until the returned
-    /// [`InBroadcastPin`] is dropped.
     pub(crate) fn pin_in_broadcast(self: &Arc<Self>, transaction: &Transaction) -> InBroadcastPin {
         let outpoints: Vec<OutPoint> = transaction
             .input
@@ -242,8 +216,6 @@ impl WalletGeneration {
         }
     }
 
-    /// The first of `transaction`'s inputs that is currently fenced by a
-    /// broadcast dispatch, or `None` when the selection is clear.
     pub(crate) fn in_broadcast_conflict(&self, transaction: &Transaction) -> Option<OutPoint> {
         let mut pinned = self.in_broadcast_lock();
         pinned.retain(|_, fence| fence.blocks());
@@ -254,8 +226,6 @@ impl WalletGeneration {
             .find(|outpoint| pinned.contains_key(outpoint))
     }
 
-    /// Release the pending-spend fence on every outpoint in `outpoints` that
-    /// this wallet has just OBSERVED spent.
     pub(crate) fn observe_spent(&self, outpoints: impl IntoIterator<Item = OutPoint>) {
         let mut pinned = self.in_broadcast_lock();
         for outpoint in outpoints {
@@ -269,8 +239,6 @@ impl WalletGeneration {
         }
     }
 
-    /// End one dispatch's hold on `outpoints` — the [`InBroadcastPin`] release
-    /// half of [`pin_in_broadcast`](Self::pin_in_broadcast).
     fn unpin_in_broadcast(&self, outpoints: &[OutPoint], settle: PendingSpendSettle) {
         let mut pinned = self.in_broadcast_lock();
         for outpoint in outpoints {
@@ -380,8 +348,6 @@ impl InBroadcastPin {
         drop(self);
     }
 
-    /// Free the outpoints outright, consuming the pin, instead of leaving the
-    /// pending-spend fence it installs by default.
     pub(crate) fn settle_released(mut self) {
         self.settle_released_on_drop();
         drop(self);

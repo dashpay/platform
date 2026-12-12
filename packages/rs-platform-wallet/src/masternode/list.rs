@@ -33,8 +33,7 @@ pub struct MasternodeListSummary {
     /// The entry advertises v3 extended network info (an `ExtNetInfo`
     /// endpoint map) rather than a single legacy address —
     /// `service_address` is then only its primary endpoint, and the map
-    /// itself is only on the raw list entry. Snapshots persisted before
-    /// this field existed default to `false`.
+    /// itself is only on the raw list entry.
     pub has_extended_net_info: bool,
 }
 

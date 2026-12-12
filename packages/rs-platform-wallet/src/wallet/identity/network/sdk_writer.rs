@@ -52,8 +52,7 @@ pub(crate) struct SendContactRequestParams<'a> {
     pub expected_recipient_pubkey: dpp::secp256k1::PublicKey,
     /// DashPay receiving-account xpub to share with the recipient, in the
     /// **69-byte DIP-15 compact form** (`parentFingerprint ‖ chainCode ‖
-    /// pubKey`) — NOT `ExtendedPubKey::encode()`. The SDK validates len == 69
-    /// before encrypting.
+    /// pubKey`) — NOT `ExtendedPubKey::encode()`.
     pub xpub_bytes: Vec<u8>,
     /// HIGH/CRITICAL authentication key the transition is signed with.
     pub signing_public_key: IdentityPublicKey,

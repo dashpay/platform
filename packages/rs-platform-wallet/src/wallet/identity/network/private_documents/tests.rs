@@ -1,5 +1,7 @@
 use super::*;
 use crate::changeset::PlatformWalletPersistence;
+use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::noop_persistence;
 
 use crate::test_support::NoopTestEventHandler as NoopEventHandler;
@@ -16,7 +18,6 @@ use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethod
 use dpp::data_contract::document_type::encode_private_document_payload;
 use dpp::data_contract::TokenConfiguration;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
 use dpp::identity::{KeyType, SecurityLevel};
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::platform_value::{to_value, BinaryData};
@@ -226,12 +227,10 @@ pub(crate) fn identity(phrase: &str, id: [u8; 32], scanning_keys: bool) -> Ident
             SecurityLevel::MEDIUM,
         ));
     }
-    Identity::V0(IdentityV0 {
-        id: Identifier::from(id),
-        public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
-        balance: 0,
-        revision: 0,
-    })
+    fixtures::identity(
+        Identifier::from(id),
+        keys.into_iter().map(|key| (key.id(), key)).collect(),
+    )
 }
 
 pub(crate) async fn wallet(
@@ -312,7 +311,7 @@ async fn wallet_on_backend<P: PlatformWalletPersistence + 'static>(
     {
         let iw = wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        let info = wm.info_mut(&wallet.wallet_id());
         info.identity_manager
             .add_identity(own.clone(), 0, wallet.wallet_id(), &iw.persister)
             .unwrap();
@@ -931,7 +930,7 @@ async fn should_read_only_for_the_identities_of_the_wallet_read() {
     {
         let iw = wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        let info = wm.info_mut(&wallet.wallet_id());
         info.identity_manager
             .add_identity(bob.clone(), 0, [0xBB; 32], &iw.persister)
             .expect("Bob's identity under another wallet id");
@@ -1026,8 +1025,7 @@ async fn should_restart_a_returned_cursor_once_the_wallet_derives_another_key() 
     {
         let iw = wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&wallet.wallet_id())
-            .unwrap()
+        wm.info_mut(&wallet.wallet_id())
             .identity_manager
             .managed_identity_mut(&Identifier::from(ALICE))
             .unwrap()

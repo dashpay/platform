@@ -1,3 +1,5 @@
+use crate::test_support::fixtures;
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,8 +11,8 @@ use super::balance::{
     ShieldedLocalBalanceState, ShieldedOrdinaryBalance,
 };
 use super::{
-    shielded_identity_account_index, FileBackedShieldedStore, NetworkShieldedCoordinator,
-    OrchardKeySet, ShieldedNote, ShieldedStore, SubwalletId,
+    shielded_identity_account_index, NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote,
+    ShieldedStore, SubwalletId,
 };
 use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
 use crate::error::PlatformWalletError;
@@ -41,7 +43,7 @@ pub(super) async fn clear_failing_at_the_purge(
     let cleared = coordinator.clear().await;
     conn.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends;")
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
             cleared,
             Err(PlatformWalletError::ShieldedStoreError(ref message))
                 if message.contains("purge_all_subwallets failed"),
@@ -53,7 +55,7 @@ fn coordinator(path: &std::path::Path) -> NetworkShieldedCoordinator {
         Arc::new(dash_sdk::Sdk::new_mock()),
         dashcore::Network::Testnet,
         path.to_path_buf(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     )
 }
 
@@ -222,7 +224,7 @@ async fn local_balance_successful_empty_scan_marks_known_zero() {
         Arc::new(sdk),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     );
     let wallet = [6; 32];
     register(&coordinator, wallet, &[0]).await;
@@ -250,7 +252,7 @@ async fn local_balance_successful_scan_covers_unhydrated_registration() {
         Arc::new(empty_pool_sdk().await),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     );
     let wallet = [7; 32];
     register(&coordinator, wallet, &[0]).await;
@@ -274,7 +276,7 @@ async fn local_balance_recovers_after_failed_clear_and_completed_scan() {
         Arc::new(empty_pool_sdk().await),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
+        fixtures::open_store(&path),
     );
     let wallet = [8; 32];
     register(&coordinator, wallet, &[0]).await;
@@ -393,20 +395,11 @@ async fn local_balance_restores_funds_and_durable_pending_reservations_offline()
     let id = SubwalletId::new(wallet, 0);
     let other_wallet = [3; 32];
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store
             .arm_redrive(
                 id,
-                super::store::PendingRedrive {
-                    activity_id: [9; 32],
-                    anchor: [8; 32],
-                    nullifiers: vec![[2; 32]],
-                    st_bytes: vec![7; 32],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    anchor_height: None,
-                },
+                fixtures::redrive([9; 32], [8; 32], vec![[2; 32]], vec![7; 32]),
             )
             .unwrap();
     }
@@ -484,12 +477,12 @@ async fn should_release_lifecycle_while_snapshot_waits_for_store_and_revalidate_
 
     let mut store = coordinator.store().write().await;
     let mut read = Box::pin(coordinator.local_balance_snapshot(wallet));
-    std::assert_matches!(futures::poll!(&mut read), Poll::Pending);
+    assert_matches!(futures::poll!(&mut read), Poll::Pending);
     let mut rebind = Box::pin(register(&coordinator, other_wallet, &[0]));
-    std::assert_matches!(futures::poll!(&mut rebind), Poll::Ready(()));
+    assert_matches!(futures::poll!(&mut rebind), Poll::Ready(()));
 
     let mut add_account = Box::pin(register(&coordinator, wallet, &[0, 1]));
-    std::assert_matches!(futures::poll!(&mut add_account), Poll::Ready(()));
+    assert_matches!(futures::poll!(&mut add_account), Poll::Ready(()));
     store
         .save_note(SubwalletId::new(wallet, 0), &note(1, 100, false))
         .unwrap();
@@ -522,7 +515,7 @@ async fn local_balance_waits_for_atomic_store_and_lifecycle_updates() {
     let mut store = coordinator.store().write().await;
     store.save_note(id, &note(1, 100, false)).unwrap();
     let mut read = Box::pin(coordinator.local_balance_snapshot(wallet));
-    std::assert_matches!(futures::poll!(&mut read), Poll::Pending);
+    assert_matches!(futures::poll!(&mut read), Poll::Pending);
     store.mark_pending(id, &[1; 32]).unwrap();
     store.set_last_synced_note_index(id, 42).unwrap();
     drop(store);
@@ -538,7 +531,7 @@ async fn local_balance_waits_for_atomic_store_and_lifecycle_updates() {
 
     let install = coordinator.begin_install(wallet).await;
     let mut read = Box::pin(coordinator.local_balance_snapshot(wallet));
-    std::assert_matches!(futures::poll!(&mut read), Poll::Pending);
+    assert_matches!(futures::poll!(&mut read), Poll::Pending);
     assert!(coordinator.store().try_write().is_ok());
     install.mark_hydrated(false).await;
     drop(install);
@@ -575,7 +568,7 @@ async fn should_reject_restored_local_balance_overflow() {
         .local_balance_snapshot(wallet)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::ShieldedStoreError(message)
             if message == "spendable shielded balance exceeds u64");
@@ -668,7 +661,7 @@ fn should_refuse_an_ordinary_balance_past_u64() {
         u64::MAX - 1
     );
     let overflows = snapshot_of(&[(0, u64::MAX - 1), (1, 2), (identity_account, u64::MAX)]);
-    std::assert_matches!(
+    assert_matches!(
         overflows.ordinary_balance(),
         Err(PlatformWalletError::ShieldedStoreError(message))
             if message == "wallet-wide shielded balance exceeds u64");
@@ -702,7 +695,7 @@ async fn should_not_establish_a_hydrated_empty_ledger_until_an_empty_scan_comple
         Arc::new(empty_pool_sdk().await),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     );
     let wallet = [16; 32];
     register(&coordinator, wallet, &[0]).await;

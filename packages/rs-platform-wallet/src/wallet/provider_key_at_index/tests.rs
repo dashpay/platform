@@ -1,8 +1,11 @@
 use super::*;
+use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
+use std::str::FromStr;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
@@ -202,8 +205,6 @@ fn platform_node_keys_differ_across_networks() {
 #[test]
 fn populate_platform_node_pool_lands_typed_eddsa_rows() {
     use key_wallet::managed_account::address_pool::{AddressPoolType, PublicKeyType};
-    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-    use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 
     let wallet = seed_bearing_wallet(Network::Mainnet);
     let keys = derive_platform_node_public_keys(&wallet, Network::Mainnet, 5).unwrap();
@@ -242,8 +243,6 @@ fn populate_platform_node_pool_lands_typed_eddsa_rows() {
 #[test]
 fn populate_platform_node_pool_validates_batch_before_mutating() {
     use key_wallet::managed_account::address_pool::AddressPoolType;
-    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-    use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 
     let wallet = seed_bearing_wallet(Network::Mainnet);
     let mut keys = derive_platform_node_public_keys(&wallet, Network::Mainnet, 2).unwrap();
@@ -270,7 +269,6 @@ fn populate_platform_node_pool_validates_batch_before_mutating() {
 #[test]
 fn ecdsa_provider_keys_derive_at_the_dip3_path() {
     use key_wallet::bip32::{DerivationPath, ExtendedPrivKey};
-    use std::str::FromStr;
 
     for (network, coin) in [(Network::Mainnet, "5'"), (Network::Testnet, "1'")] {
         let wallet = seed_bearing_wallet(network);
@@ -309,7 +307,6 @@ fn ecdsa_provider_keys_derive_at_the_dip3_path() {
 #[test]
 fn ecdsa_provider_keys_do_not_double_apply_the_account_path() {
     use key_wallet::bip32::{DerivationPath, ExtendedPrivKey};
-    use std::str::FromStr;
 
     let wallet = seed_bearing_wallet(Network::Mainnet);
     let seed = wallet.wallet_seed_bytes().unwrap();
@@ -331,7 +328,6 @@ fn ecdsa_provider_keys_do_not_double_apply_the_account_path() {
 #[test]
 fn ecdsa_provider_keys_derive_for_a_watch_only_account() {
     use key_wallet::bip32::{DerivationPath, ExtendedPrivKey};
-    use std::str::FromStr;
 
     let wallet = seed_bearing_wallet(Network::Mainnet);
     let seed = wallet.wallet_seed_bytes().unwrap();

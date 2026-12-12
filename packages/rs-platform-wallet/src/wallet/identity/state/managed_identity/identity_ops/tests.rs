@@ -1,5 +1,7 @@
 use super::*;
 use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
+use crate::test_support::fixtures;
+use crate::test_support::fixtures::identifier;
 use crate::test_support::noop_persistence;
 use crate::wallet::identity::PaymentEntry;
 use crate::wallet::platform_wallet::WalletId;
@@ -77,7 +79,7 @@ fn should_take_a_fetched_identity_whole_only_when_it_is_not_older() {
     }
     fn at(revision: u64, balance: u64, keys: Vec<IdentityPublicKey>) -> Identity {
         Identity::V0(IdentityV0 {
-            id: Identifier::from([1u8; 32]),
+            id: identifier(1u8),
             public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
             balance,
             revision,
@@ -148,7 +150,7 @@ fn should_fold_an_older_fetch_s_key_decisions_into_the_cache_s_keys() {
     disabled.set_disabled_at(9);
     let managed = ManagedIdentity::new(
         Identity::V0(IdentityV0 {
-            id: Identifier::from([1u8; 32]),
+            id: identifier(1u8),
             public_keys: BTreeMap::from([(3, disabled.clone())]),
             balance: 0,
             revision: 6,
@@ -157,7 +159,7 @@ fn should_fold_an_older_fetch_s_key_decisions_into_the_cache_s_keys() {
     );
     let fetched = |revision| {
         Identity::V0(IdentityV0 {
-            id: Identifier::from([1u8; 32]),
+            id: identifier(1u8),
             public_keys: BTreeMap::from([(3, key(3)), (4, key(4))]),
             balance: 0,
             revision,
@@ -190,7 +192,7 @@ fn should_fold_an_older_fetch_s_key_decisions_into_the_cache_s_keys() {
 fn should_keep_a_raised_limit_in_a_fetch_s_key_decisions() {
     let identity = |revision, budget| {
         Identity::V0(IdentityV0 {
-            id: Identifier::from([1u8; 32]),
+            id: identifier(1u8),
             public_keys: BTreeMap::from([(3, key(3).with_limits(Some(budget), None))]),
             balance: 0,
             revision,
@@ -209,7 +211,7 @@ fn should_keep_a_raised_limit_in_a_fetch_s_key_decisions() {
 
 #[test]
 fn should_store_the_keys_a_refresh_adds_or_changes() {
-    let id = Identifier::from([1u8; 32]);
+    let id = identifier(1u8);
     let wallet_id: WalletId = [0xAB; 32];
     let identity = |revision, keys: Vec<IdentityPublicKey>| {
         Identity::V0(IdentityV0 {
@@ -263,12 +265,7 @@ fn should_store_the_keys_a_refresh_adds_or_changes() {
 
 #[test]
 fn merge_dpns_names_persists_one_complete_snapshot() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let persister = std::sync::Arc::new(CapturingPersister::default());
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
@@ -307,12 +304,7 @@ fn dpns_test_identity() -> (
     std::sync::Arc<CapturingPersister>,
     WalletPersister,
 ) {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let persister = std::sync::Arc::new(CapturingPersister::default());
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
     (ManagedIdentity::new(identity, 0), persister, p)
@@ -430,12 +422,7 @@ fn unchanged_complete_dpns_fetch_stores_nothing() {
 
 #[test]
 fn add_keys_emits_breadcrumbs_per_key() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let wallet_id: WalletId = [0xAB; 32];
     let persister = std::sync::Arc::new(CapturingPersister::default());
@@ -484,12 +471,7 @@ fn add_keys_emits_breadcrumbs_per_key() {
 fn replace_key_carries_no_breadcrumb() {
     use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 7);
     let wallet_id: WalletId = [0xAB; 32];
     managed.wallet_id = Some(wallet_id);
@@ -526,12 +508,7 @@ fn replace_key_carries_no_breadcrumb() {
 
 #[test]
 fn add_keys_empty_is_noop() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let persister = std::sync::Arc::new(CapturingPersister::default());
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
@@ -541,12 +518,7 @@ fn add_keys_empty_is_noop() {
 
 #[test]
 fn add_keys_surfaces_persist_failure() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let wallet_id: WalletId = [0xAB; 32];
     let p = WalletPersister::new(wallet_id, std::sync::Arc::new(FailingPersister) as _);
@@ -563,17 +535,12 @@ fn add_keys_surfaces_persist_failure() {
 
 #[test]
 fn record_dashpay_payment_emits_single_row_overlay() {
-    let owner_id = Identifier::from([1u8; 32]);
-    let identity = Identity::V0(IdentityV0 {
-        id: owner_id,
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let owner_id = identifier(1u8);
+    let identity = fixtures::identity(owner_id, BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let capturing = std::sync::Arc::new(CapturingPersister::default());
     let p = WalletPersister::new([0xAB; 32], capturing.clone() as _);
-    let alice = Identifier::from([0xAA; 32]);
+    let alice = identifier(0xAA);
 
     managed
         .record_dashpay_payment(
@@ -631,15 +598,10 @@ fn record_dashpay_payment_emits_single_row_overlay() {
 
 #[test]
 fn record_dashpay_payment_rolls_back_fresh_on_persist_failure() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::new(FailingPersister) as _);
-    let alice = Identifier::from([0xAA; 32]);
+    let alice = identifier(0xAA);
 
     let result = managed.record_dashpay_payment(
         "tx1".into(),
@@ -652,15 +614,10 @@ fn record_dashpay_payment_rolls_back_fresh_on_persist_failure() {
 
 #[test]
 fn record_dashpay_payment_restores_previous_on_failed_overwrite() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::new(FailingPersister) as _);
-    let alice = Identifier::from([0xAA; 32]);
+    let alice = identifier(0xAA);
 
     managed
         .dashpay
@@ -679,15 +636,10 @@ fn record_dashpay_payment_restores_previous_on_failed_overwrite() {
 
 #[test]
 fn payments_for_contact_filters_by_counterparty() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(identifier(1u8), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
-    let alice = Identifier::from([0xAA; 32]);
-    let bob = Identifier::from([0xBB; 32]);
+    let alice = identifier(0xAA);
+    let bob = identifier(0xBB);
 
     managed
         .dashpay
@@ -706,10 +658,5 @@ fn payments_for_contact_filters_by_counterparty() {
     assert_eq!(for_alice.len(), 2);
     assert!(for_alice.iter().all(|(_, p)| p.counterparty_id == alice));
     assert_eq!(managed.payments_for_contact(&bob).len(), 1);
-    assert_eq!(
-        managed
-            .payments_for_contact(&Identifier::from([0xCC; 32]))
-            .len(),
-        0
-    );
+    assert_eq!(managed.payments_for_contact(&identifier(0xCC)).len(), 0);
 }

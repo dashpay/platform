@@ -1,6 +1,8 @@
 use super::*;
+use crate::test_support::fixtures::identifier;
 use crate::test_support::noop_persistence;
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
+use crate::wallet::platform_wallet::WalletId;
 use dpp::identity::v0::IdentityV0;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -11,7 +13,6 @@ fn noop_persister() -> WalletPersister {
 
 fn failing_persister() -> WalletPersister {
     use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
-    use crate::wallet::platform_wallet::WalletId;
     struct Failing;
     impl PlatformWalletPersistence for Failing {
         fn store(
@@ -73,8 +74,8 @@ fn create_contact_request(
 #[test]
 fn test_add_sent_contact_request_without_reciprocal() {
     let mut managed = create_test_identity([1u8; 32]);
-    let recipient_id = Identifier::from([2u8; 32]);
-    let sender_id = Identifier::from([1u8; 32]);
+    let recipient_id = identifier(2u8);
+    let sender_id = identifier(1u8);
     let p = noop_persister();
 
     let request = create_contact_request(sender_id, recipient_id, 1234567890);
@@ -96,7 +97,7 @@ fn test_add_sent_contact_request_without_reciprocal() {
 fn ignore_sender_emits_removed_incoming_so_sqlite_deletes_the_row() {
     let mut managed = create_test_identity([1u8; 32]);
     let owner_id = managed.id();
-    let sender_id = Identifier::from([2u8; 32]);
+    let sender_id = identifier(2u8);
     let p = noop_persister();
 
     managed
@@ -117,7 +118,7 @@ fn ignore_sender_emits_removed_incoming_so_sqlite_deletes_the_row() {
 fn ignore_sender_without_pending_incoming_emits_no_tombstone() {
     let mut managed = create_test_identity([1u8; 32]);
     let owner_id = managed.id();
-    let contact_id = Identifier::from([2u8; 32]);
+    let contact_id = identifier(2u8);
     let p = noop_persister();
 
     managed
@@ -139,8 +140,8 @@ fn ignore_sender_without_pending_incoming_emits_no_tombstone() {
 #[test]
 fn test_add_incoming_contact_request_without_reciprocal() {
     let mut managed = create_test_identity([1u8; 32]);
-    let sender_id = Identifier::from([2u8; 32]);
-    let recipient_id = Identifier::from([1u8; 32]);
+    let sender_id = identifier(2u8);
+    let recipient_id = identifier(1u8);
     let p = noop_persister();
 
     let request = create_contact_request(sender_id, recipient_id, 1234567890);
@@ -161,9 +162,9 @@ fn test_add_incoming_contact_request_without_reciprocal() {
 #[test]
 fn should_list_the_references_sent_to_pending_and_established_contacts() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let pending_id = Identifier::from([2u8; 32]);
-    let established_id = Identifier::from([3u8; 32]);
+    let our_id = identifier(1u8);
+    let pending_id = identifier(2u8);
+    let established_id = identifier(3u8);
     let p = noop_persister();
     for contact in [pending_id, established_id] {
         managed
@@ -178,7 +179,7 @@ fn should_list_the_references_sent_to_pending_and_established_contacts() {
         .established_contacts
         .contains_key(&established_id));
 
-    let mut others = managed.other_sent_account_references(&Identifier::from([9u8; 32]));
+    let mut others = managed.other_sent_account_references(&identifier(9u8));
     others.sort();
     assert_eq!(others, vec![(pending_id, 0), (established_id, 0)]);
     assert_eq!(
@@ -197,7 +198,7 @@ fn should_list_the_reference_of_a_request_whose_broadcast_is_not_settled() {
     use key_wallet::bip32::ExtendedPrivKey;
     use key_wallet::Network;
     let mut managed = create_test_identity([1u8; 32]);
-    let unsettled_id = Identifier::from([4u8; 32]);
+    let unsettled_id = identifier(4u8);
     let master = ExtendedPrivKey::new_master(Network::Testnet, &[42u8; 32]).unwrap();
     managed.hold_unconfirmed_public_request(
         unsettled_id,
@@ -208,7 +209,7 @@ fn should_list_the_reference_of_a_request_whose_broadcast_is_not_settled() {
     );
 
     assert_eq!(
-        managed.other_sent_account_references(&Identifier::from([9u8; 32])),
+        managed.other_sent_account_references(&identifier(9u8)),
         vec![(unsettled_id, 7)]
     );
     assert!(managed
@@ -219,8 +220,8 @@ fn should_list_the_reference_of_a_request_whose_broadcast_is_not_settled() {
 #[test]
 fn test_add_sent_then_incoming_auto_establishes() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
     let p = noop_persister();
 
     let outgoing = create_contact_request(our_id, contact_id, 1234567890);
@@ -244,8 +245,8 @@ fn test_add_sent_then_incoming_auto_establishes() {
 #[test]
 fn rotation_resets_contact_account_label() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
     let p = noop_persister();
 
     let outgoing = create_contact_request(our_id, contact_id, 1000);
@@ -274,8 +275,8 @@ fn rotation_resets_contact_account_label() {
 #[test]
 fn set_contact_metadata_surfaces_persist_failure() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
     let outgoing = create_contact_request(our_id, contact_id, 1000);
     let incoming = create_contact_request(contact_id, our_id, 1001);
     managed.dashpay.established_contacts.insert(
@@ -299,8 +300,8 @@ fn set_contact_metadata_surfaces_persist_failure() {
 #[test]
 fn rotation_supersede_failed_persist_leaves_memory_on_old_reference() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
     let outgoing = create_contact_request(our_id, contact_id, 1000);
     let incoming = create_contact_request(contact_id, our_id, 1001);
     managed.dashpay.established_contacts.insert(
@@ -334,7 +335,6 @@ fn rotation_supersede_failed_persist_leaves_memory_on_old_reference() {
 #[test]
 fn set_contact_metadata_retry_after_failed_persist_actually_persists() {
     use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
-    use crate::wallet::platform_wallet::WalletId;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Counting(Arc<AtomicUsize>);
@@ -351,8 +351,8 @@ fn set_contact_metadata_retry_after_failed_persist_actually_persists() {
     }
 
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
     let outgoing = create_contact_request(our_id, contact_id, 1000);
     let incoming = create_contact_request(contact_id, our_id, 1001);
     managed.dashpay.established_contacts.insert(
@@ -392,8 +392,8 @@ fn set_contact_metadata_retry_after_failed_persist_actually_persists() {
 #[test]
 fn test_add_incoming_then_sent_auto_establishes() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
     let p = noop_persister();
 
     let incoming = create_contact_request(contact_id, our_id, 1234567890);
@@ -417,8 +417,8 @@ fn test_add_incoming_then_sent_auto_establishes() {
 #[test]
 fn test_remove_sent_contact_request() {
     let mut managed = create_test_identity([1u8; 32]);
-    let recipient_id = Identifier::from([2u8; 32]);
-    let sender_id = Identifier::from([1u8; 32]);
+    let recipient_id = identifier(2u8);
+    let sender_id = identifier(1u8);
     let p = noop_persister();
 
     let request = create_contact_request(sender_id, recipient_id, 1234567890);
@@ -441,7 +441,7 @@ fn test_remove_sent_contact_request() {
 #[test]
 fn test_remove_nonexistent_sent_request() {
     let mut managed = create_test_identity([1u8; 32]);
-    let nonexistent_id = Identifier::from([99u8; 32]);
+    let nonexistent_id = identifier(99u8);
 
     let (removed, cs) = managed.remove_sent_contact_request(&nonexistent_id);
     assert!(removed.is_none());
@@ -451,8 +451,8 @@ fn test_remove_nonexistent_sent_request() {
 #[test]
 fn test_remove_incoming_contact_request() {
     let mut managed = create_test_identity([1u8; 32]);
-    let sender_id = Identifier::from([2u8; 32]);
-    let recipient_id = Identifier::from([1u8; 32]);
+    let sender_id = identifier(2u8);
+    let recipient_id = identifier(1u8);
     let p = noop_persister();
 
     let request = create_contact_request(sender_id, recipient_id, 1234567890);
@@ -475,7 +475,7 @@ fn test_remove_incoming_contact_request() {
 #[test]
 fn test_remove_nonexistent_incoming_request() {
     let mut managed = create_test_identity([1u8; 32]);
-    let nonexistent_id = Identifier::from([99u8; 32]);
+    let nonexistent_id = identifier(99u8);
 
     let (removed, cs) = managed.remove_incoming_contact_request(&nonexistent_id);
     assert!(removed.is_none());
@@ -485,8 +485,8 @@ fn test_remove_nonexistent_incoming_request() {
 #[test]
 fn test_accept_incoming_request_success() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
 
     let outgoing = create_contact_request(our_id, contact_id, 1234567890);
     let incoming = create_contact_request(contact_id, our_id, 1234567891);
@@ -524,8 +524,8 @@ fn test_accept_incoming_request_success() {
 #[test]
 fn test_accept_incoming_request_missing_incoming() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
 
     let outgoing = create_contact_request(our_id, contact_id, 1234567890);
     managed
@@ -541,8 +541,8 @@ fn test_accept_incoming_request_missing_incoming() {
 #[test]
 fn test_accept_incoming_request_missing_outgoing() {
     let mut managed = create_test_identity([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
+    let contact_id = identifier(2u8);
+    let our_id = identifier(1u8);
 
     let incoming = create_contact_request(contact_id, our_id, 1234567891);
     managed
@@ -558,8 +558,8 @@ fn test_accept_incoming_request_missing_outgoing() {
 #[test]
 fn test_add_sent_contact_request_is_idempotent_when_already_tracked() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let recipient_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let recipient_id = identifier(2u8);
     let p = noop_persister();
 
     let request = create_contact_request(our_id, recipient_id, 1234567890);
@@ -578,8 +578,8 @@ fn test_add_sent_contact_request_is_idempotent_when_already_tracked() {
 #[test]
 fn test_add_sent_contact_request_preserves_established_metadata() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
     let p = noop_persister();
 
     managed
@@ -617,8 +617,8 @@ fn test_add_sent_contact_request_preserves_established_metadata() {
 #[test]
 fn add_sent_contact_request_rotation_supersedes_outgoing_reference() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
     let p = noop_persister();
 
     managed
@@ -680,8 +680,8 @@ fn add_sent_contact_request_rotation_supersedes_outgoing_reference() {
 
 #[test]
 fn should_pass_over_a_sent_request_older_than_the_one_tracked() {
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
     let p = noop_persister();
     let request = |timestamp: u64, reference: u32| {
         let mut request = create_contact_request(our_id, contact_id, timestamp);
@@ -742,8 +742,8 @@ fn should_pass_over_a_sent_request_older_than_the_one_tracked() {
 #[test]
 fn add_sent_contact_request_rotation_supersedes_pending_reference() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
     let p = noop_persister();
 
     let mut first_send = create_contact_request(our_id, contact_id, 1);
@@ -781,8 +781,8 @@ fn add_sent_contact_request_rotation_supersedes_pending_reference() {
 #[test]
 fn test_reestablish_via_incoming_preserves_metadata() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let contact_id = identifier(2u8);
     let p = noop_persister();
 
     managed
@@ -817,8 +817,8 @@ fn test_reestablish_via_incoming_preserves_metadata() {
 #[test]
 fn test_ignore_sender_suppresses_sender_per_sender() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let sender_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let sender_id = identifier(2u8);
     let p = noop_persister();
 
     let mut request = create_contact_request(sender_id, our_id, 1);
@@ -837,8 +837,8 @@ fn test_ignore_sender_suppresses_sender_per_sender() {
 #[test]
 fn test_unignore_sender_clears_cursor_and_removes() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let sender_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let sender_id = identifier(2u8);
 
     managed.ignore_sender(&sender_id);
     assert!(managed.is_sender_ignored(&sender_id));
@@ -861,10 +861,10 @@ fn test_unignore_sender_clears_cursor_and_removes() {
 #[test]
 fn test_multiple_contact_requests() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let contact1_id = Identifier::from([2u8; 32]);
-    let contact2_id = Identifier::from([3u8; 32]);
-    let contact3_id = Identifier::from([4u8; 32]);
+    let our_id = identifier(1u8);
+    let contact1_id = identifier(2u8);
+    let contact2_id = identifier(3u8);
+    let contact3_id = identifier(4u8);
     let p = noop_persister();
 
     managed
@@ -898,8 +898,8 @@ fn test_multiple_contact_requests() {
 #[test]
 fn verify_failed_auto_accept_proof_is_not_re_enqueued() {
     let mut managed = create_test_identity([1u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
-    let sender_id = Identifier::from([2u8; 32]);
+    let our_id = identifier(1u8);
+    let sender_id = identifier(2u8);
 
     let mk_request = |proof: Vec<u8>| {
         let mut r = create_contact_request(sender_id, our_id, 1234567890);
@@ -963,7 +963,7 @@ fn advance_respects_a_concurrent_reset() {
     assert_eq!(managed.dashpay().high_water_received_ms(), Some(200));
 
     let mut raced = create_test_identity([2u8; 32]);
-    let sender_id = Identifier::from([9u8; 32]);
+    let sender_id = identifier(9u8);
     raced.advance_high_water_received(None, Some(100));
     raced
         .add_incoming_contact_request(
@@ -996,7 +996,7 @@ fn advance_respects_a_concurrent_reset() {
 fn apply_family_reproduces_state_without_re_deciding() {
     let mut managed = create_test_identity([1u8; 32]);
     let our_id = managed.id();
-    let contact_id = Identifier::from([2u8; 32]);
+    let contact_id = identifier(2u8);
 
     let sent = ContactRequest::new(our_id, contact_id, 0, 0, 0, vec![0u8; 96], 100, 1);
     let incoming = ContactRequest::new(contact_id, our_id, 0, 0, 0, vec![0u8; 96], 100, 2);
@@ -1031,12 +1031,8 @@ fn apply_family_reproduces_state_without_re_deciding() {
 
 #[test]
 fn apply_ignored_sender_loop_equals_wholesale_assign() {
-    let persisted: std::collections::BTreeSet<Identifier> = [
-        Identifier::from([3u8; 32]),
-        Identifier::from([4u8; 32]),
-        Identifier::from([5u8; 32]),
-    ]
-    .into();
+    let persisted: std::collections::BTreeSet<Identifier> =
+        [identifier(3u8), identifier(4u8), identifier(5u8)].into();
 
     let mut managed = create_test_identity([1u8; 32]);
     for sender in &persisted {
@@ -1045,7 +1041,7 @@ fn apply_ignored_sender_loop_equals_wholesale_assign() {
     assert_eq!(managed.dashpay().ignored_senders(), &persisted);
 
     managed.advance_high_water_received(None, Some(100));
-    managed.apply_unignored_sender(&Identifier::from([4u8; 32]));
+    managed.apply_unignored_sender(&identifier(4u8));
     assert_eq!(managed.dashpay().ignored_senders().len(), 2);
     assert_eq!(managed.dashpay().high_water_received_ms(), Some(100));
 }
@@ -1053,7 +1049,7 @@ fn apply_ignored_sender_loop_equals_wholesale_assign() {
 #[test]
 fn should_keep_a_later_attempts_reservation_from_an_earlier_attempts_cleanup() {
     let mut managed = create_test_identity([1u8; 32]);
-    let bob = Identifier::from([2u8; 32]);
+    let bob = identifier(2u8);
 
     let a = managed.reserve_private_reply(bob).unwrap();
     assert_eq!(managed.reserve_private_reply(bob), None);
@@ -1077,8 +1073,8 @@ fn should_keep_a_later_attempts_reservation_from_an_earlier_attempts_cleanup() {
 #[test]
 fn should_restore_a_reservation_without_taking_over_a_held_one() {
     let mut managed = create_test_identity([1u8; 32]);
-    let bob = Identifier::from([2u8; 32]);
-    let carol = Identifier::from([3u8; 32]);
+    let bob = identifier(2u8);
+    let carol = identifier(3u8);
 
     managed.restore_private_reply(bob, [0xB; 32]);
     assert!(managed.dashpay().private_reply_pending(&bob));

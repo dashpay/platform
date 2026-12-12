@@ -11,10 +11,6 @@ use crate::wallet::platform_wallet::WalletId;
 
 /// Restored [`IdentityManager`](crate::wallet::identity::IdentityManager)
 /// state carried in [`ClientWalletStartState`](crate::changeset::ClientWalletStartState).
-///
-/// Two-bucket shape — see
-/// [`IdentityManager`](crate::wallet::identity::IdentityManager) for
-/// the layout rationale.
 #[derive(Debug, Default)]
 pub struct IdentityManagerStartState {
     /// Observed identities the client doesn't own keys for, keyed by

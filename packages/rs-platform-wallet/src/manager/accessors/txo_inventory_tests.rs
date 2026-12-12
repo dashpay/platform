@@ -3,9 +3,11 @@
 //! `ManagedWalletInfo` through `check_core_transaction` in the exact
 //! arrival orders that produce each classification.
 
+use crate::test_support::fixtures;
 use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::test_utils::TestWalletContext;
+use key_wallet::transaction_checking::WalletTransactionChecker;
 use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
 use key_wallet_manager::WalletManager;
 
@@ -40,34 +42,30 @@ fn input(previous_output: OutPoint) -> TxIn {
 }
 
 pub(crate) fn funding(script_pubkey: ScriptBuf, seed: u8, value: u64) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![input(OutPoint {
+    fixtures::transaction(
+        2,
+        vec![input(OutPoint {
             txid: Txid::from_slice(&[seed; 32]).unwrap(),
             vout: 0,
         })],
-        output: vec![TxOut {
+        vec![TxOut {
             value,
             script_pubkey,
         }],
-        special_transaction_payload: None,
-    }
+    )
 }
 
 pub(crate) fn collateral_burn(coin: OutPoint) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![input(coin)],
-        output: vec![TxOut {
+    fixtures::transaction(
+        2,
+        vec![input(coin)],
+        vec![TxOut {
             value: 0,
             script_pubkey: dashcore::blockdata::script::Builder::new()
                 .push_opcode(dashcore::opcodes::all::OP_RETURN)
                 .into_script(),
         }],
-        special_transaction_payload: None,
-    }
+    )
 }
 
 fn foreign_script() -> ScriptBuf {
@@ -317,7 +315,6 @@ fn spend_record_kept(
 
 #[tokio::test]
 async fn a_spend_counts_after_the_chain_lock_drops_its_record() {
-    use key_wallet::transaction_checking::WalletTransactionChecker;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
     let (mut wm, wallet_id, coin, spend) = wallet_with_a_spent_coin().await;
@@ -341,8 +338,6 @@ async fn a_spend_counts_after_the_chain_lock_drops_its_record() {
 
 #[tokio::test]
 async fn a_spend_first_seen_chain_locked_counts() {
-    use key_wallet::transaction_checking::WalletTransactionChecker;
-
     let (mut wm, wallet_id, coin, spend) = wallet_with_a_spent_coin().await;
     let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
     let block = in_block(100_001).block_info().copied().unwrap();

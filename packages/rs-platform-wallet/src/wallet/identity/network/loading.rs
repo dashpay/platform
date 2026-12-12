@@ -62,18 +62,6 @@ fn derive_load_probe_hash(
 
 impl IdentityWallet {
     /// Load a single identity by its BIP-9 HD identity index.
-    ///
-    /// Returns the identity if one was found, or `None` if no identity is
-    /// registered at that index.
-    ///
-    /// This is the historical resident-wallet path: it derives from the
-    /// in-memory `Wallet` key material, so it is valid only for wallets
-    /// that hold a private key in process
-    /// (`WalletType::Mnemonic` / `Seed` / `ExtendedPrivKey`). For the iOS
-    /// Keychain-backed `WalletType::ExternalSignable` shape — whose seed
-    /// lives outside the in-process wallet manager — this would fail with
-    /// `External signable wallet has no private key`; use
-    /// [`Self::load_identity_by_index_from_master`] instead.
     pub async fn load_identity_by_index(
         &self,
         identity_index: u32,
@@ -211,11 +199,9 @@ impl IdentityWallet {
                         block_time,
                         &self.persister,
                     )
-                    .map_err(|e| {
-                        PlatformWalletError::Persistence(format!(
-                            "identity keys not persisted during load: {e}"
-                        ))
-                    })?;
+                    .map_err(PlatformWalletError::persistence_failure(
+                        "identity keys not persisted during load",
+                    ))?;
                 identity = managed.identity.clone();
             }
         }
@@ -290,15 +276,6 @@ impl IdentityWallet {
     }
 
     /// Refresh an identity using an externally-provided identity ID.
-    ///
-    /// Unlike [`refresh_identity`](Self::refresh_identity), this method does
-    /// **not** look up or update the internal `IdentityManager`. It simply
-    /// fetches the latest identity from Platform and returns it. This is
-    /// useful when the caller manages identities outside of the
-    /// platform-wallet `IdentityManager` (e.g. evo-tool's
-    /// `QualifiedIdentity`).
-    ///
-    /// Returns the refreshed identity, or an error if not found on Platform.
     pub async fn refresh_identity_with_signer(
         &self,
         identity_id: &Identifier,
@@ -405,13 +382,6 @@ impl IdentityWallet {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// [`IdentityWallet::refresh_identity`]'s fetch and fold, generic over the
-    /// broadcaster, with a fetch that fails coming back as the SDK reported it
-    /// ([`PlatformWalletError::Sdk`]): the fetch is proved, a stale node
-    /// included (`dash_sdk::Error::StaleNode`). Applied only while the wallet
-    /// is still this handle's generation (`current_wallet_info_mut`). Returns
-    /// the identity the cache holds afterwards, and the height the fetch was
-    /// proved at.
     pub(crate) async fn fetch_and_fold_identity(
         &self,
         identity_id: &Identifier,

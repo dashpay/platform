@@ -1,9 +1,12 @@
 use super::*;
+use crate::test_support::fixtures::identifier;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::noop_persistence;
+use crate::wallet::identity::network::SeedCryptoProvider;
 use zeroize::Zeroizing;
 
 fn identity() -> Identifier {
-    Identifier::from([7u8; 32])
+    identifier(7u8)
 }
 
 #[test]
@@ -279,7 +282,7 @@ fn seed_for(phrase: &str) -> Zeroizing<[u8; 64]> {
 fn test_identity(id_byte: u8) -> dpp::identity::Identity {
     use dpp::identity::v0::IdentityV0;
     dpp::identity::Identity::V0(IdentityV0 {
-        id: Identifier::from([id_byte; 32]),
+        id: identifier(id_byte),
         public_keys: std::collections::BTreeMap::new(),
         balance: 0,
         revision: 0,
@@ -312,19 +315,19 @@ where
     let persister = WalletPersister::new(wallet_id, std::sync::Arc::new(NoPlatformPersistence));
 
     let mut wm = manager.wallet_manager.write().await;
-    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+    let info = wm.info_mut(&wallet_id);
     info.identity_manager
         .add_identity(test_identity(1), 0, wallet_id, &persister)
         .unwrap();
     let managed = info
         .identity_manager
-        .managed_identity_mut(&Identifier::from([1u8; 32]))
+        .managed_identity_mut(&identifier(1u8))
         .unwrap();
     upsert_pending_contact_crypto(
         managed.dashpay_pending_contact_crypto_mut(),
         PendingContactCrypto {
-            owner_identity_id: Identifier::from([1u8; 32]),
-            contact_id: Identifier::from([2u8; 32]),
+            owner_identity_id: identifier(1u8),
+            contact_id: identifier(2u8),
             op: PendingContactCryptoOp::RegisterReceiving,
             enqueued_at_ms: 0,
         },
@@ -354,8 +357,6 @@ async fn drainable(
 
 #[tokio::test]
 async fn a_wrong_seed_provider_never_reaches_the_drain() {
-    use crate::wallet::identity::network::SeedCryptoProvider;
-
     let (manager, wallet_id) = manager_with_queued_contact_crypto().await;
     assert_eq!(receiving_account_count(&manager, &wallet_id).await, 0);
     assert_eq!(drainable(&manager, &wallet_id).await, 1);
@@ -382,8 +383,6 @@ async fn a_wrong_seed_provider_never_reaches_the_drain() {
 
 #[tokio::test]
 async fn the_owning_seed_passes_the_gate_and_the_drain_runs() {
-    use crate::wallet::identity::network::SeedCryptoProvider;
-
     let (manager, wallet_id) = manager_with_queued_contact_crypto().await;
     let owning =
         SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), key_wallet::Network::Testnet);
@@ -407,11 +406,10 @@ async fn the_owning_seed_passes_the_gate_and_the_drain_runs() {
 
 #[tokio::test]
 async fn the_post_drain_sweep_marks_the_drained_contact_covered() {
-    use crate::wallet::identity::network::SeedCryptoProvider;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
-    let owner = Identifier::from([1u8; 32]);
-    let contact = Identifier::from([2u8; 32]);
+    let owner = identifier(1u8);
+    let contact = identifier(2u8);
     let (manager, wallet_id) = manager_with_queued_contact_crypto().await;
     establish_queued_contact(&manager, wallet_id).await;
     let owning =
@@ -431,12 +429,10 @@ async fn the_post_drain_sweep_marks_the_drained_contact_covered() {
 
     {
         let wm = manager.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).unwrap();
+        let info = wm.info(&wallet_id);
         assert_eq!(info.core_wallet.synced_height(), 0);
         assert!(info
-            .identity_manager
-            .managed_identity(&owner)
-            .unwrap()
+            .managed(&owner)
             .dashpay()
             .rescan_triggered
             .contains(&contact));
@@ -444,7 +440,7 @@ async fn the_post_drain_sweep_marks_the_drained_contact_covered() {
 
     {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         info.core_wallet.update_synced_height(200);
     }
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -457,13 +453,7 @@ async fn the_post_drain_sweep_marks_the_drained_contact_covered() {
         None
     );
     let wm = manager.wallet_manager.read().await;
-    assert_eq!(
-        wm.get_wallet_info(&wallet_id)
-            .unwrap()
-            .core_wallet
-            .synced_height(),
-        200
-    );
+    assert_eq!(wm.info(&wallet_id).core_wallet.synced_height(), 200);
 }
 
 async fn establish_queued_contact<P>(manager: &crate::PlatformWalletManager<P>, wallet_id: WalletId)
@@ -473,16 +463,11 @@ where
     use crate::wallet::identity::ContactRequest;
     use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 
-    let owner = Identifier::from([1u8; 32]);
-    let contact = Identifier::from([2u8; 32]);
+    let owner = identifier(1u8);
+    let contact = identifier(2u8);
     let persister = WalletPersister::new(wallet_id, std::sync::Arc::new(NoPlatformPersistence));
     let mut wm = manager.wallet_manager.write().await;
-    let managed = wm
-        .get_wallet_info_mut(&wallet_id)
-        .unwrap()
-        .identity_manager
-        .managed_identity_mut(&owner)
-        .unwrap();
+    let managed = wm.info_mut(&wallet_id).managed_mut(&owner);
     managed
         .add_sent_contact_request(
             ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 100, 0),
@@ -565,9 +550,7 @@ fn rounds_covering(backend: &DurableStartupBackend, contact: Identifier) -> usiz
 
 #[tokio::test]
 async fn the_post_drain_sweep_stores_coverage_on_a_durable_backend() {
-    use crate::wallet::identity::network::SeedCryptoProvider;
-
-    let contact = Identifier::from([2u8; 32]);
+    let contact = identifier(2u8);
     let backend = std::sync::Arc::new(DurableStartupBackend::default());
     let (manager, wallet_id) = manager_with_queued_contact_crypto_on(backend.clone()).await;
     establish_queued_contact(&manager, wallet_id).await;
@@ -591,10 +574,8 @@ async fn the_post_drain_sweep_stores_coverage_on_a_durable_backend() {
 
 #[tokio::test]
 async fn the_post_drain_sweep_starts_no_store_once_the_budget_is_spent() {
-    use crate::wallet::identity::network::SeedCryptoProvider;
-
-    let owner = Identifier::from([1u8; 32]);
-    let contact = Identifier::from([2u8; 32]);
+    let owner = identifier(1u8);
+    let contact = identifier(2u8);
     let budget = Duration::from_secs(1);
     let backend = std::sync::Arc::new(DurableStartupBackend::default());
     let (manager, wallet_id) = manager_with_queued_contact_crypto_on(backend.clone()).await;
@@ -626,11 +607,8 @@ async fn the_post_drain_sweep_starts_no_store_once_the_budget_is_spent() {
     {
         let wm = manager.wallet_manager.read().await;
         assert!(!wm
-            .get_wallet_info(&wallet_id)
-            .unwrap()
-            .identity_manager
-            .managed_identity(&owner)
-            .unwrap()
+            .info(&wallet_id)
+            .managed(&owner)
             .dashpay()
             .rescan_triggered
             .contains(&contact));
@@ -647,19 +625,18 @@ async fn the_post_drain_sweep_starts_no_store_once_the_budget_is_spent() {
 #[tokio::test]
 async fn an_empty_queue_skips_the_gate_entirely() {
     use crate::changeset::{PendingContactCryptoKey, PendingContactCryptoKind};
-    use crate::wallet::identity::network::SeedCryptoProvider;
 
     let (manager, wallet_id) = manager_with_queued_contact_crypto().await;
     {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         let managed = info
             .identity_manager
-            .managed_identity_mut(&Identifier::from([1u8; 32]))
+            .managed_identity_mut(&identifier(1u8))
             .unwrap();
         let key = PendingContactCryptoKey {
-            owner_identity_id: Identifier::from([1u8; 32]),
-            contact_id: Identifier::from([2u8; 32]),
+            owner_identity_id: identifier(1u8),
+            contact_id: identifier(2u8),
             kind: PendingContactCryptoKind::RegisterReceiving,
         };
         managed
@@ -686,8 +663,6 @@ async fn an_empty_queue_skips_the_gate_entirely() {
 
 #[tokio::test]
 async fn a_contact_pass_that_reached_nobody_is_not_a_completed_sync() {
-    use crate::wallet::identity::network::SeedCryptoProvider;
-
     let (manager, wallet_id) = manager_with_queued_contact_crypto().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
 
@@ -716,10 +691,9 @@ async fn a_contact_pass_that_reached_nobody_is_not_a_completed_sync() {
     {
         let wm = manager.wallet_manager.read().await;
         let managed = wm
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .identity_manager
-            .managed_identity(&Identifier::from([1u8; 32]))
+            .managed_identity(&identifier(1u8))
             .unwrap();
         assert_eq!(managed.dashpay().high_water_received_ms(), None);
         assert_eq!(managed.dashpay().high_water_sent_ms(), None);
@@ -747,7 +721,6 @@ async fn a_contact_pass_that_reached_nobody_is_not_a_completed_sync() {
 #[tokio::test]
 async fn a_recorded_incomplete_scan_reaches_the_outcome() {
     use crate::changeset::IdentityScanStateEntry;
-    use crate::wallet::identity::network::SeedCryptoProvider;
 
     let no_time = WalletStartupOptions {
         budget: Duration::ZERO,
@@ -761,7 +734,7 @@ async fn a_recorded_incomplete_scan_reaches_the_outcome() {
     let covered_through;
     {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         info.identity_manager
             .record_identity_scan(wallet_id, IdentityScanStateEntry::incomplete(0, 1, vec![0]));
         let verdict = info
@@ -797,7 +770,7 @@ async fn a_recorded_incomplete_scan_reaches_the_outcome() {
     // simply stuck on.
     {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         info.identity_manager.record_identity_scan(
             wallet_id,
             IdentityScanStateEntry::completed(0, covered_through),
@@ -910,7 +883,7 @@ async fn a_local_scan_fault_still_reports_an_identity_the_scan_had_already_folde
     {
         let persister = WalletPersister::new(wallet_id, std::sync::Arc::new(NoPlatformPersistence));
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         info.identity_manager
             .add_identity(test_identity(1), 0, wallet_id, &persister)
             .expect("fold the identity in the way discovery does");
@@ -930,7 +903,7 @@ async fn a_local_scan_fault_still_reports_an_identity_the_scan_had_already_folde
         .await;
 
     assert!(tally.discovery_failed_locally);
-    assert_eq!(tally.identity_id, Some(Identifier::from([1u8; 32])));
+    assert_eq!(tally.identity_id, Some(identifier(1u8)));
     assert!(tally.has_identity());
     assert_ne!(tally.status(), WalletStartupStatus::DiscoveryFailed);
 }

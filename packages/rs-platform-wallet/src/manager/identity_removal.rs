@@ -13,25 +13,6 @@ use super::PlatformWalletManager;
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Remove `identity_id` from every loaded wallet that manages it, so the
     /// running wallets stop syncing it and no later round stores it again.
-    /// The host then deletes its own copy of the identity (rows and stored
-    /// keys); nothing is broadcast and the identity stays on Platform.
-    ///
-    /// Every wallet holding the identity is checked with
-    /// [`IdentityManager::check_removable`](crate::IdentityManager::check_removable)
-    /// before any is changed, all under one `wallet_manager` write lock, so a
-    /// refusal (a contact request in flight or unconfirmed, a journaled private
-    /// sender, private payments not restored yet) removes nothing anywhere. A
-    /// holder registered in `wallet_manager` whose published handle is missing
-    /// or of another generation (still being loaded, or being replaced under
-    /// the same id) refuses the whole removal the same way, as `WalletNotFound`.
-    /// Accepted, each holding wallet removes it through its own persister,
-    /// which emits the removal to the host, and the identity's token-sync row
-    /// is dropped, also when no wallet held it.
-    ///
-    /// Returns `Ok(true)` when at least one wallet managed the identity and
-    /// `Ok(false)` when none did (an identity the host loaded on its own),
-    /// so the host learns from Rust, not from its own rows, whether the live
-    /// wallet was involved.
     pub async fn remove_identity_from_device(
         &self,
         identity_id: &Identifier,

@@ -2,6 +2,7 @@ use super::*;
 use crate::broadcaster::SpvBroadcaster;
 use crate::events::PlatformEventManager;
 use crate::spv::SpvRuntime;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::{funded_wallet_manager_with_contact, funded_wallet_manager_with_outputs};
 use crate::wallet::persister::NoPlatformPersistence;
 use key_wallet::account::StandardAccountType;
@@ -33,13 +34,7 @@ async fn should_wallet_drain_preview_report_fees_and_leave_wallet_unchanged() {
     let wallet = wallet_with_outputs(&[100_000, 200_000]).await;
     let before = {
         let manager = wallet.wallet_manager().read().await;
-        format!(
-            "{:?}",
-            manager
-                .get_wallet_info(&wallet.wallet_id())
-                .unwrap()
-                .core_wallet
-        )
+        format!("{:?}", manager.info(&wallet.wallet_id()).core_wallet)
     };
     let quote = wallet.shielded_wallet_drain_preview(0, 0).await.unwrap();
     assert_eq!(quote.status, WalletDrainPreviewStatus::Ready);
@@ -58,13 +53,7 @@ async fn should_wallet_drain_preview_report_fees_and_leave_wallet_unchanged() {
     );
     let after = {
         let manager = wallet.wallet_manager().read().await;
-        format!(
-            "{:?}",
-            manager
-                .get_wallet_info(&wallet.wallet_id())
-                .unwrap()
-                .core_wallet
-        )
+        format!("{:?}", manager.info(&wallet.wallet_id()).core_wallet)
     };
     assert_eq!(before, after);
 }
@@ -95,7 +84,7 @@ async fn should_wallet_drain_preview_exclude_nonfinal_and_locked_inputs() {
     let wallet = wallet_with_outputs(&[100_000, 200_000, 300_000]).await;
     {
         let mut manager = wallet.wallet_manager().write().await;
-        let info = manager.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        let info = manager.info_mut(&wallet.wallet_id());
         let account = info
             .core_wallet
             .accounts
@@ -146,7 +135,7 @@ async fn should_wallet_drain_preview_include_dashpay_and_newly_final_funds() {
     );
     {
         let mut manager = manager.write().await;
-        let info = manager.get_wallet_info_mut(&id).unwrap();
+        let info = manager.info_mut(&id);
         for account in info
             .core_wallet
             .accounts
@@ -169,7 +158,7 @@ async fn should_wallet_drain_preview_include_dashpay_and_newly_final_funds() {
     );
     {
         let mut manager = manager.write().await;
-        let info = manager.get_wallet_info_mut(&id).unwrap();
+        let info = manager.info_mut(&id);
         for account in info
             .core_wallet
             .accounts

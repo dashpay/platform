@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures::identifier;
 use dpp::contract_group::{
     ContractGroupMember, ContractGroupMembership, ContractGroupRegistration,
 };
@@ -52,6 +53,7 @@ use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
 use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
 use dpp::withdrawal::Pooling;
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -72,7 +74,7 @@ fn token_base() -> TokenBaseTransition {
 
 fn document_base(document_type_name: &str) -> DocumentBaseTransition {
     DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
-        id: Identifier::from([0x0D; 32]),
+        id: identifier(0x0D),
         identity_contract_nonce: 1,
         document_type_name: document_type_name.to_string(),
         data_contract_id: Identifier::from(CONTRACT),
@@ -91,7 +93,7 @@ fn batch(transitions: Vec<BatchedTransition>) -> StateTransition {
 
 fn credit_transfer(user_fee_increase: u16) -> StateTransition {
     IdentityCreditTransferTransitionV0 {
-        identity_id: Identifier::from([0x11; 32]),
+        identity_id: identifier(0x11),
         recipient_id: Identifier::from(RECIPIENT),
         amount: 1_000,
         nonce: 1,
@@ -128,7 +130,7 @@ fn should_identify_an_erase_and_its_document_without_a_transfer() {
         erase.target,
         BatchedTransitionTarget::Document {
             document_type: "post".to_string(),
-            document_id: Identifier::from([0x0D; 32]),
+            document_id: identifier(0x0D),
         }
     );
     assert_eq!(erase.amount, None);
@@ -202,7 +204,7 @@ fn a_mixed_batch_summarizes_one_row_per_transition() {
         create.target,
         BatchedTransitionTarget::Document {
             document_type: "post".to_string(),
-            document_id: Identifier::from([0x0D; 32]),
+            document_id: identifier(0x0D),
         }
     );
     let create_details = create.details.as_deref().unwrap();
@@ -237,7 +239,7 @@ fn an_identity_update_carries_every_added_key_with_its_limits() {
     let transition: StateTransition = IdentityUpdateTransitionV0 {
         signature: BinaryData::new(vec![0x99; 65]),
         signature_public_key_id: 3,
-        identity_id: Identifier::from([0x11; 32]),
+        identity_id: identifier(0x11),
         revision: 7,
         nonce: 9,
         add_public_keys: vec![IdentityPublicKeyInCreationV1 {
@@ -269,7 +271,7 @@ fn an_identity_update_carries_every_added_key_with_its_limits() {
     else {
         panic!("expected an identity update");
     };
-    assert_eq!(identity_id, Identifier::from([0x11; 32]));
+    assert_eq!(identity_id, identifier(0x11));
     assert_eq!(disable_public_key_ids, vec![4, 8]);
     assert_eq!(add_public_keys[0].total_budget(), Some(10_000_000_000));
     assert_eq!(add_public_keys[0].expires_at(), Some(1_800_000_000_000));
@@ -278,7 +280,7 @@ fn an_identity_update_carries_every_added_key_with_its_limits() {
 #[test]
 fn an_untagged_identity_update_is_summarized_with_tagged_bytes() {
     let transition: StateTransition = IdentityUpdateTransitionV0 {
-        identity_id: Identifier::from([0x11; 32]),
+        identity_id: identifier(0x11),
         revision: 1,
         nonce: 1,
         disable_public_keys: vec![3],
@@ -303,7 +305,7 @@ fn a_credit_transfer_summary() {
     assert_eq!(
         summary.kind,
         StateTransitionSummaryKind::CreditTransfer {
-            identity_id: Identifier::from([0x11; 32]),
+            identity_id: identifier(0x11),
             recipient_id: Identifier::from(RECIPIENT),
             amount: 1_000,
         }
@@ -450,7 +452,7 @@ fn token_details_cover_config_update_emergency_price_and_claim() {
 #[test]
 fn a_kind_without_a_describer_carries_the_whole_transition() {
     let transition: StateTransition = IdentityCreditWithdrawalTransitionV1 {
-        identity_id: Identifier::from([0x11; 32]),
+        identity_id: identifier(0x11),
         amount: 123_456_789,
         core_fee_per_byte: 7,
         pooling: Pooling::Never,
@@ -477,7 +479,7 @@ fn a_kind_without_a_describer_carries_the_whole_transition() {
 fn trailing_bytes_and_garbage_are_refused() {
     let mut padded = credit_transfer(0).serialize_to_bytes().unwrap();
     padded.push(0);
-    std::assert_matches!(
+    assert_matches!(
         summarize_state_transition(&padded),
         Err(PlatformWalletError::InvalidParameter(message)) if message.contains("left over"));
     assert!(summarize_state_transition(&[0xde, 0xad, 0xbe, 0xef]).is_err());
@@ -512,7 +514,7 @@ fn ambiguous_framing_is_refused() {
             StateTransitionType::IdentityUpdate,
         ],
     );
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::InvalidParameter(message)) if message.contains("Ambiguous"));
 }
@@ -538,14 +540,14 @@ fn document_rows_render_token_payment_and_action_fees() {
     };
     let summary = summarize_bytes(&batch(vec![
         transfer(DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
-            id: Identifier::from([0x0D; 32]),
+            id: identifier(0x0D),
             identity_contract_nonce: 1,
             document_type_name: "card".to_string(),
             data_contract_id: Identifier::from(CONTRACT),
             token_payment_info: Some(payment),
         })),
         transfer(DocumentBaseTransition::V2(DocumentBaseTransitionV2 {
-            id: Identifier::from([0x0D; 32]),
+            id: identifier(0x0D),
             identity_contract_nonce: 2,
             document_type_name: "card".to_string(),
             data_contract_id: Identifier::from(CONTRACT),
@@ -732,7 +734,7 @@ fn details_beyond_the_budget_are_refused() {
         chunks: 1_000,
         written: &written,
     });
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::InvalidParameter(message)) if message.contains("exceed"));
     assert_eq!(written.get(), 10);
@@ -765,7 +767,7 @@ fn labels_fixed_text_and_separators_are_charged() {
         limit: details.len() - 1,
         used: 0,
     };
-    std::assert_matches!(
+    assert_matches!(
         render(&mut budget),
         Err(PlatformWalletError::InvalidParameter(message)) if message.contains("exceed"));
 }
@@ -790,7 +792,7 @@ fn identifier_shaped_strings_stay_distinct_from_identifiers() {
         };
         transitions[0].details.clone().unwrap()
     };
-    let id = Identifier::from([0; 32]);
+    let id = identifier(0);
 
     let as_identifier = details(create(Value::Identifier(id.to_buffer())));
     let as_debug_text = details(create(Value::Text(format!("{id:?}"))));
@@ -822,7 +824,7 @@ fn invalid_document_type_names_are_refused() {
 fn invalid_document_type_bounds_of_added_keys_are_refused() {
     let update = |document_type_name: &str| -> Vec<u8> {
         let transition: StateTransition = IdentityUpdateTransitionV0 {
-            identity_id: Identifier::from([0x11; 32]),
+            identity_id: identifier(0x11),
             revision: 1,
             nonce: 1,
             add_public_keys: vec![IdentityPublicKeyInCreationV1 {
@@ -834,7 +836,7 @@ fn invalid_document_type_bounds_of_added_keys_are_refused() {
                 data: BinaryData::new(vec![0x03; 33]),
                 signature: BinaryData::new(vec![0xbb; 65]),
                 contract_bounds: Some(ContractBounds::SingleContractDocumentType {
-                    id: Identifier::from([0x22; 32]),
+                    id: identifier(0x22),
                     document_type_name: document_type_name.to_string(),
                 }),
                 total_budget: None,

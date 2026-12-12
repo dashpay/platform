@@ -1,6 +1,7 @@
 //! The balance emitter pushes a wallet's local balance state whenever it
 //! changes, and only then, whatever changed it.
 
+use crate::test_support::fixtures;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -17,10 +18,7 @@ use super::balance_emitter::spawn_balance_emitter;
 use super::balance_tests::clear_failing_at_the_purge;
 use super::cancelled_scan_tests::{chunked_pool, coordinator_over, note_to, opaque_note, WALLET};
 use super::operations::mark_notes_pending;
-use super::{
-    FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote,
-    ShieldedStore, SubwalletId,
-};
+use super::{NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote, ShieldedStore, SubwalletId};
 use crate::events::{EventHandler, PlatformEventHandler, PlatformEventManager};
 use crate::manager::{PlatformWalletManager, WalletWorker};
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
@@ -48,7 +46,7 @@ fn coordinator_with(sdk: dash_sdk::Sdk, path: &std::path::Path) -> Arc<NetworkSh
         Arc::new(sdk),
         dashcore::Network::Testnet,
         path.to_path_buf(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     ))
 }
 
@@ -81,12 +79,7 @@ async fn register(coordinator: &NetworkShieldedCoordinator, wallet_id: WalletId,
 fn note(n: u8, value: u64) -> ShieldedNote {
     ShieldedNote {
         position: u64::from(n),
-        cmx: [n; 32],
-        nullifier: [n; 32],
-        block_height: 1,
-        is_spent: false,
-        value,
-        note_data: vec![n; 115],
+        ..fixtures::note([n; 32], [n; 32], value, vec![n; 115])
     }
 }
 
@@ -247,9 +240,7 @@ async fn should_emit_an_update_when_a_wallet_is_first_registered_and_hydrated() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_emit_the_balance_a_completed_scan_found() {
-    let keys = OrchardKeySet::from_seed(&[42; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let keys = fixtures::orchard_keys(&[42; 64], 0).viewing_keys();
     let (sdk, _) = chunked_pool(&[vec![note_to(keys.default_address, 500)]]).await;
     let (coordinator, _host) = coordinator_over(sdk, &keys).await;
     let coordinator = Arc::new(coordinator);

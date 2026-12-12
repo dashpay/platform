@@ -2,10 +2,11 @@ use super::super::contacts::receiving_scan_checkpoint;
 use super::*;
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{ContactChangeSet, PlatformWalletChangeSet, SentContactRequestKey};
+use crate::test_support::fixtures;
+use crate::test_support::fixtures::identifier;
 use crate::test_support::noop_persistence;
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
-use dpp::identity::v0::IdentityV0;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
@@ -47,18 +48,13 @@ fn empty_info(wallet: &Wallet) -> PlatformWalletInfo {
 }
 
 fn test_identity(id_byte: u8) -> Identity {
-    Identity::V0(IdentityV0 {
-        id: Identifier::from([id_byte; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    })
+    fixtures::identity(identifier(id_byte), BTreeMap::new())
 }
 
 fn test_request(sender: u8, recipient: u8, account_reference: u32) -> ContactRequest {
     ContactRequest::new(
-        Identifier::from([sender; 32]),
-        Identifier::from([recipient; 32]),
+        identifier(sender),
+        identifier(recipient),
         1,
         2,
         account_reference,
@@ -71,12 +67,12 @@ fn test_request(sender: u8, recipient: u8, account_reference: u32) -> ContactReq
 fn info_with_established_contact(our: u8, contact: u8) -> (Wallet, PlatformWalletInfo) {
     let wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
-    let our_id = Identifier::from([our; 32]);
+    let our_id = identifier(our);
     let p = noop_persister();
     info.identity_manager
         .add_identity(test_identity(our), 0, [0u8; 32], &p)
         .unwrap();
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
     managed
         .add_incoming_contact_request(test_request(contact, our, 0), &p)
         .unwrap();
@@ -103,9 +99,9 @@ fn one_received(sender: u8, recipient: u8, reference: u32) -> BTreeMap<Identifie
 #[test]
 fn a_received_ingest_that_persists_reports_success() {
     let our = 1u8;
-    let our_id = Identifier::from([our; 32]);
+    let our_id = identifier(our);
     let mut info = info_with_bare_identity(our);
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
 
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
@@ -127,10 +123,10 @@ fn a_received_ingest_that_persists_reports_success() {
 fn an_older_request_than_the_tracked_one_is_no_rotation() {
     let our = 1u8;
     let contact = 2u8;
-    let our_id = Identifier::from([our; 32]);
-    let contact_id = Identifier::from([contact; 32]);
+    let our_id = identifier(our);
+    let contact_id = identifier(contact);
     let mut info = info_with_bare_identity(our);
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
     let at = |sender: u8, recipient: u8, version: u32, account: u32, created_at: u64| {
         let mut request = test_request(
             sender,
@@ -225,7 +221,7 @@ fn a_sweep_collapses_to_the_highest_version_before_the_latest_time() {
     let replay = at(2, 1, 0, 4, 300);
     assert_eq!(
         newest_received_per_sender([rotation.clone(), replay.clone()])
-            .get(&Identifier::from([2u8; 32]))
+            .get(&identifier(2u8))
             .map(|request| request.account_reference),
         Some(rotation.account_reference)
     );
@@ -233,7 +229,7 @@ fn a_sweep_collapses_to_the_highest_version_before_the_latest_time() {
     let sent_replay = at(1, 2, 0, 4, 300);
     assert_eq!(
         newest_sent_per_recipient([sent_replay, sent_rotation.clone()])
-            .get(&Identifier::from([2u8; 32]))
+            .get(&identifier(2u8))
             .map(|request| request.account_reference),
         Some(sent_rotation.account_reference)
     );
@@ -242,9 +238,9 @@ fn a_sweep_collapses_to_the_highest_version_before_the_latest_time() {
 #[test]
 fn a_received_ingest_persist_failure_reports_the_pass_incomplete() {
     let our = 1u8;
-    let our_id = Identifier::from([our; 32]);
+    let our_id = identifier(our);
     let mut info = info_with_bare_identity(our);
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
 
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
@@ -265,9 +261,9 @@ fn a_received_ingest_persist_failure_reports_the_pass_incomplete() {
 fn a_received_rotation_persist_failure_reports_the_pass_incomplete() {
     let our = 1u8;
     let contact = 2u8;
-    let our_id = Identifier::from([our; 32]);
+    let our_id = identifier(our);
     let (_wallet, mut info) = info_with_established_contact(our, contact);
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
 
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
@@ -287,9 +283,9 @@ fn a_received_rotation_persist_failure_reports_the_pass_incomplete() {
 #[test]
 fn a_sent_ingest_persist_failure_reports_the_pass_incomplete() {
     let our = 1u8;
-    let our_id = Identifier::from([our; 32]);
+    let our_id = identifier(our);
     let mut info = info_with_bare_identity(our);
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
 
     let newest = newest_sent_per_recipient([test_request(our, 2, 0)]);
     assert!(!ingest_sent_requests(
@@ -340,9 +336,9 @@ fn store_count(backend: &Arc<CountingPersistence>) -> usize {
 #[test]
 fn a_received_ingest_that_failed_to_persist_is_retried_by_the_next_sweep() {
     let our = 1u8;
-    let our_id = Identifier::from([our; 32]);
+    let our_id = identifier(our);
     let mut info = info_with_bare_identity(our);
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
 
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
@@ -378,9 +374,9 @@ fn a_received_ingest_that_failed_to_persist_is_retried_by_the_next_sweep() {
 fn a_received_rotation_that_failed_to_persist_is_retried_by_the_next_sweep() {
     let our = 1u8;
     let contact = 2u8;
-    let our_id = Identifier::from([our; 32]);
+    let our_id = identifier(our);
     let (_wallet, mut info) = info_with_established_contact(our, contact);
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
 
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
@@ -393,7 +389,7 @@ fn a_received_rotation_that_failed_to_persist_is_retried_by_the_next_sweep() {
         &mut all_requests,
     ));
     assert_eq!(
-        managed.dashpay().established_contacts()[&Identifier::from([contact; 32])]
+        managed.dashpay().established_contacts()[&identifier(contact)]
             .incoming_request
             .account_reference,
         0
@@ -412,9 +408,9 @@ fn a_received_rotation_that_failed_to_persist_is_retried_by_the_next_sweep() {
     ));
 
     assert_eq!(store_count(&backend), 1);
-    assert_eq!(rotated, vec![Identifier::from([contact; 32])]);
+    assert_eq!(rotated, vec![identifier(contact)]);
     assert_eq!(
-        managed.dashpay().established_contacts()[&Identifier::from([contact; 32])]
+        managed.dashpay().established_contacts()[&identifier(contact)]
             .incoming_request
             .account_reference,
         7
@@ -424,9 +420,9 @@ fn a_received_rotation_that_failed_to_persist_is_retried_by_the_next_sweep() {
 #[test]
 fn should_report_only_what_a_sent_ingest_recorded() {
     let our = 1u8;
-    let our_id = Identifier::from([our; 32]);
+    let our_id = identifier(our);
     let mut info = info_with_bare_identity(our);
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
     let request = test_request(our, 2, 0);
 
     let mut recorded = Vec::new();
@@ -462,9 +458,9 @@ fn should_report_only_what_a_sent_ingest_recorded() {
 #[test]
 fn a_sent_ingest_that_failed_to_persist_is_retried_by_the_next_sweep() {
     let our = 1u8;
-    let our_id = Identifier::from([our; 32]);
+    let our_id = identifier(our);
     let mut info = info_with_bare_identity(our);
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
 
     let newest = newest_sent_per_recipient([test_request(our, 2, 0)]);
     assert!(!ingest_sent_requests(
@@ -494,10 +490,10 @@ fn a_sent_ingest_that_failed_to_persist_is_retried_by_the_next_sweep() {
 fn a_failed_auto_establish_leaves_both_sides_intact_for_the_retry() {
     let our = 1u8;
     let contact = 2u8;
-    let our_id = Identifier::from([our; 32]);
-    let contact_id = Identifier::from([contact; 32]);
+    let our_id = identifier(our);
+    let contact_id = identifier(contact);
     let mut info = info_with_bare_identity(our);
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
 
     managed
         .add_sent_contact_request(test_request(our, contact, 0), &noop_persister())
@@ -541,7 +537,7 @@ fn a_failed_auto_establish_leaves_both_sides_intact_for_the_retry() {
 fn established_contact_missing_external_account_is_a_build_candidate() {
     let our = 1u8;
     let contact = 2u8;
-    let our_id = Identifier::from([our; 32]);
+    let our_id = identifier(our);
     let (_wallet, info) = info_with_established_contact(our, contact);
 
     let candidates =
@@ -549,7 +545,7 @@ fn established_contact_missing_external_account_is_a_build_candidate() {
 
     assert_eq!(candidates.len(), 1);
     let c = &candidates[0];
-    assert_eq!(c.contact_id, Identifier::from([contact; 32]));
+    assert_eq!(c.contact_id, identifier(contact));
     let external = c.external.as_ref().unwrap();
     assert_eq!(external.encrypted_public_key, vec![7u8; 96]);
     assert_eq!(external.contact_encryption_key_index, 1);
@@ -560,13 +556,11 @@ fn established_contact_missing_external_account_is_a_build_candidate() {
 fn should_recover_missing_receiving_account_for_broken_payment_channel() {
     let our = 1u8;
     let contact = 2u8;
-    let our_id = Identifier::from([our; 32]);
-    let contact_id = Identifier::from([contact; 32]);
+    let our_id = identifier(our);
+    let contact_id = identifier(contact);
     let (_wallet, mut info) = info_with_established_contact(our, contact);
 
-    info.identity_manager
-        .managed_identity_mut(&our_id)
-        .unwrap()
+    info.managed_mut(&our_id)
         .established_contact_mut(&contact_id)
         .unwrap()
         .payment_channel_broken = true;
@@ -580,7 +574,7 @@ fn should_recover_missing_receiving_account_for_broken_payment_channel() {
 
 #[test]
 fn external_account_needs_rebuild_detects_stale_registered_account() {
-    let contact_id = Identifier::from([2u8; 32]);
+    let contact_id = identifier(2u8);
     let outgoing = test_request(1, 2, 0);
     let mut incoming = test_request(2, 1, 0);
     incoming.account_reference = 200; // the CURRENT (post-rotation) reference
@@ -607,14 +601,12 @@ fn external_account_needs_rebuild_detects_stale_registered_account() {
 fn broken_channel_flag_round_trips_through_apply() {
     let our = 1u8;
     let contact = 2u8;
-    let our_id = Identifier::from([our; 32]);
-    let contact_id = Identifier::from([contact; 32]);
+    let our_id = identifier(our);
+    let contact_id = identifier(contact);
     let (mut wallet, mut info) = info_with_established_contact(our, contact);
 
     let mut contact_obj = info
-        .identity_manager
-        .managed_identity(&our_id)
-        .unwrap()
+        .managed(&our_id)
         .dashpay()
         .established_contacts()
         .get(&contact_id)
@@ -637,9 +629,7 @@ fn broken_channel_flag_round_trips_through_apply() {
     info.apply_changeset(&mut wallet, pcs).unwrap();
 
     assert!(
-        info.identity_manager
-            .managed_identity(&our_id)
-            .unwrap()
+        info.managed(&our_id)
             .dashpay()
             .established_contacts()
             .get(&contact_id)
@@ -652,8 +642,8 @@ fn broken_channel_flag_round_trips_through_apply() {
 fn ignored_sender_round_trips_through_changeset_apply() {
     let our = 1u8;
     let sender = 9u8;
-    let our_id = Identifier::from([our; 32]);
-    let sender_id = Identifier::from([sender; 32]);
+    let our_id = identifier(our);
+    let sender_id = identifier(sender);
     let wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
     let p = noop_persister();
@@ -661,7 +651,7 @@ fn ignored_sender_round_trips_through_changeset_apply() {
         .add_identity(test_identity(our), 0, [0u8; 32], &p)
         .unwrap();
 
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
     managed
         .add_incoming_contact_request(test_request(sender, our, 0), &p)
         .unwrap();
@@ -671,7 +661,7 @@ fn ignored_sender_round_trips_through_changeset_apply() {
         ..Default::default()
     };
 
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
     let wiped: Vec<_> = managed
         .dashpay()
         .ignored_senders()
@@ -684,7 +674,7 @@ fn ignored_sender_round_trips_through_changeset_apply() {
     let mut wallet = wallet;
     info.apply_changeset(&mut wallet, pcs).unwrap();
 
-    let managed = info.identity_manager.managed_identity(&our_id).unwrap();
+    let managed = info.managed(&our_id);
     assert!(managed.is_sender_ignored(&sender_id));
 }
 
@@ -692,15 +682,15 @@ fn ignored_sender_round_trips_through_changeset_apply() {
 fn ignored_sender_suppresses_both_original_and_rotated_requests() {
     let our = 1u8;
     let sender = 9u8;
-    let our_id = Identifier::from([our; 32]);
-    let sender_id = Identifier::from([sender; 32]);
+    let our_id = identifier(our);
+    let sender_id = identifier(sender);
     let wallet = build_test_wallet();
     let mut info = empty_info(&wallet);
     let p = noop_persister();
     info.identity_manager
         .add_identity(test_identity(our), 0, [0u8; 32], &p)
         .unwrap();
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
 
     managed.ignore_sender(&sender_id);
     assert!(managed.is_sender_ignored(&sender_id));
@@ -723,8 +713,8 @@ fn test_request_at(
     created_at: u64,
 ) -> ContactRequest {
     ContactRequest::new(
-        Identifier::from([sender; 32]),
-        Identifier::from([recipient; 32]),
+        identifier(sender),
+        identifier(recipient),
         1,
         2,
         account_reference,
@@ -747,8 +737,8 @@ fn sent_at_core_height(
 }
 
 fn sweep_ingest_sent(info: &mut PlatformWalletInfo, our: u8, docs: Vec<ContactRequest>) {
-    let our_id = Identifier::from([our; 32]);
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let our_id = identifier(our);
+    let managed = info.managed_mut(&our_id);
     assert!(ingest_sent_sweep(
         managed,
         &noop_persister(),
@@ -769,8 +759,8 @@ fn should_base_receiving_checkpoint_on_earliest_sent_doc_ingested_by_sweep() {
             sent_at_core_height(1, 2, 101, 200, 500),
         ],
     );
-    let our = Identifier::from([1u8; 32]);
-    let recipient = Identifier::from([2u8; 32]);
+    let our = identifier(1u8);
+    let recipient = identifier(2u8);
     let tracked = info
         .identity_manager
         .managed_identity(&our)
@@ -793,11 +783,7 @@ fn should_use_earliest_known_height_for_rotated_relationship() {
         ],
     );
     assert_eq!(
-        receiving_scan_checkpoint(
-            &info,
-            &Identifier::from([1u8; 32]),
-            &Identifier::from([2u8; 32])
-        ),
+        receiving_scan_checkpoint(&info, &identifier(1u8), &identifier(2u8)),
         300
     );
 }
@@ -806,10 +792,8 @@ fn should_use_earliest_known_height_for_rotated_relationship() {
 fn should_fall_back_to_birth_for_rotated_request_without_known_earliest_height() {
     let mut info = info_with_bare_identity(1);
     info.core_wallet = ManagedWalletInfo::from_wallet(&build_test_wallet(), 50);
-    let our = Identifier::from([1u8; 32]);
-    info.identity_manager
-        .managed_identity_mut(&our)
-        .unwrap()
+    let our = identifier(1u8);
+    info.managed_mut(&our)
         .apply_sent_contact_request(sent_at_core_height(
             1,
             2,
@@ -817,25 +801,22 @@ fn should_fall_back_to_birth_for_rotated_request_without_known_earliest_height()
             200,
             900,
         ));
-    assert_eq!(
-        receiving_scan_checkpoint(&info, &our, &Identifier::from([2u8; 32])),
-        49
-    );
+    assert_eq!(receiving_scan_checkpoint(&info, &our, &identifier(2u8)), 49);
 }
 
 #[test]
 fn should_record_all_heights_but_not_complete_sweep_when_sent_persist_fails() {
     let mut info = info_with_bare_identity(1);
-    let our = Identifier::from([1u8; 32]);
-    let first = Identifier::from([2u8; 32]);
-    let second = Identifier::from([3u8; 32]);
+    let our = identifier(1u8);
+    let first = identifier(2u8);
+    let second = identifier(3u8);
     let docs = || {
         vec![
             sent_at_core_height(1, 2, 100, 100, 100),
             sent_at_core_height(1, 3, 100, 200, 200),
         ]
     };
-    let managed = info.identity_manager.managed_identity_mut(&our).unwrap();
+    let managed = info.managed_mut(&our);
 
     assert!(!ingest_sent_sweep(
         managed,
@@ -869,8 +850,8 @@ fn should_record_all_heights_but_not_complete_sweep_when_sent_persist_fails() {
 #[test]
 fn should_not_complete_sent_sweep_when_fetch_failed() {
     let mut info = info_with_bare_identity(1);
-    let our = Identifier::from([1u8; 32]);
-    let managed = info.identity_manager.managed_identity_mut(&our).unwrap();
+    let our = identifier(1u8);
+    let managed = info.managed_mut(&our);
     assert!(ingest_sent_sweep(
         managed,
         &noop_persister(),
@@ -884,17 +865,15 @@ fn should_not_complete_sent_sweep_when_fetch_failed() {
 #[test]
 fn should_rearm_rescan_only_when_sweep_learns_an_older_publication() {
     let mut info = info_with_bare_identity(1);
-    let our = Identifier::from([1u8; 32]);
-    let recipient = Identifier::from([2u8; 32]);
-    let managed = info.identity_manager.managed_identity_mut(&our).unwrap();
+    let our = identifier(1u8);
+    let recipient = identifier(2u8);
+    let managed = info.managed_mut(&our);
     managed.apply_sent_contact_request(sent_at_core_height(1, 2, 101, 200, 500));
     managed.dashpay_rescan_triggered_mut().insert(recipient);
 
     sweep_ingest_sent(&mut info, 1, vec![sent_at_core_height(1, 2, 101, 200, 500)]);
     let guarded = |info: &PlatformWalletInfo| {
-        info.identity_manager
-            .managed_identity(&our)
-            .unwrap()
+        info.managed(&our)
             .dashpay()
             .rescan_triggered
             .contains(&recipient)
@@ -924,15 +903,13 @@ fn newest_received_per_sender_collapses_rotated_sender_to_latest_doc() {
         newest_received_per_sender([old_doc.clone(), other.clone(), rotated_doc.clone()]);
 
     assert_eq!(collapsed.len(), 2);
-    let sender_id = Identifier::from([sender; 32]);
+    let sender_id = identifier(sender);
     assert_eq!(
         collapsed.get(&sender_id).map(|r| r.account_reference),
         Some(7)
     );
     assert_eq!(
-        collapsed
-            .get(&Identifier::from([3u8; 32]))
-            .map(|r| r.account_reference),
+        collapsed.get(&identifier(3u8)).map(|r| r.account_reference),
         Some(0)
     );
 
@@ -952,15 +929,13 @@ fn newest_sent_per_recipient_collapses_rotated_recipient_to_latest_doc() {
         newest_sent_per_recipient([old_doc.clone(), other.clone(), rotated_doc.clone()]);
 
     assert_eq!(collapsed.len(), 2);
-    let recipient_id = Identifier::from([recipient; 32]);
+    let recipient_id = identifier(recipient);
     assert_eq!(
         collapsed.get(&recipient_id).map(|r| r.account_reference),
         Some(101)
     );
     assert_eq!(
-        collapsed
-            .get(&Identifier::from([3u8; 32]))
-            .map(|r| r.account_reference),
+        collapsed.get(&identifier(3u8)).map(|r| r.account_reference),
         Some(100)
     );
 
@@ -975,10 +950,9 @@ fn newest_sent_per_recipient_collapses_rotated_recipient_to_latest_doc() {
 fn parse_contact_request_doc_carries_encrypted_account_label() {
     use dpp::document::{Document, DocumentV0};
     use dpp::platform_value::Value;
-    use std::collections::BTreeMap;
 
-    let sender = Identifier::from([2u8; 32]);
-    let recipient = Identifier::from([1u8; 32]);
+    let sender = identifier(2u8);
+    let recipient = identifier(1u8);
 
     let label_ct = vec![0x2au8; 48];
     let mut properties = BTreeMap::new();
@@ -996,7 +970,7 @@ fn parse_contact_request_doc_carries_encrypted_account_label() {
 
     let doc = Document::V0(DocumentV0 {
         contract_version: None,
-        id: Identifier::from([9u8; 32]),
+        id: identifier(9u8),
         owner_id: sender,
         properties,
         revision: None,
@@ -1023,24 +997,24 @@ fn parse_contact_request_doc_carries_encrypted_account_label() {
 fn prior_sent_account_reference_falls_back_to_established_outgoing() {
     let our = 1u8;
     let contact = 2u8;
-    let our_id = Identifier::from([our; 32]);
-    let contact_id = Identifier::from([contact; 32]);
+    let our_id = identifier(our);
+    let contact_id = identifier(contact);
     let (_wallet, mut info) = info_with_established_contact(our, contact);
 
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
     assert!(!managed
         .dashpay()
         .sent_contact_requests()
         .contains_key(&contact_id));
     assert_eq!(managed.prior_sent_account_reference(&contact_id), Some(0));
 
-    let pending = Identifier::from([9u8; 32]);
+    let pending = identifier(9u8);
     managed
         .add_sent_contact_request(test_request(our, 9, 4), &noop_persister())
         .unwrap();
     assert_eq!(managed.prior_sent_account_reference(&pending), Some(4));
     assert_eq!(
-        managed.prior_sent_account_reference(&Identifier::from([42u8; 32])),
+        managed.prior_sent_account_reference(&identifier(42u8)),
         None
     );
 }
@@ -1049,11 +1023,11 @@ fn prior_sent_account_reference_falls_back_to_established_outgoing() {
 fn apply_rotated_incoming_request_is_idempotent() {
     let our = 1u8;
     let contact = 2u8;
-    let our_id = Identifier::from([our; 32]);
+    let our_id = identifier(our);
     let (_wallet, mut info) = info_with_established_contact(our, contact);
     let p = noop_persister();
 
-    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
+    let managed = info.managed_mut(&our_id);
     let rotated = test_request(contact, our, 7);
 
     assert!(managed
@@ -1063,12 +1037,10 @@ fn apply_rotated_incoming_request_is_idempotent() {
         .apply_rotated_incoming_request(rotated.clone(), &p)
         .unwrap());
     let stored = info
-        .identity_manager
-        .managed_identity(&our_id)
-        .unwrap()
+        .managed(&our_id)
         .dashpay()
         .established_contacts()
-        .get(&Identifier::from([contact; 32]))
+        .get(&identifier(contact))
         .unwrap();
     assert_eq!(stored.incoming_request.account_reference, 7);
 }

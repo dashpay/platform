@@ -7,6 +7,7 @@ use crate::wallet::mnemonic::first_receive_address_for_mnemonic;
 use key_wallet::account::StandardAccountType;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::{AccountType, Mnemonic};
+use std::assert_matches;
 use std::cell::Cell;
 use std::convert::Infallible;
 use tokio::runtime::Runtime;
@@ -148,7 +149,7 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
     assert_eq!(calls.get(), 0);
 
     for address in ["XoJA8qE3N2Y3jMLEtZ3vcN42qseZ8LvFf5", "not an address"] {
-        std::assert_matches!(
+        assert_matches!(
             wallet.find_bip44_address_path(address),
             Err(PlatformWalletError::AddressOperation(_))
         );
@@ -162,11 +163,11 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
             Some(0),
         ))
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         no_bip44.bip44_account_xpub(),
         Err(PlatformWalletError::AccountNotFound(_))
     );
-    std::assert_matches!(
+    assert_matches!(
         no_bip44.find_bip44_address_path(&tracked_address),
         Err(PlatformWalletError::AccountNotFound(_))
     );
@@ -228,11 +229,11 @@ fn should_report_a_removed_wallet_as_missing() {
     assert!(wallet.find_bip44_address_path(&address).unwrap().is_some());
     runtime.block_on(manager.remove_wallet(&wallet_id)).unwrap();
 
-    std::assert_matches!(
+    assert_matches!(
         wallet.find_bip44_address_path(&address),
         Err(PlatformWalletError::WalletNotFound(_))
     );
-    std::assert_matches!(
+    assert_matches!(
         wallet.bip44_account_xpub(),
         Err(PlatformWalletError::WalletNotFound(_))
     );

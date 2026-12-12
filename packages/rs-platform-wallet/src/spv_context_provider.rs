@@ -24,9 +24,6 @@ fn hex_prefix(bytes: &[u8; 32]) -> String {
 }
 
 /// Context provider backed by an SPV client's synced masternode data.
-///
-/// Delegates quorum-key lookups to the shared [`SpvRuntime`]; the same runtime
-/// the SPV client populates during sync is read live for each proof.
 pub struct SpvQuorumSource {
     spv: Arc<SpvRuntime>,
     network: Network,

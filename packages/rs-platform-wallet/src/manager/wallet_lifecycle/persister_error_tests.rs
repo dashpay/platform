@@ -2,6 +2,7 @@
 //! typed error propagation, and log-level policy.
 
 use crate::test_support::noop_persistence;
+use std::assert_matches;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -383,7 +384,7 @@ async fn discover_without_resident_seed(manager: &PlatformWalletManager<FaultyPe
         })
         .await
         .expect_err("discovery requires resident key material");
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::InvalidIdentityData(_),
         "the verdict store failure must not mask the discovery failure: {error:?}"
@@ -481,16 +482,16 @@ fn typed_variants_preserve_classification_matching_and_source() {
     assert!(restore_err.source().is_some());
     match restore_err {
         PlatformWalletError::PersisterRestore(inner) => {
-            std::assert_matches!(*inner, PlatformWalletError::WalletLocked);
+            assert_matches!(*inner, PlatformWalletError::WalletLocked);
         }
         other => panic!("expected PersisterRestore, got {other:?}"),
     }
 
-    std::assert_matches!(
+    assert_matches!(
         PlatformWalletError::from_store_failure(&attesting, fatal()),
         PlatformWalletError::PersisterStore(_)
     );
-    std::assert_matches!(
+    assert_matches!(
         PlatformWalletError::from_load_failure(fatal()),
         PlatformWalletError::PersisterLoad(_)
     );

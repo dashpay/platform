@@ -68,11 +68,7 @@ impl DpnsSyncPassSummary {
     }
 }
 
-/// Periodic DPNS username-marketplace sync coordinator. See the module
-/// docs for the design; the lifecycle (start / stop / quiesce semantics,
-/// registry-owned thread, deep stack) mirrors
-/// [`DashPaySyncManager`](super::dashpay_sync::DashPaySyncManager)
-/// verbatim.
+/// Periodic DPNS username-marketplace sync coordinator.
 pub struct DpnsSyncManager {
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
     control: SyncControl,
@@ -94,9 +90,7 @@ impl DpnsSyncManager {
 
     sync_api!();
 
-    /// Stop the background sync loop. Cancel-only — a pass already
-    /// inside `sync_now` keeps running to completion; use
-    /// [`quiesce`](Self::quiesce) for a real drain barrier.
+    /// Stop the background sync loop.
     pub fn stop(&self) {
         self.control.stop();
     }

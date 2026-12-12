@@ -146,12 +146,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 }
 
-/// Longest a resume holds a broadcast waiting for the broadcaster's transport
-/// to come up.
 const BROADCAST_TRANSPORT_READY_WAIT: Duration = Duration::from_secs(15);
 
-/// Longest a readiness-deferred retry waits for the transport before giving
-/// the lock back to the next catch-up.
 const DEFERRED_RESUME_TRANSPORT_WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// RAII membership in the manager's deferred-resume set: dropped on every
@@ -171,9 +167,6 @@ impl Drop for DeferredResumeMembership {
     }
 }
 
-/// Find the first outpoint of `lock`'s transaction that some **other,
-/// confirmed** transaction of this wallet already spent, returning
-/// `(conflicting_input, spending_txid, spender_height)`.
 fn first_confirmed_input_conflict(
     info: &PlatformWalletInfo,
     lock: &TrackedAssetLock,
@@ -289,8 +282,6 @@ pub(crate) fn seed_observed_input_conflicts(info: &PlatformWalletInfo) {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
-    /// Wait for the broadcaster's transport to come up before a resume
-    /// broadcasts, and return the finality budget left over.
     async fn await_broadcast_ready(
         &self,
         out_point: &OutPoint,
@@ -327,8 +318,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .filter(|status| matches!(status, AssetLockStatus::Built | AssetLockStatus::Broadcast))
     }
 
-    /// Retry a resume whose bounded transport wait expired, once the
-    /// transport actually comes up — off the caller's thread.
     fn resume_when_transport_ready(
         &self,
         out_point: OutPoint,
@@ -410,9 +399,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         });
     }
 
-    /// Re-run the double-spend screen once a proof wait has expired, and
-    /// render a conflict that still stands as the verdict explaining that
-    /// expiry.
     async fn input_conflict_verdict(&self, out_point: &OutPoint) -> Option<PlatformWalletError> {
         if self
             .wait_for_proof(out_point, Some(Duration::ZERO))
@@ -1277,8 +1263,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok((proof, path))
     }
 
-    /// Re-derive the one-time credit-output **derivation path** for a
-    /// tracked asset lock.
     fn rederive_credit_output_path(
         &self,
         info: &PlatformWalletInfo,

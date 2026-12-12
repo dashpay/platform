@@ -223,9 +223,6 @@ impl Drop for QuiesceGuard<'_> {
     }
 }
 
-/// Shared drain body behind every coordinator's `quiesce*` family: take a
-/// hold on the gate so no new pass can start, cancel the loop, then wait
-/// for the in-flight pass (if any) to release `is_syncing`.
 pub(super) async fn drain_pass<'a>(
     gate: &'a QuiesceGate,
     is_syncing: &AtomicBool,

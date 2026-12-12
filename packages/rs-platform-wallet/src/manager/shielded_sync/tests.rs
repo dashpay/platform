@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "shielded")]
+use crate::test_support::fixtures;
 
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
@@ -9,7 +11,6 @@ use drive_proof_verifier::types::{
 
 use crate::events::PlatformEventHandler;
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use crate::wallet::shielded::{FileBackedShieldedStore, OrchardKeySet};
 
 /// Counts `on_shielded_sync_completed` dispatches, standing in for the
 /// host's FFI handler.
@@ -88,12 +89,10 @@ async fn make_manager_over_pool(
         Arc::new(sdk),
         dashcore::Network::Testnet,
         db_path.clone(),
-        FileBackedShieldedStore::open_path(&db_path, 100).unwrap(),
+        fixtures::open_store(&db_path),
     );
     let wallet_id: WalletId = [0x11; 32];
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
         .register_wallet(
             wallet_id,

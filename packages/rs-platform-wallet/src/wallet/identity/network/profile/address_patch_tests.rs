@@ -1,5 +1,8 @@
 use super::*;
+use crate::test_support::fixtures;
 use crate::{PaymentAddressUpdate, ProfileUpdate};
+use dpp::system_data_contracts::load_system_data_contract;
+use dpp::version::PlatformVersion;
 
 async fn wallet_on_network_with(dashpay: DataContract) -> crate::PlatformWallet {
     let mut sdk = dash_sdk::Sdk::new_mock();
@@ -30,8 +33,6 @@ async fn wallet_on_network_with(dashpay: DataContract) -> crate::PlatformWallet 
 
 #[tokio::test]
 async fn should_report_no_payment_address_before_the_network_contract_has_them() {
-    use dpp::system_data_contracts::load_system_data_contract;
-    use dpp::version::PlatformVersion;
     let contract = load_system_data_contract(
         SystemDataContract::Dashpay,
         PlatformVersion::get(13).unwrap(),
@@ -50,8 +51,6 @@ async fn should_report_no_payment_address_before_the_network_contract_has_them()
 
 #[tokio::test]
 async fn should_report_each_payment_address_the_network_contract_has() {
-    use dpp::system_data_contracts::load_system_data_contract;
-    use dpp::version::PlatformVersion;
     let contract = load_system_data_contract(
         SystemDataContract::Dashpay,
         PlatformVersion::get(14).unwrap(),
@@ -78,7 +77,6 @@ async fn should_report_each_payment_address_the_network_contract_has() {
 #[tokio::test]
 async fn should_allow_removal_without_contract_activation_but_reject_unsupported_set() {
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-    use dpp::version::PlatformVersion;
     let contract = load_system_data_contract(
         SystemDataContract::Dashpay,
         PlatformVersion::get(13).unwrap(),
@@ -126,8 +124,6 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
     use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
     use dash_sdk::{platform::DocumentQuery, query_types::Documents};
     use dpp::document::DocumentV0;
-    use dpp::identity::IdentityV0;
-    use dpp::version::PlatformVersion;
 
     let owner = Identifier::from([0x61; 32]);
     let key = orchard::keys::SpendingKey::from_bytes([42; 32]).unwrap();
@@ -178,12 +174,7 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
         .unwrap()
         .identity_manager
         .add_identity(
-            Identity::V0(IdentityV0 {
-                id: owner,
-                public_keys: Default::default(),
-                balance: 0,
-                revision: 0,
-            }),
+            fixtures::identity(owner, Default::default()),
             0,
             wallet_id,
             &crate::wallet::persister::WalletPersister::new(wallet_id, persister.clone()),
@@ -206,12 +197,7 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
     );
     assert_eq!(wallet.test_dashpay().sync_profiles().await.unwrap(), 1);
     let manager = wm.read().await;
-    let managed = manager
-        .get_wallet_info(&wallet_id)
-        .unwrap()
-        .identity_manager
-        .managed_identity(&owner)
-        .unwrap();
+    let managed = manager.get_wallet_info(&wallet_id).unwrap().managed(&owner);
     let snapshot = crate::changeset::IdentityEntry::from_managed(managed);
     assert_eq!(
         snapshot.dashpay_profile.unwrap().shielded_address,

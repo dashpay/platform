@@ -33,8 +33,6 @@ pub struct DecodedTxOutput {
 }
 
 /// Consensus-decodes `tx_bytes`. `network` only selects how addresses render.
-///
-/// Bytes left over after a valid transaction are an error, not a silent trim.
 pub fn decode_transaction(
     tx_bytes: &[u8],
     network: Network,

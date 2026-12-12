@@ -41,14 +41,9 @@ impl IdentityWallet {
                 settings,
             )
             .await
-            .map_err(|e| {
-                crate::error::preserve_signer_key_unavailable_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to transfer credits: {}",
-                        e
-                    ))
-                })
-            })?;
+            .map_err(PlatformWalletError::signed_write_failure(
+                "Failed to transfer credits",
+            ))?;
 
         self.record_credit_balance(from_id, sender_balance, metadata)
             .await?;
@@ -57,12 +52,6 @@ impl IdentityWallet {
     }
 
     /// Transfer credits using an externally-provided identity and signer.
-    ///
-    /// Unlike [`Self::transfer_credits_with_external_signer`], this method does
-    /// **not** look up the identity in the internal `IdentityManager`. The
-    /// caller supplies the `Identity` and a `Signer` directly.
-    ///
-    /// Returns `(sender_balance, receiver_balance)` after the transfer.
     pub async fn transfer_credits_with_signer<S: Signer<IdentityPublicKey> + Send>(
         &self,
         identity: &Identity,

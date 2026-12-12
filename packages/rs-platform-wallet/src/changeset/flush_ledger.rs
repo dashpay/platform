@@ -59,10 +59,6 @@ pub(crate) fn keeps_a_buffer(backend: &dyn PlatformWalletPersistence) -> bool {
 }
 
 impl FlushLedger {
-    /// Flush `wallet_id`'s records on `backend`: in progress from before the
-    /// backend is called until its outcome is recorded, counted as failed
-    /// when it fails, and as lost too when it fails for good (anything but a
-    /// transient failure, which keeps the buffer) or the backend panics.
     pub(crate) fn flush(
         &self,
         backend: &dyn PlatformWalletPersistence,

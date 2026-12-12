@@ -99,9 +99,7 @@ impl PrivateDocumentKeyPaths {
     }
 
     /// A fingerprint of these paths: every identity, key id and path, as a
-    /// recipient and as a sender. Paths with the same fingerprint open the
-    /// same entries, so a position read with one set holds nothing more for
-    /// the other.
+    /// recipient and as a sender.
     pub fn fingerprint(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
         hasher.update((self.recipients.len() as u64).to_le_bytes());
@@ -164,8 +162,7 @@ pub enum PrivateDocumentDirection {
 }
 
 /// An entry of a private document type's store one of the wallet's identities
-/// opened or recovered. An entry from one of the wallet's identities to
-/// another is read twice, once each way.
+/// opened or recovered.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OpenedPrivateDocument {
     /// The entry's position in the store.
@@ -187,8 +184,7 @@ pub struct OpenedPrivateDocument {
     /// How the entry tells its recipient who wrote it.
     pub auth_mode: PrivateDocumentAuthMode,
     /// The identity and key the entry names as its sender, `None` when it is
-    /// anonymous. A claim: this read does not check it against the sender
-    /// identity's keys, which is the type's rule to set.
+    /// anonymous.
     pub claimed_sender: Option<(Identifier, KeyID)>,
     /// The entry's commitment: two entries with the same one are copies.
     pub commitment: [u8; 32],
@@ -208,14 +204,10 @@ pub struct PrivateDocumentCursor {
     /// The position the next read starts at.
     pub position: u64,
     /// The largest store size a page proved, in the reads this cursor comes
-    /// from; `None` before any page was read. A later page from a node
-    /// behind shows an older, smaller store: the store holds at least this
-    /// many entries, so a read reaches its end only there.
+    /// from; `None` before any page was read.
     pub proved_total_count: Option<u64>,
     /// The fingerprint of the keys those reads scanned with
-    /// ([`PrivateDocumentKeyPaths::fingerprint`]). When the wallet's keys no
-    /// longer match it, the next read starts over from the store's start:
-    /// the positions read before may hold entries the new keys open.
+    /// ([`PrivateDocumentKeyPaths::fingerprint`]).
     pub key_set: [u8; 32],
     /// The store those reads read, on its network
     /// ([`private_document_store_fingerprint`]): a cursor is refused by a
@@ -225,8 +217,6 @@ pub struct PrivateDocumentCursor {
 
 /// A fingerprint of the store of the private type `document_type_name` of
 /// `data_contract_id` on `network`, which a [`PrivateDocumentCursor`] names.
-/// The network is named: a system contract such as DashPay has the same id on
-/// every network.
 pub fn private_document_store_fingerprint(
     network: Network,
     data_contract_id: &Identifier,
@@ -269,13 +259,7 @@ pub struct PrivateDocumentRead {
     /// reads rather than follow them.
     pub restarted: bool,
     /// Whether the read reached the store's last entry, as large a store as
-    /// any page proved, with every key but [`Self::unscanned_keys`]. A later
-    /// read from [`Self::cursor`] reads the entries appended since. `false`
-    /// with no page read means nothing was read, and reading again changes
-    /// nothing until the wallet's keys or the budget do: the page budget was
-    /// 0, or no identity has a key the wallet can scan with. See
-    /// [`IdentityWallet::read_private_document_entries`] for which of those
-    /// reads asked the signer.
+    /// any page proved, with every key but [`Self::unscanned_keys`].
     pub complete: bool,
 }
 
@@ -456,29 +440,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// sealed to them, opened, and the entries they sealed, recovered from the
     /// store alone, each with its payload read against the type's schema.
     ///
-    /// The keys are derived inside `crypto` and stay there. Nothing is kept:
-    /// the caller hands [`PrivateDocumentRead::cursor`] to the next read, and
-    /// a store only grows, so a later read from there holds what was appended
-    /// since. The cursor carries the largest store size proved so far, so a
-    /// later page from a node behind does not end the reading early, and the
-    /// keys it was read with: when they changed, the read starts over from the
-    /// store's start and says so ([`PrivateDocumentRead::restarted`]). A failed
-    /// page fetch fails the read; the caller reads again from the cursor it
-    /// had.
-    ///
     /// Every read that reads a page fetches the contract once, before the
     /// first page, and reads every payload under the newer of it and the one
     /// held: the type may have gained properties since. It is fetched on every
     /// such read, whatever the pages hold for the wallet, so the requests a
     /// node sees do not show whether an entry opened.
-    ///
-    /// Two reads read no page. With `max_pages` 0, or no identity holding a
-    /// key with a path, it returns before the signer, the seed check, the
-    /// protocol version check and any request: its success shows none of
-    /// them. When keys have paths but none derives its registered key, it runs
-    /// the seed check and the key derivation in the signer first, so it fails
-    /// as they fail (a locked resolver, another seed), and then returns before
-    /// the protocol version check and any request to the store.
     pub async fn read_private_document_entries<C>(
         &self,
         crypto: &C,

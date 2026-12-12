@@ -38,8 +38,7 @@ pub enum TokenConfigUpdateOutcome {
         serialization: Vec<u8>,
     },
     /// The update was applied, but no fetch returned the contract from the
-    /// update's block or later. `minimum_version` is the lowest version that
-    /// contains the update; `reason` says why.
+    /// update's block or later.
     AppliedNotRefreshed {
         minimum_version: u32,
         reason: String,
@@ -183,10 +182,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .await
     }
 
-    /// Update config with an external signer. Contract fetched
-    /// internally; `config_change` is the full enum so this entry
-    /// point stays open-ended for variants the FFI doesn't yet
-    /// surface.
+    /// Update config with an external signer.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_update_config_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,

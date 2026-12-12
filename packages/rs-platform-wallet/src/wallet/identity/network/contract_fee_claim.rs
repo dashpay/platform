@@ -227,12 +227,6 @@ pub(super) fn declares_elected_moderation(contract: &DataContract) -> bool {
 /// Which of `candidates` may claim which fee pot of `contract`, given the team of the
 /// contract's seated charter (`seated_team`, read only for a contract that declares elected
 /// moderation; ignored for any other).
-///
-/// It is recipient-based, not key-based: a candidate is named for a pot when it is a recipient
-/// of the pot, whether or not the wallet's signer holds a key it can claim with. A claim needs
-/// a CRITICAL authentication key without contract bounds; a named identity without one fails
-/// at claim time ([`IdentityWallet::claim_contract_fees_with_signer`]), and a host shows that
-/// error where the claim was asked for.
 pub fn contract_fee_claim_eligibility(
     contract: &DataContract,
     seated_team: Option<&ModerationTeam>,

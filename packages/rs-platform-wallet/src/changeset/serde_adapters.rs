@@ -46,10 +46,6 @@ pub mod private_shielded_addresses {
 }
 
 /// Adapter for `AssetLockFundingType` (upstream has no serde derive).
-///
-/// Encodes each variant as a stable u8 tag — same tag space the
-/// hand-rolled `BlobWriter` used before the serde swap, kept for
-/// forward/backward compatibility of on-disk blobs.
 pub mod asset_lock_funding_type {
     use super::*;
 

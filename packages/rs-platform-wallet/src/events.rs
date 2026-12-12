@@ -21,23 +21,15 @@ use crate::manager::shielded_sync::ShieldedSyncPassSummary;
 use crate::wallet::shielded::ShieldedBalanceUpdate;
 
 /// Extension of [`EventHandler`] for platform-wallet consumers.
-///
-/// Implementors receive all SPV events via the [`EventHandler`] supertrait,
-/// plus platform-specific events via methods defined here.
 pub trait PlatformEventHandler: EventHandler {
     /// Fired after each [`PlatformAddressSyncManager`] pass completes,
     /// including passes that produced no updates.
-    ///
-    /// Default impl is a no-op so existing handlers don't have to care.
     ///
     /// [`PlatformAddressSyncManager`]: crate::manager::platform_address_sync::PlatformAddressSyncManager
     fn on_platform_address_sync_completed(&self, _summary: &PlatformAddressSyncSummary) {}
 
     /// Fired after each [`DpnsSyncManager`] marketplace pass completes,
-    /// including passes that produced no delta. Hosts refresh
-    /// marketplace UI from the mirrored rows and — when the summary
-    /// reports a name departing an identity — re-run their
-    /// main-username selection / profile display for that identity.
+    /// including passes that produced no delta.
     ///
     /// [`DpnsSyncManager`]: crate::manager::dpns_sync::DpnsSyncManager
     fn on_dpns_marketplace_sync_completed(&self, _summary: &DpnsSyncPassSummary) {}
@@ -59,9 +51,7 @@ pub trait PlatformEventHandler: EventHandler {
     fn on_shielded_sync_completed(&self, _summary: &ShieldedSyncPassSummary) {}
 
     /// Fired periodically during a shielded sync pass — once per
-    /// completed chunk inside `sync_shielded_notes`. Carries the
-    /// cumulative count of encrypted notes scanned so far in the
-    /// current pass and the latest block height observed.
+    /// completed chunk inside `sync_shielded_notes`.
     ///
     /// Called from inside the pass, like
     /// [`on_shielded_sync_completed`](Self::on_shielded_sync_completed):
@@ -72,11 +62,7 @@ pub trait PlatformEventHandler: EventHandler {
 
     /// Fired periodically during a shielded sync pass — once per
     /// committed batch as decrypted commitments are appended to the
-    /// local Orchard commitment tree. This is the "checked /
-    /// committed-to-tree" signal, distinct from
-    /// [`on_shielded_sync_progress`](Self::on_shielded_sync_progress)
-    /// (which counts *downloaded* notes): a note is only "checked"
-    /// once its commitment has been appended to the tree.
+    /// local Orchard commitment tree.
     ///
     /// Called from inside the pass, like
     /// [`on_shielded_sync_completed`](Self::on_shielded_sync_completed):
@@ -89,10 +75,7 @@ pub trait PlatformEventHandler: EventHandler {
     /// coordinator's balance emitter read
     /// `NetworkShieldedCoordinator::local_balance_snapshot` for the wallet
     /// and found a state that differs from the one it last delivered, or saw
-    /// the wallet for the first time. Covers every cause, including a scan
-    /// (completed or failed), a bind, an unregister (the state becomes
-    /// `Unbound`), a Clear (successful or failed) and note reservations taken
-    /// or released. An unchanged state is not delivered again.
+    /// the wallet for the first time.
     ///
     /// A panic in this method is caught and logged by
     /// [`PlatformEventManager::on_shielded_balance_changed`], so it does not
@@ -102,9 +85,6 @@ pub trait PlatformEventHandler: EventHandler {
 }
 
 /// Dispatches events to all registered [`PlatformEventHandler`]s.
-///
-/// Read path (every event): one atomic pointer load, then iterate.
-/// Write path (add_handler): clone Vec + atomic swap — rare, not on SPV hot path.
 pub struct PlatformEventManager {
     handlers: ArcSwap<Vec<Arc<dyn PlatformEventHandler>>>,
 }
@@ -160,10 +140,6 @@ impl PlatformEventManager {
     }
 
     /// Dispatch a shielded sync progress event to every handler.
-    ///
-    /// Called from inside `sync_shielded_notes`'s chunk loop, once
-    /// per chunk (~every 2048 notes processed). Cheap-but-frequent
-    /// path during a cold sync.
     #[cfg(feature = "shielded")]
     pub fn on_shielded_sync_progress(&self, cumulative_scanned: u64, block_height: u64) {
         let handlers = self.handlers.load();

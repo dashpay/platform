@@ -1,5 +1,10 @@
+use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::mock_testnet;
 use crate::test_support::noop_persistence;
+use dashcore::ephemerealdata::instant_lock::InstantLock;
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use std::assert_matches;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -197,7 +202,7 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
     let out_point = OutPoint::new(transaction.txid(), 0);
     {
         let mut wm = wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
@@ -219,7 +224,7 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
         .resume_asset_lock(&out_point, Some(Duration::from_millis(10)))
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         timed_out,
         PlatformWalletError::FinalityTimeout(actual) if actual == out_point);
     {
@@ -240,8 +245,7 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
     {
         let wm = wallet_manager.read().await;
         assert_eq!(
-            wm.get_wallet_info(&wallet_id)
-                .unwrap()
+            wm.info(&wallet_id)
                 .tracked_asset_locks
                 .get(&out_point)
                 .unwrap()
@@ -253,7 +257,7 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
         .resume_asset_lock(&out_point, Some(Duration::from_millis(10)))
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         consumed,
         PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == out_point);
 
@@ -262,7 +266,7 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
         .resume_asset_lock(&foreign, Some(Duration::from_millis(10)))
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         unknown,
         PlatformWalletError::AssetLockNotTracked(actual) if actual == foreign);
     assert_eq!(broadcaster.transactions.lock().unwrap().len(), 1);
@@ -300,24 +304,21 @@ async fn resume_built_lock_with(
     let out_point = OutPoint::new(transaction.txid(), 0);
     {
         let mut wm = wallet_manager.write().await;
-        wm.get_wallet_info_mut(&wallet_id)
-            .unwrap()
-            .tracked_asset_locks
-            .insert(
+        wm.info_mut(&wallet_id).tracked_asset_locks.insert(
+            out_point,
+            TrackedAssetLock {
+                operation_id: None,
+                shielded_recipient: None,
                 out_point,
-                TrackedAssetLock {
-                    operation_id: None,
-                    shielded_recipient: None,
-                    out_point,
-                    transaction,
-                    account_index: 0,
-                    funding_type: AssetLockFundingType::IdentityTopUp,
-                    identity_index: 4,
-                    amount: 1_000_000,
-                    status: AssetLockStatus::Built,
-                    proof: None,
-                },
-            );
+                transaction,
+                account_index: 0,
+                funding_type: AssetLockFundingType::IdentityTopUp,
+                identity_index: 4,
+                amount: 1_000_000,
+                status: AssetLockStatus::Built,
+                proof: None,
+            },
+        );
     }
 
     let error = manager
@@ -327,8 +328,7 @@ async fn resume_built_lock_with(
     let status = wallet_manager
         .read()
         .await
-        .get_wallet_info(&wallet_id)
-        .unwrap()
+        .info(&wallet_id)
         .tracked_asset_locks
         .get(&out_point)
         .unwrap()
@@ -341,7 +341,7 @@ async fn resume_built_lock_with(
 async fn built_resume_survives_an_ambiguous_rebroadcast_and_advances() {
     let (error, status, ..) = resume_built_lock_with(Arc::new(AlwaysMaybeSentBroadcaster)).await;
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::FinalityTimeout(_),
         "resume must reach the proof wait, not fail on the broadcast: {error:?}"
@@ -376,7 +376,7 @@ async fn built_resume_of_a_rejected_rebroadcast_reports_an_unknown_outcome() {
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         rebuild,
         Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. }),
         "the rejected resume must keep the funding reservation, leaving a \
@@ -489,7 +489,7 @@ async fn topup_credit_output_path_rederives_after_restart() {
         });
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(writer.as_mut().poll(&mut cx).is_pending());
-        let info = guard.get_wallet_info(&wallet_id).unwrap();
+        let info = guard.info(&wallet_id);
         let rederived = restored_manager
             .rederive_credit_output_path(info, &lock)
             .expect(
@@ -521,8 +521,7 @@ async fn topup_credit_output_path_rederives_after_restart() {
         {
             let mut wm = restored_manager.core.wallet_manager.write().await;
             let tracked = wm
-                .get_wallet_info_mut(&wallet_id)
-                .unwrap()
+                .info_mut(&wallet_id)
                 .tracked_asset_locks
                 .get_mut(&out_point)
                 .unwrap();
@@ -668,7 +667,7 @@ impl ConflictFixture {
 
     async fn track(&self, status: AssetLockStatus, proof: Option<dpp::prelude::AssetLockProof>) {
         let mut wm = self.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&self.wallet_id).unwrap();
+        let info = wm.info_mut(&self.wallet_id);
         info.tracked_asset_locks.insert(
             self.out_point,
             TrackedAssetLock {
@@ -688,7 +687,7 @@ impl ConflictFixture {
 
     async fn set_chain_lock_boundary(&self, height: CoreBlockHeight) {
         let mut wm = self.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&self.wallet_id).unwrap();
+        let info = wm.info_mut(&self.wallet_id);
         info.core_wallet.metadata.last_applied_chain_lock = Some(ChainLock {
             block_height: height,
             block_hash: BlockHash::all_zeros(),
@@ -698,7 +697,7 @@ impl ConflictFixture {
 
     async fn file_record(&self, record: TransactionRecord) {
         let mut wm = self.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&self.wallet_id).unwrap();
+        let info = wm.info_mut(&self.wallet_id);
         info.core_wallet
             .accounts
             .standard_bip44_accounts
@@ -716,14 +715,13 @@ impl ConflictFixture {
 
     async fn advance_tip(&self, height: CoreBlockHeight) {
         let mut wm = self.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&self.wallet_id)
-            .unwrap()
+        wm.info_mut(&self.wallet_id)
             .update_last_processed_height(height);
     }
 
     async fn remember_conflict(&self, spender: Txid, height: u32) {
         let wm = self.manager.core.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id).unwrap();
+        let info = wm.info(&self.wallet_id);
         info.observed_input_conflicts.lock().unwrap().insert(
             self.funded_input(),
             crate::wallet::platform_wallet::ObservedInputConflict { spender, height },
@@ -732,7 +730,7 @@ impl ConflictFixture {
 
     async fn evict_record(&self, txid: Txid) {
         let mut wm = self.manager.core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&self.wallet_id).unwrap();
+        let info = wm.info_mut(&self.wallet_id);
         info.core_wallet
             .accounts
             .standard_bip44_accounts
@@ -764,16 +762,14 @@ fn record_for(transaction: Transaction, context: TransactionContext) -> Transact
 }
 
 fn transaction_spending(spends: OutPoint) -> Transaction {
-    Transaction {
-        version: 1,
-        lock_time: 0,
-        input: vec![TxIn {
+    fixtures::transaction(
+        1,
+        vec![TxIn {
             previous_output: spends,
             ..Default::default()
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    }
+        Vec::new(),
+    )
 }
 
 fn confirmed_at(height: u32) -> TransactionContext {
@@ -894,8 +890,7 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_still_takes_an_arrive
             .wallet_manager
             .read()
             .await
-            .get_wallet_info(&fixture.wallet_id)
-            .unwrap()
+            .info(&fixture.wallet_id)
             .tracked_asset_locks
             .get(&fixture.out_point)
             .unwrap()
@@ -903,7 +898,7 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_still_takes_an_arrive
         AssetLockStatus::ChainLocked
     );
     let rebuild = fixture.rebuild().await;
-    std::assert_matches!(
+    assert_matches!(
         rebuild,
         Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. }),
         "a settled lock must keep its funding reservation, got {rebuild:?}"
@@ -949,8 +944,7 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_reports_the_contested
             .wallet_manager
             .read()
             .await
-            .get_wallet_info(&fixture.wallet_id)
-            .unwrap()
+            .info(&fixture.wallet_id)
             .tracked_asset_locks
             .get(&fixture.out_point)
             .unwrap()
@@ -964,8 +958,7 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_reports_the_contested
             .wallet_manager
             .read()
             .await
-            .get_wallet_info(&fixture.wallet_id)
-            .unwrap()
+            .info(&fixture.wallet_id)
             .tracked_asset_locks
             .get(&fixture.out_point)
             .unwrap()
@@ -1008,7 +1001,7 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_reports_the_contested
     // would let this build succeed and put a second asset lock on the
     // wire beside the first.
     let rebuild = fixture.rebuild().await;
-    std::assert_matches!(
+    assert_matches!(
         rebuild,
         Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. }),
         "the funding reservation must still be held after a rejected re-broadcast, \
@@ -1035,7 +1028,7 @@ async fn finality_landing_between_the_probe_and_the_snapshot_outranks_the_confli
                         .unwrap()
                         .clone()
                         .expect("fixture files the transaction before resuming");
-                    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+                    let info = wm.info_mut(&wallet_id);
                     insert_record(info, record_for(transaction, chain_locked_at(1_500)));
                 },
             ));
@@ -1063,7 +1056,7 @@ async fn finality_landing_between_the_probe_and_the_snapshot_outranks_the_confli
         .await
         .expect_err("the proof arrives too late for this wait to return it");
     assert!(interleave.fired());
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::FinalityTimeout(_),
         "a lock whose own record reached finality during the probe must not be \
@@ -1076,8 +1069,7 @@ async fn finality_landing_between_the_probe_and_the_snapshot_outranks_the_confli
             .wallet_manager
             .read()
             .await
-            .get_wallet_info(&fixture.wallet_id)
-            .unwrap()
+            .info(&fixture.wallet_id)
             .tracked_asset_locks
             .get(&fixture.out_point)
             .unwrap()
@@ -1088,8 +1080,6 @@ async fn finality_landing_between_the_probe_and_the_snapshot_outranks_the_confli
 
 #[tokio::test]
 async fn a_chainlock_evicting_the_funding_record_mid_verdict_outranks_the_conflict() {
-    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-
     let funding_tx = Mutex::new(None);
     let interleave = Mutex::new(None);
     let fixture = ConflictFixture::with_broadcaster_and_persistence(
@@ -1107,7 +1097,7 @@ async fn a_chainlock_evicting_the_funding_record_mid_verdict_outranks_the_confli
                         .unwrap()
                         .clone()
                         .expect("fixture files the transaction before resuming");
-                    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+                    let info = wm.info_mut(&wallet_id);
                     insert_record(info, record_for(transaction, confirmed_at(1_200)));
                     info.apply_chain_lock(ChainLock {
                         block_height: 1_220,
@@ -1142,7 +1132,7 @@ async fn a_chainlock_evicting_the_funding_record_mid_verdict_outranks_the_confli
     assert!(interleave.fired());
     {
         let wm = fixture.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&fixture.wallet_id).unwrap();
+        let info = wm.info(&fixture.wallet_id);
         let account = info
             .core_wallet
             .accounts
@@ -1158,7 +1148,7 @@ async fn a_chainlock_evicting_the_funding_record_mid_verdict_outranks_the_confli
             .iter()
             .any(|record| record.txid != fixture.out_point.txid && record.is_confirmed()));
     }
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::FinalityTimeout(_),
         "a lock whose funding transaction was chainlocked during the probe must \
@@ -1171,8 +1161,7 @@ async fn a_chainlock_evicting_the_funding_record_mid_verdict_outranks_the_confli
             .wallet_manager
             .read()
             .await
-            .get_wallet_info(&fixture.wallet_id)
-            .unwrap()
+            .info(&fixture.wallet_id)
             .tracked_asset_locks
             .get(&fixture.out_point)
             .unwrap()
@@ -1193,8 +1182,7 @@ async fn a_concurrent_resume_that_settled_the_lock_suppresses_the_contested_verd
                 2,
                 |wm, wallet_id| {
                     let info = wm
-                        .get_wallet_info_mut(&wallet_id)
-                        .unwrap();
+                        .info_mut(&wallet_id);
                     let (out_point, lock) = info
                         .tracked_asset_locks
                         .iter_mut()
@@ -1231,7 +1219,7 @@ async fn a_concurrent_resume_that_settled_the_lock_suppresses_the_contested_verd
         .await
         .expect_err("this resume's own wait found no proof before its deadline");
     assert!(interleave.fired());
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::FinalityTimeout(_),
         "a row another resume already settled must not be re-condemned by the \
@@ -1261,7 +1249,7 @@ async fn a_rejected_built_rebroadcast_keeps_an_explicit_timeout_as_finality_time
                         .unwrap()
                         .clone()
                         .expect("fixture files the spender before resuming");
-                    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+                    let info = wm.info_mut(&wallet_id);
                     insert_record(info, record_for(transaction, TransactionContext::Mempool));
                 },
             ));
@@ -1287,7 +1275,7 @@ async fn a_rejected_built_rebroadcast_keeps_an_explicit_timeout_as_finality_time
         .await
         .expect_err("no proof exists, so the caller's bounded wait must expire");
     assert!(interleave.fired());
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::FinalityTimeout(_),
         "a caller-selected timeout must expire as FinalityTimeout, not be retyped \
@@ -1310,7 +1298,7 @@ async fn a_remembered_spender_evicted_under_the_boundary_stays_provisional() {
         .resume_asset_lock(&fixture.out_point, Some(Duration::from_millis(10)))
         .await
         .expect_err("the remembered conflict still stops the wait");
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::AssetLockInputContested { .. },
         "a remembered sighting must not upgrade on the boundary, got {error:?}"
@@ -1354,7 +1342,7 @@ async fn seeding_survives_a_pre_resume_promotion_eviction() {
         .await;
     {
         let wm = fixture.manager.core.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&fixture.wallet_id).unwrap();
+        let info = wm.info(&fixture.wallet_id);
         super::seed_observed_input_conflicts(info);
     }
     fixture.evict_record(spender_txid).await;
@@ -1389,7 +1377,7 @@ async fn a_chainlock_evicted_spender_keeps_the_remembered_verdict_provisional() 
         .resume_asset_lock(&fixture.out_point, Some(Duration::from_millis(10)))
         .await
         .expect_err("a currently double-spent asset lock must fail, not wait");
-    std::assert_matches!(
+    assert_matches!(
         first,
         PlatformWalletError::AssetLockInputContested { .. },
         "the screen's one verdict is provisional, got {first:?}"
@@ -1424,15 +1412,14 @@ async fn an_in_block_spender_record_survives_an_unconfirmed_reobservation() {
         .resume_asset_lock(&fixture.out_point, Some(Duration::from_millis(10)))
         .await
         .expect_err("a currently double-spent asset lock must fail, not wait");
-    std::assert_matches!(first, PlatformWalletError::AssetLockInputContested { .. });
+    assert_matches!(first, PlatformWalletError::AssetLockInputContested { .. });
 
     fixture.advance_tip(1_240).await;
     fixture.observe(&spender, TransactionContext::Mempool).await;
 
     let still_confirmed = {
         let wm = fixture.wallet_manager.read().await;
-        wm.get_wallet_info(&fixture.wallet_id)
-            .unwrap()
+        wm.info(&fixture.wallet_id)
             .core_wallet
             .transaction_history()
             .into_iter()
@@ -1474,7 +1461,7 @@ async fn a_sibling_confirming_after_the_snapshot_still_ends_the_resume() {
             tokio::time::sleep(Duration::from_secs(10)).await;
             {
                 let mut wm = wallet_manager.write().await;
-                let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+                let info = wm.info_mut(&wallet_id);
                 info.core_wallet
                     .accounts
                     .standard_bip44_accounts
@@ -1528,15 +1515,14 @@ async fn an_accepted_rebroadcast_still_ends_a_boundless_resume() {
     .await
     .expect("an accepted re-broadcast must not license an unbounded wait");
 
-    std::assert_matches!(
+    assert_matches!(
         outcome,
         Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_)),
         "expected the unknown-outcome contract, got {outcome:?}"
     );
     let status = {
         let wm = fixture.wallet_manager.read().await;
-        wm.get_wallet_info(&fixture.wallet_id)
-            .unwrap()
+        wm.info(&fixture.wallet_id)
             .tracked_asset_locks
             .get(&fixture.out_point)
             .unwrap()
@@ -1567,7 +1553,7 @@ async fn an_evicted_spender_without_a_covering_boundary_stays_provisional() {
         .resume_asset_lock(&fixture.out_point, Some(Duration::from_millis(10)))
         .await
         .expect_err("the remembered conflict still stops the wait");
-    std::assert_matches!(
+    assert_matches!(
         second,
         PlatformWalletError::AssetLockInputContested { .. },
         "no boundary, no terminal claim, got {second:?}"
@@ -1715,7 +1701,7 @@ async fn settled_locks_keep_their_outcome_despite_a_confirmed_conflicting_record
         .resume_asset_lock(&fixture.out_point, Some(Duration::from_millis(10)))
         .await
         .expect_err("a consumed lock must stay terminal");
-    std::assert_matches!(
+    assert_matches!(
             consumed,
             PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == fixture.out_point,
         "expected AssetLockAlreadyConsumed, got {consumed:?}");
@@ -1737,8 +1723,7 @@ impl TrackedLockFixture {
         self.wallet_manager
             .read()
             .await
-            .get_wallet_info(&self.wallet_id)
-            .unwrap()
+            .info(&self.wallet_id)
             .tracked_asset_locks
             .get(&self.out_point)
             .map(|lock| lock.status.clone())
@@ -1748,8 +1733,7 @@ impl TrackedLockFixture {
         self.wallet_manager
             .read()
             .await
-            .get_wallet_info(&self.wallet_id)
-            .unwrap()
+            .info(&self.wallet_id)
             .tracked_asset_locks
             .get(&self.out_point)
             .and_then(|lock| lock.proof.clone())
@@ -1808,24 +1792,21 @@ async fn tracked_lock_at(
     let out_point = OutPoint::new(transaction.txid(), 0);
     {
         let mut wm = wallet_manager.write().await;
-        wm.get_wallet_info_mut(&wallet_id)
-            .unwrap()
-            .tracked_asset_locks
-            .insert(
+        wm.info_mut(&wallet_id).tracked_asset_locks.insert(
+            out_point,
+            TrackedAssetLock {
+                operation_id: None,
+                shielded_recipient: None,
                 out_point,
-                TrackedAssetLock {
-                    operation_id: None,
-                    shielded_recipient: None,
-                    out_point,
-                    transaction,
-                    account_index: 0,
-                    funding_type: AssetLockFundingType::AssetLockAddressTopUp,
-                    identity_index: 4,
-                    amount: 1_000_000,
-                    status,
-                    proof: None,
-                },
-            );
+                transaction,
+                account_index: 0,
+                funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                identity_index: 4,
+                amount: 1_000_000,
+                status,
+                proof: None,
+            },
+        );
     }
     TrackedLockFixture {
         manager,
@@ -1851,7 +1832,7 @@ async fn a_missed_transport_wait_defers_a_retry_until_the_transport_comes_up() {
         .resume_asset_lock(&fixture.out_point, caller_budget)
         .await
         .expect_err("the transport is down for the whole bounded wait");
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::TransactionBroadcastUnconfirmed(_),
         "the caller still gets the attempt's own verdict: {error:?}"
@@ -1931,7 +1912,7 @@ async fn a_lock_consumed_while_the_resume_awaits_the_transport_keeps_its_tombsto
     let (outcome, _) = tokio::join!(resume, consume_meanwhile);
 
     let error = outcome.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == fixture.out_point,
         "expected AssetLockAlreadyConsumed, got {error:?}");
@@ -1949,8 +1930,6 @@ async fn a_lock_consumed_while_the_resume_awaits_the_transport_keeps_its_tombsto
 
 #[tokio::test]
 async fn a_consumed_tombstone_absorbs_every_later_status_advance() {
-    use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-
     let fixture = tracked_lock_at(
         Arc::new(RecordingBroadcaster::default()),
         AssetLockStatus::Broadcast,
@@ -1975,7 +1954,7 @@ async fn a_consumed_tombstone_absorbs_every_later_status_advance() {
         )
         .await
         .expect_err("a tombstone is never overwritten");
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == fixture.out_point);
     assert_eq!(fixture.status().await, Some(AssetLockStatus::Consumed));
@@ -1984,8 +1963,6 @@ async fn a_consumed_tombstone_absorbs_every_later_status_advance() {
 
 #[tokio::test]
 async fn a_conditional_advance_leaves_a_row_that_moved_on_alone() {
-    use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-
     let fixture = tracked_lock_at(
         Arc::new(RecordingBroadcaster::default()),
         AssetLockStatus::Built,
@@ -2041,7 +2018,7 @@ async fn unbounded_resume_of_an_ambiguous_rebroadcast_terminates() {
     )
     .await;
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::TransactionBroadcastUnconfirmed(_),
         "an unbounded resume whose re-broadcast was ambiguous must end as a \
@@ -2059,7 +2036,7 @@ async fn bounded_resume_of_an_ambiguous_rebroadcast_still_reports_finality_timeo
     )
     .await;
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::FinalityTimeout(_),
         "a caller-supplied timeout must keep its FinalityTimeout semantics: {error:?}"
@@ -2082,7 +2059,7 @@ async fn rejected_defensive_rebroadcast_is_not_a_rejection_of_the_original_trans
          transaction was rejected, so it must not claim the definite-rejection \
          contract, got {error:?}"
     );
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::TransactionBroadcastUnconfirmed(_),
         "a rejected defensive re-broadcast must fail the resume as an unknown \
@@ -2093,8 +2070,6 @@ async fn rejected_defensive_rebroadcast_is_not_a_rejection_of_the_original_trans
 
 #[tokio::test]
 async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
-    use dashcore::ephemerealdata::instant_lock::InstantLock;
-    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
     };
@@ -2124,7 +2099,7 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
     let out_point = OutPoint::new(transaction.txid(), 0);
     {
         let mut wm = wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         let record = TransactionRecord::new(
             transaction.clone(),
             AccountType::Standard {
@@ -2166,7 +2141,7 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
         .resume_asset_lock(&out_point, None)
         .await
         .expect("a locally-proven lock must survive a rejected re-broadcast");
-    std::assert_matches!(
+    assert_matches!(
         proof,
         dpp::prelude::AssetLockProof::Instant(_),
         "the proof must come from the record's InstantSend context: {proof:?}"
@@ -2175,8 +2150,7 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
         wallet_manager
             .read()
             .await
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .tracked_asset_locks
             .get(&out_point)
             .unwrap()
@@ -2187,8 +2161,6 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
 
 #[tokio::test]
 async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
-    use dashcore::ephemerealdata::instant_lock::InstantLock;
-    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
     };
@@ -2220,7 +2192,7 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
     let out_point = OutPoint::new(transaction.txid(), 0);
     {
         let mut wm = wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         let record = TransactionRecord::new(
             transaction.clone(),
             AccountType::Standard {
@@ -2262,7 +2234,7 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
         .resume_asset_lock(&out_point, None)
         .await
         .expect("a locally-proven Built lock must survive a rejected re-broadcast");
-    std::assert_matches!(
+    assert_matches!(
         proof,
         dpp::prelude::AssetLockProof::Instant(_),
         "the proof must come from the record's InstantSend context: {proof:?}"
@@ -2271,8 +2243,7 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
         wallet_manager
             .read()
             .await
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .tracked_asset_locks
             .get(&out_point)
             .unwrap()
@@ -2301,7 +2272,7 @@ async fn unbounded_resume_of_a_broadcast_row_terminates() {
     )
     .await;
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::TransactionBroadcastUnconfirmed(_),
         "an unbounded resume of a Broadcast row must end as a \
@@ -2319,7 +2290,7 @@ async fn bounded_resume_of_a_broadcast_row_still_reports_finality_timeout() {
     )
     .await;
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::FinalityTimeout(_),
         "a caller-supplied timeout must keep its FinalityTimeout semantics: {error:?}"
@@ -2336,7 +2307,7 @@ async fn unbounded_resume_of_a_proofless_recovered_row_terminates() {
     )
     .await;
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::FinalityTimeout(_),
         "a proof-less RecoveredFromChain resume must terminate, got {error:?}"
@@ -2443,7 +2414,7 @@ async fn built_resume_holds_the_broadcast_until_the_transport_is_up() {
         Some(AssetLockStatus::Broadcast),
         "a send that actually dispatched must advance the row: {error:?}"
     );
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::FinalityTimeout(_),
         "the resume must go on to the proof wait, not fail on the \
@@ -2487,7 +2458,7 @@ async fn offline_broadcast_resume_with_a_conflict_skips_the_dead_proof_wait() {
 
     let (funded_input, spender_txid) = {
         let mut wm = fixture.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&fixture.wallet_id).unwrap();
+        let info = wm.info_mut(&fixture.wallet_id);
         let funded_input = info
             .tracked_asset_locks
             .get(&fixture.out_point)
@@ -2557,7 +2528,7 @@ async fn offline_broadcast_resume_refreshes_finality_before_reporting_a_conflict
                 .unwrap()
                 .clone()
                 .expect("asset-lock transaction was built");
-            let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+            let info = wm.info_mut(&wallet_id);
             insert_record(info, record_for(transaction, chain_locked_at(1_500)));
         },
     ));
@@ -2588,7 +2559,7 @@ async fn offline_broadcast_resume_refreshes_finality_before_reporting_a_conflict
 
     {
         let mut wm = wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         insert_record(
             info,
             record_for(
@@ -2674,7 +2645,7 @@ async fn offline_broadcast_resume_preserves_wallet_removal_during_refresh() {
 
     {
         let mut wm = wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         insert_record(
             info,
             record_for(
@@ -2707,7 +2678,7 @@ async fn offline_broadcast_resume_preserves_wallet_removal_during_refresh() {
     let elapsed = started.elapsed();
 
     assert!(persistence.fired());
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::WalletNotFound(_),
         "a removed wallet must report WalletNotFound, got {error:?}"
@@ -2758,7 +2729,7 @@ async fn a_ready_transport_leaves_the_rest_of_the_budget_to_the_proof_wait() {
         .attempts()
         .first()
         .is_some_and(|(_, ready)| *ready));
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::FinalityTimeout(_),
         "and that proof wait is what ran out, not the broadcast: {error:?}"
@@ -2805,7 +2776,7 @@ async fn broadcast_resume_also_holds_its_rebroadcast_for_the_transport() {
     let attempts = broadcaster.attempts();
     assert_eq!(attempts.len(), 1);
     assert!(attempts[0].1);
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::FinalityTimeout(_),
         "a dispatched re-broadcast leaves the resume in the proof wait: \
@@ -2826,7 +2797,7 @@ async fn a_resume_that_broadcasts_nothing_never_waits_for_the_transport() {
 
     assert!(broadcaster.readiness_budgets().is_empty());
     assert!(broadcaster.attempts().is_empty());
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::FinalityTimeout(_),
         "unchanged verdict for a record that never becomes final: {error:?}"
@@ -2841,8 +2812,6 @@ async fn locally_final_resume_over_a_down_transport(
     Arc<StartingUpBroadcaster>,
     AssetLockStatus,
 ) {
-    use dashcore::ephemerealdata::instant_lock::InstantLock;
-
     let (wallet_manager, wallet_id, _balance, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let sdk = Arc::new(mock_testnet());
@@ -2868,7 +2837,7 @@ async fn locally_final_resume_over_a_down_transport(
     let out_point = OutPoint::new(transaction.txid(), 0);
     {
         let mut wm = wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         let record = TransactionRecord::new(
             transaction.clone(),
             AccountType::Standard {
@@ -2915,8 +2884,7 @@ async fn locally_final_resume_over_a_down_transport(
     let tracked = wallet_manager
         .read()
         .await
-        .get_wallet_info(&wallet_id)
-        .unwrap()
+        .info(&wallet_id)
         .tracked_asset_locks
         .get(&out_point)
         .unwrap()
@@ -2957,7 +2925,7 @@ impl TransactionBroadcaster for FinalityArrivesWithTheTransport {
             .clone()
             .expect("the fixture files the transaction before resuming");
         let mut wm = self.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&self.wallet_id).unwrap();
+        let info = wm.info_mut(&self.wallet_id);
         insert_record(
             info,
             record_for(
@@ -3003,31 +2971,28 @@ async fn finality_landing_in_the_transport_wait_completes_the_resume(status: Ass
     *broadcaster.transaction.lock().unwrap() = Some(transaction.clone());
     {
         let mut wm = wallet_manager.write().await;
-        wm.get_wallet_info_mut(&wallet_id)
-            .unwrap()
-            .tracked_asset_locks
-            .insert(
+        wm.info_mut(&wallet_id).tracked_asset_locks.insert(
+            out_point,
+            TrackedAssetLock {
+                operation_id: None,
+                shielded_recipient: None,
                 out_point,
-                TrackedAssetLock {
-                    operation_id: None,
-                    shielded_recipient: None,
-                    out_point,
-                    transaction,
-                    account_index: 0,
-                    funding_type: AssetLockFundingType::AssetLockAddressTopUp,
-                    identity_index: 4,
-                    amount: 1_000_000,
-                    status,
-                    proof: None,
-                },
-            );
+                transaction,
+                account_index: 0,
+                funding_type: AssetLockFundingType::AssetLockAddressTopUp,
+                identity_index: 4,
+                amount: 1_000_000,
+                status,
+                proof: None,
+            },
+        );
     }
 
     let (proof, _path) = manager
         .resume_asset_lock(&out_point, None)
         .await
         .expect("a lock made final during the transport wait must still resume");
-    std::assert_matches!(
+    assert_matches!(
         proof,
         dpp::prelude::AssetLockProof::Instant(_),
         "the proof must come from the record the transport wait filed: {proof:?}"
@@ -3037,8 +3002,7 @@ async fn finality_landing_in_the_transport_wait_completes_the_resume(status: Ass
         wallet_manager
             .read()
             .await
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .tracked_asset_locks
             .get(&out_point)
             .unwrap()
@@ -3062,7 +3026,7 @@ async fn a_locally_final_built_row_completes_without_touching_the_transport() {
     let (proof, elapsed, broadcaster, status) =
         locally_final_resume_over_a_down_transport(AssetLockStatus::Built).await;
 
-    std::assert_matches!(
+    assert_matches!(
         proof,
         dpp::prelude::AssetLockProof::Instant(_),
         "the proof must come from the record's InstantSend context: {proof:?}"
@@ -3083,7 +3047,7 @@ async fn a_locally_final_broadcast_row_completes_without_touching_the_transport(
     let (proof, elapsed, broadcaster, status) =
         locally_final_resume_over_a_down_transport(AssetLockStatus::Broadcast).await;
 
-    std::assert_matches!(
+    assert_matches!(
         proof,
         dpp::prelude::AssetLockProof::Instant(_),
         "the proof must come from the record's InstantSend context: {proof:?}"
@@ -3150,24 +3114,21 @@ impl SmallCoinRow {
         let out_point = OutPoint::new(transaction.txid(), 0);
         {
             let mut wm = wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet_id)
-                .unwrap()
-                .tracked_asset_locks
-                .insert(
+            wm.info_mut(&wallet_id).tracked_asset_locks.insert(
+                out_point,
+                TrackedAssetLock {
+                    operation_id: None,
                     out_point,
-                    TrackedAssetLock {
-                        operation_id: None,
-                        out_point,
-                        transaction: transaction.clone(),
-                        account_index: 0,
-                        funding_type: AssetLockFundingType::IdentityRegistration,
-                        identity_index: 4,
-                        amount: amount_duffs,
-                        status,
-                        proof: None,
-                        shielded_recipient: None,
-                    },
-                );
+                    transaction: transaction.clone(),
+                    account_index: 0,
+                    funding_type: AssetLockFundingType::IdentityRegistration,
+                    identity_index: 4,
+                    amount: amount_duffs,
+                    status,
+                    proof: None,
+                    shielded_recipient: None,
+                },
+            );
         }
         Self {
             wallet_manager,
@@ -3189,8 +3150,7 @@ impl SmallCoinRow {
     async fn file_record(&self, context: TransactionContext) {
         let record = record_for(self.transaction.clone(), context);
         let mut wm = self.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&self.wallet_id)
-            .unwrap()
+        wm.info_mut(&self.wallet_id)
             .core_wallet
             .accounts
             .standard_bip44_accounts
@@ -3202,8 +3162,7 @@ impl SmallCoinRow {
 
     async fn status(&self) -> Option<AssetLockStatus> {
         let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
-            .unwrap()
+        wm.info(&self.wallet_id)
             .tracked_asset_locks
             .get(&self.out_point)
             .map(|lock| lock.status.clone())
@@ -3233,7 +3192,7 @@ async fn assert_refused_on_resume(status: AssetLockStatus) {
         .await
         .expect_err("an oversized lock must not resume");
 
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::AssetLockTooManyInputs { count, max: 100 } if count > 100);
     assert_eq!(row.sends(), 0);
@@ -3262,15 +3221,13 @@ async fn should_still_re_broadcast_a_resumed_lock_of_exactly_100_inputs() {
         .await
         .unwrap_err();
 
-    std::assert_matches!(error, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(error, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(row.sends(), 1);
     assert_eq!(row.status().await, Some(AssetLockStatus::Broadcast));
 }
 
 #[tokio::test]
 async fn should_complete_an_oversized_row_from_a_local_proof() {
-    use dashcore::ephemerealdata::instant_lock::InstantLock;
-
     let row = SmallCoinRow::oversized(AssetLockStatus::Built).await;
     row.file_record(TransactionContext::InstantSend(InstantLock::default()))
         .await;
@@ -3281,7 +3238,7 @@ async fn should_complete_an_oversized_row_from_a_local_proof() {
         .await
         .expect("a locally final lock completes, cap or no cap");
 
-    std::assert_matches!(proof, dpp::prelude::AssetLockProof::Instant(_));
+    assert_matches!(proof, dpp::prelude::AssetLockProof::Instant(_));
     assert_eq!(row.sends(), 0);
     assert_eq!(row.status().await, Some(AssetLockStatus::InstantSendLocked));
     assert!(!row.persisted_removal());

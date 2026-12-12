@@ -20,8 +20,7 @@ pub(crate) fn provider_hash_to_20(bytes: &[u8]) -> [u8; 20] {
 
 /// Render a ProUpServTx service address as `"ip:port"`, collapsing an
 /// IPv4-mapped IPv6 address to V4 so a normal masternode renders as
-/// `"1.2.3.4:port"`. A native IPv6 address is bracketed,
-/// `"[2001:db8::1]:port"`, as a ProRegTx's address renders.
+/// `"1.2.3.4:port"`.
 pub fn provider_ip_port(address: std::net::SocketAddr) -> String {
     std::net::SocketAddr::new(address.ip().to_canonical(), address.port()).to_string()
 }
@@ -72,9 +71,7 @@ pub(crate) fn platform_http_port(
 }
 
 /// Provider (masternode) special-transaction payload fields lifted for
-/// host UIs. All optional / gated — only a ProRegTx or ProUpServTx
-/// populates them. The single seam where the DIP-3 payload is decoded;
-/// the FFI layers only marshal the flat results.
+/// host UIs.
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub struct ProviderPayloadFields {
     /// Service endpoint as `"ip:port"`; `None` for a version-3 payload
@@ -126,9 +123,7 @@ pub fn provider_payload_fields(tx: &dashcore::Transaction) -> ProviderPayloadFie
 }
 
 /// Membership of a proTxHash in the current deterministic masternode
-/// list (DML), the authoritative status source. Injected into
-/// [`aggregate_masternodes`] as a closure so the aggregation stays
-/// source-agnostic and unit-testable without a live SPV engine.
+/// list (DML), the authoritative status source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListMembership {
     /// In the DML and valid / enabled.
@@ -142,10 +137,7 @@ pub enum ListMembership {
     ListUnavailable,
 }
 
-/// Displayed masternode status, derived from [`ListMembership`]. The
-/// `u8` discriminant is the FFI wire value; `Unknown` (DML unavailable)
-/// tells the persist layer to KEEP the previously stored status rather
-/// than overwrite it.
+/// Displayed masternode status, derived from [`ListMembership`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MasternodeStatus {
     Active,
@@ -177,9 +169,7 @@ impl MasternodeStatus {
 
 /// One masternode as the wallet layer knows it: the aggregate of a
 /// wallet's provider special transactions grouped by proTxHash
-/// (`source == Wallet`). Pure/testable output of
-/// [`aggregate_masternodes`]; the FFI layers flatten it into their wire
-/// entry (`MasternodeEntryFFI`) and own nothing but the encoding.
+/// (`source == Wallet`).
 #[derive(Default, Debug, Clone)]
 pub struct MasternodeRecord {
     /// proTxHash (32 wire bytes). For a ProRegTx this is its own txid;
@@ -216,8 +206,7 @@ pub struct MasternodeRecord {
     pub(crate) platform_node_height: u32,
     /// Payout script (raw bytes) — follows the latest ProRegTx / ProUpReg
     /// (owner payout); `None` while the latest one names no single payout
-    /// script (see `owner_payout_script`). Encoded to a base58 address by
-    /// `masternode_entry_ffi` where the network is available.
+    /// script (see `owner_payout_script`).
     pub payout_script: Option<Vec<u8>>,
     pub(crate) payout_height: u32,
     /// Collateral outpoint (`txid` wire bytes, `vout`) from the ProRegTx.
@@ -230,14 +219,9 @@ pub struct MasternodeRecord {
     pub tx_count: u32,
     /// 1-based index WITHIN this masternode's type, in registration order —
     /// evonodes and regular masternodes each get their own sequence
-    /// ("Evonode 1, 2, …" / "Masternode 1, 2, …"). `orderIndex` remains the
-    /// cross-type stable sort key.
+    /// ("Evonode 1, 2, …" / "Masternode 1, 2, …").
     pub type_index: u32,
-    /// Status against the current DML (authoritative). `Unknown` when the
-    /// DML isn't available. Note: this is NOT `revoked`-derived — a
-    /// ProUpRevTx merely tends to make the node `Absent` (⇒ `Retired`);
-    /// the DML is the source of truth. `revoked` / `revocation_reason`
-    /// are retained as separate data.
+    /// Status against the current DML (authoritative).
     pub status: MasternodeStatus,
     /// Where this record came from — see [`MasternodeSource`].
     pub source: MasternodeSource,
@@ -247,12 +231,11 @@ pub struct MasternodeRecord {
     pub order_index: u32,
     /// Derive-and-compare ownership of the operator BLS key: the wallet's
     /// `ProviderOperatorKeys` index whose public key (modern or legacy
-    /// serialization) equals `operator_public_key`. `None` when not in the
-    /// wallet or unresolved.
+    /// serialization) equals `operator_public_key`.
     pub operator_key_index: Option<u32>,
     /// Derive-and-compare ownership of the platform node key: the wallet's
     /// `ProviderPlatformKeys` index whose Tenderdash node id equals
-    /// `platform_node_id`. `None` when not in the wallet or unresolved.
+    /// `platform_node_id`.
     pub platform_key_index: Option<u32>,
     /// Host-facing display label. Only tracked records carry one; wallet
     /// aggregation always leaves it `None`.
@@ -294,10 +277,6 @@ impl MasternodeSource {
 /// height drives latest-wins for the mutable fields (service address,
 /// voting key), so callers may feed records in any order. Non-provider
 /// txs are ignored.
-///
-/// Pure — no I/O; allocation is limited to the aggregate strings. The
-/// record source (which txs to feed) is the caller's concern (see the
-/// query fn), which is why this is decoupled and unit-testable.
 pub fn aggregate_masternodes<'a, F>(
     txs: impl Iterator<Item = (u32, u32, &'a dashcore::Transaction)>,
     list_lookup: F,

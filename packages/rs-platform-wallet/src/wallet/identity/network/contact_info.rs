@@ -218,9 +218,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 &keys.private_data_key,
                 &raw.private_data,
             )
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("privateData decrypt: {e}"))
-            })
+            .map_err(PlatformWalletError::identity_failure("privateData decrypt"))
             .and_then(|plain| decode_private_data(&plain))
             {
                 Ok(d) => d,
@@ -237,11 +235,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     /// Sync `contactInfo` documents for every wallet-owned identity:
     /// fetch, decrypt, and apply alias/note/hidden onto the matching
-    /// established contacts. Remote state wins — local edits publish
-    /// immediately (see [`Self::set_contact_info_with_external_signer`]),
-    /// so convergence is last-writer through Platform.
-    ///
-    /// Returns the number of contacts whose metadata was applied.
+    /// established contacts.
     pub async fn sync_contact_infos(&self) -> Result<u32, PlatformWalletError> {
         let (identity_ids, has_resident_keys): (Vec<Identifier>, bool) = {
             let wm = self.core.wallet_manager.read().await;
@@ -291,11 +285,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             for decrypted in infos {
                 if managed
                     .set_contact_metadata(&decrypted.contact_id, decrypted.data, &self.persister)
-                    .map_err(|e| {
-                        PlatformWalletError::Persistence(format!(
-                            "contactInfo metadata not persisted: {e}"
-                        ))
-                    })?
+                    .map_err(PlatformWalletError::persistence_failure(
+                        "contactInfo metadata not persisted",
+                    ))?
                 {
                     applied += 1;
                 }
@@ -346,10 +338,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
-    /// Drain a `ContactInfoDecrypt` queue entry: re-fetch `owner_id`'s contactInfo
-    /// documents (key-free scan) and decrypt + apply each via the signer-backed
-    /// `crypto`. Re-fetching means the latest published version always wins.
-    /// Returns the number of contacts whose metadata was applied.
     pub(super) async fn drain_contact_info_decrypt<C: super::ContactCryptoProvider + Sync>(
         &self,
         owner_id: &Identifier,
@@ -402,11 +390,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             for (contact_id, data) in decoded {
                 if managed
                     .set_contact_metadata(&contact_id, data, &self.persister)
-                    .map_err(|e| {
-                        PlatformWalletError::Persistence(format!(
-                            "contactInfo metadata not persisted: {e}"
-                        ))
-                    })?
+                    .map_err(PlatformWalletError::persistence_failure(
+                        "contactInfo metadata not persisted",
+                    ))?
                 {
                     applied += 1;
                 }
@@ -465,11 +451,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
             if !managed
                 .set_contact_metadata(contact_id, metadata.clone(), &self.persister)
-                .map_err(|e| {
-                    PlatformWalletError::Persistence(format!(
-                        "contactInfo metadata not persisted: {e}"
-                    ))
-                })?
+                .map_err(PlatformWalletError::persistence_failure(
+                    "contactInfo metadata not persisted",
+                ))?
             {
                 return Err(PlatformWalletError::InvalidIdentityData(format!(
                     "Contact {contact_id} is not established for identity {identity_id}"
@@ -634,11 +618,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let document_type = dashpay_contract
             .document_type_for_name("contactInfo")
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to get contactInfo document type: {e}"
-                ))
-            })?
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to get contactInfo document type",
+            ))?
             .to_owned_document_type();
 
         let (_document, owner_balance, metadata) = self

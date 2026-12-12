@@ -2,6 +2,7 @@
 //! survive encryption and come back out of both client-side recovery
 //! primitives — byte-for-byte, and back to its decoded text.
 
+use crate::test_support::fixtures;
 use dash_sdk::platform::shielded::{try_decrypt_note_with_memo, try_recover_outgoing_note};
 use dashcore::Network;
 use dpp::address_funds::{
@@ -222,9 +223,9 @@ fn should_keep_identity_account_notes_and_ordinary_account_notes_apart() {
     use crate::wallet::shielded::shielded_identity_account_index;
     let seed = [0x67; 64];
     let identity_account = shielded_identity_account_index(0).unwrap();
-    let identity = OrchardKeySet::from_seed(&seed, Network::Testnet, identity_account).unwrap();
-    let restored = OrchardKeySet::from_seed(&seed, Network::Testnet, identity_account).unwrap();
-    let ordinary = OrchardKeySet::from_seed(&seed, Network::Testnet, 0).unwrap();
+    let identity = fixtures::orchard_keys(&seed, identity_account);
+    let restored = fixtures::orchard_keys(&seed, identity_account);
+    let ordinary = fixtures::orchard_keys(&seed, 0);
     for recipient in [identity.default_address, identity.address_at(17)] {
         let wire = make_own_ovk_wire_note(
             recipient,

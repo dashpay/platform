@@ -9,15 +9,9 @@ use crate::wallet::platform_wallet::PlatformWalletInfo;
 
 /// Errors returned by [`PlatformWalletInfo::apply_changeset`] and the
 /// `PlatformWallet::apply` async wrapper.
-///
-/// Only restore failures that *cascade* (i.e. would cause downstream
-/// entries to be silently dropped) are surfaced as errors. Orphan
-/// entries that fail to route are logged and skipped.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum ApplyError {
-    /// Re-applying the core (`key_wallet`) sub-changeset failed. Usually
-    /// means the target wallet lacks the key material to re-derive an
-    /// HD account, or the changeset is for a different network.
+    /// Re-applying the core (`key_wallet`) sub-changeset failed.
     #[error("core wallet apply failed: {0}")]
     CoreApply(String),
 

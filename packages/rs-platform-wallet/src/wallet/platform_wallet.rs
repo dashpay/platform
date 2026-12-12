@@ -69,10 +69,6 @@ pub struct PrivateReplyPayment<P, Seed> {
 }
 
 /// Cached capacity snapshot for shielding a Platform Payment account.
-///
-/// The figures are computed from the same lexicographic address ordering and
-/// fee-reserve rules used by [`PlatformWallet::shielded_shield_from_account`].
-/// No DAPI request, signing, proof construction, or broadcast is performed.
 #[cfg(feature = "shielded")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShieldedShieldPreflight {
@@ -80,20 +76,13 @@ pub struct ShieldedShieldPreflight {
     pub can_shield: bool,
     /// Sum of all funded candidate addresses in the payment account.
     pub account_balance_credits: Credits,
-    /// Sum of the lexicographically earliest representable candidate set. It
-    /// begins at the first address whose balance is strictly greater than
-    /// the fee reserve ([`Self::fee_reserve_credits`]), omits later addresses
-    /// below the versioned minimum input amount, and contains at most the
-    /// versioned maximum address-input count.
+    /// Sum of the lexicographically earliest representable candidate set.
     pub usable_balance_credits: Credits,
     /// Balance retained on input 0 for the transition fee — the versioned
     /// [`crate::shield_fee_reserve_credits`] value the plan was computed with.
     pub fee_reserve_credits: Credits,
     /// Maximum claim accepted by the wallet's deterministic selector:
     /// `usable_balance_credits - fee_reserve_credits`, floored at zero.
-    /// This is not a balance-optimized subset of every funded address; it
-    /// preserves the established lexicographic selection policy within the
-    /// protocol's input-count limit.
     pub max_shieldable_credits: Credits,
     /// Human-readable explanation when [`can_shield`](Self::can_shield) is
     /// false. Capacity exhaustion is a normal result, not a structural error.
@@ -179,7 +168,6 @@ fn checked_credit_sum<'a>(
     })
 }
 
-/// Analyze funded Platform addresses once for both preflight and execution.
 #[cfg(feature = "shielded")]
 fn plan_shield_inputs(
     mut candidates: Vec<(PlatformAddress, Credits)>,
@@ -267,41 +255,21 @@ pub struct PlatformWalletInfo {
     pub identity_manager: IdentityManager,
     pub tracked_asset_locks: BTreeMap<OutPoint, TrackedAssetLock>,
     /// Session-scoped double-spend evidence for tracked asset locks — see
-    /// [`ObservedInputConflict`]. Interior mutability because the screen
-    /// runs under the manager's read lock; a poisoned mutex degrades to
-    /// "no memory" rather than failing a resume.
+    /// [`ObservedInputConflict`].
     pub observed_input_conflicts: std::sync::Mutex<BTreeMap<OutPoint, ObservedInputConflict>>,
     /// Outpoints of this wallet's coins that a ChainLocked transaction
-    /// spent, kept for the records the ChainLock dropped. With
-    /// `keep-finalized-transactions` off (the default) key-wallet drops a
-    /// record once a ChainLock covers it and keeps only its txid, so the
-    /// spender's inputs are gone with it; this is what is left of them, for
-    /// the store reconcile's spend verdicts
-    /// ([`classify_outpoints`](crate::manager::accessors::classify_outpoints)).
-    /// A ChainLocked spend is final: no fork the engine follows drops it.
-    /// In memory only, like key-wallet's own finalized txids: after a
-    /// restart neither the spender nor the funding is known, and the
-    /// verdict is `Unknown`.
+    /// spent, kept for the records the ChainLock dropped.
     pub finalized_spends: std::collections::HashSet<OutPoint>,
     /// DPNS name states with sale price (username marketplace), keyed by
-    /// domain document id. Session-lifetime working set for the
-    /// marketplace sync/orchestration ops; the durable copy is the
-    /// host-side persister mirror fed by
-    /// [`DpnsNameStateChangeSet`](crate::changeset::DpnsNameStateChangeSet).
+    /// domain document id.
     pub dpns_name_states: BTreeMap<Identifier, crate::changeset::DpnsNameStateEntry>,
     /// Durable half of the DashPay coreHeight backfill guard: which receival
     /// contacts the historical rescan already covers, from which height each,
-    /// and how far the rescan reached. Restored at load from
-    /// [`ClientWalletStartState::dashpay_backfill`](crate::changeset::ClientWalletStartState::dashpay_backfill)
-    /// and written by `reconcile_dashpay_rescan` on the round that lowers the
-    /// cursor. The in-memory half is `DashPayState::rescan_triggered`; see
-    /// [`DashPayBackfillRecord`](crate::changeset::DashPayBackfillRecord)
-    /// for how the two compose.
+    /// and how far the rescan reached.
     pub dashpay_backfill: crate::changeset::DashPayBackfillRecord,
     /// Orders this wallet's queued `SyncHeightAdvanced` events against
     /// in-memory rewinds of its scan cursor; see
-    /// [`RewindBarrier`](crate::changeset::core_bridge::RewindBarrier). In
-    /// memory only.
+    /// [`RewindBarrier`](crate::changeset::core_bridge::RewindBarrier).
     pub rewind_barrier: crate::changeset::core_bridge::RewindBarrier,
 }
 
@@ -420,11 +388,6 @@ impl PlatformWallet {
     }
 
     /// Access the identity wallet.
-    ///
-    /// Covers both identity-lifecycle and DashPay-contract operations in
-    /// one facade, since the underlying `ManagedIdentity` state is shared
-    /// between them. Keeps the single `SpvBroadcaster`
-    /// specialization the rest of this wallet uses.
     pub fn identity(&self) -> &IdentityWallet<SpvBroadcaster> {
         &self.session.identity
     }
@@ -532,8 +495,6 @@ impl PlatformWallet {
     /// address balances, then reconcile the spent addresses' local
     /// balances and nonces from the proof-attested post-spend
     /// `AddressInfos`.
-    ///
-    /// Returns the identity's new credit balance.
     pub async fn top_up_from_addresses<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
         identity_id: &Identifier,
@@ -554,8 +515,6 @@ impl PlatformWallet {
     /// Register a new identity funded by platform-address balances, then
     /// reconcile the spent funding addresses' local balances and nonces
     /// from the proof-attested post-spend `AddressInfos`.
-    ///
-    /// Returns the registered identity.
     #[allow(clippy::too_many_arguments)]
     pub async fn register_from_addresses<IS, AS>(
         &self,
@@ -593,8 +552,6 @@ impl PlatformWallet {
     /// reconcile any wallet-owned recipient addresses' local balances
     /// from the proof-attested `AddressInfos` (recipients belonging to
     /// third parties are skipped by the seam).
-    ///
-    /// Returns the sender identity's new credit balance.
     pub async fn transfer_credits_to_addresses_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -820,8 +777,6 @@ impl PlatformWallet {
         })
     }
 
-    /// [`Self::admit_shielded_spend`] for a shield-class spend, which runs
-    /// one at a time on a wallet: the admission together with `ShieldedSession::funding`.
     #[cfg(feature = "shielded")]
     async fn admit_single_flight_shielded_spend<'a>(
         &'a self,
@@ -879,21 +834,12 @@ impl PlatformWallet {
     }
 
     /// Load persisted state for this wallet.
-    ///
-    /// Calls the backend inline, without the `spawn_blocking` offload that
-    /// [`PlatformWalletManager::load_from_persistor`](crate::manager::PlatformWalletManager::load_from_persistor)
-    /// and wallet registration use. A slow backend blocks the calling thread —
-    /// an async caller's runtime worker included.
     pub fn load_persisted(&self) -> Result<ClientStartState, PersistenceError> {
         self.persister().load()
     }
 
     /// Apply a [`PlatformWalletChangeSet`] to this wallet's in-memory
     /// state under the wallet manager write lock.
-    ///
-    /// Returns [`ApplyError::WalletNotFound`]
-    /// if the wallet has been removed from the manager between handle
-    /// acquisition and this call.
     pub async fn apply(&self, changeset: PlatformWalletChangeSet) -> Result<(), ApplyError> {
         let pa_sync_state = changeset.platform_addresses.as_ref().map(|pa| {
             (
@@ -922,11 +868,6 @@ impl PlatformWallet {
     /// Load persisted state from the persister and apply it to the
     /// in-memory wallet. Convenience wrapper for
     /// `apply(load_persisted()?)`.
-    ///
-    /// **Idempotent** — safe to call multiple times. The apply path
-    /// uses monotonic / OR merges on every field it touches
-    /// (`highest_used` is MAX-merged, `utxos_instant_locked` is
-    /// set-union), so re-applying the same persisted state is a no-op.
     ///
     /// Inherits [`load_persisted`](Self::load_persisted)'s inline read with no
     /// offload. A host that wants one must wrap this call itself.

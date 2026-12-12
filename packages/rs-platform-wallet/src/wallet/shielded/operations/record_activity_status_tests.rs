@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use crate::wallet::shielded::activity::{
     ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection,
 };
@@ -10,19 +11,10 @@ fn sub() -> SubwalletId {
 
 fn captured_pending() -> ShieldedActivityEntry {
     ShieldedActivityEntry {
-        id: [0xAA; 32],
-        kind: ShieldedActivityKind::Shield,
         direction: ShieldedDirection::In,
-        amount: 1_000,
         fee: Some(10),
-        counterparty: None,
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![[0x01; 32]],
-        spent_nullifiers: vec![],
+        ..fixtures::outgoing([0xAA; 32], ShieldedActivityKind::Shield, 1_000)
     }
 }
 

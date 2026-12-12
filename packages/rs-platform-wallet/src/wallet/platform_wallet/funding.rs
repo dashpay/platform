@@ -71,12 +71,6 @@ impl PlatformWallet {
     /// wallet's shielded pool, with the resulting note assigned
     /// to `shielded_account`'s default Orchard address.
     ///
-    /// Returns `ShieldedNotBound` if no shielded sub-wallet is
-    /// bound, `AddressOperation` if the platform-payment account
-    /// at `payment_account` doesn't exist, or
-    /// `PlatformShieldCapacityExceeded` if the selected Platform-address set
-    /// can't cover `amount` plus the fee reserve.
-    ///
     /// Admitted for its whole run: a handle to a wallet removed, or
     /// re-created under the same id, since it was taken is refused with
     /// [`PlatformWalletError::WalletRemovedBeforeSend`], and one whose keys
@@ -117,13 +111,7 @@ impl PlatformWallet {
     /// shielded pool: the resulting note is assigned to
     /// `recipient_raw_43` (a raw 43-byte Orchard payment address — the
     /// same shape [`shielded_transfer_to`](Self::shielded_transfer_to)
-    /// takes) instead of the wallet's own default address. Input
-    /// selection, fees, and error shapes are identical to
-    /// [`shielded_shield_from_account`](Self::shielded_shield_from_account);
-    /// the wallet still needs a bound shielded sub-wallet at
-    /// `shielded_account` because the send is OVK-encrypted to (and its
-    /// activity recorded under) that account — which is how the scan
-    /// later recovers it as outgoing history.
+    /// takes) instead of the wallet's own default address.
     ///
     /// The recipient must actually be a third party: an address this
     /// account's own IVK recognizes (default or any diversified index)
@@ -240,8 +228,7 @@ impl PlatformWallet {
     }
 
     /// Stop retrying one selected identity debit while retaining its unknown
-    /// outcome. Requires explicit acknowledgement that it may already have
-    /// executed or may execute later; this does not cancel the signed payment.
+    /// outcome.
     pub async fn abandon_shielded_identity_debit(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -318,8 +305,6 @@ impl PlatformWallet {
     /// [`shielded_shield_from_identity`](Self::shielded_shield_from_identity) with
     /// the note paid to a THIRD-PARTY Orchard address (`recipient_raw_43`, same shape
     /// as [`shielded_transfer_to`](Self::shielded_transfer_to)) and an optional memo.
-    /// An address this account's own IVK recognizes is rejected; self-shields use the
-    /// entry point without a recipient.
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or
     /// re-created under the same id, since it was taken is refused with

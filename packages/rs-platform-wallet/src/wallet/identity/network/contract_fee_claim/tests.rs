@@ -31,6 +31,7 @@ use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransi
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::version::PlatformVersion;
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -192,7 +193,7 @@ async fn should_report_a_contract_platform_does_not_hold() {
         .contract_fee_claim_eligibility(&contract_id)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::ContractNotFound { contract_id: missing }
+    assert_matches!(error, PlatformWalletError::ContractNotFound { contract_id: missing }
             if missing == contract_id);
 }
 
@@ -375,7 +376,7 @@ async fn should_refuse_a_claimant_the_wallet_does_not_hold() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::IdentityNotFound(missing) if missing == stranger);
+    assert_matches!(error, PlatformWalletError::IdentityNotFound(missing) if missing == stranger);
 }
 
 #[tokio::test]
@@ -388,7 +389,7 @@ async fn should_ask_the_signer_for_a_key_with_the_wallet_lock_released() {
         .claim_contract_fees_with_signer(&owner(), &id(0xEE), ContractFeePot::Moderators, &signer)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Generic(ref message))
+    assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Generic(ref message))
             if message.contains("CRITICAL authentication key"));
 }
 
@@ -421,7 +422,7 @@ async fn should_broadcast_the_claim_of_the_pot_signed_by_the_claimant() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(_));
+    assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let claimant = {
         let wm = wallet.identity().core.wallet_manager.read().await;
@@ -517,7 +518,7 @@ fn should_keep_platforms_refusal_of_a_pot_already_claimed_this_epoch() {
         cause: Some(cause),
     });
     let error = PlatformWalletError::from(refusal);
-    std::assert_matches!(
+    assert_matches!(
         error.consensus_error(),
         Some(ConsensusError::StateError(
             StateError::ContractFeesAlreadyClaimedThisEpochError(_)

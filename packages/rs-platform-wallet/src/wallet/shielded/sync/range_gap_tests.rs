@@ -1,6 +1,7 @@
 //! A note scan stops at a gap between fetched ranges
 //! (dashpay/platform#6109).
 
+use crate::test_support::fixtures;
 use std::sync::Arc;
 
 use dash_sdk::platform::shielded::notes_sync::types::{DecryptedNote, ShieldedChunkBatch};
@@ -12,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use super::{sync_notes_from_stream, NoteScan};
 use crate::wallet::shielded::cancelled_scan_tests::{note_to, opaque_note};
 use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::{AccountViewingKeys, OrchardKeySet};
+use crate::wallet::shielded::keys::AccountViewingKeys;
 use crate::wallet::shielded::store::{ShieldedStore, SubwalletId};
 
 const RANGE: u64 = 4;
@@ -33,14 +34,12 @@ fn temp_tree_path(tag: &str) -> std::path::PathBuf {
 
 fn open(tag: &str) -> (Store, std::path::PathBuf) {
     let path = temp_tree_path(tag);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     (Arc::new(RwLock::new(store)), path)
 }
 
 fn subwallet_of(account: u32) -> (SubwalletId, AccountViewingKeys) {
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, account)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     (SubwalletId::new([0x11; 32], account), views)
 }
 

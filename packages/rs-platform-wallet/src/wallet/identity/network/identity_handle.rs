@@ -37,7 +37,7 @@ pub const IDENTITY_GAP_LIMIT: u32 = 5;
 
 /// Identity-authentication key index that the discovery scan probes
 /// and that every identity this crate registers uses as its MASTER
-/// auth key. Public so preview helpers can align on the same slot.
+/// auth key.
 pub const MASTER_KEY_INDEX: u32 = 0;
 
 /// Build the DIP-9 identity-authentication derivation path for the
@@ -75,22 +75,19 @@ pub fn identity_auth_derivation_path_for_type(
     let key_type_index: u32 = key_derivation_type.into();
 
     Ok(base_path.extend([
-        ChildNumber::from_hardened_idx(key_type_index).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid key type index: {}", e))
-        })?,
-        ChildNumber::from_hardened_idx(identity_index).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid identity index: {}", e))
-        })?,
-        ChildNumber::from_hardened_idx(key_index).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid key index: {}", e))
-        })?,
+        ChildNumber::from_hardened_idx(key_type_index).map_err(
+            PlatformWalletError::identity_failure("Invalid key type index"),
+        )?,
+        ChildNumber::from_hardened_idx(identity_index).map_err(
+            PlatformWalletError::identity_failure("Invalid identity index"),
+        )?,
+        ChildNumber::from_hardened_idx(key_index)
+            .map_err(PlatformWalletError::identity_failure("Invalid key index"))?,
     ]))
 }
 
 /// A DashPay Connect key: the DIP-13 application sub-features
-/// (dashpay/dips#191), whose paths key-wallet builds. Identity, request and
-/// contract ids are DIP-14 256-bit children, so two devices restored from
-/// one seed derive the same key without coordination.
+/// (dashpay/dips#191), whose paths key-wallet builds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectKey {
     /// `m/9'/coin'/5'/6'/0'/identity_id'/request_id'`; `request_id` is
@@ -101,8 +98,6 @@ pub enum ConnectKey {
     },
     /// `m/9'/coin'/5'/7'/0'/identity_id'/contract_id'/purpose'/rotation'`:
     /// one half of the encryption pair an identity holds for a contract.
-    /// `rotation` is a 31-bit hardened index, `0` for the first pair; each
-    /// rotation is a fresh pair. Derive new keys with this variant.
     AppEncryption {
         identity_id: Identifier,
         contract_id: [u8; 32],
@@ -250,9 +245,7 @@ fn invalid_rotation(rotation: u32, e: Bip32Error) -> PlatformWalletError {
     ))
 }
 
-/// Derive the ECDSA secp256k1 keypair of `key` from a master xpriv. Pure,
-/// like [`derive_ecdsa_identity_auth_keypair_from_master`], so it works for
-/// watch-only wallets whose seed the FFI resolves on demand.
+/// Derive the ECDSA secp256k1 keypair of `key` from a master xpriv.
 pub fn derive_connect_keypair_from_master(
     master: &ExtendedPrivKey,
     network: key_wallet::Network,
@@ -261,9 +254,11 @@ pub fn derive_connect_keypair_from_master(
     use key_wallet::bip32::ExtendedPubKey;
 
     let path = key.derivation_path(network)?;
-    let derived = master.derive_priv(&path).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!("Failed to derive connect key: {e}"))
-    })?;
+    let derived = master
+        .derive_priv(&path)
+        .map_err(PlatformWalletError::identity_failure(
+            "Failed to derive connect key",
+        ))?;
     let extended_pub = ExtendedPubKey::from_priv(&derived);
 
     Ok(DerivedIdentityAuthKey {
@@ -322,13 +317,6 @@ pub fn derive_ecdsa_identity_auth_keypair_from_master(
 
 /// Derive the DIP-9 identity-authentication keypair at
 /// `(identity_index, key_index)` on `network`.
-///
-/// Returns the full derivation path, the extended private key (the
-/// caller can wrap it in [`Zeroizing`] if the raw scalar will escape
-/// the crate), and the compressed `secp256k1::PublicKey` matching
-/// that private key. Kept in sync with the discovery scan and the
-/// FFI-exposed preview so both code paths probe / surface identical
-/// key material.
 pub fn derive_identity_auth_keypair(
     wallet: &Wallet,
     network: key_wallet::Network,
@@ -338,21 +326,14 @@ pub fn derive_identity_auth_keypair(
     use key_wallet::bip32::ExtendedPubKey;
 
     let full_path = identity_auth_derivation_path(network, identity_index, key_index)?;
-    let auth_key = wallet
-        .derive_extended_private_key(&full_path)
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to derive authentication key: {}",
-                e
-            ))
-        })?;
+    let auth_key = wallet.derive_extended_private_key(&full_path).map_err(
+        PlatformWalletError::identity_failure("Failed to derive authentication key"),
+    )?;
 
     let extended_pub = ExtendedPubKey::from_priv(&auth_key);
     Ok((full_path, auth_key, extended_pub.public_key))
 }
 
-/// Derive the 20-byte RIPEMD160(SHA256) hash of the public key at the given
-/// identity authentication path.
 pub(crate) fn derive_identity_auth_key_hash(
     wallet: &Wallet,
     network: key_wallet::Network,
@@ -376,12 +357,6 @@ pub(crate) fn derive_identity_auth_key_hash(
 /// 20-byte RIPEMD160(SHA256) pubkey hash for the identity-authentication
 /// slot `(identity_index, key_index)` directly from a master
 /// `ExtendedPrivKey` instead of from an in-memory [`Wallet`].
-///
-/// Pure function — no `Wallet` required — so it works for the
-/// `WalletType::ExternalSignable` shape where the seed lives outside the
-/// in-process wallet manager (iOS Keychain). The caller resolves the
-/// mnemonic into a master xpriv on demand (see the FFI resolver path)
-/// and hands it in here.
 ///
 /// Goes through [`derive_ecdsa_identity_auth_keypair_from_master`] so the
 /// rescan scan, the registration derive path, and the in-creation key #0
@@ -527,22 +502,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let key_type_index: u32 = key_derivation_type.into();
 
         Ok(base_path.extend([
-            ChildNumber::from_hardened_idx(key_type_index).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid key type index: {}", e))
-            })?,
-            ChildNumber::from_hardened_idx(identity_index).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid identity index: {}", e))
-            })?,
-            ChildNumber::from_hardened_idx(key_id).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid key ID: {}", e))
-            })?,
+            ChildNumber::from_hardened_idx(key_type_index).map_err(
+                PlatformWalletError::identity_failure("Invalid key type index"),
+            )?,
+            ChildNumber::from_hardened_idx(identity_index).map_err(
+                PlatformWalletError::identity_failure("Invalid identity index"),
+            )?,
+            ChildNumber::from_hardened_idx(key_id)
+                .map_err(PlatformWalletError::identity_failure("Invalid key ID"))?,
         ]))
     }
 
     /// Derive the raw private key bytes for an identity authentication key.
-    ///
-    /// Returns the bytes wrapped in [`Zeroizing`] so they are automatically
-    /// wiped from memory when the value is dropped.
     pub fn derive_identity_key_bytes(
         wallet: &Wallet,
         network: Network,
@@ -579,10 +550,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 
     /// Get a read-lock handle to the shared [`WalletManager`].
-    ///
-    /// Access wallet info via `wm.get_wallet_info(&wallet_id)` and key material
-    /// via `wm.get_wallet(&wallet_id)` on the returned guard. The identity
-    /// manager is on the wallet info: `info.identity_manager`.
     pub async fn wallet_manager_read(
         &self,
     ) -> tokio::sync::RwLockReadGuard<'_, WalletManager<PlatformWalletInfo>> {
@@ -590,10 +557,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 
     /// Get a write-lock handle to the shared [`WalletManager`].
-    ///
-    /// Access wallet info via `wm.get_wallet_info_mut(&wallet_id)` on the
-    /// returned guard. This allows callers to mutate managed identities (e.g.
-    /// adding or updating identities from an external persistence layer).
     pub async fn wallet_manager_write(
         &self,
     ) -> tokio::sync::RwLockWriteGuard<'_, WalletManager<PlatformWalletInfo>> {
@@ -601,9 +564,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 
     /// Try to acquire a write-lock on the shared [`WalletManager`] without blocking.
-    ///
-    /// Returns `None` if the lock is currently held by another task.
-    /// Useful for synchronous callers that cannot await.
     pub fn try_wallet_manager_write(
         &self,
     ) -> Option<tokio::sync::RwLockWriteGuard<'_, WalletManager<PlatformWalletInfo>>> {

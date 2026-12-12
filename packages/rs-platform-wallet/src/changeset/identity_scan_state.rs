@@ -3,25 +3,13 @@
 
 /// Whether the last gap-limit identity scan for this wallet answered every
 /// index it probed.
-///
-/// A scan has three endings, and only two of them are visible in what it
-/// returns. It can find identities, it can prove there are none, or it can
-/// find *some* while one of its probes goes unanswered — and that third
-/// ending returns `Ok` with the identities it did find, because discarding
-/// them would be worse. `ScanTally::is_trustworthy` is
-/// `identities_seen > 0 || failed_probes == 0`, so a scan that saw index 0
-/// and got no answer at index 1 is reported as a success.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct IdentityScanStateEntry {
     /// Every index the scan probed was answered, and nothing an earlier scan
-    /// left unanswered is still outstanding. Only a `true` here may let a
-    /// later launch skip discovery.
+    /// left unanswered is still outstanding.
     pub complete: bool,
-    /// The lowest index the scan probed. Together with
-    /// [`Self::probed_through`] this is the scan's coverage — what it is
-    /// entitled to have an opinion about, and the reason a suffix scan cannot
-    /// clear a gap below where it started.
+    /// The lowest index the scan probed.
     pub probed_from: u32,
     /// One past the highest index the scan probed.
     pub probed_through: u32,

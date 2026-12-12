@@ -70,9 +70,6 @@ pub trait ContactCryptoProvider {
     /// Extended public keys at each of `paths`, in their order: what
     /// [`Self::receiving_xpub`] derives, for several paths at once. A provider
     /// backed by a seed it must resolve resolves it once for all of them.
-    ///
-    /// Defaulted to one [`Self::receiving_xpub`] call per path, so adding this
-    /// method is not a source-breaking change.
     async fn extended_public_keys(
         &self,
         paths: &[key_wallet::bip32::DerivationPath],
@@ -203,8 +200,7 @@ pub trait ContactCryptoProvider {
     }
 
     /// Sorts each of `pages`, each read from its start position of the same store, as
-    /// [`Self::scan_private_document_page`] sorts one: one scan per page, in their order. A
-    /// provider derives the keys at `keys` once for all of them, rather than once a page.
+    /// [`Self::scan_private_document_page`] sorts one: one scan per page, in their order.
     async fn scan_private_document_pages(
         &self,
         keys: &PrivateDocumentKeyPaths,
@@ -332,9 +328,9 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         &self,
         path: &key_wallet::bip32::DerivationPath,
     ) -> Result<key_wallet::bip32::ExtendedPubKey, PlatformWalletError> {
-        self.wallet.derive_extended_public_key(path).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("test receiving_xpub: {e}"))
-        })
+        self.wallet
+            .derive_extended_public_key(path)
+            .map_err(PlatformWalletError::identity_failure("test receiving_xpub"))
     }
 
     async fn extended_public_keys(
@@ -346,11 +342,9 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         paths
             .iter()
             .map(|path| {
-                self.wallet.derive_extended_public_key(path).map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "test extended_public_keys: {e}"
-                    ))
-                })
+                self.wallet.derive_extended_public_key(path).map_err(
+                    PlatformWalletError::identity_failure("test extended_public_keys"),
+                )
             })
             .collect()
     }
@@ -360,9 +354,10 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         path: &key_wallet::bip32::DerivationPath,
         peer: &dpp::secp256k1::PublicKey,
     ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
-        let xprv = self.wallet.derive_extended_private_key(path).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("test ecdh derive: {e}"))
-        })?;
+        let xprv = self
+            .wallet
+            .derive_extended_private_key(path)
+            .map_err(PlatformWalletError::identity_failure("test ecdh derive"))?;
         Ok(zeroize::Zeroizing::new(
             platform_encryption::derive_shared_key_ecdh(
                 &dpp::secp256k1::SecretKey::from_secret_bytes(*xprv.private_key.to_bytes())
@@ -376,9 +371,9 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         &self,
         path: &key_wallet::bip32::DerivationPath,
     ) -> Result<dpp::secp256k1::SecretKey, PlatformWalletError> {
-        let xprv = self.wallet.derive_extended_private_key(path).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("test export auto-accept: {e}"))
-        })?;
+        let xprv = self.wallet.derive_extended_private_key(path).map_err(
+            PlatformWalletError::identity_failure("test export auto-accept"),
+        )?;
         dpp::secp256k1::SecretKey::from_secret_bytes(*xprv.private_key.to_bytes())
             .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
     }
@@ -387,9 +382,9 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         &self,
         path: &key_wallet::bip32::DerivationPath,
     ) -> Result<dpp::secp256k1::SecretKey, PlatformWalletError> {
-        let xprv = self.wallet.derive_extended_private_key(path).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("test export invitation: {e}"))
-        })?;
+        let xprv = self.wallet.derive_extended_private_key(path).map_err(
+            PlatformWalletError::identity_failure("test export invitation"),
+        )?;
         dpp::secp256k1::SecretKey::from_secret_bytes(*xprv.private_key.to_bytes())
             .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
     }
@@ -401,9 +396,9 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         account_index: u32,
         version: u32,
     ) -> Result<u32, PlatformWalletError> {
-        let xprv = self.wallet.derive_extended_private_key(path).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("test accountRef derive: {e}"))
-        })?;
+        let xprv = self.wallet.derive_extended_private_key(path).map_err(
+            PlatformWalletError::identity_failure("test accountRef derive"),
+        )?;
         Ok(platform_encryption::calculate_account_reference(
             &xprv.private_key.to_bytes(),
             compact_xpub,
@@ -418,9 +413,10 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         compact_xpub: &[u8],
         account_reference: u32,
     ) -> Result<(u32, u32), PlatformWalletError> {
-        let xprv = self.wallet.derive_extended_private_key(path).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("test unmask derive: {e}"))
-        })?;
+        let xprv = self
+            .wallet
+            .derive_extended_private_key(path)
+            .map_err(PlatformWalletError::identity_failure("test unmask derive"))?;
         Ok(platform_encryption::unmask_account_reference(
             account_reference,
             &xprv.private_key.to_bytes(),
@@ -458,9 +454,9 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         let enc_key = self.contact_info_child(root_path, derivation_index, true)?;
         let priv_key = self.contact_info_child(root_path, derivation_index, false)?;
         let private_data = platform_encryption::decrypt_private_data(&priv_key, private_data_blob)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("test contactInfo decrypt: {e}"))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "test contactInfo decrypt",
+            ))?;
         Ok(ContactInfoOpened {
             contact_id: platform_encryption::decrypt_enc_to_user_id(&enc_key, enc_to_user_id),
             private_data,
@@ -564,7 +560,7 @@ impl SeedCryptoProvider {
         let xprv = self
             .wallet
             .derive_extended_private_key(path)
-            .map_err(|e| PlatformWalletError::InvalidIdentityData(format!("test derive: {e}")))?;
+            .map_err(PlatformWalletError::identity_failure("test derive"))?;
         dpp::secp256k1::SecretKey::from_secret_bytes(*xprv.private_key.to_bytes())
             .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))
     }
@@ -588,28 +584,22 @@ impl SeedCryptoProvider {
             PRIVATE_DATA_CHILD
         };
         let path = root_path.clone().extend([
-            ChildNumber::from_hardened_idx(feature).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("test contactInfo feature: {e}"))
-            })?,
-            ChildNumber::from_hardened_idx(derivation_index).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("test contactInfo index: {e}"))
-            })?,
+            ChildNumber::from_hardened_idx(feature).map_err(
+                PlatformWalletError::identity_failure("test contactInfo feature"),
+            )?,
+            ChildNumber::from_hardened_idx(derivation_index).map_err(
+                PlatformWalletError::identity_failure("test contactInfo index"),
+            )?,
         ]);
-        let xprv = self
-            .wallet
-            .derive_extended_private_key(&path)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("test contactInfo derive: {e}"))
-            })?;
+        let xprv = self.wallet.derive_extended_private_key(&path).map_err(
+            PlatformWalletError::identity_failure("test contactInfo derive"),
+        )?;
         Ok(*xprv.private_key.to_bytes())
     }
 }
 
 /// How the optional DIP-15 `autoAcceptProof` is supplied to a contact-request
-/// send. The proof signs over `(sender, recipient, accountReference)`, and
-/// `accountReference` is computed **inside** the send — so the QR-scanner
-/// variant carries the handed key and is signed there, once the reference is
-/// known (binding the proof to the exact reference the document carries).
+/// send.
 pub enum AutoAcceptProofSource {
     /// No proof (the normal manual flow).
     None,
@@ -638,11 +628,9 @@ pub(super) fn sent_contact_request_query(
     recipient: &Identifier,
     account_reference: u32,
 ) -> Result<DocumentQuery, PlatformWalletError> {
-    let mut query = DocumentQuery::new(dashpay_contract()?, "contactRequest").map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!(
-            "Failed to build the contact request query: {e}"
-        ))
-    })?;
+    let mut query = DocumentQuery::new(dashpay_contract()?, "contactRequest").map_err(
+        PlatformWalletError::identity_failure("Failed to build the contact request query"),
+    )?;
     query.where_clauses = vec![
         WhereClause {
             field: "$ownerId".to_string(),
@@ -679,9 +667,9 @@ fn track_sent_contact_request(
 ) -> Result<SentContactRequestOutcome, PlatformWalletError> {
     managed
         .track_sent_contact_request(request.clone(), persister)
-        .map_err(|e| {
-            PlatformWalletError::Persistence(format!("sent contact request not persisted: {e}"))
-        })
+        .map_err(PlatformWalletError::persistence_failure(
+            "sent contact request not persisted",
+        ))
 }
 
 fn private_pair_refusal(
@@ -1544,12 +1532,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             use dash_sdk::platform::Fetch;
             Identity::fetch(&self.core.sdk, *recipient_identity_id)
                 .await
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to fetch recipient identity: {}",
-                        e
-                    ))
-                })?
+                .map_err(PlatformWalletError::identity_failure(
+                    "Failed to fetch recipient identity",
+                ))?
                 .ok_or_else(|| PlatformWalletError::IdentityNotFound(*recipient_identity_id))?
         };
 
@@ -1694,11 +1679,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         "Recipient identity has no key at index {recipient_key_index}"
                     ))
                 })?;
-            dpp::secp256k1::PublicKey::from_slice(key.data().as_slice()).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Recipient encryption public key is invalid: {e}"
-                ))
-            })?
+            dpp::secp256k1::PublicKey::from_slice(key.data().as_slice()).map_err(
+                PlatformWalletError::identity_failure("Recipient encryption public key is invalid"),
+            )?
         };
         Ok(PreparedContactRequest {
             sender_identity,
@@ -1760,8 +1743,6 @@ fn query_lower_bound(high_water: Option<u64>) -> Option<u64> {
     high_water.map(|hw| hw.saturating_sub(SYNC_OVERLAP_MS))
 }
 
-/// Collapse a stream of parsed received contact requests to the single
-/// newest request per sender, keyed by `sender_id`.
 pub(super) fn newest_received_per_sender(
     requests: impl IntoIterator<Item = ContactRequest>,
 ) -> std::collections::BTreeMap<Identifier, ContactRequest> {
@@ -1832,8 +1813,6 @@ pub(super) fn ingest_sent_sweep(
     persisted
 }
 
-/// Record the earliest `$createdAtCoreBlockHeight` per recipient over ALL of
-/// our fetched sent docs, then collapse them to the newest per recipient.
 fn record_and_collapse_sent_requests(
     managed: &mut ManagedIdentity,
     requests: impl IntoIterator<Item = ContactRequest>,
@@ -1851,8 +1830,6 @@ pub(super) fn records_or_supersedes(tracked: &ContactRequest, account_reference:
             < platform_encryption::account_reference_version(tracked.account_reference)
 }
 
-/// Ingest one identity's collapsed **received** contact requests into local
-/// state, returning whether every write reached disk.
 pub(super) fn ingest_received_requests(
     managed: &mut crate::wallet::identity::ManagedIdentity,
     persister: &crate::wallet::persister::WalletPersister,
@@ -2045,8 +2022,6 @@ pub(super) fn external_account_needs_rebuild(
         && contact.external_account_reference != Some(contact.incoming_request.account_reference)
 }
 
-/// Select the recipient identity's key id to reference in
-/// `recipientKeyIndex` for an outgoing contact request.
 fn select_recipient_key_index(recipient_identity: &Identity) -> Result<u32, PlatformWalletError> {
     // Membership comes from the shared mint predicate, never from a purpose
     // list repeated here — a local copy is exactly how the SDK's
@@ -2128,19 +2103,10 @@ pub struct ContactSyncReport {
     pub requests: Vec<ContactRequest>,
     /// Identities the pass tried to fetch for.
     pub identities_attempted: usize,
-    /// Identities whose **received-side fetch** did not come back. Purely a
-    /// statement about reaching Platform — a local fault is NOT recorded here
-    /// (see [`Self::unpersisted_identities`]), because this list is what
-    /// [`Self::is_fully_degraded`] reads to call an outage, and a local
-    /// failure on a pass Platform answered in full is not an outage. Their
-    /// high-water cursors are deliberately left unadvanced, so the next sweep
-    /// re-fetches exactly the range this one missed.
+    /// Identities whose **received-side fetch** did not come back.
     pub failed_identities: Vec<Identifier>,
     /// Identities whose received side ingested but whose **sent**-side fetch
-    /// failed. Their incoming requests are real; what is missing is the
-    /// reciprocal reconciliation that establishes contacts, and the sent
-    /// cursor stays unadvanced so the next sweep retries it. Remote, like
-    /// [`Self::failed_identities`].
+    /// failed.
     pub degraded_identities: Vec<Identifier>,
     /// Identities whose fetches were answered but whose **local ingest** did
     /// not land: a persister `store()` failure part-way through either
@@ -2162,10 +2128,6 @@ pub struct ContactSyncReport {
 impl ContactSyncReport {
     /// Every identity's fetches, both directions, were answered **and**
     /// everything they returned reached local state.
-    ///
-    /// The only state in which the pass may be recorded as a completed one. A
-    /// wallet with no identities is complete by this rule — there was nothing
-    /// to fetch, which is an answer rather than a degradation.
     pub fn is_complete(&self) -> bool {
         self.failed_identities.is_empty()
             && self.degraded_identities.is_empty()
@@ -2505,12 +2467,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Self::parse_contact_request_doc(doc, owner_id, recipient_id)
     }
 
-    /// Enqueue a DIP-15 `AutoAccept` op for each inbound contact request to
-    /// `identity_id` that carries a structurally-valid `autoAcceptProof` and is
-    /// not yet established — so the next signer-present auto-accept pass
-    /// verifies + auto-accepts it. Signerless (the sweep has no signer): only a
-    /// cheap structural pre-check (length + ECDSA key-type byte) runs here; the
-    /// cryptographic verify happens in the drain.
     async fn enqueue_pending_auto_accepts(&self, identity_id: &Identifier) {
         use crate::changeset::{
             upsert_pending_contact_crypto, PendingContactCrypto, PendingContactCryptoOp,
@@ -2657,7 +2613,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         out
     }
 
-    /// Queue a receiving account and, for an established contact, an external account.
     pub(super) async fn build_contact_accounts(
         &self,
         identity_id: &Identifier,
@@ -2759,13 +2714,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Number of deferred **account-build** contact-crypto ops queued for this
     /// wallet (in-memory): the `RegisterReceiving` / `RegisterExternal` ops that
     /// build a contact's payment account and need a signer unlock to complete.
-    ///
-    /// A `> 0` count means some contacts are waiting for an unlock to finish
-    /// setup. It is a wallet-scoped upper bound — it aggregates across the
-    /// wallet's identities and includes ops that may resolve to channel-broken
-    /// on the next drain — so a caller should phrase it as "waiting," not
-    /// "will succeed." `ContactInfoDecrypt` is excluded (see
-    /// [`count_account_build_ops`]). Signerless / public read; no persistence.
     pub async fn pending_contact_crypto_count(&self) -> usize {
         let wm = self.core.wallet_manager.read().await;
         wm.get_wallet_info(&self.core.wallet_id)
@@ -2798,10 +2746,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .unwrap_or(0)
     }
 
-    /// Drain the persisted deferred-crypto queue using `provider` for the
-    /// Keychain-derived key material, stopping once `deadline` passes
-    /// (`None` is unbounded). Returns the number of entries completed
-    /// (removed from the queue).
     pub(crate) async fn drain_pending_contact_crypto_until<P: ContactCryptoProvider + Sync>(
         &self,
         provider: &P,
@@ -3341,14 +3285,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         removed_count
     }
 
-    /// Drain queued `AutoAccept` ops (DIP-15 QR auto-accept) — verify each
-    /// inbound request's `autoAcceptProof` and, if valid + unexpired,
-    /// auto-accept it (send the reciprocal), stopping once `deadline` passes
-    /// (`None` is unbounded). Requires the identity `signer` (the reciprocal
-    /// is a signed state transition) as well as the crypto `provider` (to
-    /// derive our auto-accept public key); the provider-only
-    /// `drain_pending_contact_crypto_until` deliberately skips these. Returns
-    /// the number auto-accepted.
     pub(crate) async fn drain_auto_accepts_until<S, P>(
         &self,
         signer: &S,
@@ -3639,10 +3575,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
-    /// Record that the contact's outbound `DashpayExternalAccount` is now
-    /// built from the contact's current `incoming_request.account_reference`,
-    /// and clear any stale `payment_channel_broken` flag — the two success
-    /// side-effects of a completed [`register_external_contact_account`].
     pub(crate) async fn note_external_account_registered(
         &self,
         identity_id: &Identifier,
@@ -3787,14 +3719,6 @@ struct ExternalAccountBuild {
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Accept an incoming contact request using an externally-supplied
     /// signer.
-    ///
-    /// A request that came privately is refused with
-    /// [`PlatformWalletError::PrivateContactRequestNeedsPrivateReply`]: a
-    /// `contactRequest` document in reply would publish the relationship the
-    /// sender kept off chain. It is accepted with
-    /// `accept_private_contact_request`. The store is read first as the send
-    /// reads it, so the refusal and the reply it adopts see a private reply
-    /// sent in an earlier process.
     pub async fn accept_contact_request_with_external_signer<S, C>(
         &self,
         request: &ContactRequest,
@@ -3916,11 +3840,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 {
                     managed
                         .add_incoming_contact_request(request.clone(), &self.persister)
-                        .map_err(|e| {
-                            PlatformWalletError::Persistence(format!(
-                                "accept-adopt: incoming request not persisted: {e}"
-                            ))
-                        })?;
+                        .map_err(PlatformWalletError::persistence_failure(
+                            "accept-adopt: incoming request not persisted",
+                        ))?;
                 }
             }
             match self
@@ -4045,11 +3967,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         "Contact identity has no key at index {contact_encryption_key_index}"
                     ))
                 })?;
-            dpp::secp256k1::PublicKey::from_slice(key.data().as_slice()).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Contact encryption public key is invalid: {e}"
-                ))
-            })?
+            dpp::secp256k1::PublicKey::from_slice(key.data().as_slice()).map_err(
+                PlatformWalletError::identity_failure("Contact encryption public key is invalid"),
+            )?
         };
         let shared = crypto
             .ecdh_shared_secret(&our_dec_path, &contact_pubkey)
@@ -4094,11 +4014,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
         let path = account_type
             .derivation_path(self.core.sdk.network)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to build DashPay derivation path: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to build DashPay derivation path",
+            ))?;
         crypto.receiving_xpub(&path).await
     }
 }
@@ -4125,11 +4043,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .sdk
             .fetch_sent_contact_requests(*identity_id, None)
             .await
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to fetch sent contact requests: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to fetch sent contact requests",
+            ))?;
 
         let mut requests = Vec::new();
 
@@ -4255,7 +4171,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let cs = managed.ignore_sender(contact_identity_id);
         self.persister
             .store(cs.into())
-            .map_err(|e| PlatformWalletError::Persistence(format!("ignore not persisted: {e}")))?;
+            .map_err(PlatformWalletError::persistence_failure(
+                "ignore not persisted",
+            ))?;
 
         tracing::info!(
             identity = %identity_id,
@@ -4305,9 +4223,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 ),
             );
         }
-        self.persister.store(cs.into()).map_err(|e| {
-            PlatformWalletError::Persistence(format!("un-ignore not persisted: {e}"))
-        })?;
+        self.persister
+            .store(cs.into())
+            .map_err(PlatformWalletError::persistence_failure(
+                "un-ignore not persisted",
+            ))?;
 
         tracing::info!(
             identity = %identity_id,

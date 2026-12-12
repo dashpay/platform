@@ -128,18 +128,6 @@ impl IdentityWallet {
     /// Enter the choice `input` describes, owned by `owner_identity_id`,
     /// for the multiple choice proposal it names, and return it as
     /// Platform stored it.
-    ///
-    /// rs-sdk builds the choice (`Sdk::build_choice`), and its put reads
-    /// the fund of the contest among the proposal's choices just before
-    /// it is signed and states it (`Sdk::choice_fund_to_join`, doubled
-    /// once the vote holds 250 choices and again for every 50 more); the
-    /// owner pays it on top of the fees. The first choice opens the vote.
-    /// The transition is signed and the owner's proven balance kept like
-    /// [`Self::create_multiple_choice_proposal_with_signer`]. Platform
-    /// refuses a choice for a proposal that is not open from anyone but
-    /// its owner, and one entered once the vote's join window closed. The
-    /// choice's id, which a masternode vote towards it names, is the id of
-    /// the returned document.
     pub async fn enter_choice_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,

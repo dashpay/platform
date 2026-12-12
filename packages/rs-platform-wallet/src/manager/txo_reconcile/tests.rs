@@ -1,4 +1,5 @@
 use super::*;
+use std::assert_matches;
 
 use std::future::pending;
 use std::pin::pin;
@@ -542,11 +543,11 @@ async fn a_run_reads_at_most_its_page_budget() {
         drop(classify(&reconciler, &A, &[]).await);
     }
     assert!(!reconciler.classify_page_applied(&A, Some(b"x")));
-    std::assert_matches!(
+    assert_matches!(
         reconciler.heal_page_held(&A, 10).await,
         Some(TxoReconcileRead::BudgetSpent)
     );
-    std::assert_matches!(
+    assert_matches!(
         reconciler.classify_held(&A, &[]).await,
         Some(TxoReconcileRead::BudgetSpent)
     );
@@ -838,7 +839,7 @@ async fn only_an_applied_page_of_a_live_wallet_moves_its_checkpoint() {
     assert_eq!(checkpoint(&reconciler), None);
     heal_one(&reconciler, &wallet_id).await;
     assert!(reconciler.heal_page_applied(&wallet_id));
-    std::assert_matches!(checkpoint(&reconciler), Some(Checkpoint::Heal(_)));
+    assert_matches!(checkpoint(&reconciler), Some(Checkpoint::Heal(_)));
 
     lock_schedule(&reconciler.schedule).forget(&wallet_id);
     assert_eq!(checkpoint(&reconciler), None);

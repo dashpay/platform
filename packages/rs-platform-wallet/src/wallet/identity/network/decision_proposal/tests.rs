@@ -26,6 +26,7 @@ use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
+use std::assert_matches;
 use std::sync::Arc;
 
 const CREATED_AT: u64 = 1_700_000_000_000;
@@ -235,7 +236,7 @@ fn should_refuse_an_edit_that_changes_nothing() {
         },
     )
     .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+    assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
             if message.contains("changes nothing"));
 }
 
@@ -263,7 +264,7 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(_));
+    assert_matches!(error, PlatformWalletError::Sdk(_));
     assert_eq!(times_read(&mut sdk, proposal_id).await, 1);
 
     let returned = sdk
@@ -319,7 +320,7 @@ async fn should_refuse_to_edit_a_proposal_that_does_not_exist() {
         .edit_decision_proposal_with_signer(&owner(), &proposal_id, &retitle(), &available(&[]))
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::DecisionProposalNotFound { proposal_id: id }
+    assert_matches!(error, PlatformWalletError::DecisionProposalNotFound { proposal_id: id }
             if id == proposal_id);
     assert_eq!(times_read(&mut sdk, proposal_id).await, 1);
 }
@@ -336,7 +337,7 @@ async fn should_refuse_to_edit_a_proposal_of_another_identity() {
         .edit_decision_proposal_with_signer(&owner(), &proposal_id, &retitle(), &available(&[]))
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+    assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
             if message.contains("belongs to identity"));
 }
 
@@ -351,7 +352,7 @@ async fn should_create_only_for_an_owner_with_a_key_the_signer_holds() {
         .create_decision_proposal_with_signer(&owner(), &input(), &signer)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
+    assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
             if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
 
     let stranger = Identifier::from([5; 32]);
@@ -360,7 +361,7 @@ async fn should_create_only_for_an_owner_with_a_key_the_signer_holds() {
         .create_decision_proposal_with_signer(&stranger, &input(), &available(&[1]))
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
+    assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
 }
 
 #[test]
@@ -374,7 +375,7 @@ fn should_keep_platforms_refusal_of_a_stale_revision() {
         cause: Some(cause),
     });
     let error = PlatformWalletError::from(refusal);
-    std::assert_matches!(
+    assert_matches!(
             error.consensus_error(),
             Some(ConsensusError::StateError(StateError::InvalidDocumentRevisionError(refused)))
                 if refused.previous_revision() == &Some(2) && refused.desired_revision() == &2);

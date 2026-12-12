@@ -285,26 +285,21 @@ pub enum ShieldedFeeKind {
     Unshield,
     /// `compute_shielded_withdrawal_fee` — ShieldedWithdrawal (adds the flat withdrawal-document cost).
     Withdrawal,
-    /// `compute_shielded_identity_create_fee` — IdentityCreateFromShieldedPool. Exact-equality
-    /// model: the fee is metered FROM the denomination, not added to the selection target. Carries
-    /// the identity's public-key count (the fee scales with it).
+    /// `compute_shielded_identity_create_fee` — IdentityCreateFromShieldedPool.
     IdentityCreate { num_keys: usize },
     /// `compute_shielded_identity_top_up_fee`: IdentityTopUpFromShieldedPool (base plus the flat
     /// identity-balance write cost, the Unshield model with an identity as the output).
     IdentityTopUp,
     /// `compute_private_document_create_from_shielded_pool_fee`:
     /// PrivateDocumentCreateFromShieldedPool (base plus, per entry, its storage and the flat
-    /// processing fee). Nothing leaves the pool but the fee, so the amount selected for is 0.
+    /// processing fee).
     PrivateDocumentCreate { entry_count: usize, entry_size: u32 },
+    /// [`compute_token_purchase_from_pool_fee`]: TokenPurchaseFromShieldedPool.
+    ///
     /// [`compute_token_purchase_from_pool_fee`]: TokenPurchaseFromShieldedPool. The action count
-    /// is the credit pool fee bundle's, which spends the selected notes and always carries a
-    /// change output, so it is `max(selected, 2)` as for any spend with change. The price is the
-    /// amount selected for, the fee comes on top.
     TokenPurchase,
     /// A token pool spend paid from the credit pool (types 26 and 27,
-    /// [`TokenPoolSpendKind::fee`]). The action count is the credit pool fee bundle's,
-    /// `max(selected, 2)`; nothing but the fee leaves the credit pool, so the amount selected
-    /// for is 0.
+    /// [`TokenPoolSpendKind::fee`]).
     TokenPoolSpend {
         kind: TokenPoolSpendKind,
         token_actions: usize,
@@ -438,7 +433,7 @@ pub fn select_notes_with_fee<'a>(
 ) -> Result<(Vec<&'a ShieldedNote>, u64, u64), PlatformWalletError> {
     let mut fee_estimate = fee_kind
         .compute(min_actions, platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
 
     for _ in 0..5 {
         let selected = select_notes(unspent, amount, fee_estimate)?;
@@ -446,7 +441,7 @@ pub fn select_notes_with_fee<'a>(
         let num_actions = selected.len().max(min_actions);
         let exact_fee = fee_kind
             .compute(num_actions, platform_version)
-            .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_build)?;
 
         if total >= amount.saturating_add(exact_fee) {
             return Ok((selected, total, exact_fee));
@@ -460,7 +455,7 @@ pub fn select_notes_with_fee<'a>(
     let num_actions = selected.len().max(min_actions);
     let exact_fee = fee_kind
         .compute(num_actions, platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
 
     if total < amount.saturating_add(exact_fee) {
         return Err(PlatformWalletError::ShieldedInsufficientBalance {
@@ -496,15 +491,6 @@ pub(crate) fn ensure_allowed_denomination(
 }
 
 /// Select notes for an `IdentityCreateFromShieldedPool` exit of exactly `denomination` credits.
-///
-/// The function still computes the predicted `compute_shielded_identity_create_fee` (using the
-/// resulting action count and `num_keys`) and rejects up-front if `denomination < predicted_fee`,
-/// since that would create an identity with a negative/zero balance (consensus rejects
-/// `total_fee >= denomination`). The predicted fee is informational — the authoritative fee is
-/// metered at consensus — so a small drift between the predictor and the metered amount does not
-/// affect selection (the full denomination is reserved regardless).
-///
-/// Returns the selected notes, total input value, and the predicted fee.
 pub fn select_notes_for_denomination<'a>(
     unspent: &'a [ShieldedNote],
     denomination: u64,
@@ -519,7 +505,7 @@ pub fn select_notes_for_denomination<'a>(
     let num_actions = selected.len().max(min_actions);
     let predicted_fee = ShieldedFeeKind::IdentityCreate { num_keys }
         .compute(num_actions, platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
 
     if denomination <= predicted_fee {
         return Err(PlatformWalletError::ShieldedBuildError(format!(

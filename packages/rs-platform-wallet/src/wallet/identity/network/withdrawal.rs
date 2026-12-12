@@ -46,12 +46,10 @@ impl IdentityWallet {
             )
             .await
             .map_err(|e| {
-                crate::error::promote_identity_insufficient_balance_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to withdraw credits: {}",
-                        e
-                    ))
-                })
+                crate::error::promote_identity_insufficient_balance_or(
+                    e,
+                    PlatformWalletError::identity_failure("Failed to withdraw credits"),
+                )
             })?;
 
         self.record_credit_balance(identity_id, new_balance, metadata)
@@ -78,15 +76,6 @@ impl IdentityWallet {
     }
 
     /// Withdraw credits using an externally-provided identity and signer.
-    ///
-    /// Unlike [`Self::withdraw_credits_with_external_signer`], this method does
-    /// **not** look up the identity in the internal `IdentityManager`. Instead,
-    /// the caller supplies the `Identity` object and a `Signer` implementation
-    /// directly. This is useful when the caller manages identities outside of
-    /// the platform-wallet `IdentityManager` (e.g. evo-tool's
-    /// `QualifiedIdentity`).
-    ///
-    /// Returns the remaining credit balance after the withdrawal.
     #[allow(clippy::too_many_arguments)]
     pub async fn withdraw_credits_with_signer<S: Signer<IdentityPublicKey> + Send>(
         &self,
@@ -136,9 +125,7 @@ where
 
 /// Select the TRANSFER-purpose `IdentityPublicKey` on a masternode identity
 /// whose key material matches `payout_key_hash160` — the pubkey hash of the
-/// node's registered P2PKH payout script. Platform registers that script's
-/// pubkey hash as the identity's transfer key, so this is the key that can
-/// withdraw to a chosen destination.
+/// node's registered P2PKH payout script.
 ///
 /// Same contract as [`select_owner_withdrawal_key`]: pure, and `None` means
 /// "do not broadcast".

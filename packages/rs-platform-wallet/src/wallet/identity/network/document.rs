@@ -32,13 +32,10 @@ use dash_sdk::platform::transition::put_document::PutDocument;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::{ContextProvider, DocumentQuery, Fetch};
 
-use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::error::PlatformWalletError;
 
 use super::*;
 
-/// Build the set of `SecurityLevel`s an AUTHENTICATION key may carry to
-/// satisfy a document state-transition whose document type requires
-/// `requirement`.
 pub(super) fn allowed_signing_security_levels(requirement: SecurityLevel) -> Vec<SecurityLevel> {
     if requirement == SecurityLevel::MASTER {
         return vec![SecurityLevel::MASTER];
@@ -154,9 +151,9 @@ impl IdentityWallet {
                 [0u8; 32],
                 platform_version,
             )
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Failed to build document: {e}"))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to build document",
+            ))?;
 
         let signing_key = self
             .select_document_create_signing_key(owner_identity_id, &document_type, signer)
@@ -178,13 +175,9 @@ impl IdentityWallet {
             settings,
         )
         .await
-        .map_err(|e| {
-            preserve_signer_key_unavailable_or(e, |e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to put document to platform: {e}"
-                ))
-            })
-        })
+        .map_err(PlatformWalletError::signed_write_failure(
+            "Failed to put document to platform",
+        ))
     }
 
     pub(super) async fn select_document_signing_key<S>(
@@ -228,9 +221,6 @@ impl IdentityWallet {
         .await
     }
 
-    /// The one automatic document key policy of this wallet, behind
-    /// [`Self::select_document_signing_key`] and
-    /// [`Self::select_document_create_signing_key`].
     async fn select_document_key_covering<S>(
         &self,
         signing_identity_id: &Identifier,
@@ -333,11 +323,9 @@ impl IdentityWallet {
         document_id: &Identifier,
     ) -> Result<Document, PlatformWalletError> {
         let query = DocumentQuery::new(Arc::clone(data_contract), document_type_name)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to build document query: {e}"
-                ))
-            })?
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to build document query",
+            ))?
             .with_document_id(document_id);
         Document::fetch(&self.core.sdk, query)
             .await
@@ -353,9 +341,6 @@ impl IdentityWallet {
             })
     }
 
-    /// Resolve the AUTHENTICATION signing key `signing_key_id` on
-    /// `owner_identity_id` from the in-process wallet manager, for
-    /// [`Self::erase_document_with_signer`], which takes an explicit key.
     async fn resolve_authentication_signing_key(
         &self,
         owner_identity_id: &Identifier,
@@ -448,11 +433,11 @@ impl IdentityWallet {
         let properties = document_properties_from_json(document_type.as_ref(), properties_json)?;
         document.set_properties(properties);
 
-        document.increment_revision().map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to increment document revision: {e}"
-            ))
-        })?;
+        document
+            .increment_revision()
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to increment document revision",
+            ))?;
 
         let signing_key = self
             .select_document_signing_key(owner_identity_id, &document_type, signer)
@@ -468,13 +453,9 @@ impl IdentityWallet {
             .sdk
             .document_replace(builder, &signing_key, &SignerRef(signer))
             .await
-            .map_err(|e| {
-                crate::error::preserve_signer_key_unavailable_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to replace document: {e}"
-                    ))
-                })
-            })?;
+            .map_err(PlatformWalletError::signed_write_failure(
+                "Failed to replace document",
+            ))?;
         Ok(confirmed)
     }
 
@@ -521,26 +502,13 @@ impl IdentityWallet {
             .sdk
             .document_delete(builder, &signing_key, &SignerRef(signer))
             .await
-            .map_err(|e| {
-                crate::error::preserve_signer_key_unavailable_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to delete document: {e}"
-                    ))
-                })
-            })?;
+            .map_err(PlatformWalletError::signed_write_failure(
+                "Failed to delete document",
+            ))?;
         Ok(deleted_id)
     }
 
     /// Delete a document by its values and broadcast.
-    ///
-    /// `properties_json` is the document's own properties as they were
-    /// created, in the format [`Self::create_document_with_signer`] takes;
-    /// `document_id` is the id that create returned. A type whose entries
-    /// commit to `$createdAt` also needs that timestamp, as a
-    /// `"$createdAt"` number of milliseconds in the same object; no other
-    /// `$` field and no property the type does not declare is accepted, and
-    /// every required property has to be there. A changed value does not
-    /// match the stored entry and Platform rejects the delete.
     ///
     /// Signs with the owner's AUTHENTICATION key that the document
     /// type's security level allows, the key's contract bounds admit and
@@ -589,13 +557,9 @@ impl IdentityWallet {
             .sdk
             .document_delete(builder, &signing_key, &SignerRef(signer))
             .await
-            .map_err(|e| {
-                preserve_signer_key_unavailable_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to delete document: {e}"
-                    ))
-                })
-            })?;
+            .map_err(PlatformWalletError::signed_write_failure(
+                "Failed to delete document",
+            ))?;
         Ok(deleted_id)
     }
 
@@ -611,16 +575,6 @@ impl IdentityWallet {
     /// document's owner. One transition removes a bounded chunk of
     /// revisions; read the document's history to see how many remain and
     /// submit another erase while there are any.
-    ///
-    /// Signs with the explicit `signing_key_id` (AUTHENTICATION +
-    /// ECDSA) and broadcasts via `Sdk::document_erase` on the
-    /// platform-wallet 8 MB worker stack. Returns the document's
-    /// `Identifier` once Platform has proved it absent from ordinary
-    /// reads. That absence predates the erase, so the return is an
-    /// observation of the affected state, not evidence that this erase
-    /// removed any revision; progress is read from the document's
-    /// history, whose lifecycle block carries the state and the exact
-    /// number of revisions still retained.
     pub async fn erase_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -652,23 +606,14 @@ impl IdentityWallet {
             .sdk
             .document_erase(builder, &signing_key, &SignerRef(signer))
             .await
-            .map_err(|e| {
-                preserve_signer_key_unavailable_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to erase document: {e}"
-                    ))
-                })
-            })?;
+            .map_err(PlatformWalletError::signed_write_failure(
+                "Failed to erase document",
+            ))?;
         Ok(absent_id)
     }
 
     /// Transfer an existing document on `contract_id`'s
     /// `document_type_name` to `recipient_id` and broadcast.
-    ///
-    /// Fetches the current document, bumps the revision, signs,
-    /// broadcasts via `Sdk::document_transfer` on the platform-wallet
-    /// 8 MB worker stack, and returns the confirmed `Document` (now owned
-    /// by `recipient_id`).
     ///
     /// Signed with the owner's AUTHENTICATION key that the document type's
     /// security level allows, the key's contract bounds admit and `signer`
@@ -695,11 +640,11 @@ impl IdentityWallet {
             .fetch_current_document(&data_contract, document_type_name, document_id)
             .await?;
         Self::require_document_owner(&document, owner_identity_id)?;
-        document.increment_revision().map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to increment document revision: {e}"
-            ))
-        })?;
+        document
+            .increment_revision()
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to increment document revision",
+            ))?;
 
         let signing_key = self
             .select_document_signing_key(
@@ -721,22 +666,16 @@ impl IdentityWallet {
             .document_transfer(builder, &signing_key, &SignerRef(signer))
             .await
             .map_err(|e| {
-                crate::error::promote_document_trade_error_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to transfer document: {e}"
-                    ))
-                })
+                crate::error::promote_document_trade_error_or(
+                    e,
+                    PlatformWalletError::identity_failure("Failed to transfer document"),
+                )
             })?;
         Ok(confirmed)
     }
 
     /// Set (update) the trade price of an existing document on
     /// `contract_id`'s `document_type_name` and broadcast.
-    ///
-    /// Fetches the current document, bumps the revision, signs,
-    /// broadcasts via `Sdk::document_set_price` on the platform-wallet
-    /// 8 MB worker stack, and returns the confirmed `Document` (now
-    /// carrying `$price`).
     pub async fn set_document_price_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -757,11 +696,11 @@ impl IdentityWallet {
             .fetch_current_document(&data_contract, document_type_name, document_id)
             .await?;
         Self::require_document_owner(&document, owner_identity_id)?;
-        document.increment_revision().map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to increment document revision: {e}"
-            ))
-        })?;
+        document
+            .increment_revision()
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to increment document revision",
+            ))?;
 
         let signing_key = self
             .select_document_signing_key(
@@ -783,11 +722,10 @@ impl IdentityWallet {
             .document_set_price(builder, &signing_key, &SignerRef(signer))
             .await
             .map_err(|e| {
-                crate::error::promote_document_trade_error_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to set document price: {e}"
-                    ))
-                })
+                crate::error::promote_document_trade_error_or(
+                    e,
+                    PlatformWalletError::identity_failure("Failed to set document price"),
+                )
             })?;
         Ok(confirmed)
     }
@@ -825,11 +763,11 @@ impl IdentityWallet {
         let mut document = self
             .fetch_current_document(&data_contract, document_type_name, document_id)
             .await?;
-        document.increment_revision().map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to increment document revision: {e}"
-            ))
-        })?;
+        document
+            .increment_revision()
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to increment document revision",
+            ))?;
 
         let signing_key = self
             .select_document_signing_key(
@@ -852,11 +790,10 @@ impl IdentityWallet {
             .document_purchase(builder, &signing_key, &SignerRef(signer))
             .await
             .map_err(|e| {
-                crate::error::promote_document_trade_error_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to purchase document: {e}"
-                    ))
-                })
+                crate::error::promote_document_trade_error_or(
+                    e,
+                    PlatformWalletError::identity_failure("Failed to purchase document"),
+                )
             })?;
         Ok(confirmed)
     }
@@ -866,18 +803,13 @@ pub(super) fn document_properties_from_json(
     document_type: DocumentTypeRef<'_>,
     properties_json: &str,
 ) -> Result<BTreeMap<String, Value>, PlatformWalletError> {
-    let properties_value: serde_json::Value =
-        serde_json::from_str(properties_json).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Invalid document properties JSON: {e}"
-            ))
-        })?;
+    let properties_value: serde_json::Value = serde_json::from_str(properties_json).map_err(
+        PlatformWalletError::identity_failure("Invalid document properties JSON"),
+    )?;
     let mut properties: BTreeMap<String, Value> = serde_json::from_value(properties_value)
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Document properties must be a JSON object keyed by property name: {e}"
-            ))
-        })?;
+        .map_err(PlatformWalletError::identity_failure(
+            "Document properties must be a JSON object keyed by property name",
+        ))?;
     document_type.sanitize_document_properties(&mut properties);
     Ok(properties)
 }
@@ -885,18 +817,13 @@ pub(super) fn document_properties_from_json(
 fn values_from_json(
     properties_json: &str,
 ) -> Result<(BTreeMap<String, Value>, Option<u64>), PlatformWalletError> {
-    let properties_value: serde_json::Value =
-        serde_json::from_str(properties_json).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Invalid document properties JSON: {e}"
-            ))
-        })?;
+    let properties_value: serde_json::Value = serde_json::from_str(properties_json).map_err(
+        PlatformWalletError::identity_failure("Invalid document properties JSON"),
+    )?;
     let mut properties: BTreeMap<String, Value> = serde_json::from_value(properties_value)
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Document properties must be a JSON object keyed by property name: {e}"
-            ))
-        })?;
+        .map_err(PlatformWalletError::identity_failure(
+            "Document properties must be a JSON object keyed by property name",
+        ))?;
     let created_at = match properties.remove(CREATED_AT) {
         None => None,
         Some(value) => Some(value.to_integer::<u64>().map_err(|e| {

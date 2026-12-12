@@ -3,6 +3,7 @@
 //! fetch that lands between an update's snapshot and its post-broadcast
 //! apply.
 
+use crate::test_support::fixtures::FixtureWallets;
 use std::sync::Arc;
 
 use dash_sdk::platform::transition::update_identity_key_limits::raised_key_limits;
@@ -89,8 +90,7 @@ async fn wallet_on(sdk: dash_sdk::Sdk) -> Arc<PlatformWallet> {
     );
     let wallet = manager.seeded_wallet(Network::Testnet, &SEED).await;
     let mut wm = manager.wallet_manager.write().await;
-    wm.get_wallet_info_mut(&wallet.wallet_id())
-        .unwrap()
+    wm.info_mut(&wallet.wallet_id())
         .identity_manager
         .add_identity(
             identity_at_revision_1(),
@@ -105,8 +105,7 @@ async fn wallet_on(sdk: dash_sdk::Sdk) -> Arc<PlatformWallet> {
 
 async fn cached(wallet: &IdentityWallet) -> Identity {
     let wm = wallet.core.wallet_manager.read().await;
-    wm.get_wallet_info(&wallet.core.wallet_id)
-        .unwrap()
+    wm.info(&wallet.core.wallet_id)
         .identity_manager
         .identity(&Identifier::default())
         .unwrap()
@@ -139,8 +138,7 @@ async fn land_update(
 async fn balance_read_after_update(wallet: &IdentityWallet) {
     let mut wm = wallet.core.wallet_manager.write().await;
     let managed = wm
-        .get_wallet_info_mut(&wallet.core.wallet_id)
-        .unwrap()
+        .info_mut(&wallet.core.wallet_id)
         .identity_manager
         .managed_identity_mut(&Identifier::default())
         .unwrap();
@@ -248,8 +246,7 @@ async fn should_keep_a_second_disable_when_two_lagging_fetches_answer_older() {
         let wallet = wallet.identity();
         {
             let mut wm = wallet.core.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet.core.wallet_id)
-                .unwrap()
+            wm.info_mut(&wallet.core.wallet_id)
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
                 .unwrap()
@@ -288,8 +285,7 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         let wallet = wallet.identity();
         {
             let mut wm = wallet.core.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet.core.wallet_id)
-                .unwrap()
+            wm.info_mut(&wallet.core.wallet_id)
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
                 .unwrap()
@@ -297,8 +293,7 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         }
         {
             let mut wm = wallet.core.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet.core.wallet_id)
-                .unwrap()
+            wm.info_mut(&wallet.core.wallet_id)
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
                 .unwrap()

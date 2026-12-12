@@ -56,9 +56,7 @@ impl ManagedIdentity {
     }
 
     /// Create a new wallet-owned managed identity with its BIP-9 HD
-    /// identity index. The resulting `identity_index` field is
-    /// `Some(identity_index)` — use [`Self::new_out_of_wallet`] for
-    /// observed identities that have no derivation context.
+    /// identity index.
     pub fn new(identity: Identity, identity_index: u32) -> Self {
         Self {
             identity,
@@ -165,9 +163,7 @@ impl ManagedIdentity {
     }
 
     /// All DashPay payments to or from `contact_id` (keyed by txid), newest
-    /// first. Both `send_payment` and the receival recorder stamp
-    /// `counterparty_id`, so this is the per-contact tx history without a
-    /// separate tx→contact reverse-lookup table.
+    /// first.
     pub fn payments_for_contact(
         &self,
         contact_id: &Identifier,
@@ -303,12 +299,6 @@ impl ManagedIdentity {
     }
 
     /// Append a contested DPNS label this identity is contending for.
-    ///
-    /// Dedup is enforced — the same label isn't added twice. When a
-    /// contest resolves (won), the caller should move the label from
-    /// `contested_dpns_names` onto `dpns_names` via a separate
-    /// mutation; on lock / loss, the label just gets dropped. Both
-    /// cases are out of scope for this method.
     pub fn add_contested_dpns_name(&mut self, label: String, persister: &WalletPersister) {
         if self.contested_dpns_names.contains(&label) {
             return;
@@ -321,11 +311,6 @@ impl ManagedIdentity {
     }
 
     /// Replace the contested-name list wholesale.
-    ///
-    /// Use this when a sync round pulls the canonical set of
-    /// contested names from Platform. `IdentityChangeSet::merge` and replay
-    /// both treat this field as a complete last-write-wins snapshot so
-    /// resolved contests are removed, including by an empty snapshot.
     pub fn set_contested_dpns_names(&mut self, labels: Vec<String>, persister: &WalletPersister) {
         self.contested_dpns_names = labels;
         let cs = self.snapshot_changeset();
@@ -336,19 +321,6 @@ impl ManagedIdentity {
 
     /// Fold an identity fetched from Platform, at `block_time` (its proof's
     /// block), into the cached one.
-    ///
-    /// A fetch at the cache's revision or above is otherwise taken whole,
-    /// key states included: a masternode identity's keys are disabled and
-    /// re-enabled by Core at revision 0, so such a fetch may re-enable a key
-    /// the cache holds disabled. Revisions only grow on Platform, so a fetch
-    /// at a lower revision was answered before an update the cache already
-    /// holds (one applied locally after it landed, or a newer refresh, from a
-    /// node that lags behind): the cache keeps its revision and key set; it
-    /// takes only a disable the fetch shows on a key the cache holds enabled
-    /// (an identity update's disable is permanent) and a raised limit.
-    /// Returns whether it was taken whole.
-    ///
-    /// Only the in-memory identity changes here; the caller persists.
     pub fn take_fetched_identity(&mut self, fetched: &Identity, block_time: BlockTime) -> bool {
         let balance = self.identity.balance();
         let cached = self.identity.public_keys().clone();
@@ -409,11 +381,7 @@ impl ManagedIdentity {
     /// Fold `fetched` (see [`Self::take_fetched_identity`]) with the key
     /// `decisions` derived for it, and store the folded keys with their
     /// breadcrumbs and the identity's scalar snapshot as one changeset (see
-    /// `store_keys_and_balance`). Used where a fetch comes with derived
-    /// breadcrumbs (loading and discovery); an identity added from this
-    /// fetch just before (see `IdentityManager::add_identity_unstored`)
-    /// reaches the store in the same changeset as its keys. A failed store
-    /// is returned; memory holds the fold.
+    /// `store_keys_and_balance`).
     pub fn store_fetched_identity_keys(
         &mut self,
         fetched: &Identity,
@@ -490,7 +458,7 @@ impl ManagedIdentity {
 
     /// Layer `keys` in memory and store them with the identity's scalar
     /// snapshot as one changeset, even when `keys` is empty (the snapshot
-    /// alone, e.g. a landed revision). The store's failure is returned.
+    /// alone, e.g. a landed revision).
     pub fn store_keys_with_snapshot(
         &mut self,
         keys: Vec<KeyWithBreadcrumb>,
@@ -584,16 +552,6 @@ impl ManagedIdentity {
     /// Stamp `disabled_at` on the public keys named by `key_ids` and
     /// emit a single-key [`IdentityKeysChangeSet`] upsert per affected
     /// key — the disable-side counterpart to [`Self::add_key`].
-    ///
-    /// `key_ids` not present on the identity are skipped (logged) and
-    /// no changeset is emitted when nothing matched. `disabled_at` is
-    /// the timestamp stamped on every matching key — callers pass the
-    /// local broadcast time; the next fetch at the update's revision or
-    /// above reconciles it to the authoritative on-chain block time (an
-    /// older one keeps it).
-    ///
-    /// Does **not** touch the identity revision — the caller bumps it
-    /// alongside the update transition.
     pub fn disable_keys(
         &mut self,
         key_ids: &[KeyID],

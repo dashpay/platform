@@ -12,29 +12,19 @@ use crate::wallet::shielded::{
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShieldedChangeSet {
     /// Notes discovered (or re-saved with updated state) per
-    /// subwallet. Keyed by `(wallet_id, account_index)`. Order
-    /// inside the `Vec` is insertion order — the persister can
-    /// upsert by `(SubwalletId, position)`.
+    /// subwallet.
     pub notes_saved: BTreeMap<SubwalletId, Vec<ShieldedNote>>,
     /// Nullifiers freshly observed as spent on-chain, keyed by
     /// the subwallet that owns the corresponding note. The
     /// persister flips that note's `is_spent` row to true.
     pub nullifiers_spent: BTreeMap<SubwalletId, Vec<[u8; 32]>>,
     /// Outgoing (sent) notes recovered via OVK during the scan, per
-    /// subwallet. Keyed by `(wallet_id, account_index)`; the persister
-    /// upserts by `(SubwalletId, cmx)` (append-only send history, no
-    /// mutation).
+    /// subwallet.
     pub outgoing_notes: BTreeMap<SubwalletId, Vec<ShieldedOutgoingNote>>,
     /// Latest per-subwallet `last_synced_note_index`. Last write
     /// wins on merge (sync only ever advances this monotonically).
     pub synced_indices: BTreeMap<SubwalletId, u64>,
-    /// Derived activity-log entries to persist, per subwallet. Keyed by
-    /// `(wallet_id, account_index)`; the persister upserts by
-    /// `entry.id` (sha256 of the visible output cmxs), so a `Pending`
-    /// entry's later `Confirmed`/`Failed` re-emit, or a scan-derived
-    /// `ShieldedSpend`'s later refinement, overwrites the existing row.
-    /// Defaults empty so every pre-activity flow rides the existing
-    /// changeset path unchanged.
+    /// Derived activity-log entries to persist, per subwallet.
     pub activity_entries: BTreeMap<SubwalletId, Vec<ShieldedActivityEntry>>,
     /// Per-subwallet Orchard viewing keys to persist, as the raw
     /// 96-byte FVK encoding (stored as `Vec<u8>` — serde-derive only
@@ -73,8 +63,6 @@ impl ShieldedChangeSet {
     }
 
     /// Accumulator helper: record a derived activity entry for `id`.
-    /// The persister upserts by `entry.id`, so re-recording the same id
-    /// with a refined kind / flipped status replaces the prior row.
     pub fn record_activity_entry(&mut self, id: SubwalletId, entry: ShieldedActivityEntry) {
         self.activity_entries.entry(id).or_default().push(entry);
     }

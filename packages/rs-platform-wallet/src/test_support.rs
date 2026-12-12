@@ -2,6 +2,9 @@
 //! and a funded in-memory wallet manager.
 
 #[cfg(test)]
+pub(crate) mod fixtures;
+
+#[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -265,8 +268,6 @@ pub async fn funded_wallet_manager_with_outputs(
     funded_wallet_manager_of(TestWalletContext::new_random(), account_type, outputs).await
 }
 
-/// [`funded_wallet_manager`] for the wallet of `seed`, for tests that bind its
-/// shielded side: a bind takes only the seed the wallet was created from.
 #[cfg(all(test, feature = "shielded"))]
 pub(crate) async fn funded_wallet_manager_from_seed(
     seed: [u8; 64],
@@ -307,8 +308,6 @@ pub(crate) async fn funded_wallet_manager_from_seed(
     funded_wallet_manager_of(ctx, account_type, &[10_000_000]).await
 }
 
-/// The wallet manager [`funded_wallet_manager_with_outputs`] builds, for the wallet of
-/// `ctx`.
 async fn funded_wallet_manager_of(
     mut ctx: TestWalletContext,
     account_type: StandardAccountType,
@@ -358,10 +357,6 @@ async fn funded_wallet_manager_of(
     (Arc::new(RwLock::new(wm)), wallet_id, generation, signer)
 }
 
-/// The `WalletEvent` the wallet emits when it first observes `tx` spending
-/// its outpoints — the real shape the spend-observation seam
-/// ([`SpendObservationHandler`](crate::wallet::core::SpendObservationHandler))
-/// consumes off the event fan-out.
 #[cfg(test)]
 pub(crate) fn observed_spend_event(
     wallet_id: WalletId,
@@ -407,9 +402,6 @@ pub(crate) fn observed_spend_event(
     }
 }
 
-/// Funds BOTH standard families — BIP44 account 0 and BIP32 account 0 — each
-/// with its own chain-locked UTXO set, for the pooled-send tests: a spend
-/// larger than either family's balance must draw from both.
 #[cfg(test)]
 pub(crate) async fn funded_wallet_manager_dual_standard(
     bip44_outputs: &[u64],
@@ -466,15 +458,6 @@ pub(crate) async fn funded_wallet_manager_dual_standard(
     (Arc::new(RwLock::new(wm)), wallet_id, generation, signer)
 }
 
-/// Funds BIP44 account 0 and a real `DashpayReceivingFunds` contact account,
-/// so the pooled-send tests can prove that contact funds are actually SPENT —
-/// the point of pulling `AllDashpayReceivingFunds` into `SEND_FUNDING_SOURCES`.
-///
-/// The contact account is built exactly as `DashPayView::register_contact_account`
-/// builds it (DIP-15 xpub, `Account` in the key collection, funds-bearing managed
-/// account in the managed collection) minus the persistence round, which needs a
-/// full manager the fixture does not have. Returns the contact's `AccountType`
-/// so the test can assert on the recorded funding accounts by identity.
 #[cfg(test)]
 pub(crate) async fn funded_wallet_manager_with_contact(
     bip44_outputs: &[u64],
@@ -566,11 +549,6 @@ pub(crate) async fn funded_wallet_manager_with_contact(
     )
 }
 
-/// Like [`funded_wallet_manager`] but funds the wallet's CoinJoin account 0
-/// (created by `WalletAccountCreationOptions::Default`) with a single spendable
-/// UTXO. Lets the deferred-payment tests exercise a CoinJoin-funded reservation,
-/// which has no `StandardAccountType` yet must still be released immediately on
-/// rejection/abandon rather than stranded until the TTL backstop.
 #[cfg(test)]
 pub(crate) async fn funded_coinjoin_wallet_manager() -> (
     Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -616,10 +594,6 @@ pub(crate) async fn funded_coinjoin_wallet_manager() -> (
     (Arc::new(RwLock::new(wm)), wallet_id, generation, signer)
 }
 
-/// Credits `outputs` to `address` in a chain-locked block, the funding every
-/// asset-lock fixture uses. Chain-locked, not `Mempool`: asset-lock builders
-/// only select final (confirmed / InstantSend-locked) inputs since
-/// rust-dashcore#836, so a mempool-funded fixture leaves no eligible UTXO.
 async fn credit_chain_locked(
     managed_wallet: &mut ManagedWalletInfo,
     wallet: &mut Wallet,
@@ -647,10 +621,6 @@ async fn credit_chain_locked(
     assert!(result.is_new_transaction);
 }
 
-/// Credits one chain-locked coin of `value` duffs to the first BIP44 account of
-/// the wallet [`test_platform_wallet_manager`] created, and returns a signer
-/// over that wallet's seed. The manager keeps the wallet without private
-/// keys, so the signer is built from the same mnemonic.
 #[cfg(test)]
 pub(crate) async fn fund_test_platform_wallet(
     wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
@@ -931,22 +901,11 @@ where
     (manager, wallet_id)
 }
 
-/// Canonical all-`abandon` BIP-39 test vector. Fixed (not
-/// `TestWalletContext::new_random`) so every key it derives is a stable golden —
-/// which is what lets the signed-message tests pin an RFC6979-deterministic
-/// signature and cross-check it against dashj.
 #[cfg(test)]
 pub(crate) const MESSAGE_SIGNING_TEST_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
 
-/// Builds a testnet wallet manager from a KNOWN mnemonic with one derived BIP44
-/// external address, and NO funding.
-///
-/// The unfunded counterpart of [`funded_wallet_manager`], for operations that
-/// prove key ownership rather than move value — signing a message needs a
-/// derivation path and a signer, never a UTXO. Returns the manager, the wallet
-/// id, a soft signer over the wallet's seed, and that first receive address.
 #[cfg(test)]
 pub(crate) async fn mnemonic_wallet_manager(
     phrase: &str,
@@ -997,7 +956,6 @@ pub(crate) async fn mnemonic_wallet_manager(
     )
 }
 
-/// A `PlatformWallet` over the wallet `wallet_id` that `wallet_manager` holds.
 #[cfg(test)]
 pub(crate) async fn platform_wallet_in(
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -1031,10 +989,6 @@ pub(crate) async fn platform_wallet_in(
     )
 }
 
-/// A `PlatformAddressWallet` over the wallet `wallet_id` that `wallet_manager`
-/// holds, on `sdk`, with no persistence. The address provider is left
-/// uninitialised, so it suits operations that read only the SDK and the
-/// wallet manager (input planning, address enumeration, history queries).
 #[cfg(test)]
 pub(crate) fn platform_address_wallet_in(
     sdk: Arc<dash_sdk::Sdk>,
@@ -1057,10 +1011,6 @@ pub(crate) fn platform_address_wallet_in(
     PlatformAddressWallet::new(asset_locks)
 }
 
-/// A valid Orchard payment address, deterministic in `seed_byte`, for tests
-/// that need a recipient without a shielded key set: the external address
-/// at diversifier index 0 of the spending key whose 32 bytes all equal
-/// `seed_byte`. Two different seed bytes give two different addresses.
 #[cfg(all(test, feature = "shielded"))]
 pub fn orchard_address_fixture(seed_byte: u8) -> dpp::address_funds::OrchardAddress {
     use grovedb_commitment_tree::{FullViewingKey, Scope, SpendingKey};
@@ -1113,7 +1063,6 @@ pub(crate) mod tracing_capture {
     }
 
     thread_local! {
-        /// Where events from THIS thread go. Set only by [`RecordingGuard`].
         static ACTIVE_RECORDER: RefCell<Option<RecordedEvents>> = const { RefCell::new(None) };
     }
 

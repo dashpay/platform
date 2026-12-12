@@ -43,10 +43,6 @@ impl Drop for TransientMissTally {
 }
 
 /// Per-wallet persistence handle.
-///
-/// Thin wrapper around the shared [`PlatformWalletPersistence`] that binds
-/// a specific wallet's ID. Created by [`PlatformWallet::new`] and used
-/// internally for `queue_persist` / `flush_persist`.
 #[derive(Clone)]
 pub struct WalletPersister {
     wallet_id: WalletId,
@@ -137,20 +133,11 @@ pub(crate) enum NotDurable {
     Store(PersistenceError),
     /// The flush this call made failed, or the commit of a store made in one
     /// step: a transient failure keeps what the backend buffered, any other
-    /// drops it. A store made durable in two calls answers with it only when
-    /// that flush alone could have taken what was stored. With another flush
-    /// in progress after it, or returned since before the store, the
-    /// record's outcome is that flush's, and the answer is [`Self::Lost`] or
-    /// [`Self::OtherFlushUnsettled`] ([`WalletPersister::store_durably`]).
+    /// drops it.
     #[error("{0}")]
     Flush(PersistenceError),
     /// Another flush of the wallet id's records has not returned, or
-    /// returned while the call ran. One in progress, or one that failed with
-    /// the backend keeping what it had taken from the buffer, may hold
-    /// records the call answers for, which a later flush writes. One that
-    /// succeeded while a store was made durable may have written an older
-    /// state of what was stored after the call's own flush wrote the newer.
-    /// A later call answers.
+    /// returned while the call ran.
     #[error(
         "another flush of the wallet's records is in progress, or returned while this one \
          ran, so what was flushed may not be everything stored, or may not be what was \
@@ -183,11 +170,7 @@ struct FlushesSoFar {
 }
 
 impl WalletPersister {
-    /// A handle for `wallet_id`'s records on `inner`. It counts its flushes
-    /// in the ledger of that backend instance and wallet id
-    /// ([`FlushLedgers::of_backend`]), the one every other handle made over
-    /// the same backend instance for the id counts in: whichever manager, or
-    /// no manager, made it, and for as long as the backend lives.
+    /// A handle for `wallet_id`'s records on `inner`.
     pub fn new(wallet_id: WalletId, inner: Arc<dyn PlatformWalletPersistence>) -> Self {
         let flush_ledger = FlushLedgers::of_backend(&inner).of(wallet_id);
         #[cfg(feature = "shielded")]
@@ -497,8 +480,6 @@ impl WalletPersister {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Keep contact-pool snapshots in reservation order across Core and
-    /// withdrawal sends, including a Core broadcast rejection's pool rollback.
     pub(crate) async fn lock_contact_payments(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.payments.contact_payment_gate.lock().await
     }
@@ -638,10 +619,6 @@ impl WalletPersister {
             })
     }
 
-    /// What [`Self::flush_what_was_stored`] answers when its own flush
-    /// failed with `error`: `before` is the ledger's counts read before the
-    /// store, and `another_in_progress` whether a flush was in progress once
-    /// this one had returned.
     fn not_durable_after_its_flush_failed(
         &self,
         error: PersistenceError,

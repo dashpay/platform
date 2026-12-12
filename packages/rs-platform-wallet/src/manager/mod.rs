@@ -94,10 +94,7 @@ pub enum WalletWorker {
     /// behind a clean coordinator join.
     Spv,
     /// DashPay payment-hook tasks spawned by `DashPayPaymentHandler` in
-    /// response to SPV wallet events. Not a registry worker: the
-    /// handler's own tracker closes admission and joins the admitted
-    /// tasks; its drain outcome is folded into the report because those
-    /// tasks clone the FFI persister and can fire host callbacks.
+    /// response to SPV wallet events.
     DashPayPayments,
     /// The wallet-event adapter task — the sink coordinator stores feed
     /// into. Not a registry worker: joined by
@@ -106,15 +103,7 @@ pub enum WalletWorker {
     /// retry can re-join it.
     EventAdapter,
     /// The shielded balance emitter task, which pushes each wallet's local
-    /// shielded balance state to the event handlers whenever it changes. Not
-    /// a registry worker: a tokio task spawned by `configure_shielded`,
-    /// cancelled and joined by [`shutdown`](PlatformWalletManager::shutdown)
-    /// under a bounded budget. Its handle stays owned until a join completes,
-    /// so a later `shutdown` on the same manager re-joins a straggler (an FFI
-    /// `destroy` removes the handle before it shuts down, so a repeated
-    /// destroy cannot; there the host context lives until `release_fn` runs,
-    /// after the straggler ends). It fires host callbacks, so a straggler is
-    /// reported non-clean.
+    /// shielded balance state to the event handlers whenever it changes.
     ShieldedBalanceEmitter,
 }
 
@@ -130,17 +119,9 @@ const EVENT_ADAPTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
 const SHIELDED_BALANCE_EMITTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
 
 /// Multi-wallet coordinator with SPV sync and event handling.
-///
-/// Events are dispatched through [`PlatformEventManager`] to all registered
-/// [`PlatformEventHandler`]s by reference (no cloning).
 pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     pub(super) sdk: Arc<dash_sdk::Sdk>,
     pub(super) wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    /// Map of registered wallets. Held in an `Arc` so the
-    /// `BalanceUpdateHandler` can hold a clone and look up wallets to
-    /// update their lock-free balance atomics from event-handler
-    /// context, without touching the SPV-contended `wallet_manager`
-    /// lock.
     pub(super) wallets:
         Arc<arc_swap::ArcSwap<std::collections::BTreeMap<WalletId, Arc<PlatformWallet>>>>,
     event_targets: Arc<EventTargets>,
@@ -193,9 +174,6 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     /// the next launch.
     pub(super) sync_fault: Arc<std::sync::atomic::AtomicBool>,
     pub(super) durable_cursors: DurableCursors,
-    /// Per-WALLET in-broadcast fence maps, handed to every
-    /// [`WalletGeneration`](crate::wallet::core::WalletGeneration) registered
-    /// under each id.
     pub(super) in_broadcast_fences: std::sync::Mutex<
         std::collections::BTreeMap<WalletId, Arc<crate::wallet::core::InBroadcastFences>>,
     >,
@@ -207,8 +185,6 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     pub(super) txo_reconcile_schedule: Arc<std::sync::Mutex<TxoReconcileSchedule>>,
 }
 
-/// Keep `record`'s coverage only for the DashPay receival accounts `core`
-/// actually holds, and report whether anything was dropped.
 pub(crate) fn retain_coverage_for_held_accounts(
     record: &mut DashPayBackfillRecord,
     core: &ManagedWalletInfo,
@@ -395,10 +371,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         Ok(())
     }
 
-    /// Settle the host's DashPay backfill record for a wallet about to be
-    /// published under `wallet_id`, holding the durable-cursor lock
-    /// (`durable_cursors`), and return the record the wallet carries in
-    /// memory.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn settle_published_backfill(
         &self,
@@ -493,41 +465,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
     /// Whether the wallet-event adapter has frozen a durable sync
     /// watermark this manager's lifetime.
-    ///
-    /// Returns `true` once — and stays `true` for THIS manager instance's
-    /// lifetime (a destroyed-and-recreated manager starts unlatched) —
-    /// after a persistence `store()` was rejected, the only fault trigger:
-    /// the lossless persistence channel cannot drop or lag events. A latch
-    /// means the
-    /// persisted `syncedHeight` is deliberately held behind the chain tip
-    /// for the affected wallet and a rescan is pending on the next launch.
-    /// Integrators poll this to
-    /// surface a hard "verification failed / rescan pending" state instead
-    /// of the fault being visible only in error logs. It is intentionally
-    /// a coarse, latch-once, all-or-nothing signal (the per-wallet vs.
-    /// global scoping lives inside the adapter); a host that needs
-    /// per-wallet granularity should re-derive it from the persisted
-    /// watermark vs. chain tip.
     pub fn sync_fault_detected(&self) -> bool {
         self.sync_fault.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Configure network-scoped shielded support. Opens the
-    /// per-network commitment-tree SQLite file at `db_path` and
-    /// installs a [`NetworkShieldedCoordinator`] that every
-    /// subsequent `PlatformWallet::bind_shielded` will share.
+    /// Configure network-scoped shielded support.
     ///
     /// Must be called before any wallet's `bind_shielded` —
     /// per-wallet bind looks up the coordinator from the manager
     /// and errors out if it hasn't been configured.
-    ///
-    /// Subsequent calls with the **same** `db_path` are a no-op
-    /// (configuration is idempotent at the path level). A second
-    /// call with a **different** path returns
-    /// `ShieldedNotConfigured` — the SQLite handle is opened
-    /// once per manager and can't be repointed at a different
-    /// file mid-flight. (Design-doc choice (c): the path is a
-    /// manager-level concern, not per-wallet.)
     #[cfg(feature = "shielded")]
     pub async fn configure_shielded(
         &self,
@@ -1042,8 +988,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-/// Stops the wallet-event adapter task, which a dirty drop would otherwise
-/// leave running against a torn-down manager.
 impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
     fn drop(&mut self) {
         self.event_targets.detach();

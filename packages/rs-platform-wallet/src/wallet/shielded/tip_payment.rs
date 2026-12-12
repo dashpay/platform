@@ -50,17 +50,12 @@ pub enum ShieldedTipSource {
     Identity(Identifier),
     /// An account named by its number: an ordinary account, or the identity
     /// account of a slot that holds no identity (the funds of an identity
-    /// this wallet no longer holds). The account of a slot that holds an
-    /// identity is spent through [`Self::Identity`] instead.
+    /// this wallet no longer holds).
     Account(u32),
 }
 
 /// How a tip recipient compares with the one this wallet last confirmed for
 /// the same name.
-///
-/// A recipient is confirmed when a send to it is admitted, before the
-/// transfer is built: none of these says a tip was paid. A send that then
-/// found no notes to pay with still leaves its recipient confirmed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShieldedTipRecipientChange {
     /// No recipient was confirmed for the name from this wallet before.
@@ -108,12 +103,10 @@ pub struct ShieldedTipAdmission(OwnedMutexGuard<()>);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShieldedIdentityBalance {
     /// The seed has not proved in this session which account is the
-    /// identity's. Preparing the identity's shielded address
-    /// ([`PlatformWallet::prepare_shielded_identity_address`]) proves it.
+    /// identity's.
     Unverified,
     /// The account is proved, but its ledger is not established: it is not
-    /// restored or scanned yet, as after a shielded Clear. Its balance is
-    /// not known, which is not the same as zero.
+    /// restored or scanned yet, as after a shielded Clear.
     Unavailable { account: u32 },
     /// Spendable credits of the identity's account, without the notes that
     /// pending spends reserve.
@@ -128,13 +121,6 @@ const CREDITS_PER_DASH: u64 = 100_000_000 * CREDITS_PER_DUFF;
 const DASH_DECIMALS: usize = 11;
 
 /// Parse a tip amount the user typed in DASH into exact credits.
-///
-/// Accepts ASCII digits with one optional decimal separator, `.` or `,`
-/// (decimal keypads type the locale's), and ignores surrounding whitespace.
-/// Refuses signs, digit grouping, exponents, zero, an amount past `u64`
-/// credits, and nonzero digits finer than one credit (extra trailing zeros
-/// are exact and allowed). A host shows the parsed amount in its
-/// confirmation, not the typed text: `1,000` is one DASH.
 pub fn parse_shielded_tip_amount(text: &str) -> Result<u64, PlatformWalletError> {
     let invalid =
         || PlatformWalletError::InvalidParameter(format!("Invalid DASH amount: {text:?}"));
@@ -313,13 +299,7 @@ pub(super) fn pays_unresolved(
 impl PlatformWallet {
     /// Resolve whom a tip to `username` pays: the identity the DPNS name
     /// resolves to and the shielded address its DashPay profile publishes,
-    /// both fetched with proof. Accepts `alice` and `alice.dash`, with
-    /// surrounding whitespace ignored.
-    ///
-    /// Fails with [`PlatformWalletError::InvalidIdentityData`] for a name
-    /// that does not exist and for a profile that publishes no valid
-    /// shielded address. The profile does not prove its owner can spend
-    /// from the address.
+    /// both fetched with proof.
     pub async fn resolve_shielded_tip(
         &self,
         username: &str,
@@ -357,17 +337,6 @@ impl PlatformWallet {
     /// this wallet last confirmed for the name, and whether an earlier
     /// shielded payment to that recipient is still unresolved, in which case
     /// a send is refused.
-    ///
-    /// `expected_identity` is the identity the caller expects the name to
-    /// belong to, when the tip starts from one: a saved contact. A name that
-    /// resolves to another identity is refused with
-    /// [`PlatformWalletError::ShieldedTipRecipientMismatch`], so a name that
-    /// moved is not shown as a first tip to that contact. `None` when the
-    /// user typed the name.
-    ///
-    /// Requires the wallet's shielded accounts to be bound on `coordinator`,
-    /// with no Clear since ([`PlatformWalletError::ShieldedNotBound`]
-    /// otherwise). Changes nothing.
     pub async fn review_shielded_tip(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -402,12 +371,6 @@ impl PlatformWallet {
 
     /// Send a shielded tip of `amount` credits to `username`, from `source`,
     /// with `memo` on the recipient's note.
-    ///
-    /// `expected_identity` is the identity the caller expects the name to
-    /// belong to, as for [`Self::review_shielded_tip`]: a reviewed recipient
-    /// of another identity is refused with
-    /// [`PlatformWalletError::ShieldedTipRecipientMismatch`], also when the
-    /// review that returned it was not given the expectation.
     ///
     /// Refused with [`PlatformWalletError::ShieldedTipPending`], before
     /// anything is selected, built or sent, while an earlier shielded

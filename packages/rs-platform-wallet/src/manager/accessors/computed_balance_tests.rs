@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::{
     NoopTestEventHandler as NoopEventHandler, NoopTestPersister as NoopPersister,
 };
@@ -62,7 +63,7 @@ async fn account_balances_blocking_ignores_the_stale_cache() {
 
     let cached = {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         let height = info.core_wallet.metadata.last_processed_height;
         let account = info
             .core_wallet
@@ -86,7 +87,7 @@ async fn account_balances_blocking_ignores_the_stale_cache() {
 
     let locked_value = {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         let account = info
             .core_wallet
             .accounts
@@ -111,7 +112,7 @@ async fn account_balances_blocking_ignores_the_stale_cache() {
 
     {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         let account = info
             .core_wallet
             .accounts
@@ -233,7 +234,7 @@ async fn computed_core_balance_matches_update_balance_bucket_for_bucket() {
         .await;
 
     let mut wm = wallet_manager.write().await;
-    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+    let info = wm.info_mut(&wallet_id);
     let height = info.core_wallet.metadata.last_processed_height;
     let account = info
         .core_wallet

@@ -1,5 +1,8 @@
 use super::SeedBindingVerification;
+use crate::test_support::fixtures::identifier;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::{empty_manager as make_manager, NoopTestPersister as NoopPersister};
+use std::assert_matches;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -51,7 +54,7 @@ async fn verify_seed_binds_rejects_wrong_signer() {
         .verify_seed_binds(&wrong_crypto)
         .await
         .expect_err("a signer for a different seed must be rejected");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::SeedMismatch { .. },
         "expected SeedMismatch, got: {err:?}"
@@ -140,7 +143,7 @@ async fn verify_with_changed_keychain_stamp_reruns_full_check() {
         .verify_seed_binds_with_marker(&wrong_crypto, Some(&marker), Some("stamp-2"))
         .await
         .expect_err("a stamp change must force the full check, catching a replaced mnemonic");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::SeedMismatch { .. },
         "expected SeedMismatch, got: {err:?}"
@@ -219,7 +222,7 @@ async fn verify_with_stale_marker_falls_through_to_full_check() {
         )
         .await
         .expect_err("a stale marker must not let a wrong signer through");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::SeedMismatch { .. },
         "expected SeedMismatch, got: {err:?}"
@@ -243,7 +246,7 @@ async fn verify_seed_binds_rejects_wallet_without_bip44_account() {
         .verify_seed_binds(&crypto)
         .await
         .expect_err("a wallet with no BIP44 account 0 cannot be bound");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::InvalidIdentityData(_),
         "expected InvalidIdentityData, got: {err:?}"
@@ -310,7 +313,6 @@ async fn wallet_with_queued_contact_crypto_from(
     };
     use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
     use dpp::identity::v0::IdentityV0;
-    use dpp::prelude::Identifier;
 
     let manager = make_manager();
     let wallet = manager
@@ -320,11 +322,11 @@ async fn wallet_with_queued_contact_crypto_from(
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
 
     let mut wm = manager.wallet_manager.write().await;
-    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+    let info = wm.info_mut(&wallet_id);
     info.identity_manager
         .add_identity(
             dpp::identity::Identity::V0(IdentityV0 {
-                id: Identifier::from([1u8; 32]),
+                id: identifier(1u8),
                 public_keys: std::collections::BTreeMap::new(),
                 balance: 0,
                 revision: 0,
@@ -336,13 +338,13 @@ async fn wallet_with_queued_contact_crypto_from(
         .unwrap();
     let managed = info
         .identity_manager
-        .managed_identity_mut(&Identifier::from([1u8; 32]))
+        .managed_identity_mut(&identifier(1u8))
         .unwrap();
     upsert_pending_contact_crypto(
         managed.dashpay_pending_contact_crypto_mut(),
         PendingContactCrypto {
-            owner_identity_id: Identifier::from([1u8; 32]),
-            contact_id: Identifier::from([2u8; 32]),
+            owner_identity_id: identifier(1u8),
+            contact_id: identifier(2u8),
             op: PendingContactCryptoOp::RegisterReceiving,
             enqueued_at_ms: 0,
         },
@@ -378,7 +380,7 @@ async fn a_wrong_seed_provider_is_refused_before_the_drain() {
         .await
         .expect_err("a provider that does not own the wallet must be refused");
 
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::SeedMismatch { .. },
         "the refusal must be the typed wrong-seed error, got: {err:?}"
@@ -454,8 +456,6 @@ impl key_wallet::signer::Signer for UnreachableCoreSigner {
 
 #[tokio::test]
 async fn send_payment_refuses_a_wrong_seed_provider_before_the_drain() {
-    use dpp::prelude::Identifier;
-
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
     assert_eq!(receiving_account_count(&manager, &wallet_id).await, 0);
     assert_eq!(drainable(&wallet).await, 1);
@@ -464,8 +464,8 @@ async fn send_payment_refuses_a_wrong_seed_provider_before_the_drain() {
     let err = wallet
         .test_dashpay()
         .send_payment(
-            &Identifier::from([1u8; 32]),
-            &Identifier::from([2u8; 32]),
+            &identifier(1u8),
+            &identifier(2u8),
             10_000,
             None,
             &UnreachableCoreSigner,
@@ -474,7 +474,7 @@ async fn send_payment_refuses_a_wrong_seed_provider_before_the_drain() {
         .await
         .expect_err("a payment through a provider that does not own the wallet must fail");
 
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::SeedMismatch { .. },
         "the refusal must be the typed wrong-seed error, got: {err:?}"
@@ -485,16 +485,14 @@ async fn send_payment_refuses_a_wrong_seed_provider_before_the_drain() {
 
 #[tokio::test]
 async fn send_payment_lets_the_owning_seed_through_to_the_drain() {
-    use dpp::prelude::Identifier;
-
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
 
     let owning = SeedCryptoProvider::from_seed(*seed_for(TEST_MNEMONIC), Network::Testnet);
     let err = wallet
         .test_dashpay()
         .send_payment(
-            &Identifier::from([1u8; 32]),
-            &Identifier::from([2u8; 32]),
+            &identifier(1u8),
+            &identifier(2u8),
             10_000,
             None,
             &UnreachableCoreSigner,
@@ -565,19 +563,18 @@ async fn enqueue_auto_accept(
     use crate::changeset::{
         upsert_pending_contact_crypto, PendingContactCrypto, PendingContactCryptoOp,
     };
-    use dpp::prelude::Identifier;
 
     let mut wm = manager.wallet_manager.write().await;
-    let info = wm.get_wallet_info_mut(wallet_id).unwrap();
+    let info = wm.info_mut(wallet_id);
     let managed = info
         .identity_manager
-        .managed_identity_mut(&Identifier::from([1u8; 32]))
+        .managed_identity_mut(&identifier(1u8))
         .unwrap();
     upsert_pending_contact_crypto(
         managed.dashpay_pending_contact_crypto_mut(),
         PendingContactCrypto {
-            owner_identity_id: Identifier::from([1u8; 32]),
-            contact_id: Identifier::from([contact; 32]),
+            owner_identity_id: identifier(1u8),
+            contact_id: identifier(contact),
             op: PendingContactCryptoOp::AutoAccept,
             enqueued_at_ms: 0,
         },
@@ -585,13 +582,11 @@ async fn enqueue_auto_accept(
 }
 
 async fn empty_the_queue(manager: &PlatformWalletManager<NoopPersister>, wallet_id: &WalletId) {
-    use dpp::prelude::Identifier;
-
     let mut wm = manager.wallet_manager.write().await;
-    let info = wm.get_wallet_info_mut(wallet_id).unwrap();
+    let info = wm.info_mut(wallet_id);
     let managed = info
         .identity_manager
-        .managed_identity_mut(&Identifier::from([1u8; 32]))
+        .managed_identity_mut(&identifier(1u8))
         .unwrap();
     managed.dashpay_pending_contact_crypto_mut().clear();
 }
@@ -636,7 +631,7 @@ async fn the_auto_accept_pass_refuses_an_unestablished_binding() {
         .await
         .expect_err("an unverified provider must not reach the auto-accept pass");
 
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::SeedMismatch { .. },
         "the refusal must be the typed wrong-seed error, got: {err:?}"
@@ -679,7 +674,7 @@ async fn a_queue_emptied_between_the_probes_does_not_let_an_auto_accept_through(
             "an auto-accept enqueued after the queue probe must not be processed \
              through a provider that was never checked",
         );
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::SeedMismatch { .. },
         "the refusal must be the typed wrong-seed error, got: {err:?}"
@@ -709,7 +704,7 @@ async fn a_binding_earned_elsewhere_cannot_authorize_this_wallets_auto_accepts()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
         .await
         .expect_err("a binding earned on another wallet proves nothing here");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::SeedMismatch { .. },
         "the refusal must be the typed wrong-seed error, got: {err:?}"
@@ -862,7 +857,7 @@ async fn an_expired_deadline_refuses_the_gated_drain_without_consulting_the_prov
         .await
         .expect_err("a spent deadline must refuse rather than derive");
 
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::SeedBindingUnanswered { .. },
         "the refusal must say the check never got an answer, not claim a verdict \
@@ -890,7 +885,7 @@ async fn an_expired_deadline_refuses_the_auto_accept_pass_without_consulting_the
         .await
         .expect_err("a spent deadline must refuse rather than derive");
 
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::SeedBindingUnanswered { .. },
         "the refusal must say the check never got an answer; got: {err:?}"
@@ -921,7 +916,7 @@ async fn a_stalled_provider_cannot_hold_the_gated_drain_past_its_deadline() {
     );
 
     let err = refused.expect_err("an unanswered check must fail closed");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::SeedBindingUnanswered { .. },
         "the refusal must say the check never got an answer; got: {err:?}"
@@ -951,7 +946,7 @@ async fn a_stalled_provider_cannot_hold_the_auto_accept_pass_past_its_deadline()
     .expect("a provider that never answers must not hold the auto-accept pass either");
 
     let err = refused.expect_err("an unanswered check must fail closed");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::SeedBindingUnanswered { .. },
         "the refusal must say the check never got an answer; got: {err:?}"

@@ -22,7 +22,7 @@ use dpp::prelude::{DataContract, Identifier};
 
 use super::signing_key::SignerRef;
 use super::{usable_authentication_key, IdentityWallet};
-use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::error::PlatformWalletError;
 
 /// A proved lifecycle, or a read that could not establish one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,13 +304,11 @@ impl IdentityWallet {
                 ))?
         };
         let key = select_erase_key(&identity, &document_type, *contract_id, signer)?;
-        submit(contract, key).await.map_err(|error| {
-            preserve_signer_key_unavailable_or(error, |error| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to erase document: {error}"
-                ))
-            })
-        })?;
+        submit(contract, key)
+            .await
+            .map_err(PlatformWalletError::signed_write_failure(
+                "Failed to erase document",
+            ))?;
         let after = observation(self.read_erase_history(query).await.as_ref());
         Ok(DocumentEraseOutcome::Submitted { before, after })
     }

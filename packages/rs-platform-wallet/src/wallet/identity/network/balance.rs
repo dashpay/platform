@@ -59,10 +59,6 @@ impl IdentityWallet {
     }
 
     /// Fetch the balance directly from Platform and persist it for this wallet.
-    ///
-    /// Uses the dedicated balance query rather than the local identity snapshot.
-    /// No keys, signatures, or state transitions are required. Network failure
-    /// leaves the previous balance untouched; persistence failures are returned.
     pub async fn refresh_identity_balance(
         &self,
         identity_id: &Identifier,
@@ -125,10 +121,6 @@ impl IdentityWallet {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Keep the balance a document write's proof carried for the document's
-    /// owner. From protocol version 14 that proof holds the owner's balance
-    /// after the write, a snapshot at the block of `metadata`; `None`, a proof
-    /// made at an earlier version, leaves the balance as it is.
     pub(super) async fn persist_proven_owner_balance(
         &self,
         owner_id: &Identifier,

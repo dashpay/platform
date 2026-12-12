@@ -1,4 +1,5 @@
 use super::*;
+use std::assert_matches;
 
 fn addr(first_byte: u8) -> PlatformAddress {
     let mut bytes = [0u8; 20];
@@ -102,7 +103,7 @@ fn errors_when_largest_input_too_small_to_absorb_fee() {
 
     let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
         .expect_err("largest input below fee + min_input must error");
-    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
+    assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
 #[test]
@@ -115,7 +116,7 @@ fn errors_when_total_below_fee() {
 
     let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
         .expect_err("balance below the fee must error");
-    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
+    assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
 #[test]
@@ -155,7 +156,7 @@ fn plan_largest_input_below_min_plus_fee_cant_fund() {
 
     let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
         .expect_err("the largest input below min_input + fee cannot fund a withdrawal");
-    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
+    assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
 #[test]
@@ -174,7 +175,7 @@ fn plan_aggregate_below_min_withdrawal_cant_fund() {
 
     let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
         .expect_err("an input that nets below the withdrawal floor cannot fund a withdrawal");
-    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
+    assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
 #[test]
@@ -198,7 +199,7 @@ fn plan_net_at_the_bare_minimum_cant_fund_from_v14() {
 
     let err = reserve_withdrawal_fee_on_largest_input(inputs(v14), 1, v14)
         .expect_err("v14 floors at the minimum plus the Core fee");
-    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
+    assert_matches!(err, PlatformWalletError::AddressOperation(_));
 
     let mut funded = BTreeMap::new();
     funded.insert(
@@ -323,7 +324,7 @@ fn select_withdrawable_inputs_no_funds_errors_generic() {
 
     let err =
         select_withdrawable_inputs(funded, pv).expect_err("a zero-balance account cannot withdraw");
-    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
+    assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
 // ---- ADDR-04 spendability regression ------------------------------------

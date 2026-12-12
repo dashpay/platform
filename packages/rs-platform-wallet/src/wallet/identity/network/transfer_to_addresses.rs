@@ -20,19 +20,6 @@ use super::*;
 impl IdentityWallet {
     /// Transfer credits from an identity to multiple platform
     /// addresses using an externally-supplied signer.
-    ///
-    /// Returns the proof-attested post-transfer `AddressInfos` for the
-    /// recipient addresses alongside the sender's new balance. Prefer the
-    /// composite [`PlatformWallet::transfer_credits_to_addresses_with_external_signer`],
-    /// which feeds the returned `AddressInfos` through
-    /// [`PlatformAddressWallet::reconcile_address_infos`] so recipients
-    /// owned by this wallet see their new balance immediately instead of
-    /// waiting for the next BLAST sync round.
-    ///
-    /// [`PlatformWallet::transfer_credits_to_addresses_with_external_signer`]:
-    /// crate::wallet::PlatformWallet::transfer_credits_to_addresses_with_external_signer
-    /// [`PlatformAddressWallet::reconcile_address_infos`]:
-    /// crate::wallet::PlatformAddressWallet::reconcile_address_infos
     pub async fn transfer_credits_to_addresses_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -55,12 +42,12 @@ impl IdentityWallet {
             )
             .await
             .map_err(|e| {
-                crate::error::promote_identity_insufficient_balance_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to transfer credits to addresses: {}",
-                        e
-                    ))
-                })
+                crate::error::promote_identity_insufficient_balance_or(
+                    e,
+                    PlatformWalletError::identity_failure(
+                        "Failed to transfer credits to addresses",
+                    ),
+                )
             })?;
 
         let proof_height = metadata.height;

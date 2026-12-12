@@ -45,13 +45,6 @@ pub struct ContactInfoKeys {
 }
 
 /// Derive the two `contactInfo` AES keys from the wallet seed.
-///
-/// `root_encryption_key_id` is the identity's registered ENCRYPTION
-/// key id (the document's `rootEncryptionKeyIndex`);
-/// `derivation_index` is the per-document
-/// `derivationEncryptionKeyIndex`. Requires a key-resident wallet;
-/// external-signable wallets have no in-process HD slot and need a
-/// host-side signing hook.
 pub fn derive_contact_info_keys(
     wallet: &Wallet,
     network: Network,
@@ -68,22 +61,16 @@ pub fn derive_contact_info_keys(
 
     let derive_child = |feature: u32| -> Result<Zeroizing<[u8; 32]>, PlatformWalletError> {
         let path = root_path.extend([
-            ChildNumber::from_hardened_idx(feature).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Invalid contactInfo feature index: {e}"
-                ))
-            })?,
-            ChildNumber::from_hardened_idx(derivation_index).map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Invalid contactInfo derivation index: {e}"
-                ))
-            })?,
+            ChildNumber::from_hardened_idx(feature).map_err(
+                PlatformWalletError::identity_failure("Invalid contactInfo feature index"),
+            )?,
+            ChildNumber::from_hardened_idx(derivation_index).map_err(
+                PlatformWalletError::identity_failure("Invalid contactInfo derivation index"),
+            )?,
         ]);
-        let ext = wallet.derive_extended_private_key(&path).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to derive contactInfo key: {e}"
-            ))
-        })?;
+        let ext = wallet.derive_extended_private_key(&path).map_err(
+            PlatformWalletError::identity_failure("Failed to derive contactInfo key"),
+        )?;
         Ok(ext.private_key.to_bytes())
     };
 
@@ -100,9 +87,7 @@ pub struct ContactInfoPrivateData {
     pub alias_name: Option<String>,
     /// Free-form note.
     pub note: Option<String>,
-    /// Whether the contact is hidden (DIP-15 `displayHidden`). This hides an
-    /// established contact; it is not the ignore feature, which is local to
-    /// each device and covers senders who are not contacts.
+    /// Whether the contact is hidden (DIP-15 `displayHidden`).
     pub display_hidden: bool,
     /// Accepted rotated account-references of an established contact (DIP-15
     /// `acceptedAccounts`). Empty until multi-account is populated.
@@ -198,11 +183,6 @@ fn empty_to_none(s: String) -> Option<String> {
 }
 
 /// Encode the `privateData` plaintext in the DIP-15 var-int format.
-///
-/// Pads with trailing zero bytes up to [`MIN_PLAINTEXT_LEN`] so the
-/// AES-256-CBC ciphertext (IV included) reaches the schema's 48-byte floor.
-/// A DIP-15 reader dispatches on `version` and ignores bytes past the final
-/// v0 field, so the padding round-trips invisibly.
 pub fn encode_private_data(data: &ContactInfoPrivateData) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&PRIVATE_DATA_VERSION_V0.to_le_bytes());
@@ -245,10 +225,6 @@ pub fn encode_private_data_bounded(
 }
 
 /// Decode a `privateData` plaintext (inverse of [`encode_private_data`]).
-///
-/// Tolerant per DIP-15 versioning: an unknown **major** version discards the
-/// whole document (`Err`); trailing bytes past the known v0 fields (padding,
-/// or a higher **minor** version's extra fields) are ignored.
 pub fn decode_private_data(bytes: &[u8]) -> Result<ContactInfoPrivateData, PlatformWalletError> {
     let mut r = Reader::new(bytes);
 

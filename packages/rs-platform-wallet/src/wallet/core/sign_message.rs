@@ -16,7 +16,6 @@ use crate::wallet::core::CoreWallet;
 
 const RECOVERY_IDS: [i32; 4] = [0, 1, 2, 3];
 
-/// Whether a funds account can be *signed for* by the local mnemonic.
 pub(crate) fn is_signable_funding_account(managed_type: &ManagedAccountType) -> bool {
     !matches!(
         managed_type,

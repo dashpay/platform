@@ -54,8 +54,7 @@ impl PerAccountPlatformAddressState {
     }
 
     /// Rebuild from persisted state — xpub + known derived addresses
-    /// + known balances from prior syncs. `absent` starts empty
-    /// because it's point-in-time per-pass information.
+    /// + known balances from prior syncs.
     pub fn from_persisted(
         extended_public_key: ExtendedPubKey,
         addresses: BiBTreeMap<AddressIndex, PlatformP2PKHAddress>,
@@ -225,13 +224,6 @@ impl PlatformPaymentAddressProvider {
     /// This constructor preserves the persisted address map and
     /// merges in any newer addresses currently present in the live
     /// managed-account pools.
-    ///
-    /// Returns an error if the persisted state references a wallet
-    /// or platform payment account that isn't in the live wallet
-    /// manager. Those shouldn't drift in practice; if they do, it
-    /// means the wallet store and the persisted BLAST state are out
-    /// of sync and the caller needs to reconcile rather than silently
-    /// continue with stale data.
     pub async fn from_persisted(
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
         per_wallet: BTreeMap<WalletId, PerWalletPlatformAddressState>,
@@ -705,11 +697,6 @@ pub(crate) struct ReconciliationOutcome {
 }
 
 impl PlatformPaymentAddressProvider {
-    /// Resolve a state transition's proof-attested `address_infos` for
-    /// `wallet_id`, apply the freshness guard, and commit the survivors to
-    /// the provider's `found` map (the sync-diff baseline and the seed
-    /// [`current_balances`](AddressProvider::current_balances) hands the
-    /// SDK) so reconciliation and the background sync cannot diverge.
     pub(crate) fn commit_reconciliation(
         &mut self,
         wallet_id: &WalletId,

@@ -18,9 +18,6 @@ pub(crate) enum GuardedDispatch {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
-    /// Age-check AND pin under the wallet-manager READ lock, then dispatch
-    /// immediately after releasing it, keeping the pin until the broadcaster
-    /// returns.
     pub(crate) async fn dispatch_unexpired(
         &self,
         reservation_height: u32,
@@ -129,13 +126,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
 
     /// Broadcast a signed transaction to the network.
     ///
-    /// Transactions can be built and signed with key-wallet's
-    /// [`TransactionBuilder`](key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder)
-    /// before being passed here; this method only broadcasts the
-    /// caller-supplied signed transaction.
-    ///
-    /// Returns the transaction ID on success.
-    ///
     /// This plain form does **not** reconcile the funding account's UTXO
     /// reservation on failure. Prefer
     /// [`broadcast_transaction_releasing_reservation`](Self::broadcast_transaction_releasing_reservation)
@@ -171,9 +161,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         .map_err(Into::into)
     }
 
-    /// Broadcast a raw signed `transaction` for the deferred-payment
-    /// [`SignedPaymentRegistry`](crate::SignedPaymentRegistry), reconciling the
-    /// funding reservation on failure.
     pub(crate) async fn broadcast_payment_releasing_reservation(
         &self,
         accounts: &[key_wallet::account::AccountType],

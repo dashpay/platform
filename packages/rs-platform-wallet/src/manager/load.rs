@@ -649,7 +649,6 @@ pub(super) enum ResendOutcome {
     NotSent,
 }
 
-/// Re-dispatch one unconfirmed send, under the wallet's lifecycle gate.
 pub(super) async fn resend_one(
     wallet_id: &WalletId,
     generation: &Arc<WalletGeneration>,
@@ -690,9 +689,6 @@ pub(super) async fn resend_one(
     ResendOutcome::Dispatched
 }
 
-/// Of the registrations this load published, the ones a rollback may still
-/// take back: those whose map entry is *still the same generation* this call
-/// inserted.
 fn rollback_targets(
     published: &[(WalletId, Arc<WalletGeneration>)],
     current: &BTreeMap<WalletId, Arc<PlatformWallet>>,
@@ -795,7 +791,6 @@ fn clear_restored_outbound_markers(info: &mut PlatformWalletInfo) -> usize {
     cleared
 }
 
-/// Whether every address in `pool` is the one `account` derives at its index.
 fn pool_derives_from(pool: &AddressPool, account: &key_wallet::Account) -> bool {
     #[cfg(test)]
     POOL_VALIDATIONS.with(|count| count.set(count.get() + 1));

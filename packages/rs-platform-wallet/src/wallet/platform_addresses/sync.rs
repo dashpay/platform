@@ -7,7 +7,6 @@ use dash_sdk::platform::address_sync::{
 use key_wallet::PlatformP2PKHAddress;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Compute the `PlatformAddressBalanceEntry` diff for one sync pass.
 pub(crate) fn compute_address_balance_diff(
     before: &BTreeMap<PlatformAddressTag, AddressFunds>,
     found: &BTreeMap<(PlatformAddressTag, PlatformP2PKHAddress), AddressFunds>,

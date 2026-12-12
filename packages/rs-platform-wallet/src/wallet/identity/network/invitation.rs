@@ -52,7 +52,6 @@ impl std::fmt::Debug for Invitation {
     }
 }
 
-/// Extract the u32 funding index from an invitation funding path's tail.
 fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
     match path.as_ref().last().copied() {
         Some(ChildNumber::Hardened { index }) | Some(ChildNumber::Normal { index }) => Some(index),
@@ -61,8 +60,6 @@ fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
 }
 
 impl IdentityWallet {
-    /// Record the inviter-side row of a voucher that is already funded, and
-    /// answer `Ok` only once it is on disk.
     fn record_funded_invitation(&self, entry: InvitationEntry) -> Result<(), PlatformWalletError> {
         let mut inv_cs = InvitationChangeSet::default();
         inv_cs.invitations.insert(entry.out_point, entry);
@@ -87,17 +84,6 @@ impl IdentityWallet {
 
     /// Create a DashPay invitation: fund a one-time asset-lock voucher at the
     /// DIP-13 invitation path and return a shareable `dashpay://invite` link.
-    ///
-    /// `expiry_unix` is an advisory bound; the caller (FFI) is responsible for
-    /// clamping it to `now + MAX_INVITATION_TTL`. `inviter` is `Some` only when
-    /// the inviter opted in to the contact-bootstrap ("send a request back").
-    ///
-    /// Requires every bit in [`PersistenceCapabilities::INVITATION_CREATION`]:
-    /// atomic changesets, invitation writes, account-address-pool writes, and
-    /// wallet restore. The exported voucher key is derived from the persisted
-    /// funding index, so a backend missing any one of those contracts could
-    /// re-export the same bearer key after a restart. An incomplete backend is
-    /// refused before any funds move.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_invitation<AS, CP>(
         &self,
@@ -201,9 +187,6 @@ impl IdentityWallet {
     }
 
     /// The identity id this invitation WOULD create, without claiming it.
-    /// Forwards to [`dash_sdk::Sdk::invitation_prospective_identity_id`]; see
-    /// there for the one-way caveat (an identity at the id proves a claim, its
-    /// absence does not prove the voucher is unspent).
     pub async fn invitation_prospective_identity_id(
         &self,
         invitation: &ParsedInvitation,

@@ -31,7 +31,6 @@ use crate::wallet::platform_wallet::PlatformWalletInfo;
 
 type SpvClient = DashSpvClient<WalletManager<PlatformWalletInfo>, PeerNetworkManager>;
 
-/// Build the masternode-engine lookup key from a proof-supplied quorum hash.
 fn quorum_lookup_key(display_order: [u8; 32]) -> QuorumHash {
     let mut internal_order = display_order;
     internal_order.reverse();
@@ -105,8 +104,6 @@ pub struct SpvRuntime {
     readiness_changed: Arc<Notify>,
 }
 
-/// Classify a failure from the SPV acceptance-check path
-/// ([`SpvRuntime::broadcast_transaction_and_wait`]).
 fn classify_spv_send_error(error: dash_spv::error::SpvError) -> BroadcastError {
     use dash_spv::error::{NetworkError, SpvError};
 
@@ -180,14 +177,6 @@ impl SpvRuntime {
     /// Start SPV sync and publish its run loop as one operation under the
     /// shutdown lock.
     ///
-    /// [`start`](Self::start) followed by [`spawn_run_loop`](Self::spawn_run_loop)
-    /// releases that lock between the two, so a concurrent [`stop`](Self::stop)
-    /// can take the freshly built client out in between; the run loop spawned
-    /// afterwards then fails at once and sits unjoined in the task slot, and
-    /// every later start reports `ShutdownIncomplete` until another stop joins
-    /// it. Here a stop issued during the start waits for the published run
-    /// loop and tears it down with the client.
-    ///
     /// The owner is checked twice. First right after the lock is taken,
     /// before the store is opened: an owner whose teardown ran ahead of this
     /// start ([`release_owner`](Self::release_owner), then a stop that found
@@ -205,9 +194,6 @@ impl SpvRuntime {
     /// lock and `Ok(false)` is returned, so no run loop ever runs for an
     /// unowned client. A stop that does not complete is logged, not returned:
     /// the caller has no owner left to retry it through.
-    ///
-    /// Like [`start`](Self::start), it refuses a `config` for another network
-    /// than the wallet manager's before any of this.
     pub async fn start_and_spawn<F>(
         self: &Arc<Self>,
         config: ClientConfig,
@@ -318,8 +304,6 @@ impl SpvRuntime {
         self.ensure_joined(&shutdown)
     }
 
-    /// Check that nothing is left to join. Takes the locked `shutdown` state:
-    /// `task` only changes under that lock, so the answer cannot go stale.
     fn ensure_joined(&self, shutdown: &Shutdown) -> Result<(), PlatformWalletError> {
         match shutdown {
             Shutdown::Idle => {}
@@ -355,10 +339,6 @@ impl SpvRuntime {
     /// Whether sync is running and dash-spv's current progress reports both
     /// header and masternode-list synchronization complete, with the newest
     /// masternode list at the header tip or just behind it.
-    ///
-    /// A failed sync keeps its last progress, and masternode sync stays
-    /// `Synced` when later list updates fail, so "synced" alone would vouch
-    /// for a masternode list that no longer follows the chain.
     pub async fn is_ready(&self) -> bool {
         if !self.is_running() {
             return false;
@@ -421,8 +401,6 @@ impl SpvRuntime {
         .is_ok()
     }
 
-    /// Broadcast a transaction through SPV peers and wait for dash-spv's
-    /// network-acceptance verdict.
     pub(crate) async fn broadcast_transaction_and_wait(
         &self,
         tx: &Transaction,
@@ -441,20 +419,6 @@ impl SpvRuntime {
 
     /// Look up the public key of a quorum dash-spv verified, for Platform
     /// proof verification.
-    ///
-    /// Only a [`LLMQEntryVerificationStatus::Verified`] quorum's key is
-    /// returned. A quorum dash-spv holds but has not verified (`Unknown`,
-    /// `Skipped`) fails with [`PlatformWalletError::QuorumNotVerified`]; that
-    /// is usually transient, for example a freshly mined quorum whose
-    /// work-block list has not arrived yet. A quorum dash-spv does not hold,
-    /// or found `Invalid`, fails with [`PlatformWalletError::SpvError`], and a
-    /// `quorum_type` that names no LLMQ type with
-    /// [`PlatformWalletError::InvalidParameter`].
-    /// [`PlatformWalletError::quorum_lookup_context_error`] maps each to the
-    /// SDK error class a context provider reports.
-    ///
-    /// A caller that accepts unverified keys uses
-    /// [`Self::get_quorum_public_key_with_status`].
     pub async fn get_quorum_public_key(
         &self,
         quorum_type: u32,
@@ -488,10 +452,6 @@ impl SpvRuntime {
     /// other status is a key dash-spv holds but has not verified, which must
     /// not verify Platform proofs; [`Self::get_quorum_public_key`] enforces
     /// that.
-    ///
-    /// A `quorum_type` that names no LLMQ type, any value above 255
-    /// included, fails with [`PlatformWalletError::InvalidParameter`]
-    /// rather than aliasing another quorum type.
     pub async fn get_quorum_public_key_with_status(
         &self,
         quorum_type: u32,
@@ -657,9 +617,6 @@ impl SpvRuntime {
     /// The peers the SPV client is currently connected to, each classified
     /// against the masternode list (Evonode / Masternode / Normal, or
     /// Unknown while the masternode list hasn't synced yet).
-    ///
-    /// Returns an empty vec when the client isn't running or no peers are
-    /// connected.
     pub async fn connected_peers(&self) -> Vec<SpvPeerInfo> {
         let client_guard = self.client.read().await;
         let Some(client) = client_guard.as_ref() else {
@@ -734,9 +691,7 @@ impl SpvRuntime {
     }
 
     /// Snapshot of the current-tip deterministic masternode list as typed
-    /// summaries. `None` when the list isn't available (SPV client not
-    /// running, engine not initialized, or masternode sync not complete).
-    /// Reads an owned snapshot through the client's public query API.
+    /// summaries.
     pub async fn masternode_list_summaries(&self) -> Option<Vec<MasternodeListSummary>> {
         let list = {
             let client_guard = self.client.read().await;
@@ -779,10 +734,6 @@ impl SpvRuntime {
 
     /// Read the unix-seconds block time of the SPV header storage's
     /// current tip.
-    ///
-    /// Returns `None` if the SPV client isn't running, no headers
-    /// have been stored yet, or the tip header isn't readable for
-    /// any reason.
     pub async fn tip_block_time(&self) -> Option<u32> {
         let client_guard = self.client.read().await;
         let tip = client_guard.as_ref()?.tip_header().await?;
@@ -807,10 +758,6 @@ impl SpvRuntime {
     }
 
     /// Clear all persisted SPV storage (headers, filters, state).
-    ///
-    /// A running client is stopped first, as by [`Self::stop`], and stays
-    /// stopped: start SPV again to resync. Nothing is cleared unless that
-    /// stop completes.
     pub async fn clear_storage(&self) -> Result<(), PlatformWalletError> {
         self.clear_storage_with(|client| async move { client.stop().await })
             .await

@@ -56,9 +56,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// [`Self::provider_masternode_txs_blocking`]), resolve each record's
     /// status against the current DML snapshot (`None` ⇒ `Unknown`, so a
     /// persister keeps its prior value), and resolve operator / platform
-    /// key ownership by derive-and-compare. Owner / voting ownership is
-    /// NOT resolved here — those keys are on-chain addresses and hosts
-    /// join them against their persisted address rows.
+    /// key ownership by derive-and-compare.
     ///
     /// Returns `None` when the wallet isn't loaded. Blocking (reads the
     /// wallet-manager, SPV client and engine locks via `blocking_read`) —
@@ -98,7 +96,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
     /// proTxHash (wire) ⇒ wallet id for every loaded wallet's masternodes —
     /// the "already in wallet" index the locator marks matches with.
-    /// Blocking (see [`Self::wallet_masternodes_blocking`]).
     pub fn wallet_masternode_index_blocking(
         &self,
     ) -> std::collections::HashMap<[u8; 32], WalletId> {
@@ -115,7 +112,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
     /// Snapshot everything a locate needs (SPV, SDK, network, the wallets'
     /// own masternodes) into a `Send + Sync` [`MasternodeLocator`] that can
-    /// run on a worker without holding the manager. Blocking.
+    /// run on a worker without holding the manager.
     pub fn masternode_locator_blocking(&self) -> MasternodeLocator {
         MasternodeLocator {
             spv: self.spv_arc(),
@@ -130,8 +127,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// summary (voting / operator / platform node) merged with the owning
     /// wallet's record (owner / payout) when it is one of a loaded wallet's
     /// masternodes, and with the tracked-registry snapshot (owner / payout
-    /// from Platform, registration keys) when it is tracked. `None` when
-    /// nobody knows it. Blocking.
+    /// from Platform, registration keys) when it is tracked.
     pub fn masternode_key_reference_blocking(
         &self,
         pro_tx_hash: &[u8; 32],

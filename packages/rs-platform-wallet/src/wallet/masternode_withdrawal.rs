@@ -53,10 +53,7 @@ pub enum MasternodeWithdrawalKey {
 }
 
 /// Which masternode-withdrawal signing keys this wallet holds, plus the
-/// node's registered payout address. Produced by
-/// [`PlatformWallet::masternode_withdrawal_keys`]; consumed by the UI (to
-/// decide whether the destination is editable) and by
-/// [`PlatformWallet::masternode_withdraw`] (to derive-sign).
+/// node's registered payout address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MasternodeWithdrawalKeys {
     /// `Some((index, path))` when the masternode's owner key is one of this
@@ -68,7 +65,7 @@ pub struct MasternodeWithdrawalKeys {
     pub transfer_key: Option<DerivationPath>,
     /// The registered payout address (base58 for this wallet's network),
     /// or `None` when the node has no payout script on record or it isn't
-    /// encodable as an address. Owner-key withdrawals always pay here.
+    /// encodable as an address.
     pub payout_address: Option<String>,
     /// hash160 of the registered payout script's pubkey when it is P2PKH
     /// (the `TRANSFER` identity key's data); `None` for P2SH / unknown.
@@ -112,10 +109,7 @@ const PROVIDER_KEY_WINDOW: u32 = 20;
 impl PlatformWallet {
     /// Which masternode-withdrawal keys this wallet holds for the node
     /// described by `owner_key_hash` / `payout_script`, plus its payout
-    /// address. Seedless: the owner key is found by deriving the
-    /// `ProviderOwnerKeys` public keys from the account xpub and comparing
-    /// hash160s; the transfer key by looking the payout address up in the
-    /// funding accounts' address pools.
+    /// address.
     ///
     /// `owner_key_index_hint` is a durable index the caller already knows
     /// for this owner key (the persisted ownership row, or the host's own
@@ -398,9 +392,10 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
     };
 
     let definitive = |e: dash_sdk::Error| {
-        crate::error::preserve_signer_key_unavailable_or(e, |e| {
-            PlatformWalletError::InvalidIdentityData(format!("masternode withdrawal failed: {e}"))
-        })
+        crate::error::preserve_signer_key_unavailable_or(
+            e,
+            PlatformWalletError::identity_failure("masternode withdrawal failed"),
+        )
     };
 
     let nonce = sdk
@@ -441,10 +436,6 @@ async fn broadcast_masternode_withdrawal(
     .await
 }
 
-/// What a signed masternode withdrawal's broadcast (`delivery`) and result
-/// wait (`wait`, run only when a dispatch may have reached a node) came to:
-/// the identity's proved remaining balance, or the error the withdrawal
-/// reports.
 async fn settle_masternode_withdrawal<W, Fut>(
     identity_id: Identifier,
     amount_credits: u64,
@@ -494,11 +485,7 @@ where
 
 /// A [`CoreSigner`] over ONE raw secp256k1 secret, path-agnostic — the
 /// tracked-masternode withdrawal signer, where the key was supplied by the
-/// host (keychain / Keystore) instead of derived from a wallet seed. Every
-/// `sign_ecdsa` call answers with this key regardless of the requested
-/// path; [`DerivedKeyIdentitySigner`] then re-checks the produced public
-/// key against the masternode identity key's hash160, so a wrong key still
-/// cannot produce a broadcastable signature.
+/// host (keychain / Keystore) instead of derived from a wallet seed.
 pub struct RawSecretCoreSigner {
     secret: EcdsaSecretKey,
 }

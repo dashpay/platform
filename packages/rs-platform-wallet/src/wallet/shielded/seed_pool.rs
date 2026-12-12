@@ -29,8 +29,7 @@ pub struct SeedPoolProgress {
     /// 0-based index of the batch about to run / just completed.
     pub batch_index: u64,
     /// Estimated total number of batches needed to reach `target` from
-    /// the count observed when the operation started. An estimate only —
-    /// concurrent activity on the pool can shift the real count.
+    /// the count observed when the operation started.
     pub batches_total_estimate: u64,
     /// Pool note count observed at this checkpoint.
     pub pool_notes_now: u64,

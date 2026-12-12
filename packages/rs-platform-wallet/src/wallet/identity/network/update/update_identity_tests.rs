@@ -1,6 +1,7 @@
 use super::super::signing_key::tests::{wallet_with_signing_keys_on, CapturingStore};
 use super::*;
 use crate::changeset::PlatformWalletPersistence;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::noop_persistence;
 use crate::wallet::persister::NoPlatformPersistence;
 use crate::PlatformWallet;
@@ -12,8 +13,7 @@ use std::sync::Arc;
 
 async fn cached_identity(wallet: &IdentityWallet, identity_id: &Identifier) -> Identity {
     let wm = wallet.core.wallet_manager.read().await;
-    wm.get_wallet_info(&wallet.core.wallet_id)
-        .unwrap()
+    wm.info(&wallet.core.wallet_id)
         .identity_manager
         .identity(identity_id)
         .unwrap()
@@ -34,8 +34,7 @@ async fn wallet_at_revision_on<P: PlatformWalletPersistence + 'static>(
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.core.wallet_manager.write().await;
         let managed = wm
-            .get_wallet_info_mut(&identity_wallet.core.wallet_id)
-            .unwrap()
+            .info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap();
@@ -96,11 +95,8 @@ async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
         let wallet = wallet.identity();
         {
             let mut wm = wallet.core.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet.core.wallet_id)
-                .unwrap()
-                .identity_manager
-                .managed_identity_mut(&identity_id)
-                .unwrap()
+            wm.info_mut(&wallet.core.wallet_id)
+                .managed_mut(&identity_id)
                 .identity
                 .add_public_key(added.clone());
         }
@@ -127,11 +123,8 @@ async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead()
     disabled.set_disabled_at(1);
     {
         let mut wm = wallet.core.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&wallet.core.wallet_id)
-            .unwrap()
-            .identity_manager
-            .managed_identity_mut(&identity_id)
-            .unwrap()
+        wm.info_mut(&wallet.core.wallet_id)
+            .managed_mut(&identity_id)
             .identity
             .add_public_key(disabled.clone());
     }
@@ -175,11 +168,8 @@ async fn should_store_a_disable_the_cache_already_holds_when_the_confirmation_co
     {
         let mut wm = wallet.core.wallet_manager.write().await;
         let managed = wm
-            .get_wallet_info_mut(&wallet.core.wallet_id)
-            .unwrap()
-            .identity_manager
-            .managed_identity_mut(&identity_id)
-            .unwrap();
+            .info_mut(&wallet.core.wallet_id)
+            .managed_mut(&identity_id);
         let mut key = managed.identity.public_keys()[&1].clone();
         key.set_disabled_at(7);
         managed.identity.add_public_key(key);

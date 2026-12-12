@@ -28,9 +28,7 @@ pub struct ClientStartState {
     /// bucketed by account index).
     pub wallets: BTreeMap<WalletId, ClientWalletStartState>,
     /// Restored shielded sub-wallet state — per-`SubwalletId`
-    /// notes + sync watermarks. Consumed at `bind_shielded` time
-    /// to rehydrate the in-memory `SubwalletState` so spending /
-    /// balance reads work without re-decrypting the chain.
+    /// notes + sync watermarks.
     #[cfg(feature = "shielded")]
     pub shielded: ShieldedSyncStartState,
     /// The private contact request scan state records

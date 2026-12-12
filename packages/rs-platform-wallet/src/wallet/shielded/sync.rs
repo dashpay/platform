@@ -44,11 +44,7 @@ pub struct SyncNotesResult {
     pub new_notes_per_account: BTreeMap<u32, usize>,
     /// Number of **new** positions scanned this pass — i.e.
     /// commitments at positions `>= already_have` that the SDK
-    /// returned. Re-scanned positions (the partial-chunk
-    /// re-fetch that Platform's chunked sync semantics force on
-    /// every pass while the buffer chunk is mutable) are
-    /// excluded so the cumulative counter the host displays
-    /// reflects "new work seen", not wire-level fetch volume.
+    /// returned.
     pub total_scanned: u64,
 }
 
@@ -70,12 +66,7 @@ pub struct ShieldedSyncSummary {
     pub balances: BTreeMap<u32, u64>,
     /// True when the pass was short-circuited by the
     /// caught-up cooldown (see [`super::CAUGHT_UP_COOLDOWN`]) —
-    /// no SDK fetch, no trial-decrypt, no nullifier scan. The
-    /// `balances` field is still populated from local state so
-    /// hosts can keep balance displays current, but counters /
-    /// last-sync timestamps should treat this as a no-op
-    /// distinct from a genuine "ran and found nothing" pass.
-    /// `false` for any pass that actually walked Platform.
+    /// no SDK fetch, no trial-decrypt, no nullifier scan.
     pub is_cooldown_skip: bool,
 }
 
@@ -119,34 +110,17 @@ fn checked_balance_sum<'a>(
 }
 
 /// Result of a multi-subwallet note-sync pass.
-///
-/// Produced by [`sync_notes_across`] and consumed by the
-/// coordinator's [`NetworkShieldedCoordinator::sync`] flow.
-///
-/// `total_scanned` is a property of the **network fetch**, not of
-/// any individual subwallet — every subwallet on the network
-/// sees the same set of new positions in the same order, so
-/// surfacing per-subwallet `total_scanned` would just duplicate
-/// the same number `N` times.
-///
-/// [`NetworkShieldedCoordinator::sync`]:
-///     super::coordinator::NetworkShieldedCoordinator::sync
 #[derive(Debug, Clone, Default)]
 pub struct MultiSyncNotesResult {
     /// Per-subwallet count of new notes discovered in this pass.
     pub per_subwallet_new_notes: BTreeMap<SubwalletId, usize>,
     /// Per-subwallet count of notes newly detected as spent in this
     /// pass via scan-based nullifier matching (each scanned action's
-    /// `nullifier` replayed against the per-subwallet store). Replaces
-    /// the count the removed dedicated nullifier-sync pass produced.
+    /// `nullifier` replayed against the per-subwallet store).
     pub per_subwallet_newly_spent: BTreeMap<SubwalletId, usize>,
     /// Wire-level scan volume this pass — encrypted notes pulled from
     /// Platform (decrypted + skipped), computed as `(aligned_start +
-    /// total_notes_scanned).saturating_sub(already_have)`. This is the
-    /// host-visible "Scanned" counter and is deliberately NOT the count
-    /// of newly-appended tree positions (the tree_size append gate makes
-    /// the two diverge on re-fetch). See
-    /// [`SyncNotesResult::total_scanned`] for the rationale.
+    /// total_notes_scanned).saturating_sub(already_have)`.
     pub total_scanned: u64,
     /// Accumulated persistence changeset spanning every touched
     /// subwallet. The caller decides whether to queue it on the
@@ -155,11 +129,7 @@ pub struct MultiSyncNotesResult {
     /// The highest proved height this pass's scan covers: every action
     /// appended at or below it, and so every nullifier spent there, was
     /// scanned, by this pass or an earlier one, and replayed against the
-    /// notes. It is the height of a batch in the run scanned without a gap
-    /// from the pass's start whose proof, and every proof read before it,
-    /// shows the commitment tree ending within that run (the batch's
-    /// `total_count` is the highest seen). `None` when no batch shows that:
-    /// a proof of a longer tree than the run reached.
+    /// notes.
     pub covered_height: Option<u64>,
 }
 
@@ -208,9 +178,6 @@ impl MultiSyncNotesResult {
     }
 }
 
-/// Single-fetch, multi-IVK trial-decrypt across an arbitrary set
-/// of registered subwallets — the Phase 2b primitive that
-/// collapses N per-wallet SDK calls into one.
 pub(super) async fn sync_notes_across<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -302,13 +269,13 @@ where
         for (id, _) in subwallets {
             let idx = store
                 .last_synced_note_index(*id)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                .map_err(PlatformWalletError::shielded_store)?;
             watermarks.insert(*id, idx);
             min_idx = Some(min_idx.map_or(idx, |m| m.min(idx)));
         }
         let tree_size = store
             .tree_size()
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         (watermarks, min_idx.unwrap_or(0), tree_size)
     };
     let aligned_start = (already_have / CHUNK_SIZE) * CHUNK_SIZE;
@@ -510,7 +477,7 @@ where
     if appended > 0 {
         let new_tree_size = store
             .tree_size()
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         let checkpoint_id: u32 = new_tree_size.try_into().map_err(|_| {
             PlatformWalletError::ShieldedTreeUpdateFailed(format!(
                 "commitment tree size {new_tree_size} exceeds u32 checkpoint-id range"
@@ -545,7 +512,7 @@ where
     if let (Some(height), false) = (highest_batch_height, scanned_nullifiers.is_empty()) {
         store
             .note_spend_scan_height(height)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
     }
 
     let mut per_subwallet_new_notes: BTreeMap<SubwalletId, usize> = BTreeMap::new();
@@ -580,7 +547,7 @@ where
             };
             store
                 .save_note(*id, &shielded_note)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                .map_err(PlatformWalletError::shielded_store)?;
             changeset.record_note(*id, shielded_note);
             *per_subwallet_new_notes.entry(*id).or_default() += 1;
         }
@@ -598,7 +565,7 @@ where
             };
             let newly = store
                 .record_outgoing_note(*id, &outgoing_note)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+                .map_err(PlatformWalletError::shielded_store)?;
             if newly {
                 debug!(
                     wallet_id = %hex::encode(id.wallet_id),
@@ -625,7 +592,7 @@ where
         &scanned_nullifiers,
         &mut changeset,
     )
-    .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+    .map_err(PlatformWalletError::shielded_store)?;
 
     fail_spends_spent_elsewhere(
         &mut *store,
@@ -640,7 +607,7 @@ where
         let advanced = prior.max(new_index);
         store
             .set_last_synced_note_index(*id, advanced)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         changeset.record_synced_index(*id, advanced);
     }
     drop(store);
@@ -660,9 +627,6 @@ where
     }))
 }
 
-/// Scan-based spend detection: replay the set of nullifiers seen on
-/// scanned actions against each subwallet's note store, marking any
-/// owned note whose nullifier appears as spent.
 fn apply_scanned_nullifier_spends<S: ShieldedStore>(
     store: &mut S,
     subwallet_ids: &[SubwalletId],
@@ -862,7 +826,7 @@ pub(crate) async fn balances_across<S: ShieldedStore>(
     for (id, _) in subwallets {
         let balance = store
             .spendable_balance(*id)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         out.insert(*id, balance);
     }
     Ok(out)
@@ -889,7 +853,6 @@ struct RecoveredOutgoing {
 #[allow(dead_code)]
 fn _unused_payment_address(_pa: PaymentAddress) {}
 
-/// Serialize an Orchard note to bytes for storage.
 pub(super) fn serialize_note(note: &grovedb_commitment_tree::Note) -> Vec<u8> {
     let mut data = Vec::with_capacity(115);
     data.extend_from_slice(&note.recipient().to_raw_address_bytes());

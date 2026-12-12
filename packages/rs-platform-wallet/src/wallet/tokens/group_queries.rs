@@ -25,10 +25,7 @@ pub struct GroupActionEntry {
 }
 
 /// Co-sign-relevant parameters extracted from each `TokenEvent`
-/// variant. Only the fields a co-signer needs to replay the
-/// proposal — encrypted-note blobs are dropped because Platform
-/// validates the signature against the proposal's already-stored
-/// payload, not against re-supplied notes.
+/// variant.
 #[derive(Debug, Clone)]
 pub enum GroupActionParams {
     Mint {
@@ -192,9 +189,7 @@ pub async fn pending_group_actions_external(
 }
 
 /// Fetch the signers (identity id + power) currently signed onto
-/// `action_id` on `(contract_id, group_position)`. Status mirrors
-/// the [`pending_group_actions_external`] filter — Platform only
-/// indexes signers under one status at a time.
+/// `action_id` on `(contract_id, group_position)`.
 pub async fn group_action_signers_external(
     sdk: &dash_sdk::Sdk,
     contract_id: Identifier,

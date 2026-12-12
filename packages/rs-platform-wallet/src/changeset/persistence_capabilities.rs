@@ -24,8 +24,7 @@ impl PersistenceCapabilities {
     /// Invitation records can be persisted.
     pub const INVITATIONS: Self = Self(1 << 1);
     /// Asset-lock funding indices and their owning account/address-pool state
-    /// can be persisted. Restart hydration is the separate `WALLET_RESTORE`
-    /// contract and operation composites require it where needed.
+    /// can be persisted.
     pub const ASSET_LOCK_FUNDING_INDICES: Self = Self(1 << 2);
     /// Source-compatible alias for the original capability name.
     pub const ACCOUNT_ADDRESS_POOLS: Self = Self::ASSET_LOCK_FUNDING_INDICES;
@@ -50,7 +49,6 @@ impl PersistenceCapabilities {
     /// across restarts
     /// ([`persist_tracked_masternodes`](super::PlatformWalletPersistence::persist_tracked_masternodes)
     /// / [`load_tracked_masternodes`](super::PlatformWalletPersistence::load_tracked_masternodes)).
-    /// Without this bit, tracking is session-scoped.
     pub const TRACKED_MASTERNODES: Self = Self(1 << 10);
     /// A stored `CoreChangeSet` whose `sweeps` are non-empty is durably
     /// applied batch by batch and in order: each swept transaction and its
@@ -121,9 +119,7 @@ impl PersistenceCapabilities {
     /// are stored, and loading restores them onto each `ManagedIdentity`
     /// (`ManagedIdentity::apply_private_contact_requests_position`,
     /// `ManagedIdentity::apply_private_shielded_address`), so a relaunch
-    /// reads the store from where it stopped. Without this bit nothing of
-    /// it is written, a restored value is dropped, and each launch reads the
-    /// store from its start.
+    /// reads the store from where it stopped.
     ///
     /// Honoured only together with [`Self::ATOMIC_CHANGESETS`]
     /// ([`Self::PRIVATE_CONTACT_SCAN_STATE_RESTART`]): the scan state is written

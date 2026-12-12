@@ -63,8 +63,7 @@ impl ContactRequestValidation {
     }
 
     /// Add an ABSENT-KEY error: the referenced key id does not exist on the
-    /// identity *today*. Sets `is_valid = false` but NOT `hard_error`, because
-    /// identities gain keys — see [`is_permanent`](Self::is_permanent).
+    /// identity *today*.
     pub fn add_absent_key_error(&mut self, error: String) {
         self.errors.push(error);
         self.is_valid = false;
@@ -95,16 +94,6 @@ impl ContactRequestValidation {
 
     /// Whether this failure can never resolve on its own — the only kind that
     /// may permanently break a contact's payment channel.
-    ///
-    /// The distinction is not "did validation fail" but "can the world change
-    /// such that it stops failing". A `contactRequest` clears consensus without
-    /// consensus checking anything about the keys it names, so a document can
-    /// reference a key id our identity does not have *yet*: identities gain
-    /// keys (that is what the DashPay enablement flow does, and what
-    /// dashwallet-ios#981 exists to notice when it happened on another device).
-    /// Recording that as permanent turns a temporary gap into a relationship
-    /// the user cannot repair — only a fresh request from the CONTACT clears
-    /// the flag.
     pub fn is_permanent(&self) -> bool {
         self.hard_error
     }

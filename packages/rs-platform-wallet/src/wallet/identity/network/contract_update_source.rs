@@ -44,12 +44,6 @@ const SECTION_NAMES: [&str; 8] = [
 /// `$formatVersion`, `schemaDefs`, ...) is ignored, so an exported contract
 /// splits as is. A `null` description or config is the same as none.
 ///
-/// An object whose members all look like document type schemas (an object
-/// with `properties`, or with `type` equal to `object`) is read as a bare
-/// document schemas map first: a document type may be named `documents`,
-/// `description` or `groups`, and reading such a name as a section would
-/// unwrap or refuse it.
-///
 /// Every supplied section is returned as given, whatever it holds: a
 /// malformed section reaches the update and is refused there, never dropped
 /// here.

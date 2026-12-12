@@ -60,9 +60,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .await
     }
 
-    /// Set price with an external signer. Contract fetched internally.
-    /// `price_per_token == 0` clears the schedule (disables direct
-    /// purchase); any other value lifts to `SinglePrice`.
+    /// Set price with an external signer.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_set_price_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,

@@ -8,8 +8,7 @@ use tokio::sync::Notify;
 use crate::events::PlatformEventHandler;
 
 /// Wakes `AssetLockManager::wait_for_proof` / `wait_for_chain_lock`
-/// when a lock event arrives from SPV. Registered as one of the handlers
-/// in [`PlatformEventManager`](crate::events::PlatformEventManager).
+/// when a lock event arrives from SPV.
 pub struct LockNotifyHandler {
     notify: Arc<Notify>,
 }

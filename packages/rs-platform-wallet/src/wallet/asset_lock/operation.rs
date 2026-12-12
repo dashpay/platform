@@ -88,9 +88,6 @@ impl AssetLockOperationContext {
 }
 
 /// Keeps a queued or running drain visible until its invocation finishes.
-/// Dropping the last registration releases a pre-build operation, including
-/// on cancellation or an early error. Once an outpoint may be durable, its
-/// context remains registered until durable recovery establishes its outcome.
 #[must_use = "hold the registration until the drain worker and outcome snapshot finish"]
 #[derive(Debug)]
 pub struct AssetLockOperationRegistration {
@@ -153,7 +150,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Durable BEFORE visible: a failed store or flush leaves the live row and
     /// the context Pending, and the next resume re-derives completion from
     /// Platform's verdict. Idempotent on an already completed row.
-    #[cfg(any(feature = "shielded", test))]
+    #[cfg(feature = "shielded")]
     pub(crate) async fn complete_wallet_drain(
         &self,
         out_point: OutPoint,
@@ -251,9 +248,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         ignore_context: Option<&Arc<AssetLockOperationContext>>,
     ) -> Result<AssetLockOperationSnapshot, PlatformWalletError> {
         self.require_wallet_drain_persistence()?;
-        let persisted = self.persister.load().map_err(|error| {
-            PlatformWalletError::Persistence(format!("cannot read drain operation: {error}"))
-        })?;
+        let persisted = self
+            .persister
+            .load()
+            .map_err(PlatformWalletError::persistence_failure(
+                "cannot read drain operation",
+            ))?;
         let persisted_wallet = persisted.wallets.get(&self.core.wallet_id).ok_or_else(|| {
             PlatformWalletError::Persistence(
                 "cannot read drain operation: wallet missing from durable snapshot".into(),
@@ -350,9 +350,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 return Ok(());
             }
         }
-        let persisted = self.persister.load().map_err(|error| {
-            PlatformWalletError::Persistence(format!("cannot restore checkpointed drain: {error}"))
-        })?;
+        let persisted = self
+            .persister
+            .load()
+            .map_err(PlatformWalletError::persistence_failure(
+                "cannot restore checkpointed drain",
+            ))?;
         let wallet = persisted.wallets.get(&self.core.wallet_id).ok_or_else(|| {
             PlatformWalletError::Persistence(
                 "cannot restore checkpointed drain: wallet missing from durable snapshot".into(),
@@ -453,9 +456,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .into(),
             ));
         }
-        let persisted = self.persister.load().map_err(|error| {
-            PlatformWalletError::Persistence(format!("cannot read pending drains: {error}"))
-        })?;
+        let persisted = self
+            .persister
+            .load()
+            .map_err(PlatformWalletError::persistence_failure(
+                "cannot read pending drains",
+            ))?;
         let persisted_wallet = persisted.wallets.get(&self.core.wallet_id).ok_or_else(|| {
             PlatformWalletError::Persistence(
                 "cannot read pending drains: wallet missing from durable snapshot".into(),

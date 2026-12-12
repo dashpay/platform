@@ -406,8 +406,6 @@ pub(super) enum RecipientOwnership {
     ExternalExplicitOutputs,
 }
 
-/// Derive the fee strategy for an `AddressFundingFromAssetLock`
-/// transition from the recipient map itself.
 fn remainder_fee_strategy(
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
 ) -> Result<AddressFundsFeeStrategy, PlatformWalletError> {

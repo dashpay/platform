@@ -76,8 +76,6 @@ pub(crate) async fn broadcast_releasing_on_rejection<B: TransactionBroadcaster +
     }
 }
 
-/// Release the funding accounts' UTXO reservations for `tx` after its
-/// broadcast came back [`BroadcastError::Rejected`].
 pub(crate) async fn release_reservation_after_rejected_broadcast(
     wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
     wallet_id: &WalletId,

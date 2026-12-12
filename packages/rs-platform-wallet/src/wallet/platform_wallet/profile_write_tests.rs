@@ -1,6 +1,7 @@
 use super::*;
 #[cfg(feature = "shielded")]
-use crate::wallet::shielded::OrchardKeySet;
+use crate::test_support::fixtures;
+use std::assert_matches;
 
 use crate::test_support::NoopTestEventHandler as NoopEvents;
 use crate::wallet::persister::NoPlatformPersistence;
@@ -67,7 +68,7 @@ async fn should_reject_shielded_profile_addresses_without_shielded_support() {
             false,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::InvalidIdentityData(message))
             if message.contains("requires shielded support"));
@@ -78,8 +79,7 @@ async fn should_reject_shielded_profile_addresses_without_shielded_support() {
 async fn should_refuse_a_shielded_profile_address_before_shielded_is_bound() {
     let manager = manager();
     let wallet = testnet_wallet(&manager).await;
-    let own = OrchardKeySet::from_seed(&[42; 64], Network::Testnet, 0)
-        .unwrap()
+    let own = fixtures::orchard_keys(&[42; 64], 0)
         .default_address
         .to_raw_address_bytes();
     for create in [true, false] {
@@ -94,7 +94,7 @@ async fn should_refuse_a_shielded_profile_address_before_shielded_is_bound() {
                 create,
             )
             .await;
-        std::assert_matches!(result, Err(PlatformWalletError::ShieldedNotBound));
+        assert_matches!(result, Err(PlatformWalletError::ShieldedNotBound));
     }
 }
 
@@ -102,7 +102,7 @@ async fn should_refuse_a_shielded_profile_address_before_shielded_is_bound() {
 async fn should_refuse_a_profile_write_from_a_removed_or_replaced_wallet() {
     async fn assert_profile_write_refused(wallet: &PlatformWallet) {
         for create in [true, false] {
-            std::assert_matches!(
+            assert_matches!(
                 wallet
                     .write_dashpay_profile(
                         &Identifier::default(),

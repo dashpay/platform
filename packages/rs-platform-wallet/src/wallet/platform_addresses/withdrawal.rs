@@ -45,12 +45,10 @@ use dash_sdk::query_types::AddressInfo;
 pub struct WithdrawalPlan {
     /// The adjusted **withdraw-amount** map: each chosen input address mapped
     /// to the amount to withdraw from it (the fee-source input's amount is
-    /// already reduced by `estimated_fee` so the chain has fee headroom). This
-    /// is what `withdraw(...)` hands to the SDK as the explicit input set.
+    /// already reduced by `estimated_fee` so the chain has fee headroom).
     pub inputs: BTreeMap<PlatformAddress, Credits>,
     /// The fee strategy targeting the fee-source (largest-balance) input by
-    /// its BTreeMap index. The AUTO path owns this because only the planner
-    /// knows the final input ordering.
+    /// its BTreeMap index.
     pub fee_strategy: AddressFundsFeeStrategy,
     /// The net credits that will actually be withdrawn:
     /// `Σ inputs − estimated_fee`. This is the figure a UI should show as
@@ -177,12 +175,6 @@ impl PlatformAddressWallet {
             .await
     }
 
-    /// Build the full [`WithdrawalPlan`] for an AUTO withdrawal: select the
-    /// withdrawable funded addresses, estimate the transition fee, reserve it
-    /// on the largest-balance input, and verify the result clears the minimum
-    /// withdrawal amount — the complete planning phase shared by the UI
-    /// preflight and the real `withdraw(...)` spend path. NO signing,
-    /// broadcast, or receive-address consumption happens here.
     pub(crate) async fn plan_withdrawal(
         &self,
         account_index: u32,
@@ -253,9 +245,6 @@ where
     Ok(selected)
 }
 
-/// Convert a full-balance input map into a withdraw-amount map that leaves the
-/// chain enough fee headroom on the fee-source input, and compute the fee
-/// strategy that targets that input.
 fn min_withdrawal_amount_for(
     core_fee_per_byte: u32,
     platform_version: &PlatformVersion,

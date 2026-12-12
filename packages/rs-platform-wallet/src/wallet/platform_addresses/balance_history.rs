@@ -87,12 +87,10 @@ pub struct AddressBalanceHistory {
     /// The wallet's network: the one every address here is displayed on.
     pub network: Network,
     /// Changes in Platform's recent (not yet compacted) zone, newest block
-    /// first, then by address. With compacted history, a block that a
-    /// compacted range covers is left out here: the range shows it.
+    /// first, then by address.
     pub recent: Vec<AddressBalanceChangeEntry>,
     /// Compacted changes, newest range first (by range end, then range
-    /// start), then by address. Empty unless compacted history was asked for.
-    /// No block here is also in `recent`.
+    /// start), then by address.
     pub compacted: Vec<CompactedAddressBalanceChangeEntry>,
     /// The height floor the read reached: the highest height any page it
     /// used was proved at, and never below the `min_proved_height` it was
@@ -177,11 +175,6 @@ impl PlatformAddressWallet {
         })
     }
 
-    /// Every address of every platform payment account on the wallet: each
-    /// account's transient derived pool united with its hydrated
-    /// `address_balances` keys, the same per-account set
-    /// [`Self::candidate_address_set`] returns for one account. No address is
-    /// derived here.
     async fn all_accounts_address_set(
         &self,
     ) -> Result<BTreeSet<PlatformAddress>, PlatformWalletError> {
@@ -240,10 +233,6 @@ struct ZonesRead {
     proved_height: BlockHeight,
 }
 
-/// The wallet rows of both zones, reconciled and sorted:
-/// `fetch_recent_page` and `fetch_compacted_page` fetch one network-wide
-/// page at a start height, with its proved height; `page_limits` are the
-/// servers' page caps.
 async fn wallet_balance_history<RF, RFut, CF, CFut>(
     wallet_addresses: &BTreeSet<PlatformAddress>,
     include_compacted: bool,

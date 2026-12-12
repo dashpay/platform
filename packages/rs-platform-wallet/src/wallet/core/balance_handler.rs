@@ -15,13 +15,6 @@ use crate::wallet::PlatformWallet;
 /// Updates `PlatformWallet`'s lock-free `WalletBalance` atomics when an
 /// upstream `WalletEvent` carries a balance snapshot.
 ///
-/// Upstream's atomic event design embeds the post-change `WalletCoreBalance`
-/// in every variant that mutates balance — `TransactionDetected`,
-/// `TransactionInstantLocked`, and `BlockProcessed`. `SyncHeightAdvanced`
-/// alone has no balance (it's a checkpoint marker, not a state change).
-/// This handler routes each balance-bearing event into the per-wallet
-/// `WalletBalance` atomics so SwiftUI subscribers see the new totals.
-///
 /// The map is an [`ArcSwap`] so this lookup is wait-free and can never
 /// fail: `load()` always returns the latest published map, even while a
 /// manager lifecycle write (wallet insert / remove / load) is publishing

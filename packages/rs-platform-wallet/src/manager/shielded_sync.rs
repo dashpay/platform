@@ -27,10 +27,6 @@ use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedSyncSummary};
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 60;
 
 /// Outcome of syncing a single wallet in a shielded sync pass.
-///
-/// Not `Clone` because `ShieldedSyncSummary` carries the underlying
-/// `dash_sdk` result types that aren't `Clone` either. Consumers
-/// receive it by reference through the event-manager dispatch.
 #[derive(Debug)]
 pub enum WalletShieldedOutcome {
     /// Successful sync. Carries the per-wallet sync summary
@@ -58,10 +54,7 @@ impl WalletShieldedOutcome {
 /// wallet.
 #[derive(Debug, Default)]
 pub struct ShieldedSyncPassSummary {
-    /// Per-wallet outcomes keyed by `WalletId`. Wallets without a
-    /// bound shielded sub-wallet appear as
-    /// [`WalletShieldedOutcome::Skipped`] so consumers can distinguish
-    /// "no shielded wallet here" from "sync errored".
+    /// Per-wallet outcomes keyed by `WalletId`.
     pub wallet_results: BTreeMap<WalletId, WalletShieldedOutcome>,
     /// Unix seconds at which the pass completed. `0` means "no pass
     /// ran" (e.g. a concurrent pass was already in flight and we
@@ -166,8 +159,6 @@ impl ShieldedSyncManager {
         self.control.stop();
     }
 
-    /// [`quiesce`](Self::quiesce) that **keeps sync admission shut** until
-    /// the returned guard drops.
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held(&self) -> Option<QuiesceGuard<'_>> {
         self.quiesce_held_within(COORDINATOR_DRAIN_BUDGET).await
@@ -178,9 +169,6 @@ impl ShieldedSyncManager {
     }
 
     /// Run one sync pass across every registered wallet.
-    ///
-    /// If a pass is already in flight, returns an empty summary and
-    /// skips — the caller can inspect [`is_syncing`] to distinguish.
     pub async fn sync_now(&self, force: bool) -> ShieldedSyncPassSummary {
         let pass_cancel = self.pass_token();
         let Ok(_slot) = self.control.enter() else {
@@ -224,14 +212,6 @@ impl ShieldedSyncManager {
     }
 
     /// Sync a single wallet on demand.
-    ///
-    /// Post-Phase-2b shape: since the coordinator's sync pass is
-    /// already network-wide (one SDK fetch covers every
-    /// registered IVK), "sync this wallet" is implemented as a
-    /// full coordinator pass that returns this wallet's slice of
-    /// the result. The result map is keyed by `WalletId`; this
-    /// method extracts the requested wallet's
-    /// [`ShieldedSyncSummary`] before returning.
     ///
     /// Returns `Ok(None)` if `wallet_id` isn't registered on the
     /// coordinator (e.g. shielded support hasn't been configured,

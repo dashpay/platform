@@ -1,5 +1,5 @@
 use super::*;
-use crate::wallet::shielded::file_store::FileBackedShieldedStore;
+use crate::test_support::fixtures;
 use dashcore::Network;
 use grovedb_commitment_tree::{ExtractedNoteCommitment, Note, NoteValue, RandomSeed, Rho};
 
@@ -51,19 +51,14 @@ fn real_note(position: u64) -> ShieldedNote {
 
     ShieldedNote {
         position,
-        cmx,
-        nullifier: [0x07; 32],
-        block_height: 1,
-        is_spent: false,
-        value: 100_000,
-        note_data,
+        ..fixtures::note(cmx, [0x07; 32], 100_000, note_data)
     }
 }
 
 #[test]
 fn mid_block_selects_prior_recorded_checkpoint_not_depth0() {
     let path = temp_tree_path("midblock");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     let note = real_note(0);
 
@@ -99,7 +94,7 @@ fn mid_block_selects_prior_recorded_checkpoint_not_depth0() {
 #[test]
 fn fully_synced_returns_depth0_anchor() {
     let path = temp_tree_path("fastpath");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     let note = real_note(0);
 
@@ -123,7 +118,7 @@ fn fully_synced_returns_depth0_anchor() {
 #[test]
 fn no_recorded_checkpoint_returns_retryable_error() {
     let path = temp_tree_path("none");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     let note = real_note(0);
 
@@ -150,7 +145,7 @@ fn no_recorded_checkpoint_returns_retryable_error() {
 #[test]
 fn note_newer_than_recorded_checkpoint_breaks_and_returns_retryable_error() {
     let path = temp_tree_path("toonew");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     store.append_commitment(&filler_cmx(0xA0), true).unwrap();
     store.append_commitment(&filler_cmx(0xA1), true).unwrap();

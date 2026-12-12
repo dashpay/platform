@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use dashcore::{Block, BlockHash, OutPoint, TxIn, TxOut, Witness};
 use key_wallet::test_utils::TestWalletContext;
 use key_wallet::transaction_checking::BlockInfo;
@@ -6,16 +7,14 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet_manager::{WalletId, WalletInterface, WalletManager};
 
 fn spending(outpoint: OutPoint) -> Transaction {
-    Transaction {
-        version: 1,
-        lock_time: 0,
-        input: vec![TxIn {
+    fixtures::transaction(
+        1,
+        vec![TxIn {
             previous_output: outpoint,
             ..Default::default()
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    }
+        Vec::new(),
+    )
 }
 
 #[tokio::test]
@@ -240,21 +239,19 @@ fn in_block(height: u32) -> TransactionContext {
 }
 
 fn spend_of(previous_output: OutPoint) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![TxIn {
+    fixtures::transaction(
+        2,
+        vec![TxIn {
             previous_output,
             script_sig: ScriptBuf::new(),
             sequence: 0xffffffff,
             witness: Witness::new(),
         }],
-        output: vec![TxOut {
+        vec![TxOut {
             value: 90_000,
             script_pubkey: DashAddress::dummy(Network::Testnet, 7).script_pubkey(),
         }],
-        special_transaction_payload: None,
-    }
+    )
 }
 
 fn manager_holding(ctx: TestWalletContext) -> (WalletManager<PlatformWalletInfo>, WalletId) {

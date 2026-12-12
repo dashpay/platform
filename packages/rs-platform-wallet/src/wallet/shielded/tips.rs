@@ -127,10 +127,6 @@ impl PlatformWallet {
             .collect())
     }
 
-    /// Fails unless `seed` is the seed this wallet was created from: the wallet id is
-    /// computed from the seed's root public key, with or without the network. A wallet
-    /// restored watch-only or externally signed keeps the id it was created with, so
-    /// the same seed passes for it.
     pub(crate) fn ensure_seed_of_this_wallet(
         &self,
         seed: &[u8],

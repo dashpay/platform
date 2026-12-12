@@ -40,8 +40,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Idempotent: entries are keyed by txid and an existing entry for
     /// a txid (including the owner's own `Sent` record when both
     /// identities live in one wallet) is never overwritten.
-    ///
-    /// Returns the number of newly recorded entries.
     pub async fn reconcile_incoming_payments(&self) -> Result<usize, PlatformWalletError> {
         use std::collections::BTreeMap;
 
@@ -871,8 +869,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 }
 
-/// Record `Received` [`PaymentEntry`]s for a freshly detected Core
-/// transaction whose outputs pay DashPay receival-account addresses.
 pub(crate) async fn record_incoming_dashpay_payments(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,
@@ -995,8 +991,6 @@ pub(super) fn contact_address_paid_on_chain(
     })
 }
 
-/// Order-independent digest of an enumerated wallet transaction table:
-/// SHA-256 over the sorted `(txid, spends_wallet_input)` rows.
 fn wallet_tx_table_digest(listed: &[crate::changeset::traits::ListedCoreTxid]) -> [u8; 32] {
     use dashcore::hashes::{sha256, HashEngine};
 
@@ -1031,8 +1025,6 @@ pub(crate) fn sent_payment_status_for_record(
     }
 }
 
-/// Flip the `Pending` `Sent` [`PaymentEntry`] under `txid` (if any) to
-/// `Confirmed`, in place, preserving amount/memo/counterparty.
 async fn confirm_sent_payment_by_txid(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,
@@ -1079,8 +1071,7 @@ enum ContactAddressClaim {
     /// not broadcast, which is never released.
     Used,
     /// Marked reserved, to be settled used or released once the broadcast's
-    /// outcome is known. A payment key-wallet observes at the address in the
-    /// meantime promotes it to used, and the release leaves that alone.
+    /// outcome is known.
     Reserved,
 }
 

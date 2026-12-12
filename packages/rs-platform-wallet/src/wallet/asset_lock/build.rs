@@ -198,10 +198,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok((transaction, path, token, accounts))
     }
 
-    /// [`build_asset_lock_transaction_with_funding`](Self::build_asset_lock_transaction_with_funding)
-    /// that additionally returns the selection's IN-BROADCAST PIN, installed
-    /// atomically with the reservation while the wallet-manager write guard was
-    /// still held.
     #[allow(clippy::type_complexity)]
     pub(crate) async fn build_asset_lock_transaction_fenced<S: ExtendedPubKeySigner>(
         &self,
@@ -481,7 +477,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             })
     }
 
-    /// Hand back the funding-key index a discarded build consumed.
     fn release_discarded_funding_index(
         wallet_info: &mut ManagedWalletInfo,
         funding_type: AssetLockFundingType,
@@ -525,10 +520,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// Idempotently derive + insert the per-index `IdentityTopUp`
-    /// derivation account into BOTH the xpub-bearing `Wallet.accounts`
-    /// and the managed `ManagedWalletInfo.accounts`, and persist its
-    /// registration.
     async fn ensure_identity_topup_account<S: ExtendedPubKeySigner>(
         &self,
         wallet: &mut Wallet,
@@ -640,8 +631,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(())
     }
 
-    /// Capture the asset-lock funding accounts' address-pool snapshots so a
-    /// consumed `funding_index` survives an app restart.
     fn asset_lock_account_pool_entries(
         wallet_info: &PlatformWalletInfo,
     ) -> Vec<AccountAddressPoolEntry> {
@@ -1183,11 +1172,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     ..Default::default()
                 })
                 .and_then(|()| self.persister.flush())
-                .map_err(|error| {
-                    PlatformWalletError::Persistence(format!(
-                        "drain asset lock was not made durable before dispatch: {error}"
-                    ))
-                })?;
+                .map_err(PlatformWalletError::persistence_failure(
+                    "drain asset lock was not made durable before dispatch",
+                ))?;
             self.track_asset_lock(tracked).await;
             operation.clear_checkpoint();
         } else if recipient_must_be_durable {

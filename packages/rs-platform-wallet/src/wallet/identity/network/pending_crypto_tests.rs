@@ -1,11 +1,11 @@
 use super::IdentityWallet;
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 
 use crate::test_support::NoopTestEventHandler as NoopEvents;
 use crate::wallet::persister::WalletPersister;
-use dpp::identity::{v0::IdentityV0, Identity};
 use dpp::prelude::Identifier;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -63,12 +63,7 @@ pub(super) async fn fixture() -> (
             .unwrap()
             .identity_manager
             .add_identity(
-                Identity::V0(IdentityV0 {
-                    id: owner,
-                    public_keys: Default::default(),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(owner, Default::default()),
                 0,
                 iw.core.wallet_id,
                 &WalletPersister::new(iw.core.wallet_id, backend.clone()),

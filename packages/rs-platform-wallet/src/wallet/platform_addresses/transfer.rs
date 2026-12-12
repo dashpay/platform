@@ -16,9 +16,7 @@ use dash_sdk::query_types::AddressInfo;
 pub use super::InputSelection;
 use super::{checked_sum_credits, saturating_sum_credits};
 
-/// Address-keyed step in a fee strategy. Resolves to an
-/// [`AddressFundsFeeStrategyStep`] by looking up the named address in the
-/// final inputs / outputs maps that the signer will see.
+/// Address-keyed step in a fee strategy.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FeeStrategyStepByAddress {
     /// Deduct fee from the named input address's remaining balance.
@@ -28,12 +26,6 @@ pub enum FeeStrategyStepByAddress {
 }
 
 /// Address-keyed analogue of [`AddressFundsFeeStrategy`].
-///
-/// Used by [`PlatformAddressWallet::transfer_with_change_address`] so
-/// callers identify the fee-bearing row by address rather than by index
-/// into the post-canonicalisation `BTreeMap`. Lowered to the consensus
-/// [`AddressFundsFeeStrategy`] inside the wrapper, AFTER augmentation,
-/// when the final outputs map is known.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FeeStrategyByAddress(pub Vec<FeeStrategyStepByAddress>);
 
@@ -588,10 +580,6 @@ where
     None
 }
 
-/// `[DeductFromInput(0)]` selector. Defensively re-sorts `candidates`
-/// balance-descending before growing the covering prefix, so test and
-/// future direct callers can pass any order without silently picking a
-/// larger-than-needed prefix.
 fn select_inputs_deduct_from_input(
     mut candidates: Vec<(PlatformAddress, Credits)>,
     outputs: &BTreeMap<PlatformAddress, Credits>,
@@ -774,8 +762,6 @@ fn select_inputs_deduct_from_input(
     Ok(selected)
 }
 
-/// `[ReduceOutput(0)]` selector. Output 0 absorbs the fee at chain time, so
-/// inputs only need to sum to `total_output` — no fee headroom on inputs.
 fn select_inputs_reduce_output(
     mut candidates: Vec<(PlatformAddress, Credits)>,
     outputs: &BTreeMap<PlatformAddress, Credits>,

@@ -4,6 +4,7 @@ use dpp::address_funds::AddressWitness;
 use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
 use dpp::state_transition::StateTransitionStructureValidation;
 use dpp::version::LATEST_PLATFORM_VERSION;
+use std::assert_matches;
 fn p2pkh(byte: u8) -> PlatformAddress {
     PlatformAddress::P2pkh([byte; 20])
 }
@@ -255,7 +256,7 @@ fn no_candidates_errors() {
 
     let err = select_inputs_deduct_from_input(Vec::new(), &outputs, 1_000_000, &fee_strategy, pv)
         .expect_err("expected error for empty candidates");
-    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
+    assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
 #[test]
@@ -628,7 +629,7 @@ async fn transfer_with_change_address_accepts_btreemap_outputs() {
         )
         .await
         .expect_err("Auto + Some(change_addr) must error");
-    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
+    assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
 /// Signer used only by tests that exercise paths which short-circuit
@@ -781,7 +782,7 @@ fn unknown_input_address_yields_input_not_found() {
     let err = FeeStrategyByAddress::deduct_from_input(unknown)
         .to_indexed(&inputs, &outputs)
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         FeeStrategyResolveError::InputAddressNotFound(addr) if addr == unknown);
 }
@@ -797,7 +798,7 @@ fn unknown_output_address_yields_output_not_found() {
     let err = FeeStrategyByAddress::reduce_output(unknown)
         .to_indexed(&inputs, &outputs)
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         FeeStrategyResolveError::OutputAddressNotFound(addr) if addr == unknown);
 }

@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -100,6 +101,14 @@ async fn funded_coinjoin_core_wallet<B: TransactionBroadcaster>(
     (core, signer, vec![(recipient, 1_000_000u64)])
 }
 
+async fn sign_bip44<B: TransactionBroadcaster, S: Signer>(
+    core: &CoreWallet<B>,
+    outputs: &[(DashAddress, u64)],
+    signer: &S,
+) -> Result<SignedCoreTransaction, PlatformWalletError> {
+    build_signed_tx(core, StandardAccountType::BIP44Account, 0, outputs, signer).await
+}
+
 async fn build_signed_tx<B: TransactionBroadcaster, S: Signer>(
     core: &CoreWallet<B>,
     account_type: StandardAccountType,
@@ -168,15 +177,7 @@ async fn build_then_broadcast_sends_registered_bytes() {
         funded_core_wallet(StandardAccountType::BIP44Account, Arc::clone(&broadcaster)).await;
     let registry = SignedPaymentRegistry::new();
 
-    let signed = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
     let expected_bytes = dashcore::consensus::serialize(signed.transaction());
     let expected_txid = signed.transaction().txid();
 
@@ -210,7 +211,7 @@ async fn build_then_release_frees_the_reservation() {
             .expect("test registers with the finalizing generation");
 
         let blocked = build_signed_tx(&core, account_type, 0, &outputs, &signer).await;
-        std::assert_matches!(
+        assert_matches!(
             blocked,
             Err(PlatformWalletError::TransactionBuild(_)),
             "rebuild must fail while the reservation is held for {account_type:?}, got {blocked:?}"
@@ -262,7 +263,7 @@ async fn coinjoin_funded_release_frees_the_reservation_immediately() {
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         blocked,
         Err(PlatformWalletError::CoreInsufficientFunds { .. }),
         "rebuild must fail while the CoinJoin reservation is held, got {blocked:?}"
@@ -293,22 +294,14 @@ async fn double_broadcast_is_a_stale_token_error() {
         funded_core_wallet(StandardAccountType::BIP44Account, Arc::clone(&broadcaster)).await;
     let registry = SignedPaymentRegistry::new();
 
-    let signed = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
 
     registry.broadcast(token, &core).await.unwrap();
     let second = registry.broadcast(token, &core).await;
-    std::assert_matches!(second, Err(SignedPaymentError::StaleToken(t)) if t == token,
+    assert_matches!(second, Err(SignedPaymentError::StaleToken(t)) if t == token,
         "second broadcast must be StaleToken, got {second:?}");
     assert_eq!(broadcaster.count.load(Ordering::SeqCst), 1);
 }
@@ -320,15 +313,7 @@ async fn double_release_is_idempotent() {
         funded_core_wallet(StandardAccountType::BIP44Account, broadcaster).await;
     let registry = SignedPaymentRegistry::new();
 
-    let signed = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
@@ -345,22 +330,14 @@ async fn broadcast_after_release_is_stale() {
         funded_core_wallet(StandardAccountType::BIP44Account, Arc::clone(&broadcaster)).await;
     let registry = SignedPaymentRegistry::new();
 
-    let signed = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
 
     registry.release(token).await;
     let sent = registry.broadcast(token, &core).await;
-    std::assert_matches!(
+    assert_matches!(
         sent,
         Err(SignedPaymentError::StaleToken(_)),
         "broadcast of a released token must be StaleToken, got {sent:?}"
@@ -377,7 +354,7 @@ async fn unknown_token_is_stale() {
 
     let unknown = ReservationToken::from(9999);
     let sent = registry.broadcast(unknown, &core).await;
-    std::assert_matches!(sent, Err(SignedPaymentError::StaleToken(t)) if t == unknown);
+    assert_matches!(sent, Err(SignedPaymentError::StaleToken(t)) if t == unknown);
     registry.release(unknown).await;
 }
 
@@ -394,21 +371,13 @@ async fn broadcast_rejects_a_different_wallet_instance() {
         funded_core_wallet(StandardAccountType::BIP44Account, broadcaster_b).await;
     let registry = SignedPaymentRegistry::new();
 
-    let signed = build_signed_tx(
-        &core_a,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs_a,
-        &signer_a,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core_a, &outputs_a, &signer_a).await.unwrap();
     let token = registry
         .register(core_a.clone(), signed)
         .expect("test registers with the finalizing generation");
 
     let sent = registry.broadcast(token, &core_b).await;
-    std::assert_matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
+    assert_matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
         "broadcast through a different wallet instance must be WalletMismatch, got {sent:?}");
     assert_eq!(broadcaster_a.count.load(Ordering::SeqCst), 0);
     assert_eq!(registry.outstanding(), 1);
@@ -428,15 +397,7 @@ async fn register_rejects_a_different_wallet_generation() {
     .await;
     let registry = SignedPaymentRegistry::new();
 
-    let signed = build_signed_tx(
-        &core_a,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs_a,
-        &signer_a,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core_a, &outputs_a, &signer_a).await.unwrap();
 
     let baseline = registry.outstanding();
     let rejected = registry.register(core_b.clone(), signed);
@@ -453,14 +414,7 @@ async fn register_rejects_a_different_wallet_generation() {
 
     registry.release(token).await;
     assert_eq!(registry.outstanding(), baseline);
-    let rebuilt = build_signed_tx(
-        &core_a,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs_a,
-        &signer_a,
-    )
-    .await;
+    let rebuilt = sign_bip44(&core_a, &outputs_a, &signer_a).await;
     assert!(
         rebuilt.is_ok(),
         "the reservation must be reachable after a rejected mis-binding, got {rebuilt:?}"
@@ -474,21 +428,13 @@ async fn ambiguous_broadcast_keeps_reservation_and_consumes_token() {
         funded_core_wallet(StandardAccountType::BIP44Account, broadcaster).await;
     let registry = SignedPaymentRegistry::new();
 
-    let signed = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
 
     let sent = registry.broadcast(token, &core).await;
-    std::assert_matches!(
+    assert_matches!(
         sent,
         Err(SignedPaymentError::Broadcast(
             PlatformWalletError::TransactionBroadcastUnconfirmed(_)
@@ -497,15 +443,8 @@ async fn ambiguous_broadcast_keeps_reservation_and_consumes_token() {
     );
     assert_eq!(registry.outstanding(), 0);
 
-    let rebuilt = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await;
-    std::assert_matches!(
+    let rebuilt = sign_bip44(&core, &outputs, &signer).await;
+    assert_matches!(
         rebuilt,
         Err(PlatformWalletError::TransactionBuild(_)),
         "rebuild must fail with the reservation kept, got {rebuilt:?}"
@@ -519,15 +458,7 @@ async fn concurrent_broadcasts_serialize_to_one_send() {
         funded_core_wallet(StandardAccountType::BIP44Account, Arc::clone(&broadcaster)).await;
     let registry = Arc::new(SignedPaymentRegistry::new());
 
-    let signed = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
@@ -568,15 +499,7 @@ async fn expired_token_broadcast_is_stale_and_releases_owner_guarded() {
     let registry = SignedPaymentRegistry::new();
 
     let registered_height = core.last_processed_height().await.unwrap();
-    let signed = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
@@ -584,19 +507,12 @@ async fn expired_token_broadcast_is_stale_and_releases_owner_guarded() {
     advance_processed_height(&core, registered_height + RESERVATION_MAX_AGE_BLOCKS + 2).await;
 
     let sent = registry.broadcast(token, &core).await;
-    std::assert_matches!(sent, Err(SignedPaymentError::StaleReservationToken(t)) if t == token,
+    assert_matches!(sent, Err(SignedPaymentError::StaleReservationToken(t)) if t == token,
         "an expired token must broadcast as StaleReservationToken, got {sent:?}");
     assert_eq!(broadcaster.count.load(Ordering::SeqCst), 0);
     assert_eq!(registry.outstanding(), 0);
 
-    let rebuilt = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await;
+    let rebuilt = sign_bip44(&core, &outputs, &signer).await;
     assert!(
         rebuilt.is_ok(),
         "stale broadcast must release owner-guarded so a rebuild succeeds, got {rebuilt:?}"
@@ -611,15 +527,7 @@ async fn expired_token_release_frees_reservation_owner_guarded() {
     let registry = SignedPaymentRegistry::new();
 
     let registered_height = core.last_processed_height().await.unwrap();
-    let signed = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
@@ -629,14 +537,7 @@ async fn expired_token_release_frees_reservation_owner_guarded() {
     registry.release(token).await;
     assert_eq!(registry.outstanding(), 0);
 
-    let rebuilt = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await;
+    let rebuilt = sign_bip44(&core, &outputs, &signer).await;
     assert!(
         rebuilt.is_ok(),
         "stale release must free the still-owned reservation, got {rebuilt:?}"
@@ -650,15 +551,7 @@ async fn broadcast_rejects_same_manager_different_wallet_id() {
         funded_core_wallet(StandardAccountType::BIP44Account, Arc::clone(&broadcaster)).await;
     let registry = SignedPaymentRegistry::new();
 
-    let signed = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
@@ -668,7 +561,7 @@ async fn broadcast_rejects_same_manager_different_wallet_id() {
     assert!(Arc::ptr_eq(&core.wallet_manager, &sibling.wallet_manager));
 
     let sent = registry.broadcast(token, &sibling).await;
-    std::assert_matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
+    assert_matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
         "a sibling wallet in the same manager must be WalletMismatch, got {sent:?}");
     assert_eq!(broadcaster.count.load(Ordering::SeqCst), 0);
     assert_eq!(registry.outstanding(), 1);
@@ -688,27 +581,11 @@ async fn remove_entries_for_wallet_drops_only_that_wallets_tokens() {
     .await;
     let registry = SignedPaymentRegistry::new();
 
-    let signed_a = build_signed_tx(
-        &core_a,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs_a,
-        &signer_a,
-    )
-    .await
-    .unwrap();
+    let signed_a = sign_bip44(&core_a, &outputs_a, &signer_a).await.unwrap();
     let token_a = registry
         .register(core_a.clone(), signed_a)
         .expect("test registers with the finalizing generation");
-    let signed_b = build_signed_tx(
-        &core_b,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs_b,
-        &signer_b,
-    )
-    .await
-    .unwrap();
+    let signed_b = sign_bip44(&core_b, &outputs_b, &signer_b).await.unwrap();
     let _token_b = registry
         .register(core_b.clone(), signed_b)
         .expect("test registers with the finalizing generation");
@@ -719,18 +596,11 @@ async fn remove_entries_for_wallet_drops_only_that_wallets_tokens() {
     assert_eq!(registry.outstanding(), 1);
 
     let sent = registry.broadcast(token_a, &core_a).await;
-    std::assert_matches!(sent, Err(SignedPaymentError::StaleToken(t)) if t == token_a,
+    assert_matches!(sent, Err(SignedPaymentError::StaleToken(t)) if t == token_a,
         "a swept token must be StaleToken, got {sent:?}");
 
-    let blocked = build_signed_tx(
-        &core_a,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs_a,
-        &signer_a,
-    )
-    .await;
-    std::assert_matches!(
+    let blocked = sign_bip44(&core_a, &outputs_a, &signer_a).await;
+    assert_matches!(
         blocked,
         Err(PlatformWalletError::TransactionBuild(_)),
         "remove_entries_for_wallet must NOT release by outpoint, got {blocked:?}"
@@ -757,21 +627,13 @@ async fn wrong_wallet_broadcast_preserves_the_owners_token() {
         funded_core_wallet(StandardAccountType::BIP44Account, broadcaster_b).await;
     let registry = SignedPaymentRegistry::new();
 
-    let signed = build_signed_tx(
-        &core_a,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs_a,
-        &signer_a,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core_a, &outputs_a, &signer_a).await.unwrap();
     let token = registry
         .register(core_a.clone(), signed)
         .expect("test registers with the finalizing generation");
 
     let mismatched = registry.broadcast(token, &core_b).await;
-    std::assert_matches!(mismatched, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
+    assert_matches!(mismatched, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
         "a wrong-wallet broadcast must be WalletMismatch, got {mismatched:?}");
     assert_eq!(registry.outstanding(), 1);
     assert_eq!(broadcaster_a.count.load(Ordering::SeqCst), 0);
@@ -792,15 +654,7 @@ async fn register_baselines_on_reservation_height_not_a_post_signing_sample() {
     let registry = SignedPaymentRegistry::new();
 
     let reservation_height = core.last_processed_height().await.unwrap();
-    let signed = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
     assert_eq!(signed.reservation_height(), reservation_height);
 
     advance_processed_height(&core, reservation_height + RESERVATION_MAX_AGE_BLOCKS - 1).await;
@@ -812,7 +666,7 @@ async fn register_baselines_on_reservation_height_not_a_post_signing_sample() {
     advance_processed_height(&core, reservation_height + RESERVATION_MAX_AGE_BLOCKS).await;
 
     let sent = registry.broadcast(token, &core).await;
-    std::assert_matches!(sent, Err(SignedPaymentError::StaleReservationToken(t)) if t == token,
+    assert_matches!(sent, Err(SignedPaymentError::StaleReservationToken(t)) if t == token,
         "a token past MAX_AGE from its reservation height must be StaleReservationToken, \
          got {sent:?}");
     assert_eq!(broadcaster.count.load(Ordering::SeqCst), 0);
@@ -831,28 +685,13 @@ async fn recreation_between_validation_and_cleanup_cannot_release_new_generation
         funded_core_wallet(StandardAccountType::BIP44Account, broadcaster).await;
     let registry = SignedPaymentRegistry::new();
 
-    let signed = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await
-    .unwrap();
+    let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
 
-    let blocked = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await;
-    std::assert_matches!(
+    let blocked = sign_bip44(&core, &outputs, &signer).await;
+    assert_matches!(
         blocked,
         Err(PlatformWalletError::TransactionBuild(_)),
         "rebuild must fail while the reservation is held, got {blocked:?}"
@@ -865,15 +704,8 @@ async fn recreation_between_validation_and_cleanup_cannot_release_new_generation
     registry.release(token).await;
     assert_eq!(registry.outstanding(), 0);
 
-    let rebuilt = build_signed_tx(
-        &core,
-        StandardAccountType::BIP44Account,
-        0,
-        &outputs,
-        &signer,
-    )
-    .await;
-    std::assert_matches!(
+    let rebuilt = sign_bip44(&core, &outputs, &signer).await;
+    assert_matches!(
         rebuilt,
         Err(PlatformWalletError::TransactionBuild(_)),
         "a stale token's cleanup must NOT release a re-created generation's \
@@ -940,7 +772,7 @@ async fn rejected_broadcast_releases_only_its_own_reservation_not_one_retaken_af
     // Build 1's deferred broadcast is definitively rejected. Its release is
     // owner-guarded by T1, so it must NOT free T2's reservation.
     let sent = registry.broadcast(token, &core).await;
-    std::assert_matches!(
+    assert_matches!(
         sent,
         Err(SignedPaymentError::Broadcast(
             PlatformWalletError::TransactionBroadcast(_)
@@ -956,7 +788,7 @@ async fn rejected_broadcast_releases_only_its_own_reservation_not_one_retaken_af
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         third,
         Err(PlatformWalletError::CoreInsufficientFunds { .. }),
         "the re-taken reservation must survive build 1's rejected broadcast, got {third:?}"

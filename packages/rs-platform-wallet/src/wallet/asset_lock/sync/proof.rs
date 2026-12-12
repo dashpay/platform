@@ -206,8 +206,6 @@ impl LocateState {
     }
 }
 
-/// Fall back to the persister if the in-memory `transactions()` map
-/// didn't have the record.
 pub(super) fn record_or_persister(
     in_memory: Option<TransactionRecord>,
     persister: &crate::wallet::persister::WalletPersister,
@@ -262,9 +260,6 @@ pub(in crate::wallet::asset_lock) fn funding_tx_is_finalized(
     funding_accounts(accounts, account_index).any(|account| account.transaction_is_finalized(txid))
 }
 
-/// Whether `record` on its own already establishes local finality for a
-/// funding transaction — the three record shapes [`AssetLockManager::wait_for_proof`]
-/// turns into a proof, reduced to a yes/no.
 pub(in crate::wallet::asset_lock) fn record_holds_local_finality(
     record: &TransactionRecord,
     wallet_chain_lock_height: Option<dashcore::prelude::CoreBlockHeight>,
@@ -383,8 +378,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(chain_proof)
     }
 
-    /// Upgrade an IS-lock proof to a ChainLock proof after a Platform
-    /// rejection.
     pub(crate) async fn upgrade_to_chain_lock_proof(
         &self,
         out_point: &OutPoint,
@@ -648,8 +641,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// The wallet's applied ChainLock height, and whether the wallet's
-    /// declared network matches the SDK's.
     async fn wallet_chain_lock_state(&self) -> (Option<u32>, bool) {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
@@ -662,7 +653,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         (wallet_cl_height, networks_match)
     }
 
-    /// The proof height a mined-height lookup supports right now, if any.
     async fn located_chain_proof_height(
         &self,
         out_point: &OutPoint,

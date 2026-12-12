@@ -13,11 +13,6 @@ use crate::spv_context_provider::SpvQuorumSource;
 
 /// Claim the SPV slot of `sdk`'s current context provider, for a manager to
 /// serve its SPV quorum keys through ([`PlatformWalletManager::serve_spv_quorums`]).
-///
-/// `Ok(None)` when the provider takes no keys from an SPV client. Fails with
-/// [`PlatformWalletError::InvalidParameter`] while another manager holds the
-/// slot: only one manager serves an SDK. The slot is the current provider's,
-/// so a provider set after the SDK was built is the one served.
 pub fn claim_spv_quorum_lease(sdk: &Sdk) -> Result<Option<SpvSourceLease>, PlatformWalletError> {
     let Some(slot) = sdk
         .context_provider()
@@ -33,16 +28,6 @@ pub fn claim_spv_quorum_lease(sdk: &Sdk) -> Result<Option<SpvSourceLease>, Platf
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Serve this manager's SPV quorum keys through `lease` until
     /// [`Self::shutdown`].
-    ///
-    /// The keys come from the manager's own SPV client, read live on every
-    /// lookup, and only while that client is running and synced; otherwise
-    /// SPV serves no key, so a strict SPV SDK's lookups fail closed and an
-    /// adaptive one in Auto asks its trusted provider. Starting and stopping
-    /// SPV therefore needs nothing more here.
-    ///
-    /// `lease` is claimed by the caller from the SDK's slot before this
-    /// manager is built, so a slot another manager holds is refused before
-    /// anything else is set up.
     pub fn serve_spv_quorums(&self, lease: SpvSourceLease) {
         let source = Arc::new(SpvQuorumSource::new(
             Arc::clone(&self.spv_manager),

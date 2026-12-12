@@ -44,9 +44,6 @@ pub enum AssetLockStatus {
     InstantSendLocked,
     ChainLocked,
     /// Successfully consumed by an identity registration / top-up.
-    /// Terminal state. The entry persists for historical lookup
-    /// (amount, identity index, funding tx) but is excluded from any
-    /// "still actionable" predicate.
     Consumed,
     /// Core finality is authenticated, but Platform-side consumption is
     /// unknown. Most entries reach this state after reconstruction from a
@@ -125,11 +122,7 @@ pub struct TrackedAssetLock {
     pub out_point: OutPoint,
     pub transaction: Transaction,
     /// Index the funding sources were resolved at — the standard
-    /// (BIP44/BIP32) family index handed to the build. NOT a record of
-    /// which accounts ended up supplying inputs: funding is pooled, so a
-    /// lock can be funded wholly out of a DashPay contact account, which
-    /// carries an index of its own. Consumers that need the funding
-    /// transaction search every family (see `funding_tx_record`).
+    /// (BIP44/BIP32) family index handed to the build.
     pub account_index: u32,
     pub funding_type: AssetLockFundingType,
     pub identity_index: u32,

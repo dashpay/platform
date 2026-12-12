@@ -36,8 +36,6 @@ pub(crate) fn max_asset_lock_inputs(version: &dpp::version::PlatformVersion) -> 
     )
 }
 
-/// The refusal an asset-lock transaction over the input cap draws, or
-/// `None` when it fits.
 pub(crate) fn input_cap_violation(
     transaction: &Transaction,
     platform_version: &dpp::version::PlatformVersion,

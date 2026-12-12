@@ -27,10 +27,6 @@ pub(crate) const DEFAULT_FEE_PER_KB: u64 = 1000;
 pub struct AssetLockManager<B: TransactionBroadcaster + ?Sized> {
     pub(in crate::wallet) core: Arc<CoreWallet<B>>,
     pub(super) lock_notify: Arc<Notify>,
-    /// Per-wallet persistence handle. Cloned from the parent
-    /// `PlatformWallet` at construction so asset lock mutations can
-    /// queue their own `AssetLockChangeSet`s into the changeset flush
-    /// boundary without round-tripping through the parent wallet.
     pub(in crate::wallet) persister: WalletPersister,
     pub(super) mined_height_locator: Arc<dyn MinedHeightLocator>,
     pub(super) operations: Arc<AssetLockOperations>,
@@ -53,12 +49,6 @@ pub(super) struct AssetLockOperations {
     /// span. Deliberately NOT held across the broadcast/proof-wait — only the
     /// snapshot ordering needs serialization.
     pub(super) build_persist_serial: tokio::sync::Mutex<()>,
-    /// Outpoints whose `Built` row is excluded from rejected-build cleanup,
-    /// counted so concurrent resumes of the same lock each hold their own
-    /// claim. A live resume releases its claim on pre-dispatch exit. Once a
-    /// send may have had side effects or local finality has been observed,
-    /// cancellation leaves the claim sticky until the row advances beyond
-    /// `Built`.
     pub(super) resume_dispatch_claims: std::sync::Mutex<BTreeMap<OutPoint, usize>>,
     pub(super) drain_operations:
         Arc<std::sync::Mutex<BTreeMap<[u8; 16], Arc<super::AssetLockOperationContext>>>>,

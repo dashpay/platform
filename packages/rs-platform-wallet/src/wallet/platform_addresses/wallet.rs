@@ -64,9 +64,6 @@ impl PlatformAddressWallet {
         &self.asset_locks.core
     }
 
-    /// Enumerate the candidate address SET for `account_index`: the union of
-    /// the account's transient derived pool (`addresses.addresses`) and the
-    /// hydrated `address_balances` map.
     pub(crate) async fn candidate_address_set(
         &self,
         account_index: u32,
@@ -94,13 +91,6 @@ impl PlatformAddressWallet {
 
     /// Build (or rebuild) the unified address provider covering every
     /// platform payment account on the wallet.
-    ///
-    /// Safe to call multiple times — later invocations re-scan the
-    /// current account set from the wallet manager, picking up any
-    /// accounts added since the last call. Sync state (watermark,
-    /// `found`, `known_balances`) is **not** preserved across a
-    /// rebuild; callers that need to preserve it should use
-    /// [`restore_sync_state`] on the fresh provider.
     pub async fn initialize(&self) {
         match PlatformPaymentAddressProvider::from_wallets(
             Arc::clone(&self.core().wallet_manager),
@@ -122,13 +112,7 @@ impl PlatformAddressWallet {
         }
     }
 
-    /// Rebuild the provider from persisted state. Used on startup
-    /// when a persister returned a non-empty
-    /// [`PlatformAddressSyncStartState`](crate::PlatformAddressSyncStartState)
-    /// — delegates to
-    /// [`PlatformPaymentAddressProvider::from_persisted`] so xpubs,
-    /// `found`, and `absent` are restored verbatim while `addresses`
-    /// and `pending` are rebuilt from the live `AddressPool`.
+    /// Rebuild the provider from persisted state.
     // TODO(CMT-004): no direct regression test for balance hydration via
     // initialize_from_persisted; future refactor could silently regress
     // restart visibility.
@@ -246,8 +230,6 @@ impl PlatformAddressWallet {
             .0
     }
 
-    /// Like [`Self::reconcile_address_infos`], but also reports whether the
-    /// reconciled balance changeset was **durably persisted**.
     pub(super) async fn reconcile_address_infos_with_persistence(
         &self,
         address_infos: &AddressInfos,
@@ -400,16 +382,6 @@ impl PlatformAddressWallet {
     /// address-funds transitions, read from the wallet's **current**
     /// platform version
     /// (`platform_version.dpp.state_transitions.address_funds.min_input_amount`).
-    ///
-    /// This is the same constant the transfer/withdraw auto-selectors use
-    /// to drop sub-minimum "dust" inputs (see
-    /// [`select_withdrawable_inputs`](super::withdrawal) and
-    /// [`build_auto_select_candidates`](super::transfer)): DPP rejects any
-    /// address-funds input below this floor, so an address whose balance is
-    /// under it cannot be spent on its own. Exposed so UI gating can sum
-    /// only spendable (≥ this) balances instead of every funded row,
-    /// keeping the enabled/disabled decision in step with what the Rust
-    /// selectors will actually consume.
     pub fn min_input_amount(&self) -> Credits {
         self.core()
             .sdk
@@ -424,14 +396,6 @@ impl PlatformAddressWallet {
     /// address-funds transitions, read from the wallet's **current**
     /// platform version
     /// (`platform_version.dpp.state_transitions.address_funds.min_output_amount`).
-    ///
-    /// DPP rejects any address-funds *output* below this floor, so a transfer
-    /// that sends a single output under it deterministically fails structure
-    /// validation after submit. Exposed so UI gating can disable submit (and
-    /// explain why) when the requested amount is below the minimum, keeping
-    /// the enabled/disabled decision in step with what DPP will accept —
-    /// rather than mirroring the protocol constant in Swift, which would
-    /// drift if the version changed it.
     pub fn min_output_amount(&self) -> Credits {
         self.core()
             .sdk
@@ -451,10 +415,6 @@ impl PlatformAddressWallet {
     }
 
     /// Rebuild the provider so it covers a newly added account.
-    ///
-    /// Equivalent to [`initialize`]: the unified provider is rebuilt
-    /// from the current account set in the wallet manager. The name
-    /// is kept for API continuity with per-account-provider call sites.
     pub async fn add_provider(&self, _account_index: u32) -> Result<(), PlatformWalletError> {
         self.initialize().await;
         Ok(())
@@ -479,9 +439,6 @@ impl PlatformAddressWallet {
     }
 
     /// Restore sync state from externally persisted values (e.g., SwiftData).
-    ///
-    /// Call this after `initialize()` and before the first sync to resume
-    /// incremental mode instead of doing a full trunk/branch/compact rescan.
     pub async fn restore_sync_state(
         &self,
         sync_height: u64,
@@ -611,9 +568,6 @@ impl PlatformAddressWallet {
     }
 
     /// Get all platform addresses with their cached balances.
-    ///
-    /// Returns the balances from the last call to [`sync_balances`](Self::sync_balances),
-    /// [`transfer`](Self::transfer), or [`withdraw`](Self::withdraw).
     pub async fn addresses_with_balances(&self) -> Vec<(PlatformAddress, Credits)> {
         let wm = self.core().wallet_manager.read().await;
         wm.get_wallet_info(&self.core().wallet_id)
@@ -630,13 +584,6 @@ impl PlatformAddressWallet {
 
     /// Current incremental-sync watermark (`last_known_recent_block`)
     /// from the unified platform-address provider.
-    ///
-    /// Returns `None` when the provider hasn't been initialised yet or
-    /// when no incremental sync has produced a watermark. A zero-valued
-    /// watermark is reported as `None` to match the "no stored watermark"
-    /// convention used by [`Self::apply_sync_state`]. Intended for
-    /// progress checks where the precise "uninitialised vs. zero"
-    /// distinction is not material.
     pub async fn sync_watermark(&self) -> Option<u64> {
         let guard = self.provider.read().await;
         let raw = guard.as_ref().map(|p| p.last_known_recent_block())?;

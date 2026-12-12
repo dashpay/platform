@@ -8,9 +8,7 @@ use super::balance::ShieldedBalanceSource;
 use crate::wallet::platform_wallet::WalletId;
 
 /// Identifies a single shielded "subwallet" — one Orchard account
-/// within one wallet. Used to scope notes, nullifier indices, and
-/// sync watermarks inside a [`ShieldedStore`] so a single store
-/// can hold state for many wallets/accounts without leakage.
+/// within one wallet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SubwalletId {
@@ -31,11 +29,6 @@ impl SubwalletId {
 }
 
 /// A note decrypted and owned by a specific subwallet.
-///
-/// Carries the bookkeeping the spend pipeline needs without
-/// pulling the orchard crate into this trait. The actual
-/// `orchard::Note` is in `note_data` as 115 bytes
-/// (`recipient(43) || value(8 LE) || rho(32) || rseed(32)`).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShieldedNote {
@@ -46,9 +39,6 @@ pub struct ShieldedNote {
     /// Nullifier for detecting when spent (32 bytes).
     pub nullifier: [u8; 32],
     /// Proven platform height of the chunk fetch that surfaced the note.
-    /// Stamped per-batch — the SAME height OVK-recovered outgoing notes
-    /// from that chunk get — so the activity deriver can cluster one
-    /// bundle's incoming change and outgoing send together by height.
     ///
     /// This is an *observed at-or-before* bound (the tip the fetch was
     /// proven at), NOT the note's inclusion height, which the proof
@@ -67,10 +57,6 @@ pub struct ShieldedNote {
 /// A note this subwallet **sent**, recovered during the note scan via
 /// the wallet's Outgoing Viewing Key (the Zcash outgoing-transaction-
 /// history mechanism).
-///
-/// Keyed by `cmx` (the recovered output note's commitment), which is
-/// globally unique on-chain, so recording the same recovered note
-/// twice (a re-scan of the same chunk) is idempotent.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShieldedOutgoingNote {
@@ -78,16 +64,11 @@ pub struct ShieldedOutgoingNote {
     /// Primary key — unique per on-chain output.
     pub cmx: [u8; 32],
     /// Recipient's raw Orchard address (43 bytes,
-    /// `Address::to_raw_address_bytes`). The wallet paid this address.
-    /// Stored as a `Vec` rather than `[u8; 43]` because `serde`'s derive
-    /// only covers fixed arrays up to length 32; always 43 bytes for a
-    /// recovered note.
+    /// `Address::to_raw_address_bytes`).
     pub recipient: Vec<u8>,
     /// Value sent, in credits.
     pub value: u64,
-    /// Raw Dash memo bytes (`DashMemo`, 36 bytes). Stored as a `Vec`
-    /// rather than `[u8; 36]` so the persisted shape stays flexible if
-    /// the memo size ever changes; always 36 bytes for a recovered note.
+    /// Raw Dash memo bytes (`DashMemo`, 36 bytes).
     pub memo: Vec<u8>,
     /// Proven platform height of the chunk fetch that recovered the
     /// note — the same per-batch *observed at-or-before* bound (and
@@ -141,16 +122,10 @@ pub struct PendingRedrive {
     /// A proved height at which [`Self::anchor`] was in Platform's recorded
     /// anchor set: the height of the set the spend's anchor was read from, or
     /// of a later set seen holding it
-    /// ([`ShieldedStore::note_anchor_recorded`]). A set proved at or above it
-    /// that lacks the anchor shows it pruned rather than newer. `None` for a
-    /// record saved without it, by a build before heights were kept: its
-    /// anchor is proven pruned only once a set is seen holding it, or by a
-    /// proved pool count reaching the store's bound on the trees its anchors
-    /// were taken from ([`ShieldedStore::legacy_anchor_tree_bound`]).
+    /// ([`ShieldedStore::note_anchor_recorded`]).
     pub anchor_height: Option<u64>,
     /// A proven identity nonce has made this exact debit impossible to execute
-    /// again. Stop broadcasting, but keep its unresolved-payment guard until
-    /// the scan confirms the outputs. Always false for note-spend redrives.
+    /// again.
     pub identity_nonce_finalized: bool,
     /// The host explicitly accepted that this payment may have executed or may
     /// still execute. Retain the signed record for reconciliation/audit, but stop
@@ -160,9 +135,7 @@ pub struct PendingRedrive {
 }
 
 /// The DashPay private contact request a saved spend pays for: which identity
-/// sends it to which, and its account reference. Kept with the spend's
-/// record, so a restart restores the pair's reservation from the record
-/// without the keys that open its entry.
+/// sends it to which, and its account reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrivateContactPayment {
     /// The identity sending the request.
@@ -198,11 +171,7 @@ impl PrivateContactPayment {
 /// One private contact request payment the wallet may have broadcast, as the
 /// shielded store's private payment journal keeps it: the request it pays
 /// for, the commitment of the entry it appends and the nullifiers its spend
-/// consumes. Saved durably before the payment can reach the network
-/// ([`ShieldedStore::arm_private_contact_payment`]) and kept until the
-/// payment provably resolved ([`ShieldedStore::discharge_private_payment`]),
-/// whatever happens to the spend's notes and redrive record: the pair it
-/// holds is restored from it after a restart.
+/// consumes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrivatePaymentRecord {
     /// The account whose notes pay for it.
@@ -216,12 +185,7 @@ pub struct PrivatePaymentRecord {
     pub anchor: [u8; 32],
     /// The proved height of the recorded-anchor set `anchor` was chosen from:
     /// the anchor was recorded then, so only its absence from a set proved at
-    /// or above this height shows it pruned. `None` when not known, as for a
-    /// payment saved before the journal or the redrive record kept it, whose
-    /// expiry is then proven only by a proved pool count reaching the store's
-    /// bound on the trees its anchors were taken from
-    /// ([`ShieldedStore::legacy_anchor_tree_bound`]). Kept as `u64::MAX` in
-    /// the record's bytes ([`Self::to_bytes`]).
+    /// or above this height shows it pruned.
     pub anchor_height: Option<u64>,
     /// The commitment of the entry it appends, which keys the record.
     pub commitment: [u8; 32],
@@ -232,13 +196,11 @@ pub struct PrivatePaymentRecord {
     /// SHA-256 of the whole entry it appends: the expiry's read of the store
     /// takes the payment as executed only for an entry that hashes to it, not
     /// for any entry that merely starts with [`Self::commitment`], which
-    /// anyone who saw the commitment can append. `None` for a record saved
-    /// before it was kept (format version 3), which matches on the commitment.
+    /// anyone who saw the commitment can append.
     pub entry_hash: Option<[u8; 32]>,
     /// The sender identity's private store read position when the payment was
     /// made: its entry is appended at or after it, so the expiry's read of the
-    /// store starts there. `None` for a record saved before it was kept, or
-    /// with no position known, which is read from the store's start.
+    /// store starts there.
     pub store_position: Option<u64>,
 }
 
@@ -392,8 +354,6 @@ pub enum IdentityDebitRecoveryStatus {
 }
 
 /// An active or explicitly abandoned identity debit retained by the wallet.
-/// Missing decoded fields indicate a damaged record; the wallet/account/activity
-/// key still allows a deliberate, precisely scoped recovery decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IdentityDebitRecoveryRecord {
     pub account_index: u32,
@@ -515,13 +475,7 @@ pub trait ShieldedStore: Send + Sync + 'static {
 
     /// An upper bound on the size of the commitment tree any record this store
     /// loaded at open without an anchor height took its anchor from: the
-    /// largest tree the store has held, kept durably across resets. Such a
-    /// record was saved by an earlier process, whose spends were built on
-    /// roots of its local tree, which only holds proved commitments. So once
-    /// a proved pool count at or below an anchor set's height reaches this
-    /// bound, the anchor was recorded by then, and the set's lack of it shows
-    /// it pruned rather than newer (`PrunedAnchorEvidence::proves_pruned`).
-    /// `None` when the store keeps no such bound: such records stay held.
+    /// largest tree the store has held, kept durably across resets.
     fn legacy_anchor_tree_bound(&self) -> Option<u64> {
         None
     }
@@ -621,11 +575,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// recovery connection, at `synchronous=FULL`), so no restart finds the
     /// journal discharged while the signed transition is still saved, or the
     /// other way round.
-    ///
-    /// Returns false, changing nothing, when no such record is saved, or when
-    /// a re-broadcast of it was claimed ([`PendingRedrive::attempts`] above
-    /// 0): the transition may then have left the wallet. The notes the spend
-    /// reserved are the caller's to release.
     fn retire_undelivered_spend(
         &mut self,
         id: SubwalletId,
@@ -663,12 +612,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
         -> Result<(), Self::Error>;
 
     /// Record an outgoing (sent) note recovered via OVK for `id`.
-    ///
-    /// Idempotent by `note.cmx`: re-recording a note already on file
-    /// (a re-scan of the same chunk) is a no-op and returns `false`;
-    /// a genuinely new outgoing note is stored and returns `true`.
-    /// Outgoing notes are append-only send history — there is no
-    /// "mark spent" / mutation path for them.
     fn record_outgoing_note(
         &mut self,
         id: SubwalletId,
@@ -742,8 +685,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// Generate a Merkle authentication path for `position` against the
     /// current tree state. Returns `Ok(None)` if no witness is available
     /// (position not marked, or pruned).
-    ///
-    /// Delegates to [`Self::witness_at_depth`] at depth 0.
     fn witness(
         &self,
         position: u64,
@@ -804,13 +745,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
     fn purge_all_subwallets(&mut self) -> Result<(), Self::Error>;
 
     /// Empty the shared commitment tree back to zero leaves.
-    ///
-    /// After this returns, [`Self::tree_size`] reports `0` and the
-    /// next [`Self::append_commitment`] starts at position `0`. The
-    /// per-subwallet watermarks ([`Self::last_synced_note_index`])
-    /// are *not* touched here — callers that want a cold rebuild
-    /// pair this with [`Self::purge_all_subwallets`] so the
-    /// re-download watermark and the tree reset together.
     fn reset_commitment_tree(&mut self) -> Result<(), Self::Error>;
 }
 
@@ -825,8 +759,7 @@ pub(super) struct PendingSpend {
     pub activity_id: Option<[u8; 32]>,
     /// The spend attempt that reserved the note
     /// ([`ShieldedStore::mark_pending_by`]), whose release clears it only
-    /// while it still holds it. `None` for a reservation restored from a
-    /// redrive record, which only a resolution of its spend clears.
+    /// while it still holds it.
     pub reservation: Option<u64>,
     /// A proved height at which `anchor` was in Platform's recorded set
     /// ([`PendingRedrive::anchor_height`]), when known.
@@ -873,8 +806,7 @@ pub(super) struct SubwalletState {
     /// on `record_outgoing_note` (Orchard cmx is globally unique).
     pub outgoing_cmx_index: BTreeSet<[u8; 32]>,
     /// Derived activity entries keyed by `entry.id` (sha256 of the
-    /// visible output cmxs). Upsert-by-id: a later live entry or a
-    /// correlation pass that re-emits the same id overwrites the row.
+    /// visible output cmxs).
     pub activity: BTreeMap<[u8; 32], super::activity::ShieldedActivityEntry>,
 }
 
@@ -1123,10 +1055,7 @@ impl fmt::Display for InMemoryStoreError {
 impl StdError for InMemoryStoreError {}
 
 /// In-memory implementation of [`ShieldedStore`] for tests and
-/// short-lived wallets. Notes are kept per [`SubwalletId`]; the
-/// commitment tree is a flat list (anchor is a placeholder, so
-/// real witness generation is **not** supported — use a real
-/// store for spends).
+/// short-lived wallets.
 #[derive(Debug, Default)]
 pub struct InMemoryShieldedStore {
     subwallets: BTreeMap<SubwalletId, SubwalletState>,

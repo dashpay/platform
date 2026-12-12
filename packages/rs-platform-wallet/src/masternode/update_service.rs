@@ -84,13 +84,6 @@ pub async fn execute_masternode_update_service<S: TransactionSigner + ?Sized + S
 /// broadcast: the same preflights, payload, funding, operator-BLS signature
 /// and input signatures, stopping at a fully signed transaction whose inputs
 /// stay reserved.
-///
-/// For hosts that show the ProUpServTx before sending it. The returned
-/// transaction is exactly what a broadcast would put on the network, so a
-/// preview built from it cannot drift from what is sent. The caller then
-/// either broadcasts it (`CoreWallet::broadcast_finalized_transaction`) or
-/// abandons it (`CoreWallet::abandon_transaction`) — dropping it without
-/// either strands the reservation until the TTL backstop reclaims it.
 pub async fn prepare_masternode_update_service<S: TransactionSigner + ?Sized + Sync>(
     wallet: &PlatformWallet,
     spv: &SpvRuntime,
@@ -157,7 +150,6 @@ fn refused_after_v24(payload: &ProviderUpdateServicePayload) -> bool {
         && payload.version < ProTxVersion::ExtAddr as u16
 }
 
-/// The placeholder for the V24 state Core will check it against.
 async fn update_service_placeholder(
     list_shows_v24: bool,
     build: impl Fn(bool) -> Result<ProviderUpdateServicePayload, PlatformWalletError>,
@@ -192,11 +184,9 @@ async fn fetch_operator_reward(
         .sdk()
         .get_transaction(&display)
         .await
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "failed to fetch the registration transaction: {e}"
-            ))
-        })?
+        .map_err(PlatformWalletError::identity_failure(
+            "failed to fetch the registration transaction",
+        ))?
         .ok_or_else(|| {
             PlatformWalletError::InvalidParameter(format!(
                 "registration transaction {display} was not found; cannot determine the \

@@ -39,9 +39,6 @@ pub struct DashpayAddressMatch {
 
 /// A single DashPay payment entry recorded on a
 /// [`ManagedIdentity`](crate::wallet::identity::ManagedIdentity).
-///
-/// Keyed by transaction id (hex string, matching evo-tool's
-/// `dashpay_payments.tx_id` column which is `TEXT UNIQUE NOT NULL`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct PaymentEntry {

@@ -25,10 +25,6 @@ use crate::wallet::PlatformWallet;
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 15;
 
 /// Outcome of syncing a single wallet in a pass.
-///
-/// Not `Clone` because `AddressSyncResult` isn't. Consumers receive it
-/// by reference through the event-manager dispatch and are expected to
-/// read whatever fields they need without holding onto the value.
 #[derive(Debug)]
 pub enum WalletSyncOutcome {
     /// Combined sync result across every account on the wallet. The
@@ -125,20 +121,10 @@ impl PlatformAddressSyncManager {
     }
 
     /// Stop the background sync loop. No-op if not running.
-    ///
-    /// **Cancel-only**: requests cancellation and returns immediately. A
-    /// pass already inside `sync_now` keeps running to completion,
-    /// including its `on_platform_address_sync_completed` host-callback
-    /// dispatch. For a real "nothing is running and nothing more will
-    /// fire a host callback" barrier — required by manager shutdown so
-    /// the host can free the event-handler context — use
-    /// [`quiesce`](Self::quiesce).
     pub fn stop(&self) {
         self.control.stop();
     }
 
-    /// [`quiesce`](Self::quiesce) that **keeps sync admission shut** until
-    /// the returned guard drops.
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held(&self) -> Option<QuiesceGuard<'_>> {
         self.quiesce_held_within(COORDINATOR_DRAIN_BUDGET).await
@@ -149,9 +135,6 @@ impl PlatformAddressSyncManager {
     }
 
     /// Run one sync pass across every registered wallet.
-    ///
-    /// If a pass is already in flight, returns an empty summary and
-    /// skips — the caller can inspect [`is_syncing`] to distinguish.
     pub async fn sync_now(&self) -> PlatformAddressSyncSummary {
         let Ok(_slot) = self.control.enter() else {
             return PlatformAddressSyncSummary::default();
@@ -197,11 +180,6 @@ impl PlatformAddressSyncManager {
     }
 
     /// Sync a single wallet on demand.
-    ///
-    /// Returns [`PlatformWalletError::AddressSync`] when another pass holds
-    /// the slot or admission is shut (a reset/Clear is mutating, or the
-    /// manager is shutting down) — the caller should retry once sync is
-    /// idle rather than treat it as a sync failure.
     pub async fn sync_wallet(
         &self,
         wallet_id: &WalletId,

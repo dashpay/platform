@@ -29,13 +29,6 @@ impl PlatformWallet {
     /// coordinator — the spend free function takes the keyset by
     /// reference at call time.
     ///
-    /// The prover is consumed by value rather than borrowed
-    /// because `OrchardProver` is impl'd on
-    /// `&CachedOrchardProver` (the reference type), not on the
-    /// bare struct. Callers pass `&CachedOrchardProver::new()`
-    /// and we forward it down to the spend free function's
-    /// `&P` parameter.
-    ///
     /// Admitted for its whole run: a handle to a wallet removed, or
     /// re-created under the same id, since it was taken is refused with
     /// [`PlatformWalletError::WalletRemovedBeforeSend`], and one whose keys
@@ -114,12 +107,7 @@ impl PlatformWallet {
     }
 
     /// Unshield from `account`'s notes to a transparent platform
-    /// address (`"dash1…"` / `"tdash1…"`). Parsed via
-    /// `PlatformAddress::from_bech32m_string`; the recipient's HRP is
-    /// verified against the wallet's network HRP class here, since the
-    /// network-agnostic decoder does not enforce it. `seed` supplies
-    /// the transient spend authority (see
-    /// [`shielded_transfer_to`](Self::shielded_transfer_to)).
+    /// address (`"dash1…"` / `"tdash1…"`).
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or
     /// re-created under the same id, since it was taken is refused with
@@ -162,11 +150,7 @@ impl PlatformWallet {
     }
 
     /// Top up an existing Platform identity's balance from `account`'s
-    /// shielded notes (`IdentityTopUpFromShieldedPool`, type 22). The identity
-    /// need not belong to this wallet: it only has to exist on Platform. The
-    /// identity receives `amount`; the flat pool-paid fee comes out of the
-    /// spent notes on top. `seed` supplies the transient spend authority (see
-    /// [`shielded_transfer_to`](Self::shielded_transfer_to)).
+    /// shielded notes (`IdentityTopUpFromShieldedPool`, type 22).
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or
     /// re-created under the same id, since it was taken is refused with
@@ -229,9 +213,7 @@ impl PlatformWallet {
     /// shielded notes (`TokenPurchaseFromShieldedPool`, type 28): the notes pay
     /// `total_agreed_price` plus the pool-paid fee, and the tokens are minted as
     /// a note to the account's own default address in the token's shielded
-    /// pool. The manager's purchaser then watches that pool, so a shielded
-    /// sync finds the note ([`crate::wallet::shielded::token_pool`]). `seed` supplies the transient spend authority (see
-    /// [`shielded_transfer_to`](Self::shielded_transfer_to)).
+    /// pool.
     ///
     /// Admitted for its whole run, through its settlement
     /// ([`Self::admit_shielded_payment`]): a removal of the wallet waits for a
@@ -278,8 +260,7 @@ impl PlatformWallet {
     /// `data_contract_id` from `account`'s notes in the token's shielded pool
     /// to `recipient`, an Orchard address in that pool
     /// (`TokenShieldedTransferWithShieldedFee`, type 26), paying the fee from
-    /// the account's credit pool notes. `seed` supplies the transient spend
-    /// authority (see [`shielded_transfer_to`](Self::shielded_transfer_to)).
+    /// the account's credit pool notes.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_token_transfer<P: OrchardProver>(
         &self,
@@ -318,9 +299,7 @@ impl PlatformWallet {
     /// Move `amount` of the token at `token_contract_position` of
     /// `data_contract_id` from `account`'s notes in the token's shielded pool
     /// into `recipient_id`'s token balance (`TokenUnshieldWithShieldedFee`,
-    /// type 27), paying the fee from the account's credit pool notes. `seed`
-    /// supplies the transient spend authority, and the lifecycle gate is held
-    /// as [`Self::shielded_token_transfer`] holds it.
+    /// type 27), paying the fee from the account's credit pool notes.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_token_unshield<P: OrchardProver>(
         &self,
@@ -357,10 +336,7 @@ impl PlatformWallet {
     }
 
     /// Withdraw from `account`'s notes to a Core L1 address
-    /// (Base58Check string). `core_fee_per_byte` is the L1 fee
-    /// rate (duffs/byte). `seed` supplies the transient spend
-    /// authority (see
-    /// [`shielded_transfer_to`](Self::shielded_transfer_to)).
+    /// (Base58Check string).
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or
     /// re-created under the same id, since it was taken is refused with
@@ -418,13 +394,6 @@ impl PlatformWallet {
     /// its `IdentityPublicKeyInCreation` form); `identity_signer` produces each key's
     /// proof-of-possession signature. The Orchard spend authority is re-derived from `seed` for
     /// this call only (the ASK never crosses to the coordinator and is not retained).
-    ///
-    /// `identity_index` is the DIP-9 identity-registration slot the new identity occupies in the
-    /// local `IdentityManager`; on a successful broadcast the proof-verified identity is registered
-    /// there (mirroring `register_from_addresses`) so the host persister emits the
-    /// `IdentityChangeSet` / `IdentityKeysChangeSet` that creates the app's identity row. A failed
-    /// registration after a successful broadcast is logged and swallowed — the identity already
-    /// exists on chain, so the next sync heals the local row. Returns the new identity's id.
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or
     /// re-created under the same id, since it was taken is refused with

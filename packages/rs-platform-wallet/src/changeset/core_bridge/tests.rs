@@ -1,11 +1,24 @@
 use super::freeze_synced_height_if_faulted;
 use crate::changeset::changeset::CoreChangeSet;
+use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::mock_testnet;
 use crate::test_support::noop_persistence;
+use crate::wallet::asset_lock::manager::AssetLockManager;
+use crate::wallet::asset_lock::tracked::AssetLockStatus;
+use crate::wallet::identity::PaymentStatus;
+use crate::wallet::persister::WalletPersister;
+use key_wallet::account::account_type::StandardAccountType;
+use key_wallet::account::AccountType;
+use key_wallet::test_utils::TestWalletContext;
+use key_wallet::transaction_checking::transaction_router::TransactionType;
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+use key_wallet_manager::WalletInterface;
 
 #[test]
 fn spent_utxos_carry_the_real_script_of_the_address_they_spend() {
-    use dashcore::{OutPoint, Transaction, TxIn, Txid};
+    use dashcore::{OutPoint, TxIn, Txid};
     use key_wallet::account::{AccountType, StandardAccountType};
     use key_wallet::managed_account::transaction_record::{
         InputDetail, TransactionDirection, TransactionRecord,
@@ -26,10 +39,9 @@ fn spent_utxos_carry_the_real_script_of_the_address_they_spend() {
             )),
         ),
     ];
-    let transaction = Transaction {
-        version: 3,
-        lock_time: 0,
-        input: addresses
+    let transaction = fixtures::transaction(
+        3,
+        addresses
             .iter()
             .enumerate()
             .map(|(index, _)| TxIn {
@@ -40,9 +52,8 @@ fn spent_utxos_carry_the_real_script_of_the_address_they_spend() {
                 ..Default::default()
             })
             .collect(),
-        output: vec![],
-        special_transaction_payload: None,
-    };
+        vec![],
+    );
     let record = TransactionRecord::new(
         transaction,
         AccountType::Standard {
@@ -268,8 +279,6 @@ fn sync_height_event(wallet_id: WalletId, height: u32) -> WalletEvent {
 }
 
 async fn insert_test_wallet(manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>) -> WalletId {
-    use key_wallet::test_utils::TestWalletContext;
-
     let ctx = TestWalletContext::new_random();
     let info = PlatformWalletInfo::fixture(ctx.managed_wallet);
     manager
@@ -285,10 +294,9 @@ async fn emit_advance(
     wallet_id: WalletId,
     height: u32,
 ) {
-    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     {
         let mut wm = manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         info.update_synced_height(height);
     }
     tx.send(sync_height_event(wallet_id, height)).unwrap();
@@ -296,9 +304,6 @@ async fn emit_advance(
 
 #[tokio::test]
 async fn a_sync_height_advance_queued_before_a_rewind_is_dropped() {
-    use key_wallet::test_utils::TestWalletContext;
-    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-
     let ctx = TestWalletContext::new_random();
     let mut info = PlatformWalletInfo::fixture(ctx.managed_wallet);
     info.core_wallet.update_synced_height(1_000);
@@ -317,8 +322,7 @@ async fn a_sync_height_advance_queued_before_a_rewind_is_dropped() {
     manager
         .write()
         .await
-        .get_wallet_info_mut(&wallet_id)
-        .unwrap()
+        .info_mut(&wallet_id)
         .core_wallet
         .update_synced_height(100);
     let stale = super::build_core_changeset(&manager, &sync_height_event(wallet_id, 1_000)).await;
@@ -334,9 +338,6 @@ async fn a_sync_height_advance_queued_before_a_rewind_is_dropped() {
 
 #[tokio::test]
 async fn the_commit_drops_an_advance_projected_before_a_rewind() {
-    use key_wallet::test_utils::TestWalletContext;
-    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-
     let ctx = TestWalletContext::new_random();
     let mut info = PlatformWalletInfo::fixture(ctx.managed_wallet);
     info.core_wallet.update_synced_height(1_000);
@@ -354,8 +355,7 @@ async fn the_commit_drops_an_advance_projected_before_a_rewind() {
     manager
         .write()
         .await
-        .get_wallet_info_mut(&wallet_id)
-        .unwrap()
+        .info_mut(&wallet_id)
         .core_wallet
         .update_synced_height(100);
 
@@ -391,9 +391,6 @@ async fn engine_wallet(
     tokio::sync::mpsc::UnboundedReceiver<WalletEvent>,
     WalletId,
 ) {
-    use key_wallet::test_utils::TestWalletContext;
-    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-
     let ctx = TestWalletContext::new_random();
     let mut info = PlatformWalletInfo::fixture(ctx.managed_wallet);
     info.core_wallet.update_synced_height(synced_height);
@@ -412,7 +409,6 @@ async fn engine_advance(
     wallet_id: WalletId,
     height: u32,
 ) {
-    use key_wallet_manager::WalletInterface;
     manager
         .write()
         .await
@@ -424,9 +420,8 @@ async fn rewind(
     wallet_id: WalletId,
     floor: u32,
 ) {
-    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     let mut wm = manager.write().await;
-    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+    let info = wm.info_mut(&wallet_id);
     info.core_wallet.update_synced_height(floor);
     info.rewind_barrier.arm();
 }
@@ -488,10 +483,8 @@ async fn follow_fork(
     processed: u32,
     fork: u32,
 ) {
-    use key_wallet_manager::WalletInterface;
     let mut wm = manager.write().await;
-    wm.get_wallet_info_mut(&wallet_id)
-        .unwrap()
+    wm.info_mut(&wallet_id)
         .core_wallet
         .metadata
         .last_processed_height = processed;
@@ -522,7 +515,6 @@ async fn advances_from_before_a_chain_truncation_are_dropped_after_the_new_branc
 
 #[tokio::test]
 async fn a_same_id_successor_drops_its_predecessors_queued_and_projected_advances() {
-    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 
     let (manager, mut receiver, wallet_id) = engine_wallet(0).await;
@@ -1428,23 +1420,16 @@ async fn sweep_with_declared_capability_does_not_freeze() {
 
 #[tokio::test]
 async fn block_processed_asset_lock_record_reconstructs_and_persists() {
-    use key_wallet::account::account_type::StandardAccountType;
-    use key_wallet::account::AccountType;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
     };
-    use key_wallet::transaction_checking::transaction_router::TransactionType;
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
     use tokio::sync::Notify;
 
     use super::spawn_wallet_event_adapter;
     use crate::test_support::{
         funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister,
     };
-    use crate::wallet::asset_lock::manager::AssetLockManager;
-    use crate::wallet::asset_lock::tracked::AssetLockStatus;
-    use crate::wallet::persister::WalletPersister;
 
     let (wallet_manager, wallet_id, _generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
@@ -1522,8 +1507,7 @@ async fn block_processed_asset_lock_record_reconstructs_and_persists() {
     {
         let wm = wallet_manager.read().await;
         let lock = wm
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .tracked_asset_locks
             .get(&out_point)
             .unwrap();
@@ -1537,22 +1521,16 @@ async fn block_processed_asset_lock_record_reconstructs_and_persists() {
 
 #[tokio::test]
 async fn transactions_swept_removes_the_tracked_asset_lock_it_funded() {
-    use key_wallet::account::account_type::StandardAccountType;
-    use key_wallet::account::AccountType;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
     };
-    use key_wallet::transaction_checking::transaction_router::TransactionType;
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
     use tokio::sync::Notify;
 
     use super::spawn_wallet_event_adapter;
     use crate::test_support::{
         funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister,
     };
-    use crate::wallet::asset_lock::manager::AssetLockManager;
-    use crate::wallet::persister::WalletPersister;
 
     let (wallet_manager, wallet_id, _generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
@@ -1647,8 +1625,7 @@ async fn transactions_swept_removes_the_tracked_asset_lock_it_funded() {
     {
         let wm = wallet_manager.read().await;
         assert!(!wm
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .tracked_asset_locks
             .contains_key(&out_point));
     }
@@ -1659,24 +1636,17 @@ async fn transactions_swept_removes_the_tracked_asset_lock_it_funded() {
 
 #[tokio::test]
 async fn a_reinstating_reconstruction_folded_after_a_sweep_cancels_its_tombstone() {
-    use key_wallet::account::account_type::StandardAccountType;
-    use key_wallet::account::AccountType;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
     };
-    use key_wallet::transaction_checking::transaction_router::TransactionType;
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
     use tokio::sync::Notify;
 
     use crate::changeset::merge::Merge as _;
     use crate::test_support::{
         funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister,
     };
-    use crate::wallet::asset_lock::manager::AssetLockManager;
     use crate::wallet::asset_lock::sync::reconstruction;
-    use crate::wallet::asset_lock::tracked::AssetLockStatus;
-    use crate::wallet::persister::WalletPersister;
 
     let (wallet_manager, wallet_id, _generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
@@ -1750,23 +1720,16 @@ async fn chain_lock_processed_event_upgrades_reconstructed_lock() {
     use std::sync::Arc;
 
     use dashcore::ephemerealdata::chain_lock::ChainLock;
-    use key_wallet::account::account_type::StandardAccountType;
-    use key_wallet::account::AccountType;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
     };
-    use key_wallet::transaction_checking::transaction_router::TransactionType;
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
     use tokio::sync::Notify;
 
     use super::spawn_wallet_event_adapter;
     use crate::test_support::{
         funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister,
     };
-    use crate::wallet::asset_lock::manager::AssetLockManager;
-    use crate::wallet::asset_lock::tracked::AssetLockStatus;
-    use crate::wallet::persister::WalletPersister;
 
     let (wallet_manager, wallet_id, _generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
@@ -1843,8 +1806,7 @@ async fn chain_lock_processed_event_upgrades_reconstructed_lock() {
     {
         let wm = wallet_manager.read().await;
         let lock = wm
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .tracked_asset_locks
             .get(&out_point)
             .unwrap();
@@ -1872,8 +1834,7 @@ async fn chain_lock_processed_event_upgrades_reconstructed_lock() {
     {
         let wm = wallet_manager.read().await;
         let lock = wm
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .tracked_asset_locks
             .get(&out_point)
             .unwrap();
@@ -1888,10 +1849,8 @@ async fn chain_lock_processed_event_upgrades_reconstructed_lock() {
 #[test]
 fn asset_locks_only_batch_reaches_store() {
     use dashcore::OutPoint;
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
     use crate::changeset::changeset::AssetLockEntry;
-    use crate::wallet::asset_lock::tracked::AssetLockStatus;
 
     let wallet_id = [3u8; 32];
     let out_point = OutPoint::new(dashcore::Txid::all_zeros(), 0);
@@ -1902,13 +1861,7 @@ fn asset_locks_only_batch_reaches_store() {
             operation_id: None,
             shielded_recipient: None,
             out_point,
-            transaction: dashcore::Transaction {
-                version: 3,
-                lock_time: 0,
-                input: vec![],
-                output: vec![],
-                special_transaction_payload: None,
-            },
+            transaction: fixtures::transaction(3, vec![], vec![]),
             account_index: 0,
             funding_type: AssetLockFundingType::IdentityRegistration,
             identity_index: 0,
@@ -2004,7 +1957,6 @@ fn one_verdict_overlay(status: crate::wallet::identity::PaymentStatus) -> super:
 
 #[test]
 fn a_verdict_reaches_a_persister_that_attests_dashpay_payments() {
-    use crate::wallet::identity::PaymentStatus;
     let wallet_id = [0x31u8; 32];
     let (obs_tx, mut obs_rx) = unbounded_channel();
     let persister = ProbePersister::with_capabilities(
@@ -2047,7 +1999,6 @@ fn a_verdict_reaches_a_persister_that_attests_dashpay_payments() {
 
 #[test]
 fn a_verdict_is_withheld_from_a_persister_without_dashpay_payments() {
-    use crate::wallet::identity::PaymentStatus;
     let wallet_id = [0x32u8; 32];
     let (obs_tx, mut obs_rx) = unbounded_channel();
     let persister = ProbePersister::new(obs_tx);
@@ -2086,7 +2037,6 @@ fn a_verdict_is_withheld_from_a_persister_without_dashpay_payments() {
 
 #[test]
 fn a_withheld_verdict_alone_never_reaches_the_store() {
-    use crate::wallet::identity::PaymentStatus;
     let wallet_id = [0x33u8; 32];
     let (obs_tx, mut obs_rx) = unbounded_channel();
     let persister = ProbePersister::new(obs_tx);
@@ -2118,7 +2068,6 @@ fn a_withheld_verdict_alone_never_reaches_the_store() {
 
 #[test]
 fn a_verdict_alone_still_reaches_a_capable_store() {
-    use crate::wallet::identity::PaymentStatus;
     let wallet_id = [0x34u8; 32];
     let (obs_tx, mut obs_rx) = unbounded_channel();
     let persister = ProbePersister::with_capabilities(
@@ -2429,7 +2378,7 @@ use super::sent_payment_verdict_tests::{
     chainlocked_reinstatement, owner, sent_transaction, stored_status, sweep_of,
     wallet_with_payment,
 };
-use crate::wallet::identity::{PaymentDirection, PaymentStatus};
+use crate::wallet::identity::PaymentDirection;
 
 fn sweep_and_payments_probe(obs: UnboundedSender<StoreObserved>) -> Arc<ProbePersister> {
     Arc::new(ProbePersister::with_capabilities(

@@ -45,8 +45,6 @@ impl Drop for ResumeDispatchClaim<'_> {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
-    /// Claim `out_point`'s dispatch window for a resume that is about to
-    /// broadcast.
     pub(crate) fn claim_resume_dispatch(&self, out_point: OutPoint) -> ResumeDispatchClaim<'_> {
         *self
             .operations
@@ -84,7 +82,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .map(|lock| (lock.funding_type, lock.identity_index, lock.status.clone()))
     }
 
-    #[cfg(any(feature = "shielded", test))]
+    #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_operation_id(&self, out_point: &OutPoint) -> Option<[u8; 16]> {
         let wm = self.core.wallet_manager.read().await;
         wm.get_wallet_info(&self.core.wallet_id)
@@ -92,7 +90,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .and_then(|lock| lock.operation_id)
     }
 
-    #[cfg(any(feature = "shielded", test))]
+    #[cfg(feature = "shielded")]
     pub(crate) async fn tracked_shielded_recipient(
         &self,
         out_point: &OutPoint,
@@ -153,9 +151,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     // possibly-mined asset lock during an ordinary offline relaunch.
     // `resume_asset_lock` surfaces the typed error and leaves the row untouched.
 
-    /// Mark a tracked asset lock as
-    /// [`Consumed`](AssetLockStatus::Consumed) after a successful
-    /// identity registration or top-up.
     pub(crate) async fn consume_asset_lock(
         &self,
         out_point: &OutPoint,
@@ -198,8 +193,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(cs)
     }
 
-    /// Record that Platform reported an asset lock as already consumed without
-    /// claiming authenticated Platform-side completion.
     pub(crate) async fn mark_asset_lock_consumption_unknown(
         &self,
         out_point: &OutPoint,
@@ -271,7 +264,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(cs)
     }
 
-    /// Advance the status of a tracked asset lock and optionally attach the proof.
     pub(crate) async fn advance_asset_lock_status(
         &self,
         out_point: &OutPoint,
@@ -283,11 +275,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .map(|advanced| advanced.expect("an unconditional advance always applies"))
     }
 
-    /// [`advance_asset_lock_status`](Self::advance_asset_lock_status) gated
-    /// on the row's CURRENT status: the transition applies only when
-    /// `expected(&current)` holds, and returns `Ok(None)` — row untouched —
-    /// when it does not. `Consumed` stays absorbing regardless of the
-    /// predicate.
     pub(crate) async fn advance_asset_lock_status_if(
         &self,
         out_point: &OutPoint,
@@ -346,8 +333,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(Some(cs))
     }
 
-    /// [`advance_asset_lock_status_if`](Self::advance_asset_lock_status_if)
-    /// that also CLEARS the row's proof.
     pub(crate) async fn advance_asset_lock_status_clearing_proof_if(
         &self,
         out_point: &OutPoint,

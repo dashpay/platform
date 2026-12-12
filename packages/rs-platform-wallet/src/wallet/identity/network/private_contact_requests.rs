@@ -84,10 +84,6 @@ pub struct PrivateContactReadiness {
     /// unresolved: the marker its position record stores
     /// (`PrivateContactRequestsPosition::private_payments_unresolved`), set
     /// while it holds a private request it is paying for or has not read back.
-    /// A contact's own pending request is
-    /// [`DashPayState::private_reply_pending`](crate::wallet::identity::DashPayState::private_reply_pending).
-    /// A payment the shielded store's journal keeps unresolved counts too, as
-    /// a send holds its pair (`DashPayView::private_pair_held`).
     pub unresolved_private_payment: bool,
     /// Why the last restoration of the wallet's private payments failed, while
     /// `private_payments_restored` is false for it and none succeeded since:
@@ -101,9 +97,7 @@ pub struct PrivateContactSyncReport {
     /// The store pages read.
     pub pages_read: usize,
     /// The requests this pass recorded, received and sent, as the wallet
-    /// records them: new ones and rotations. Not one already tracked, an
-    /// ignored sender's, a replay older than the tracked one, or one whose
-    /// store failed.
+    /// records them: new ones and rotations.
     pub requests: Vec<ContactRequest>,
     /// Entries that opened for one of the wallet's identities but were
     /// refused.
@@ -118,8 +112,7 @@ pub struct PrivateContactSyncReport {
     pub unpersisted_identities: Vec<Identifier>,
     /// Identities this pass read the store to its end for, with their current
     /// keys and nothing held back
-    /// (`DashPayState::private_contact_requests_read`). One read to the end
-    /// by an earlier pass is not listed.
+    /// (`DashPayState::private_contact_requests_read`).
     pub read_to_end: Vec<Identifier>,
 }
 
@@ -186,11 +179,7 @@ impl ScannedIdentity {
 }
 
 /// Handed to a private request's `pay`, which marks it right before anything
-/// it does may reach the network. Until it is marked, a send dropped (a
-/// cancelled accept, a timeout) releases its reservation, as nothing was paid
-/// and no sync could settle it; once marked, the reservation stays for a
-/// sync to settle. A `pay` that awaits anything first, such as resolving its
-/// payment source, a spend key or a proof, marks it only after those.
+/// it does may reach the network.
 ///
 /// A payment that marked it and then failed keeps the reservation too: its
 /// transition may still execute. Only one whose transition provably never
@@ -258,9 +247,6 @@ struct PrivateReplyReservation {
     payment_may_have_executed: bool,
 }
 
-/// A stale handle's refusal before anything was paid: its wallet was removed,
-/// or re-created under its id, since the handle was taken
-/// (`DashPayView::with_managed` reports it as not found).
 fn removed_before_send(error: PlatformWalletError) -> PlatformWalletError {
     match error {
         PlatformWalletError::WalletNotFound(wallet_id) => {
@@ -1024,9 +1010,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 
     /// What a contact request from `identity_id` waits for, as the wallet
-    /// decides it ([`PrivateContactReadiness`]). Not a pure read: a journal
-    /// record discharged since is applied first, under the wallet's write
-    /// lock, as a send would see it; then it reads live wallet state.
+    /// decides it ([`PrivateContactReadiness`]).
     pub async fn private_contact_readiness(
         &self,
         identity_id: &Identifier,
@@ -1063,10 +1047,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// read back), or a private payment the shielded store's journal keeps
     /// unresolved holds the pair, whether or not the sender identity was
     /// removed and added again since (`WalletPersister::private_pair_journaled`).
-    /// A journal record discharged since is applied first, so a discharge reads
-    /// as freed with no send or sync in between. The per-contact read a host
-    /// shows; `DashPayState::private_reply_pending` reads only the identity's
-    /// own reservation.
     pub async fn private_pair_held(
         &self,
         sender: &Identifier,
@@ -1250,11 +1230,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let mut esk_seed = Zeroizing::new([0u8; 32]);
         StdRng::try_from_os_rng()
-            .map_err(|error| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "the OS RNG failed while sealing a private contact request: {error}"
-                ))
-            })?
+            .map_err(PlatformWalletError::identity_failure(
+                "the OS RNG failed while sealing a private contact request",
+            ))?
             .fill_bytes(&mut *esk_seed);
         let sealed = crypto
             .seal_private_contact_request(
@@ -1401,9 +1379,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Accept a contact request that came privately, replying privately: as
     /// [`Self::accept_contact_request_with_external_signer`], with the reply
     /// sent by [`Self::send_private_contact_request`], signed by `signer`
-    /// and paid for by `pay`. The address the contact may pay us at
-    /// privately is the one the wallet derives for this contact, as for any
-    /// request it sends.
+    /// and paid for by `pay`.
     pub async fn accept_private_contact_request<S, C, F, Fut>(
         &self,
         request: &ContactRequest,
@@ -1439,9 +1415,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// when it came privately and we have sent its sender no request yet
     /// ([`Self::accept_private_contact_request`]); otherwise with a
     /// `contactRequest` document, or by adopting the reply already sent
-    /// ([`Self::accept_contact_request_with_external_signer`]). The one accept
-    /// a host calls: which reply a request takes is the wallet's decision.
-    /// `pay` runs only for a private reply.
+    /// ([`Self::accept_contact_request_with_external_signer`]).
     pub async fn accept_contact_request_replying_in_kind<S, C, F, Fut>(
         &self,
         request: &ContactRequest,
@@ -1517,9 +1491,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// cursors, and ingest what it holds for them: requests to them, each
     /// checked against the keys of its sender and of the identity it is to,
     /// and requests they sent, recovered from the store alone and checked to
-    /// be theirs. Contacts establish, and their DashPay accounts are queued,
-    /// as the document sync does. A request older than the one tracked with
-    /// the same contact, either way and from either channel, is passed over.
+    /// be theirs.
     ///
     /// Refused with [`PlatformWalletError::SeedMismatch`], before any page
     /// is read and with no position moved, when `crypto` does not resolve

@@ -1,3 +1,10 @@
+use crate::test_support::fixtures::identifier;
+use std::assert_matches;
+use dpp::identity::v0::IdentityV0;
+use std::future::Future;
+use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+use dash_sdk::dapi_client::DapiClientError;
+use crate::test_support::fixtures;
 use crate::test_support::{UnreachableProver};
 use super::*;
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
@@ -104,9 +111,7 @@ async fn identity_shield_on_sdk(
     Arc<RwLock<InMemoryShieldedStore>>,
     SubwalletId,
 ) {
-    use dpp::identity::v0::IdentityV0;
-
-    let identity_id = Identifier::from([0x71; 32]);
+    let identity_id = identifier(0x71);
     if let Some(balance) = proved_balance {
         sdk.mock()
             .expect_fetch::<IdentityBalance, Identifier>(identity_id, Some(balance))
@@ -117,9 +122,7 @@ async fn identity_shield_on_sdk(
     let wallet_id = [0x72; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
-    let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let keys = fixtures::orchard_keys(&[0x42; 32], 0).viewing_keys();
     let identity = Identity::V0(IdentityV0 {
         id: identity_id,
         public_keys: Default::default(),
@@ -278,7 +281,7 @@ async fn should_let_an_unpinned_sdk_seeded_below_activation_learn_the_network_s_
 
 #[tokio::test]
 async fn should_refuse_an_identity_shield_when_the_identity_has_no_balance_on_platform() {
-    let identity_id = Identifier::from([0x71; 32]);
+    let identity_id = identifier(0x71);
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
         .build()
@@ -316,8 +319,6 @@ async fn should_keep_the_sdk_error_when_the_identity_balance_read_fails() {
 
 #[tokio::test]
 async fn should_report_a_pending_identity_debit_before_the_activation_check() {
-    use dpp::identity::v0::IdentityV0;
-
     let below = PlatformVersion::get(SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION - 1).unwrap();
     let sdk = Arc::new(
         dash_sdk::SdkBuilder::new_mock()
@@ -331,24 +332,18 @@ async fn should_report_a_pending_identity_debit_before_the_activation_check() {
     store
         .arm_redrive(
             SubwalletId::new(wallet_id, 0),
-            PendingRedrive {
-                activity_id: [0x77; 32],
-                anchor: [1; 32],
-                nullifiers: vec![],
-                st_bytes: identity_shield_transition(identity_id, 3)
+            fixtures::redrive(
+                [0x77; 32],
+                [1; 32],
+                vec![],
+                identity_shield_transition(identity_id, 3)
                     .serialize_to_bytes()
                     .expect("identity shield should serialize"),
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
-                anchor_height: None,
-            },
+            ),
         )
         .unwrap();
     let store = Arc::new(RwLock::new(store));
-    let keys = OrchardKeySet::from_seed(&[0x44; 32], Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let keys = fixtures::orchard_keys(&[0x44; 32], 0).viewing_keys();
     let identity = Identity::V0(IdentityV0 {
         id: Identifier::from(identity_id),
         public_keys: Default::default(),
@@ -394,7 +389,7 @@ async fn should_refuse_a_zero_pool_top_up_before_the_activation_check() {
     let wallet_id = [0x7B; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
-    let keys = OrchardKeySet::from_seed(&[0x45; 32], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x45; 32], 0);
 
     let result = identity_top_up_from_pool(
         &sdk,
@@ -403,7 +398,7 @@ async fn should_refuse_a_zero_pool_top_up_before_the_activation_check() {
         wallet_id,
         &keys,
         0,
-        Identifier::from([0x7C; 32]),
+        identifier(0x7C),
         0,
         &UnreachableIdentityProver,
     )
@@ -432,7 +427,7 @@ async fn should_refuse_an_identity_top_up_from_the_pool_below_its_activation_ver
     let wallet_id = [0x73; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
-    let keys = OrchardKeySet::from_seed(&[0x43; 32], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x43; 32], 0);
 
     let result = identity_top_up_from_pool_with_metadata(
         &sdk,
@@ -441,7 +436,7 @@ async fn should_refuse_an_identity_top_up_from_the_pool_below_its_activation_ver
         wallet_id,
         &keys,
         0,
-        Identifier::from([0x74; 32]),
+        identifier(0x74),
         1_000_000,
         &UnreachableIdentityProver,
     )
@@ -471,16 +466,15 @@ async fn should_release_only_explicitly_abandoned_guard_and_never_redrive_it() {
     let id = SubwalletId::new(wallet_id, 3);
     let mut store = InMemoryShieldedStore::new();
     let archived = PendingRedrive {
-        activity_id: [6; 32],
-        anchor: [1; 32],
-        nullifiers: vec![],
-        st_bytes: identity_shield_transition(identity_id, 7)
-            .serialize_to_bytes()
-            .unwrap(),
-        attempts: 0,
-        identity_nonce_finalized: false,
         identity_user_abandoned: true,
-        anchor_height: None,
+        ..fixtures::redrive(
+            [6; 32],
+            [1; 32],
+            vec![],
+            identity_shield_transition(identity_id, 7)
+                .serialize_to_bytes()
+                .unwrap(),
+        )
     };
     store.arm_redrive(id, archived.clone()).unwrap();
     assert!(!has_unresolved_identity_shield(&store, wallet_id, identity_id).unwrap());
@@ -520,16 +514,7 @@ async fn should_keep_delayed_identity_debit_guard_when_nonce_is_unused_then_fina
     store
         .arm_redrive(
             id,
-            PendingRedrive {
-                activity_id,
-                anchor: [1; 32],
-                nullifiers: vec![],
-                st_bytes: signed_bytes.clone(),
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
-                anchor_height: None,
-            },
+            fixtures::redrive(activity_id, [1; 32], vec![], signed_bytes.clone()),
         )
         .unwrap();
     assert!(!reconcile_identity_shield_nonce(&mut store, id, activity_id, Some(6), 7).unwrap());
@@ -567,7 +552,7 @@ async fn should_abort_before_broadcast_when_pending_activity_is_missing() {
         arm_identity_shield_redrive(&store, id, &None, &identity_shield_transition([5; 32], 1))
             .await
             .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::ShieldedBuildError(_));
+    assert_matches!(error, PlatformWalletError::ShieldedBuildError(_));
     assert!(store.read().await.pending_redrives(id).unwrap().is_empty());
 }
 
@@ -580,18 +565,14 @@ fn unresolved_identity_debit_is_found_across_shielded_accounts() {
     store
         .arm_redrive(
             SubwalletId::new(wallet_id, 3),
-            PendingRedrive {
-                activity_id: [6; 32],
-                anchor: [1; 32],
-                nullifiers: vec![],
-                st_bytes: transition
+            fixtures::redrive(
+                [6; 32],
+                [1; 32],
+                vec![],
+                transition
                     .serialize_to_bytes()
                     .expect("identity shield should serialize"),
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
-                anchor_height: None,
-            },
+            ),
         )
         .unwrap();
 
@@ -606,16 +587,7 @@ fn corrupt_identity_debit_guard_fails_closed() {
     store
         .arm_redrive(
             SubwalletId::new(wallet_id, 0),
-            PendingRedrive {
-                activity_id: [8; 32],
-                anchor: [1; 32],
-                nullifiers: vec![],
-                st_bytes: vec![0xde, 0xad],
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
-                anchor_height: None,
-            },
+            fixtures::redrive([8; 32], [1; 32], vec![], vec![0xde, 0xad]),
         )
         .unwrap();
 
@@ -701,14 +673,13 @@ async fn identity_redrive_ignores_spend_anchor_and_attempt_limit() {
         .arm_redrive(
             previous_account,
             PendingRedrive {
-                activity_id,
-                anchor: [0xAB; 32],
-                nullifiers: vec![],
-                st_bytes: transition.serialize_to_bytes().unwrap(),
                 attempts: MAX_REDRIVE_ATTEMPTS,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
-                anchor_height: None,
+                ..fixtures::redrive(
+                    activity_id,
+                    [0xAB; 32],
+                    vec![],
+                    transition.serialize_to_bytes().unwrap(),
+                )
             },
         )
         .unwrap();
@@ -747,18 +718,8 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
     for save_fails in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tree.sqlite");
-        let store = Arc::new(RwLock::new(
-            FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-        ));
-        let note = ShieldedNote {
-            position: 0,
-            cmx: [1; 32],
-            nullifier: [0x5F; 32],
-            block_height: 1,
-            is_spent: false,
-            value: 1_000_000_000_000,
-            note_data: vec![],
-        };
+        let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
+        let note = fixtures::note([1; 32], [0x5F; 32], 1_000_000_000_000, vec![]);
         store.write().await.save_note(id, &note).unwrap();
         let (selected, _, _, reservation) =
             reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
@@ -774,7 +735,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                 .unwrap();
         }
         let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-            Identifier::from([0x44; 32]),
+            identifier(0x44),
             "privateContactRequest".to_string(),
             vec![BinaryData::new(vec![9; 589])],
             vec![action.clone(), action.clone()],
@@ -794,19 +755,8 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                 wallet_id,
                 id,
                 pending_entry: Some(ShieldedActivityEntry {
-                    id: [0x77; 32],
-                    kind: ShieldedActivityKind::ShieldedSpend,
-                    direction: ShieldedDirection::Out,
-                    amount: 0,
                     fee: Some(0),
-                    counterparty: None,
-                    memo: None,
-                    block_height: None,
-                    status: ShieldedActivityStatus::Pending,
-                    created_at_ms: 1,
-                    min_note_position: None,
-                    note_cmxs: vec![],
-                    spent_nullifiers: vec![],
+                    ..fixtures::outgoing([0x77; 32], ShieldedActivityKind::ShieldedSpend, 0)
                 }),
                 selected_notes: &selected,
                 reservation,
@@ -819,7 +769,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
             },
             |_| {
                 broadcast.store(true, Ordering::SeqCst);
-                let durable = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+                let durable = fixtures::open_store(&path);
                 assert_eq!(durable.private_payment_journal(wallet_id).unwrap().len(), 1);
                 assert_eq!(
                     durable
@@ -841,7 +791,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
         .await;
         let unspent = store.read().await.get_unspent_notes(id).unwrap().len();
         if save_fails {
-            std::assert_matches!(submitted, Err(PlatformWalletError::ShieldedStoreError(_)));
+            assert_matches!(submitted, Err(PlatformWalletError::ShieldedStoreError(_)));
             assert!(!broadcast.load(Ordering::SeqCst));
             assert!(!started.is_marked());
             assert_eq!(unspent, 1);
@@ -852,7 +802,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                 .unwrap()
                 .is_empty());
         } else {
-            std::assert_matches!(
+            assert_matches!(
                 submitted,
                 Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. })
             );
@@ -864,7 +814,6 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
 
 #[tokio::test]
 async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
-    use std::future::Future;
     use std::task::{Context, Poll, Waker};
 
     let sdk = Arc::new(dash_sdk::Sdk::new_mock());
@@ -879,22 +828,14 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
     let wallet_id = [0x69; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
-    let note = ShieldedNote {
-        position: 0,
-        cmx: [1; 32],
-        nullifier: [0x5E; 32],
-        block_height: 1,
-        is_spent: false,
-        value: 1_000_000_000_000,
-        note_data: vec![],
-    };
+    let note = fixtures::note([1; 32], [0x5E; 32], 1_000_000_000_000, vec![]);
     store.write().await.save_note(id, &note).unwrap();
     let (selected, _, _, reservation) =
         reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
             .await
             .unwrap();
     let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        Identifier::from([0x44; 32]),
+        identifier(0x44),
         "privateContactRequest".to_string(),
         vec![BinaryData::new(vec![9; 589])],
         vec![action.clone(), action],
@@ -916,19 +857,8 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
             wallet_id,
             id,
             pending_entry: Some(ShieldedActivityEntry {
-                id: [0x78; 32],
-                kind: ShieldedActivityKind::ShieldedSpend,
-                direction: ShieldedDirection::Out,
-                amount: 0,
                 fee: Some(0),
-                counterparty: None,
-                memo: None,
-                block_height: None,
-                status: ShieldedActivityStatus::Pending,
-                created_at_ms: 1,
-                min_note_position: None,
-                note_cmxs: vec![],
-                spent_nullifiers: vec![],
+                ..fixtures::outgoing([0x78; 32], ShieldedActivityKind::ShieldedSpend, 0)
             }),
             selected_notes: &selected,
             reservation,
@@ -976,15 +906,7 @@ async fn should_not_release_a_newer_attempt_s_notes_from_a_stale_cleanup() {
     let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let wallet_id = [0x6A; 32];
     let id = SubwalletId::new(wallet_id, 0);
-    let note = ShieldedNote {
-        position: 0,
-        cmx: [1; 32],
-        nullifier: [0x5D; 32],
-        block_height: 1,
-        is_spent: false,
-        value: 1_000_000_000_000,
-        note_data: vec![],
-    };
+    let note = fixtures::note([1; 32], [0x5D; 32], 1_000_000_000_000, vec![]);
     let payment = PrivateContactPayment {
         sender: [0xB1; 32],
         recipient: [0xA1; 32],
@@ -1011,16 +933,7 @@ async fn should_not_release_a_newer_attempt_s_notes_from_a_stale_cleanup() {
         assert!(held.mark_pending_by(id, &note.nullifier, u64::MAX).unwrap());
         held.arm_private_contact_payment(
             id,
-            PendingRedrive {
-                activity_id: [0x79; 32],
-                anchor: [7; 32],
-                nullifiers: vec![note.nullifier],
-                st_bytes: vec![0xAB; 96],
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
-                anchor_height: None,
-            },
+            fixtures::redrive([0x79; 32], [7; 32], vec![note.nullifier], vec![0xAB; 96]),
             payment,
             &[PrivatePaymentEntry::for_commitment([0xC4; 32])],
             0,
@@ -1057,19 +970,8 @@ async fn should_not_release_a_newer_attempt_s_notes_from_a_stale_cleanup() {
 
 fn pending_entry(id: [u8; 32]) -> ShieldedActivityEntry {
     ShieldedActivityEntry {
-        id,
-        kind: ShieldedActivityKind::ShieldedSpend,
-        direction: ShieldedDirection::Out,
-        amount: 0,
         fee: Some(0),
-        counterparty: None,
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
-        note_cmxs: vec![],
-        spent_nullifiers: vec![],
+        ..fixtures::outgoing(id, ShieldedActivityKind::ShieldedSpend, 0)
     }
 }
 
@@ -1087,7 +989,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
     let entry = BinaryData::new(vec![9; 589]);
     let commitment = [9u8; 32];
     let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        Identifier::from([0x44; 32]),
+        identifier(0x44),
         "privateContactRequest".to_string(),
         vec![entry],
         vec![action.clone(), action],
@@ -1132,18 +1034,8 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("tree.sqlite");
-        let store = Arc::new(RwLock::new(
-            FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-        ));
-        let note = ShieldedNote {
-            position: 0,
-            cmx: [1; 32],
-            nullifier: [0x5F; 32],
-            block_height: 1,
-            is_spent: false,
-            value: 1_000_000_000_000,
-            note_data: vec![],
-        };
+        let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
+        let note = fixtures::note([1; 32], [0x5F; 32], 1_000_000_000_000, vec![]);
         store.write().await.save_note(id, &note).unwrap();
         let (selected, _, _, reservation) =
             reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
@@ -1198,14 +1090,14 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
         assert!(settled.is_err(), "{outcome}: {settled:?}");
         let unspent = store.read().await.get_unspent_notes(id).unwrap().len();
         drop(store);
-        let reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let reopened = fixtures::open_store(&path);
         let journal = reopened.private_payment_journal(wallet_id).unwrap();
         let saved = reopened
             .private_contact_redrives_for_wallet(wallet_id)
             .unwrap();
         match outcome {
             "unconfirmed" | "never delivered, re-broadcast claimed" => {
-                std::assert_matches!(
+                assert_matches!(
                     settled,
                     Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. }),
                     "{outcome}: {settled:?}"
@@ -1235,9 +1127,9 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
 
 #[test]
 fn should_name_one_recipient_for_a_contact_request_s_row_and_its_journal_record() {
-    let contract = Identifier::from([0x44; 32]);
-    let sender = Identifier::from([0x51; 32]);
-    let recipient = Identifier::from([0x52; 32]);
+    let contract = identifier(0x44);
+    let sender = identifier(0x51);
+    let recipient = identifier(0x52);
 
     let journaled = PrivateDocumentPurpose::ContactRequest {
         sender,
@@ -1286,17 +1178,9 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
     let wallet_id = [0x65; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
-    let note = ShieldedNote {
-        position: 0,
-        cmx: [1; 32],
-        nullifier: [0x5E; 32],
-        block_height: 1,
-        is_spent: false,
-        value: 1_000_000_000_000,
-        note_data: vec![],
-    };
+    let note = fixtures::note([1; 32], [0x5E; 32], 1_000_000_000_000, vec![]);
     store.write().await.save_note(id, &note).unwrap();
-    let keys = OrchardKeySet::from_seed(&[0x42; 64], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x42; 64], 0);
     let started = PaymentStarted::default();
 
     let held = store.write().await;
@@ -1307,7 +1191,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
         wallet_id,
         &keys,
         0,
-        Identifier::from([0x44; 32]),
+        identifier(0x44),
         "privateContactRequest",
         vec![BinaryData::new(vec![1; 589])],
         PrivateDocumentPurpose::Entry,
@@ -1350,15 +1234,7 @@ async fn should_release_a_dropped_reservation_once_the_store_frees() {
     let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
     let id = SubwalletId::new([0x64; 32], 0);
-    let note = ShieldedNote {
-        position: 0,
-        cmx: [1; 32],
-        nullifier: [0x5B; 32],
-        block_height: 1,
-        is_spent: false,
-        value: 1_000_000_000_000,
-        note_data: vec![],
-    };
+    let note = fixtures::note([1; 32], [0x5B; 32], 1_000_000_000_000, vec![]);
     store.write().await.save_note(id, &note).unwrap();
     let unspent = || async { store.read().await.get_unspent_notes(id).unwrap().len() };
 
@@ -1475,17 +1351,9 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
     let wallet_id = [0x63; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
-    let note = ShieldedNote {
-        position: 0,
-        cmx: [1; 32],
-        nullifier: [0x5A; 32],
-        block_height: 1,
-        is_spent: false,
-        value: 1_000_000_000_000,
-        note_data: vec![],
-    };
+    let note = fixtures::note([1; 32], [0x5A; 32], 1_000_000_000_000, vec![]);
     store.write().await.save_note(id, &note).unwrap();
-    let keys = OrchardKeySet::from_seed(&[0x42; 64], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x42; 64], 0);
     let started = PaymentStarted::default();
 
     let paid = tokio::time::timeout(
@@ -1497,7 +1365,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
             wallet_id,
             &keys,
             0,
-            Identifier::from([0x44; 32]),
+            identifier(0x44),
             "privateContactRequest",
             vec![BinaryData::new(vec![1; 589])],
             PrivateDocumentPurpose::Entry,
@@ -1582,7 +1450,7 @@ async fn should_save_a_spends_record_before_its_broadcast() {
         0,
     )
     .await;
-    std::assert_matches!(refused, Err(PlatformWalletError::ShieldedBuildError(_)));
+    assert_matches!(refused, Err(PlatformWalletError::ShieldedBuildError(_)));
     assert!(store.read().await.pending_redrives(id).unwrap().is_empty());
 
     arm_redrive_before_broadcast(
@@ -1623,7 +1491,7 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
     };
     let top_up = StateTransition::IdentityTopUpFromShieldedPool(
         IdentityTopUpFromShieldedPoolTransition::V0(IdentityTopUpFromShieldedPoolTransitionV0 {
-            identity_id: Identifier::from([0x79; 32]),
+            identity_id: identifier(0x79),
             actions: vec![action.clone(), action],
             top_up_amount: 1_000,
             anchor,
@@ -1636,16 +1504,12 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
         .await
         .arm_redrive(
             id,
-            PendingRedrive {
-                activity_id: [0x7A; 32],
+            fixtures::redrive(
+                [0x7A; 32],
                 anchor,
-                nullifiers: vec![[1; 32]],
-                st_bytes: top_up.serialize_to_bytes().unwrap(),
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
-                anchor_height: None,
-            },
+                vec![[1; 32]],
+                top_up.serialize_to_bytes().unwrap(),
+            ),
         )
         .unwrap();
     let recorded = [anchor].into_iter().collect();
@@ -1654,7 +1518,6 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
         async move { store.read().await.pending_redrives(id).unwrap()[0].attempts }
     };
 
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
     let request = top_up.broadcast_request_for_state_transition().unwrap();
 
     let below =
@@ -1705,18 +1568,14 @@ async fn ordinary_redrive_pass_leaves_identity_guard_untouched() {
         .await
         .arm_redrive(
             id,
-            PendingRedrive {
+            fixtures::redrive(
                 activity_id,
                 anchor,
-                nullifiers: vec![],
-                st_bytes: identity_shield_transition([0xBA; 32], 3)
+                vec![],
+                identity_shield_transition([0xBA; 32], 3)
                     .serialize_to_bytes()
                     .unwrap(),
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
-                anchor_height: None,
-            },
+            ),
         )
         .unwrap();
     let recorded = [anchor].into_iter().collect();
@@ -1736,14 +1595,13 @@ async fn should_skip_pruned_exhausted_and_undecodable_redrives_keeping_each() {
     let id = SubwalletId::new(wallet_id, 0);
 
     let rec = |activity: u8, anchor: u8, attempts: u32| PendingRedrive {
-        activity_id: [activity; 32],
-        anchor: [anchor; 32],
-        nullifiers: vec![[activity ^ 0xFF; 32]],
-        st_bytes: vec![0xDE, 0xAD], // never deserializes
         attempts,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        anchor_height: None,
+        ..fixtures::redrive(
+            [activity; 32],
+            [anchor; 32],
+            vec![[activity ^ 0xFF; 32]],
+            vec![0xDE, 0xAD],
+        )
     };
     {
         let mut guard = store.write().await;
@@ -1771,9 +1629,6 @@ async fn should_skip_pruned_exhausted_and_undecodable_redrives_keeping_each() {
 
 #[tokio::test]
 async fn should_not_rebroadcast_a_record_retired_after_the_pass_read_it() {
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-    use dpp::serialization::PlatformSerializable;
-    use std::future::Future;
     use std::task::{Context, Waker};
 
     let mut sdk = dash_sdk::Sdk::new_mock();
@@ -1782,15 +1637,13 @@ async fn should_not_rebroadcast_a_record_retired_after_the_pass_read_it() {
     let anchor = [0x6D; 32];
     let earlier = identity_shield_transition([0xA1; 32], 3);
     let retired = identity_shield_transition([0xA2; 32], 4);
-    let record = |activity: u8, transition: &StateTransition| PendingRedrive {
-        activity_id: [activity; 32],
-        anchor,
-        nullifiers: vec![[activity ^ 0xFF; 32]],
-        st_bytes: transition.serialize_to_bytes().unwrap(),
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        anchor_height: None,
+    let record = |activity: u8, transition: &StateTransition| {
+        fixtures::redrive(
+            [activity; 32],
+            anchor,
+            vec![[activity ^ 0xFF; 32]],
+            transition.serialize_to_bytes().unwrap(),
+        )
     };
     {
         let mut guard = store.write().await;
@@ -1849,15 +1702,7 @@ fn spend_action() -> SerializedAction {
 }
 
 fn spend_note() -> ShieldedNote {
-    ShieldedNote {
-        position: 0,
-        cmx: [1; 32],
-        nullifier: [0x5C; 32],
-        block_height: 1,
-        is_spent: false,
-        value: 1_000_000_000_000,
-        note_data: vec![],
-    }
+    fixtures::note([1; 32], [0x5C; 32], 1_000_000_000_000, vec![])
 }
 
 /// The note-consuming spends, by the code that saves, broadcasts and
@@ -2008,9 +1853,7 @@ struct ReservedSpend {
 impl ReservedSpend {
     async fn at(path: &std::path::Path, id: SubwalletId, activity_id: [u8; 32]) -> Self {
         let sdk = Arc::new(dash_sdk::Sdk::new_mock());
-        let store = Arc::new(RwLock::new(
-            FileBackedShieldedStore::open_path(path, 100).unwrap(),
-        ));
+        let store = Arc::new(RwLock::new(fixtures::open_store(path)));
         store.write().await.save_note(id, &spend_note()).unwrap();
         let (notes, _, _, reservation) =
             reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
@@ -2038,7 +1881,7 @@ fn refuse_record_saves(path: &std::path::Path) {
 }
 
 fn restarted_store(path: &std::path::Path, id: SubwalletId) -> FileBackedShieldedStore {
-    let mut store = FileBackedShieldedStore::open_path(path, 100).unwrap();
+    let mut store = fixtures::open_store(path);
     store.save_note(id, &spend_note()).unwrap();
     store
 }
@@ -2061,7 +1904,6 @@ async fn spendable_and_status(
 
 #[tokio::test]
 async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result() {
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
     use std::task::{Context, Waker};
 
     let mut sdk = dash_sdk::Sdk::new_mock();
@@ -2091,7 +1933,7 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
         &transition,
         "transfer",
         || {
-            let durable = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+            let durable = fixtures::open_store(&path);
             let saved = durable.pending_redrives(id).unwrap();
             assert_eq!(saved.len(), 1);
             assert_eq!(saved[0].st_bytes, signed);
@@ -2139,8 +1981,7 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
         .mark_spent(id, &spend_note().nullifier)
         .unwrap());
     drop(restarted);
-    assert!(FileBackedShieldedStore::open_path(&path, 100)
-        .unwrap()
+    assert!(fixtures::open_store(&path)
         .pending_redrives(id)
         .unwrap()
         .is_empty());
@@ -2215,13 +2056,10 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
             .await;
         let (spendable, status) = spendable_and_status(&store, id, &activity_id).await;
         drop(store);
-        let saved = FileBackedShieldedStore::open_path(&path, 100)
-            .unwrap()
-            .pending_redrives(id)
-            .unwrap();
+        let saved = fixtures::open_store(&path).pending_redrives(id).unwrap();
         match outcome {
             "never delivered" => {
-                std::assert_matches!(
+                assert_matches!(
                     settled,
                     PlatformWalletError::ShieldedBroadcastFailed(_),
                     "{outcome}: {settled:?}"
@@ -2231,7 +2069,7 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
                 assert_eq!(status, ShieldedActivityStatus::Failed, "{outcome}");
             }
             "its record could not be saved" => {
-                std::assert_matches!(
+                assert_matches!(
                     settled,
                     PlatformWalletError::ShieldedStoreError(_),
                     "{outcome}: {settled:?}"
@@ -2256,8 +2094,6 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
 
 #[tokio::test(start_paused = true)]
 async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-
     let wallet_id = [0x73; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let activity_id = [0x7C; 32];
@@ -2362,7 +2198,7 @@ async fn should_retire_the_record_of_a_spend_that_never_left_the_wallet() {
             "{spend_path:?}: its record was saved before its dispatch"
         );
         let settled = spend_path.settle(spend, wallet_id, id, failure).await;
-        std::assert_matches!(
+        assert_matches!(
             settled,
             PlatformWalletError::ShieldedBroadcastFailed(_),
             "{spend_path:?}: {settled:?}"
@@ -2374,8 +2210,7 @@ async fn should_retire_the_record_of_a_spend_that_never_left_the_wallet() {
         );
         drop(store);
         assert!(
-            FileBackedShieldedStore::open_path(&path, 100)
-                .unwrap()
+            fixtures::open_store(&path)
                 .pending_redrives(id)
                 .unwrap()
                 .is_empty(),
@@ -2386,8 +2221,6 @@ async fn should_retire_the_record_of_a_spend_that_never_left_the_wallet() {
 
 #[tokio::test]
 async fn should_not_dispatch_a_spend_whose_record_cannot_be_saved() {
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-
     let wallet_id = [0x75; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let activity_id = [0x7E; 32];
@@ -2403,7 +2236,7 @@ async fn should_not_dispatch_a_spend_whose_record_cannot_be_saved() {
             .broadcast(&sdk_handle, &mut spend, id)
             .await
             .unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
             failure.error,
             PlatformWalletError::ShieldedStoreError(_),
             "{spend_path:?}: {:?}",
@@ -2420,7 +2253,7 @@ async fn should_not_dispatch_a_spend_whose_record_cannot_be_saved() {
         );
         let store = Arc::clone(&spend.store);
         let settled = spend_path.settle(spend, wallet_id, id, failure).await;
-        std::assert_matches!(
+        assert_matches!(
             settled,
             PlatformWalletError::ShieldedStoreError(_),
             "{spend_path:?}: {settled:?}"
@@ -2450,7 +2283,6 @@ fn shield_transition() -> StateTransition {
 
 fn unavailable() -> dash_sdk::Error {
     use dash_sdk::dapi_client::transport::TransportError;
-    use dash_sdk::dapi_client::DapiClientError;
     use dash_sdk::dapi_grpc::tonic::{Code, Status};
 
     dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
@@ -2585,7 +2417,6 @@ async fn should_report_a_shield_unconfirmed_once_a_dispatch_may_have_reached_a_n
 
 #[tokio::test]
 async fn should_report_a_shield_failed_only_when_nothing_was_sent() {
-    use dash_sdk::dapi_client::DapiClientError;
     use std::cell::Cell;
 
     let wallet_id = [0x77; 32];
@@ -2610,7 +2441,7 @@ async fn should_report_a_shield_failed_only_when_nothing_was_sent() {
         },
     )
     .await;
-    std::assert_matches!(
+    assert_matches!(
         settled,
         Err(PlatformWalletError::ShieldedBroadcastFailed(_))
     );
@@ -2668,7 +2499,7 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
     let cases = [
         (
             "a result of another kind",
-            StateTransitionProofResult::VerifiedTokenBalanceAbsence(Identifier::from([1; 32])),
+            StateTransitionProofResult::VerifiedTokenBalanceAbsence(identifier(1)),
         ),
         (
             "an input left out",
@@ -2697,7 +2528,7 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
             || std::future::ready(Ok(snapshot)),
         )
         .await;
-        std::assert_matches!(
+        assert_matches!(
             settled,
             Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "shield",
@@ -2725,7 +2556,7 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
         || std::future::ready(Ok(input_snapshot(Some(SHIELD_NONCE)))),
     )
     .await;
-    std::assert_matches!(
+    assert_matches!(
         settled,
         Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. }),
         "no input: {settled:?}"
@@ -2752,7 +2583,7 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
         |e: &dash_sdk::Error| e.to_string(),
     )
     .await;
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: "shield",
@@ -2776,7 +2607,7 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
         |e: &dash_sdk::Error| e.to_string(),
     )
     .await;
-    std::assert_matches!(
+    assert_matches!(
         never_sent,
         Err(PlatformWalletError::ShieldedBroadcastFailed(_))
     );

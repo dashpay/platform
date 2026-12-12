@@ -32,8 +32,6 @@ use crate::wallet::identity::network::sent_payment_status_for_record;
 use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
-/// Maximum number of `WalletEvent`s folded into a single
-/// `persister.store(..)` round-trip by [`run_wallet_event_adapter`].
 const ADAPTER_STORE_BATCH_LIMIT: usize = 512;
 
 /// Session fault state for the durable-watermark guard.
@@ -185,8 +183,7 @@ impl DurableCursorState {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RetiredBarrier {
     /// Advances the removed wallet emitted that the adapter has not projected
-    /// yet. Counted down as they arrive while no wallet holds the id (they
-    /// are dropped), so a successor inherits exactly the ones still queued.
+    /// yet.
     pub in_flight: u64,
     /// The removed wallet's rewind epoch.
     pub epoch: u64,
@@ -221,9 +218,6 @@ impl DurableCursor {
 /// Orders one wallet's `SyncHeightAdvanced` events against in-memory rewinds
 /// of its scan cursor, so an advance the engine emitted *before* a rewind is
 /// never persisted after it.
-///
-/// Miscounting fails safe: an extra count only drops a later, genuine
-/// advance, leaving the durable cursor behind the scan until the next one.
 #[derive(Debug, Default)]
 pub struct RewindBarrier {
     in_flight: u64,
@@ -265,13 +259,6 @@ impl RewindBarrier {
         }
     }
 
-    /// Take over a removed predecessor's [`retire`](Self::retire) state. The
-    /// shared adapter can still hold advances the predecessor emitted, queued
-    /// or already projected; all of them predate this wallet's own scan, so
-    /// the queued ones are counted as stale and the epoch moves past the
-    /// predecessor's, which strips the projected ones at commit. The account
-    /// generation moves past the predecessor's too, so no in-flight filter
-    /// batch scanned against its account set certifies this wallet.
     pub(crate) fn inherit(&mut self, retired: RetiredBarrier) {
         self.in_flight = self.in_flight.saturating_add(retired.in_flight);
         self.stale = self.stale.saturating_add(retired.in_flight);
@@ -295,8 +282,7 @@ impl RewindBarrier {
 }
 
 /// [`spawn_wallet_event_adapter`] sharing `durable_cursors` with the other
-/// writer of the durable sync cursor (the DashPay rescan reconcile). The
-/// manager uses this form; see [`DurableCursors`].
+/// writer of the durable sync cursor (the DashPay rescan reconcile).
 pub fn spawn_wallet_event_adapter_with_durable_cursors<P>(
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     persister: Weak<P>,
@@ -318,8 +304,6 @@ where
     ))
 }
 
-/// Project one event and fold it into its wallet's entry of `batch`, in
-/// channel order.
 async fn project_event_into_batch(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     durable_cursors: &DurableCursors,
@@ -420,11 +404,6 @@ async fn drop_watermarks_above_the_live_cursor(
     }
 }
 
-/// Drain `receiver`, project each [`WalletEvent`] into a
-/// [`CoreChangeSet`], and forward to the persister. Split out of
-/// [`spawn_wallet_event_adapter`] so the loop — not just the
-/// [`freeze_synced_height_if_faulted`] helper — is directly testable
-/// (drive a real `mpsc::UnboundedSender`, inject a probe persister).
 async fn run_wallet_event_adapter<P>(
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     persister: Weak<P>,
@@ -616,7 +595,6 @@ async fn run_wallet_event_adapter<P>(
     tracing::debug!("wallet-event adapter task exiting");
 }
 
-/// Commit one folded drain to the persister and report what actually happened.
 #[cfg_attr(not(test), allow(dead_code))]
 fn commit_batch<P>(
     persister: &P,
@@ -701,8 +679,6 @@ where
     diag
 }
 
-/// Commit one wallet's folded changeset — the per-wallet unit of
-/// [`commit_batch`].
 #[allow(clippy::too_many_arguments)]
 fn commit_wallet<P>(
     persister: &P,
@@ -922,7 +898,6 @@ fn fault_and_freeze(
     !freeze_logged.swap(true, Ordering::Relaxed)
 }
 
-/// Durable-watermark guard.
 fn freeze_synced_height_if_faulted(core: &mut CoreChangeSet, persistence_faulted: bool) {
     if persistence_faulted {
         core.synced_height = None;
@@ -937,17 +912,10 @@ fn freeze_synced_height_if_faulted(core: &mut CoreChangeSet, persistence_faulted
 struct WalletBatch {
     core: CoreChangeSet,
     asset_locks: AssetLockChangeSet,
-    /// Sent-payment verdicts this drain resolved (see
-    /// [`sent_payment_verdicts`]): the changed `(owner, txid)` rows, and
-    /// nothing else. Rides the same `store()` as the rows that justify it —
-    /// a sweep's removal, or the record that confirmed it — because neither
-    /// event re-emits once its round is durable.
     payments: PaymentOverlay,
     advance_epoch: Option<u64>,
 }
 
-/// Rebuild missing tracked asset locks from the records an event
-/// carries (see [`crate::wallet::asset_lock::sync::reconstruction`]).
 async fn reconstruct_asset_locks_for_event(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     event: &WalletEvent,
@@ -1292,8 +1260,6 @@ enum SentPaymentEvidence {
     Final,
 }
 
-/// The complete set of legal `Sent` payment transitions, and the only place a
-/// status is chosen for a sent entry.
 fn next_sent_payment_status(
     current: PaymentStatus,
     evidence: SentPaymentEvidence,
@@ -1309,9 +1275,6 @@ fn next_sent_payment_status(
     }
 }
 
-/// The sent-payment evidence `event` carries, as `(txid, evidence)` pairs
-/// keyed the way a [`PaymentEntry`](crate::wallet::identity::PaymentEntry) is
-/// — by the transaction id's display string.
 fn sent_payment_evidence(event: &WalletEvent) -> Vec<(String, SentPaymentEvidence)> {
     /// A record is evidence only once its context is final for DashPay —
     /// the same definition the reconcile sweep uses, so the live path and
@@ -1347,9 +1310,6 @@ fn sent_payment_evidence(event: &WalletEvent) -> Vec<(String, SentPaymentEvidenc
     }
 }
 
-/// Resolve `event`'s sent-payment evidence against the wallet's live payment
-/// entries, flip the ones the transition table moves, and return them as a
-/// ready overlay for this drain's `store()` round.
 pub(crate) async fn sent_payment_verdicts(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     event: &WalletEvent,
@@ -1435,8 +1395,6 @@ fn verdict_for(
     next_sent_payment_status(entry.status, evidence)
 }
 
-/// Rebuild the "addresses marked used" delta plus the post-batch
-/// highest-used watermarks for the accounts touched by `records`.
 async fn collect_usage_deltas(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,
@@ -1470,7 +1428,6 @@ async fn utxo_credit_verdicts(
     utxo_credit_verdicts_from_wallet(&info.core_wallet, records)
 }
 
-/// Synchronous core of [`utxo_credit_verdicts`].
 fn utxo_credit_verdicts_from_wallet(
     core_wallet: &key_wallet::wallet::ManagedWalletInfo,
     records: &[&TransactionRecord],
@@ -1656,7 +1613,6 @@ fn slices_and_verdicts_for_txid(
     (slices, verdicts)
 }
 
-/// Is this record owned by a contact's watch-only DashPay chain?
 fn is_contact_watch_only(record: &TransactionRecord) -> bool {
     record.account_type.is_contact_owned()
 }
@@ -1706,7 +1662,6 @@ fn derive_new_utxos(record: &TransactionRecord) -> Vec<Utxo> {
         .collect()
 }
 
-/// Derive the "ours" UTXOs spent by a transaction's inputs.
 fn derive_spent_utxos(record: &TransactionRecord) -> Vec<Utxo> {
     record
         .input_details
@@ -1731,10 +1686,6 @@ fn derive_spent_utxos(record: &TransactionRecord) -> Vec<Utxo> {
         .collect()
 }
 
-/// The outpoint one [`InputDetail`] says this record spent, or `None` when the
-/// detail's index does not address a real input.
-///
-/// [`InputDetail`]: key_wallet::managed_account::transaction_record::InputDetail
 fn spent_outpoint(
     record: &TransactionRecord,
     detail: &key_wallet::managed_account::transaction_record::InputDetail,

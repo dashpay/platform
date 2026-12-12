@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::noop_persistence;
+use dash_sdk::query_types::AddressInfo;
 use key_wallet::bip32::ExtendedPrivKey;
 use key_wallet::Network;
 use key_wallet_manager::WalletManager;
@@ -15,6 +16,17 @@ fn test_xpub() -> ExtendedPubKey {
 
 fn p2pkh(byte: u8) -> PlatformP2PKHAddress {
     PlatformP2PKHAddress::new([byte; 20])
+}
+
+fn report_balance(infos: &mut AddressInfos, address: PlatformAddress, nonce: u32, balance: u64) {
+    infos.insert(
+        address,
+        Some(AddressInfo {
+            address,
+            nonce,
+            balance,
+        }),
+    );
 }
 
 fn funds(balance: u64, nonce: u32) -> AddressFunds {
@@ -35,22 +47,13 @@ fn funds_at(balance: u64, nonce: u32, as_of_height: u64) -> AddressFunds {
 
 #[test]
 fn build_entries_resolves_restored_address_outside_live_pool() {
-    use dash_sdk::query_types::AddressInfo;
-
     let restored = p2pkh(0x11);
     let mut bimap: BiBTreeMap<AddressIndex, PlatformP2PKHAddress> = BiBTreeMap::new();
     bimap.insert(3, restored);
 
     let restored_addr = PlatformAddress::P2pkh([0x11; 20]);
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        restored_addr,
-        Some(AddressInfo {
-            address: restored_addr,
-            nonce: 4,
-            balance: 5,
-        }),
-    );
+    report_balance(&mut address_infos, restored_addr, 4, 5);
 
     let entries = build_address_balance_entries(
         WALLET,
@@ -70,8 +73,6 @@ fn build_entries_resolves_restored_address_outside_live_pool() {
 
 #[test]
 fn build_entries_drops_unresolved_and_zeroes_missing_info() {
-    use dash_sdk::query_types::AddressInfo;
-
     let owned = p2pkh(0x01);
     let mut bimap: BiBTreeMap<AddressIndex, PlatformP2PKHAddress> = BiBTreeMap::new();
     bimap.insert(7, owned);
@@ -80,14 +81,7 @@ fn build_entries_drops_unresolved_and_zeroes_missing_info() {
     let external_addr = PlatformAddress::P2pkh([0xEE; 20]);
     let mut address_infos = AddressInfos::new();
     address_infos.insert(owned_addr, None);
-    address_infos.insert(
-        external_addr,
-        Some(AddressInfo {
-            address: external_addr,
-            nonce: 0,
-            balance: 5_000_000,
-        }),
-    );
+    report_balance(&mut address_infos, external_addr, 0, 5_000_000);
 
     let entries = build_address_balance_entries(
         WALLET,
@@ -419,8 +413,6 @@ async fn reconcile_seam_wallet(
 
 #[tokio::test]
 async fn reconcile_address_infos_persists_decremented_balance() {
-    use dash_sdk::query_types::AddressInfo;
-
     let recorder = Arc::new(CapturingPersister::default());
     let (wallet, wallet_manager) = reconcile_seam_wallet(recorder.clone()).await;
 
@@ -431,14 +423,7 @@ async fn reconcile_address_infos_persists_decremented_balance() {
 
     let spent = PlatformAddress::P2pkh([0x11; 20]);
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        spent,
-        Some(AddressInfo {
-            address: spent,
-            nonce: 4,
-            balance: 5,
-        }),
-    );
+    report_balance(&mut address_infos, spent, 4, 5);
 
     wallet
         .reconcile_address_infos(&address_infos, 42, "test top-up")
@@ -465,8 +450,6 @@ async fn reconcile_address_infos_persists_decremented_balance() {
 
 #[tokio::test]
 async fn reconcile_pins_committed_credit_and_keeps_watermark() {
-    use dash_sdk::query_types::AddressInfo;
-
     let recorder = Arc::new(CapturingPersister::default());
     let (wallet, wallet_manager) = reconcile_seam_wallet(recorder).await;
 
@@ -478,14 +461,7 @@ async fn reconcile_pins_committed_credit_and_keeps_watermark() {
 
     let credited = PlatformAddress::P2pkh([0x11; 20]);
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        credited,
-        Some(AddressInfo {
-            address: credited,
-            nonce: 1,
-            balance: 600,
-        }),
-    );
+    report_balance(&mut address_infos, credited, 1, 600);
     let cs = wallet
         .reconcile_address_infos(&address_infos, 42, "test credit")
         .await;
@@ -504,8 +480,6 @@ async fn reconcile_pins_committed_credit_and_keeps_watermark() {
 
 #[tokio::test]
 async fn reconcile_keeps_watermark_on_input_only_drain() {
-    use dash_sdk::query_types::AddressInfo;
-
     let recorder = Arc::new(CapturingPersister::default());
     let (wallet, wallet_manager) = reconcile_seam_wallet(recorder).await;
 
@@ -517,14 +491,7 @@ async fn reconcile_keeps_watermark_on_input_only_drain() {
 
     let spent = PlatformAddress::P2pkh([0x11; 20]);
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        spent,
-        Some(AddressInfo {
-            address: spent,
-            nonce: 4,
-            balance: 5,
-        }),
-    );
+    report_balance(&mut address_infos, spent, 4, 5);
 
     let cs = wallet
         .reconcile_address_infos(&address_infos, 42, "test drain")
@@ -540,8 +507,6 @@ async fn reconcile_keeps_watermark_on_input_only_drain() {
 
 #[tokio::test]
 async fn reconcile_skips_entry_identical_to_committed_seed() {
-    use dash_sdk::query_types::AddressInfo;
-
     let recorder = Arc::new(CapturingPersister::default());
     let (wallet, wallet_manager) = reconcile_seam_wallet(recorder).await;
 
@@ -557,14 +522,7 @@ async fn reconcile_skips_entry_identical_to_committed_seed() {
 
     let credited = PlatformAddress::P2pkh([0x11; 20]);
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        credited,
-        Some(AddressInfo {
-            address: credited,
-            nonce: 1,
-            balance: 600,
-        }),
-    );
+    report_balance(&mut address_infos, credited, 1, 600);
     let cs = wallet
         .reconcile_address_infos(&address_infos, 42, "test unchanged")
         .await;
@@ -577,21 +535,12 @@ async fn reconcile_skips_entry_identical_to_committed_seed() {
 
 #[test]
 fn commit_reconciliation_drops_stale_nonce() {
-    use dash_sdk::query_types::AddressInfo;
-
     let addr = p2pkh(0x11);
     let mut provider = provider_with_one_funded_address(addr, funds(700, 5));
 
     let spent = PlatformAddress::P2pkh([0x11; 20]);
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        spent,
-        Some(AddressInfo {
-            address: spent,
-            nonce: 3,
-            balance: 100,
-        }),
-    );
+    report_balance(&mut address_infos, spent, 3, 100);
 
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &BTreeMap::new(), 0);
 
@@ -648,8 +597,6 @@ fn commit_reconciliation_index_conflict_still_emits_removal() {
 
 #[test]
 fn commit_reconciliation_index_conflict_drops_credit() {
-    use dash_sdk::query_types::AddressInfo;
-
     let owned = p2pkh(0x11);
     let conflicting = p2pkh(0x77);
     let mut provider = provider_with_one_funded_address(owned, funds(700, 3));
@@ -668,14 +615,7 @@ fn commit_reconciliation_index_conflict_drops_credit() {
     pool_indexes.insert(credited, (ACCOUNT, 5u32));
 
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        credited_addr,
-        Some(AddressInfo {
-            address: credited_addr,
-            nonce: 2,
-            balance: 5_000,
-        }),
-    );
+    report_balance(&mut address_infos, credited_addr, 2, 5_000);
 
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &pool_indexes, 42);
 
@@ -755,21 +695,12 @@ fn insert_persisted_entry_unfunded_derived_address_restores_normally() {
 
 #[test]
 fn commit_reconciliation_drops_unchanged_entry() {
-    use dash_sdk::query_types::AddressInfo;
-
     let addr = p2pkh(0x11);
     let mut provider = provider_with_one_funded_address(addr, funds(700, 5));
 
     let same = PlatformAddress::P2pkh([0x11; 20]);
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        same,
-        Some(AddressInfo {
-            address: same,
-            nonce: 5,
-            balance: 700,
-        }),
-    );
+    report_balance(&mut address_infos, same, 5, 700);
 
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &BTreeMap::new(), 0);
 
@@ -780,21 +711,12 @@ fn commit_reconciliation_drops_unchanged_entry() {
 
 #[test]
 fn commit_reconciliation_commits_fresh_entry_to_found() {
-    use dash_sdk::query_types::AddressInfo;
-
     let addr = p2pkh(0x11);
     let mut provider = provider_with_one_funded_address(addr, funds(700, 3));
 
     let spent = PlatformAddress::P2pkh([0x11; 20]);
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        spent,
-        Some(AddressInfo {
-            address: spent,
-            nonce: 4,
-            balance: 50,
-        }),
-    );
+    report_balance(&mut address_infos, spent, 4, 50);
 
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &BTreeMap::new(), 0);
 
@@ -824,8 +746,6 @@ fn commit_reconciliation_zero_funds_removes_from_found() {
 
 #[test]
 fn commit_reconciliation_pool_fallback_skips_untracked_account() {
-    use dash_sdk::query_types::AddressInfo;
-
     let known = p2pkh(0x11);
     let mut provider = provider_with_one_funded_address(known, funds(700, 3));
 
@@ -835,14 +755,7 @@ fn commit_reconciliation_pool_fallback_skips_untracked_account() {
 
     let untracked_addr = PlatformAddress::P2pkh([0x33; 20]);
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        untracked_addr,
-        Some(AddressInfo {
-            address: untracked_addr,
-            nonce: 0,
-            balance: 9_999,
-        }),
-    );
+    report_balance(&mut address_infos, untracked_addr, 0, 9_999);
 
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &pool_indexes, 42);
 
@@ -852,8 +765,6 @@ fn commit_reconciliation_pool_fallback_skips_untracked_account() {
 
 #[test]
 fn commit_reconciliation_mixed_own_and_external_recipients() {
-    use dash_sdk::query_types::AddressInfo;
-
     let alice = p2pkh(0x11);
     let mut provider = provider_with_one_funded_address(alice, funds(700, 3));
 
@@ -861,22 +772,8 @@ fn commit_reconciliation_mixed_own_and_external_recipients() {
     let bob_addr = PlatformAddress::P2pkh([0xBB; 20]);
 
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        alice_addr,
-        Some(AddressInfo {
-            address: alice_addr,
-            nonce: 3,
-            balance: 5_000,
-        }),
-    );
-    address_infos.insert(
-        bob_addr,
-        Some(AddressInfo {
-            address: bob_addr,
-            nonce: 0,
-            balance: 9_000,
-        }),
-    );
+    report_balance(&mut address_infos, alice_addr, 3, 5_000);
+    report_balance(&mut address_infos, bob_addr, 0, 9_000);
 
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &BTreeMap::new(), 77);
 
@@ -892,21 +789,12 @@ fn commit_reconciliation_mixed_own_and_external_recipients() {
 
 #[test]
 fn commit_reconciliation_later_pin_revises_balance_downward() {
-    use dash_sdk::query_types::AddressInfo;
-
     let addr = p2pkh(0x11);
     let mut provider = provider_with_one_funded_address(addr, funds(19_970_143_440, 0));
 
     let credited = PlatformAddress::P2pkh([0x11; 20]);
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        credited,
-        Some(AddressInfo {
-            address: credited,
-            nonce: 0,
-            balance: 9_985_071_720,
-        }),
-    );
+    report_balance(&mut address_infos, credited, 0, 9_985_071_720);
 
     let outcome =
         provider.commit_reconciliation(&WALLET, &address_infos, &BTreeMap::new(), 379_395);
@@ -919,21 +807,12 @@ fn commit_reconciliation_later_pin_revises_balance_downward() {
 
 #[test]
 fn commit_reconciliation_drops_stale_height() {
-    use dash_sdk::query_types::AddressInfo;
-
     let addr = p2pkh(0x11);
     let mut provider = provider_with_one_funded_address(addr, funds_at(1_000, 0, 100));
 
     let credited = PlatformAddress::P2pkh([0x11; 20]);
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        credited,
-        Some(AddressInfo {
-            address: credited,
-            nonce: 0,
-            balance: 600,
-        }),
-    );
+    report_balance(&mut address_infos, credited, 0, 600);
 
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &BTreeMap::new(), 50);
 
@@ -945,8 +824,6 @@ fn commit_reconciliation_drops_stale_height() {
 
 #[test]
 fn commit_reconciliation_pool_fallback_extends_bijection() {
-    use dash_sdk::query_types::AddressInfo;
-
     let known = p2pkh(0x11);
     let mut provider = provider_with_one_funded_address(known, funds(700, 3));
 
@@ -956,14 +833,7 @@ fn commit_reconciliation_pool_fallback_extends_bijection() {
 
     let fresh_addr = PlatformAddress::P2pkh([0x22; 20]);
     let mut address_infos = AddressInfos::new();
-    address_infos.insert(
-        fresh_addr,
-        Some(AddressInfo {
-            address: fresh_addr,
-            nonce: 0,
-            balance: 1_234,
-        }),
-    );
+    report_balance(&mut address_infos, fresh_addr, 0, 1_234);
 
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &pool_indexes, 42);
 

@@ -107,20 +107,11 @@ pub fn wallet_drain_recovery_action(
 }
 
 /// Whether a returned drain attempt needs nothing more.
-///
-/// Only `Completed` does, and it does even when the call also returned an
-/// error (a repeated operation id reports "already consumed" beside it).
-/// `Pending` and `NotSent` are shown as a failure of that attempt, with the
-/// error the call returned.
 pub fn wallet_drain_attempt_finished(state: AssetLockOperationState) -> bool {
     state == AssetLockOperationState::Completed
 }
 
 /// Whether a host may start a drain after this preview.
-///
-/// Only `InsufficientFunds` refuses: there is nothing to shield.
-/// `InputLimitMayBeExceeded` does not, because the preview counts inputs
-/// other operations hold and the execution may still fit.
 pub fn wallet_drain_preview_allows_start(status: WalletDrainPreviewStatus) -> bool {
     match status {
         WalletDrainPreviewStatus::Ready | WalletDrainPreviewStatus::InputLimitMayBeExceeded => true,
@@ -129,11 +120,6 @@ pub fn wallet_drain_preview_allows_start(status: WalletDrainPreviewStatus) -> bo
 }
 
 /// Whether a host offers to start a new drain on `network`.
-///
-/// Not on mainnet until a drain's completion is proof-backed
-/// (dashpay/platform#5580): a drain can be recorded as completed from an
-/// unauthenticated "already consumed" report. Recovering a drain that already
-/// exists is offered on every network.
 pub fn wallet_drain_start_offered(network: Network) -> bool {
     network != Network::Mainnet
 }
@@ -150,13 +136,6 @@ pub enum WalletDrainLockListing {
 }
 
 /// Where a host lists a tracked asset lock, as far as drains are concerned.
-///
-/// A lock without an operation id is not a drain's. A lock whose operation
-/// id the host holds a stored id for is shown by that stored operation alone.
-/// A drain's lock with no stored id (a lost marker, another caller) is
-/// reachable only by a resume of its exact outpoint, so it is offered even
-/// while it is still the `Built` checkpoint, which a host otherwise hides as
-/// a build in flight.
 pub fn wallet_drain_lock_listing(
     funding_type: AssetLockFundingType,
     status: AssetLockStatus,

@@ -22,10 +22,8 @@ use crate::wallet::platform_wallet::WalletId;
 /// answers or has already failed.
 pub const DEFAULT_STARTUP_BUDGET: Duration = Duration::from_secs(20);
 
-/// Backoff between discovery attempts when Platform could not be reached.
 const DISCOVERY_BACKOFF: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(8)];
 
-/// Run `future` with whatever is left of the budget, or not at all.
 async fn within_budget<F: std::future::Future>(deadline: Instant, future: F) -> Option<F::Output> {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
@@ -53,12 +51,11 @@ pub type ScanKeyResolver<'a> =
 #[derive(Debug)]
 pub enum ScanKeyError {
     /// The key exists but could not be read right now — a locked device, a
-    /// denied Keychain read, a resolver that was not ready yet. Reported as
-    /// retryable, and the next launch may well succeed.
+    /// denied Keychain read, a resolver that was not ready yet.
     Unavailable(String),
     /// The key material itself is wrong: a mnemonic that is not valid BIP-39,
     /// bytes that are not UTF-8, a master key that cannot be built from the
-    /// seed. Reported as terminal — no number of retries edits what is stored.
+    /// seed.
     Invalid(String),
 }
 
@@ -118,15 +115,10 @@ pub enum WalletStartupStatus {
     /// own an identity; we do not know yet, and asking again may answer it.
     PartialNoIdentity,
     /// Discovery failed locally — a wallet-manager or persistence error, not a
-    /// reachability problem. Like [`Self::PartialNoIdentity`] the identity
-    /// question is unanswered, but unlike it another scan will not answer it:
-    /// the same local fault is still there. Terminal for this launch.
+    /// reachability problem.
     DiscoveryFailed,
     /// Identity resolved and synced, but contact-account builds are still
-    /// queued. The budget may have run out, the drain may have failed on some
-    /// entries, or no contact-crypto provider was supplied — the count is what
-    /// is certain, not the reason. Either way those contacts' payments wait on
-    /// the DIP-15 rescan.
+    /// queued.
     PartialAccountsPending,
     /// The contact-crypto provider does not resolve the seed that owns this
     /// wallet, so the drain was skipped without deriving anything.
@@ -192,8 +184,7 @@ pub struct WalletStartupOutcome {
     /// rely on.
     pub dashpay_sync_ran: bool,
     /// The contact-account drain was skipped because the supplied
-    /// contact-crypto provider does not resolve this wallet's seed. Nothing
-    /// was derived and nothing was written; the queue is intact.
+    /// contact-crypto provider does not resolve this wallet's seed.
     pub seed_binding_unverified: bool,
     /// The wallet's gap-limit identity scan is on record as having left
     /// indices unanswered, and this launch's scan did not close the gap. The
@@ -216,8 +207,7 @@ pub(crate) struct StartupTally {
     /// The budget ran out while discovery was still unreachable.
     pub discovery_unreachable: bool,
     /// Discovery hit a local fault (wallet manager, persistence) rather than a
-    /// reachability problem. Tracked apart from `discovery_unreachable`
-    /// because retrying cannot clear it.
+    /// reachability problem.
     pub discovery_failed_locally: bool,
     pub discovery_attempts: u32,
     pub dashpay_sync_ran: bool,
@@ -225,8 +215,7 @@ pub(crate) struct StartupTally {
     /// shown to resolve this wallet's seed.
     pub seed_binding_unverified: bool,
     /// The recorded identity-scan verdict still says indices were left
-    /// unanswered once discovery was done for this launch. Independent of
-    /// `identity_id`: the gap is about the identities that were NOT found.
+    /// unanswered once discovery was done for this launch.
     pub identity_scan_incomplete: bool,
     pub contact_accounts_drained: usize,
     pub contact_accounts_pending: usize,
@@ -273,8 +262,6 @@ impl StartupTally {
         self.seed_binding_unverified = true;
     }
 
-    /// Discovery is done for this launch and the recorded scan verdict still
-    /// says indices went unanswered.
     pub(crate) fn record_identity_scan_incomplete(&mut self) {
         self.identity_scan_incomplete = true;
     }
@@ -582,8 +569,6 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
         Ok(tally.into_outcome(started.elapsed()))
     }
 
-    /// Whether this wallet's last gap-limit scan is on record as having left
-    /// indices unanswered.
     async fn identity_scan_is_incomplete(&self, wallet_id: &WalletId) -> bool {
         let wm = self.wallet_manager.read().await;
         wm.get_wallet_info(wallet_id)
@@ -599,7 +584,6 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
             .next()
     }
 
-    /// Scan for an identity, retrying only while Platform stays unreachable.
     async fn discover_identity_with_backoff(
         &self,
         wallet_id: &WalletId,
@@ -725,7 +709,6 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
         }
     }
 
-    /// Record that a scan was abandoned before it could answer every index.
     async fn record_identity_scan_cut_off(&self, wallet_id: &WalletId) {
         let recorded = {
             let mut wm = self.wallet_manager.write().await;

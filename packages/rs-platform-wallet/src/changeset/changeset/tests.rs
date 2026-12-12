@@ -1,4 +1,7 @@
 use super::*;
+use crate::test_support::fixtures;
+use crate::test_support::fixtures::identifier;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 
 fn identity_entry_with_contested(id: Identifier, labels: &[&str]) -> IdentityEntry {
     IdentityEntry {
@@ -21,8 +24,7 @@ fn identity_entry_with_contested(id: Identifier, labels: &[&str]) -> IdentityEnt
 
 #[test]
 fn should_keep_an_earlier_breadcrumb_when_a_later_key_entry_has_none() {
-    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    let id = Identifier::from([0x54; 32]);
+    let id = identifier(0x54);
     let entry = |disabled_at: Option<u64>, key_index: Option<u32>| IdentityKeyEntry {
         identity_id: id,
         key_id: 3,
@@ -59,8 +61,7 @@ fn should_keep_an_earlier_breadcrumb_when_a_later_key_entry_has_none() {
 
 #[test]
 fn should_lend_a_breadcrumb_only_to_the_same_public_key_in_the_same_scope() {
-    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    let id = Identifier::from([0x55; 32]);
+    let id = identifier(0x55);
     let entry = |byte: u8, hash: u8, wallet_id: Option<[u8; 32]>, key_index: Option<u32>| {
         IdentityKeyEntry {
             identity_id: id,
@@ -104,7 +105,7 @@ fn should_lend_a_breadcrumb_only_to_the_same_public_key_in_the_same_scope() {
 
 #[test]
 fn should_merge_balance_and_watermark_under_the_same_revision_gate() {
-    let id = Identifier::from([0x53; 32]);
+    let id = identifier(0x53);
     for revision in [6, 7, 8] {
         let mut old = identity_entry_with_contested(id, &[]);
         old.revision = 7;
@@ -175,13 +176,7 @@ fn asset_lock_merge_never_regresses_consumed() {
         operation_id: None,
         shielded_recipient: None,
         out_point: outpoint,
-        transaction: Transaction {
-            version: 3,
-            lock_time: 0,
-            input: vec![],
-            output: vec![],
-            special_transaction_payload: None,
-        },
+        transaction: fixtures::transaction(3, vec![], vec![]),
         account_index: 0,
         funding_type: AssetLockFundingType::IdentityRegistration,
         identity_index: 0,
@@ -308,7 +303,7 @@ fn asset_lock_merge_never_regresses_consumed() {
 
 #[test]
 fn contested_dpns_merge_replaces_canonical_snapshot_and_allows_empty() {
-    let id = Identifier::from([0x51; 32]);
+    let id = identifier(0x51);
     let mut changes = IdentityChangeSet::default();
     changes
         .identities
@@ -346,7 +341,7 @@ fn identity_entry_with_names(id: Identifier, labels: &[&str]) -> IdentityEntry {
 
 #[test]
 fn dpns_names_merge_replaces_canonical_snapshot_and_allows_empty() {
-    let id = Identifier::from([0x52; 32]);
+    let id = identifier(0x52);
     let mut changes = IdentityChangeSet::default();
     changes
         .identities
@@ -374,10 +369,10 @@ fn dpns_names_merge_replaces_canonical_snapshot_and_allows_empty() {
 
 #[test]
 fn dpns_name_state_merge_is_lww_per_document_with_tombstones() {
-    let doc = Identifier::from([0x61; 32]);
-    let other_doc = Identifier::from([0x62; 32]);
-    let identity = Identifier::from([0x63; 32]);
-    let buyer = Identifier::from([0x64; 32]);
+    let doc = identifier(0x61);
+    let other_doc = identifier(0x62);
+    let identity = identifier(0x63);
+    let buyer = identifier(0x64);
     let entry = |price: Option<Credits>, status: DpnsNameSaleStatus| DpnsNameStateEntry {
         document_id: doc,
         wallet_identity_id: identity,
@@ -439,8 +434,8 @@ fn dpns_name_state_merge_is_lww_per_document_with_tombstones() {
 
 #[test]
 fn pending_contact_crypto_queue_deltas_merge_and_dedup_key() {
-    let owner = Identifier::from([0x11; 32]);
-    let contact = Identifier::from([0x22; 32]);
+    let owner = identifier(0x11);
+    let contact = identifier(0x22);
 
     let receiving = PendingContactCrypto {
         owner_identity_id: owner,
@@ -495,8 +490,8 @@ fn pending_contact_crypto_queue_deltas_merge_and_dedup_key() {
 
 #[test]
 fn upsert_pending_contact_crypto_dedups_by_key_latest_wins() {
-    let owner = Identifier::from([1u8; 32]);
-    let contact = Identifier::from([2u8; 32]);
+    let owner = identifier(1u8);
+    let contact = identifier(2u8);
     let mut q: Vec<PendingContactCrypto> = Vec::new();
 
     let recv = PendingContactCrypto {
@@ -587,10 +582,10 @@ fn test_platform_address_changeset_merge() {
 
 #[test]
 fn test_token_balance_changeset_merge() {
-    let identity_a = Identifier::from([1u8; 32]);
-    let identity_b = Identifier::from([2u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
-    let token_y = Identifier::from([11u8; 32]);
+    let identity_a = identifier(1u8);
+    let identity_b = identifier(2u8);
+    let token_x = identifier(10u8);
+    let token_y = identifier(11u8);
 
     let mut a = TokenBalanceChangeSet::default();
     a.balances.insert((identity_a, token_x), 100);
@@ -610,7 +605,7 @@ fn test_token_balance_changeset_merge() {
 }
 
 fn ignore_key() -> (Identifier, Identifier) {
-    (Identifier::from([0xAA; 32]), Identifier::from([0xBB; 32]))
+    (identifier(0xAA), identifier(0xBB))
 }
 
 #[test]
@@ -657,8 +652,8 @@ fn contact_merge_unignore_then_ignore_last_write_wins() {
 
 #[test]
 fn contact_merge_ignore_cancellation_is_per_key() {
-    let blocked = (Identifier::from([1u8; 32]), Identifier::from([2u8; 32]));
-    let unblocked = (Identifier::from([1u8; 32]), Identifier::from([3u8; 32]));
+    let blocked = (identifier(1u8), identifier(2u8));
+    let unblocked = (identifier(1u8), identifier(3u8));
 
     let mut base = ContactChangeSet {
         ignored: BTreeSet::from([blocked, unblocked]),
@@ -678,16 +673,16 @@ fn contact_merge_ignore_cancellation_is_per_key() {
 
 fn sent_key() -> SentContactRequestKey {
     SentContactRequestKey {
-        owner_id: Identifier::from([1u8; 32]),
-        recipient_id: Identifier::from([2u8; 32]),
+        owner_id: identifier(1u8),
+        recipient_id: identifier(2u8),
     }
 }
 
 fn sent_entry() -> ContactRequestEntry {
     ContactRequestEntry {
         request: ContactRequest::new(
-            Identifier::from([1u8; 32]),
-            Identifier::from([2u8; 32]),
+            identifier(1u8),
+            identifier(2u8),
             0,
             0,
             0,
@@ -735,13 +730,13 @@ fn contact_merge_send_then_remove_sent_last_write_wins() {
 #[test]
 fn contact_merge_incoming_insert_vs_tombstone_last_write_wins() {
     let key = ReceivedContactRequestKey {
-        owner_id: Identifier::from([2u8; 32]),
-        sender_id: Identifier::from([1u8; 32]),
+        owner_id: identifier(2u8),
+        sender_id: identifier(1u8),
     };
     let entry = ContactRequestEntry {
         request: ContactRequest::new(
-            Identifier::from([1u8; 32]),
-            Identifier::from([2u8; 32]),
+            identifier(1u8),
+            identifier(2u8),
             0,
             0,
             0,
@@ -790,13 +785,7 @@ fn test_take_non_empty_changeset() {
                         operation_id: None,
                         shielded_recipient: None,
                         out_point: OutPoint::default(),
-                        transaction: Transaction {
-                            version: 3,
-                            lock_time: 0,
-                            input: vec![],
-                            output: vec![],
-                            special_transaction_payload: None,
-                        },
+                        transaction: fixtures::transaction(3, vec![], vec![]),
                         account_index: 0,
                         funding_type: AssetLockFundingType::IdentityRegistration,
                         identity_index: 0,

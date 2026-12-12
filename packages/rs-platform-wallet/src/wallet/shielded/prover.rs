@@ -13,18 +13,11 @@ pub struct CachedOrchardProver;
 
 impl CachedOrchardProver {
     /// Create a new prover handle.
-    ///
-    /// This does **not** build the proving key — call [`warm_up`](Self::warm_up)
-    /// or wait for the first proof generation to trigger the build.
     pub fn new() -> Self {
         CachedOrchardProver
     }
 
     /// Build the proving key if it hasn't been built yet.
-    ///
-    /// This is a blocking operation (~30 seconds on first call). Subsequent
-    /// calls return immediately. Call this on a background thread during
-    /// app startup.
     pub fn warm_up(&self) {
         let _ = PROVING_KEY.get_or_init(ProvingKey::build);
     }

@@ -24,17 +24,9 @@ use crate::wallet::asset_lock::AssetLockOperationContext;
 
 use super::build::{AssetLockBuildAmount, AssetLockBuiltObserver};
 
-/// Bounded ChainLock wait used *only* by the shielded seed pool, where a
-/// `FinalityTimeout` is a deliberate pacing signal — rapid back-to-back
-/// batches chain unconfirmed L1 change outputs, and around core's
-/// unconfirmed-ancestor depth limit IS/CL proofs stop arriving until a
-/// block lands; the seed pool catches the timeout, pauses, and resumes
-/// the tracked lock (see `shielded/seed_pool.rs`).
 #[cfg(feature = "shielded")]
 pub(crate) const CL_FALLBACK_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// Bounded ChainLock wait for the **already-consumed reconciliation** path
-/// ([`AssetLockManager::reconcile_asset_lock_submit_result`]).
 pub(crate) const RECONCILIATION_CHAIN_LOCK_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub(crate) const UNCONFIRMED_BROADCAST_PROOF_TIMEOUT: Duration = Duration::from_secs(180);
@@ -42,18 +34,6 @@ pub(crate) const UNCONFIRMED_BROADCAST_PROOF_TIMEOUT: Duration = Duration::from_
 /// How to source the asset lock funding for an asset-lock-funded
 /// Platform operation (identity registration, identity top-up,
 /// platform-address funding).
-///
-/// Every variant produces a lock tracked by this wallet's
-/// [`AssetLockManager`]. The IS→CL fallback paths (300s IS-timeout in
-/// the resolver, Platform IS-rejection retry in the submission layer)
-/// require the lock to be tracked so they can look it up by outpoint
-/// and drive the wait. An earlier variant (`UseAssetLock`) accepted
-/// an externally-built proof and skipped tracking — it broke the
-/// IS→CL fallback unrecoverably because the lock was invisible to
-/// `upgrade_to_chain_lock_proof` (which short-circuits with the typed
-/// [`PlatformWalletError::AssetLockNotTracked`]). The variant was removed; future
-/// callers that hold an external proof should register it through
-/// `AssetLockManager` first, then use `FromExistingAssetLock`.
 #[derive(Debug, Clone)]
 pub enum AssetLockFunding {
     /// Build an asset lock from wallet UTXOs for the given amount.
@@ -212,9 +192,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point))
     }
 
-    /// Submit `proof` through `submit` with the IS → ChainLock fallback every
-    /// funding flow shares, returning the submit's result and the proof it
-    /// carried.
     pub(crate) async fn submit_with_chain_lock_fallback<F, Fut, R>(
         &self,
         proof: AssetLockProof,
@@ -271,9 +248,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok((chain_proof, path))
     }
 
-    /// Resolve an [`AssetLockFunding`] to a concrete proof + path +
-    /// (optional) tracked outpoint, capturing the IS-lock timeout case
-    /// as a structured outcome so the caller can drive a CL retry.
     pub(crate) async fn resolve_funding_with_is_timeout_fallback<AS>(
         &self,
         funding: AssetLockFunding,

@@ -34,10 +34,7 @@ pub struct ShieldedLocalAccountBalance {
 
 impl ShieldedLocalAccountBalance {
     /// Whether `spendable_credits` is a known amount for this account: its
-    /// ledger rests on a restored history or a completed scan. False while
-    /// the account has no history, when its zero says nothing about what it
-    /// holds. The one rule for it: the ordinary balance uses it, and hosts
-    /// receive its result with each account instead of reading `source`.
+    /// ledger rests on a restored history or a completed scan.
     pub fn is_established(&self) -> bool {
         self.source != ShieldedBalanceSource::NoHistory
     }
@@ -56,10 +53,6 @@ pub struct ShieldedOrdinaryBalance {
     pub spendable_credits: u64,
     /// Whether every ordinary account's ledger rests on a restored history or
     /// a completed scan ([`ShieldedBalanceSource`] other than `NoHistory`).
-    /// When false, `spendable_credits` is what the ledger holds so far, not a
-    /// known balance: a hydrated account with no stored notes and no completed
-    /// scan reads zero without that zero being known. True for a wallet with
-    /// no ordinary account, whose ordinary balance is zero by construction.
     pub established: bool,
 }
 
@@ -113,16 +106,11 @@ pub enum ShieldedLocalBalanceState {
 
 /// One wallet's local balance state, pushed to the host whenever the state
 /// the emitter reads differs from the state last pushed for that wallet
-/// (`PlatformEventHandler::on_shielded_balance_changed`). It is the latest
-/// state read, not every transition: changes between two reads coalesce, and
-/// a reservation taken and released before the next read produces no update.
+/// (`PlatformEventHandler::on_shielded_balance_changed`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShieldedBalanceUpdate {
     pub wallet_id: WalletId,
-    /// Identifies a delivered state, not a ledger mutation. Per wallet,
-    /// starting at 1 and strictly increasing for the life of the coordinator.
-    /// A wallet's updates are delivered in revision order, so a host keeps the
-    /// one with the highest revision.
+    /// Identifies a delivered state, not a ledger mutation.
     pub revision: u64,
     /// What `NetworkShieldedCoordinator::local_balance_snapshot` returns for
     /// the wallet now.

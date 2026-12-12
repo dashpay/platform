@@ -1,10 +1,13 @@
 use super::super::identity_handle::derive_ecdsa_identity_auth_keypair_from_master;
 use super::{breadcrumb_decisions, PlatformWalletError, ScanTally};
+use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
+use crate::wallet::identity::network::IdentityDiscoveryOptions;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
+use dpp::util::hash::ripemd160_sha256;
 use key_wallet::bip32::ExtendedPrivKey;
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::Network;
@@ -37,12 +40,7 @@ fn identity_with_keys(keys: Vec<IdentityPublicKey>) -> Identity {
     for k in keys {
         map.insert(k.id(), k);
     }
-    Identity::V0(IdentityV0 {
-        id: Identifier::from([0x42; 32]),
-        public_keys: map,
-        balance: 0,
-        revision: 0,
-    })
+    fixtures::identity(Identifier::from([0x42; 32]), map)
 }
 
 #[test]
@@ -113,8 +111,6 @@ fn breadcrumb_decisions_leaves_non_reproducible_key_watch_only() {
 
 #[test]
 fn breadcrumb_decisions_matches_hash160_key() {
-    use dpp::util::hash::ripemd160_sha256;
-
     let master = test_master();
     let wallet_id = [0xAB; 32];
     let kp =
@@ -141,7 +137,6 @@ fn breadcrumb_decisions_matches_hash160_key() {
 }
 
 fn pubkey_reproduces(on_chain_key: &IdentityPublicKey, candidate_pubkey: &[u8; 33]) -> bool {
-    use dpp::util::hash::ripemd160_sha256;
     match on_chain_key.key_type() {
         KeyType::ECDSA_SECP256K1 => on_chain_key.data().as_slice() == candidate_pubkey.as_slice(),
         KeyType::ECDSA_HASH160 => {
@@ -155,7 +150,6 @@ fn pubkey_reproduces(on_chain_key: &IdentityPublicKey, candidate_pubkey: &[u8; 3
 #[test]
 fn pubkey_verify_matches_scalar_verify_for_every_key() {
     use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
-    use dpp::util::hash::ripemd160_sha256;
 
     let master = test_master();
     let network = Network::Testnet;
@@ -379,7 +373,6 @@ fn an_abort_at_an_already_unanswered_index_is_not_duplicated() {
 #[tokio::test]
 async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
     use crate::changeset::IdentityScanStateEntry;
-    use crate::wallet::identity::network::IdentityDiscoveryOptions;
 
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -388,15 +381,14 @@ async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
 
     {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         info.identity_manager
             .record_identity_scan(wallet_id, IdentityScanStateEntry::completed(0, 9));
     }
     {
         let wm = manager.wallet_manager.read().await;
         assert!(!wm
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .identity_manager
             .identity_scan_is_incomplete(&wallet_id));
     }
@@ -415,7 +407,7 @@ async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
     );
 
     let wm = manager.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    let info = wm.info(&wallet_id);
     let verdict = info
         .identity_manager
         .identity_scan_state(&wallet_id)
@@ -429,8 +421,6 @@ async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
 
 #[tokio::test]
 async fn a_spent_enrichment_deadline_does_not_cut_the_scan() {
-    use crate::wallet::identity::network::IdentityDiscoveryOptions;
-
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
 
@@ -449,8 +439,7 @@ async fn a_spent_enrichment_deadline_does_not_cut_the_scan() {
 
     let wm = manager.wallet_manager.read().await;
     let verdict = wm
-        .get_wallet_info(&wallet_id)
-        .unwrap()
+        .info(&wallet_id)
         .identity_manager
         .identity_scan_state(&wallet_id)
         .expect("the scan published a verdict despite the spent enrichment deadline")

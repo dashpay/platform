@@ -86,7 +86,6 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace, warn};
 
-/// Number of Orchard actions in a `Shield` (Type 15) bundle.
 const SHIELD_NUM_ACTIONS: usize = 2;
 
 const SHIELD_FEE_RESERVE_MULTIPLIER: u64 = 2;
@@ -105,7 +104,7 @@ pub fn shield_fee_reserve_credits(
     platform_version: &PlatformVersion,
 ) -> Result<Credits, PlatformWalletError> {
     let fee = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
     fee.checked_mul(SHIELD_FEE_RESERVE_MULTIPLIER)
         .ok_or_else(|| {
             PlatformWalletError::ShieldedBuildError("shield fee reserve overflows u64".to_string())
@@ -148,8 +147,6 @@ fn address_not_enough_funds(
     }
 }
 
-/// Promote the shield pre-broadcast hard balance check into the typed capacity
-/// error the FFI and Swift layers recognize.
 fn map_shield_input_fetch_error(e: &dash_sdk::Error) -> PlatformWalletError {
     match address_not_enough_funds(e) {
         Some(short) => PlatformWalletError::PlatformShieldCapacityExceeded {
@@ -202,9 +199,6 @@ pub(super) fn queue_shielded_changeset(
     }
 }
 
-/// Write an activity entry to the in-memory store, then queue it to the
-/// host persister. For callers outside this module (the Type 18
-/// orchestrator in `fund_from_asset_lock.rs`). Upserts by `entry.id`.
 pub(super) async fn queue_shielded_activity<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -253,10 +247,6 @@ pub(super) fn shielded_actions(st: &StateTransition) -> &[dpp::shielded::Seriali
     }
 }
 
-/// Record a live activity entry built from `params` for `id`, writing it
-/// to the in-memory `store` and then shipping it to the host persister.
-/// Returns the recorded entry so the caller can flip its status later (the
-/// status flip re-records by the same `entry.id`, an upsert).
 async fn record_pending_activity<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -283,11 +273,6 @@ async fn record_pending_activity<S: ShieldedStore>(
     Some(entry)
 }
 
-/// Re-record `entry` with a flipped status (and optional confirmed
-/// height) for `id`. Upserts by `entry.id` in the in-memory store and at
-/// the persister, so a `Pending` row becomes `Confirmed` / `Failed` in
-/// place. No-op when `entry` is `None` (nothing was recorded for this
-/// operation).
 async fn record_activity_status<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -310,9 +295,6 @@ async fn record_activity_status<S: ShieldedStore>(
     .await;
 }
 
-/// Confirm the row of a spend whose result came back as an affected-state
-/// snapshot, unless it already reads `Failed`. Returns whether the row was
-/// left failed.
 async fn confirm_unless_proved_failed<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -475,9 +457,6 @@ fn resolve_shield_recipient(
 /// Shield credits from transparent platform addresses into the
 /// shielded pool, with the resulting note assigned to `account`'s
 /// default Orchard payment address derived from `keys`.
-///
-/// Self-shield front for [`shield_to`], preserving the pre-recipient
-/// signature for existing callers.
 #[allow(clippy::too_many_arguments)]
 pub async fn shield<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: OrchardProver>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -533,7 +512,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     let id = SubwalletId::new(wallet_id, account);
 
     let fee = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, sdk.version())
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
     let inputs = reserve_shield_fee_on_input_0(inputs, fee)?;
 
     use dash_sdk::platform::transition::fetch_inputs_with_nonce;
@@ -577,7 +556,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
         sdk.version(),
     )
     .await
-    .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+    .map_err(PlatformWalletError::shielded_build)?;
 
     trace!("Shield credits: state transition built, broadcasting...");
     let network = sdk.network;
@@ -675,11 +654,6 @@ where
     .await
 }
 
-/// What a signed shield's broadcast (`delivery`) and result wait (`wait`, run
-/// only when a dispatch may have reached a node) came to, recording it on the
-/// shield's activity row (`pending_entry`). `signed_inputs` are the shield's
-/// input addresses with the nonces it signed, and `describe` renders an
-/// endpoint's answer for the reason an unconfirmed shield reports.
 #[allow(clippy::too_many_arguments)]
 async fn settle_shield<S, D, W, Fut>(
     store: &Arc<RwLock<S>>,
@@ -783,10 +757,6 @@ fn shield_inputs_read_spent(
     Ok(())
 }
 
-/// Return whether this wallet already has an exact ShieldFromIdentity
-/// transition whose outcome is unresolved. These records are persisted by
-/// the file-backed store before broadcast, so a process restart cannot turn
-/// an ambiguous debit into a fresh transition with the next identity nonce.
 fn has_unresolved_identity_shield<S: ShieldedStore>(
     store: &S,
     wallet_id: WalletId,
@@ -854,13 +824,10 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
                 anchor_height: None,
             },
         )
-        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_store)?;
     Ok(entry.id)
 }
 
-/// Shield credits from a Platform identity's balance straight into the shielded
-/// pool, with the resulting note assigned to `account`'s default Orchard address
-/// (`recipient` `None`) or to a third-party Orchard address.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet) async fn shield_from_identity_to<
     S: ShieldedStore,
@@ -1241,16 +1208,7 @@ mod shield_from_identity_build_error_tests {
 }
 
 /// Top up an existing Platform identity's balance from `account`'s shielded
-/// notes. Mirrors [`unshield`]: notes are reserved for `amount + fee` under
-/// [`ShieldedFeeKind::IdentityTopUp`], the spend bundle binds the identity and
-/// gross amount into its sighash, and the broadcast is redrive-safe. The
-/// identity receives `amount` (the fee is carved from the value balance).
-/// Waits for proven execution before marking notes spent.
-///
-/// Returns the identity's proof-attested post-top-up balance when the result
-/// proof carried this identity (`None` only if the proven result had an
-/// unexpected shape, which is logged). The caller persists it for a managed
-/// identity (`PlatformWallet::shielded_identity_top_up_from_pool`).
+/// notes.
 #[allow(clippy::too_many_arguments)]
 pub async fn identity_top_up_from_pool<S: ShieldedStore, P: OrchardProver>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -1435,27 +1393,6 @@ pub(crate) fn token_pool_paid_signing_version(
 /// `data_contract_id` at its direct purchase price
 /// (`TokenPurchaseFromShieldedPool`, type 28), paying `total_agreed_price`
 /// plus the fee from `account`'s notes, the change going back to the account.
-/// No identity is involved. `total_agreed_price` is the price the buyer agreed
-/// to: Drive refuses the purchase unless it covers the token's configured
-/// price for `token_count`. A zero price is allowed.
-///
-/// Before any note is reserved it refuses: a token count basic structure
-/// refuses; a network or SDK that does not serve type 28 (protocol version
-/// 14); a token without a shielded pool, or whose configuration cannot be
-/// read ([`ensure_token_has_shielded_pool`]); an SDK whose version is not the
-/// network's ([`token_pool_paid_signing_version`]); a purchase needing more
-/// notes than one transition can spend ([`max_token_purchase_fee_notes`]).
-/// Every network read it makes (the activation check, the contract, the
-/// recorded anchor set) comes before the version check, as each verified
-/// answer can raise the network version the SDK knows: from the check on, only
-/// local work remains before the transition is built and signed at the
-/// version it chose.
-///
-/// Waits for the token pool's state at the proof's block: type 28 proves the
-/// affected state only, so the strict wait would reject every success. That
-/// state binds nothing of this purchase, so an accepted purchase stays pending
-/// until a shielded sync confirms it once it lands
-/// ([`ShieldedTokenPurchaseOutcome::Submitted`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -1480,7 +1417,7 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
         sdk.protocol_version_info().verified_version,
     )?;
     let max_notes = max_token_purchase_fee_notes(platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
 
     let views = keys.viewing_keys();
     let own_addr = default_orchard_address(&views)?;
@@ -1530,7 +1467,7 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
             prover,
             platform_version,
         )
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
         debug_assert_eq!(
             fee_used, exact_fee,
             "builder fee must match the reserved token purchase fee"
@@ -1620,8 +1557,6 @@ pub(super) async fn record_pending_token_purchase<S: ShieldedStore>(
     .await
 }
 
-/// Settle a token purchase from the shielded pool once its save, broadcast
-/// and result wait returned `result`.
 #[allow(clippy::too_many_arguments)]
 async fn settle_token_purchase<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -1688,7 +1623,7 @@ async fn purchase_token_with_outcome<S: ShieldedStore>(
         let mut locked = store.write().await;
         locked
             .save_activity(id, &pending_entry)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         mark_notes_pending(&mut *locked, store, id, notes)?
     };
     let pending_entry = Some(pending_entry);
@@ -1766,16 +1701,7 @@ impl TokenPoolSpendTarget<'_> {
 /// when it returned no error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShieldedTokenSpendOutcome {
-    /// Platform accepted the spend. Its proof does not show that this spend
-    /// executed: a transfer's proof shows its token notes spent, which another
-    /// spend of the same notes would show too, and an unshield's shows the
-    /// recipient's token balance at the proof's block, which binds nothing of
-    /// the unshield. So it is kept as a spend whose
-    /// result could not be read: its token notes and fee notes stay reserved,
-    /// its recovery record stays saved and its activity row stays pending.
-    /// Once it lands, the token pool scan marks the token notes spent and
-    /// finds the change, and the credit pool scan confirms the row from the fee
-    /// bundle's change note and marks the fee notes spent.
+    /// Platform accepted the spend.
     Submitted,
 }
 
@@ -1829,7 +1755,7 @@ where
         .map_err(build)?;
     let unspent = store
         .get_unspent_notes(id)
-        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_store)?;
     let (selected, _, fee) = select_notes_with_fee(
         &unspent,
         0,
@@ -1894,17 +1820,7 @@ async fn fetch_token_pool_anchor_set(
 /// Send `amount` of the token at `token_contract_position` of
 /// `data_contract_id` from `account`'s notes in the token's shielded pool to
 /// `recipient`, an Orchard address in the same pool
-/// (`TokenShieldedTransferWithShieldedFee`, type 26). The change goes back to
-/// the account's default address in the token pool, and the fee is paid from
-/// the account's credit pool notes, their change going back there. No identity
-/// is involved.
-///
-/// Before any note is reserved it refuses: a zero amount; a network or SDK
-/// that does not serve type 26 (protocol version 14); a token without a
-/// shielded pool, or whose configuration cannot be read; an SDK whose version
-/// is not the network's (from protocol version 15 the token bundle binds the
-/// fee bundle). Every network read (the activation check, the contract, both
-/// pools' anchor sets) comes before that version check.
+/// (`TokenShieldedTransferWithShieldedFee`, type 26).
 ///
 /// It then reserves the account's token notes covering `amount`, largest
 /// first, and credit pool notes covering the fee for the token bundle's action
@@ -1950,20 +1866,7 @@ where
 /// Move `amount` of the token at `token_contract_position` of
 /// `data_contract_id` from `account`'s notes in the token's shielded pool
 /// into `recipient_id`'s token balance (`TokenUnshieldWithShieldedFee`, type
-/// 27). The change goes back to the account's default address in the token
-/// pool, and the fee is paid from the account's credit pool notes. The
-/// recipient only has to be an existing identity; Platform refuses one that
-/// is not.
-///
-/// Refuses, reserves, proves and settles as [`token_shielded_transfer`] does,
-/// at type 27's activation (protocol version 14) and with its fee, which also
-/// prices the recipient's token balance write. It also refuses, before
-/// anything is reserved, an amount above the most one transition moves out of
-/// a token pool (`MAX_DISTRIBUTION_PARAM`), which the unshield's structure
-/// validation refuses. Its proof is the recipient's
-/// token balance at the proof's block, which binds nothing of this unshield,
-/// so an accepted unshield stays pending
-/// ([`ShieldedTokenSpendOutcome::Submitted`]).
+/// 27).
 #[allow(clippy::too_many_arguments)]
 pub async fn token_unshield<S, P>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -2037,7 +1940,7 @@ where
     )?;
     let max_token_notes = kind
         .max_token_notes(platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
 
     let views = keys.viewing_keys();
     let own_addr = default_orchard_address(&views)?;
@@ -2048,7 +1951,7 @@ where
     let token_actions = token_pool_spend_token_actions(token_notes.len());
     let max_fee_notes = kind
         .max_fee_notes(token_actions, platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()));
+        .map_err(PlatformWalletError::shielded_build);
     let fee_reserved = match max_fee_notes {
         Ok(max_fee_notes) => {
             reserve_notes_covering_at_most(
@@ -2156,7 +2059,7 @@ where
                 )
             }
         }
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
         debug_assert_eq!(
             fee_used, exact_fee,
             "builder fee must match the reserved token pool spend fee"
@@ -2264,8 +2167,6 @@ where
     .await
 }
 
-/// Settle a token pool spend paid from the credit pool once its save,
-/// broadcast and result wait returned `result`.
 #[allow(clippy::too_many_arguments)]
 async fn settle_token_pool_spend<S>(
     store: &Arc<RwLock<S>>,
@@ -2390,7 +2291,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
                 prover,
                 sdk.version(),
             )
-            .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_build)?;
         debug_assert_eq!(
             fee_used, exact_fee,
             "builder fee must match the reserved private document create fee"
@@ -2675,9 +2576,6 @@ impl Drop for JournaledPairHold<'_> {
     }
 }
 
-/// Settle a private document payment's notes and saved record once its
-/// broadcast and result wait returned `result`, as
-/// [`private_document_create_from_pool_with_metadata`] does.
 #[allow(clippy::too_many_arguments)]
 async fn settle_private_document_payment<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -2804,7 +2702,7 @@ pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
         let mut locked = store.write().await;
         locked
             .save_activity(id, &pending_entry)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         mark_notes_pending(&mut *locked, store, id, notes)?
     };
     let journaled = private_document_commitments(&state_transition).ok_or_else(|| {
@@ -3102,7 +3000,7 @@ impl Payout<'_> {
                 platform_version,
             ),
         }
-        .map_err(|error| PlatformWalletError::ShieldedBuildError(error.to_string()))
+        .map_err(PlatformWalletError::shielded_build)
     }
 }
 
@@ -3234,11 +3132,6 @@ where
 }
 
 /// Create a brand-new Platform identity funded directly from `account`'s shielded notes.
-///
-/// Returns the new identity's id (`double_sha256(sorted nullifiers)`, derived deterministically
-/// from the spent notes' nullifiers) together with the proof-verified [`Identity`] returned by the
-/// SDK broadcast. The caller registers that `Identity` in its local `IdentityManager` so the host
-/// persister emits the row, mirroring the address-funded registration path.
 #[allow(clippy::too_many_arguments)]
 pub async fn identity_create_from_shielded_pool<S, P, IS>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -3308,7 +3201,7 @@ where
             sdk.version(),
         )
         .await
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
 
         let identity_id = build.identity_id;
         derived_identity_id = Some(identity_id);
@@ -3341,7 +3234,7 @@ where
                 send_to_address_on_creation_failure,
                 build.bundle,
             )
-            .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_build)?;
 
         trace!("IdentityCreateFromShieldedPool: built, saving and broadcasting via SDK...");
         broadcast_identity_create_with_redrive(
@@ -3458,8 +3351,6 @@ async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
 
 const IDENTITY_CREATE_OPERATION: &str = "identity create from shielded pool";
 
-/// Broadcast the built identity create `st`, whose record is already saved
-/// ([`save_spend_then_broadcast`]), and wait for its result.
 async fn broadcast_identity_create(
     sdk: &Arc<dash_sdk::Sdk>,
     st: &StateTransition,
@@ -3561,7 +3452,6 @@ const IDENTITY_CREATE_FETCH_RETRIES: usize = 4;
 
 const IDENTITY_CREATE_FETCH_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Fetch an identity by id with a few fixed-interval retries.
 async fn fetch_identity_with_retries(
     sdk: &Arc<dash_sdk::Sdk>,
     identity_id: Identifier,
@@ -3602,8 +3492,6 @@ fn default_orchard_address(
 
 const MAX_ANCHOR_PROBE_DEPTH: usize = 100;
 
-/// Extract `SpendableNote` structs with Merkle witnesses and an anchor
-/// Platform has recorded.
 async fn extract_spends_and_recorded_anchor<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -3755,7 +3643,7 @@ async fn mark_notes_spent<S: ShieldedStore>(
         for note in notes {
             if store
                 .mark_spent(id, &note.nullifier)
-                .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
+                .map_err(PlatformWalletError::shielded_store)?
             {
                 changeset.record_nullifier_spent(id, note.nullifier);
             }
@@ -3765,8 +3653,6 @@ async fn mark_notes_spent<S: ShieldedStore>(
     Ok(())
 }
 
-/// Select unspent notes and reserve them against an in-flight
-/// spend in one write-locked critical section.
 async fn reserve_unspent_notes<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -3817,7 +3703,7 @@ async fn reserve_notes_covering_at_most<S: ShieldedStore>(
     let mut guard = store.write().await;
     let unspent = guard
         .get_unspent_notes(id)
-        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_store)?;
     let (selected, total_input, exact_fee) =
         select_notes_with_fee(&unspent, amount, outputs, fee_kind, platform_version)?.into_owned();
     if selected.len() > max_notes {
@@ -3987,7 +3873,7 @@ async fn reserve_unspent_notes_for_denomination<S: ShieldedStore>(
     let mut guard = store.write().await;
     let unspent = guard
         .get_unspent_notes(id)
-        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_store)?;
     let (selected, total_input, predicted_fee) = select_notes_for_denomination(
         &unspent,
         denomination,
@@ -4042,11 +3928,6 @@ async fn finalize_pending<S: ShieldedStore>(
     mark_notes_spent(store, persister, wallet_id, id, notes).await
 }
 
-/// Record the recorded `anchor` the spend was built against and the
-/// linked activity entry on every selected note's reservation, so a
-/// spend that ends broadcast-accepted-but-unconfirmed can be released
-/// on a later sync once that anchor is pruned from Platform's recorded
-/// set (see `NetworkShieldedCoordinator::release_stranded_spends`).
 async fn arm_pending_release<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
@@ -4139,9 +4020,6 @@ where
     broadcast().await
 }
 
-/// Settle the notes, saved record and activity row of a note-consuming spend
-/// (transfer, unshield, withdrawal, identity top-up, identity create) that
-/// ended with `failure`, and return the error it reports.
 #[allow(clippy::too_many_arguments)]
 async fn settle_failed_spend<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -4735,7 +4613,7 @@ enum SpendResultWait {
     /// The proof only authenticates the affected keys' state at the proof's
     /// block (identity top-up: the spent nullifiers are shared with any
     /// competing spend of the same notes and the credited identity's balance
-    /// is a snapshot). Accepted as that snapshot.
+    /// is a snapshot).
     AffectedState,
 }
 
@@ -4829,9 +4707,6 @@ fn definite_broadcast_failure(e: &dash_sdk::Error) -> PlatformWalletError {
     PlatformWalletError::ShieldedBroadcastFailed(e.to_string())
 }
 
-/// Classify a `wait_for_response` failure for an already-broadcast
-/// shielded spend (see [`broadcast_shielded_spend_classified`]): unconfirmed, whatever
-/// it is, the notes staying reserved.
 fn classify_spend_wait_failure(
     operation: &'static str,
     wait_err: &dash_sdk::Error,
@@ -4873,7 +4748,6 @@ fn payment_address_to_orchard(
     })
 }
 
-/// Deserialize an Orchard Note from 115 bytes.
 fn deserialize_note(data: &[u8]) -> Option<grovedb_commitment_tree::Note> {
     use grovedb_commitment_tree::{Note, NoteValue, RandomSeed, Rho};
 

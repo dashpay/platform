@@ -1,3 +1,4 @@
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -51,24 +52,22 @@ impl PlatformWalletPersistence for PendingSendPersister {
 }
 
 fn spend_to(previous_output: dashcore::OutPoint, value: u64) -> dashcore::Transaction {
-    dashcore::Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![dashcore::TxIn {
+    fixtures::transaction(
+        2,
+        vec![dashcore::TxIn {
             previous_output,
             script_sig: dashcore::ScriptBuf::new(),
             sequence: 0xffff_ffff,
             witness: Default::default(),
         }],
-        output: vec![dashcore::TxOut {
+        vec![dashcore::TxOut {
             value,
             script_pubkey: dashcore::ScriptBuf::from_hex(
                 "76a914000000000000000000000000000000000000000088ac",
             )
             .unwrap(),
         }],
-        special_transaction_payload: None,
-    }
+    )
 }
 
 /// Persister whose `load()` returns a single-wallet snapshot rebuilt

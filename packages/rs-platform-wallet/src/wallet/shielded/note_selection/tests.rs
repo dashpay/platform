@@ -1,3 +1,4 @@
+use std::assert_matches;
 #[test]
 fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
     let platform_version = PlatformVersion::latest();
@@ -65,7 +66,7 @@ fn test_select_for_denomination_rejects_non_member_before_proof() {
     let notes = vec![test_note(u64::MAX / 2, 0)];
     let err = select_notes_for_denomination(&notes, 12_345, 2, 1, platform_version)
         .expect_err("a non-member denomination must be rejected");
-    std::assert_matches!(err, PlatformWalletError::ShieldedBuildError(ref m) if m.contains("not a member"),
+    assert_matches!(err, PlatformWalletError::ShieldedBuildError(ref m) if m.contains("not a member"),
         "expected a not-a-member ShieldedBuildError, got: {err:?}");
 }
 
@@ -100,7 +101,7 @@ fn test_select_for_a_private_document_create_covers_its_fee_alone() {
     let (selected, total, exact_fee) =
         select_notes_with_fee(&notes, 0, 2, kind, platform_version).unwrap();
     assert_eq!((selected.len(), total, exact_fee), (1, fee, fee));
-    std::assert_matches!(
+    assert_matches!(
         select_notes_with_fee(&notes[1..], 0, 2, kind, platform_version),
         Err(PlatformWalletError::ShieldedInsufficientBalance { .. })
     );
@@ -125,7 +126,7 @@ fn should_reserve_a_token_purchase_price_plus_the_fee_the_builder_charges() {
     let (selected, total, exact_fee) =
         select_notes_with_fee(&notes, price, 2, kind, platform_version).unwrap();
     assert_eq!((selected.len(), total, exact_fee), (1, price + fee, fee));
-    std::assert_matches!(
+    assert_matches!(
         select_notes_with_fee(&notes[1..], price, 2, kind, platform_version),
         Err(PlatformWalletError::ShieldedInsufficientBalance { .. })
     );
@@ -155,7 +156,7 @@ fn should_check_a_token_purchase_count_as_basic_structure_does() {
     assert!(ensure_token_purchase_count(1).is_ok());
     assert!(ensure_token_purchase_count(MAX_DISTRIBUTION_PARAM).is_ok());
     for count in [0, MAX_DISTRIBUTION_PARAM + 1, u64::MAX] {
-        std::assert_matches!(
+        assert_matches!(
             ensure_token_purchase_count(count),
             Err(PlatformWalletError::InvalidParameter(_))
         );
@@ -221,7 +222,7 @@ fn test_select_insufficient_balance() {
 fn test_select_empty_notes() {
     let notes: Vec<ShieldedNote> = vec![];
     let result = select_notes(&notes, 100, 0);
-    std::assert_matches!(
+    assert_matches!(
         result.unwrap_err(),
         PlatformWalletError::ShieldedNoUnspentNotes
     );
@@ -364,7 +365,7 @@ fn test_select_notes_for_denomination_rejects_denomination_below_fee() {
     let notes = vec![test_note(denomination, 0)];
 
     let result = select_notes_for_denomination(&notes, denomination, 2, 1, platform_version);
-    std::assert_matches!(result, Err(PlatformWalletError::ShieldedBuildError(_)));
+    assert_matches!(result, Err(PlatformWalletError::ShieldedBuildError(_)));
 }
 
 #[test]
@@ -374,7 +375,7 @@ fn test_select_notes_for_denomination_insufficient_balance() {
     let notes = vec![test_note(denomination - 1, 0)];
 
     let result = select_notes_for_denomination(&notes, denomination, 2, 1, platform_version);
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::ShieldedInsufficientBalance { .. })
     );

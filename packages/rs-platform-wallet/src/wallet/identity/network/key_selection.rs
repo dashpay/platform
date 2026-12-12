@@ -94,7 +94,6 @@ fn eligible(
         && !key.is_expired_at(now)
 }
 
-/// Whether a key carrying `bounds` may sign a `document_type_name` document of `contract_id`.
 fn bounds_cover(
     bounds: Option<&ContractBounds>,
     contract_id: Identifier,

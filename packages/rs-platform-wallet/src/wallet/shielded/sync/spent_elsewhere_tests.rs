@@ -1,5 +1,6 @@
 //! A pending spend whose input another transition spent (dashpay/platform#6108).
 
+use crate::test_support::fixtures;
 use std::sync::Arc;
 
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
@@ -17,10 +18,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::{sync_notes_from_stream, MultiSyncNotesResult};
 use crate::wallet::shielded::activity::{
-    ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
+    ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus,
 };
 use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::{AccountViewingKeys, OrchardKeySet};
+use crate::wallet::shielded::keys::AccountViewingKeys;
 use crate::wallet::shielded::store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId};
 
 type BatchItem = Result<ShieldedChunkBatch, dash_sdk::Error>;
@@ -40,15 +41,11 @@ fn temp_tree_path(tag: &str) -> std::path::PathBuf {
 }
 
 fn open(path: &std::path::Path) -> Store {
-    Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
-    ))
+    Arc::new(RwLock::new(fixtures::open_store(path)))
 }
 
 fn subwallet() -> (SubwalletId, AccountViewingKeys) {
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     (SubwalletId::new([0x11; 32], 0), views)
 }
 
@@ -143,19 +140,11 @@ fn unspent_note(nullifier: [u8; 32], position: u64) -> ShieldedNote {
 
 fn pending_row(activity_id: [u8; 32], inputs: &[[u8; 32]]) -> ShieldedActivityEntry {
     ShieldedActivityEntry {
-        id: activity_id,
-        kind: ShieldedActivityKind::Sent,
-        direction: ShieldedDirection::Out,
-        amount: 500,
         fee: Some(10),
         counterparty: Some(vec![1u8; 43]),
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![[0x7C; 32]],
         spent_nullifiers: inputs.to_vec(),
+        ..fixtures::outgoing(activity_id, ShieldedActivityKind::Sent, 500)
     }
 }
 
@@ -193,14 +182,13 @@ fn save_unconfirmed_spend(
         .arm_redrive(
             id,
             PendingRedrive {
-                activity_id,
-                anchor: ANCHOR,
-                nullifiers: inputs.to_vec(),
-                st_bytes: transition.serialize_to_bytes().unwrap(),
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
                 anchor_height: Some(5),
+                ..fixtures::redrive(
+                    activity_id,
+                    ANCHOR,
+                    inputs.to_vec(),
+                    transition.serialize_to_bytes().unwrap(),
+                )
             },
         )
         .unwrap();

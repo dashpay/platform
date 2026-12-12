@@ -157,8 +157,6 @@ impl EventHandler for DashPayPaymentHandler {
 
 impl PlatformEventHandler for DashPayPaymentHandler {}
 
-/// Transaction records carried by `event` that should drive the DashPay
-/// incoming-payment recorder.
 fn dashpay_payment_records(event: &WalletEvent) -> Vec<&TransactionRecord> {
     match event {
         WalletEvent::TransactionDetected { record, .. } => vec![record.as_ref()],
@@ -187,8 +185,6 @@ fn drives_payment_hooks(event: &WalletEvent) -> bool {
     }
 }
 
-/// Run the DashPay payment hooks for `event`: record any incoming DashPay
-/// payment the records it carries pay to.
 pub(crate) async fn run_dashpay_payment_hooks(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,

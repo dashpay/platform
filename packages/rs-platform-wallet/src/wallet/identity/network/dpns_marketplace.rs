@@ -90,7 +90,6 @@ pub struct DpnsDomainState {
 }
 
 impl DpnsDomainState {
-    /// Read the marketplace-relevant fields off a DPNS `domain` document.
     fn from_document(doc: &Document) -> Result<Self, PlatformWalletError> {
         let properties = doc.properties();
         let text = |key: &str| -> Result<String, PlatformWalletError> {
@@ -212,16 +211,6 @@ pub struct DpnsPriceChange {
 }
 
 /// A queued departure whose resolution failed terminally this pass.
-///
-/// Emitted when the persistence lookup for the departed name's
-/// `document_id` fails with a NON-retryable error while Platform
-/// confirms the domain document is absent: the removal delta cannot be
-/// built and retrying cannot make it buildable, so the departure is NOT
-/// resolved — the identity keeps its label (which is what lets a later
-/// pass re-detect the departure once the backend is repaired) and
-/// nothing is written or removed. Reported on the summary so a pass
-/// that had to skip a departure is distinguishable from a pass that
-/// resolved everything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedDpnsDeparture {
     pub identity_id: Identifier,
@@ -265,9 +254,6 @@ pub(crate) struct DpnsMarketplaceSyncProgress {
     pub(crate) pending_departures: VecDeque<DpnsNameInfo>,
 }
 
-/// Names that left `identity_id` since the last completed ownership scan:
-/// every label the identity carries, plus every `Owned` marketplace row
-/// tracked for it, whose normalized label the scan did not see.
 fn departure_candidates(
     identity_id: &Identifier,
     previous_labels: &[DpnsNameInfo],
@@ -312,7 +298,6 @@ fn document_history_contract_id() -> Identifier {
 }
 
 impl IdentityWallet {
-    /// Fetch a system contract through this wallet's active SDK/provider.
     async fn system_contract(
         &self,
         contract_id: Identifier,
@@ -346,7 +331,6 @@ fn dpns_label(name: &str) -> &str {
     name.strip_suffix(".dash").unwrap_or(name)
 }
 
-/// Insert one row produced by a marketplace sync pass.
 fn insert_sync_row(rows: &mut BTreeMap<Identifier, DpnsNameStateEntry>, entry: DpnsNameStateEntry) {
     let should_replace = rows
         .get(&entry.document_id)
@@ -420,9 +404,6 @@ fn domain_by_normalized_label_query(
     }
 }
 
-/// One server page of the Document History `byDocument` query behind
-/// [`IdentityWallet::fetch_history_documents`]: history documents of one
-/// type for one source document, in ascending creation order.
 fn history_by_source_document_query(
     contract: Arc<DataContract>,
     history_doc_type: &str,
@@ -657,13 +638,9 @@ impl IdentityWallet {
             offset: None,
             start: start_after.map(|id| Start::StartAfter(id.to_vec())),
         };
-        let documents = Document::fetch_many(&self.core.sdk, query)
-            .await
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to fetch DPNS domain documents: {e}"
-                ))
-            })?;
+        let documents = Document::fetch_many(&self.core.sdk, query).await.map_err(
+            PlatformWalletError::identity_failure("Failed to fetch DPNS domain documents"),
+        )?;
         let page_len = documents.len();
         let next_cursor = documents.keys().last().copied();
         let states = documents
@@ -682,7 +659,7 @@ impl IdentityWallet {
 
     /// The tracked marketplace rows (owned names with sale state, plus
     /// retained `Sold`/`Transferred` rows), optionally filtered to one
-    /// wallet identity. Reads the in-memory working set — no network.
+    /// wallet identity.
     ///
     /// **Session-scoped.** This map starts EMPTY on every process start
     /// and is repopulated by the first
@@ -712,13 +689,9 @@ impl IdentityWallet {
         &self,
         query: DocumentQuery,
     ) -> Result<Vec<DpnsDomainState>, PlatformWalletError> {
-        let documents = Document::fetch_many(&self.core.sdk, query)
-            .await
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to fetch DPNS domain documents: {e}"
-                ))
-            })?;
+        let documents = Document::fetch_many(&self.core.sdk, query).await.map_err(
+            PlatformWalletError::identity_failure("Failed to fetch DPNS domain documents"),
+        )?;
         documents
             .into_iter()
             .filter_map(|(_, doc)| doc)
@@ -869,17 +842,6 @@ impl IdentityWallet {
     /// auto-selected on the owner. On success the local sale state is
     /// persisted from the confirmed document and the updated state
     /// returned.
-    ///
-    /// **`price == 0` is rejected** with
-    /// [`PlatformWalletError::InvalidParameter`] before any network
-    /// work. Consensus would accept the listing, and it would then be
-    /// purchasable by anyone for nothing — the name is gone, credited
-    /// zero, and only a delist (or a race the owner loses) undoes it.
-    /// There is no legitimate caller: a deliberate free handover is
-    /// [`Self::transfer_dpns_name`], which names the recipient. A zero
-    /// reaching here is a host-side bug or a fat-fingered amount field,
-    /// so it fails loudly rather than broadcasting an irreversible
-    /// giveaway.
     pub async fn set_dpns_name_price<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -931,10 +893,6 @@ impl IdentityWallet {
     /// consensus strips `$price` from while leaving ownership unchanged
     /// (DPNS has no dedicated remove-price transition and
     /// `documentsMutable=false` rules out a replace).
-    ///
-    /// The confirmed document is verified to actually carry no `$price`
-    /// and the same owner; if consensus semantics ever change, this
-    /// fails loudly instead of persisting a delist that didn't happen.
     pub async fn delist_dpns_name<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -989,10 +947,6 @@ impl IdentityWallet {
 
     /// Transfer `name` to `recipient_id` (gift / off-market handover).
     /// Consensus strips any `$price` on transfer, so this also delists.
-    ///
-    /// Both sides are reconciled locally when they belong to this wallet:
-    /// the sender loses the label (row → `Transferred`), a wallet-owned
-    /// recipient gains it (row → `Owned`).
     pub async fn transfer_dpns_name<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -1063,17 +1017,6 @@ impl IdentityWallet {
 
     /// Purchase `name` at exactly `expected_price` credits (the price the
     /// user confirmed) for `purchaser_identity_id`.
-    ///
-    /// Pre-flight, all typed: name resolution (contested-aware), a
-    /// self-purchase guard, [`PlatformWalletError::DocumentNotForSale`],
-    /// [`PlatformWalletError::InvalidParameter`] for a `$price` of 0
-    /// (not a valid listing — see [`Self::set_dpns_name_price`], which
-    /// refuses to create one),
-    /// [`PlatformWalletError::DocumentPriceChanged`] when the listing no
-    /// longer matches `expected_price`, and
-    /// [`PlatformWalletError::InsufficientIdentityCredits`] when the
-    /// buyer's local balance can't cover
-    /// `expected_price + `[`DOCUMENT_TRANSITION_FEE_RESERVE_CREDITS`].
     ///
     /// The broadcast transition carries `expected_price` — NEVER the
     /// re-read price — so a listing change between pre-flight and
@@ -1474,9 +1417,6 @@ impl IdentityWallet {
         Ok(summary)
     }
 
-    /// Work out what happened to a name that left `identity_id`: fetch
-    /// the domain document by label to learn the new owner, then
-    /// classify the departure through the history contract.
     async fn resolve_departed_name(
         &self,
         identity_id: &Identifier,
@@ -1787,8 +1727,6 @@ fn history_event_from_document(
     })
 }
 
-/// The listing-side pre-flight of [`IdentityWallet::purchase_dpns_name`],
-/// as a pure decision over the freshly fetched domain state.
 fn preflight_purchase_price(
     state: &DpnsDomainState,
     name: &str,

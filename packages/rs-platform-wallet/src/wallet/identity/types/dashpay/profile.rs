@@ -27,8 +27,6 @@ pub struct DashPayProfile {
     /// Public message broadcast to contacts.
     pub public_message: Option<String>,
     /// Core P2PKH/P2SH storage address (type byte plus HASH160, 21 bytes).
-    /// The address defaults support map formats such as JSON. Positional
-    /// bincode records require the storage layer's versioned legacy decoder.
     #[cfg_attr(feature = "serde", serde(default))]
     pub core_payment_address: Option<Vec<u8>>,
     /// Platform P2PKH/P2SH storage address (21 bytes).
@@ -40,10 +38,6 @@ pub struct DashPayProfile {
 }
 
 /// Normalize profile data loaded from a host-owned persistence row.
-///
-/// Persistence adapters only marshal the row into this model; acceptance of
-/// payment-address bytes belongs to platform-wallet so restore policy cannot
-/// drift between FFI, JNI, Swift, and native callers.
 pub fn normalize_persisted_profile(mut profile: DashPayProfile) -> DashPayProfile {
     profile.avatar_url = profile
         .avatar_url
@@ -96,9 +90,6 @@ pub struct ProfileUpdate {
     /// Avatar URL (HTTPS, max 2048 chars per DIP-15).
     pub avatar_url: Option<String>,
     /// Raw image bytes pre-downloaded by the app layer.
-    /// Platform-wallet computes SHA-256 hash + DHash fingerprint,
-    /// includes them in the document, then drops the bytes.
-    /// `None` = no avatar / remove avatar.
     pub avatar_bytes: Option<Vec<u8>>,
     /// Change to `corePaymentAddress` (21 bytes: type byte, then HASH160).
     pub core_payment_address: PaymentAddressUpdate,

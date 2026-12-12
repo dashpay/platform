@@ -23,8 +23,6 @@ impl IdentityManager {
     /// some ambient state. The identity's `wallet_id` and
     /// `identity_index` fields are denormalized from the bucket keys
     /// onto the value at insert time.
-    ///
-    /// Persists the resulting changeset via `persister` and returns `()`.
     pub fn add_identity(
         &mut self,
         identity: Identity,
@@ -117,14 +115,6 @@ impl IdentityManager {
     }
 
     /// Add an identity to the out-of-wallet (observed read-only) bucket.
-    ///
-    /// There is no separate `WatchedIdentity` type; observed identities
-    /// are just `ManagedIdentity` rows with `wallet_id == None` and
-    /// `identity_index == None`, which is what forces signing and
-    /// derivation callers to handle them explicitly. The `Identity` is
-    /// stored exactly as supplied — an observed identity fetched from
-    /// Platform keeps the public keys it came with. If an identity with
-    /// the same id is already in either bucket this is a no-op.
     pub fn add_out_of_wallet_identity(
         &mut self,
         identity: Identity,
@@ -152,10 +142,6 @@ impl IdentityManager {
     }
 
     /// Get the BIP-9 HD identity index for a given identity ID.
-    ///
-    /// Returns `None` if the identity is not managed or the lookup
-    /// landed in the out-of-wallet bucket (where `identity_index` is
-    /// meaningless). O(log n) via the side-index.
     pub fn identity_index(&self, identity_id: &Identifier) -> Option<u32> {
         match self.location_index().get(identity_id).copied()? {
             IdentityLocation::InWallet {
@@ -166,9 +152,6 @@ impl IdentityManager {
     }
 
     /// Remove an identity from whichever bucket holds it.
-    ///
-    /// Persists the removal via `persister` and returns the removed
-    /// [`Identity`]. O(log n) via the side-index.
     pub fn remove_identity(
         &mut self,
         identity_id: &Identifier,

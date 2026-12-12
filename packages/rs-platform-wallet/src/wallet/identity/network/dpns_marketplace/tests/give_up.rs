@@ -4,11 +4,14 @@
 use super::super::super::signing_key::tests::KeyFilter;
 use super::super::give_up::{DpnsGiveUpTarget, DpnsOperationGate, HoldWhenSigned};
 use super::*;
+use crate::test_support::fixtures::identifier;
+use crate::test_support::fixtures::FixtureWallets;
 use dash_sdk::query_types::Documents;
 use dash_sdk::{Sdk, SdkBuilder};
 use dpp::data_contracts::SystemDataContract;
 use dpp::system_data_contracts::load_system_data_contract;
 use dpp::version::PlatformVersion;
+use std::assert_matches;
 
 use super::super::super::decision_proposal::tests::FixedSignatureSigner;
 use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
@@ -103,7 +106,7 @@ async fn wallet_holding_over(
     owner.set_id(Identifier::from(OWNER));
     {
         let mut wm = wallet.core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.identity_manager
             .add_identity(owner, 0, wallet.core.wallet_id, &wallet.persister)
             .unwrap();
@@ -190,13 +193,13 @@ async fn should_offer_only_a_tombstone_for_a_contested_name() {
 #[tokio::test]
 async fn should_offer_nothing_for_a_name_another_identity_holds() {
     let owner = Identifier::from(OWNER);
-    let (wallet, _mirror) = wallet_with_name(PLAIN_LABEL, Identifier::from([0xD1; 32])).await;
+    let (wallet, _mirror) = wallet_with_name(PLAIN_LABEL, identifier(0xD1)).await;
 
     let error = wallet
         .dpns_name_give_up_choices(&owner, PLAIN_LABEL)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(error, PlatformWalletError::InvalidParameter(_));
 }
 
 #[tokio::test]
@@ -208,7 +211,7 @@ async fn should_report_a_name_that_is_not_registered_as_not_found() {
         .dpns_name_give_up_choices(&owner, PLAIN_LABEL)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::DpnsNameNotFound { .. });
+    assert_matches!(error, PlatformWalletError::DpnsNameNotFound { .. });
 }
 
 #[tokio::test]
@@ -282,7 +285,7 @@ async fn should_refuse_to_delete_a_contested_name_before_anything_is_signed() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+    assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
             if message.contains("can only be tombstoned"));
     assert_eq!(
         dpns_labels(&wallet, &owner).await,
@@ -310,7 +313,7 @@ async fn should_keep_a_name_whose_give_up_was_not_accepted() {
         )
         .await
         .expect_err("no key is available to sign with");
-    std::assert_matches!(error,
+    assert_matches!(error,
             PlatformWalletError::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(ref message)))
                 if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX),
         "expected signer-unavailable error, got {error:?}");
@@ -358,8 +361,8 @@ fn owned_row(document_id: Identifier, owner: Identifier, label: &str) -> DpnsNam
 async fn should_forget_a_given_up_name_rows_first_and_keep_the_others() {
     let owner = Identifier::from(OWNER);
     let document_id = Identifier::from(DOCUMENT);
-    let again = Identifier::from([0xC3; 32]);
-    let kept = Identifier::from([0xC4; 32]);
+    let again = identifier(0xC3);
+    let kept = identifier(0xC4);
     let (wallet, mirror) = wallet_with_name(PLAIN_LABEL, owner).await;
     wallet
         .record_dpns_name_states(
@@ -498,13 +501,13 @@ async fn should_refuse_to_give_up_a_registration_the_user_was_not_shown() {
             .give_up_dpns_name(
                 &owner,
                 PLAIN_LABEL,
-                &Identifier::from([0xEE; 32]),
+                &identifier(0xEE),
                 method,
                 &lock_checking_signer(&wallet),
             )
             .await
             .unwrap_err();
-        std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+        assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
                 if message.contains("registered again"),
             "{method:?}: {error:?}");
     }
@@ -583,7 +586,7 @@ async fn should_settle_an_unconfirmed_give_up_once_the_name_is_gone() {
         .dpns_name_give_up_choices(&owner, PLAIN_LABEL)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::DpnsNameNotFound { .. });
+    assert_matches!(error, PlatformWalletError::DpnsNameNotFound { .. });
     assert!(wallet.operations.dpns_operation_gate.holds_nothing());
 }
 
@@ -600,7 +603,7 @@ async fn should_settle_an_unconfirmed_give_up_asked_for_with_a_mixed_case_suffix
         .dpns_name_give_up_choices(&owner, &format!("{PLAIN_LABEL}.DASH"))
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::DpnsNameNotFound { .. });
+    assert_matches!(error, PlatformWalletError::DpnsNameNotFound { .. });
     assert!(wallet.operations.dpns_operation_gate.holds_nothing());
 }
 
@@ -711,8 +714,7 @@ async fn should_send_the_delete_of_the_checked_document_only_for_a_delete() {
             load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap();
         let owner_identity = {
             let wm = wallet.core.wallet_manager.read().await;
-            wm.get_wallet_info(&wallet.core.wallet_id)
-                .unwrap()
+            wm.info(&wallet.core.wallet_id)
                 .identity_manager
                 .wallet_identity(&wallet.core.wallet_id, &owner)
                 .unwrap()
@@ -880,7 +882,7 @@ fn refused_broadcast(error: &str) -> StateTransition {
 #[tokio::test]
 async fn should_remove_the_stored_row_of_an_older_registration_of_the_name() {
     let owner = Identifier::from(OWNER);
-    let older = Identifier::from([0xC5; 32]);
+    let older = identifier(0xC5);
     let sdk = sdk_holding(
         PLAIN_LABEL,
         Some(domain_document(
@@ -948,7 +950,7 @@ async fn should_keep_the_label_when_the_stored_rows_can_not_be_read() {
 #[tokio::test]
 async fn should_leave_a_registration_of_the_label_under_another_parent_alone() {
     let owner = Identifier::from(OWNER);
-    let sibling = Identifier::from([0xC6; 32]);
+    let sibling = identifier(0xC6);
     let (wallet, mirror) = wallet_with_name(PLAIN_LABEL, owner).await;
     let mut sibling_row = owned_row(sibling, owner, PLAIN_LABEL);
     sibling_row.normalized_parent_domain_name = "f00.dash".to_string();
@@ -1004,8 +1006,7 @@ async fn should_give_up_with_an_ecdsa_hash160_key() {
         .wallet_manager
         .write()
         .await
-        .get_wallet_info_mut(&wallet.core.wallet_id)
-        .unwrap()
+        .info_mut(&wallet.core.wallet_id)
         .identity_manager
         .add_identity(hash160_owner, 0, wallet.core.wallet_id, &wallet.persister)
         .unwrap();

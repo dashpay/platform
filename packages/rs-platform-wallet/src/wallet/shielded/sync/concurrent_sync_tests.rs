@@ -1,7 +1,7 @@
+use crate::test_support::fixtures;
 use std::sync::Arc;
 
 use dash_sdk::Sdk;
-use dashcore::Network;
 use drive_proof_verifier::types::{
     ShieldedEncryptedNote, ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery,
 };
@@ -9,7 +9,7 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use super::{sync_notes_across, MAX_CONCURRENT_CHUNK_FETCHES};
-use crate::wallet::shielded::keys::{AccountViewingKeys, OrchardKeySet};
+use crate::wallet::shielded::keys::AccountViewingKeys;
 use crate::wallet::shielded::store::{InMemoryShieldedStore, ShieldedStore, SubwalletId};
 
 async fn pool_sdk(note_count: u8) -> Arc<Sdk> {
@@ -67,7 +67,7 @@ async fn assert_concurrent_sync_matches_sequential(initial_size: u8) {
     let subwallets: Vec<_> = [1, 2]
         .into_iter()
         .map(|seed| {
-            let keys = OrchardKeySet::from_seed(&[seed; 32], Network::Testnet, 0).unwrap();
+            let keys = fixtures::orchard_keys(&[seed; 32], 0);
             (
                 SubwalletId::new([seed; 32], 0),
                 AccountViewingKeys::from_full_viewing_key(keys.full_viewing_key),

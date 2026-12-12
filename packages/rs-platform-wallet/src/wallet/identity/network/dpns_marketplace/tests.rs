@@ -1,3 +1,8 @@
+use crate::test_support::fixtures;
+use crate::test_support::fixtures::identifier;
+use crate::test_support::fixtures::FixtureWallets;
+use std::assert_matches;
+use std::sync::atomic::Ordering;
 mod give_up;
 use crate::test_support::noop_persistence;
 use crate::wallet::asset_lock::manager::AssetLockManager;
@@ -55,7 +60,7 @@ fn purchase_credit_requirement_rejects_overflow() {
         DOCUMENT_TRANSITION_FEE_RESERVE_CREDITS + 1
     );
 
-    std::assert_matches!(
+    assert_matches!(
         required_purchase_credits(u64::MAX),
         Err(PlatformWalletError::InvalidParameter(message))
             if message.contains("too large"));
@@ -63,9 +68,9 @@ fn purchase_credit_requirement_rejects_overflow() {
 
 #[test]
 fn owned_sync_row_wins_regardless_of_identity_iteration_order() {
-    let document_id = Identifier::from([1; 32]);
-    let seller_id = Identifier::from([2; 32]);
-    let buyer_id = Identifier::from([3; 32]);
+    let document_id = identifier(1);
+    let seller_id = identifier(2);
+    let buyer_id = identifier(3);
     let sold = name_state_entry(
         document_id,
         seller_id,
@@ -86,9 +91,9 @@ fn owned_sync_row_wins_regardless_of_identity_iteration_order() {
 
 #[test]
 fn departure_attribution_ignores_later_multi_hop_owner() {
-    let seller = Identifier::from([1; 32]);
-    let first_buyer = Identifier::from([2; 32]);
-    let later_buyer = Identifier::from([3; 32]);
+    let seller = identifier(1);
+    let first_buyer = identifier(2);
+    let later_buyer = identifier(3);
     let seller_departure = DpnsNameHistoryEvent {
         kind: DpnsNameHistoryEventKind::Purchased {
             price: 10,
@@ -160,18 +165,15 @@ impl MirrorPersister {
     }
 
     fn fail_stores(&self) {
-        self.fail_stores
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.fail_stores.store(true, Ordering::SeqCst);
     }
 
     fn fail_identity_stores(&self) {
-        self.fail_identity_stores
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.fail_identity_stores.store(true, Ordering::SeqCst);
     }
 
     fn fail_flushes(&self) {
-        self.fail_flushes
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.fail_flushes.store(true, Ordering::SeqCst);
     }
 
     fn store_order(&self) -> Vec<&'static str> {
@@ -222,11 +224,8 @@ impl PlatformWalletPersistence for MirrorPersister {
         _wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        if self.fail_stores.load(std::sync::atomic::Ordering::SeqCst)
-            || (changeset.identities.is_some()
-                && self
-                    .fail_identity_stores
-                    .load(std::sync::atomic::Ordering::SeqCst))
+        if self.fail_stores.load(Ordering::SeqCst)
+            || (changeset.identities.is_some() && self.fail_identity_stores.load(Ordering::SeqCst))
         {
             return Err(PersistenceError::backend_with_kind(
                 PersistenceErrorKind::Fatal,
@@ -256,7 +255,7 @@ impl PlatformWalletPersistence for MirrorPersister {
     }
 
     fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        if self.fail_flushes.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.fail_flushes.load(Ordering::SeqCst) {
             return Err(PersistenceError::backend_with_kind(
                 PersistenceErrorKind::Fatal,
                 "simulated commit failure",
@@ -313,12 +312,12 @@ fn departed_label_fixture_actually_normalizes() {
 
 #[test]
 fn departed_document_id_uses_the_in_memory_row_without_reading_the_persister() {
-    let document_id = Identifier::from([0x11; 32]);
-    let identity_id = Identifier::from([0x22; 32]);
+    let document_id = identifier(0x11);
+    let identity_id = identifier(0x22);
     let row = mirrored_row(document_id, identity_id);
 
     let mirror = Arc::new(MirrorPersister::hydrated(vec![mirrored_row(
-        Identifier::from([0xEE; 32]),
+        identifier(0xEE),
         identity_id,
     )]));
     let persister = mirror_wallet_persister(Arc::clone(&mirror));
@@ -336,19 +335,19 @@ fn departed_document_id_uses_the_in_memory_row_without_reading_the_persister() {
 
 #[test]
 fn departed_document_id_prefers_the_current_owned_row_in_the_snapshot() {
-    let identity_id = Identifier::from([0x22; 32]);
-    let buyer = Identifier::from([0x99; 32]);
+    let identity_id = identifier(0x22);
+    let buyer = identifier(0x99);
 
     for (historical_doc, owned_doc) in [
-        (Identifier::from([0x01; 32]), Identifier::from([0x02; 32])),
-        (Identifier::from([0x03; 32]), Identifier::from([0x02; 32])),
+        (identifier(0x01), identifier(0x02)),
+        (identifier(0x03), identifier(0x02)),
     ] {
         let mut historical = mirrored_row(historical_doc, identity_id);
         historical.status = DpnsNameSaleStatus::Sold { to: buyer };
         historical.last_synced_at_ms = 2_000;
         let mut owned = mirrored_row(owned_doc, identity_id);
         owned.last_synced_at_ms = 1_000;
-        let mut decoy = mirrored_row(Identifier::from([0xFE; 32]), Identifier::from([0xFD; 32]));
+        let mut decoy = mirrored_row(identifier(0xFE), identifier(0xFD));
         decoy.last_synced_at_ms = 9_000;
 
         let mut previous_rows = BTreeMap::new();
@@ -369,16 +368,16 @@ fn departed_document_id_prefers_the_current_owned_row_in_the_snapshot() {
 
 #[test]
 fn departed_document_id_breaks_snapshot_ties_like_the_persistence_contract() {
-    let identity_id = Identifier::from([0x23; 32]);
-    let buyer = Identifier::from([0x99; 32]);
+    let identity_id = identifier(0x23);
+    let buyer = identifier(0x99);
     let persister = mirror_wallet_persister(Arc::new(MirrorPersister::failing_with(
         PersistenceErrorKind::Fatal,
     )));
 
-    let mut stale = mirrored_row(Identifier::from([0x0A; 32]), identity_id);
+    let mut stale = mirrored_row(identifier(0x0A), identity_id);
     stale.status = DpnsNameSaleStatus::Sold { to: buyer };
     stale.last_synced_at_ms = 1_000;
-    let mut fresh = mirrored_row(Identifier::from([0x09; 32]), identity_id);
+    let mut fresh = mirrored_row(identifier(0x09), identity_id);
     fresh.status = DpnsNameSaleStatus::Transferred { to: buyer };
     fresh.last_synced_at_ms = 2_000;
     let fresh_doc = fresh.document_id;
@@ -392,7 +391,7 @@ fn departed_document_id_breaks_snapshot_ties_like_the_persistence_contract() {
         Some(fresh_doc)
     );
 
-    let mut twin = mirrored_row(Identifier::from([0x0B; 32]), identity_id);
+    let mut twin = mirrored_row(identifier(0x0B), identity_id);
     twin.status = DpnsNameSaleStatus::Sold { to: buyer };
     twin.last_synced_at_ms = 1_000;
     let twin_doc = twin.document_id;
@@ -409,8 +408,8 @@ fn departed_document_id_breaks_snapshot_ties_like_the_persistence_contract() {
 
 #[test]
 fn departed_document_id_falls_back_to_the_persisted_row_after_a_restart() {
-    let document_id = Identifier::from([0x33; 32]);
-    let identity_id = Identifier::from([0x44; 32]);
+    let document_id = identifier(0x33);
+    let identity_id = identifier(0x44);
     let mirror = Arc::new(MirrorPersister::hydrated(vec![mirrored_row(
         document_id,
         identity_id,
@@ -436,10 +435,10 @@ fn departed_document_id_falls_back_to_the_persisted_row_after_a_restart() {
 
 #[test]
 fn departed_document_id_does_not_return_another_identitys_row() {
-    let identity_id = Identifier::from([0x55; 32]);
-    let other_identity_id = Identifier::from([0x66; 32]);
+    let identity_id = identifier(0x55);
+    let other_identity_id = identifier(0x66);
     let mirror = Arc::new(MirrorPersister::hydrated(vec![mirrored_row(
-        Identifier::from([0x77; 32]),
+        identifier(0x77),
         other_identity_id,
     )]));
     let persister = mirror_wallet_persister(Arc::clone(&mirror));
@@ -464,7 +463,7 @@ fn departed_document_id_is_none_when_the_backend_does_not_index_dpns_rows() {
     assert_eq!(
         previous_document_id_for(
             &persister,
-            &Identifier::from([0x88; 32]),
+            &identifier(0x88),
             DEPARTED_LABEL,
             &BTreeMap::new()
         )
@@ -482,7 +481,7 @@ fn departed_document_id_surfaces_the_error_instead_of_flattening_it_to_none() {
 
     let error = previous_document_id_for(
         &persister,
-        &Identifier::from([0x99; 32]),
+        &identifier(0x99),
         DEPARTED_LABEL,
         &BTreeMap::new(),
     )
@@ -496,8 +495,8 @@ fn departed_document_id_surfaces_the_error_instead_of_flattening_it_to_none() {
 
 #[tokio::test]
 async fn resolve_departed_name_recovers_the_document_id_from_the_persister() {
-    let document_id = Identifier::from([0xAB; 32]);
-    let identity_id = Identifier::from([0xCD; 32]);
+    let document_id = identifier(0xAB);
+    let identity_id = identifier(0xCD);
     let mirror = Arc::new(MirrorPersister::hydrated(vec![mirrored_row(
         document_id,
         identity_id,
@@ -517,13 +516,13 @@ async fn resolve_departed_name_recovers_the_document_id_from_the_persister() {
             convert_to_homograph_safe_chars(DEPARTED_LABEL)
         )]
     );
-    std::assert_matches!(resolved.resolution, DepartureResolution::Retry);
+    assert_matches!(resolved.resolution, DepartureResolution::Retry);
 }
 
 #[tokio::test]
 async fn resolve_departed_name_retains_the_departure_when_the_persistence_read_fails() {
-    let document_id = Identifier::from([0xA1; 32]);
-    let identity_id = Identifier::from([0xA2; 32]);
+    let document_id = identifier(0xA1);
+    let identity_id = identifier(0xA2);
 
     let healthy = Arc::new(MirrorPersister::hydrated(vec![mirrored_row(
         document_id,
@@ -536,7 +535,7 @@ async fn resolve_departed_name_retains_the_departure_when_the_persistence_read_f
     let resolved = control
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
         .await;
-    std::assert_matches!(resolved.resolution, DepartureResolution::Resolved);
+    assert_matches!(resolved.resolution, DepartureResolution::Resolved);
     assert_eq!(resolved.remove_document_id, Some(document_id));
 
     let failing = Arc::new(MirrorPersister::hydrated_but_failing(
@@ -550,7 +549,7 @@ async fn resolve_departed_name_retains_the_departure_when_the_persistence_read_f
     let retained = wallet
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
         .await;
-    std::assert_matches!(retained.resolution, DepartureResolution::Retry);
+    assert_matches!(retained.resolution, DepartureResolution::Retry);
     assert_eq!(retained.remove_document_id, None);
     assert!(retained.entry.is_none());
     assert_eq!(retained.summary.status, None);
@@ -560,15 +559,15 @@ async fn resolve_departed_name_retains_the_departure_when_the_persistence_read_f
     let healed = wallet
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
         .await;
-    std::assert_matches!(healed.resolution, DepartureResolution::Resolved);
+    assert_matches!(healed.resolution, DepartureResolution::Resolved);
     assert_eq!(healed.remove_document_id, Some(document_id));
     assert_eq!(healed.summary.document_id, Some(document_id));
 }
 
 #[tokio::test]
 async fn resolve_departed_name_fails_terminally_when_the_persistence_error_is_not_retryable() {
-    let document_id = Identifier::from([0xA4; 32]);
-    let identity_id = Identifier::from([0xA3; 32]);
+    let document_id = identifier(0xA4);
+    let identity_id = identifier(0xA3);
     let mirror = Arc::new(MirrorPersister::hydrated_but_failing(
         vec![mirrored_row(document_id, identity_id)],
         PersistenceErrorKind::Fatal,
@@ -602,16 +601,16 @@ async fn resolve_departed_name_fails_terminally_when_the_persistence_error_is_no
     let healed = wallet
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
         .await;
-    std::assert_matches!(healed.resolution, DepartureResolution::Resolved);
+    assert_matches!(healed.resolution, DepartureResolution::Resolved);
     assert_eq!(healed.remove_document_id, Some(document_id));
     assert_eq!(healed.summary.document_id, Some(document_id));
 }
 
 #[tokio::test]
 async fn resolve_departed_name_defers_a_fatal_persistence_error_until_the_id_is_needed() {
-    let document_id = Identifier::from([0xA5; 32]);
-    let identity_id = Identifier::from([0xA6; 32]);
-    let new_owner = Identifier::from([0xA7; 32]);
+    let document_id = identifier(0xA5);
+    let identity_id = identifier(0xA6);
+    let new_owner = identifier(0xA7);
     let mirror = Arc::new(MirrorPersister::hydrated_but_failing(
         vec![mirrored_row(document_id, identity_id)],
         PersistenceErrorKind::Fatal,
@@ -630,7 +629,7 @@ async fn resolve_departed_name_defers_a_fatal_persistence_error_until_the_id_is_
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
         .await;
 
-    std::assert_matches!(
+    assert_matches!(
         resolved.resolution,
         DepartureResolution::Retry,
         "with the document still present the fatal persistence error is not yet \
@@ -643,10 +642,10 @@ async fn resolve_departed_name_defers_a_fatal_persistence_error_until_the_id_is_
 
 #[tokio::test]
 async fn resolve_departed_name_removes_the_prior_incarnation_when_the_label_was_re_registered() {
-    let prior_document_id = Identifier::from([0xC1; 32]);
-    let identity_id = Identifier::from([0xC2; 32]);
-    let replacement_document_id = Identifier::from([0xC3; 32]);
-    let replacement_owner = Identifier::from([0xC4; 32]);
+    let prior_document_id = identifier(0xC1);
+    let identity_id = identifier(0xC2);
+    let replacement_document_id = identifier(0xC3);
+    let replacement_owner = identifier(0xC4);
 
     let mirror = Arc::new(MirrorPersister::hydrated(vec![mirrored_row(
         prior_document_id,
@@ -671,7 +670,7 @@ async fn resolve_departed_name_removes_the_prior_incarnation_when_the_label_was_
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
         .await;
 
-    std::assert_matches!(
+    assert_matches!(
         resolved.resolution,
         DepartureResolution::Resolved,
         "test precondition: with the domain and history lookups primed and the \
@@ -687,10 +686,10 @@ async fn resolve_departed_name_removes_the_prior_incarnation_when_the_label_was_
 #[tokio::test]
 async fn resolve_departed_name_fails_terminally_when_a_re_registered_label_needs_the_failed_lookup()
 {
-    let prior_document_id = Identifier::from([0xC5; 32]);
-    let identity_id = Identifier::from([0xC6; 32]);
-    let replacement_document_id = Identifier::from([0xC7; 32]);
-    let replacement_owner = Identifier::from([0xC8; 32]);
+    let prior_document_id = identifier(0xC5);
+    let identity_id = identifier(0xC6);
+    let replacement_document_id = identifier(0xC7);
+    let replacement_owner = identifier(0xC8);
 
     let mirror = Arc::new(MirrorPersister::hydrated_but_failing(
         vec![mirrored_row(prior_document_id, identity_id)],
@@ -734,7 +733,7 @@ async fn resolve_departed_name_fails_terminally_when_a_re_registered_label_needs
     let healed = wallet
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
         .await;
-    std::assert_matches!(healed.resolution, DepartureResolution::Resolved);
+    assert_matches!(healed.resolution, DepartureResolution::Resolved);
     assert_eq!(healed.remove_document_id, Some(prior_document_id));
     assert_eq!(healed.summary.document_id, Some(prior_document_id));
 }
@@ -762,10 +761,10 @@ fn transfer_history_document(
 
 #[tokio::test]
 async fn resolve_departed_name_retires_the_prior_incarnation_when_the_replacement_also_departed() {
-    let prior_document_id = Identifier::from([0xD1; 32]);
-    let identity_id = Identifier::from([0xD2; 32]);
-    let replacement_document_id = Identifier::from([0xD3; 32]);
-    let new_owner = Identifier::from([0xD4; 32]);
+    let prior_document_id = identifier(0xD1);
+    let identity_id = identifier(0xD2);
+    let replacement_document_id = identifier(0xD3);
+    let new_owner = identifier(0xD4);
 
     let mirror = Arc::new(MirrorPersister::hydrated(vec![mirrored_row(
         prior_document_id,
@@ -780,7 +779,7 @@ async fn resolve_departed_name_retires_the_prior_incarnation_when_the_replacemen
             None,
         )),
     );
-    let transfer_id = Identifier::from([0xD5; 32]);
+    let transfer_id = identifier(0xD5);
     let mut transfers = dash_sdk::query_types::Documents::new();
     transfers.insert(
         transfer_id,
@@ -807,7 +806,7 @@ async fn resolve_departed_name_retires_the_prior_incarnation_when_the_replacemen
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
         .await;
 
-    std::assert_matches!(
+    assert_matches!(
         resolved.resolution,
         DepartureResolution::Resolved,
         "test precondition: with the domain and history lookups primed and the \
@@ -833,10 +832,10 @@ async fn resolve_departed_name_retires_the_prior_incarnation_when_the_replacemen
 #[tokio::test]
 async fn resolve_departed_name_fails_terminally_when_a_classified_departure_needs_the_failed_lookup(
 ) {
-    let prior_document_id = Identifier::from([0xD6; 32]);
-    let identity_id = Identifier::from([0xD7; 32]);
-    let replacement_document_id = Identifier::from([0xD8; 32]);
-    let new_owner = Identifier::from([0xD9; 32]);
+    let prior_document_id = identifier(0xD6);
+    let identity_id = identifier(0xD7);
+    let replacement_document_id = identifier(0xD8);
+    let new_owner = identifier(0xD9);
 
     let mirror = Arc::new(MirrorPersister::hydrated_but_failing(
         vec![mirrored_row(prior_document_id, identity_id)],
@@ -851,7 +850,7 @@ async fn resolve_departed_name_fails_terminally_when_a_classified_departure_need
             None,
         )),
     );
-    let transfer_id = Identifier::from([0xDA; 32]);
+    let transfer_id = identifier(0xDA);
     let mut transfers = dash_sdk::query_types::Documents::new();
     transfers.insert(
         transfer_id,
@@ -897,7 +896,7 @@ async fn resolve_departed_name_fails_terminally_when_a_classified_departure_need
     let healed = wallet
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
         .await;
-    std::assert_matches!(healed.resolution, DepartureResolution::Resolved);
+    assert_matches!(healed.resolution, DepartureResolution::Resolved);
     assert_eq!(
         healed.summary.status,
         Some(DpnsNameSaleStatus::Transferred { to: new_owner })
@@ -911,7 +910,7 @@ async fn resolve_departed_name_fails_terminally_when_a_classified_departure_need
 
 async fn dpns_labels(wallet: &IdentityWallet, identity_id: &Identifier) -> Vec<String> {
     let wm = wallet.core.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet.core.wallet_id).unwrap();
+    let info = wm.info(&wallet.core.wallet_id);
     info.identity_manager
         .wallet_identity(&wallet.core.wallet_id, identity_id)
         .unwrap()
@@ -923,11 +922,8 @@ async fn dpns_labels(wallet: &IdentityWallet, identity_id: &Identifier) -> Vec<S
 
 #[tokio::test]
 async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_healed() {
-    use dpp::identity::v0::IdentityV0;
-    use dpp::identity::Identity;
-
-    let document_id = Identifier::from([0xB1; 32]);
-    let identity_id = Identifier::from([0xB2; 32]);
+    let document_id = identifier(0xB1);
+    let identity_id = identifier(0xB2);
     let mirror = Arc::new(MirrorPersister::hydrated_but_failing(
         vec![mirrored_row(document_id, identity_id)],
         PersistenceErrorKind::Fatal,
@@ -939,15 +935,10 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
 
     {
         let mut wm = wallet.core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.identity_manager
             .add_identity(
-                Identity::V0(IdentityV0 {
-                    id: identity_id,
-                    public_keys: BTreeMap::new(),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(identity_id, BTreeMap::new()),
                 0,
                 wallet.core.wallet_id,
                 &wallet.persister,
@@ -1032,11 +1023,8 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
 
 #[tokio::test]
 async fn sync_pass_resolves_a_departure_whose_label_was_already_pruned() {
-    use dpp::identity::v0::IdentityV0;
-    use dpp::identity::Identity;
-
-    let document_id = Identifier::from([0xC1; 32]);
-    let identity_id = Identifier::from([0xC2; 32]);
+    let document_id = identifier(0xC1);
+    let identity_id = identifier(0xC2);
     let row = mirrored_row(document_id, identity_id);
     let mirror = Arc::new(MirrorPersister::hydrated(vec![row.clone()]));
     let wallet = mirror_backed_identity_wallet_with_sdk(
@@ -1046,15 +1034,10 @@ async fn sync_pass_resolves_a_departure_whose_label_was_already_pruned() {
 
     {
         let mut wm = wallet.core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.identity_manager
             .add_identity(
-                Identity::V0(IdentityV0 {
-                    id: identity_id,
-                    public_keys: BTreeMap::new(),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(identity_id, BTreeMap::new()),
                 0,
                 wallet.core.wallet_id,
                 &wallet.persister,
@@ -1254,7 +1237,7 @@ fn mirror_backed_identity_wallet_with_sdk(
     let wallet_id = wm
         .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
         .unwrap();
-    let generation = Arc::clone(&wm.get_wallet_info(&wallet_id).unwrap().generation);
+    let generation = Arc::clone(&wm.info(&wallet_id).generation);
     let wallet_manager = Arc::new(RwLock::new(wm));
 
     let persister = WalletPersister::new(wallet_id, mirror);
@@ -1286,7 +1269,7 @@ fn mirror_backed_identity_wallet_with_sdk(
 
 #[tokio::test]
 async fn a_sync_pass_of_a_replaced_generation_reports_the_wallet_gone() {
-    let identity_id = Identifier::from([0xE4; 32]);
+    let identity_id = identifier(0xE4);
     let sdk = sdk_for_departed_identity_sync(&identity_id, DEPARTED_LABEL).await;
     let wallet = mirror_backed_identity_wallet_with_sdk(
         Arc::new(MirrorPersister::hydrated(Vec::new())),
@@ -1297,18 +1280,17 @@ async fn a_sync_pass_of_a_replaced_generation_reports_the_wallet_gone() {
         .wallet_manager
         .write()
         .await
-        .get_wallet_info_mut(&wallet.core.wallet_id)
-        .unwrap()
+        .info_mut(&wallet.core.wallet_id)
         .generation = Arc::new(WalletGeneration::new());
 
     let error = wallet.sync_dpns_marketplace().await.unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::WalletNotFound(_));
+    assert_matches!(error, PlatformWalletError::WalletNotFound(_));
 }
 
 #[tokio::test]
 async fn trade_writes_skip_a_key_bound_to_another_contract() {
     let wallet = mirror_backed_identity_wallet(Arc::new(MirrorPersister::hydrated(Vec::new())));
-    let owner_id = Identifier::from([0xE3; 32]);
+    let owner_id = identifier(0xE3);
     let mut owner = identity(
         Purpose::AUTHENTICATION,
         SecurityLevel::CRITICAL,
@@ -1318,7 +1300,7 @@ async fn trade_writes_skip_a_key_bound_to_another_contract() {
     let mut bound = owner.public_keys().get(&1).cloned().unwrap();
     if let IdentityPublicKey::V0(key) = &mut bound {
         key.contract_bounds = Some(ContractBounds::SingleContract {
-            id: Identifier::from([0x0E; 32]),
+            id: identifier(0x0E),
         });
     }
     owner.add_public_key(bound);
@@ -1327,8 +1309,7 @@ async fn trade_writes_skip_a_key_bound_to_another_contract() {
         .wallet_manager
         .write()
         .await
-        .get_wallet_info_mut(&wallet.core.wallet_id)
-        .unwrap()
+        .info_mut(&wallet.core.wallet_id)
         .identity_manager
         .add_identity(owner, 0, wallet.core.wallet_id, &wallet.persister)
         .unwrap();
@@ -1358,33 +1339,26 @@ async fn a_handle_of_a_replaced_generation_writes_nothing() {
         SecurityLevel::CRITICAL,
         KeyType::ECDSA_SECP256K1,
     );
-    let owner_id = Identifier::from([0xE1; 32]);
+    let owner_id = identifier(0xE1);
     owner.set_id(owner_id);
     {
         let mut wm = wallet.core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.identity_manager
             .add_identity(owner, 0, wallet.core.wallet_id, &wallet.persister)
             .unwrap();
-        info.identity_manager
-            .managed_identity_mut(&owner_id)
-            .unwrap()
-            .set_dpns_names(
-                vec![DpnsNameInfo {
-                    label: DEPARTED_LABEL.to_string(),
-                    acquired_at: Some(1),
-                }],
-                &wallet.persister,
-            );
+        info.managed_mut(&owner_id).set_dpns_names(
+            vec![DpnsNameInfo {
+                label: DEPARTED_LABEL.to_string(),
+                acquired_at: Some(1),
+            }],
+            &wallet.persister,
+        );
         info.generation = Arc::new(WalletGeneration::new());
     }
     let stores_before = mirror.store_order().len();
 
-    let mut row = name_state_entry(
-        Identifier::from([0xE2; 32]),
-        owner_id,
-        DpnsNameSaleStatus::Owned,
-    );
+    let mut row = name_state_entry(identifier(0xE2), owner_id, DpnsNameSaleStatus::Owned);
     row.label = "Bob".to_string();
     wallet.record_dpns_name_states(vec![row], vec![]).await;
     wallet.remove_dpns_label(&owner_id, DEPARTED_LABEL).await;
@@ -1395,12 +1369,10 @@ async fn a_handle_of_a_replaced_generation_writes_nothing() {
     assert_eq!(mirror.store_order().len(), stores_before);
     assert!(!wallet.is_wallet_identity(&owner_id).await);
     let wm = wallet.core.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet.core.wallet_id).unwrap();
+    let info = wm.info(&wallet.core.wallet_id);
     assert!(info.dpns_name_states.is_empty());
     let labels: Vec<String> = info
-        .identity_manager
-        .managed_identity(&owner_id)
-        .unwrap()
+        .managed(&owner_id)
         .dpns_names
         .iter()
         .map(|name| name.label.clone())
@@ -1454,8 +1426,8 @@ async fn wallet_seeing_listing(
 
 #[tokio::test]
 async fn should_preserve_unavailable_signer_when_setting_dpns_price() {
-    let owner = Identifier::from([0xB2; 32]);
-    let document_id = Identifier::from([0xB1; 32]);
+    let owner = identifier(0xB2);
+    let document_id = identifier(0xB1);
     let listed = listed_domain_document(document_id, owner, None);
     let mut documents = dash_sdk::query_types::Documents::new();
     documents.insert(document_id, Some(listed.clone()));
@@ -1489,8 +1461,7 @@ async fn should_preserve_unavailable_signer_when_setting_dpns_price() {
         .wallet_manager
         .write()
         .await
-        .get_wallet_info_mut(&wallet.core.wallet_id)
-        .unwrap()
+        .info_mut(&wallet.core.wallet_id)
         .identity_manager
         .add_identity(identity, 0, wallet.core.wallet_id, &wallet.persister)
         .unwrap();
@@ -1499,7 +1470,7 @@ async fn should_preserve_unavailable_signer_when_setting_dpns_price() {
         .set_dpns_name_price(&owner, DEPARTED_LABEL, 1000, &lock_checking_signer(&wallet))
         .await
         .unwrap_err();
-    std::assert_matches!(error,
+    assert_matches!(error,
             PlatformWalletError::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(ref message)))
                 if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX),
         "expected signer-unavailable error, got {error:?}");
@@ -1507,13 +1478,13 @@ async fn should_preserve_unavailable_signer_when_setting_dpns_price() {
 
 #[test]
 fn purchase_preflight_rejects_a_zero_price_ahead_of_the_price_comparison() {
-    let document_id = Identifier::from([0xB0; 32]);
-    let owner = Identifier::from([0xB9; 32]);
+    let document_id = identifier(0xB0);
+    let owner = identifier(0xB9);
     let state = |price: Option<Credits>| {
         DpnsDomainState::from_document(&listed_domain_document(document_id, owner, price)).unwrap()
     };
 
-    std::assert_matches!(
+    assert_matches!(
         preflight_purchase_price(&state(None), DEPARTED_LABEL, 5_000),
         Err(PlatformWalletError::DocumentNotForSale { document_id: got }) if got == document_id);
 
@@ -1527,7 +1498,7 @@ fn purchase_preflight_rejects_a_zero_price_ahead_of_the_price_comparison() {
         }
     }
 
-    std::assert_matches!(
+    assert_matches!(
         preflight_purchase_price(&state(Some(7_000)), DEPARTED_LABEL, 5_000),
         Err(PlatformWalletError::DocumentPriceChanged {
             expected: 5_000,
@@ -1540,9 +1511,9 @@ fn purchase_preflight_rejects_a_zero_price_ahead_of_the_price_comparison() {
 
 #[tokio::test]
 async fn purchase_dpns_name_rejects_a_zero_listed_price_before_signing() {
-    let document_id = Identifier::from([0xB1; 32]);
-    let seller = Identifier::from([0xB2; 32]);
-    let purchaser = Identifier::from([0xB3; 32]);
+    let document_id = identifier(0xB1);
+    let seller = identifier(0xB2);
+    let purchaser = identifier(0xB3);
     let wallet = wallet_seeing_listing(document_id, seller, Some(0)).await;
     let signer = simple_signer::signer::SimpleSigner::default();
 
@@ -1578,9 +1549,9 @@ async fn purchase_dpns_name_rejects_a_zero_listed_price_before_signing() {
 
 #[tokio::test]
 async fn purchase_dpns_name_lets_a_matching_non_zero_price_past_the_guard() {
-    let document_id = Identifier::from([0xB4; 32]);
-    let seller = Identifier::from([0xB5; 32]);
-    let purchaser = Identifier::from([0xB6; 32]);
+    let document_id = identifier(0xB4);
+    let seller = identifier(0xB5);
+    let purchaser = identifier(0xB6);
     let wallet = wallet_seeing_listing(document_id, seller, Some(5_000)).await;
     let signer = simple_signer::signer::SimpleSigner::default();
 
@@ -1589,7 +1560,7 @@ async fn purchase_dpns_name_lets_a_matching_non_zero_price_past_the_guard() {
         .await
         .expect_err("the buyer is not a wallet identity, so the credit check must fail");
 
-    std::assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == purchaser,
+    assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == purchaser,
         "a matching non-zero price must pass the price pre-flight and fail at the \
          credit check: {error:?}");
 }
@@ -1602,7 +1573,7 @@ async fn set_dpns_name_price_rejects_a_zero_price_before_any_network_work() {
     let signer = simple_signer::signer::SimpleSigner::default();
 
     let error = wallet
-        .set_dpns_name_price(&Identifier::from([0x01; 32]), DEPARTED_LABEL, 0, &signer)
+        .set_dpns_name_price(&identifier(0x01), DEPARTED_LABEL, 0, &signer)
         .await
         .expect_err("a zero-credit listing must be refused");
 
@@ -1626,7 +1597,7 @@ async fn set_dpns_name_price_lets_a_non_zero_price_reach_the_network() {
     let signer = simple_signer::signer::SimpleSigner::default();
 
     let error = wallet
-        .set_dpns_name_price(&Identifier::from([0x01; 32]), DEPARTED_LABEL, 1, &signer)
+        .set_dpns_name_price(&identifier(0x01), DEPARTED_LABEL, 1, &signer)
         .await
         .expect_err("the mock SDK has no expectations, so the fetch must fail");
 
@@ -1777,50 +1748,36 @@ async fn wallet_watching_identity_with(
     sdk: Arc<dash_sdk::Sdk>,
     known: &[&str],
 ) -> (IdentityWallet, Arc<MirrorPersister>, Identifier) {
-    use dpp::identity::v0::IdentityV0;
-    use dpp::identity::Identity;
-
     let identity_id = Identifier::from(WATCHED_IDENTITY);
     let mirror = Arc::new(MirrorPersister::hydrated(Vec::new()));
     let wallet = mirror_backed_identity_wallet_with_sdk(Arc::clone(&mirror), sdk);
     {
         let mut wm = wallet.core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.identity_manager
             .add_out_of_wallet_identity(
-                Identity::V0(IdentityV0 {
-                    id: identity_id,
-                    public_keys: BTreeMap::new(),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(identity_id, BTreeMap::new()),
                 &wallet.persister,
             )
             .unwrap();
-        info.identity_manager
-            .managed_identity_mut(&identity_id)
-            .unwrap()
-            .set_dpns_names(
-                known
-                    .iter()
-                    .map(|label| DpnsNameInfo {
-                        label: label.to_string(),
-                        acquired_at: Some(1),
-                    })
-                    .collect(),
-                &wallet.persister,
-            );
+        info.managed_mut(&identity_id).set_dpns_names(
+            known
+                .iter()
+                .map(|label| DpnsNameInfo {
+                    label: label.to_string(),
+                    acquired_at: Some(1),
+                })
+                .collect(),
+            &wallet.persister,
+        );
     }
     (wallet, mirror, identity_id)
 }
 
 async fn watched_labels(wallet: &IdentityWallet, identity_id: &Identifier) -> Vec<String> {
     let wm = wallet.core.wallet_manager.read().await;
-    wm.get_wallet_info(&wallet.core.wallet_id)
-        .unwrap()
-        .identity_manager
-        .managed_identity(identity_id)
-        .unwrap()
+    wm.info(&wallet.core.wallet_id)
+        .managed(identity_id)
         .dpns_names
         .iter()
         .map(|name| name.label.clone())

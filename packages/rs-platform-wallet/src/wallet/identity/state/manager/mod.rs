@@ -17,13 +17,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub type RegistrationIndex = u32;
 
 /// Where in [`IdentityManager`] an identity lives.
-///
-/// The two-bucket invariant is encoded in the type — there's no way to
-/// construct an `InWallet` without both pieces, and `OutOfWallet` carries
-/// nothing. Replaces the previous `(Option<WalletId>, RegistrationIndex)`
-/// tuple, which had two non-meaningful representable states (a `None`
-/// wallet paired with a non-zero index, or a `Some` wallet paired with
-/// the sentinel `0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IdentityLocation {
     /// The identity lives in `out_of_wallet_identities` — no wallet,
@@ -42,14 +35,10 @@ pub enum IdentityLocation {
 #[derive(Debug, Clone, Default)]
 pub struct IdentityManager {
     /// Identities the wallet observes but cannot sign for, keyed by
-    /// identity id. Replaces the old `WatchedIdentity` bucket — the
-    /// "read-only" property is implied by `wallet_id == None`.
+    /// identity id.
     pub out_of_wallet_identities: BTreeMap<Identifier, ManagedIdentity>,
 
-    /// Wallet-owned, signing-capable identities. Outer map keyed by
-    /// `wallet_id`; inner map keyed by the BIP-9 registration index.
-    /// Both keys are denormalized onto each `ManagedIdentity` value
-    /// (`wallet_id`, `identity_index`) so iterating values is enough.
+    /// Wallet-owned, signing-capable identities.
     pub wallet_identities: BTreeMap<WalletId, BTreeMap<RegistrationIndex, ManagedIdentity>>,
 
     /// Reverse index for O(log n) lookup by [`Identifier`]. Maintained
@@ -61,9 +50,6 @@ pub struct IdentityManager {
     /// `(Option<WalletId>, u32)` tuple carried.
     location_index: BTreeMap<Identifier, IdentityLocation>,
 
-    /// Per-wallet verdict of the last gap-limit identity scan, keyed by wallet
-    /// id because a scan is a wallet-scoped act even though its result is a
-    /// set of identities.
     identity_scan_states: BTreeMap<WalletId, IdentityScanStateEntry>,
 
     retained_private_payment_markers: BTreeSet<Identifier>,

@@ -49,8 +49,6 @@ pub(crate) fn is_reconstruction_candidate(record: &TransactionRecord) -> bool {
         )
 }
 
-/// Status + proof for a reconstructed lock, derived from the record's
-/// on-chain context.
 fn recovered_status(
     record: &TransactionRecord,
     out_point: OutPoint,
@@ -155,9 +153,6 @@ fn reconstruct_candidates(
         .collect()
 }
 
-/// Upgrade an already-tracked, still-unproven entry to
-/// [`AssetLockStatus::RecoveredFromChain`] when a record proves its
-/// funding tx chain-locked.
 fn enrich_from_record(
     info: &mut PlatformWalletInfo,
     record: &TransactionRecord,
@@ -201,7 +196,6 @@ fn enrich_from_record(
     }
 }
 
-/// Rebuild missing tracked-asset-lock entries from scan records.
 pub(crate) async fn reconstruct_tracked_asset_locks(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,
@@ -221,8 +215,6 @@ pub(crate) async fn reconstruct_tracked_asset_locks(
     cs
 }
 
-/// `TransactionsSwept` sibling of the hooks above: drop every tracked
-/// entry whose funding transaction the sweep just removed.
 pub(crate) async fn remove_tracked_asset_locks_for_swept(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,
@@ -277,9 +269,6 @@ fn apply_record(
     enrich_from_record(info, record, cs);
 }
 
-/// [`ChainLockProcessed`](key_wallet_manager::events::WalletEvent::ChainLockProcessed)
-/// sibling of [`enrich_from_record`]: upgrade the tracked entries whose
-/// funding txs a chainlock just promoted to `InChainLockedBlock`.
 pub(crate) async fn enrich_tracked_asset_locks_from_chain_lock(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,

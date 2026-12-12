@@ -1,6 +1,7 @@
+use crate::test_support::fixtures;
+use std::assert_matches;
 use std::sync::Mutex;
 
-use dashcore::Network;
 use grovedb_commitment_tree::{
     DashMemo, Domain, ExtractedNoteCommitment, Note, NoteValue, Nullifier, OrchardDomain,
     RandomSeed, Rho, ValueCommitTrapdoor, ValueCommitment,
@@ -8,8 +9,6 @@ use grovedb_commitment_tree::{
 use rand::{rngs::OsRng, RngCore};
 
 use super::*;
-use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::OrchardKeySet;
 use crate::wallet::shielded::store::ShieldedStore;
 
 const WALLET: WalletId = [0x11; 32];
@@ -128,9 +127,7 @@ fn token() -> ShieldedTokenPoolWatch {
 }
 
 fn views(seed: u8, account: u32) -> AccountViewingKeys {
-    OrchardKeySet::from_seed(&[seed; 64], Network::Testnet, account)
-        .unwrap()
-        .viewing_keys()
+    fixtures::orchard_keys(&[seed; 64], account).viewing_keys()
 }
 
 fn random_rho() -> ([u8; 32], Rho) {
@@ -457,7 +454,7 @@ async fn should_keep_token_pools_in_the_store_file_until_purged() {
     let pool = TestPool::new(vec![note]);
     let accounts = vec![(SubwalletId::new(WALLET, 0), mine)];
     {
-        let store = RwLock::new(FileBackedShieldedStore::open_path(&path, 100).unwrap());
+        let store = RwLock::new(fixtures::open_store(&path));
         store
             .read()
             .await
@@ -465,7 +462,7 @@ async fn should_keep_token_pools_in_the_store_file_until_purged() {
             .unwrap();
         sync_token_pools(&pool, &store, &accounts, &CancellationToken::new()).await;
     }
-    let store = RwLock::new(FileBackedShieldedStore::open_path(&path, 100).unwrap());
+    let store = RwLock::new(fixtures::open_store(&path));
     let rows = store
         .read()
         .await
@@ -639,7 +636,7 @@ async fn should_refuse_a_token_spend_its_notes_cannot_cover_or_fit_without_reser
     let tables = tables_with(&[owned(id, 0, 5), owned(id, 1, 6)]).await;
 
     let err = reserve_token_notes(&*tables.read().await, id, token().token_id, 12, 3).unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedInsufficientBalance {
             available: 11,
@@ -649,7 +646,7 @@ async fn should_refuse_a_token_spend_its_notes_cannot_cover_or_fit_without_reser
         "got {err:?}"
     );
     let err = reserve_token_notes(&*tables.read().await, id, token().token_id, 11, 1).unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedTooManyNotes {
             required_notes: 2,
@@ -846,7 +843,7 @@ async fn should_give_token_notes_paths_to_the_root_of_the_kept_leaves() {
     let err = store
         .with_token_pool_conn(|conn| spend_paths(conn, token().token_id, &[beyond]))
         .expect_err("position 9 is past the kept leaves");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedMerkleWitnessUnavailable(_)
     );
@@ -935,7 +932,7 @@ async fn should_refuse_to_unwatch_a_pool_while_a_spend_holds_its_notes() {
         .await
         .with_token_pool_conn(|conn| remove_watch(conn, WALLET, token().token_id))
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedPoolSpendPending { .. },
         "got {err:?}"
@@ -959,7 +956,7 @@ async fn should_refuse_to_unwatch_a_pool_while_a_spend_holds_its_notes() {
         .await
         .with_token_pool_conn(|conn| remove_watch(conn, WALLET, token().token_id))
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedPoolSpendPending { .. },
         "got {err:?}"

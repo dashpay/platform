@@ -131,17 +131,7 @@ pub const TXO_RECONCILE_CADENCE: Duration = Duration::from_secs(30 * 60);
 pub const TXO_RECONCILE_MAX_STALE_RETRIES: u32 = 5;
 
 /// Pages one run may read, the heal pass's engine pages and the classify
-/// pass's store pages together (a page read again counts again). Anyone
-/// can send dust to a watched address, so the inventory can grow without
-/// the owner doing anything; a run that always walked all of it would turn
-/// that growth into work on every automatic run. Pages are whatever size
-/// the host asks for (a heal page at most
-/// [`crate::manager::accessors::WALLET_UTXO_PAGE_MAX`] rows), so one run
-/// covers at most this many of them: a wallet whose heal and classify
-/// passes fit in that finishes a whole cycle in one run, and a larger one
-/// is covered over several on consecutive polls (the budget bounds one
-/// run, not the cycle), then waits [`TXO_RECONCILE_CADENCE`] for the next
-/// cycle.
+/// pass's store pages together (a page read again counts again).
 pub const TXO_RECONCILE_PAGE_BUDGET: u32 = 16;
 
 /// The longest store cursor a host may hand
@@ -153,13 +143,9 @@ pub const TXO_RECONCILE_STORE_CURSOR_MAX: usize = 64;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TxoReconcileStart {
     /// The heal pass, then the classify pass from the store's first row.
-    /// `resumed` when an earlier run stopped in the heal pass: its next
-    /// page is where that run stopped, which the reconciler keeps, so the
-    /// host passes no cursor ([`TxoReconciler::heal_page_held`]).
     Heal { resumed: bool },
     /// Straight to the classify pass, after the store cursor `after` an
-    /// earlier run's last applied page left (empty: the first row). The
-    /// cursor is the host's own, handed back as it gave it.
+    /// earlier run's last applied page left (empty: the first row).
     Classify { after: Vec<u8> },
 }
 
@@ -249,8 +235,7 @@ impl ScanProgress {
 
     /// Whether the scan is finished. dash-spv's steady state for a fully
     /// synced client is `WaitForEvents` with the filter phase at its target
-    /// height; `Synced` is the transient window before it. Either counts —
-    /// anything else is a scan still running, or none at all.
+    /// height; `Synced` is the transient window before it.
     pub fn is_steady(&self) -> bool {
         match self.state {
             SyncState::Synced => true,
@@ -307,14 +292,10 @@ pub enum TxoReconcileFinish {
     NotRun = 0,
     /// The run went ahead, even if it stopped early on a failure: the
     /// cadence restarts now, so a persistent failure is not retried on
-    /// every poll. Except when the run applied its whole
-    /// [`TXO_RECONCILE_PAGE_BUDGET`] with the cycle unfinished (a
-    /// checkpoint still set): then the wallet stays due, and the next poll
-    /// continues the cycle where the run stopped.
+    /// every poll.
     Ran = 1,
     /// The run stopped because the host's store deferred it (a persistence
-    /// round was open): the page was not applied. The wallet stays due, so
-    /// the next poll runs it again.
+    /// round was open): the page was not applied.
     Deferred = 2,
 }
 
@@ -345,10 +326,7 @@ pub fn txo_reconcile_scan_gate(
 
 /// The wallet half of the start gate, against the wallet's scan watermark
 /// as the engine holds it (`None` when the engine does not hold the
-/// wallet). The tip says how far the CLIENT got; a wallet added behind it
-/// is still being scanned. The engine's watermark, not a host's persisted
-/// copy: that trails the engine by up to one persistence round, and the
-/// transition into steady state lands inside that window.
+/// wallet).
 pub fn txo_reconcile_wallet_gate(
     wallet_synced_height: Option<u32>,
     tip_height: u32,
@@ -369,9 +347,7 @@ pub enum TxoHealVerdict {
     /// No script or no address: the store could not file the row.
     Invalid = 0,
     /// The engine does not call it confirmed, or it is fewer than
-    /// [`TXO_RECONCILE_MIN_CONFIRMATIONS`] deep at the tip. A fresh coin can
-    /// still reorg out (or, for coinbase, be immature); it ages into a later
-    /// run.
+    /// [`TXO_RECONCILE_MIN_CONFIRMATIONS`] deep at the tip.
     Immature = 1,
     /// May be inserted unspent, if the store lacks the outpoint and can
     /// resolve the account that owns it.
@@ -403,9 +379,7 @@ pub fn txo_heal_verdict(row: &WalletUtxoRow, tip_height: u32) -> TxoHealVerdict 
 
 /// One page of `wallet_id`'s inventory ([`wallet_utxos_page`], same order,
 /// cursor and bounds), each row with its [`TxoHealVerdict`] at
-/// `tip_height`. A host reads it through [`TxoReconciler::heal_page_held`],
-/// which picks the height ([`txo_heal_reference_height`]) and holds the
-/// engine still until the page is written.
+/// `tip_height`.
 pub fn txo_heal_page(
     wm: &WalletManager<PlatformWalletInfo>,
     wallet_id: &WalletId,
@@ -484,10 +458,6 @@ fn release_slot(slot: &HeldSlot) {
 
 /// The engine guard one page's heal or spend verdicts were answered under
 /// ([`TxoReconciler::heal_page_held`], [`TxoReconciler::classify_held`]).
-/// Dropping it releases the guard; that
-/// touches nothing but the guard's own slot — no schedule lookup, no
-/// manager, no host registry — so the host can release it whatever else is
-/// queued. Drop it once the page is applied.
 pub struct TxoReconcileHeldVerdicts {
     slot: HeldSlot,
 }
@@ -572,12 +542,7 @@ impl TxoReconcileSchedule {
     }
 
     /// Claim the wallet for one run at `now`; `false` when a run is already
-    /// in flight. The claim restarts the wallet's cadence whether or not the
-    /// run goes ahead, so a run its gate refuses is not retried on every
-    /// poll — except a refusal for [`TxoReconcileSkip::NotSteadyState`] or
-    /// [`TxoReconcileSkip::WalletUnknown`], whose release
-    /// ([`TxoReconcileFinish::Deferred`]) leaves the wallet due for the
-    /// steady state to come, or for a wallet registered under the id.
+    /// in flight.
     pub fn try_begin(&mut self, wallet_id: WalletId, now: Instant) -> bool {
         if self.in_flight.contains_key(&wallet_id) {
             return false;
@@ -628,9 +593,7 @@ impl TxoReconcileSchedule {
     }
 
     /// Forget a removed wallet's cadence and checkpoint, so one re-added
-    /// under the same id is due at once and starts a new cycle. A run still
-    /// in flight keeps the wallet until it finishes, but cannot bring
-    /// either back.
+    /// under the same id is due at once and starts a new cycle.
     pub fn forget(&mut self, wallet_id: &WalletId) {
         self.last_run.remove(wallet_id);
         self.checkpoints.remove(wallet_id);
@@ -738,8 +701,6 @@ pub struct TxoReconciler {
 
 impl TxoReconciler {
     /// The wallets to reconcile now — see [`TxoReconcileSchedule::due_wallets`].
-    /// SPV not running counts as not steady, which arms the next rising
-    /// edge. Call on every progress poll, running or not.
     pub async fn due_wallets(&self) -> Vec<WalletId> {
         let steady = self.scan_progress().await.is_some_and(|p| p.is_steady());
         let session = self.spv.run_session();
@@ -961,11 +922,7 @@ impl TxoReconciler {
     }
 
     /// Release the claim [`Self::begin`] granted, and the engine guard it
-    /// may still hold. `outcome` is how the run ended, which says when the
-    /// wallet is due again ([`TxoReconcileFinish`]): a run that went ahead
-    /// restarts its cadence from now, unless it used its budget mid-cycle
-    /// or its store deferred it, which leave the wallet due on the next
-    /// poll.
+    /// may still hold.
     pub fn finish(&self, wallet_id: &WalletId, outcome: TxoReconcileFinish) {
         lock_schedule(&self.schedule).finish(wallet_id, outcome, Instant::now());
     }
@@ -1018,9 +975,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-/// Run `stop_event_source` (the SPV stop), then, only once it has returned
-/// `Ok`, release every engine guard a reconcile run in `schedule` still
-/// holds. Returns the stop's outcome.
 pub(super) async fn release_txo_holds_after_stop<E>(
     schedule: &Mutex<TxoReconcileSchedule>,
     stop_event_source: impl Future<Output = Result<(), E>>,

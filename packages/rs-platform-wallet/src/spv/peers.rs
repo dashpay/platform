@@ -58,8 +58,6 @@ impl PeerTracker {
         self.connected().clone()
     }
 
-    /// Forget all peers. Called when the SPV client stops so a stale
-    /// snapshot can't outlive the connections it describes.
     pub(crate) fn clear(&self) {
         self.connected().clear();
     }

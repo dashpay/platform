@@ -302,11 +302,11 @@ impl IdentityWallet {
                 managed.identity.public_keys().get(&key_id),
                 updated_key.clone(),
             );
-            managed.replace_key(merged, &self.persister).map_err(|e| {
-                PlatformWalletError::Persistence(format!(
-                    "identity key not persisted after the key limits update: {e}"
-                ))
-            })?;
+            managed.replace_key(merged, &self.persister).map_err(
+                PlatformWalletError::persistence_failure(
+                    "identity key not persisted after the key limits update",
+                ),
+            )?;
         }
 
         Ok(updated_key)

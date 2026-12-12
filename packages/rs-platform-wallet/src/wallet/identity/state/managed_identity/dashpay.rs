@@ -59,13 +59,6 @@ pub struct DashPayState {
 
     pub(super) ignored_senders: BTreeSet<Identifier>,
 
-    /// DIP-15 auto-accept proofs that failed cryptographic verification (or
-    /// were expired / malformed) during a `drain_auto_accepts` pass, keyed by
-    /// `SHA256(sender_id ‖ proof_bytes)`. Consulted by the sync sweep's
-    /// auto-accept enqueue gate so a structurally-valid but cryptographically
-    /// bogus `autoAcceptProof` on an attacker-published contact request is not
-    /// re-enqueued every sweep (which would keep the "waiting to finish setup"
-    /// banner permanently tripped).
     pub(super) auto_accept_verify_failed: BTreeSet<[u8; 32]>,
 
     /// Incremental-sync high-water marks (`$createdAt` ms of the newest
@@ -106,8 +99,6 @@ pub struct DashPayState {
 
     pub(super) private_payments_unrestored: bool,
 
-    /// Lowest Platform-assigned `$createdAtCoreBlockHeight` among OUR sent
-    /// `contactRequest` docs to each recipient seen by a sweep this process.
     pub(super) earliest_sent_core_heights: BTreeMap<Identifier, u32>,
 
     pub(super) sent_sweep_completed: bool,
@@ -118,8 +109,6 @@ pub struct DashPayState {
     pub profile: Option<DashPayProfile>,
 
     /// DashPay payment history keyed by transaction id (hex string).
-    /// Each entry records a single Dash payment to or from a contact
-    /// identity, with direction, amount, memo, and status.
     pub payments: BTreeMap<String, PaymentEntry>,
 
     /// Digest of the persisted transaction table against which each
@@ -171,18 +160,7 @@ pub struct DashPayState {
 
     /// DashPay contact-crypto ops the unattended background sweep enqueued for
     /// THIS identity but could not perform because key material was unavailable
-    /// (watch-only / signer locked). Drained when a signer is available
-    /// (Keychain unlock, or any signer-present action). Secret-free — only
-    /// on-chain ciphertext + public-key indices; each entry still carries its
-    /// `owner_identity_id` (== this identity) as the drain's routing key and the
-    /// SQLite key column. In-memory only for the live session: the queue is
-    /// persisted to the changeset (SQLite backend), but `load()` does not
-    /// restore it (nothing blocks that any more; see the storage crate's
-    /// `pending_contact_crypto` reader), so after a restart the sweep
-    /// re-enqueues what it needs. Deliberately NOT captured by
-    /// `IdentityEntry::from_managed` — persistence rides the flat changeset
-    /// delta, not a per-identity snapshot.
-    /// See [`PendingContactCrypto`](crate::changeset::PendingContactCrypto).
+    /// (watch-only / signer locked).
     pub pending_contact_crypto: Vec<crate::changeset::PendingContactCrypto>,
 }
 

@@ -221,11 +221,9 @@ impl IdentityWallet {
                                         Some((wallet_id, identity_index, key_index)),
                                         &self.persister,
                                     )
-                                    .map_err(|e| {
-                                        PlatformWalletError::Persistence(format!(
-                                            "identity key not persisted after registration: {e}"
-                                        ))
-                                    })?;
+                                    .map_err(PlatformWalletError::persistence_failure(
+                                        "identity key not persisted after registration",
+                                    ))?;
                             }
                         }
                     }

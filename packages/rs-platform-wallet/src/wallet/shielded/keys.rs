@@ -104,9 +104,6 @@ impl OrchardKeySet {
     }
 
     /// Prepare the incoming viewing key for efficient trial decryption.
-    ///
-    /// `PreparedIncomingViewingKey` pre-computes values that are reused
-    /// across many trial decryption attempts, making batch scanning faster.
     pub fn prepared_ivk(&self) -> PreparedIncomingViewingKey {
         PreparedIncomingViewingKey::new(&self.incoming_viewing_key)
     }
@@ -145,8 +142,7 @@ pub struct AccountViewingKeys {
     pub full_viewing_key: FullViewingKey,
     pub incoming_viewing_key: IncomingViewingKey,
     /// Pre-computed for fast trial-decrypt across many notes per
-    /// sync pass. Cached at registration time so the sync loop
-    /// doesn't pay [`PreparedIncomingViewingKey::new`] per pass.
+    /// sync pass.
     pub prepared_ivk: PreparedIncomingViewingKey,
     pub outgoing_viewing_key: OutgoingViewingKey,
     pub default_address: PaymentAddress,
@@ -154,10 +150,7 @@ pub struct AccountViewingKeys {
 
 impl AccountViewingKeys {
     /// Derive the full viewing-grade set from an Orchard
-    /// `FullViewingKey`. IVK / OVK / default address are all pure
-    /// functions of the FVK (external scope, diversifier index 0 —
-    /// the same choices [`OrchardKeySet::from_seed`] makes), so a
-    /// persisted FVK alone reconstructs everything sync needs.
+    /// `FullViewingKey`.
     pub fn from_full_viewing_key(fvk: FullViewingKey) -> Self {
         let ivk = fvk.to_ivk(Scope::External);
         let ovk = fvk.to_ovk(Scope::External);
@@ -243,14 +236,6 @@ impl AccountViewingKeys {
     /// contact request: the external address at the diversifier index that the
     /// request's unique key (`owner_id`, `to_user_id`, `account_reference`) hashes to
     /// under this account's full viewing key ([`shielded_contact_index`]).
-    ///
-    /// The same request always gives the same address on every device holding the
-    /// seed, with no allocation stored. Two requests share an address only if their
-    /// 87-bit indices collide, which is negligible but not impossible: before sending
-    /// a request the caller compares its index with those already given to other
-    /// contacts and, on a match, sends it under another `account_reference` (see
-    /// [`shielded_contact_index`]). `owner_id` is the identity that sends the request
-    /// and owns this account, and `account_reference` the value the request publishes.
     pub fn contact_address(
         &self,
         owner_id: &[u8; 32],
@@ -262,9 +247,7 @@ impl AccountViewingKeys {
             .address_at(DiversifierIndex::from(index), Scope::External)
     }
 
-    /// The diversifier index of [`Self::contact_address`] for the same request. Two
-    /// requests get the same address exactly when they get the same index, so a wallet
-    /// compares indices, which cost a hash, to check a new request against earlier ones.
+    /// The diversifier index of [`Self::contact_address`] for the same request.
     pub fn contact_index(
         &self,
         owner_id: &[u8; 32],

@@ -58,7 +58,6 @@ pub struct ShieldedTokenPoolBalance {
     pub reserved_balance: u64,
     /// How many of the pool's notes, from the first without a gap, were
     /// checked for this account; `None` before the first scan reached it.
-    /// The balance covers exactly these.
     pub scanned_note_count: Option<u64>,
     /// The highest note count a page of the pool's scans has proved, `None`
     /// before any. A page answered by a lagging node never lowers it, and it
@@ -907,14 +906,10 @@ pub(crate) struct OrphanedReservation {
     /// Whether any note it holds is spent, as the token pool's scan, which
     /// reached the credit scan's height, has seen.
     pub any_spent: bool,
-    /// Whether every note it holds is spent. A spend's bundle spends all its
-    /// notes at once, so some spent and some not means another spend used
-    /// some: this one did not land and can no longer.
+    /// Whether every note it holds is spent.
     pub all_spent: bool,
     /// The protocol version of the block the token pool's last scan was
-    /// proven at. Protocol versions only rise, so a scan at a version that
-    /// binds a token bundle to its fee bundle saw every block in which an
-    /// unbound spend could still execute.
+    /// proven at.
     pub scanned_protocol_version: Option<u32>,
 }
 
@@ -1216,11 +1211,6 @@ fn is_watched(
     .map_err(storage("read watch"))
 }
 
-/// Apply one chunk read from `start_index` to the store in one transaction:
-/// keep its commitments, save the notes each account decrypts at a position
-/// it had not checked, mark the account notes whose nullifiers the chunk
-/// reveals spent (after the saves, so a note received and spent within the
-/// chunk ends spent), and raise every account's watermark to the chunk's end.
 fn apply_chunk(
     conn: &mut Connection,
     scanner: &mut PoolScanner<'_>,

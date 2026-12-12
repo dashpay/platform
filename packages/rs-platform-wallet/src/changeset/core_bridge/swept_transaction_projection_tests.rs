@@ -1,6 +1,7 @@
 //! Coverage for the one subtractive arm of [`build_core_changeset`].
 
 use super::*;
+use crate::test_support::fixtures;
 use dashcore::Txid;
 use key_wallet::WalletCoreBalance;
 use key_wallet_manager::WalletManager;
@@ -25,13 +26,7 @@ fn outpoint(byte: u8, vout: u32) -> OutPoint {
 }
 
 fn record_for(txid: Txid) -> TransactionRecord {
-    let tx = dashcore::Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    };
+    let tx = fixtures::transaction(2, vec![], vec![]);
     let mut record = TransactionRecord::new(
         tx,
         AccountType::Standard {

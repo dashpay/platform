@@ -69,8 +69,6 @@ struct ContactAddressKey {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// The shielded payment address `owner_id` gives `to_user_id` in the contact request
-    /// it sends under `account_reference`, or `None` when the request goes without one.
     pub(crate) async fn contact_shielded_address<C>(
         &self,
         owner_id: &Identifier,

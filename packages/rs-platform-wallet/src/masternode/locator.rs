@@ -374,8 +374,7 @@ pub struct MasternodeLocateMatch {
     pub summary: MasternodeListSummary,
     pub matched_by: LocatorMatchKind,
     /// Roles the pasted key fills on this masternode (empty unless
-    /// `matched_by == Key`). Sorted, no duplicates. Usually one; a key used
-    /// as both owner and voting key yields two.
+    /// `matched_by == Key`).
     pub matched_keys: Vec<MasternodeKeyRole>,
     /// This masternode is already one of a loaded wallet's own (registered
     /// with that wallet's keys) — hosts show "already in wallet" instead of
@@ -423,8 +422,7 @@ pub struct MasternodeLocateResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LocateOptions {
     /// Also ask Platform for owner / payout roles of a pasted secp256k1
-    /// key (one `getIdentityByNonUniquePublicKeyHash` per key). Off by
-    /// default: it tells DAPI which key hash the user is interested in.
+    /// key (one `getIdentityByNonUniquePublicKeyHash` per key).
     pub search_platform: bool,
 }
 
@@ -620,10 +618,7 @@ const PLATFORM_LOOKUP_MAX_PAGES: usize = 16;
 
 /// The snapshot a locate runs against: SPV for the list, the SDK for the
 /// Platform step, the network for WIF checks, and the wallets' own
-/// masternodes so matches can say "already in wallet". Built by
-/// [`crate::PlatformWalletManager::masternode_locator_blocking`]; `Send +
-/// Sync`, so hosts can run [`Self::locate`] on a worker without holding the
-/// manager.
+/// masternodes so matches can say "already in wallet".
 #[derive(Clone)]
 pub struct MasternodeLocator {
     pub spv: Arc<SpvRuntime>,
@@ -636,9 +631,7 @@ pub struct MasternodeLocator {
 }
 
 impl MasternodeLocator {
-    /// Find the masternode(s) `text` names. See the module docs for the
-    /// three layers. `Err(ListUnavailable)` when the DML isn't synced yet;
-    /// parse errors surface as `Err(Parse(..))`.
+    /// Find the masternode(s) `text` names.
     pub async fn locate(
         &self,
         text: &str,
@@ -757,8 +750,7 @@ impl MasternodeKeyReference {
     }
 
     /// What a wallet record knows (everything the provider transactions
-    /// carry). The payout hash is extracted only from a P2PKH payout
-    /// script; other script kinds leave it `None`.
+    /// carry).
     pub fn from_record(record: &MasternodeRecord) -> Self {
         Self {
             owner_key_hash: record.owner_key_hash,

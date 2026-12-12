@@ -2,6 +2,7 @@
 //! (dashpay/platform#6160).
 
 use super::*;
+use crate::test_support::fixtures;
 use crate::wallet::shielded::activity::ShieldedActivityEntry;
 use crate::wallet::shielded::store::InMemoryShieldedStore;
 use crate::wallet::shielded::sync::sync_notes_from_stream;
@@ -20,9 +21,7 @@ const ANCHOR: [u8; 32] = [0x52; 32];
 const TOP_UP: &str = "identity top up from shielded pool";
 
 fn subwallet() -> (SubwalletId, AccountViewingKeys) {
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     (SubwalletId::new(WALLET, 0), views)
 }
 
@@ -64,19 +63,10 @@ fn payment(inputs: &[[u8; 32]]) -> StateTransition {
 
 fn pending_row(inputs: &[[u8; 32]]) -> ShieldedActivityEntry {
     ShieldedActivityEntry {
-        id: ROW,
-        kind: ShieldedActivityKind::ShieldedSpend,
-        direction: ShieldedDirection::Out,
-        amount: 0,
         fee: Some(10),
-        counterparty: None,
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![[0x7C; 32]],
         spent_nullifiers: inputs.to_vec(),
+        ..fixtures::outgoing(ROW, ShieldedActivityKind::ShieldedSpend, 0)
     }
 }
 

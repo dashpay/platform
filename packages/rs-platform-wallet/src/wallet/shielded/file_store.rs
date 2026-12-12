@@ -445,14 +445,6 @@ impl FileBackedShieldedStore {
     }
 
     /// Open or create a shielded store at `path`.
-    ///
-    /// `synchronous=NORMAL` retains crash-safety for the WAL (the WAL itself is
-    /// fsync'd at checkpoint); we don't need `FULL` because no row in the
-    /// commitment-tree SQLite is "user money" — every commitment is chain-side
-    /// authenticated and can be rebuilt by re-running sync from a recorded
-    /// `last_synced_note_index`. A torn WAL on power loss would at worst
-    /// require resync from the last checkpoint, which is the same cost the
-    /// host already accepts on a fresh install.
     pub fn open_path(
         path: impl AsRef<Path>,
         max_checkpoints: usize,
@@ -828,11 +820,6 @@ impl FileBackedShieldedStore {
         }
     }
 
-    /// Open a `rusqlite::Connection` on `path` with the same WAL /
-    /// `synchronous=NORMAL` / `temp_store=MEMORY` PRAGMAs the cold-sync
-    /// append path depends on (see [`open_path`] for the rationale).
-    ///
-    /// [`open_path`]: Self::open_path
     fn open_recovery_connection(
         path: &Path,
     ) -> Result<rusqlite::Connection, FileShieldedStoreError> {

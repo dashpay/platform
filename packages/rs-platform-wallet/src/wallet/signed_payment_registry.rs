@@ -155,10 +155,6 @@ struct RegisteredPayment<B: TransactionBroadcaster + ?Sized> {
 }
 
 /// Registry of signed-but-unsent payments keyed by [`ReservationToken`].
-///
-/// Generic over the broadcaster `B` so it can be unit-tested with mock
-/// broadcasters; the FFI layer instantiates a single process-global registry
-/// pinned to the production `SpvBroadcaster`.
 pub struct SignedPaymentRegistry<B: TransactionBroadcaster + ?Sized> {
     next_token: AtomicU64,
     entries: Mutex<HashMap<ReservationToken, RegisteredPayment<B>>>,
@@ -371,9 +367,7 @@ impl<B: TransactionBroadcaster + ?Sized> SignedPaymentRegistry<B> {
             .await;
     }
 
-    /// Release the funding reservation behind `token` and drop it. Idempotent:
-    /// releasing an unknown / already-consumed token is a silent no-op, so a
-    /// double release (or a release after a broadcast) is harmless.
+    /// Release the funding reservation behind `token` and drop it.
     pub async fn release(&self, token: ReservationToken) {
         // Same per-generation lifecycle gate as `broadcast`: the reconciliation
         // below reads the manager to bind its release to a live generation, so
@@ -440,8 +434,6 @@ impl<B: TransactionBroadcaster + ?Sized> SignedPaymentRegistry<B> {
     }
 
     /// Number of outstanding (registered but not yet broadcast/released) tokens.
-    /// Exposed under `test-utils` so downstream FFI-layer tests (e.g. the
-    /// `platform_wallet_destroy` lifecycle tests) can observe registry state.
     #[cfg(any(test, feature = "test-utils"))]
     pub fn outstanding(&self) -> usize {
         self.lock().len()

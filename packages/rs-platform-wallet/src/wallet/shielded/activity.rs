@@ -63,9 +63,7 @@ pub enum ShieldedActivityKind {
     Shield,
     /// Type 18: Core L1 asset lock → shielded pool.
     ShieldFromAssetLock,
-    /// Inbound shielded note(s) with no own spend in the cluster. On the
-    /// restore path a Shield is indistinguishable from a third-party
-    /// receive, so both surface as `Received` (honest by construction).
+    /// Inbound shielded note(s) with no own spend in the cluster.
     Received,
     /// Type 16: shielded pool → another Orchard address (a private send).
     Sent,
@@ -80,49 +78,28 @@ pub enum ShieldedActivityKind {
     /// Type 22: shielded pool → an existing Platform identity's balance.
     IdentityTopUp { identity_id: [u8; 32] },
     /// Own spend whose outputs are all self-change and which no
-    /// correlation arm could refine. The honest residual on the restore
-    /// path. Carries `fee: None` because the exact fee is underivable
-    /// from scan data alone.
+    /// correlation arm could refine.
     ShieldedSpend,
     /// Type 28: shielded pool → a token bought at its direct purchase
-    /// price, minted as a note in the token's shielded pool. The amount is
-    /// the price paid; the entry's counterparty is the 32-byte token id.
-    /// Recorded only by the live path: the scan sees the credit pool
-    /// change alone and derives [`Self::ShieldedSpend`].
+    /// price, minted as a note in the token's shielded pool.
     TokenPurchase,
     /// Type 26: tokens sent from the wallet's notes in a token's shielded
     /// pool to an Orchard address there, the fee paid from the credit pool.
-    /// The amount is the tokens sent, in the token's smallest unit; the
-    /// entry's counterparty is the 32-byte token id. Recorded only by the
-    /// live path, keyed by the fee bundle's credit pool change, as
-    /// [`Self::TokenPurchase`] is.
     TokenShieldedTransfer,
     /// Type 27: tokens moved from the wallet's notes in a token's shielded
     /// pool into an identity's token balance, the fee paid from the credit
-    /// pool. The amount is the tokens moved; the entry's counterparty is the
-    /// 32-byte token id. Recorded only by the live path, as
-    /// [`Self::TokenPurchase`] is.
+    /// pool.
     TokenUnshield { identity_id: Option<[u8; 32]> },
     /// Type 29: an entry appended to a private document type's store, paid
-    /// for from the shielded pool. Nothing but the fee leaves the pool, so
-    /// the amount is the fee, the same number as the entry's `fee`; the
-    /// entry's counterparty is the 32-byte data contract id. Recorded only
-    /// by the live path: the scan sees the credit pool change alone and
-    /// derives [`Self::ShieldedSpend`].
+    /// for from the shielded pool.
     PrivateDocumentCreate,
     /// Type 29 for a DashPay private contact request, or the request sent
-    /// back to accept one. The amount is the fee, as for
-    /// [`Self::PrivateDocumentCreate`]; the entry's counterparty is the
-    /// 32-byte id of the identity the request is to. Recorded only by the
-    /// live path, as [`Self::PrivateDocumentCreate`] is.
+    /// back to accept one.
     PrivateContactRequest,
 }
 
 impl ShieldedActivityKind {
     /// A stable discriminant byte for the FFI / persistence layer.
-    ///
-    /// Kept explicit (rather than relying on `as u8`) so adding a
-    /// variant in the middle can't silently renumber a persisted kind.
     pub fn tag(&self) -> u8 {
         match self {
             ShieldedActivityKind::Shield => 0,
@@ -152,9 +129,7 @@ impl ShieldedActivityKind {
     /// a token unshield, with its recipient unknown, never an unshield to an
     /// all-zero identity that would read as a real one.
     ///
-    /// Tag 7 and any tag this build does not know are the residual
     /// [`Self::ShieldedSpend`]: a row written by a newer build still loads
-    /// rather than being dropped (see the type's docs for what that costs).
     pub fn from_tag(tag: u8, identity_id: [u8; 32], has_identity: bool) -> Self {
         match tag {
             0 => ShieldedActivityKind::Shield,
@@ -179,9 +154,6 @@ impl ShieldedActivityKind {
 }
 
 /// One shielded operation, as a user-facing activity record.
-///
-/// See the module docs for the [`Self::id`] dedupe contract and the
-/// live-vs-scan recording split.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShieldedActivityEntry {
@@ -194,11 +166,7 @@ pub struct ShieldedActivityEntry {
     /// Net direction relative to the wallet.
     pub direction: ShieldedDirection,
     /// Display amount in credits: the operation principal, excluding
-    /// self-change outputs and zero-value fillers. For a send this is the
-    /// value paid to the counterparty; for a receive/shield the value
-    /// received. A spend that moves nothing but its fee (a private document
-    /// create or a private contact request) has no principal: its amount is
-    /// the fee, so a host that shows the amount shows what left the pool.
+    /// self-change outputs and zero-value fillers.
     pub amount: u64,
     /// Exact fee in credits when derivable (live entries:
     /// `spent − outputs − change`); `None` when underivable (restored
@@ -217,15 +185,7 @@ pub struct ShieldedActivityEntry {
     pub counterparty: Option<Vec<u8>>,
     /// 36-byte `DashMemo` when present and non-zero; `None` otherwise.
     pub memo: Option<Vec<u8>>,
-    /// Block height the operation confirmed at. `None` while pending,
-    /// when the live confirm couldn't read it from the proof metadata,
-    /// or — permanently — on scan-derived (restored) entries: the
-    /// note-fetch proof carries no per-note inclusion height, so the
-    /// real height is unknowable client-side and is modeled as absent
-    /// rather than stamped with the discovering batch's proof-anchor
-    /// (scan-tip) height, which two devices would disagree on.
-    /// **Canonical sort key** (desc) — see [`sort_activity_for_display`]
-    /// for how the `None` bands order.
+    /// Block height the operation confirmed at.
     pub block_height: Option<u64>,
     /// Confirmation status.
     pub status: ShieldedActivityStatus,
@@ -240,17 +200,11 @@ pub struct ShieldedActivityEntry {
     pub created_at_ms: u64,
     /// Chain-order key for scan-derived (restored) entries whose date
     /// and height are unknowable: the smallest commitment-tree position
-    /// among the entry's own received notes. Tree positions are
-    /// append-only chain order, so sorting by this reproduces the exact
-    /// on-chain sequence of otherwise-undatable history — identically
-    /// on every device. `None` on live-recorded entries (which carry a
-    /// real record time instead) and on the rare outgoing-only cluster
-    /// (OVK-recovered sends don't persist a position).
+    /// among the entry's own received notes.
     #[cfg_attr(feature = "serde", serde(default))]
     pub min_note_position: Option<u64>,
     /// cmxs of the visible outputs that fed [`Self::id`] (own notes +
-    /// recovered sends). Linkage for status confirmation and dedupe.
-    /// Stored as `Vec<[u8;32]>` (serde derive covers `[u8;32]`).
+    /// recovered sends).
     pub note_cmxs: Vec<[u8; 32]>,
     /// Nullifiers of the notes this operation spent (empty for inbound
     /// kinds). Linkage for confirmation and dedupe.
@@ -276,10 +230,6 @@ impl ShieldedActivityEntry {
 /// the live entry. Duplicate cmxs are de-duplicated before hashing so a
 /// note that appears as both a received note and (defensively) an
 /// outgoing note can't perturb the id.
-///
-/// An empty set hashes to `sha256("")` — a degenerate but stable id;
-/// callers that could produce an empty visible set (a fully-dummy
-/// bundle) should not record an entry at all.
 pub fn compute_activity_id(cmxs: &[[u8; 32]]) -> [u8; 32] {
     use dpp::dashcore::hashes::{sha256, HashEngine};
 
@@ -296,14 +246,6 @@ pub fn compute_activity_id(cmxs: &[[u8; 32]]) -> [u8; 32] {
 
 /// The set of events the scan deriver clusters by block height for one
 /// subwallet, gathered from the data the wallet already persists.
-///
-/// Pure inputs — built from [`ShieldedStore::get_all_notes`] and
-/// [`ShieldedStore::get_outgoing_notes`] by the caller — so the
-/// clustering + classification logic stays unit-testable without a live
-/// store or network.
-///
-/// [`ShieldedStore::get_all_notes`]: crate::wallet::shielded::ShieldedStore::get_all_notes
-/// [`ShieldedStore::get_outgoing_notes`]: crate::wallet::shielded::ShieldedStore::get_outgoing_notes
 #[derive(Debug, Clone, Default)]
 pub struct ScanDeriveInput {
     /// All known notes (spent + unspent) for the subwallet.
@@ -311,9 +253,7 @@ pub struct ScanDeriveInput {
     /// OVK-recovered outgoing (sent) notes for the subwallet.
     pub outgoing: Vec<ShieldedOutgoingNote>,
     /// The wallet's own Orchard addresses (43-byte raw bytes), used to
-    /// tell "sent to someone else" from "sent to self / change". Pass
-    /// every diversified address the subwallet can recognize; an
-    /// outgoing note whose recipient is in this set is self-change.
+    /// tell "sent to someone else" from "sent to self / change".
     pub own_addresses: Vec<Vec<u8>>,
 }
 
@@ -347,9 +287,6 @@ fn is_own_recipient(recipient: &[u8], own_addresses: &[Vec<u8>]) -> bool {
     own_addresses.iter().any(|a| a.as_slice() == recipient)
 }
 
-/// Extract a note's `rho` from its serialized `note_data`
-/// (`recipient(43) || value(8 LE) || rho(32) || rseed(32)`, 115 bytes —
-/// the layout documented on [`ShieldedNote::note_data`]).
 fn note_rho(note_data: &[u8]) -> Option<[u8; 32]> {
     if note_data.len() != 115 {
         return None;
@@ -472,11 +409,10 @@ pub fn derive_activity_from_scan_data(
             continue;
         }
 
-        let (external, _self_change): (Vec<&ShieldedOutgoingNote>, Vec<&ShieldedOutgoingNote>) =
-            cluster
-                .outgoing
-                .iter()
-                .partition(|o| !is_own_recipient(&o.recipient, &input.own_addresses));
+        let mut external = cluster
+            .outgoing
+            .iter()
+            .filter(|note| !is_own_recipient(&note.recipient, &input.own_addresses));
 
         let mut linked_spent_total: u64 = 0;
         let mut linked_nullifiers: Vec<[u8; 32]> = Vec::new();
@@ -492,95 +428,40 @@ pub fn derive_activity_from_scan_data(
         }
         let change_total: u64 = cluster.received.iter().map(|n| n.value).sum();
 
-        let entry = if let Some(send) = external.first() {
-            let amount: u64 = external.iter().map(|o| o.value).sum();
-            let fee = (!linked_nullifiers.is_empty())
-                .then(|| {
-                    linked_spent_total
-                        .checked_sub(amount)
-                        .and_then(|r| r.checked_sub(change_total))
-                })
-                .flatten();
-            ShieldedActivityEntry {
-                id,
-                kind: ShieldedActivityKind::Sent,
-                direction: ShieldedDirection::Out,
-                amount,
-                fee,
-                counterparty: Some(send.recipient.clone()),
-                memo: non_zero_memo(&send.memo),
-                block_height: None,
-                status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
-                min_note_position,
-                note_cmxs: visible_cmxs,
-                spent_nullifiers: linked_nullifiers,
-            }
-        } else if !linked_nullifiers.is_empty() {
-            ShieldedActivityEntry {
-                id,
-                kind: ShieldedActivityKind::ShieldedSpend,
-                direction: ShieldedDirection::Out,
-                amount: linked_spent_total.saturating_sub(change_total),
-                fee: None,
-                counterparty: None,
-                memo: None,
-                block_height: None,
-                status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
-                min_note_position,
-                note_cmxs: visible_cmxs,
-                spent_nullifiers: linked_nullifiers,
-            }
-        } else if cluster.outgoing.is_empty() {
-            ShieldedActivityEntry {
-                id,
-                kind: ShieldedActivityKind::Received,
-                direction: ShieldedDirection::In,
-                amount: change_total,
-                fee: None,
-                counterparty: None,
-                memo: None,
-                block_height: None,
-                status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
-                min_note_position,
-                note_cmxs: visible_cmxs,
-                spent_nullifiers: Vec::new(),
-            }
-        } else if !wallet_has_any_spend {
-            ShieldedActivityEntry {
-                id,
-                kind: ShieldedActivityKind::Received,
-                direction: ShieldedDirection::In,
-                amount: change_total,
-                fee: None,
-                counterparty: None,
-                memo: None,
-                block_height: None,
-                status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
-                min_note_position,
-                note_cmxs: visible_cmxs,
-                spent_nullifiers: Vec::new(),
-            }
-        } else {
-            ShieldedActivityEntry {
-                id,
-                kind: ShieldedActivityKind::ShieldedSpend,
-                direction: ShieldedDirection::SelfTransfer,
-                amount: change_total,
-                fee: None,
-                counterparty: None,
-                memo: None,
-                block_height: None,
-                status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
-                min_note_position,
-                note_cmxs: visible_cmxs,
-                spent_nullifiers: Vec::new(),
-            }
+        let mut entry = ShieldedActivityEntry {
+            id,
+            kind: ShieldedActivityKind::Received,
+            direction: ShieldedDirection::In,
+            amount: change_total,
+            fee: None,
+            counterparty: None,
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: 0,
+            min_note_position,
+            note_cmxs: visible_cmxs,
+            spent_nullifiers: linked_nullifiers,
         };
+        if let Some(send) = external.next() {
+            entry.kind = ShieldedActivityKind::Sent;
+            entry.direction = ShieldedDirection::Out;
+            entry.amount = external.fold(send.value, |total, note| total + note.value);
+            entry.counterparty = Some(send.recipient.clone());
+            entry.memo = non_zero_memo(&send.memo);
+            if !entry.spent_nullifiers.is_empty() {
+                entry.fee = linked_spent_total
+                    .checked_sub(entry.amount)
+                    .and_then(|remaining| remaining.checked_sub(change_total));
+            }
+        } else if !entry.spent_nullifiers.is_empty() {
+            entry.kind = ShieldedActivityKind::ShieldedSpend;
+            entry.direction = ShieldedDirection::Out;
+            entry.amount = linked_spent_total.saturating_sub(change_total);
+        } else if wallet_has_any_spend && !cluster.outgoing.is_empty() {
+            entry.kind = ShieldedActivityKind::ShieldedSpend;
+            entry.direction = ShieldedDirection::SelfTransfer;
+        }
         out.new_entries.push(entry);
     }
 

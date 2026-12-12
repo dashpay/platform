@@ -2,6 +2,7 @@
 //! which outpoints they yield. That decision IS the fence's release
 //! condition, so it is pinned here rather than only exercised end to end.
 
+use crate::test_support::fixtures;
 use dashcore::{
     Address as DashAddress, BlockHash, Network, OutPoint, ScriptBuf, Transaction, TxIn, Txid,
     Witness,
@@ -26,10 +27,9 @@ fn outpoint(byte: u8) -> OutPoint {
 }
 
 fn spending(outpoints: &[OutPoint]) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: outpoints
+    fixtures::transaction(
+        2,
+        outpoints
             .iter()
             .map(|previous_output| TxIn {
                 previous_output: *previous_output,
@@ -38,9 +38,8 @@ fn spending(outpoints: &[OutPoint]) -> Transaction {
                 witness: Witness::new(),
             })
             .collect(),
-        output: Vec::new(),
-        special_transaction_payload: None,
-    }
+        Vec::new(),
+    )
 }
 
 fn record_claiming(tx: &Transaction, ours: &[u32]) -> TransactionRecord {

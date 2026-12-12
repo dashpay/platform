@@ -6,6 +6,7 @@ use super::super::signing_key::tests::{
 };
 use super::*;
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
+use crate::test_support::fixtures::identifier;
 use crate::wallet::persister::NoPlatformPersistence;
 use dash_sdk::dapi_grpc::platform::v0::{
     GetContestedResourceVoteStateRequest, GetDocumentsRequest,
@@ -32,6 +33,7 @@ use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::version::PlatformVersion;
 use dpp::voting::contender_structs::ContenderWithSerializedDocument;
 use dpp::ProtocolError;
+use std::assert_matches;
 use std::sync::Arc;
 
 const CREATED_AT: u64 = 1_700_000_000_000;
@@ -39,8 +41,8 @@ const NEW_URL: &str = "https://forum.dash.org/t/block-size-4mb";
 
 fn description_document() -> DescriptionDocument {
     DescriptionDocument {
-        id: Identifier::from([5; 32]),
-        contract_id: Identifier::from([6; 32]),
+        id: identifier(5),
+        contract_id: identifier(6),
         document_type: "post".to_string(),
     }
 }
@@ -56,7 +58,7 @@ fn input() -> MultipleChoiceProposalInput {
 
 fn choice_input() -> ChoiceInput {
     ChoiceInput {
-        proposal_id: Identifier::from([7; 32]),
+        proposal_id: identifier(7),
         title: "Double it".to_string(),
         description: Some("Twice the size it is today.".to_string()),
     }
@@ -176,7 +178,7 @@ fn should_refuse_an_edit_that_changes_nothing() {
         },
     )
     .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+    assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
             if message.contains("changes nothing"));
 }
 
@@ -204,7 +206,7 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(_));
+    assert_matches!(error, PlatformWalletError::Sdk(_));
     assert_eq!(times_read(&mut sdk, proposal_id).await, 1);
 
     let returned = sdk
@@ -249,7 +251,7 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
 
 #[tokio::test]
 async fn should_refuse_to_edit_a_proposal_that_does_not_exist() {
-    let proposal_id = Identifier::from([4; 32]);
+    let proposal_id = identifier(4);
     let mut sdk = sdk_storing(proposal_id, None).await;
     let wallet = wallet_with_signing_keys_on(sdk.clone(), Arc::new(NoPlatformPersistence)).await;
 
@@ -263,14 +265,14 @@ async fn should_refuse_to_edit_a_proposal_that_does_not_exist() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::DecisionProposalNotFound { proposal_id: id }
+    assert_matches!(error, PlatformWalletError::DecisionProposalNotFound { proposal_id: id }
             if id == proposal_id);
     assert_eq!(times_read(&mut sdk, proposal_id).await, 1);
 }
 
 #[tokio::test]
 async fn should_refuse_to_edit_a_proposal_of_another_identity() {
-    let read = stored_proposal(Identifier::from([3; 32]));
+    let read = stored_proposal(identifier(3));
     let proposal_id = read.id();
     let sdk = sdk_storing(proposal_id, Some(read)).await;
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
@@ -285,7 +287,7 @@ async fn should_refuse_to_edit_a_proposal_of_another_identity() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+    assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
             if message.contains("belongs to identity"));
 }
 
@@ -300,16 +302,16 @@ async fn should_create_only_for_an_owner_with_a_key_the_signer_holds() {
         .create_multiple_choice_proposal_with_signer(&owner(), &input(), &signer)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
+    assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
             if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
 
-    let stranger = Identifier::from([5; 32]);
+    let stranger = identifier(5);
     let error = wallet
         .identity()
         .create_multiple_choice_proposal_with_signer(&stranger, &input(), &available(&[1]))
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
+    assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
 }
 
 #[tokio::test]
@@ -323,16 +325,16 @@ async fn should_enter_a_choice_only_for_an_owner_with_a_key_the_signer_holds() {
         .enter_choice_with_signer(&owner(), &choice_input(), &signer)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
+    assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
             if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
 
-    let stranger = Identifier::from([5; 32]);
+    let stranger = identifier(5);
     let error = wallet
         .identity()
         .enter_choice_with_signer(&stranger, &choice_input(), &available(&[1]))
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
+    assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
 }
 
 #[tokio::test]
@@ -360,7 +362,7 @@ async fn should_read_the_contest_fund_before_putting_a_choice() {
         .enter_choice_with_signer(&owner(), &choice_input(), &FixedSignatureSigner)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(_));
+    assert_matches!(error, PlatformWalletError::Sdk(_));
     assert!(format!("{error:?}").contains("BroadcastStateTransitionRequest"));
 
     let contest_read: GetContestedResourceVoteStateRequest =

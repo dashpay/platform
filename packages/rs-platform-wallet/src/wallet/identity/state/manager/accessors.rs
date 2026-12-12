@@ -71,11 +71,6 @@ impl IdentityManager {
     }
 
     /// Look up a managed identity by id across both buckets.
-    ///
-    /// O(log n): hits the side-index for the bucket discriminant +
-    /// inner key, then a single `BTreeMap::get` hop into the right
-    /// bucket. The index is maintained as an invariant by every add /
-    /// remove path in this module (see field doc on `location_index`).
     pub fn identity(&self, identity_id: &Identifier) -> Option<&ManagedIdentity> {
         match self.location_index().get(identity_id).copied()? {
             IdentityLocation::InWallet {
@@ -121,13 +116,6 @@ impl IdentityManager {
     }
 
     /// Iterate every managed identity (both buckets) as `&ManagedIdentity`.
-    ///
-    /// Unlike [`Self::all_identities`] (`&Identity` only) and
-    /// [`Self::identity_ids`] (ids only), this exposes the full per-identity
-    /// state — including the in-memory-only `pending_contact_crypto` queue — so
-    /// a caller can snapshot/aggregate it across identities without a second
-    /// lookup. Order is unspecified. Mirrors the identity set of
-    /// [`Self::all_identities`] exactly.
     pub fn managed_identities(&self) -> impl Iterator<Item = &ManagedIdentity> {
         self.out_of_wallet_identities.values().chain(
             self.wallet_identities
@@ -196,10 +184,6 @@ impl IdentityManager {
 
     /// Highest BIP-9 identity index ever registered for `wallet_id`,
     /// or `None` if the wallet has no identities yet.
-    ///
-    /// Replaces the old `last_scanned_index` watermark — the gap-limit
-    /// scan now resumes from `highest_registration_index(...).map_or(0, |i| i + 1)`
-    /// rather than carrying its own counter on the manager.
     pub fn highest_registration_index(&self, wallet_id: &WalletId) -> Option<RegistrationIndex> {
         self.wallet_identities
             .get(wallet_id)
@@ -230,10 +214,6 @@ impl IdentityManager {
     /// [`IdentityScanStateEntry::superseding`](crate::changeset::IdentityScanStateEntry::superseding).
     /// It happens here, on the one path every writer takes, rather than in
     /// each of them.
-    ///
-    /// In-memory only — the caller emits the matching changeset entry, because
-    /// only it holds the persister, and it emits the returned value so what is
-    /// persisted is what is in memory.
     pub fn record_identity_scan(
         &mut self,
         wallet_id: WalletId,

@@ -1,6 +1,9 @@
 use super::*;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::mock_testnet;
 use crate::test_support::noop_persistence;
+use key_wallet::account::account_type::StandardAccountType;
+use std::assert_matches;
 
 #[test]
 fn existing_lock_role_validation_binds_identity_funding() {
@@ -37,7 +40,7 @@ fn existing_lock_role_validation_binds_identity_funding() {
             0,
         ),
     ] {
-        std::assert_matches!(
+        assert_matches!(
             error,
             Err(PlatformWalletError::AssetLockFundingMismatch { .. })
         );
@@ -59,7 +62,7 @@ fn existing_lock_role_validation_binds_identity_funding() {
         999,
     )
     .is_ok());
-    std::assert_matches!(
+    assert_matches!(
         validate_existing_asset_lock_role(
             out_point,
             AssetLockFundingType::IdentityTopUp,
@@ -149,7 +152,6 @@ async fn instant_reconciliation_context_with(
     persistence: Arc<dyn PlatformWalletPersistence>,
 ) -> InstantReconciliationContext {
     use dashcore::InstantLock;
-    use key_wallet::account::account_type::StandardAccountType;
     use tokio::sync::Notify;
 
     let (wallet_manager, wallet_id, _generation, signer) =
@@ -182,24 +184,21 @@ async fn instant_reconciliation_context_with(
     ));
     {
         let mut wm = wallet_manager.write().await;
-        wm.get_wallet_info_mut(&wallet_id)
-            .unwrap()
-            .tracked_asset_locks
-            .insert(
+        wm.info_mut(&wallet_id).tracked_asset_locks.insert(
+            out_point,
+            TrackedAssetLock {
+                operation_id: None,
+                shielded_recipient: None,
                 out_point,
-                TrackedAssetLock {
-                    operation_id: None,
-                    shielded_recipient: None,
-                    out_point,
-                    transaction: transaction.clone(),
-                    account_index: 0,
-                    funding_type: AssetLockFundingType::IdentityRegistration,
-                    identity_index: 0,
-                    amount: 1_000_000,
-                    status: AssetLockStatus::InstantSendLocked,
-                    proof: Some(instant_proof.clone()),
-                },
-            );
+                transaction: transaction.clone(),
+                account_index: 0,
+                funding_type: AssetLockFundingType::IdentityRegistration,
+                identity_index: 0,
+                amount: 1_000_000,
+                status: AssetLockStatus::InstantSendLocked,
+                proof: Some(instant_proof.clone()),
+            },
+        );
     }
 
     InstantReconciliationContext {
@@ -234,7 +233,7 @@ async fn assert_downgraded_to_already_consumed(ctx: &InstantReconciliationContex
         .await
         .expect_err("an already-consumed report always ends as a typed error");
 
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point,
         "a failed IS→CL promotion must DOWNGRADE to the code-24 signal the hosts \
@@ -242,8 +241,7 @@ async fn assert_downgraded_to_already_consumed(ctx: &InstantReconciliationContex
 
     let wm = ctx.wallet_manager.read().await;
     let lock = wm
-        .get_wallet_info(&ctx.wallet_id)
-        .unwrap()
+        .info(&ctx.wallet_id)
         .tracked_asset_locks
         .get(&ctx.out_point)
         .unwrap();
@@ -253,7 +251,6 @@ async fn assert_downgraded_to_already_consumed(ctx: &InstantReconciliationContex
 
 #[tokio::test(start_paused = true)]
 async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
-    use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
@@ -278,8 +275,7 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
             0,
         );
         let mut wm = ctx.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&ctx.wallet_id)
-            .unwrap()
+        wm.info_mut(&ctx.wallet_id)
             .core_wallet
             .accounts
             .standard_bip44_accounts
@@ -294,7 +290,7 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))
         .await
         .expect_err("no ChainLock ever arrives: the promotion must fail");
-    std::assert_matches!(
+    assert_matches!(
             promotion_err,
             PlatformWalletError::FinalityTimeout(actual) if actual == ctx.out_point,
         "expected the promotion to time out waiting for a ChainLock, got {promotion_err:?}");
@@ -311,7 +307,7 @@ async fn already_consumed_reconciliation_downgrades_non_timeout_promotion_failur
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))
         .await
         .expect_err("record lookup failed: the promotion must fail");
-    std::assert_matches!(
+    assert_matches!(
         promotion_err,
         PlatformWalletError::AssetLockProofWait(_),
         "expected the non-timeout AssetLockProofWait fast-fail, got {promotion_err:?}"

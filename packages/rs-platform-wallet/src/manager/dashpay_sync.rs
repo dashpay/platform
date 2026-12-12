@@ -88,29 +88,16 @@ impl DashPaySyncManager {
     sync_api!();
 
     /// Stop the background sync loop. No-op if not running.
-    ///
-    /// **Cancel-only**: requests cancellation and returns immediately. A
-    /// pass already inside `sync_now` keeps running to completion,
-    /// including its per-wallet persister fan-out. For a real "nothing
-    /// is running and nothing more will be persisted" barrier — required
-    /// by manager shutdown so the host can free the persister context —
-    /// use [`quiesce`](Self::quiesce).
     pub fn stop(&self) {
         self.control.stop();
     }
 
-    /// [`quiesce_within`](Self::quiesce_within) that **keeps sync admission
-    /// shut** until the returned guard drops — the barrier a caller needs
-    /// when it mutates state a pass touches right after draining.
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
         self.control.drain(|| self.stop(), budget).await
     }
 
     /// Run one DashPay sync pass across every registered wallet.
-    ///
-    /// If a pass is already in flight, returns an empty summary and
-    /// skips — the caller can inspect [`is_syncing`] to distinguish.
     ///
     /// Iterates **every** wallet in the snapshot (token registry is not
     /// consulted), calling `dashpay_sync()` per wallet. Errors are
@@ -148,9 +135,6 @@ impl DashPaySyncManager {
         summary
     }
 
-    /// Run one wallet's comprehensive DashPay refresh. The orchestration lives
-    /// here in the sync coordinator; each step is an `IdentityWallet` domain
-    /// operation (each also has its own standalone on-demand FFI caller).
     async fn sync_wallet_dashpay(
         &self,
         wallet: &Arc<PlatformWallet>,

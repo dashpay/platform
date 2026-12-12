@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use grovedb_commitment_tree::SpendingKey;
 
 const TV_SK: [u8; 32] = [
@@ -47,8 +48,8 @@ fn key_pipeline_matches_official_orchard_test_vector() {
 fn from_seed_is_deterministic_and_domain_separated() {
     let seed = [0x42u8; 64];
 
-    let a = OrchardKeySet::from_seed(&seed, Network::Testnet, 0).unwrap();
-    let b = OrchardKeySet::from_seed(&seed, Network::Testnet, 0).unwrap();
+    let a = fixtures::orchard_keys(&seed, 0);
+    let b = fixtures::orchard_keys(&seed, 0);
     assert_eq!(
         a.default_address.to_raw_address_bytes(),
         b.default_address.to_raw_address_bytes()
@@ -72,7 +73,7 @@ fn from_seed_is_deterministic_and_domain_separated() {
         a.default_address.to_raw_address_bytes()
     );
 
-    let account1 = OrchardKeySet::from_seed(&seed, Network::Testnet, 1).unwrap();
+    let account1 = fixtures::orchard_keys(&seed, 1);
     assert_ne!(
         account1.default_address.to_raw_address_bytes(),
         a.default_address.to_raw_address_bytes()
@@ -85,7 +86,7 @@ fn from_seed_is_deterministic_and_domain_separated() {
 #[test]
 fn from_seed_known_answer_pin() {
     let seed = [0x42u8; 64];
-    let ks = OrchardKeySet::from_seed(&seed, Network::Testnet, 0).unwrap();
+    let ks = fixtures::orchard_keys(&seed, 0);
 
     let addr = ks.default_address.to_raw_address_bytes();
     let ivk = ks.incoming_viewing_key.to_bytes();
@@ -101,7 +102,7 @@ fn from_seed_known_answer_pin() {
 #[test]
 fn viewing_keys_round_trip_through_fvk_bytes() {
     let seed = [0x42u8; 64];
-    let ks = OrchardKeySet::from_seed(&seed, Network::Testnet, 0).unwrap();
+    let ks = fixtures::orchard_keys(&seed, 0);
     let original = ks.viewing_keys();
 
     let fvk_bytes = original.to_fvk_bytes();
@@ -130,9 +131,7 @@ fn viewing_keys_round_trip_through_fvk_bytes() {
 #[test]
 fn fresh_address_differs_per_call_and_never_equals_default() {
     let seed = [0x42u8; 64];
-    let views = OrchardKeySet::from_seed(&seed, Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&seed, 0).viewing_keys();
     let default_raw = views.default_address.to_raw_address_bytes();
 
     let a = views.fresh_address().unwrap().to_raw_address_bytes();
@@ -167,9 +166,7 @@ impl dpp::secp256k1::rand::TryRngCore for ScriptedRng {
 
 #[test]
 fn fresh_address_redraws_index_zero() {
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     let mut next = [0u8; 11];
     next[0] = 7;
     let mut rng = ScriptedRng(vec![[0u8; 11], next]);
@@ -187,9 +184,7 @@ fn fresh_address_redraws_index_zero() {
 
 #[test]
 fn should_redraw_a_fresh_index_in_the_contact_range() {
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     let mut first = [0u8; 11];
     first[10] = 0x80;
     let mut below = [0xFFu8; 11];
@@ -216,9 +211,7 @@ fn should_redraw_a_fresh_index_in_the_contact_range() {
 
 #[test]
 fn fresh_address_reports_a_randomness_failure() {
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     std::assert_matches!(
         views.fresh_address_from(&mut ScriptedRng(vec![])),
         Err(PlatformWalletError::ShieldedKeyDerivation(_))
@@ -231,12 +224,8 @@ fn fresh_address_reports_a_randomness_failure() {
 
 #[test]
 fn is_own_recipient_recognises_default_and_fresh_only() {
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
-    let foreign = OrchardKeySet::from_seed(&[0x24u8; 64], Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
+    let foreign = fixtures::orchard_keys(&[0x24u8; 64], 0).viewing_keys();
 
     assert!(views.is_own_recipient(&views.default_address.to_raw_address_bytes()));
     let fresh = views.fresh_address().unwrap();

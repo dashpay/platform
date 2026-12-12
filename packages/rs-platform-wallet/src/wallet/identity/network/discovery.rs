@@ -22,11 +22,6 @@ enum KeyHashSource<'a> {
     Master(&'a ExtendedPrivKey),
 }
 
-/// For each on-chain key of `identity`, decide its derivation breadcrumb:
-/// `Some((wallet_id, identity_index, key_id))` when `candidate_scalars`
-/// holds a scalar that reproduces the on-chain key — so the client can
-/// re-derive that key's private material from the wallet seed — else
-/// `None`, a watch-only key the wallet cannot sign with.
 fn breadcrumb_decisions(
     identity: &Identity,
     identity_index: u32,
@@ -83,12 +78,6 @@ fn breadcrumb_decisions(
 }
 
 /// Configuration knobs for [`IdentityWallet::discover`].
-///
-/// The defaults match `sync()`'s historical behavior: resume one past
-/// the wallet's highest already-registered identity index and stop
-/// after [`IDENTITY_GAP_LIMIT`] consecutive empty slots. Callers who
-/// want a full rescan pass `start_index: Some(0)`; callers who want a
-/// deeper gap tolerance bump `gap_limit`.
 #[derive(Debug, Clone, Copy)]
 pub struct IdentityDiscoveryOptions {
     /// Identity index to start scanning from. `None` means "resume one
@@ -139,7 +128,6 @@ impl IdentityWallet {
             .await
     }
 
-    /// [`Self::discover`], bounding the best-effort DPNS enrichment tail.
     pub(crate) async fn discover_until(
         &self,
         opts: IdentityDiscoveryOptions,
@@ -367,11 +355,9 @@ impl IdentityWallet {
                                     block_time,
                                     &self.persister,
                                 )
-                                .map_err(|e| {
-                                    PlatformWalletError::Persistence(format!(
-                                        "identity keys not persisted during discovery: {e}"
-                                    ))
-                                })?;
+                                .map_err(PlatformWalletError::persistence_failure(
+                                    "identity keys not persisted during discovery",
+                                ))?;
                         }
                         drop(wm_guard);
 
@@ -481,7 +467,6 @@ impl IdentityWallet {
         Ok(discovered)
     }
 
-    /// Record and persist what a gap-limit scan managed to probe.
     async fn publish_scan_verdict(
         &self,
         wallet_id: crate::wallet::platform_wallet::WalletId,
@@ -527,7 +512,6 @@ struct ScanTally {
     consecutive_misses: u32,
     /// Probes that never reached Platform.
     failed_probes: u32,
-    /// The indices behind [`Self::failed_probes`], ascending.
     failed_indices: Vec<u32>,
     /// Every index Platform answered with an identity — including ones the
     /// manager already tracked, which never reach the returned `discovered`
@@ -537,7 +521,6 @@ struct ScanTally {
     /// moment any later index fails.
     identities_seen: usize,
     last_probe_error: Option<dash_sdk::Error>,
-    /// The index a LOCAL fault stopped the scan at, if one did.
     aborted_at_index: Option<u32>,
 }
 

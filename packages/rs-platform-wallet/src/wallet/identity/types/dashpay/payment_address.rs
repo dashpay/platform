@@ -38,9 +38,6 @@ impl ProfilePaymentAddressKind {
 }
 
 /// Which payment addresses a profile write may set on the connected network.
-/// A field is missing when the network's DashPay contract has no such
-/// property yet (before protocol version 14), and the shielded address is also
-/// missing when this build has no shielded support.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProfilePaymentAddressSupport {
     /// `corePaymentAddress` can be set

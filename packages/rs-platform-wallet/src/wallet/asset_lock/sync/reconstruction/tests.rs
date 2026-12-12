@@ -1,3 +1,5 @@
+use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::mock_testnet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -154,8 +156,7 @@ async fn registration_lock_reconstructs_from_chainlocked_record() {
 
     let wm = wallet_manager.read().await;
     let lock = wm
-        .get_wallet_info(&wallet_id)
-        .unwrap()
+        .info(&wallet_id)
         .tracked_asset_locks
         .get(&out_point)
         .unwrap();
@@ -169,7 +170,7 @@ async fn live_tracked_lock_is_not_overwritten() {
     let out_point = OutPoint::new(tx.txid(), 0);
     {
         let mut wm = wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
@@ -197,8 +198,7 @@ async fn live_tracked_lock_is_not_overwritten() {
     assert!(Merge::is_empty(&cs));
     let wm = wallet_manager.read().await;
     assert_eq!(
-        wm.get_wallet_info(&wallet_id)
-            .unwrap()
+        wm.info(&wallet_id)
             .tracked_asset_locks
             .get(&out_point)
             .unwrap()
@@ -279,8 +279,7 @@ async fn finalized_record_enriches_unproven_tracked_entry() {
     }
     let wm = wallet_manager.read().await;
     let lock = wm
-        .get_wallet_info(&wallet_id)
-        .unwrap()
+        .info(&wallet_id)
         .tracked_asset_locks
         .get(&out_point)
         .unwrap();
@@ -349,7 +348,7 @@ async fn enrichment_leaves_built_and_consumed_entries_alone() {
         let out_point = OutPoint::new(tx.txid(), 0);
         {
             let mut wm = wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+            let info = wm.info_mut(&wallet_id);
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
@@ -378,8 +377,7 @@ async fn enrichment_leaves_built_and_consumed_entries_alone() {
         );
         let wm = wallet_manager.read().await;
         assert_eq!(
-            wm.get_wallet_info(&wallet_id)
-                .unwrap()
+            wm.info(&wallet_id)
                 .tracked_asset_locks
                 .get(&out_point)
                 .unwrap()
@@ -404,13 +402,7 @@ async fn candidate_prefilter_rejects_non_funding_and_non_asset_lock() {
     );
     assert!(!is_reconstruction_candidate(&standard));
 
-    let plain_tx = Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    };
+    let plain_tx = fixtures::transaction(2, vec![], vec![]);
     let plain = record_for(
         &plain_tx,
         AccountType::IdentityRegistration,
@@ -488,8 +480,7 @@ async fn recovered_lock_resumes_from_attached_proof() {
     }
     let wm = wallet_manager.read().await;
     assert_eq!(
-        wm.get_wallet_info(&wallet_id)
-            .unwrap()
+        wm.info(&wallet_id)
             .tracked_asset_locks
             .get(&out_point)
             .unwrap()
@@ -545,8 +536,7 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
     {
         let wm = wallet_manager.read().await;
         assert_eq!(
-            wm.get_wallet_info(&wallet_id)
-                .unwrap()
+            wm.info(&wallet_id)
                 .tracked_asset_locks
                 .get(&out_point)
                 .unwrap()
@@ -558,8 +548,7 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
     let _ = manager.consume_asset_lock(&out_point).await.unwrap();
     let wm = wallet_manager.read().await;
     assert_eq!(
-        wm.get_wallet_info(&wallet_id)
-            .unwrap()
+        wm.info(&wallet_id)
             .tracked_asset_locks
             .get(&out_point)
             .unwrap()

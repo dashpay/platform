@@ -1,5 +1,8 @@
 use super::*;
+use crate::test_support::fixtures;
+use dashcore::blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload;
 use dashcore::sml::masternode_list_entry::MasternodeNetInfo;
+use dashcore::transaction::TransactionPayload;
 
 #[test]
 fn provider_registration_payload_fields_extracted() {
@@ -45,13 +48,7 @@ fn provider_update_service_payload_fields_extracted() {
 
 #[test]
 fn non_provider_tx_has_no_provider_fields() {
-    let tx = dashcore::Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    };
+    let tx = fixtures::transaction(2, vec![], vec![]);
     let fields = provider_payload_fields(&tx);
     assert!(fields.service_address.is_none());
     assert!(fields.pro_tx_hash.is_none());
@@ -123,7 +120,6 @@ fn aggregate_groups_by_pro_tx_hash() {
 #[test]
 fn aggregate_revocation_marks_revoked() {
     use dashcore::blockdata::transaction::special_transaction::provider_update_revocation::ProviderUpdateRevocationPayload;
-    use dashcore::transaction::TransactionPayload;
 
     let reg = decode_tx(PROREG_HEX);
     let pro_tx_hash = reg.txid();
@@ -194,7 +190,6 @@ fn aggregate_status_follows_dml_membership() {
 #[test]
 fn aggregate_per_type_numbering() {
     use dashcore::blockdata::transaction::special_transaction::provider_registration::ProviderMasternodeType;
-    use dashcore::transaction::TransactionPayload;
 
     let regular = decode_tx(PROREG_HEX);
 
@@ -220,9 +215,6 @@ fn aggregate_per_type_numbering() {
 
 #[test]
 fn same_block_updates_resolve_by_position_not_txid() {
-    use dashcore::blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload;
-    use dashcore::transaction::TransactionPayload;
-
     let pro_tx_hash = decode_tx(PROREG_HEX).txid();
     let group_key = provider_hash_to_32(pro_tx_hash.as_ref());
 
@@ -278,9 +270,7 @@ fn same_block_updates_resolve_by_position_not_txid() {
 
 #[test]
 fn platform_http_port_follows_the_service_update() {
-    use dashcore::blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload;
     use dashcore::transaction::special_transaction::provider_registration::ProviderMasternodeType;
-    use dashcore::transaction::TransactionPayload;
 
     let mut reg = decode_tx(PROREG_HEX);
     if let Some(TransactionPayload::ProviderRegistrationPayloadType(p)) =
@@ -383,7 +373,6 @@ fn should_take_a_v3_registration_payout_from_its_payout_list() {
 #[test]
 fn should_follow_a_v3_payout_update() {
     use super::core_v24_vectors::*;
-    use dashcore::transaction::TransactionPayload;
 
     let update = decode(PRO_UP_REG_TX);
     let updated_payout = "yT7ShTqEqPBskpTAiHzWaAggFmD4j1MCT3";
@@ -468,7 +457,6 @@ fn should_take_a_v3_registration_platform_port_from_its_addresses() {
 #[test]
 fn should_take_no_platform_port_from_an_https_entry_elsewhere() {
     use super::core_v24_vectors::*;
-    use dashcore::transaction::TransactionPayload;
 
     let Some(TransactionPayload::ProviderUpdateServicePayloadType(update)) =
         decode(EVO_PRO_UP_SERV_TX).special_transaction_payload
@@ -509,7 +497,6 @@ fn should_take_no_platform_port_from_an_https_entry_elsewhere() {
 
 fn v3_service_address(core_p2p: Vec<NetInfoEntry>, https: Vec<NetInfoEntry>) -> MasternodeNetInfo {
     use super::core_v24_vectors::*;
-    use dashcore::transaction::TransactionPayload;
 
     let Some(TransactionPayload::ProviderUpdateServicePayloadType(update)) =
         decode(EVO_PRO_UP_SERV_TX).special_transaction_payload
@@ -603,7 +590,6 @@ fn should_skip_each_unusable_https_entry_before_a_matching_one() {
 
 #[test]
 fn should_bracket_a_native_ipv6_service_address() {
-    use dashcore::transaction::TransactionPayload;
     use std::net::{Ipv4Addr, SocketAddr};
 
     let native: SocketAddr = "[2001:db8::1]:20001".parse().unwrap();

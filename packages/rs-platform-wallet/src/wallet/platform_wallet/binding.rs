@@ -176,11 +176,9 @@ impl PlatformWallet {
                 shielded: Some(cs),
                 ..Default::default()
             })
-            .map_err(|e| {
-                PlatformWalletError::Persistence(format!(
-                    "failed to persist shielded viewing keys before bind: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::persistence_failure(
+                "failed to persist shielded viewing keys before bind",
+            ))?;
 
         self.install_shielded_views(account_views, coordinator, start, snapshot_generation)
             .await
@@ -189,16 +187,6 @@ impl PlatformWallet {
     /// Bind the shielded sub-wallet from viewing keys persisted by a
     /// prior seed-backed [`bind_shielded`](Self::bind_shielded),
     /// without touching the wallet seed.
-    ///
-    /// Reads the persister's start-state snapshot for this wallet's
-    /// per-account FVK rows and installs the reconstructed
-    /// viewing-grade material exactly like a seed bind. Returns
-    /// `Ok(false)` — with no state change — when the persister has no
-    /// viewing key for at least one entry of `accounts` (first bind
-    /// after create/import, or legacy persistence predating viewing-key
-    /// rows); the caller then falls back to the seed path. A persisted
-    /// row that fails to decode is an error, not a fallback — silent
-    /// re-resolution would mask persistence corruption.
     ///
     /// `accounts` are the ordinary accounts, as for
     /// [`bind_shielded`](Self::bind_shielded): the same identity accounts
@@ -573,9 +561,6 @@ impl PlatformWallet {
         Ok(())
     }
 
-    /// Mark this wallet as removed from the manager, so any handle that
-    /// outlives the removal can no longer bind shielded state onto the
-    /// coordinator.
     pub(crate) fn mark_shielded_detached(&self) {
         self.shielded()
             .detached
@@ -601,8 +586,7 @@ impl PlatformWallet {
 
     /// The ordinary (non-identity) ZIP-32 account indices bound on the
     /// shielded sub-wallet, in ascending order: the accounts a host passes
-    /// to bind this wallet again. Identity accounts are left out because a
-    /// bind adds them itself and refuses them from a host.
+    /// to bind this wallet again.
     ///
     /// They survive a Clear, which drops the coordinator's registration but
     /// not the keys this handle holds, so a host reads them here after a
@@ -651,9 +635,7 @@ impl PlatformWallet {
 
     /// Whether the raw `recipient` bytes are one of `account`'s own
     /// Orchard addresses, at any diversifier index — the same test the
-    /// scan classifies sends by. A malformed recipient is `Some(false)`.
-    /// `None` if the shielded sub-wallet hasn't been bound or `account`
-    /// isn't bound on it.
+    /// scan classifies sends by.
     pub async fn is_own_shielded_address(&self, account: u32, recipient: &[u8]) -> Option<bool> {
         let guard = self.shielded().keys.read().await;
         guard
@@ -674,13 +656,6 @@ impl PlatformWallet {
     }
 
     /// Per-account unspent shielded balance.
-    ///
-    /// Reads against the coordinator's shared store (one SQLite
-    /// handle per network); returns an empty map if shielded
-    /// support hasn't been configured or this wallet isn't
-    /// bound. Folds the network-wide
-    /// `sync::balances_across`
-    /// result down to this wallet's per-account slice.
     pub async fn shielded_balances(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -701,11 +676,6 @@ impl PlatformWallet {
             .collect())
     }
 
-    /// Transiently re-derive `account`'s full `OrchardKeySet` (ASK
-    /// included) from the caller-supplied wallet seed, for the
-    /// duration of one spend operation. The derived spend authority
-    /// is dropped when the returned value goes out of scope — no
-    /// `SpendAuthorizingKey` is ever resident on the wallet.
     pub(crate) async fn derive_spend_keyset(
         &self,
         seed: &[u8],

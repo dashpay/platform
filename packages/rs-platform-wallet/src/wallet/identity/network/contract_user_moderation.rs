@@ -157,7 +157,7 @@ pub struct DocumentTypeModerationOffer {
     pub restore: bool,
     /// The fields of the type only moderators write that this moderator may change
     /// (`moderatorAbilities.changeFields`, and for a seated team `changeDocumentFields` on the
-    /// type). Empty when it may change none.
+    /// type).
     pub changeable_fields: BTreeSet<String>,
     /// For a member of a seated team, the rule a proposed deletion of a settled document of
     /// the type must meet (`moderatorAbilities.deleteSettled`): how many members approve, the

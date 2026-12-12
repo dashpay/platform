@@ -31,9 +31,7 @@ pub struct FetchedIdentityPublicKeys {
 impl FetchedIdentityPublicKeys {
     /// Whether `key` has expired at [`Self::block_time_ms`], by dpp's own
     /// rule ([`IdentityPublicKeyGettersV1::is_expired_at`], the expiry
-    /// instant included). `true` means the key can no longer sign; `false`
-    /// does not mean it still can, since Platform's time is at least the
-    /// proof's.
+    /// instant included).
     pub fn is_expired_at_proof_time(&self, key: &IdentityPublicKey) -> bool {
         key.is_expired_at(self.block_time_ms)
     }

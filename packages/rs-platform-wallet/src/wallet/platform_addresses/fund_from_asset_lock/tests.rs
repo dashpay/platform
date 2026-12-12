@@ -4,6 +4,8 @@ use dash_sdk::query_types::AddressInfo;
 use dashcore::OutPoint;
 use dpp::version::LATEST_PLATFORM_VERSION;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
+use std::assert_matches;
 use std::sync::Mutex;
 
 #[derive(Debug)]
@@ -163,7 +165,7 @@ fn external_rejects_external_remainder() {
     )
     .expect_err("an unowned remainder must be rejected");
     let msg = format!("{err}");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::AddressNotFound(_),
         "expected AddressNotFound, got: {msg}"
@@ -381,7 +383,7 @@ fn fresh_asset_lock_floor_accepts_exact_minimum() {
         enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
             .expect("DPP rejects only amounts below the admission floor");
 
-    std::assert_matches!(
+    assert_matches!(
         funding,
         AssetLockFunding::FromWalletBalance {
             amount_duffs,
@@ -391,8 +393,6 @@ fn fresh_asset_lock_floor_accepts_exact_minimum() {
 
 #[test]
 fn address_funding_floor_is_installed_for_fresh_drain_builds() {
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
-
     let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION);
     let funding = AssetLockFunding::DrainAccountBalance {
         account: AssetLockFundingAccount::Bip44 { account_index: 0 },
@@ -413,8 +413,6 @@ fn address_funding_floor_is_installed_for_fresh_drain_builds() {
 
 #[test]
 fn address_funding_floor_preserves_higher_fresh_drain_floor() {
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
-
     let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION);
     let higher_floor = required + 1;
     let funding = AssetLockFunding::DrainAccountBalance {
@@ -445,7 +443,7 @@ fn address_funding_floor_does_not_block_existing_asset_lock_resume() {
         enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
             .expect("existing locks are resumed rather than pre-sized");
 
-    std::assert_matches!(
+    assert_matches!(
         funding,
         AssetLockFunding::FromExistingAssetLock {
             out_point,

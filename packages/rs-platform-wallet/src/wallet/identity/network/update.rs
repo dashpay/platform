@@ -26,34 +26,6 @@ use super::*;
 
 impl IdentityWallet {
     /// Update an identity using an externally-supplied signer.
-    ///
-    /// The identity is still looked up from the in-process
-    /// `IdentityManager` so we can pick the MASTER auth key the
-    /// identity-update state transition requires (DPP gates this on
-    /// MASTER specifically — HIGH/CRITICAL aren't accepted).
-    ///
-    /// NOTE: callers that ADD keys via `add_public_keys` are
-    /// responsible for pre-persisting the new keys' private material
-    /// to whatever store the supplied signer reads from (iOS Keychain
-    /// in the typical case). The signer here only signs the update
-    /// transition itself; it does not derive the new keys.
-    ///
-    /// CACHE: after a successful broadcast the in-process
-    /// `IdentityManager` takes the update locally (see
-    /// `apply_landed_update`): the cached revision moves to the
-    /// transition's and the added and disabled keys are applied, so a
-    /// follow-up update needs no refresh in between. A cache already
-    /// refreshed to the transition or past it holds the update as Platform
-    /// has it and keeps it. A refresh that fetched the identity before the
-    /// update landed and finishes after this step does not take the cache
-    /// back: a fetched identity at a lower revision than the cache's keeps
-    /// the cache's revision, key set and every disable (see
-    /// `ManagedIdentity::take_fetched_identity`). When Drive refuses the
-    /// update for its revision and holds a lower one than the cache, the
-    /// cache takes Drive's (see `take_rejected_revision`), so the next
-    /// update carries the right one. When the call fails after the
-    /// broadcast (the proof wait timed out, say), the update may have
-    /// landed without this step: refresh before the next update.
     pub async fn update_identity_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -129,12 +101,9 @@ impl IdentityWallet {
             None,
         )
         .await
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to create identity update transition: {}",
-                e
-            ))
-        })?;
+        .map_err(PlatformWalletError::identity_failure(
+            "Failed to create identity update transition",
+        ))?;
 
         if let Err(e) = state_transition
             .broadcast_and_wait::<StateTransitionProofResult>(&self.core.sdk, settings)
@@ -161,8 +130,6 @@ impl IdentityWallet {
         .await
     }
 
-    /// Post-broadcast local apply of an update Drive accepted at
-    /// `transition_revision`.
     async fn apply_landed_update(
         &self,
         identity_id: &Identifier,
@@ -249,7 +216,6 @@ impl IdentityWallet {
             .map_err(landed_but_not_stored)
     }
 
-    /// Take Drive's revision from an update it refused for its revision.
     async fn take_rejected_revision(
         &self,
         identity_id: &Identifier,
@@ -285,24 +251,6 @@ impl IdentityWallet {
     }
 
     /// Update an identity using an externally-provided identity and signer.
-    ///
-    /// Unlike [`Self::update_identity_with_external_signer`], this method does
-    /// **not** look up the identity in the internal `IdentityManager`. The
-    /// caller supplies the `Identity`, master key ID, and a `Signer` directly.
-    ///
-    /// Keys in `add_public_keys` may be `IdentityPublicKey::V1` carrying a
-    /// `total_budget` and/or `expires_at` (protocol version 14). The
-    /// transition builder turns each key into the matching
-    /// `IdentityPublicKeyInCreation` version, so a V1 key is registered
-    /// with its limits inside the signed bytes and a V0 key is registered
-    /// exactly as before. The consensus rules on limits (AUTHENTICATION
-    /// purpose and a level below MASTER, non-zero budget, expiry in the
-    /// future) are not re-checked here: Platform validates them and the
-    /// caller receives the chain's error. See
-    /// `docs/protocol/authentication-key-limits.md`.
-    ///
-    /// Returns the [`StateTransitionProofResult`] from the broadcast so callers
-    /// can inspect proof-verified outcomes (e.g. updated keys, balance).
     pub async fn update_identity_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity: &Identity,

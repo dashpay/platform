@@ -50,7 +50,7 @@ impl<B: TransactionBroadcaster + ?Sized> PreparedDashPayPayment<B> {
 
     /// The exact network fee of the signed transaction, in duffs —
     /// Σ(selected inputs) − Σ(outputs), a dropped sub-dust change remainder
-    /// included. The broadcast cannot change it.
+    /// included.
     pub fn fee_duffs(&self) -> u64 {
         self.signed.fee()
     }
@@ -183,13 +183,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 
     /// Broadcast a prepared contact payment and record it on the sender.
-    ///
-    /// Returns the txid, the payment's [`PaymentEntry`] and the fee — the same
-    /// fee [`PreparedDashPayPayment::fee_duffs`] showed. Once the broadcast
-    /// succeeded the call succeeds even if the entry could not be recorded on
-    /// the sender (that failure is logged): the entry is then not in the
-    /// wallet's payment map until the reconstruction from transaction history
-    /// rebuilds it, without the memo.
     ///
     /// Takes the funding generation's lifecycle gate itself: a caller must
     /// not hold it, since a teardown queued between the two reads would wait

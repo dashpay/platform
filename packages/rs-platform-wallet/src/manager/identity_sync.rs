@@ -73,62 +73,28 @@ use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
 use crate::wallet::platform_wallet::WalletId;
 
 /// Default cadence for the identity-token sync loop.
-///
-/// Token state moves more slowly than UTXO balance — picking 60s here
-/// keeps the loop quiet on idle wallets while still catching transfers
-/// inside a minute. Tunable at runtime via
-/// [`IdentitySyncManager::set_interval`]; this value is just the
-/// startup default.
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 60;
 
 /// Maximum number of token ids fetched in a single
 /// `IdentityTokenBalancesQuery`.
-///
-/// Platform tolerates larger batches but DAPI rate-limits and proof
-/// sizes start to bite past ~100 entries. Keeping this conservative
-/// also keeps each round-trip's wall time bounded so the sequential
-/// pass doesn't stall behind one slow request.
 pub const MAX_TOKENS_PER_BALANCE_BATCH: usize = 100;
 
 /// One row of the per-identity token cache held by
 /// [`IdentitySyncManager`].
-///
-/// Carries the canonical balance for a `(identity_id, token_id)` pair
-/// plus the contract context needed to drive token state transitions
-/// originating from this identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdentityTokenSyncInfo {
     /// The token id this row tracks.
     pub token_id: Identifier,
-    /// Data contract that owns this token. Multiple tokens issued
-    /// from the same data contract share a single per-identity nonce
-    /// — see [`Self::identity_contract_nonce`].
-    ///
-    /// Currently a placeholder (`Identifier::default()`) until token →
-    /// contract resolution lands. The watch registry is keyed by
-    /// token id only, and resolving the contract id requires a per-
-    /// token data-contract fetch — deferred until the registry
-    /// carries the field directly. The cache shape includes it now
-    /// so consumers don't have to re-plumb later.
+    /// Data contract that owns this token.
     pub contract_id: Identifier,
     /// Latest balance reported by Platform.
     pub balance: TokenAmount,
     /// `IdentityContractNonce` this identity would use for the next
-    /// state transition against `contract_id`. Same value across
-    /// every row in the cache that shares an `(identity_id,
-    /// contract_id)`. Replicated onto each token row so the FFI
-    /// mirror can stay a flat array.
-    ///
-    /// `0` means "not fetched yet" until contract id resolution is
-    /// wired up.
+    /// state transition against `contract_id`.
     pub identity_contract_nonce: u64,
 }
 
 /// Per-identity token sync state held by [`IdentitySyncManager`].
-///
-/// Identity-scoped, not wallet-scoped — the manager has no wallet
-/// linkage of its own; per-wallet aggregation, if needed, lives a
-/// layer above.
 #[derive(Debug, Clone)]
 pub struct IdentityTokenSyncState {
     /// The identity these token rows belong to.
@@ -141,10 +107,6 @@ pub struct IdentityTokenSyncState {
 }
 
 /// Periodic per-identity token state sync coordinator.
-///
-/// `sync_now` is re-entrant-safe: if a pass is already running,
-/// calling `sync_now` again returns immediately without doing any
-/// work (the caller can check `is_syncing()` to distinguish).
 pub struct IdentitySyncManager<P>
 where
     P: PlatformWalletPersistence + 'static,
@@ -182,14 +144,6 @@ where
     }
 
     /// Add or replace the registry row for `identity_id`.
-    ///
-    /// Idempotent — calling with the same identity overwrites the
-    /// existing row and resets `last_sync_unix` to `0`. Each distinct
-    /// token in `token_ids` (a repeated id is watched once) becomes a
-    /// watched row with `balance = 0`,
-    /// `contract_id = Identifier::default()`,
-    /// `identity_contract_nonce = 0`. The next sync pass populates
-    /// real values.
     pub async fn register_identity<I>(&self, identity_id: Identifier, token_ids: I)
     where
         I: IntoIterator<Item = Identifier>,
@@ -295,10 +249,7 @@ where
         state.get(identity_id).cloned()
     }
 
-    /// Snapshot the entire per-identity cache. Cheap clone of a
-    /// `BTreeMap<Identifier, IdentityTokenSyncState>` — every value
-    /// itself owns a `Vec<IdentityTokenSyncInfo>`, so the clone is
-    /// O(total tokens). Used by the FFI snapshot path.
+    /// Snapshot the entire per-identity cache.
     pub async fn all_state(&self) -> BTreeMap<Identifier, IdentityTokenSyncState> {
         let state = self.state.read().await;
         state.clone()
@@ -314,20 +265,10 @@ where
     }
 
     /// Stop the background sync loop. No-op if not running.
-    ///
-    /// **Cancel-only**: requests cancellation and returns immediately. A
-    /// pass already inside `sync_now` keeps running to completion,
-    /// including its `persister.store(...)` fan-out. For a real "nothing
-    /// is running and nothing more will be persisted" barrier — required
-    /// by manager shutdown so the host can free the persister context —
-    /// use [`quiesce`](Self::quiesce).
     pub fn stop(&self) {
         self.control.stop();
     }
 
-    /// [`quiesce_within`](Self::quiesce_within) that **keeps sync admission
-    /// shut** until the returned guard drops — the barrier a caller needs
-    /// when it mutates state a pass touches right after draining.
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
         // One deadline for both waits: a store stalled inside the persister

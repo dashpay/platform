@@ -1,8 +1,10 @@
 use super::*;
+use crate::test_support::fixtures;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
+use dpp::util::hash::ripemd160_sha256;
 use std::collections::BTreeMap;
 
 fn make_key(id: u32, key_type: KeyType, purpose: Purpose) -> IdentityPublicKey {
@@ -23,12 +25,7 @@ fn make_identity(keys: Vec<IdentityPublicKey>) -> Identity {
     for k in keys {
         key_map.insert(k.id(), k);
     }
-    Identity::V0(IdentityV0 {
-        id: Identifier::from([0xAA; 32]),
-        public_keys: key_map,
-        balance: 0,
-        revision: 0,
-    })
+    fixtures::identity(Identifier::from([0xAA; 32]), key_map)
 }
 
 #[test]
@@ -377,7 +374,6 @@ fn rejects_wrong_33_byte_pubkey() {
 
 #[test]
 fn binds_matching_20_byte_hash() {
-    use dpp::util::hash::ripemd160_sha256;
     let (_scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
     let hash = ripemd160_sha256(&pubkey);
     assert!(pubkey_binds_expected_key_data(&pubkey, &hash));
@@ -385,7 +381,6 @@ fn binds_matching_20_byte_hash() {
 
 #[test]
 fn rejects_wrong_20_byte_hash() {
-    use dpp::util::hash::ripemd160_sha256;
     let (_scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
     let wrong = ripemd160_sha256(&[0x03u8; 33]);
     assert!(!pubkey_binds_expected_key_data(&pubkey, &wrong));
@@ -402,7 +397,6 @@ fn malformed_expected_length_fails_closed() {
 #[test]
 fn binding_matches_validate_private_key_bytes_for_both_ecdsa_types() {
     use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
-    use dpp::util::hash::ripemd160_sha256;
 
     let network = dashcore::Network::Testnet;
     let (scalar, pubkey) = fixed_scalar_and_compressed_pubkey();

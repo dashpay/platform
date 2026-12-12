@@ -62,14 +62,6 @@ pub enum ContestWinner {
 
 impl IdentityWallet {
     /// Register a DPNS name using an externally-provided identity and signer.
-    ///
-    /// Unlike
-    /// [`register_name_with_external_signer`](Self::register_name_with_external_signer),
-    /// this method does **not** look up the identity in the internal
-    /// `IdentityManager`. The caller supplies the `Identity`, the
-    /// signing key, and a `Signer` directly.
-    ///
-    /// Returns the full domain name (e.g. "alice.dash").
     pub async fn register_name_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity: Identity,
@@ -263,8 +255,6 @@ impl IdentityWallet {
     /// and reconcile the local
     /// [`ManagedIdentity.dpns_names`](crate::wallet::identity::ManagedIdentity)
     /// cache with them.
-    ///
-    /// Returns the number of newly-added labels.
     pub async fn sync_dpns_names(
         &self,
         identity_id: &Identifier,
@@ -301,8 +291,6 @@ impl IdentityWallet {
     /// and replace the local
     /// [`ManagedIdentity.contested_dpns_names`](crate::wallet::identity::ManagedIdentity)
     /// list wholesale with the canonical set.
-    ///
-    /// Returns the canonical contested-name labels.
     pub async fn sync_contested_dpns_names(
         &self,
         identity_id: &Identifier,
@@ -333,15 +321,6 @@ impl IdentityWallet {
 
     /// Fetch the current vote state for a contested DPNS label the
     /// identity is contending for.
-    ///
-    /// Goes via
-    /// `Sdk::get_non_resolved_dpns_contests_for_identity` under the
-    /// hood so the returned snapshot includes the contest's
-    /// `end_time` alongside the contender list + vote tallies +
-    /// winner (if any). Returns `None` when `identity_id` isn't a
-    /// contender for `label` — either because the contest doesn't
-    /// exist, the identity isn't contending, or the contest already
-    /// resolved and the identity filter dropped it.
     pub async fn contest_vote_state(
         &self,
         identity_id: &Identifier,

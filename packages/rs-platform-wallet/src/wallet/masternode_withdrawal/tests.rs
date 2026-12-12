@@ -10,6 +10,7 @@ use dpp::consensus::ConsensusError;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{PartialIdentity, Purpose, SecurityLevel};
 use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+use std::assert_matches;
 use std::cell::Cell;
 use std::str::FromStr;
 
@@ -129,7 +130,7 @@ async fn should_report_a_masternode_withdrawal_failed_only_when_nothing_was_sent
         },
     )
     .await;
-    std::assert_matches!(settled, Err(PlatformWalletError::InvalidIdentityData(_)));
+    assert_matches!(settled, Err(PlatformWalletError::InvalidIdentityData(_)));
     assert!(!waited.get());
 }
 
@@ -146,7 +147,7 @@ async fn should_return_a_masternode_withdrawal_s_proved_balance() {
             || std::future::ready(Ok(proved_balance(Some(7)))),
         )
         .await;
-        std::assert_matches!(settled, Ok(7));
+        assert_matches!(settled, Ok(7));
     }
     let settled = settle_masternode_withdrawal(
         Identifier::from(WITHDRAWN_FROM),
@@ -185,7 +186,7 @@ async fn should_report_a_masternode_withdrawal_unconfirmed_when_its_node_refuses
         WITHDRAWN,
     )
     .await;
-    std::assert_matches!(never_sent, Err(PlatformWalletError::InvalidIdentityData(_)));
+    assert_matches!(never_sent, Err(PlatformWalletError::InvalidIdentityData(_)));
 }
 
 /// Test signer: one fixed secp256k1 key regardless of path.

@@ -30,9 +30,6 @@ use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::PlatformWallet;
 use crate::PlatformWalletError;
 
-/// On-wire Orchard action count for a `ShieldFromAssetLock` bundle with
-/// `dummy_outputs` anonymity-set fillers appended after the single real
-/// output.
 pub(crate) fn shield_from_asset_lock_num_actions(dummy_outputs: usize) -> usize {
     (1 + dummy_outputs).max(2)
 }
@@ -563,8 +560,6 @@ impl PlatformWallet {
         })
     }
 
-    /// Record a confirmed `ShieldFromAssetLock` (Type 18) activity entry
-    /// over the landed bundle's `actions`.
     #[cfg(feature = "shielded")]
     pub(super) async fn record_shield_from_asset_lock_activity(
         &self,
@@ -667,8 +662,6 @@ struct LandedShield {
     fully_consumed: bool,
 }
 
-/// Whether a landed Type 18's verified proof result attests that its asset
-/// lock was consumed **in full**.
 fn proof_attests_full_consumption(result: &StateTransitionProofResult) -> bool {
     matches!(
         result,

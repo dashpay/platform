@@ -1,3 +1,7 @@
+use crate::test_support::fixtures;
+use dashcore::sml::quorum_validation_error::QuorumValidationError;
+use std::assert_matches;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -76,7 +80,7 @@ async fn should_refuse_a_start_while_a_stop_is_joining_the_run_loop() {
 
     let result = runtime.start(ClientConfig::testnet()).await;
 
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::SpvError(_)),
         "a start during a stop must fail, got {result:?}"
@@ -160,7 +164,7 @@ async fn should_retain_client_after_successful_startup() {
     let (runtime, _storage) = offline_runtime().await;
     runtime.finish_startup(Ok(())).await.unwrap();
     *runtime.task.lock().unwrap() = Some(tokio::spawn(async {}));
-    std::assert_matches!(
+    assert_matches!(
         runtime.start(ClientConfig::testnet()).await,
         Err(PlatformWalletError::SpvAlreadyRunning)
     );
@@ -169,7 +173,7 @@ async fn should_retain_client_after_successful_startup() {
     let broadcast = runtime
         .broadcast_transaction_and_wait(&dummy_tx(), None)
         .await;
-    std::assert_matches!(broadcast, Err(BroadcastError::Rejected { reason }) if reason.contains("no connected peers"));
+    assert_matches!(broadcast, Err(BroadcastError::Rejected { reason }) if reason.contains("no connected peers"));
     runtime.stop().await.unwrap();
     assert!(retained);
     assert!(progress.is_some());
@@ -249,8 +253,6 @@ async fn hold_quorum(
     runtime: &SpvRuntime,
     status: dashcore::sml::llmq_entry_verification::LLMQEntryVerificationStatus,
 ) {
-    use std::collections::BTreeMap;
-
     use dashcore::bls_sig_utils::{BLSPublicKey, BLSSignature};
     use dashcore::hash_types::QuorumVVecHash;
     use dashcore::sml::llmq_type::LLMQType;
@@ -303,7 +305,6 @@ async fn should_return_the_quorum_status_with_its_key() {
     use dashcore::sml::llmq_entry_verification::{
         LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
     };
-    use dashcore::sml::quorum_validation_error::QuorumValidationError;
 
     let (runtime, _storage) = offline_runtime().await;
     for status in [
@@ -343,7 +344,6 @@ async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
     use dashcore::sml::llmq_entry_verification::{
         LLMQEntryVerificationSkipStatus, LLMQEntryVerificationStatus,
     };
-    use dashcore::sml::quorum_validation_error::QuorumValidationError;
 
     let (runtime, _storage) = offline_runtime().await;
     for status in [
@@ -384,7 +384,7 @@ async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
     let missing = runtime
         .get_quorum_public_key(6, unknown_hash, QUORUM_FIXTURE_HEIGHT)
         .await;
-    std::assert_matches!(
+    assert_matches!(
         missing,
         Err(PlatformWalletError::SpvError(_)),
         "a quorum dash-spv does not hold is not found, got {missing:?}"
@@ -398,7 +398,7 @@ async fn should_reject_an_unverified_quorum_key_for_proof_verification() {
     let invalid = runtime
         .get_quorum_public_key(6, QUORUM_FIXTURE_PLATFORM_HASH, QUORUM_FIXTURE_HEIGHT)
         .await;
-    std::assert_matches!(
+    assert_matches!(
         invalid,
         Err(PlatformWalletError::SpvError(_)),
         "an Invalid quorum is not found, got {invalid:?}"
@@ -420,7 +420,7 @@ async fn should_reject_a_quorum_type_above_one_byte() {
                 QUORUM_FIXTURE_HEIGHT,
             )
             .await;
-        std::assert_matches!(
+        assert_matches!(
             with_status,
             Err(PlatformWalletError::InvalidParameter(_)),
             "quorum type {quorum_type} must be rejected, got {with_status:?}"
@@ -433,7 +433,7 @@ async fn should_reject_a_quorum_type_above_one_byte() {
                 QUORUM_FIXTURE_HEIGHT,
             )
             .await;
-        std::assert_matches!(
+        assert_matches!(
             verified,
             Err(PlatformWalletError::InvalidParameter(_)),
             "quorum type {quorum_type} must be rejected, got {verified:?}"
@@ -534,13 +534,13 @@ async fn should_refuse_to_start_a_client_for_another_network_than_its_wallets() 
         .with_restrict_to_configured_peers(true);
 
     let refused = runtime.start(mainnet.clone()).await;
-    std::assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
+    assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
     let refused = runtime
         .start_and_spawn(mainnet, || {
             panic!("publish must not run for a client that was never built")
         })
         .await;
-    std::assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
+    assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
 
     assert!(!runtime.is_started());
     assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 0);
@@ -559,13 +559,13 @@ async fn should_refuse_a_restricted_start_whose_peers_all_have_port_zero() {
     ];
 
     let refused = runtime.start(config.clone()).await;
-    std::assert_matches!(&refused, Err(PlatformWalletError::InvalidParameter(m)) if m.contains("port 0"));
+    assert_matches!(&refused, Err(PlatformWalletError::InvalidParameter(m)) if m.contains("port 0"));
     let refused = runtime
         .start_and_spawn(config.clone(), || {
             panic!("publish must not run for a client that was never built")
         })
         .await;
-    std::assert_matches!(&refused, Err(PlatformWalletError::InvalidParameter(m)) if m.contains("port 0"));
+    assert_matches!(&refused, Err(PlatformWalletError::InvalidParameter(m)) if m.contains("port 0"));
     assert!(!runtime.is_started());
     assert_eq!(std::fs::read_dir(storage.path()).unwrap().count(), 0);
 
@@ -587,7 +587,7 @@ async fn should_refuse_a_start_on_a_running_client_before_reading_the_wallet_man
     )
     .await;
     drop(held);
-    std::assert_matches!(refused, Ok(Err(PlatformWalletError::SpvAlreadyRunning)));
+    assert_matches!(refused, Ok(Err(PlatformWalletError::SpvAlreadyRunning)));
     runtime.stop().await.unwrap();
 }
 
@@ -1011,13 +1011,7 @@ async fn should_keep_lifecycle_usable_after_the_task_mutex_is_poisoned() {
 }
 
 fn dummy_tx() -> dashcore::Transaction {
-    dashcore::Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    }
+    fixtures::transaction(2, vec![], vec![])
 }
 
 #[tokio::test]
@@ -1030,7 +1024,7 @@ async fn broadcast_and_wait_on_unstarted_client_is_never_sent() {
     let result = runtime
         .broadcast_transaction_and_wait(&dummy_tx(), None)
         .await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(BroadcastError::Rejected { .. }),
         "unstarted client must classify never-sent on the acceptance path, got {result:?}"
@@ -1040,7 +1034,7 @@ async fn broadcast_and_wait_on_unstarted_client_is_never_sent() {
 #[test]
 fn not_connected_classifies_never_sent_on_acceptance_path() {
     let result = classify_spv_send_error(SpvError::Network(NetworkError::NotConnected));
-    std::assert_matches!(
+    assert_matches!(
         result,
         BroadcastError::Rejected { .. },
         "NotConnected must classify never-sent on the acceptance path, got {result:?}"
@@ -1215,7 +1209,7 @@ fn other_acceptance_path_errors_classify_maybe_sent() {
         SpvError::Config("bad config".to_string()),
     ] {
         let result = classify_spv_send_error(error);
-        std::assert_matches!(
+        assert_matches!(
             result,
             BroadcastError::MaybeSent { .. },
             "non-NotConnected errors must stay MaybeSent, got {result:?}"
@@ -1226,7 +1220,6 @@ fn other_acceptance_path_errors_classify_maybe_sent() {
 #[test]
 fn quorum_hash_reversed_to_internal_order_before_lookup() {
     use dashcore::QuorumHash;
-    use std::collections::BTreeMap;
 
     let display_bytes: [u8; 32] = std::array::from_fn(|i| (i as u8) + 1);
     let mut internal_bytes = display_bytes;

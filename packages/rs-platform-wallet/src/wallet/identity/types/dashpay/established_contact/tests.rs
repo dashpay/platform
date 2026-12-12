@@ -1,9 +1,10 @@
 use super::*;
+use crate::test_support::fixtures::identifier;
 
 fn create_test_outgoing_request() -> ContactRequest {
     ContactRequest::new(
-        Identifier::from([1u8; 32]), // sender (us)
-        Identifier::from([2u8; 32]), // recipient (them)
+        identifier(1u8), // sender (us)
+        identifier(2u8), // recipient (them)
         0,
         0,
         0,
@@ -15,8 +16,8 @@ fn create_test_outgoing_request() -> ContactRequest {
 
 fn create_test_incoming_request() -> ContactRequest {
     ContactRequest::new(
-        Identifier::from([2u8; 32]), // sender (them)
-        Identifier::from([1u8; 32]), // recipient (us)
+        identifier(2u8), // sender (them)
+        identifier(1u8), // recipient (us)
         0,
         0,
         0,
@@ -29,12 +30,12 @@ fn create_test_incoming_request() -> ContactRequest {
 #[test]
 fn test_established_contact_creation() {
     let contact = EstablishedContact::new(
-        Identifier::from([2u8; 32]),
+        identifier(2u8),
         create_test_outgoing_request(),
         create_test_incoming_request(),
     );
 
-    assert_eq!(contact.contact_identity_id, Identifier::from([2u8; 32]));
+    assert_eq!(contact.contact_identity_id, identifier(2u8));
     assert_eq!(contact.alias, None);
     assert_eq!(contact.note, None);
     assert_eq!(contact.is_hidden, false);
@@ -45,7 +46,7 @@ fn test_established_contact_creation() {
 #[test]
 fn test_reestablish_preserves_user_metadata() {
     let mut existing = EstablishedContact::new(
-        Identifier::from([2u8; 32]),
+        identifier(2u8),
         create_test_outgoing_request(),
         create_test_incoming_request(),
     );
@@ -80,7 +81,7 @@ fn test_reestablish_preserves_user_metadata() {
 #[test]
 fn test_alias_management() {
     let mut contact = EstablishedContact::new(
-        Identifier::from([2u8; 32]),
+        identifier(2u8),
         create_test_outgoing_request(),
         create_test_incoming_request(),
     );
@@ -95,7 +96,7 @@ fn test_alias_management() {
 #[test]
 fn test_note_management() {
     let mut contact = EstablishedContact::new(
-        Identifier::from([2u8; 32]),
+        identifier(2u8),
         create_test_outgoing_request(),
         create_test_incoming_request(),
     );
@@ -110,7 +111,7 @@ fn test_note_management() {
 #[test]
 fn test_hide_unhide() {
     let mut contact = EstablishedContact::new(
-        Identifier::from([2u8; 32]),
+        identifier(2u8),
         create_test_outgoing_request(),
         create_test_incoming_request(),
     );
@@ -127,7 +128,7 @@ fn test_hide_unhide() {
 #[test]
 fn test_accepted_accounts() {
     let mut contact = EstablishedContact::new(
-        Identifier::from([2u8; 32]),
+        identifier(2u8),
         create_test_outgoing_request(),
         create_test_incoming_request(),
     );

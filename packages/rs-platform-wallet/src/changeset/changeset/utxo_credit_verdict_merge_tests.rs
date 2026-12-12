@@ -1,4 +1,6 @@
 use super::*;
+use crate::test_support::fixtures;
+use key_wallet::managed_account::transaction_record::OutputRole;
 
 fn outpoint(byte: u8) -> OutPoint {
     OutPoint {
@@ -57,13 +59,7 @@ fn slice_for(
     )],
 ) -> TransactionRecord {
     use key_wallet::managed_account::transaction_record::OutputDetail;
-    let tx = Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    };
+    let tx = fixtures::transaction(2, vec![], vec![]);
     let mut record = TransactionRecord::new(
         tx,
         account_type,
@@ -94,7 +90,6 @@ fn bip44() -> key_wallet::account::AccountType {
 }
 
 fn record_for(txid_byte: u8) -> TransactionRecord {
-    use key_wallet::managed_account::transaction_record::OutputRole;
     slice_for(txid_byte, bip44(), &[(0, OutputRole::Received)])
 }
 
@@ -123,7 +118,6 @@ fn merge_drops_older_verdicts_of_records_the_newer_changeset_reprojects() {
 
 #[test]
 fn merge_keeps_an_older_verdict_for_a_sibling_slice_the_newer_changeset_did_not_walk() {
-    use key_wallet::managed_account::transaction_record::OutputRole;
     let coinjoin = key_wallet::account::AccountType::CoinJoin { index: 0 };
     let mut older = CoreChangeSet::default();
     older

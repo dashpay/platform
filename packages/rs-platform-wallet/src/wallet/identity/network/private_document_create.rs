@@ -32,8 +32,7 @@ use crate::error::PlatformWalletError;
 
 /// The Orchard actions the fee of a private document create is previewed at
 /// ([`private_document_create_fee`]): a spend of one or two notes with its
-/// change, the fewest a spend reserves its fee at. A spend of more notes
-/// takes one action each, and a higher fee.
+/// change, the fewest a spend reserves its fee at.
 pub const PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS: usize = 2;
 
 /// An entry of a private document type to create: what it holds, for which
@@ -125,8 +124,7 @@ fn recipient_key_choices(identity: &Identity) -> Vec<PrivateDocumentRecipientKey
 /// `document_type_name` of `data_contract_id`, as the network proves the
 /// contract now, reserves from the notes when it spends one or two of them
 /// ([`PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS`]), at the protocol version
-/// the SDK runs: what the spend pays at least. See
-/// [`private_document_create_fee_for`].
+/// the SDK runs: what the spend pays at least.
 pub async fn private_document_create_fee(
     sdk: &Sdk,
     data_contract_id: Identifier,
@@ -140,9 +138,6 @@ pub async fn private_document_create_fee(
 }
 
 /// [`private_document_create_fee`] for `contract`, at `platform_version`.
-/// Refuses a type that is not private, and an entry count of 0 or above what
-/// one transition appends (`max_private_document_entries_per_transition`),
-/// with [`PlatformWalletError::InvalidParameter`].
 pub fn private_document_create_fee_for(
     contract: &DataContract,
     document_type_name: &str,
@@ -322,11 +317,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
         let mut esk_seed = Zeroizing::new([0u8; 32]);
         StdRng::try_from_os_rng()
-            .map_err(|error| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "the OS RNG failed while sealing a private document entry: {error}"
-                ))
-            })?
+            .map_err(PlatformWalletError::identity_failure(
+                "the OS RNG failed while sealing a private document entry",
+            ))?
             .fill_bytes(&mut *esk_seed);
         let entry = crypto
             .seal_private_document_entry(

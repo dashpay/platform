@@ -353,8 +353,7 @@ fn carries_signature(transition: &StateTransition) -> bool {
 }
 
 /// Total bytes of `details` one summary may render: 64 times the largest transition the decoder
-/// accepts. Compact `Debug` of the densest values measured (a minimal token configuration) is
-/// about 42 times its encoding, so a valid request fits; nested values cannot grow past the bound.
+/// accepts.
 pub const MAX_DETAILS_BYTES: usize = 64 * STATE_TRANSITION_MAX_ENCODED_BYTES;
 
 /// Renders `details` with compact `Debug`, which quotes and escapes every string a dApp controls,

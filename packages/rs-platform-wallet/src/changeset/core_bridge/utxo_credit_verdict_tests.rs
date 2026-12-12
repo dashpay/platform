@@ -6,6 +6,7 @@
 //! post-mutation state, as the event adapter does at runtime.
 
 use super::*;
+use crate::test_support::fixtures;
 use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
 use key_wallet::test_utils::TestWalletContext;
 use key_wallet::transaction_checking::{BlockInfo, WalletTransactionChecker};
@@ -40,31 +41,27 @@ fn input(previous_output: OutPoint) -> TxIn {
 }
 
 fn spend_to(previous_output: OutPoint, script_pubkey: ScriptBuf, value: u64) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![input(previous_output)],
-        output: vec![TxOut {
+    fixtures::transaction(
+        2,
+        vec![input(previous_output)],
+        vec![TxOut {
             value,
             script_pubkey,
         }],
-        special_transaction_payload: None,
-    }
+    )
 }
 
 fn collateral_burn(coin: OutPoint) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![input(coin)],
-        output: vec![TxOut {
+    fixtures::transaction(
+        2,
+        vec![input(coin)],
+        vec![TxOut {
             value: 0,
             script_pubkey: dashcore::blockdata::script::Builder::new()
                 .push_opcode(dashcore::opcodes::all::OP_RETURN)
                 .into_script(),
         }],
-        special_transaction_payload: None,
-    }
+    )
 }
 
 fn funding_of(receive_script: ScriptBuf, seed: u8) -> Transaction {

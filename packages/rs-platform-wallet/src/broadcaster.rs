@@ -12,15 +12,11 @@ use crate::spv::SpvRuntime;
 
 /// A failed broadcast, classified by whether the transaction definitively
 /// never entered the network or its acceptance remains unknown.
-///
-/// The classification decides whether the transaction's reserved inputs are
-/// safe to release for an immediate retry (see
-/// `wallet::reservations::broadcast_releasing_on_rejection`).
 #[derive(Debug, thiserror::Error)]
 pub enum BroadcastError {
     /// The network definitively did not take the transaction — a rejection
     /// from the submitting endpoint, or a failure that provably preceded any
-    /// send. Reserved inputs are safe to release and the send may be retried.
+    /// send.
     #[error("transaction broadcast rejected: {reason}")]
     Rejected { reason: String },
 

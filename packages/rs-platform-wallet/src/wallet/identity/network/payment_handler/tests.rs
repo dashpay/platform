@@ -1,5 +1,5 @@
 use super::*;
-use dashcore::blockdata::transaction::Transaction;
+use crate::test_support::fixtures;
 use dashcore::TxIn;
 use key_wallet::account::account_type::StandardAccountType;
 use key_wallet::account::AccountType;
@@ -9,16 +9,14 @@ use key_wallet::WalletCoreBalance;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 fn record(seed: u8) -> TransactionRecord {
-    let tx = Transaction {
-        version: 1,
-        lock_time: 0,
-        input: vec![TxIn {
+    let tx = fixtures::transaction(
+        1,
+        vec![TxIn {
             previous_output: dashcore::OutPoint::new(dashcore::Txid::from([seed; 32]), 0),
             ..Default::default()
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    };
+        Vec::new(),
+    );
     TransactionRecord::new(
         tx,
         AccountType::Standard {

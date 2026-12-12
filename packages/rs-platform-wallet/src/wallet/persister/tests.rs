@@ -1,7 +1,9 @@
 use super::*;
 use crate::changeset::{ContactChangeSet, PersistenceErrorKind, SentContactRequestKey};
+use crate::test_support::fixtures::identifier;
 use crate::test_support::noop_persistence;
 use crate::wallet::identity::types::dashpay::{ContactRequest, EstablishedContact};
+use std::assert_matches;
 use std::sync::{mpsc, OnceLock};
 use std::time::Duration;
 
@@ -78,7 +80,7 @@ fn should_not_answer_for_a_store_another_flush_dropped() {
         let _ = backend.persister.set(persister.clone());
 
         let stored = persister.store_durably(PlatformWalletChangeSet::default());
-        std::assert_matches!(
+        assert_matches!(
             stored,
             Err(NotDurable::Lost),
             "overtaken in its store: {in_store}, {stored:?}"
@@ -369,10 +371,10 @@ fn should_report_a_refused_changeset_as_a_failed_store_and_a_failed_commit_as_a_
     let not_durable = persister
         .store_durably(PlatformWalletChangeSet::default())
         .unwrap_err();
-    std::assert_matches!(&not_durable, NotDurable::Store(error) if error.is_transient());
+    assert_matches!(&not_durable, NotDurable::Store(error) if error.is_transient());
     assert!(!refused.store_transient_is_reissuable());
     let reported = persister.classify_not_durable(not_durable);
-    std::assert_matches!(&reported, PlatformWalletError::PersisterStore(error) if error.is_transient(),
+    assert_matches!(&reported, PlatformWalletError::PersisterStore(error) if error.is_transient(),
         "nothing was staged, so it may be issued again: {reported:?}");
 
     for (failure, kind) in [
@@ -387,9 +389,9 @@ fn should_report_a_refused_changeset_as_a_failed_store_and_a_failed_commit_as_a_
         let not_durable = persister
             .store_durably(PlatformWalletChangeSet::default())
             .unwrap_err();
-        std::assert_matches!(&not_durable, NotDurable::Flush(error) if error.kind() == Some(kind));
+        assert_matches!(&not_durable, NotDurable::Flush(error) if error.kind() == Some(kind));
         let reported = persister.classify_not_durable(not_durable);
-        std::assert_matches!(&reported, PlatformWalletError::PersisterFlush(error) if error.kind() == Some(kind));
+        assert_matches!(&reported, PlatformWalletError::PersisterFlush(error) if error.kind() == Some(kind));
         assert_eq!(failed.stored_plainly.load(Ordering::SeqCst), 0);
         assert_eq!(failed.flushed.load(Ordering::SeqCst), 0);
     }
@@ -401,7 +403,7 @@ fn should_take_the_backends_answer_for_a_withdrawal_committed_in_one_step() {
     let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
 
     let not_committed = persister.withdraw_durably(PlatformWalletChangeSet::default());
-    std::assert_matches!(&not_committed, Err(NotDurable::Flush(error)) if error.is_transient());
+    assert_matches!(&not_committed, Err(NotDurable::Flush(error)) if error.is_transient());
     let committed = persister.withdraw_durably(PlatformWalletChangeSet::default());
     assert!(committed.is_ok(), "{committed:?}");
 
@@ -427,9 +429,9 @@ fn should_still_narrow_a_transient_store_failure_of_a_backend_without_the_step()
     let not_durable = persister
         .store_durably(PlatformWalletChangeSet::default())
         .unwrap_err();
-    std::assert_matches!(&not_durable, NotDurable::Store(error) if error.is_transient());
+    assert_matches!(&not_durable, NotDurable::Store(error) if error.is_transient());
     let reported = persister.classify_not_durable(not_durable);
-    std::assert_matches!(&reported, PlatformWalletError::PersisterStore(error) if !error.is_transient());
+    assert_matches!(&reported, PlatformWalletError::PersisterStore(error) if !error.is_transient());
 }
 
 #[test]
@@ -440,15 +442,15 @@ fn should_tell_the_wallet_ids_other_handles_of_a_commit_in_one_step_that_dropped
     let wallet_id: WalletId = [4; 32];
     let persister = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
     let other = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
-    let owner = Identifier::from([9; 32]);
+    let owner = identifier(9);
     other.note_private_marker_stored(owner, Some(true));
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
 
-    std::assert_matches!(&stored, Err(NotDurable::Flush(error)) if !error.is_transient());
+    assert_matches!(&stored, Err(NotDurable::Flush(error)) if !error.is_transient());
     assert_eq!(other.private_marker_stored(&owner), None);
     #[cfg(feature = "shielded")]
-    std::assert_matches!(other.flush_durably(), Err(NotDurable::Lost));
+    assert_matches!(other.flush_durably(), Err(NotDurable::Lost));
 }
 
 /// A backend whose store is the commit and that commits a store in one
@@ -547,11 +549,11 @@ fn should_flush_an_inline_backend_that_commits_in_one_step_before_calling_its_re
     let other = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
-    std::assert_matches!(&stored, Err(NotDurable::Flush(error)) if error.is_transient());
+    assert_matches!(&stored, Err(NotDurable::Flush(error)) if error.is_transient());
     assert_eq!(backend.buffered_and_written(), (1, 0));
 
     let while_the_disk_is_busy = other.flush_durably();
-    std::assert_matches!(
+    assert_matches!(
             &while_the_disk_is_busy,
             Err(NotDurable::Flush(error)) if error.is_transient(),
         "the record is in the buffer only: {while_the_disk_is_busy:?}");
@@ -574,7 +576,7 @@ fn should_report_the_loss_of_what_a_commit_in_one_step_left_buffered_on_an_inlin
     let other = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
-    std::assert_matches!(&stored, Err(NotDurable::Flush(error)) if error.is_transient());
+    assert_matches!(&stored, Err(NotDurable::Flush(error)) if error.is_transient());
     let flushed = persister.flush();
     assert!(
         flushed.as_ref().is_err_and(|error| !error.is_transient()),
@@ -584,7 +586,7 @@ fn should_report_the_loss_of_what_a_commit_in_one_step_left_buffered_on_an_inlin
 
     for handle in [&other, &persister] {
         let durable = handle.flush_durably();
-        std::assert_matches!(
+        assert_matches!(
             durable,
             Err(NotDurable::Lost),
             "the record never reached the disk: {durable:?}"
@@ -603,11 +605,11 @@ fn should_read_the_drops_an_inline_backend_that_commits_in_one_step_reports() {
     let wallet_id: WalletId = [10; 32];
     let persister = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
     let other = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
-    let owner = Identifier::from([3; 32]);
+    let owner = identifier(3);
     other.note_private_marker_stored(owner, Some(true));
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
-    std::assert_matches!(&stored, Err(NotDurable::Flush(error)) if error.is_transient());
+    assert_matches!(&stored, Err(NotDurable::Flush(error)) if error.is_transient());
     let plain = backend.store(wallet_id, PlatformWalletChangeSet::default());
     assert!(
         plain.as_ref().is_err_and(|error| !error.is_transient()),
@@ -618,7 +620,7 @@ fn should_read_the_drops_an_inline_backend_that_commits_in_one_step_reports() {
     assert_eq!(other.private_marker_stored(&owner), None);
     for handle in [&other, &persister] {
         let durable = handle.flush_durably();
-        std::assert_matches!(
+        assert_matches!(
             durable,
             Err(NotDurable::Lost),
             "the record never reached the disk: {durable:?}"
@@ -642,14 +644,14 @@ fn should_not_answer_for_an_inline_backend_while_a_commit_in_one_step_is_in_prog
 
     assert!(stored.is_ok(), "{stored:?}");
     let during_the_step = answered.try_recv().unwrap();
-    std::assert_matches!(during_the_step, Err(NotDurable::OtherFlushUnsettled));
+    assert_matches!(during_the_step, Err(NotDurable::OtherFlushUnsettled));
 }
 
 #[test]
 fn should_commit_a_contact_in_one_step_without_a_marker_the_backend_cannot_keep() {
     let backend = Arc::new(InOneStep::default());
     let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
-    let (owner, contact) = (Identifier::from([1; 32]), Identifier::from([2; 32]));
+    let (owner, contact) = (identifier(1), identifier(2));
     let request = |sender, recipient| {
         ContactRequest::new(sender, recipient, 1, 2, 7, vec![7u8; 96], 100_000, 0)
     };
@@ -697,7 +699,7 @@ fn should_forget_stored_markers_once_any_flush_of_the_wallet_id_fails_for_good()
     let wallet_id: WalletId = [3; 32];
     let persister = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
     let other = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
-    let owner = Identifier::from([9; 32]);
+    let owner = identifier(9);
 
     persister.note_private_marker_stored(owner, Some(true));
     assert!(other.flush().is_err_and(|error| error.is_transient()));
@@ -749,7 +751,7 @@ fn should_not_note_a_marker_whose_store_another_flush_dropped() {
         fails_for_good: AtomicBool::new(false),
     });
     let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
-    let owner = Identifier::from([9; 32]);
+    let owner = identifier(9);
 
     persister
         .store_private_marker_record(owner, true, PlatformWalletChangeSet::default())
@@ -820,7 +822,7 @@ fn should_not_answer_for_a_store_another_flush_took_and_put_back() {
     let (backend, persister) = PutBack::persister();
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
-    std::assert_matches!(stored, Err(NotDurable::OtherFlushUnsettled));
+    assert_matches!(stored, Err(NotDurable::OtherFlushUnsettled));
     assert_eq!(backend.durable.load(Ordering::SeqCst), 0);
 
     let later = persister.store_durably(PlatformWalletChangeSet::default());
@@ -911,7 +913,7 @@ fn should_not_answer_for_a_store_while_another_flush_has_not_returned() {
     release.send(()).unwrap();
     assert!(stalled.join().unwrap().is_ok());
 
-    std::assert_matches!(meanwhile, Err(NotDurable::OtherFlushUnsettled));
+    assert_matches!(meanwhile, Err(NotDurable::OtherFlushUnsettled));
     let after = persister.store_durably(PlatformWalletChangeSet::default());
     assert!(after.is_ok(), "{after:?}");
 }
@@ -972,22 +974,22 @@ fn should_not_answer_with_its_own_flush_failure_while_another_flush_has_not_retu
     release.send(()).unwrap();
     assert!(stalled.join().unwrap().is_ok());
 
-    std::assert_matches!(
+    assert_matches!(
         kept,
         Err(NotDurable::OtherFlushUnsettled),
         "its flush failed transiently: {kept:?}"
     );
-    std::assert_matches!(
+    assert_matches!(
         dropped,
         Err(NotDurable::Lost),
         "its flush failed for good: {dropped:?}"
     );
 
     let alone = persister.store_durably(PlatformWalletChangeSet::default());
-    std::assert_matches!(&alone, Err(NotDurable::Flush(error)) if !error.is_transient());
+    assert_matches!(&alone, Err(NotDurable::Flush(error)) if !error.is_transient());
     backend.fails_for_good.store(false, Ordering::SeqCst);
     let alone = persister.store_durably(PlatformWalletChangeSet::default());
-    std::assert_matches!(&alone, Err(NotDurable::Flush(error)) if error.is_transient());
+    assert_matches!(&alone, Err(NotDurable::Flush(error)) if error.is_transient());
 }
 
 #[test]
@@ -1031,16 +1033,16 @@ fn should_not_answer_with_its_own_flush_failure_when_another_flush_returned_duri
     let _ = backend.persister.set(persister.clone());
 
     let other_succeeded = persister.store_durably(PlatformWalletChangeSet::default());
-    std::assert_matches!(other_succeeded, Err(NotDurable::OtherFlushUnsettled));
+    assert_matches!(other_succeeded, Err(NotDurable::OtherFlushUnsettled));
 
     backend.other_fails_for_good.store(true, Ordering::SeqCst);
     let other_dropped = persister.store_durably(PlatformWalletChangeSet::default());
-    std::assert_matches!(other_dropped, Err(NotDurable::Lost));
+    assert_matches!(other_dropped, Err(NotDurable::Lost));
 
     backend.other_fails_for_good.store(false, Ordering::SeqCst);
     backend.fails_for_good.store(true, Ordering::SeqCst);
     let own_dropped = persister.store_durably(PlatformWalletChangeSet::default());
-    std::assert_matches!(own_dropped, Err(NotDurable::Lost));
+    assert_matches!(own_dropped, Err(NotDurable::Lost));
 }
 
 #[test]
@@ -1101,12 +1103,12 @@ fn should_not_answer_for_a_withdrawal_stored_while_another_flush_has_not_returne
         .expect("the first flush is inside the backend");
 
     let withdrawn = persister.withdraw_durably(PlatformWalletChangeSet::default());
-    std::assert_matches!(withdrawn, Err(NotDurable::OtherFlushUnsettled));
+    assert_matches!(withdrawn, Err(NotDurable::OtherFlushUnsettled));
     assert_eq!(backend.flushes.load(Ordering::SeqCst), 1);
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
     assert!(stalled.join().unwrap().is_ok());
-    std::assert_matches!(stored, Err(NotDurable::OtherFlushUnsettled));
+    assert_matches!(stored, Err(NotDurable::OtherFlushUnsettled));
     assert_eq!(backend.flushes.load(Ordering::SeqCst), 2);
 }
 
@@ -1220,7 +1222,7 @@ fn should_not_answer_for_a_store_when_a_flush_returned_while_it_was_made_durable
 
     assert!(stalled.join().unwrap().is_ok());
     assert_eq!(backend.on_disk(), Some(1));
-    std::assert_matches!(stored, Err(NotDurable::OtherFlushUnsettled));
+    assert_matches!(stored, Err(NotDurable::OtherFlushUnsettled));
 
     let again = persister.store_durably(PlatformWalletChangeSet::default());
     assert!(again.is_ok(), "{again:?}");
@@ -1238,7 +1240,7 @@ fn should_not_answer_for_the_wallets_records_when_a_flush_returned_during_the_ca
 
     assert!(stalled.join().unwrap().is_ok());
     assert_eq!(backend.on_disk(), Some(1));
-    std::assert_matches!(flushed, Err(NotDurable::OtherFlushUnsettled));
+    assert_matches!(flushed, Err(NotDurable::OtherFlushUnsettled));
 }
 
 /// Buffers what is stored and writes it at a flush. While
@@ -1301,10 +1303,10 @@ fn should_not_answer_for_a_store_the_backend_dropped_in_a_drain_of_its_own() {
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
 
-    std::assert_matches!(stored, Err(NotDurable::Lost));
+    assert_matches!(stored, Err(NotDurable::Lost));
     assert_eq!(backend.written.load(Ordering::SeqCst), 0);
     #[cfg(feature = "shielded")]
-    std::assert_matches!(persister.flush_durably(), Err(NotDurable::Lost));
+    assert_matches!(persister.flush_durably(), Err(NotDurable::Lost));
 
     backend.host_commit_fails.store(false, Ordering::SeqCst);
     let again = persister.store_durably(PlatformWalletChangeSet::default());
@@ -1316,7 +1318,7 @@ fn should_not_answer_for_a_store_the_backend_dropped_in_a_drain_of_its_own() {
 fn should_forget_a_stored_marker_once_the_backend_reports_a_drop() {
     let backend = DrainedByItsHost::new();
     let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
-    let owner = Identifier::from([7; 32]);
+    let owner = identifier(7);
 
     persister
         .store_private_marker_record(owner, true, PlatformWalletChangeSet::default())
@@ -1454,7 +1456,7 @@ fn should_not_answer_for_a_withdrawal_when_a_flush_returned_while_it_was_stored(
         [Written::Withdrawal, Written::Record]
     );
     assert!(backend.record_on_disk());
-    std::assert_matches!(withdrawn, Err(NotDurable::OtherFlushUnsettled));
+    assert_matches!(withdrawn, Err(NotDurable::OtherFlushUnsettled));
     assert_eq!(backend.flushes.load(Ordering::SeqCst), 2);
 
     let again = persister.withdraw_durably(PlatformWalletChangeSet::default());

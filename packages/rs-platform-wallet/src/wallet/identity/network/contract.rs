@@ -20,7 +20,7 @@ use dash_sdk::platform::transition::put_contract::{
 };
 use dash_sdk::platform::Fetch;
 
-use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::error::PlatformWalletError;
 
 use super::*;
 
@@ -155,11 +155,9 @@ impl IdentityWallet {
         format_value.insert("config".to_string(), serde_json::Value::Object(config_obj));
 
         let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(format_value))
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to serialize contract format: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to serialize contract format",
+            ))?;
         let format: DataContractInSerializationFormat =
             serde_json::from_str(&serialized).map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
@@ -184,13 +182,9 @@ impl IdentityWallet {
                 None,
             )
             .await
-            .map_err(|e| {
-                preserve_signer_key_unavailable_or(e, |e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to put data contract to platform: {e}"
-                    ))
-                })
-            })?;
+            .map_err(PlatformWalletError::signed_write_failure(
+                "Failed to put data contract to platform",
+            ))?;
 
         Ok(confirmed)
     }
@@ -337,11 +331,9 @@ impl IdentityWallet {
             None,
         )
         .await
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to build contract-update transition: {e}"
-            ))
-        })?;
+        .map_err(PlatformWalletError::identity_failure(
+            "Failed to build contract-update transition",
+        ))?;
 
         let confirmed = transition
             .broadcast_and_wait_for_affected_state::<DataContract>(&self.core.sdk, None)
@@ -466,11 +458,9 @@ impl IdentityWallet {
             parse_optional_json("config_json", config_json)?,
         )?;
 
-        let serialized = serde_json::to_string_pretty(&merged_value).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to serialize updated contract format: {e}"
-            ))
-        })?;
+        let serialized = serde_json::to_string_pretty(&merged_value).map_err(
+            PlatformWalletError::identity_failure("Failed to serialize updated contract format"),
+        )?;
         let format: DataContractInSerializationFormat =
             serde_json::from_str(&serialized).map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
@@ -727,8 +717,6 @@ fn parse_optional_json(
     })
 }
 
-/// Overlay the caller-supplied update sections onto `base` — the
-/// serialization-format JSON of the *fetched* on-chain contract.
 #[allow(clippy::too_many_arguments)]
 fn merge_contract_update_payload(
     mut base: serde_json::Value,

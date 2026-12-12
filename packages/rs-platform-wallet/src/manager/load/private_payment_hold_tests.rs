@@ -1,3 +1,5 @@
+#[cfg(feature = "shielded")]
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -14,10 +16,8 @@ use crate::events::PlatformEventHandler;
 use crate::test_support::NoopTestEventHandler;
 use crate::wallet::identity::ManagedIdentity;
 use crate::wallet::platform_wallet::WalletId;
-use crate::wallet::shielded::store::{PendingRedrive, PrivatePaymentEntry};
-use crate::wallet::shielded::{
-    FileBackedShieldedStore, PrivateContactPayment, ShieldedStore, SubwalletId,
-};
+use crate::wallet::shielded::store::PrivatePaymentEntry;
+use crate::wallet::shielded::{PrivateContactPayment, ShieldedStore, SubwalletId};
 use crate::PlatformWalletManager;
 use dpp::identity::v0::IdentityV0;
 use dpp::prelude::Identifier;
@@ -120,20 +120,11 @@ async fn held(
 }
 
 fn save_payment(path: &std::path::Path, bound: WalletId) {
-    let mut store = FileBackedShieldedStore::open_path(path, 100).unwrap();
+    let mut store = fixtures::open_store(path);
     store
         .arm_private_contact_payment(
             SubwalletId::new(bound, 0),
-            PendingRedrive {
-                activity_id: [0x21; 32],
-                anchor: [0x22; 32],
-                nullifiers: vec![[0x23; 32]],
-                st_bytes: vec![0xAB; 96],
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
-                anchor_height: None,
-            },
+            fixtures::redrive([0x21; 32], [0x22; 32], vec![[0x23; 32]], vec![0xAB; 96]),
             PrivateContactPayment {
                 sender: SENDER,
                 recipient: RECIPIENT,

@@ -27,10 +27,7 @@ use dpp::address_funds::OrchardAddress;
 /// What a shielded token purchase or token pool spend from one wallet needs
 /// from the manager: the
 /// wallet, the shielded coordinator whose store holds its notes, and the
-/// shielded sync that looks for the purchase. Taken from the manager in one
-/// call ([`PlatformWalletManager::shielded_token_purchaser`]) and owned, so a
-/// host runs the purchase, which proves for up to a minute, without holding
-/// the manager.
+/// shielded sync that looks for the purchase.
 pub struct ShieldedTokenPurchaser {
     wallet: Arc<PlatformWallet>,
     coordinator: Arc<NetworkShieldedCoordinator>,
@@ -49,11 +46,6 @@ impl ShieldedTokenPurchaser {
     /// purchase lands, a sync confirms its activity row and marks its notes
     /// spent; a sync also runs the redrive of its saved record. It is
     /// requested, not awaited: a pass already in flight takes its place.
-    ///
-    /// The token's shielded pool is watched first
-    /// ([`NetworkShieldedCoordinator::record_token_pool_watch`]), so the
-    /// bought tokens are found by the same syncs; a watch that cannot be
-    /// recorded refuses the purchase before anything is reserved or sent.
     #[allow(clippy::too_many_arguments)]
     pub async fn purchase<P: OrchardProver>(
         &self,
@@ -177,10 +169,7 @@ impl ShieldedTokenPurchaser {
     /// `token_contract_position` of `data_contract_id` would take from
     /// `account`'s notes, from local state alone and reserving nothing
     /// ([`token_pool_spend_preview_for`]): the fee a form shows before
-    /// sending, or the refusal the spend would meet on these notes. It prices
-    /// at the version the spend would sign at, and refuses an SDK whose
-    /// version is not the network's as the spend does
-    /// ([`PlatformWalletError::ShieldedProtocolVersionMismatch`]).
+    /// sending, or the refusal the spend would meet on these notes.
     pub async fn preview_spend(
         &self,
         account: u32,
@@ -206,10 +195,7 @@ impl ShieldedTokenPurchaser {
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// What a shielded token purchase from `wallet_id` needs
-    /// ([`ShieldedTokenPurchaser`]). Refuses a wallet the manager does not
-    /// hold ([`PlatformWalletError::WalletNotFound`]) and a manager whose
-    /// shielded support is not configured
-    /// ([`PlatformWalletError::ShieldedNotBound`]).
+    /// ([`ShieldedTokenPurchaser`]).
     pub async fn shielded_token_purchaser(
         &self,
         wallet_id: &WalletId,

@@ -65,9 +65,7 @@ impl DpnsNameGiveUpChoices {
 /// A name given up, as the network confirmed it ([`IdentityWallet::give_up_dpns_name`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DpnsNameGivenUp {
-    /// The `domain` document checked before signing. A delete removed exactly this one. A
-    /// tombstone consumed the owner's domain of the name at execution, which is this one
-    /// unless the name was deleted and registered again in the moments between.
+    /// The `domain` document checked before signing.
     pub document_id: Identifier,
     /// Display label of the name given up.
     pub label: String,
@@ -97,9 +95,7 @@ impl DpnsNameGiveUpOutcome {
 
 /// Whether a host clears its main-name pick for an identity after the network confirmed that
 /// the identity gave up `given_up_name`: true exactly when `main_name` names the same DPNS
-/// name. Both may be a bare label (`"Alice"`) or a full name (`"alice.dash"`). They are
-/// compared by their DPNS normalized labels, so `"Alice"` and `"a11ce.DASH"` are one name. A
-/// pick whose label is empty (`""`, `".dash"`) names nothing.
+/// name.
 ///
 /// The pick is the host's own preference, not wallet state. Kept after a give-up, it would
 /// become the main name again, unseen, if the identity ever registered the deleted name anew.
@@ -310,23 +306,6 @@ impl IdentityWallet {
     /// tombstone consumes at execution), and the network must accept `method` for it (a
     /// contested name can only be tombstoned). The signing key is selected on the owner, as
     /// for the other DPNS writes.
-    ///
-    /// A delete is built for that very `domain` document, so the network refuses it once
-    /// the document is gone. A tombstone takes the owner's domain of the name at execution,
-    /// whichever it is: the contract finds it by owner and name. The reported `document_id`
-    /// is therefore the one checked before signing.
-    ///
-    /// The host signs through a signer gated on this wallet's generation: once a signature
-    /// returns the generation's lifecycle gate is held to the end of the call, so a wallet
-    /// removed (or re-created under its id) while the host signed sends nothing
-    /// ([`PlatformWalletError::WalletRemovedBeforeSend`]), and the bookkeeping after a
-    /// confirmed give-up touches only the generation that sent it.
-    ///
-    /// The wallet's stored state changes only once the network confirmed the name gone
-    /// ([`Self::forget_given_up_dpns_name`]), and the owner's balance is refreshed (a
-    /// give-up refunds what is left of the name's storage fee). On any error before that
-    /// nothing stored changes. A confirmed give-up is reported as such even when the backend
-    /// refuses the bookkeeping: broadcasting again would only be refused.
     pub async fn give_up_dpns_name<S>(
         &self,
         owner_identity_id: &Identifier,

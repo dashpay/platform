@@ -20,38 +20,12 @@ pub enum SeedBindingVerification {
     /// the mnemonic item has changed since, so the signer was not consulted.
     MarkerMatched,
     /// The full check ran: the account-0 xpub was derived through the signer
-    /// and matched the persisted one. The host should persist the returned
-    /// marker (when one is handed back) so later launches can skip the
-    /// derivation.
+    /// and matched the persisted one.
     Verified,
 }
 
 /// A contact-crypto provider and what the seed-binding check said about it
 /// *on this drain cycle*.
-///
-/// This exists because "the queue was empty a moment ago" is not the same
-/// statement as "this provider owns this wallet", and the gated drain returns
-/// the first while its callers were reading it as the second. Every gated
-/// primitive in this module returns one, and every pass that would derive key
-/// material through the provider takes one — so the fact of verification
-/// travels with the value instead of being re-inferred from a queue probe that
-/// has already gone stale.
-///
-/// It carries the provider itself rather than a verdict about one, because a
-/// verdict alone says nothing about which provider the pass that consumes it
-/// will use. Both composition helpers are public on the exported
-/// [`DashPayView`], so a caller could verify with provider A and hand the
-/// binding to a pass running provider B: B would skip the check, derive from
-/// the wrong seed, and turn a valid auto-accept proof into a permanent
-/// failure. The pass now derives through the borrowed provider inside the
-/// binding, so the provider that was checked and the provider that is used are
-/// the same value by construction.
-///
-/// The wallet is carried for the same reason and checked at the point of use:
-/// the two wallets' views have the same type, so nothing but the id can tell a
-/// binding earned for one from a binding earned for the other. A binding that
-/// does not match re-runs the check rather than being refused, which is the
-/// same fail-safe shape as an unestablished one.
 pub struct ProviderBinding<'a, C> {
     provider: &'a C,
     wallet_id: WalletId,
@@ -72,8 +46,7 @@ enum BindingState {
     /// `verify_seed_binds` passed for this provider.
     Verified,
     /// The check did not run — the gated drain found an empty queue and had
-    /// nothing to derive. **Not** a licence to run further provider work: the
-    /// queue can be refilled at any instant by the recurring contact sweep.
+    /// nothing to derive.
     NotEstablished,
 }
 
@@ -113,11 +86,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// signer, which holds the seed), and compares. The wallet itself may be
     /// watch-only / external-signable — it only supplies its stored xpub, never
     /// a private key.
-    ///
-    /// Returns [`PlatformWalletError::SeedMismatch`] if the derived xpub differs
-    /// from the persisted one (the signer is mapped to the wrong wallet), so a
-    /// wrong-seed signer fails loud at unlock instead of silently signing for a
-    /// wallet it does not own.
     pub async fn verify_seed_binds<C: ContactCryptoProvider + Sync>(
         &self,
         crypto: &C,
@@ -130,22 +98,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Marker-aware variant of [`Self::verify_seed_binds`]: the derivation is a
     /// pure function of (seed, network) against a fixed persisted xpub, so its
     /// outcome cannot change between launches *while the underlying Keychain
-    /// mnemonic item is untouched*. After one successful verify the host
-    /// persists the returned marker and passes it back on later launches
-    /// together with `keychain_stamp`, an opaque identity/generation stamp of
-    /// the mnemonic Keychain item (e.g. its creation+modification dates) that
-    /// changes on every write to that item. The marker binds BOTH the wallet's
-    /// account-0 xpub AND the stamp, so a match proves the previously verified
-    /// mnemonic item is still the one in the Keychain — only then is the
-    /// signer skipped (no mnemonic resolution, no derivation). A rewritten or
-    /// re-created mnemonic item changes the stamp and falls through to the
-    /// full signer check, exactly like a first launch or wallet re-import.
-    ///
-    /// Returns the outcome plus the marker to persist: `Some` only when a
-    /// full verification ran, bound, and a stamp was supplied (without a
-    /// stamp there is nothing safe to cache — the caller keeps verifying
-    /// every launch). Errors exactly like [`Self::verify_seed_binds`] when
-    /// the full check runs and fails.
+    /// mnemonic item is untouched*.
     pub async fn verify_seed_binds_with_marker<C: ContactCryptoProvider + Sync>(
         &self,
         crypto: &C,
@@ -425,8 +378,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await)
     }
 
-    /// The check itself, with the shared refusal log. Returns the binding so
-    /// callers propagate evidence rather than re-deriving the conclusion.
     async fn establish_provider_binding<'c, C>(
         &self,
         crypto: &'c C,
@@ -490,24 +441,6 @@ impl PlatformWallet {
 
     /// The gated drain plus the DIP-15 auto-accept pass, for callers holding a
     /// whole wallet: the startup sequence and the FFI drain entry point.
-    ///
-    /// Both passes ride the same queue, so one emptiness check decides whether
-    /// this wrapper does anything at all — but *not* whether the provider was
-    /// checked. Each pass is separately gated, and the auto-accept pass is
-    /// handed the binding the drain established rather than inheriting the
-    /// assumption that it ran: the drain re-probes the queue and returns
-    /// unverified when a concurrent drain emptied it first, and the auto-accept
-    /// pass re-snapshots the queue at its own instant, so the two observations
-    /// can disagree. [`DashPayView::drain_auto_accepts_verified`] runs the
-    /// check itself in that case, so there is no path to an auto-accept
-    /// through an unverified provider on any interleaving.
-    ///
-    /// Returns the combined completed count; `deadline` bounds both passes and
-    /// the seed-binding check in front of each, `None` is unbounded. Errors
-    /// exactly as the inner primitives do. The bound covers async waiting
-    /// only: a host resolver callback that blocks synchronously within a
-    /// single poll cannot be interrupted, so this can still be held past the
-    /// budget by the Keychain / Keystore round trip behind the provider.
     pub async fn drain_pending_contact_crypto_verified<C, S>(
         &self,
         crypto: &C,

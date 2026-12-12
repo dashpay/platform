@@ -18,10 +18,7 @@ use crate::wallet::shielded::{
 
 /// What a shielded tip from one wallet needs from the manager: the wallet,
 /// the shielded coordinator whose store holds its notes, and the shielded
-/// sync that resolves a tip whose outcome is not known. Taken from the
-/// manager in one call ([`PlatformWalletManager::shielded_tip_sender`]) and
-/// owned, so a host runs the send, which proves for up to a minute, without
-/// holding the manager.
+/// sync that resolves a tip whose outcome is not known.
 pub struct ShieldedTipSender {
     wallet: Arc<PlatformWallet>,
     coordinator: Arc<NetworkShieldedCoordinator>,
@@ -41,8 +38,6 @@ impl ShieldedTipSender {
     /// confirmed ([`PlatformWalletError::ShieldedSpendUnconfirmed`]): a sync
     /// sees it executed, sends its saved transition again, or proves it can
     /// no longer execute, which is what lets the recipient be tipped again.
-    /// The sync is requested, not awaited: a pass already in flight takes
-    /// its place.
     #[allow(clippy::too_many_arguments)]
     pub async fn send<P: OrchardProver>(
         &self,

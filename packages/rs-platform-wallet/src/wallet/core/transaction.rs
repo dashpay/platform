@@ -117,25 +117,19 @@ impl SignedCoreTransaction {
     }
 
     /// Every account that contributed funding inputs (funding order; the
-    /// first supplied the change address). The release/abandon paths iterate
-    /// these — the build's reservation lives per-account under one token.
+    /// first supplied the change address).
     pub fn funding_accounts(&self) -> &[AccountType] {
         &self.funding_accounts
     }
 
     /// The `last_processed_height` the funding reservation was stamped with,
-    /// captured in the funding critical section before signing. The deferred
-    /// registry registers the token with this height so its age guard measures
-    /// the reservation's true age rather than a post-signing sample.
+    /// captured in the funding critical section before signing.
     pub fn reservation_height(&self) -> u32 {
         self.reservation_height
     }
 
     /// The key-wallet [`ReservationToken`] the funding inputs were reserved
-    /// under (`None` if the build reserved nothing). The broadcast/abandon
-    /// release paths present it to
-    /// [`ManagedCoreFundsAccount::release_reservation_if_owner`] so a rejected
-    /// or abandoned send frees only reservations this build still owns.
+    /// under (`None` if the build reserved nothing).
     pub fn reservation_token(&self) -> Option<ReservationToken> {
         self.reservation_token
     }
@@ -209,18 +203,8 @@ pub const SEND_FUNDING_SOURCES: [AccountTypePreference; 3] = [
 /// for the same reasons, as [`SEND_FUNDING_SOURCES`]: an invitation, identity
 /// registration or top-up draws from the union of the standard families and
 /// every DashPay contact-receiving account, with change returning to BIP44.
-///
-/// CoinJoin is absent here for a second reason on top of the linkage one:
-/// upstream rejects a CoinJoin source pooled with any other, and CoinJoin
-/// asset-lock funding is drain-only. That flow keeps naming its single account,
-/// through `AssetLockBuildAmount::DrainAll`.
 pub const ASSET_LOCK_FUNDING_SOURCES: [AccountTypePreference; 3] = SEND_FUNDING_SOURCES;
 
-/// The accounts a pooled build will actually fund from, in funding order and
-/// deduplicated: those `resolve_source_accounts` names AND that resolve on both
-/// halves — the keys side (`wallet.accounts`) and the managed side
-/// (`info.core_wallet.accounts`). An account present in only one is skipped,
-/// because funding needs both.
 pub(crate) fn resolved_funding_accounts(
     accounts: &ManagedAccountCollection,
     wallet: &Wallet,
@@ -336,14 +320,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
 
     /// The largest amount a pooled build could actually pay out, net of the fee
     /// that spending it costs — the figure a "send max" control must use.
-    ///
-    /// [`Self::pooled_spendable_balance`] is the gross sum a build may draw on.
-    /// Entering that verbatim as an amount fails: coin selection clears its
-    /// `total_available >= amount` check and then cannot cover `amount + fee`,
-    /// so the shortfall this API exists to remove simply moves from the CoinJoin
-    /// edge to the max-amount edge. The fee is not a rounding concern here —
-    /// with `use_only_added_inputs` draining accounts hundreds of UTXOs at a
-    /// time, the input count, and so the fee, runs far above dust.
     ///
     /// One limit is still NOT modelled, and it can only make the real ceiling
     /// lower, never higher: reservations held by another in-flight build (see
@@ -706,8 +682,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         .await;
     }
 
-    /// Release the funding reservation `transaction` holds, bound to this
-    /// handle's own wallet *generation*.
     pub(crate) async fn release_transaction_reservation(
         &self,
         accounts: &[AccountType],

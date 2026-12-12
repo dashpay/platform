@@ -16,7 +16,6 @@ use crate::wallet::platform_wallet::PlatformWalletInfo;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use platform_encryption::account_reference_version;
 
-/// Return the last Core height already covered for our new receiving account.
 pub(super) fn receiving_scan_checkpoint(
     info: &PlatformWalletInfo,
     owner: &Identifier,
@@ -86,16 +85,6 @@ pub enum RegisterExternalError {
 
 /// Outcome of a successful [`register_external_contact_account`] call.
 ///
-/// The distinction matters to the rotation self-heal: only a [`Built`]
-/// outcome proves the account was (re)constructed from the payload the
-/// caller holds, so only [`Built`] may stamp the contact's
-/// `external_account_reference` marker. An [`AlreadyExisted`] row is keyed
-/// on `(index, user, friend)` — independent of `account_reference` — and
-/// may predate a rotation (stale xpub); stamping it as current would stop
-/// `external_account_needs_rebuild` from ever tearing it down.
-///
-/// [`Built`]: ExternalAccountRegistration::Built
-/// [`AlreadyExisted`]: ExternalAccountRegistration::AlreadyExisted
 /// [`register_external_contact_account`]: IdentityWallet::register_external_contact_account
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalAccountRegistration {
@@ -210,29 +199,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 account_xpub,
                 &managed,
             ))
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to persist contact account registration: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to persist contact account registration",
+            ))?;
 
         let (wallet, info) = self.current_wallet_and_info_mut(&mut wm)?;
 
         wallet
             .add_account(account_type, Some(account_xpub))
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to add contact account to wallet: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to add contact account to wallet",
+            ))?;
         info.core_wallet
             .accounts
             .insert_funds_bearing_account(managed)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to register contact account: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to register contact account",
+            ))?;
         // A filter batch in flight right now was scanned without this
         // account's scripts: bump the account generation so the pipeline does
         // not certify it, and the range is rescanned with the account watched.
@@ -249,13 +232,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     /// Match an on-chain address against this wallet's registered
     /// DashPay contact receival accounts.
-    ///
-    /// Iterates every `DashpayReceivingFunds` account in this
-    /// wallet's [`key_wallet::managed_account::ManagedAccountCollection`]
-    /// and checks whether the address belongs to any of their
-    /// address pools. Returns the first match as a
-    /// [`DashpayAddressMatch`], or `None` if the address is not
-    /// a DashPay contact address for this wallet.
     pub async fn match_incoming_dashpay_address(
         &self,
         address: &dashcore::Address,

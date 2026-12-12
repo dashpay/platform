@@ -63,9 +63,6 @@ pub struct ManagedIdentity {
     /// gap-limit scan and identity recovery.
     pub wallet_id: Option<[u8; 32]>,
 
-    /// DashPay social state layered on this identity: contacts, contact
-    /// requests, profile, payments, sync cursors, deferred crypto. See
-    /// [`DashPayState`] for the per-field contracts.
     dashpay: DashPayState,
 }
 
@@ -107,10 +104,6 @@ impl ManagedIdentity {
     }
 
     /// Mutable access to the cached contact profiles.
-    ///
-    /// Replay/restore surface: bypasses persistence on purpose (the
-    /// changeset being applied is already durable). The live writer is
-    /// the profile sync sweep, which persists a snapshot after writing.
     pub fn dashpay_contact_profiles_mut(
         &mut self,
     ) -> &mut std::collections::BTreeMap<

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use std::collections::BTreeMap;
 
 fn own_note(cmx: u8, nullifier: u8, height: u64, value: u64, spent: bool) -> ShieldedNote {
@@ -231,13 +232,6 @@ fn backfill_skips_clusters_already_recorded() {
 #[test]
 fn display_sort_floats_pendings_then_height_desc() {
     let mk = |height: Option<u64>, created: u64, id: u8| ShieldedActivityEntry {
-        id: [id; 32],
-        kind: ShieldedActivityKind::Sent,
-        direction: ShieldedDirection::Out,
-        amount: 1,
-        fee: None,
-        counterparty: None,
-        memo: None,
         block_height: height,
         status: if height.is_none() {
             ShieldedActivityStatus::Pending
@@ -245,9 +239,8 @@ fn display_sort_floats_pendings_then_height_desc() {
             ShieldedActivityStatus::Confirmed
         },
         created_at_ms: created,
-        min_note_position: None,
         note_cmxs: vec![[id; 32]],
-        spent_nullifiers: vec![],
+        ..fixtures::outgoing([id; 32], ShieldedActivityKind::Sent, 1)
     };
     // A live success: Confirmed but the scan hasn't backfilled the
     // height yet. Must NOT land in the pending band (status is the
@@ -278,19 +271,12 @@ fn display_sort_floats_pendings_then_height_desc() {
 fn display_sort_sinks_unknown_age_scan_derived_rows_in_chain_order() {
     let mk =
         |height: Option<u64>, created: u64, position: Option<u64>, id: u8| ShieldedActivityEntry {
-            id: [id; 32],
-            kind: ShieldedActivityKind::Sent,
-            direction: ShieldedDirection::Out,
-            amount: 1,
-            fee: None,
-            counterparty: None,
-            memo: None,
             block_height: height,
             status: ShieldedActivityStatus::Confirmed,
             created_at_ms: created,
             min_note_position: position,
             note_cmxs: vec![[id; 32]],
-            spent_nullifiers: vec![],
+            ..fixtures::outgoing([id; 32], ShieldedActivityKind::Sent, 1)
         };
     let mut v = vec![
         mk(None, 0, Some(7), 9),
@@ -435,13 +421,8 @@ fn own_note_with_rho(
     let mut data = vec![0u8; 115];
     data[51..83].copy_from_slice(&rho);
     ShieldedNote {
-        position: 0,
-        cmx: [cmx; 32],
-        nullifier: [nullifier; 32],
         block_height: height,
-        is_spent: false,
-        value,
-        note_data: data,
+        ..fixtures::note([cmx; 32], [nullifier; 32], value, data)
     }
 }
 

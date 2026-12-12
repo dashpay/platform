@@ -64,13 +64,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
     /// Create a PlatformWallet from raw seed bytes, initialize persisted
     /// state, register it with the manager and return an `Arc` handle.
-    ///
-    /// See [`Self::create_wallet_from_mnemonic`] for the
-    /// `birth_height_override` semantics. `None` scans from the
-    /// current SPV tip forward when SPV is running, otherwise from
-    /// the latest network checkpoint; `Some(h)` is for callers that need to see funding
-    /// deposited before the wallet was registered (e.g. a long-lived
-    /// bank address pre-funded with testnet duffs).
     pub async fn create_wallet_from_seed_bytes(
         &self,
         network: Network,
@@ -533,10 +526,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// Remove a wallet from the manager.
-    ///
-    /// Runs under the removed generation's lifecycle gate — see
-    /// [`remove_wallet_with_teardown`](Self::remove_wallet_with_teardown), of
-    /// which this is the no-extra-teardown case.
     pub async fn remove_wallet(
         &self,
         wallet_id: &WalletId,

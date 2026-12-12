@@ -4,9 +4,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Lock-free wallet balance — readable from any context (sync UI, async
 /// backend) without acquiring a lock on `ManagedWalletInfo`.
-///
-/// Updated automatically after SPV block processing, mempool transaction
-/// detection, and RPC balance refresh via [`CoreWallet::refresh_balance`].
 #[derive(Debug)]
 pub struct WalletBalance {
     confirmed: AtomicU64,

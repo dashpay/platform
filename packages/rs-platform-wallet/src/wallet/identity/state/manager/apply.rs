@@ -14,7 +14,6 @@ use key_wallet::Network;
 use std::collections::BTreeMap;
 
 impl IdentityManager {
-    /// Restore a single [`IdentityEntry`] into the manager.
     pub(crate) fn apply_identity_entry(&mut self, entry: IdentityEntry) {
         use dpp::identity::accessors::IdentitySettersV0;
 

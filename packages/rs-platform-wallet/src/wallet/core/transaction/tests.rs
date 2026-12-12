@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -156,7 +157,7 @@ async fn single_source_missing_account_still_errors() {
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::WalletNotFound(_)),
         "explicit single-source misses must stay strict, got {result:?}"
@@ -193,7 +194,7 @@ async fn pooled_spendable_balance_reports_the_funding_set_and_stays_strict() {
     let missed = core
         .pooled_spendable_balance(&[AccountTypePreference::BIP44], 7)
         .await;
-    std::assert_matches!(
+    assert_matches!(
         missed,
         Err(PlatformWalletError::WalletNotFound(_)),
         "a single-source miss must error as it does in finalize, got {missed:?}"
@@ -422,7 +423,7 @@ async fn pooled_max_sendable_refuses_a_fee_rate_that_would_overflow() {
     let refused = core
         .pooled_max_sendable(sources, 0, Some(FeeRate::new(u64::MAX)))
         .await;
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::TransactionBuild(_)),
         "an unrepresentable fee rate must be an error, not a panic: {refused:?}"
@@ -534,7 +535,7 @@ async fn should_reserve_nothing_when_finalizing_from_a_recreated_generation() {
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::WalletRemovedBeforeSend(_)),
         "got {refused:?}"
@@ -635,7 +636,7 @@ async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
         )
         .await
         .expect_err("the account's other UTXO must not be reachable under the flag");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CoreInsufficientFunds { .. },
         "expected a funding shortfall, got {err:?}"
@@ -751,7 +752,7 @@ async fn validation_and_signing_failures_do_not_strand_reservations() {
             &signer,
         )
         .await;
-    std::assert_matches!(validation, Err(PlatformWalletError::TransactionBuild(_)));
+    assert_matches!(validation, Err(PlatformWalletError::TransactionBuild(_)));
 
     let signing = core
         .finalize_transaction(
@@ -761,7 +762,7 @@ async fn validation_and_signing_failures_do_not_strand_reservations() {
             &FailingSigner,
         )
         .await;
-    std::assert_matches!(signing, Err(PlatformWalletError::TransactionBuild(_)));
+    assert_matches!(signing, Err(PlatformWalletError::TransactionBuild(_)));
 
     assert!(core
         .finalize_transaction(payment_builder(21), &[preference(account_type)], 0, &signer)
@@ -783,7 +784,7 @@ async fn abandon_and_definitive_rejection_release_but_maybe_sent_retains() {
         .finalize_transaction(payment_builder(31), &[preference(account_type)], 0, &signer)
         .await
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         rejection_core
             .broadcast_finalized_transaction(&rejected)
             .await,
@@ -805,13 +806,13 @@ async fn abandon_and_definitive_rejection_release_but_maybe_sent_retains() {
         )
         .await
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         ambiguous_core
             .broadcast_finalized_transaction(&ambiguous)
             .await,
         Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
     );
-    std::assert_matches!(
+    assert_matches!(
         ambiguous_core
             .finalize_transaction(
                 payment_builder(34),

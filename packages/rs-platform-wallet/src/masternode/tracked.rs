@@ -28,9 +28,7 @@ use crate::wallet::masternode_withdrawal::{
     execute_masternode_withdrawal, MasternodeWithdrawalKey, RawSecretCoreSigner,
 };
 
-/// What the ProRegTx said at registration. Fetched once (DAPI Core
-/// `getTransaction`) and cached; the DML / Platform snapshots carry the
-/// *current* values where they can change.
+/// What the ProRegTx said at registration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistrationDetails {
     /// Confirmation height of the ProRegTx (0 = still unknown).
@@ -68,9 +66,7 @@ pub struct PlatformKeySnapshot {
     pub owner_identity_balance: Option<u64>,
 }
 
-/// Everything learned about a tracked masternode so far. Every field is
-/// re-fetchable; missing pieces stay `None` and the record models them as
-/// unknown rather than inventing defaults.
+/// Everything learned about a tracked masternode so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TrackedMasternodeSnapshot {
     /// The node's DML entry as of the last refresh.
@@ -124,9 +120,7 @@ impl TrackedMasternode {
         }
     }
 
-    /// Build the display record. `list_now` is the node's CURRENT list
-    /// entry: `None` = the DML isn't available, `Some(None)` = available
-    /// but the node is gone (retired), `Some(Some(_))` = present.
+    /// Build the display record.
     pub fn record(&self, list_now: Option<Option<&MasternodeListSummary>>) -> MasternodeRecord {
         let live = list_now.flatten();
         let cached = self.snapshot.list.as_ref();
@@ -355,9 +349,7 @@ pub fn snapshot_to_json(snapshot: &TrackedMasternodeSnapshot) -> String {
     .to_string()
 }
 
-/// Read a persisted snapshot. Lenient: an unreadable document yields the
-/// empty snapshot ("nothing learned yet"), and each section is optional —
-/// tracked rows are cache, every field is re-fetchable.
+/// Read a persisted snapshot.
 pub fn snapshot_from_json(text: &str) -> TrackedMasternodeSnapshot {
     let Ok(value) = serde_json::from_str::<Value>(text) else {
         return TrackedMasternodeSnapshot::default();
@@ -430,11 +422,7 @@ impl TrackedMasternodeRegistry {
 
 /// Shared handle to the tracked-masternode registry and everything its
 /// operations need (SPV for the list, the SDK for Platform / DAPI, the
-/// persister for durability). Cloneable and `Send + Sync`, so hosts can run
-/// the network operations ([`Self::refresh`], [`Self::withdraw`]) on a
-/// worker without holding the manager. Built by
-/// [`PlatformWalletManager::tracked_masternodes_service`]; every clone
-/// shares one registry.
+/// persister for durability).
 #[derive(Clone)]
 pub struct TrackedMasternodes {
     registry: std::sync::Arc<TrackedMasternodeRegistry>,
@@ -481,9 +469,6 @@ struct RefreshOutcome {
     first_error: Option<PlatformWalletError>,
 }
 
-/// One refresh pass over `pro_tx_hash`: take the node's refresh gate, read
-/// the row under it, hand its snapshot to `learn`, then write the learned
-/// snapshot back and durably replace the persisted set.
 async fn refresh_row_and_persist<F, Fut>(
     registry: &TrackedMasternodeRegistry,
     persister: &dyn PlatformWalletPersistence,
@@ -548,8 +533,7 @@ impl std::fmt::Debug for TrackedMasternodes {
 
 impl TrackedMasternodes {
     /// Whether the configured persister keeps tracked masternodes across
-    /// restarts. When `false`, tracking still works but is session-scoped —
-    /// hosts surface that rather than pretending durability.
+    /// restarts.
     pub fn durable(&self) -> bool {
         self.persister
             .persistence_capabilities()
@@ -608,10 +592,7 @@ impl TrackedMasternodes {
             .cloned()
     }
 
-    /// Track `pro_tx_hash` (wire order). Seeds the snapshot from the
-    /// current DML entry when the list is available (local; no network —
-    /// call [`Self::refresh`] afterwards for the Platform / registration
-    /// details). Errors when already tracked. Blocking.
+    /// Track `pro_tx_hash` (wire order).
     pub fn track_blocking(
         &self,
         pro_tx_hash: [u8; 32],
@@ -671,8 +652,7 @@ impl TrackedMasternodes {
 
     /// Every tracked masternode as a display record, with the CURRENT list
     /// entry overlaid (status Active / Inactive / Retired, or Unknown when
-    /// the list isn't available). Sorted by when they were tracked.
-    /// Blocking.
+    /// the list isn't available).
     pub fn list_blocking(&self) -> Vec<MasternodeRecord> {
         let list_now = self.spv.masternode_list_summaries_blocking();
         self.records_with(list_now)

@@ -4,8 +4,6 @@ use super::contact_request::ContactRequest;
 use dpp::prelude::Identifier;
 
 /// An established contact represents a bidirectional relationship between two identities
-///
-/// This is formed when both identities have sent contact requests to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EstablishedContact {

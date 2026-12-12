@@ -1,3 +1,5 @@
+use crate::test_support::fixtures::FixtureWallets;
+use std::assert_matches;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -428,7 +430,7 @@ async fn should_return_the_page_error() {
     )
     .await;
 
-    std::assert_matches!(result, Err(PlatformWalletError::AddressSync(_)));
+    assert_matches!(result, Err(PlatformWalletError::AddressSync(_)));
 }
 
 #[tokio::test]
@@ -472,7 +474,7 @@ async fn should_fail_a_page_that_stays_below_the_floor() {
     )
     .await;
 
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::BalanceHistoryInconsistentHeights {
             attempts: BALANCE_HISTORY_PAGE_ATTEMPTS,
@@ -713,7 +715,7 @@ async fn should_hold_the_floor_instead_of_restarting_when_both_zones_lag() {
     )
     .await;
 
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::BalanceHistoryInconsistentHeights {
             attempts: BALANCE_HISTORY_PAGE_ATTEMPTS,
@@ -814,7 +816,7 @@ async fn should_fail_when_every_reply_is_below_the_seeded_height() {
     )
     .await;
 
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::BalanceHistoryInconsistentHeights {
             attempts: BALANCE_HISTORY_PAGE_ATTEMPTS,
@@ -921,7 +923,7 @@ async fn should_end_the_compacted_scan_on_a_short_page_at_the_floor() {
 fn address_wallet_with_address(sdk: dash_sdk::Sdk, byte: u8) -> PlatformAddressWallet {
     let (mut wm, wallet_id) = wallet_manager_with_empty_wallet();
     {
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         let mut account = ManagedPlatformAccount::new(0, 0, empty_pool(0), false);
         account.set_address_credit_balance(PlatformP2PKHAddress::new([byte; 20]), 1_000, None);
         info.core_wallet.accounts.insert_platform_account(account);
@@ -1008,7 +1010,7 @@ async fn should_refuse_through_the_sdk_a_compacted_page_proved_below_the_recent_
 
     let result = wallet.balance_history(true, 0).await;
 
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::BalanceHistoryInconsistentHeights {
             attempts: BALANCE_HISTORY_PAGE_ATTEMPTS,
@@ -1127,7 +1129,7 @@ async fn should_collect_derived_and_hydrated_addresses_of_every_platform_payment
     let hydrated_only_byte = 0x42u8;
     let (mut wm, wallet_id) = wallet_manager_with_empty_wallet();
     {
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
 
         let mut pool = empty_pool(0);
         pool.addresses
@@ -1161,8 +1163,7 @@ async fn should_return_empty_history_without_fetching_when_the_wallet_has_no_pla
 ) {
     let (wm, wallet_id) = wallet_manager_with_empty_wallet();
     assert_eq!(
-        wm.get_wallet_info(&wallet_id)
-            .unwrap()
+        wm.info(&wallet_id)
             .core_wallet
             .platform_payment_account_count(),
         0

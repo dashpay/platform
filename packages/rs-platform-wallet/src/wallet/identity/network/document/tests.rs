@@ -5,6 +5,7 @@ use super::super::signing_key::tests::{
 };
 use super::*;
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
+use crate::test_support::fixtures::identifier;
 use crate::wallet::persister::NoPlatformPersistence;
 use crate::PlatformWallet;
 use async_trait::async_trait;
@@ -20,6 +21,7 @@ use dpp::platform_value::platform_value;
 use dpp::platform_value::BinaryData;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
+use std::assert_matches;
 
 fn owner() -> Identifier {
     Identifier::default()
@@ -29,7 +31,7 @@ fn contract_requiring(requirement: SecurityLevel) -> DataContract {
     DataContractFactory::new(PlatformVersion::latest().protocol_version)
         .unwrap()
         .create_with_value_config(
-            Identifier::from([1; 32]),
+            identifier(1),
             1,
             platform_value!({
                 "note": {
@@ -57,7 +59,7 @@ fn note_type(requirement: SecurityLevel) -> DocumentType {
 }
 
 fn assert_signer_key_unavailable(error: PlatformWalletError) {
-    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
+    assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
             if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
 }
 
@@ -115,11 +117,11 @@ async fn automatic_key(wallet: &PlatformWallet, identity_id: Identifier) -> u32 
 #[tokio::test]
 async fn should_skip_an_earlier_key_bound_elsewhere_or_expired() {
     let wallet = wallet_with_signing_keys().await;
-    let identity_id = Identifier::from([0x31; 32]);
+    let identity_id = identifier(0x31);
     let mut bound_elsewhere = auth_key(1, SecurityLevel::CRITICAL, KeyType::ECDSA_SECP256K1);
     if let IdentityPublicKey::V0(key) = &mut bound_elsewhere {
         key.contract_bounds = Some(ContractBounds::SingleContract {
-            id: Identifier::from([0x0E; 32]),
+            id: identifier(0x0E),
         });
     }
     hold_identity(
@@ -141,7 +143,7 @@ async fn should_skip_an_earlier_key_bound_elsewhere_or_expired() {
 #[tokio::test]
 async fn should_select_an_ecdsa_hash160_authentication_key() {
     let wallet = wallet_with_signing_keys().await;
-    let identity_id = Identifier::from([0x32; 32]);
+    let identity_id = identifier(0x32);
     hold_identity(
         &wallet,
         identity_id,
@@ -158,7 +160,7 @@ async fn should_select_an_ecdsa_hash160_authentication_key() {
 #[tokio::test]
 async fn should_prefer_a_later_secp256k1_key_over_an_earlier_hash160_key() {
     let wallet = wallet_with_signing_keys().await;
-    let identity_id = Identifier::from([0x33; 32]);
+    let identity_id = identifier(0x33);
     hold_identity(
         &wallet,
         identity_id,
@@ -176,7 +178,7 @@ async fn should_prefer_a_later_secp256k1_key_over_an_earlier_hash160_key() {
 #[tokio::test]
 async fn should_prefer_an_unlimited_hash160_key_over_a_limited_secp256k1_key() {
     let wallet = wallet_with_signing_keys().await;
-    let identity_id = Identifier::from([0x35; 32]);
+    let identity_id = identifier(0x35);
     hold_identity(
         &wallet,
         identity_id,
@@ -194,7 +196,7 @@ async fn should_prefer_an_unlimited_hash160_key_over_a_limited_secp256k1_key() {
 #[tokio::test]
 async fn should_fall_back_to_a_hash160_key_past_an_unavailable_secp256k1_key() {
     let wallet = wallet_with_signing_keys().await;
-    let identity_id = Identifier::from([0x34; 32]);
+    let identity_id = identifier(0x34);
     hold_identity(
         &wallet,
         identity_id,
@@ -248,7 +250,7 @@ async fn should_sign_a_create_with_a_key_covering_every_type_it_consumes() {
         )
     };
     let wallet = wallet_with_signing_keys().await;
-    let creator = Identifier::from([0x35; 32]);
+    let creator = identifier(0x35);
     hold_identity(
         &wallet,
         creator,
@@ -273,14 +275,14 @@ async fn should_sign_a_create_with_a_key_covering_every_type_it_consumes() {
         .unwrap();
     assert_eq!(replace.id(), 1);
 
-    let narrow = Identifier::from([0x36; 32]);
+    let narrow = identifier(0x36);
     hold_identity(&wallet, narrow, 2, vec![tombstone_only()]).await;
     let error = wallet
         .identity()
         .select_document_create_signing_key(&narrow, tombstone, &signer)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
+    assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
             if message.contains("No ECDSA (or ECDSA_HASH160) authentication key"));
 }
 
@@ -371,7 +373,7 @@ async fn should_sign_a_purchase_with_the_buyers_key() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
+    assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
             if message.starts_with("Failed to purchase document")
                 && message.contains("BroadcastStateTransitionRequest"));
 
@@ -392,12 +394,12 @@ async fn should_refuse_to_transfer_a_document_another_identity_owns() {
             &contract.id(),
             "note",
             &Identifier::from(NOTE_ID),
-            &Identifier::from([0x77; 32]),
+            &identifier(0x77),
             &signer,
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+    assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
             if message.contains("is owned by"));
     assert!(signer.0.lock().unwrap().is_empty());
 }
@@ -435,13 +437,13 @@ async fn should_refuse_a_document_operation_when_the_signer_holds_no_eligible_ke
         .unwrap_err();
     assert_signer_key_unavailable(error);
 
-    let stranger = Identifier::from([5; 32]);
+    let stranger = identifier(5);
     let error = wallet
         .identity()
         .select_document_signing_key(&stranger, &note, &available(&[1]))
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
+    assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
 }
 
 #[tokio::test]
@@ -491,14 +493,14 @@ async fn should_reject_unavailable_explicit_document_key_outside_wallet_lock() {
         .resolve_authentication_signing_key(&Identifier::default(), 1, &signer)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(ref message)))
+    assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(ref message)))
             if message.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX));
 }
 
 #[test]
 fn should_refuse_values_that_are_not_a_json_object() {
     let error = values_from_json("[1, 2]").unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
+    assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
             if message.contains("JSON object"));
 }
 
@@ -520,7 +522,7 @@ fn should_take_the_creation_time_out_of_the_values() {
 
     properties["$createdAt"] = serde_json::json!("yesterday");
     let error = values_from_json(&properties.to_string()).unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
+    assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
             if message.contains("must be a number of milliseconds"));
 }
 

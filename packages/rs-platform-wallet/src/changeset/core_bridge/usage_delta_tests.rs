@@ -7,6 +7,7 @@
 //! as the event adapter does at runtime.
 
 use super::*;
+use crate::test_support::fixtures;
 use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::test_utils::TestWalletContext;
@@ -38,21 +39,19 @@ fn foreign_script() -> ScriptBuf {
 }
 
 fn spend_to(previous_output: OutPoint, script_pubkey: ScriptBuf, value: u64) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![TxIn {
+    fixtures::transaction(
+        2,
+        vec![TxIn {
             previous_output,
             script_sig: ScriptBuf::new(),
             sequence: 0xffffffff,
             witness: Witness::new(),
         }],
-        output: vec![TxOut {
+        vec![TxOut {
             value,
             script_pubkey,
         }],
-        special_transaction_payload: None,
-    }
+    )
 }
 
 #[tokio::test]

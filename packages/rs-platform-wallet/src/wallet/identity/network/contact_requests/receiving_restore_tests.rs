@@ -3,6 +3,7 @@ use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     PendingContactCryptoOp, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 
 use crate::test_support::NoopTestEventHandler as NoopEventHandler;
@@ -15,7 +16,6 @@ use dash_sdk::query_types::Documents;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::{DataContract, TokenConfiguration};
 use dpp::document::{Document, DocumentV0};
-use dpp::identity::v0::IdentityV0;
 use dpp::version::PlatformVersion;
 use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::account::AccountType;
@@ -201,19 +201,14 @@ async fn assert_receiving_recovery(state: RestoreState) {
         let (core_wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
         info.identity_manager
             .add_identity(
-                Identity::V0(IdentityV0 {
-                    id: owner,
-                    public_keys: BTreeMap::new(),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(owner, BTreeMap::new()),
                 0,
                 wallet_id,
                 &iw.persister,
             )
             .unwrap();
         if let RestoreState::Established { .. } = state {
-            let managed = info.identity_manager.managed_identity_mut(&owner).unwrap();
+            let managed = info.managed_mut(&owner);
             let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![1; 96], 200, 100);
             let incoming = ContactRequest::new(contact, owner, 0, 0, 0, vec![2; 96], 300, 100);
             let mut established = EstablishedContact::new(contact, outgoing, incoming);
@@ -259,7 +254,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
     {
         let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).unwrap();
-        let managed = info.identity_manager.managed_identity(&owner).unwrap();
+        let managed = info.managed(&owner);
         assert_eq!(
             managed.dashpay().established_contacts().len(),
             usize::from(!matches!(state, RestoreState::SentOnly))
@@ -314,7 +309,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
         info.core_wallet.accounts.dashpay_external_accounts.len(),
         usize::from(has_external)
     );
-    let managed = info.identity_manager.managed_identity(&owner).unwrap();
+    let managed = info.managed(&owner);
     assert!(managed.dashpay().pending_contact_crypto.is_empty());
     if let Some(contact) = managed.dashpay().established_contacts().get(&contact) {
         assert_eq!(contact.payment_channel_broken, channel_broken);
