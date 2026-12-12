@@ -942,3 +942,111 @@ fn should_reclassify_v025_mixed_invalid_and_wrong_wallet_asset_lock_evidence_as_
         "owning wallet's own asset lock must remain Internal"
     );
 }
+
+/// A single atomic `SqlitePersister::store` carrying both a recovered own
+/// asset-lock lifecycle entry and its transaction history without a
+/// `core_address_pool` row must classify the lock as `Internal`, matching the
+/// two-step path where lifecycle evidence was persisted earlier.
+#[test]
+fn should_classify_same_changeset_recovered_asset_lock_history_as_internal_without_pool_row() {
+    let atomic_wallet = [0x81; 32];
+    let staged_wallet = [0x82; 32];
+    let (persister, _dir, _path) = common::fresh_persister();
+
+    let own_record = legacy_internal_asset_lock_record(61, &foreign_address(91));
+    let own_entry = restored_asset_lock_entry(&own_record, 0);
+    let foreign_record = legacy_internal_asset_lock_record(62, &foreign_address(92));
+
+    let mut atomic_locks = AssetLockChangeSet::default();
+    atomic_locks
+        .asset_locks
+        .insert(own_entry.out_point, own_entry.clone());
+    persister
+        .store(
+            atomic_wallet,
+            PlatformWalletChangeSet {
+                wallet_metadata: Some(WalletMetadataEntry {
+                    network: Network::Testnet,
+                    wallet_group_id: [0; 32],
+                    birth_height: 0,
+                }),
+                asset_locks: Some(atomic_locks),
+                core: Some(CoreChangeSet {
+                    records: vec![own_record.clone(), foreign_record.clone()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Baseline: identical inputs persisted across two commits (lifecycle first,
+    // history second) without any `core_address_pool` row.
+    let mut staged_locks = AssetLockChangeSet::default();
+    staged_locks
+        .asset_locks
+        .insert(own_entry.out_point, own_entry.clone());
+    persister
+        .store(
+            staged_wallet,
+            PlatformWalletChangeSet {
+                wallet_metadata: Some(WalletMetadataEntry {
+                    network: Network::Testnet,
+                    wallet_group_id: [0; 32],
+                    birth_height: 0,
+                }),
+                asset_locks: Some(staged_locks),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    persister
+        .store(
+            staged_wallet,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    records: vec![own_record.clone(), foreign_record.clone()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    assert_eq!(pool_rows(&persister), 0, "test must have no pool rows");
+    assert_eq!(
+        persister
+            .asset_lock_status(&atomic_wallet, &own_entry.out_point)
+            .unwrap(),
+        Some(AssetLockStatus::RecoveredFromChain)
+    );
+
+    let atomic_own = persister
+        .get_core_tx_record(atomic_wallet, &own_record.txid)
+        .unwrap()
+        .unwrap();
+    let staged_own = persister
+        .get_core_tx_record(staged_wallet, &own_record.txid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (atomic_own.direction, atomic_own.net_amount),
+        (TransactionDirection::Internal, -61_000),
+        "same-changeset recovered own asset lock must stay Internal without pool rows"
+    );
+    assert_eq!(
+        blob::encode(&atomic_own).unwrap(),
+        blob::encode(&staged_own).unwrap(),
+        "atomic same-changeset apply must match pre-persisted lifecycle evidence"
+    );
+
+    let atomic_foreign = persister
+        .get_core_tx_record(atomic_wallet, &foreign_record.txid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (atomic_foreign.direction, atomic_foreign.net_amount),
+        (TransactionDirection::Outgoing, -61_000),
+        "foreign-credit asset lock without lifecycle evidence must still classify as Outgoing"
+    );
+}
