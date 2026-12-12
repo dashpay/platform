@@ -3867,7 +3867,7 @@ impl PlatformWallet {
         .await
     }
 
-    /// Create `new`, an entry of any private document type, from one of this
+    /// Create `new`, an entry of a single-bucket private document type, from one of this
     /// wallet's identities, paying for it from `account`'s shielded notes
     /// (`PrivateDocumentCreateFromShieldedPool`, type 29): nothing on chain
     /// names the sender or the recipient. The entry is sealed by `crypto`,
