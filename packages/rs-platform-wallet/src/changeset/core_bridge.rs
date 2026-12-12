@@ -3643,9 +3643,12 @@ mod contact_watch_only_projection_tests {
     use crate::wallet::identity::IdentityManager;
     use dashcore::bls_sig_utils::BLSSignature;
     use dashcore::ephemerealdata::chain_lock::ChainLock;
+    use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
+    use dashcore::transaction::TransactionPayload;
     use dashcore::{Address as DashAddress, BlockHash, Txid};
     use dashcore::{OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Witness};
     use key_wallet::account::{Account, AccountType, StandardAccountType};
+    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
         InputDetail, OutputDetail, TransactionDirection,
     };
@@ -3654,7 +3657,7 @@ mod contact_watch_only_projection_tests {
     use key_wallet::transaction_checking::transaction_router::TransactionType;
     use key_wallet::transaction_checking::BlockInfo;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-    use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
+    use key_wallet::wallet::managed_wallet_info::{ManagedAccountOperations, ManagedWalletInfo};
     use key_wallet::{ChildIndex, Network, Wallet, WalletCoreBalance};
     use key_wallet_manager::WalletManager;
 
@@ -4548,15 +4551,12 @@ mod contact_watch_only_projection_tests {
     /// on every event that projects it; a foreign, mixed, empty or
     /// contact-only credit set is `Outgoing`. The net is `-(credit + fee)`
     /// either way. An owning key still `Available` is emitted as a derived
-    /// address; a used or reserved one keeps its state as a marked-used entry.
+    /// address; a used one keeps its state in `addresses_marked_used` and a
+    /// reserved one travels in `reserved_credit_keys`.
     /// An available key with no ECDSA key material cannot be kept as
     /// evidence, so it is not claimed either.
     #[tokio::test]
     async fn should_project_asset_lock_credit_direction_from_every_payload_script() {
-        use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
-        use dashcore::transaction::TransactionPayload;
-        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-        use key_wallet::wallet::managed_wallet_info::ManagedAccountOperations;
         for case in [
             "own",
             "foreign",

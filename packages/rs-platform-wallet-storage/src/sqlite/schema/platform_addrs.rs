@@ -841,7 +841,7 @@ mod tests {
     /// A malformed `wallet_id` must be reported against the table it was
     /// found in, or recovery sends an operator to the wrong table.
     #[test]
-    fn validate_wallet_ids_names_the_table_holding_the_bad_id() {
+    fn should_name_the_table_holding_the_bad_wallet_id() {
         let short = [0x5Au8; 31];
         for (insert, expected) in [
             (

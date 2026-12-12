@@ -19,13 +19,13 @@ pub(super) fn backfill_credit_accounting(
 mod tests {
     use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
     use dashcore::transaction::TransactionPayload;
-    use dashcore::{Address, ScriptBuf, TxOut};
+    use dashcore::{Address, BlockHash, ScriptBuf, TxOut};
     use key_wallet::account::{AccountType, StandardAccountType};
     use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::{
         InputDetail, OutputDetail, OutputRole, TransactionDirection, TransactionRecord,
     };
-    use key_wallet::transaction_checking::{TransactionContext, TransactionType};
+    use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
     use platform_wallet::test_support::core_fixtures::{foreign_address, outside, pay, spend_of};
     use rusqlite::{params, Connection};
 
@@ -94,20 +94,49 @@ mod tests {
         )
     }
 
+    fn unrepresentable_confirmed_record() -> TransactionRecord {
+        let owner = foreign_address(3);
+        let value = (1 << 62) + 1;
+        let tx = spend_of(&[outside(22)], vec![pay(value, &owner), pay(value, &owner)]);
+        TransactionRecord::new(
+            tx,
+            AccountType::Standard {
+                index: ChildIndex::ZERO,
+                standard_account_type: StandardAccountType::BIP44Account,
+            },
+            TransactionContext::InBlock(BlockInfo::new(101, BlockHash::all_zeros(), 7)),
+            TransactionType::Standard,
+            TransactionDirection::Incoming,
+            Vec::new(),
+            vec![
+                OutputDetail {
+                    index: 0,
+                    role: OutputRole::Received,
+                    address: None,
+                    value,
+                },
+                OutputDetail {
+                    index: 1,
+                    role: OutputRole::Received,
+                    address: None,
+                    value,
+                },
+            ],
+            0,
+        )
+    }
+
     #[test]
     fn should_enforce_strict_and_recovery_policies_on_v026() {
         let wallet_id = [0x86; 32];
         let valid = legacy_foreign_credit_lock(&foreign_address(77));
         let valid_bytes = blob::encode(&valid).unwrap();
+        let failing = unrepresentable_confirmed_record();
+        let failing_bytes = blob::encode(&failing).unwrap();
 
         let seed = || {
             let conn = v025_db(&wallet_id);
-            conn.execute(
-                "INSERT INTO core_transactions (wallet_id, txid, finalized, record_blob) \
-                 VALUES (?1, ?2, 0, ?3)",
-                params![wallet_id.as_slice(), [0xEEu8; 32].as_slice(), &[0xFFu8][..]],
-            )
-            .unwrap();
+            // Insert the repairable row first so Strict has a prior write to roll back.
             conn.execute(
                 "INSERT INTO core_transactions (wallet_id, txid, finalized, record_blob) \
                  VALUES (?1, ?2, 0, ?3)",
@@ -118,13 +147,24 @@ mod tests {
                 ],
             )
             .unwrap();
+            // Insert a decodable row whose repair fails after input indexing.
+            conn.execute(
+                "INSERT INTO core_transactions (wallet_id, txid, height, finalized, record_blob) \
+                 VALUES (?1, ?2, 101, 0, ?3)",
+                params![
+                    wallet_id.as_slice(),
+                    failing.txid.as_byte_array().as_slice(),
+                    &failing_bytes,
+                ],
+            )
+            .unwrap();
             conn
         };
 
-        // Strict fails and rolls back to V025.
+        // Strict fails and rolls back to V025, restoring the first row's original blob.
         let mut strict_conn = seed();
         migrations::run_for_open(&mut strict_conn, LoadPolicy::Strict)
-            .expect_err("Strict must fail V026 on an unreadable row");
+            .expect_err("Strict must fail V026 when a row fails repair");
         let version: i64 = strict_conn
             .query_row(
                 "SELECT MAX(version) FROM refinery_schema_history",
@@ -133,12 +173,26 @@ mod tests {
             )
             .unwrap();
         assert_eq!(version, 25);
+        let strict_valid_blob: Vec<u8> = strict_conn
+            .query_row(
+                "SELECT record_blob FROM core_transactions WHERE wallet_id = ?1 AND txid = ?2",
+                params![wallet_id.as_slice(), valid.txid.as_byte_array().as_slice()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(strict_valid_blob, valid_bytes);
+        let strict_indexed: i64 = strict_conn
+            .query_row("SELECT count(*) FROM core_transaction_inputs", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(strict_indexed, 0);
 
-        // Recovery skips the unreadable row via its per-row savepoint, repairs
-        // the valid foreign-credit asset lock, and completes at V026.
+        // Recovery skips the failing row via its per-row savepoint (leaving no
+        // input index entry for it), repairs the valid asset lock, and completes at V026.
         let mut recovery_conn = seed();
         migrations::run_for_open(&mut recovery_conn, LoadPolicy::Recovery)
-            .expect("Recovery must complete V026 past an unreadable row");
+            .expect("Recovery must complete V026 past a row that fails repair");
         let version: i64 = recovery_conn
             .query_row(
                 "SELECT MAX(version) FROM refinery_schema_history",
@@ -152,13 +206,35 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert_eq!(repaired.direction, TransactionDirection::Outgoing);
-        let untouched: Vec<u8> = recovery_conn
+        let valid_indexed: i64 = recovery_conn
             .query_row(
-                "SELECT record_blob FROM core_transactions WHERE wallet_id = ?1 AND txid = ?2",
-                params![wallet_id.as_slice(), [0xEEu8; 32].as_slice()],
+                "SELECT count(*) FROM core_transaction_inputs WHERE wallet_id = ?1 AND txid = ?2",
+                params![wallet_id.as_slice(), valid.txid.as_byte_array().as_slice()],
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(untouched, vec![0xFF]);
+        assert_eq!(valid_indexed, valid.transaction.input.len() as i64);
+        let failing_indexed: i64 = recovery_conn
+            .query_row(
+                "SELECT count(*) FROM core_transaction_inputs WHERE wallet_id = ?1 AND txid = ?2",
+                params![
+                    wallet_id.as_slice(),
+                    failing.txid.as_byte_array().as_slice()
+                ],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(failing_indexed, 0);
+        let untouched: Vec<u8> = recovery_conn
+            .query_row(
+                "SELECT record_blob FROM core_transactions WHERE wallet_id = ?1 AND txid = ?2",
+                params![
+                    wallet_id.as_slice(),
+                    failing.txid.as_byte_array().as_slice()
+                ],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(untouched, failing_bytes);
     }
 }
