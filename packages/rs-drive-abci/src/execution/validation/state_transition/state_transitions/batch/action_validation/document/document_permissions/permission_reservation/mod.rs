@@ -16,7 +16,8 @@ use drive::state_transition_action::StateTransitionAction;
 ///
 /// # Parameters
 /// * `action`: The transformed state transition whose document actions are reserved for.
-/// * `drive`: Prices the fetch of each other contract a role leaf reads.
+/// * `drive`: Estimates, without reading state, the fetch of each other contract a role leaf
+///   reads.
 /// * `block_info`: The block check tx estimates in.
 /// * `platform_version`: Selects the method version and prices the reservation.
 ///
@@ -24,7 +25,8 @@ use drive::state_transition_action::StateTransitionAction;
 /// * `Ok(CheckTxReservation)`: the bounds reserving the decisions, none before protocol version
 ///   16, where no document type declares permissions, and none for an action on a type that
 ///   declares none.
-/// * `Err(Error)` when the method version is unknown.
+/// * `Err(Error)` when the method version is unknown, or Drive cannot estimate a contract
+///   fetch.
 pub(in crate::execution::validation::state_transition) fn permission_reservation(
     action: &StateTransitionAction,
     drive: &Drive,

@@ -361,8 +361,9 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     /// - `Some(0)` (protocol version 16+): an allowance (`lookup_query_credits_reserved`) for
     ///   each leaf of each role a rule that may decide the action names and each total those
     ///   rules' conditions read, once for each pass of the decision that reads it (a replace's
-    ///   rules after it, its listing's rules before it), and the fetch of each other contract
-    ///   those leaves read, as Drive prices it.
+    ///   rules after it, its listing's rules before it), and for each other contract those leaves
+    ///   read the fetch of a stored contract of the most it can take, as Drive estimates it without
+    ///   state (`estimated_contract_fetch_cost`).
     ///
     /// Mempool admission only: a block makes the decision and bills what it reads.
     pub permission_reservation: OptionalFeatureVersion,

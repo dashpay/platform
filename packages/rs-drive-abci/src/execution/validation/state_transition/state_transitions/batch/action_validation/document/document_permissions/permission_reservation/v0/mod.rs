@@ -8,6 +8,7 @@ use dpp::data_contract::document_type::permissions::{
 };
 use dpp::data_contract::document_type::property_constraints::AggregateRead;
 use dpp::fee::fee_result::FeeResult;
+use dpp::fee::Credits;
 use dpp::platform_value::Identifier;
 use dpp::version::PlatformVersion;
 use drive::drive::Drive;
@@ -21,9 +22,11 @@ use std::collections::BTreeSet;
 /// `lookup_query_credits_reserved` for each leaf of each role a rule that may decide it names,
 /// for each total a `when` of the rules granting each action the decision judges reads, once
 /// for each such action, and for each other contract those leaves find their documents in, the
-/// fetch Drive prices for it in the block check tx estimates in (see
-/// [`super::permission_reservation`]). A total whose filter matches the elements of an array
-/// reads one tree for each, which registration bounds and one allowance covers. The rules
+/// fetch of a stored contract of the most it can take, as Drive estimates it without state at
+/// the epoch of the block check tx estimates in (`Drive::estimated_contract_fetch_cost`, see
+/// [`super::permission_reservation`]): no other contract is read to price it. A total whose
+/// filter matches the elements of an array reads one tree for each, which registration bounds
+/// and one allowance covers. The rules
 /// that may decide an action are those granting it, and for a replace also those granting a
 /// price update, which decide whether the replace keeps the document's listing: the rules
 /// granting the replace read their totals after it, those granting a price update before it,
@@ -46,6 +49,8 @@ pub(super) fn permission_reservation_v0(
         .document_reference
         .lookup_query_credits_reserved;
     let mut reservation = CheckTxReservation::default();
+    // The estimate is the same for every other contract, so it is made once, when one is named
+    let mut contract_fetch: Option<Credits> = None;
     for transition in batch.transitions() {
         let BatchedTransitionAction::DocumentAction(document_action) = transition else {
             continue;
@@ -107,18 +112,16 @@ pub(super) fn permission_reservation_v0(
                     FeeResult::new_from_processing_fee(allowance),
                 ));
         }
-        for contract_id in other_contracts {
-            // A contract Drive cannot price is reserved the allowance: the block reaches its
-            // fetch only through a rule it reads, and reports the failure there
-            let fetch_fee = match drive.get_contract_with_fetch_info_and_fee(
-                contract_id.to_buffer(),
-                Some(&block_info.epoch),
-                false,
-                None,
-                platform_version,
-            ) {
-                Ok((Some(fee), _)) => fee.processing_fee,
-                Ok((None, _)) | Err(_) => allowance,
+        for _ in other_contracts {
+            let fetch_fee = match contract_fetch {
+                Some(fee) => fee,
+                None => {
+                    let fee = drive
+                        .estimated_contract_fetch_cost(&block_info.epoch, platform_version)?
+                        .processing_fee;
+                    contract_fetch = Some(fee);
+                    fee
+                }
             };
             reservation
                 .bounds

@@ -2068,10 +2068,12 @@ mod document_permissions_tests {
         );
     }
 
-    /// Check tx reserves the fetch of another contract a role's leaf reads, as Drive prices it in
-    /// the block check tx estimates in, beside one allowance for the leaf: a member's event on a
-    /// club whose `@registered` role finds the member's registration in a registry contract is
-    /// reserved exactly that, and the block charges it no more.
+    /// Check tx reserves the fetch of another contract a role's leaf reads, without reading it:
+    /// the fetch of a stored contract of the most it can take, as Drive estimates it at the epoch
+    /// of the block check tx estimates in, beside one allowance for the leaf. A member's event
+    /// on a club whose `@registered` role finds the member's registration in a registry contract
+    /// is reserved exactly that, which holds at least the registry's own fetch, and the block
+    /// charges no more than check tx required.
     #[tokio::test]
     async fn should_reserve_the_fetch_of_the_contract_a_role_reads_when_admitting_a_write() {
         let platform_version = PlatformVersion::latest();
@@ -2202,7 +2204,17 @@ mod document_permissions_tests {
             .fee_version
             .document_reference
             .lookup_query_credits_reserved;
-        let (fetch_fee, _) = platform
+        let estimated_fetch = platform
+            .drive
+            .estimated_contract_fetch_cost(&state.last_block_info().epoch, platform_version)
+            .expect("the fetch of a largest contract is estimated")
+            .processing_fee;
+        assert_eq!(
+            bounds,
+            allowance + estimated_fetch,
+            "one allowance for the leaf and the estimated fetch of one other contract"
+        );
+        let (registry_fetch, _) = platform
             .drive
             .get_contract_with_fetch_info_and_fee(
                 registry.id().to_buffer(),
@@ -2212,12 +2224,10 @@ mod document_permissions_tests {
                 platform_version,
             )
             .expect("the registry's fetch is priced");
-        let fetch_fee = fetch_fee.expect("a fee").processing_fee;
-        assert!(fetch_fee > 0);
-        assert_eq!(
-            bounds,
-            allowance + fetch_fee,
-            "one allowance for the leaf and the registry's fetch as Drive prices it"
+        let registry_fetch = registry_fetch.expect("a fee").processing_fee;
+        assert!(
+            registry_fetch <= estimated_fetch,
+            "{registry_fetch} > {estimated_fetch}"
         );
 
         let result = process(&platform, &platform_state, &event);

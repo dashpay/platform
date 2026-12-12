@@ -73,8 +73,9 @@ use super::{
 ///   replace keeps the document's listing unless the signer may reprice it.
 /// - the batch `permission_reservation`, `Some(0)` rather than `None`: check tx reserves, for a
 ///   document action on a type with permissions whose state it does not validate, an
-///   allowance for each role leaf and total the decision may read, and the fetch of each
-///   other contract a leaf reads.
+///   allowance for each role leaf and total the decision may read, and, for each other
+///   contract a leaf reads, the fetch of a stored contract of the most it can take, as Drive
+///   estimates it without reading state.
 /// - the batch transfer, price update and purchase state validations, 1 rather than 0: on a
 ///   document type with permissions the type's rules decide the action first, as they decide
 ///   a replace. The price update reads its own slot, which every earlier table sets to 0 as
