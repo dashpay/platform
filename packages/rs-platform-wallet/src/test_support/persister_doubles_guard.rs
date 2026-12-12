@@ -254,16 +254,18 @@ fn implementations(source: &str) -> usize {
 
 /// How many times `source` imports the trait under another name, which would
 /// let an implementation go uncounted. `as _` names nothing and is left out.
+///
+/// Counted over identifiers, not over the tokens that whitespace separates:
+/// in `{Trait as Name, Other}` the brace is written against the trait's name.
 fn renamed_imports(source: &str) -> usize {
     let code = without_line_comments(source);
-    let tokens: Vec<&str> = code.split_whitespace().collect();
-    tokens
+    let identifiers: Vec<&str> = code
+        .split(|character: char| !character.is_alphanumeric() && character != '_')
+        .filter(|identifier| !identifier.is_empty())
+        .collect();
+    identifiers
         .windows(3)
-        .filter(|triple| {
-            names_the_trait(triple[0])
-                && triple[1] == "as"
-                && triple[2].trim_end_matches([',', ';', '}']) != "_"
-        })
+        .filter(|triple| triple[0] == TRAIT_NAME && triple[1] == "as" && triple[2] != "_")
         .count()
 }
 
@@ -286,12 +288,20 @@ fn should_count_an_implementation_however_it_is_written() {
 fn should_count_an_import_that_renames_the_trait() {
     let renamed = format!("use crate::changeset::{TRAIT_NAME} as Persistence;");
     let grouped = format!("use crate::changeset::{{ClientStartState, {TRAIT_NAME} as P}};");
+    let leading = format!("use crate::changeset::{{{TRAIT_NAME} as P, ClientStartState}};");
+    let nested = format!("use crate::{{changeset::{{{TRAIT_NAME} as P}}, wallet::Wallet}};");
     let anonymous = format!("use crate::changeset::{TRAIT_NAME} as _;");
+    let grouped_anonymous = format!("use crate::changeset::{{{TRAIT_NAME} as _, Other}};");
+    let cast = format!("<P as {TRAIT_NAME}>::store(&persister, id, changeset)");
     let plain = format!("use crate::changeset::{TRAIT_NAME};");
 
     assert_eq!(renamed_imports(&renamed), 1);
     assert_eq!(renamed_imports(&grouped), 1);
+    assert_eq!(renamed_imports(&leading), 1);
+    assert_eq!(renamed_imports(&nested), 1);
     assert_eq!(renamed_imports(&anonymous), 0);
+    assert_eq!(renamed_imports(&grouped_anonymous), 0);
+    assert_eq!(renamed_imports(&cast), 0);
     assert_eq!(renamed_imports(&plain), 0);
 }
 
