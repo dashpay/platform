@@ -914,4 +914,35 @@ mod document_permissions_tests {
         assert_successful(&result, "a banned identity still deletes its own page");
         assert!(setup.stored("page", own_page.id()).is_none());
     }
+
+    /// A barred identity's delete of another's document is refused by its bar, whether or not
+    /// some rule of the type could name it: only the contract owner removes an editor, and the
+    /// banned stranger is told of the ban, as on a page whose editors may delete.
+    #[tokio::test]
+    async fn should_refuse_a_barred_identitys_delete_with_the_bar_where_no_rule_names_it() {
+        let mut setup = Setup::new().await;
+        let author_id = setup.author.id;
+        let (enrolment, result) = setup
+            .create(
+                Who::ContractOwner,
+                "editor",
+                &[("identityId", Value::Identifier(author_id.to_buffer()))],
+            )
+            .await;
+        assert_successful(&result, "the contract owner enrols the author");
+        setup.ban(Who::Stranger);
+
+        let result = setup.delete(Who::Stranger, "editor", &enrolment).await;
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::StateError(StateError::ContractUserBannedError(_)),
+                ..
+            }] => {}
+            other => panic!("expected the ban to refuse the delete, got {other:?}"),
+        }
+        assert!(
+            setup.stored("editor", enrolment.id()).is_some(),
+            "the enrolment stays"
+        );
+    }
 }

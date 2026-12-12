@@ -163,19 +163,24 @@ impl BatchTransitionDocumentTransformerV1 for BatchTransition {
             }
             DocumentTransition::Delete(delete_transition) => {
                 // The stored document is not fetched for a delete: refused here only when no
-                // rule could permit it whoever owns the document
-                let refusal = refusal_before_reads(
-                    permissions,
-                    contract,
-                    delete_transition.base().document_type_name(),
-                    DocumentAction::Delete,
-                    owner_id,
-                    owner_id,
-                    None,
-                    None,
-                    false,
-                    platform_version,
-                )?;
+                // rule could permit it whoever owns the document. A barred signer's delete is
+                // left to state validation, which refuses it with the bar unless the document
+                // is its own, whatever the rules could name
+                let refusal = match bar {
+                    Some(_) => None,
+                    None => refusal_before_reads(
+                        permissions,
+                        contract,
+                        delete_transition.base().document_type_name(),
+                        DocumentAction::Delete,
+                        owner_id,
+                        owner_id,
+                        None,
+                        None,
+                        false,
+                        platform_version,
+                    )?,
+                };
                 if let Some(error) = refusal.map(|reason| {
                     not_permitted(
                         delete_transition.base(),
