@@ -849,7 +849,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     over up to 256 stores, its buckets (`private: { "entrySize": n, "buckets": b }`,
 ///     `max_private_document_buckets`, `SYSTEM_LIMITS_V6`), so that a reader downloads only the
 ///     buckets it needs. Which bucket an entry is for is the clients' convention: the chain
-///     never reads an entry. Note 26 is reserved for DashPay's contact request.
+///     never reads an entry.
 ///     - `buckets` is an optional keyword of the typed definition of `private`, available from
 ///       this version, the first that carries definitions; a type that leaves it out has one
 ///       bucket, bucket 0. Registration refuses 0 and more than 256 (`InvalidContractStructure`)
