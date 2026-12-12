@@ -1754,6 +1754,82 @@ mod document_permissions_tests {
         );
     }
 
+    /// An editor's annotation of a listed item keeps its price, which state validation copies
+    /// from the stored item and check tx, not validating the state, does not see. The block
+    /// bills no more than check tx required: check tx estimates the replace as the add of the
+    /// whole document, while the block updates the stored one, which holds the price already.
+    #[tokio::test]
+    async fn should_bill_a_grantees_replace_keeping_the_price_no_more_than_check_tx_required() {
+        let mut setup = Setup::new().await;
+        let (item, result) = setup
+            .create(
+                Who::Author,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "new".into())],
+            )
+            .await;
+        assert_successful(&result, "anyoneLists");
+        let result = setup.update_price(Who::Author, &item, 500).await;
+        assert_successful(&result, "ownerPrices");
+        let listed = setup.stored("item", item.id()).expect("the item");
+
+        let annotating = setup
+            .replace_transition(Who::Editor, "item", &listed, &[("notes", "checked".into())])
+            .await;
+        let raw = annotating
+            .serialize_to_bytes()
+            .expect("expected the transition to serialize");
+        let state = setup.platform.state.load();
+        let platform_ref = PlatformRef {
+            drive: &setup.platform.drive,
+            state: &state,
+            config: &setup.platform.config,
+            core_rpc: &setup.platform.core_rpc,
+        };
+        let checked = setup
+            .platform
+            .check_tx(
+                &raw,
+                CheckTxLevel::FirstTimeCheck,
+                &platform_ref,
+                PlatformVersion::latest(),
+            )
+            .expect("expected to check the transaction");
+        assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+        let required = checked
+            .data
+            .and_then(|checked| checked.fee_result)
+            .expect("an estimated fee");
+
+        let result = process(&setup.platform, &setup.platform_state, &annotating);
+        let charged = match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] => {
+                fee_result.clone()
+            }
+            other => panic!("expected the editor's annotation, got {other:?}"),
+        };
+        assert_eq!(
+            setup
+                .stored("item", item.id())
+                .expect("the item")
+                .get("$price"),
+            Some(&Value::U64(500)),
+            "the listing stays"
+        );
+        assert!(
+            charged.storage_fee <= required.storage_fee,
+            "the kept price's bytes: {} > {}",
+            charged.storage_fee,
+            required.storage_fee
+        );
+        assert!(
+            charged.total_base_fee() <= required.total_base_fee(),
+            "{} > {}",
+            charged.total_base_fee(),
+            required.total_base_fee()
+        );
+    }
+
     /// The editor, holding a badge named as the author's, reprices the author's: the badge stays
     /// the author's, so the unique index over `$ownerId` and `name` is checked with the author,
     /// and the editor's own badge does not collide with it.
