@@ -6,7 +6,7 @@
 use super::super::written_back_decoy;
 use super::document_type::DOCUMENT_SCHEMA_URI;
 use super::properties::IDENTIFIER_MEDIA_TYPE;
-use super::{Checker, SchemaRules};
+use super::{check_document_type_schema, Checker, SchemaRules};
 use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::codes::ErrorWithCode;
@@ -7476,6 +7476,34 @@ fn should_hold_zero_and_negative_zero_as_one_enum_member_at_every_length() {
         });
         assert!(native_refusal(&root).is_none(), "{length} distinct members");
     }
+}
+
+#[test]
+fn should_refuse_an_unknown_private_document_generation_in_the_native_check() {
+    // This declaration also passes the original grammar. Falling back to it would
+    // hide a generation the native checker does not understand.
+    let root = profile_root_with(|root| {
+        root["private"] = json!({ "entrySize": 704 });
+    });
+    let mut unknown = PlatformVersion::latest().clone();
+    unknown
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_private_document = Some(u16::MAX);
+    let refusal = check_document_type_schema(&Value::from(root), &unknown)
+        .expect_err("the native check must recognize the private declaration's generation");
+    assert!(
+        matches!(
+            refusal,
+            ProtocolError::UnknownVersionMismatch {
+                received: u16::MAX,
+                ..
+            }
+        ),
+        "{refusal}"
+    );
 }
 
 /// A rule of protocol version 15: a document schema may declare `private`, which the
