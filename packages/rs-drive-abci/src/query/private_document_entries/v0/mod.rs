@@ -4,7 +4,9 @@ use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::PlatformState;
 use crate::query::response_metadata::CheckpointUsed;
 use crate::query::QueryValidationResult;
-use dapi_grpc::platform::v0::get_private_document_entries_request::GetPrivateDocumentEntriesRequestV0;
+use dapi_grpc::platform::v0::get_private_document_entries_request::{
+    GetPrivateDocumentEntriesRequestV0, GetPrivateDocumentEntriesRequestV1,
+};
 use dapi_grpc::platform::v0::get_private_document_entries_response::get_private_document_entries_response_v0::{
     PrivateDocumentEntries, PrivateDocumentEntry,
 };
@@ -19,6 +21,8 @@ use dpp::version::PlatformVersion;
 use drive::util::grove_operations::GroveDBToUse;
 
 impl<C> Platform<C> {
+    /// A page of bucket 0 of a private document type: the one store of a type without
+    /// buckets, as before buckets existed.
     pub(super) fn query_private_document_entries_v0(
         &self,
         GetPrivateDocumentEntriesRequestV0 {
@@ -27,6 +31,61 @@ impl<C> Platform<C> {
             start_position,
             prove,
         }: GetPrivateDocumentEntriesRequestV0,
+        platform_state: &PlatformState,
+        platform_version: &PlatformVersion,
+    ) -> Result<QueryValidationResult<GetPrivateDocumentEntriesResponseV0>, Error> {
+        self.query_private_document_entries_of_bucket(
+            data_contract_id,
+            document_type_name,
+            0,
+            start_position,
+            prove,
+            platform_state,
+            platform_version,
+        )
+    }
+
+    /// A page of the bucket the request names (protocol version 16), answered as V0 answers a
+    /// page of bucket 0.
+    pub(super) fn query_private_document_entries_v1(
+        &self,
+        GetPrivateDocumentEntriesRequestV1 {
+            data_contract_id,
+            document_type_name,
+            bucket,
+            start_position,
+            prove,
+        }: GetPrivateDocumentEntriesRequestV1,
+        platform_state: &PlatformState,
+        platform_version: &PlatformVersion,
+    ) -> Result<QueryValidationResult<GetPrivateDocumentEntriesResponseV0>, Error> {
+        // A type has at most `max_private_document_buckets` buckets, which a u16 holds
+        let Ok(bucket) = u16::try_from(bucket) else {
+            return Ok(QueryValidationResult::new_with_error(
+                QueryError::InvalidArgument(format!(
+                    "bucket {bucket} is past every bucket a private document type may have"
+                )),
+            ));
+        };
+        self.query_private_document_entries_of_bucket(
+            data_contract_id,
+            document_type_name,
+            bucket,
+            start_position,
+            prove,
+            platform_state,
+            platform_version,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn query_private_document_entries_of_bucket(
+        &self,
+        data_contract_id: Vec<u8>,
+        document_type_name: String,
+        bucket: u16,
+        start_position: u64,
+        prove: bool,
         platform_state: &PlatformState,
         platform_version: &PlatformVersion,
     ) -> Result<QueryValidationResult<GetPrivateDocumentEntriesResponseV0>, Error> {
@@ -85,12 +144,15 @@ impl<C> Platform<C> {
                 document_type_name, contract_id
             ))));
 
-        // Drive settles the page (from the start to the end of its chunk of the store) and
-        // refuses a type that is not private, for a read and a proof alike.
+        // Drive settles the page (from the start to the end of its chunk of the bucket's
+        // store) and refuses a type that is not private, and a bucket the type does not have,
+        // for a read and a proof alike, with a query error a client is answered as an invalid
+        // argument.
         let response = if prove {
             let proof = self.drive.prove_private_document_entries(
                 contract_id.to_buffer(),
                 document_type,
+                bucket,
                 start_position,
                 platform_version,
             )?;
@@ -106,6 +168,7 @@ impl<C> Platform<C> {
             let page = self.drive.fetch_private_document_entries(
                 contract_id.to_buffer(),
                 document_type,
+                bucket,
                 start_position,
                 None,
                 platform_version,
@@ -281,6 +344,7 @@ mod tests {
             &proof.grovedb_proof,
             contract.id().to_buffer(),
             secret,
+            0,
             0,
             version,
         )
@@ -526,6 +590,7 @@ mod tests {
             &proof.grovedb_proof,
             contract.id().to_buffer(),
             secret,
+            0,
             1,
             version,
         )
@@ -575,5 +640,89 @@ mod tests {
                 result.errors
             );
         }
+    }
+
+    fn request_v1(
+        contract_id: Vec<u8>,
+        bucket: u32,
+        start_position: u64,
+        prove: bool,
+    ) -> GetPrivateDocumentEntriesRequestV1 {
+        GetPrivateDocumentEntriesRequestV1 {
+            data_contract_id: contract_id,
+            document_type_name: "secret".to_string(),
+            bucket,
+            start_position,
+            prove,
+        }
+    }
+
+    /// Request V1 naming bucket 0 of a type without buckets reads what request V0 reads, and a
+    /// bucket the type does not have, or one past every bucket a type may have, is refused as
+    /// the client's mistake, for a read and a proof alike.
+    #[test]
+    fn should_read_the_bucket_request_v1_names_and_refuse_one_the_type_lacks() {
+        let (platform, state, version, contract) = platform_with_private_entries();
+        let by_v0 = platform
+            .query_private_document_entries_v0(
+                request(contract.id().to_vec(), "secret", 0, false),
+                &state,
+                version,
+            )
+            .expect("query V0");
+        let by_v1 = platform
+            .query_private_document_entries_v1(
+                request_v1(contract.id().to_vec(), 0, 0, false),
+                &state,
+                version,
+            )
+            .expect("query V1");
+        assert!(by_v1.errors.is_empty(), "{:?}", by_v1.errors);
+        assert_eq!(
+            by_v0.data.expect("V0").result,
+            by_v1.data.expect("V1").result
+        );
+        for prove in [false, true] {
+            for bucket in [1, u32::from(u16::MAX) + 1] {
+                let status =
+                    assert_invalid_argument_status(platform.query_private_document_entries_v1(
+                        request_v1(contract.id().to_vec(), bucket, 0, prove),
+                        &state,
+                        version,
+                    ));
+                assert!(
+                    status.message().contains("bucket"),
+                    "prove {prove}, bucket {bucket}: {}",
+                    status.message()
+                );
+            }
+        }
+    }
+
+    /// Request V1 exists from protocol version 16: protocol version 15 refuses it as a version
+    /// of the query it does not take.
+    #[test]
+    fn should_refuse_request_v1_at_protocol_version_15() {
+        let (platform, state, _, contract) = platform_with_private_entries();
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let result = platform
+            .query_private_document_entries(
+                GetPrivateDocumentEntriesRequest {
+                    version: Some(get_private_document_entries_request::Version::V1(
+                        request_v1(contract.id().to_vec(), 0, 0, false),
+                    )),
+                },
+                &state,
+                version_15,
+            )
+            .expect("query");
+        assert!(
+            matches!(
+                result.errors.as_slice(),
+                [QueryError::UnsupportedQueryVersion(..)]
+            ),
+            "{:?}",
+            result.errors
+        );
     }
 }

@@ -194,7 +194,6 @@ impl DataContractV1 {
                 platform_version,
             )?
         };
-
         Self::with_document_types(
             DataContractInSerializationFormatV1 {
                 id,

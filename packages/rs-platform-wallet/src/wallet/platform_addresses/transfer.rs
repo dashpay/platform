@@ -540,6 +540,64 @@ impl PlatformAddressWallet {
         )
     }
 
+    /// The addresses of `account_index` automatic selection may spend from with
+    /// `address_signer`, and the key type of each `P2pqkh` one among them: the account's
+    /// `P2pkh` addresses and those of its `P2pqkh` addresses the signer can sign for
+    /// ([`auto_select_candidate_addresses`]), the `P2pqkh` ones only where their type can be
+    /// used. Balances are not read here.
+    ///
+    /// `explicit_version` is the planning version the caller gave, if it gave one. The SDK may
+    /// be asked for the network's protocol version, which brings an SDK that tracks the
+    /// network up to it: a caller that plans at the SDK's version reads it after this.
+    pub(super) async fn spendable_candidate_addresses<S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        address_signer: &S,
+        explicit_version: Option<&PlatformVersion>,
+    ) -> Result<
+        (
+            BTreeSet<PlatformAddress>,
+            BTreeMap<PlatformAddress, KeyType>,
+        ),
+        PlatformWalletError,
+    > {
+        let p2pkh_addresses = self.candidate_address_set(account_index).await?;
+        // The account's `P2pqkh` addresses, each with its key type, which
+        // decides the size of its witness. Copied out so the book's guard is
+        // released before the caller's signer is asked anything (a signer
+        // may read the wallet itself) and before the proof round-trip below.
+        let p2pqkh_addresses = p2pqkh_addresses_of_account(&self.p2pqkh_book(), account_index);
+        let (mut candidate_addresses, mut p2pqkh_key_types) =
+            auto_select_candidate_addresses(p2pkh_addresses, p2pqkh_addresses, address_signer);
+
+        // A `P2pqkh` address holds credits only from the protocol version that
+        // brought the type. Below it there is nothing to find at one, and a
+        // node that old refuses a lookup that names one, which would fail the
+        // lookup of the `P2pkh` candidates with it. And a transition that
+        // spends one can only be built by a client that has the type. So
+        // they are candidates only when the caller's own version, if it
+        // gave one, has the type, and the SDK says it can use that version
+        // (`Sdk::can_use_protocol_version`): it is not pinned below it, and
+        // no verified answer shows the network below it.
+        //
+        // That is the SDK's one answer, not a reading of its own version:
+        // an unpinned SDK that has made no proved read yet is still at its
+        // starting version, below the network's, and a wallet whose credits
+        // are all at `P2pqkh` addresses would be told it holds none. A
+        // failed probe fails the selection; it is not taken as "the network
+        // has no such addresses".
+        if let Some(since) = p2pqkh_candidates_since(&p2pqkh_key_types) {
+            if explicit_version_is_below(explicit_version, since)
+                || !self.sdk.can_use_protocol_version(since).await?
+            {
+                candidate_addresses.retain(|address| !address.is_p2pqkh());
+                p2pqkh_key_types.clear();
+            }
+        }
+
+        Ok((candidate_addresses, p2pqkh_key_types))
+    }
+
     /// The candidates of automatic selection, largest balance first, each an address of
     /// `account_index` `address_signer` can sign for and its balance as Platform proves it, with
     /// the key type of each `P2pqkh` one among them and the protocol version the selection is
@@ -570,39 +628,9 @@ impl PlatformAddressWallet {
         // on-chain balance here — the SAME `AddressInfo::fetch_many` proof query
         // the transfer spend path re-fetches and hard-checks — keeps the submit
         // gate and the spend path in lockstep and immune to a stale/zero cache.
-        let p2pkh_addresses = self.candidate_address_set(account_index).await?;
-        // The account's `P2pqkh` addresses, each with its key type, which
-        // decides the size of its witness. Copied out so the book's guard is
-        // released before the caller's signer is asked anything (a signer
-        // may read the wallet itself) and before the proof round-trip below.
-        let p2pqkh_addresses = p2pqkh_addresses_of_account(&self.p2pqkh_book(), account_index);
-        let (mut candidate_addresses, mut p2pqkh_key_types) =
-            auto_select_candidate_addresses(p2pkh_addresses, p2pqkh_addresses, address_signer);
-
-        // A `P2pqkh` address holds credits only from the protocol version that
-        // brought the type. Below it there is nothing to find at one, and a
-        // node that old refuses a lookup that names one, which would fail the
-        // lookup of the `P2pkh` candidates with it. And a transfer that
-        // spends one can only be built by a client that has the type. So
-        // they are candidates only when the caller's own version, if it
-        // gave one, has the type, and the SDK says it can use that version
-        // (`Sdk::can_use_protocol_version`): it is not pinned below it, and
-        // no verified answer shows the network below it.
-        //
-        // That is the SDK's one answer, not a reading of its own version:
-        // an unpinned SDK that has made no proved read yet is still at its
-        // starting version, below the network's, and a wallet whose credits
-        // are all at `P2pqkh` addresses would be told it holds none. A
-        // failed probe fails the selection; it is not taken as "the network
-        // has no such addresses".
-        if let Some(since) = p2pqkh_candidates_since(&p2pqkh_key_types) {
-            if explicit_version_is_below(explicit_version, since)
-                || !self.sdk.can_use_protocol_version(since).await?
-            {
-                candidate_addresses.retain(|address| !address.is_p2pqkh());
-                p2pqkh_key_types.clear();
-            }
-        }
+        let (candidate_addresses, p2pqkh_key_types) = self
+            .spendable_candidate_addresses(account_index, address_signer, explicit_version)
+            .await?;
 
         // Single source of truth for the planning version: when the caller
         // pins an explicit `Some(v)` we honor it, but the default is the
@@ -1022,12 +1050,12 @@ fn smallest_selection_that_fits(
 }
 
 /// Candidates of automatic selection: each an address and its balance.
-type AutoSelectCandidates = Vec<(PlatformAddress, Credits)>;
+pub(super) type AutoSelectCandidates = Vec<(PlatformAddress, Credits)>;
 
 /// `candidates` in groups of inputs that take the same room in a transition: the `P2pkh`
 /// addresses, and the `P2pqkh` addresses of each key type. Each group keeps the order of
 /// `candidates`, the largest balance first.
-fn candidates_by_witness_kind(
+pub(super) fn candidates_by_witness_kind(
     candidates: AutoSelectCandidates,
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
 ) -> Vec<AutoSelectCandidates> {
@@ -1044,7 +1072,7 @@ fn candidates_by_witness_kind(
 
 /// Every way of taking some inputs of each kind, `kind_sizes` being how many each kind has,
 /// with at most `max_inputs` in all: for each, how many of each kind.
-fn counts_per_kind(kind_sizes: &[usize], max_inputs: usize) -> Vec<Vec<usize>> {
+pub(super) fn counts_per_kind(kind_sizes: &[usize], max_inputs: usize) -> Vec<Vec<usize>> {
     let mut all: Vec<Vec<usize>> = vec![Vec::new()];
     for kind_size in kind_sizes {
         all = all
@@ -3281,7 +3309,7 @@ mod identity_funding_selection_tests {
 /// Automatic selection over `P2pqkh` addresses: which addresses are candidates, and the size
 /// limit a selection of them meets.
 #[cfg(test)]
-mod p2pqkh_auto_select_tests {
+pub(super) mod p2pqkh_auto_select_tests {
     use super::*;
     use crate::test_support::{
         cold_mock_sdk_on_network_at, platform_address_wallet_in, test_platform_wallet_manager_with,
@@ -4037,7 +4065,7 @@ mod p2pqkh_auto_select_tests {
 
     /// A signer that signs for `P2pqkh` addresses only, as the seed signer by itself does.
     #[derive(Debug)]
-    struct SignsP2pqkhOnly;
+    pub(in crate::wallet::platform_addresses) struct SignsP2pqkhOnly;
 
     #[async_trait::async_trait]
     impl Signer<PlatformAddress> for SignsP2pqkhOnly {
@@ -4068,7 +4096,7 @@ mod p2pqkh_auto_select_tests {
 
     /// A wallet's platform address handle on `sdk`, holding the `P2pqkh` addresses its
     /// wallet derived at registration, and those addresses.
-    async fn wallet_on(
+    pub(in crate::wallet::platform_addresses) async fn wallet_on(
         sdk: impl FnOnce(&[PlatformAddress]) -> dash_sdk::Sdk,
     ) -> (PlatformAddressWallet, Vec<PlatformAddress>) {
         let (manager, wallet_id) =

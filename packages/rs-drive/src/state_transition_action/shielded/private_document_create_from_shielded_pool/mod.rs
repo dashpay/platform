@@ -26,10 +26,16 @@ impl PrivateDocumentCreateFromShieldedPoolTransitionAction {
             }
         }
     }
-    /// The chunk power the type's store committed
+    /// The chunk power the bucket's store committed
     pub fn store_chunk_power(&self) -> u8 {
         match self {
             PrivateDocumentCreateFromShieldedPoolTransitionAction::V0(t) => t.store_chunk_power,
+        }
+    }
+    /// The bucket of the type whose store takes the entries
+    pub fn bucket(&self) -> u16 {
+        match self {
+            PrivateDocumentCreateFromShieldedPoolTransitionAction::V0(t) => t.bucket,
         }
     }
     /// The private document type the entries are appended to
