@@ -452,6 +452,13 @@ internal object QueriesNative {
     external fun groupGetInfo(sdk: Long, contractId: String, groupContractPosition: Int): String?
 
     /**
+     * A contract group's owner, admins, name and description, proved, as JSON
+     * (`dash_sdk_contract_group_get_info`). Null without an exception when the proof shows
+     * no such group; a malformed [contractGroupId] (base58) or a failed fetch throws.
+     */
+    external fun contractGroupGetInfo(sdk: Long, contractGroupId: String): String?
+
+    /**
      * Group actions at a position filtered by [status] (u8 enum discriminant).
      * [startAtActionId] may be null. Returns JSON, or null.
      */
