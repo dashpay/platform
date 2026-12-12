@@ -16,6 +16,10 @@ use grovedb_storage::rocksdb_storage::RocksDbStorage;
 use integer_encoding::VarInt;
 use std::ops::AddAssign;
 
+/// The most bytes a document type name takes, the longest key a tree in a contract's tree holds
+/// as its root node's.
+const MAX_DOCUMENT_TYPE_NAME_SIZE: u32 = 64;
+
 impl Drive {
     /// Generation 0: the reads `fetch_contract` 0 makes of a contract that keeps its history,
     /// the dearer of the two shapes a stored contract takes, estimated without state at their
@@ -28,14 +32,17 @@ impl Drive {
     /// stored in its owner's name and replaced in every epoch up to `epoch`: an update that
     /// grows a contract in a later epoch records the bytes it added in an entry for that epoch,
     /// so the flags hold at most one entry for each epoch, each the epoch and the count of
-    /// bytes, encoded in no more bytes than the largest contract's size takes. The history tree's root node is a version while it has
-    /// few, and a block loads that node each time it opens the tree: once to read the reference
-    /// and once to follow it, besides reading the version as the reference's target. The
-    /// estimate of a read through a reference counts the target once, so the two openings are
-    /// read as items of the same size. A contract that keeps no history is read through its
-    /// root key, as that item, without the reference, and its tree opened once: whether or not
-    /// the item is that tree's root node, it is loaded at most twice, within the three loads
-    /// priced here.
+    /// bytes, encoded in no more bytes than the largest contract's size takes.
+    ///
+    /// Opening a tree loads its root node. The contract's tree holds the history tree, the
+    /// documents tree and the contract's other tree, so its root node is read as a tree element
+    /// holding the key of its own root node, a document type name at the longest. The history tree's root node is a version while it has few, and a block loads
+    /// that node each time it opens the tree: once to read the reference and once to follow it,
+    /// besides reading the version as the reference's target. The estimate of a read through a
+    /// reference counts the target once, so the two openings are read as items of the same
+    /// size. A contract that keeps no history is read through its root key, as that item,
+    /// without the reference, and its tree opened once: whether or not the item is that tree's
+    /// root node, it is loaded at most twice, within the three loads priced here.
     #[inline(always)]
     pub(super) fn estimated_contract_fetch_cost_v0(
         &self,
@@ -71,13 +78,25 @@ impl Drive {
                 grove_version,
             )?;
         }
-        cost.add_assign(GroveDb::worst_case_for_get_raw(
-            &root,
-            &current,
-            flags + TreeType::NormalTree.inner_node_type().cost() + 3,
-            TreeType::NormalTree,
-            grove_version,
-        )?);
+        // The opening of the contract's tree loads its root node, a tree element (the documents
+        // tree, which the three keys of a contract's tree keep on top), and the read of its root
+        // key the history tree. A tree element holds the key of its own root node, for the
+        // documents tree a document type name of at most 64 bytes (`validate_document_type_name`),
+        // with its length
+        let tree_element_size = flags
+            + TreeType::NormalTree.inner_node_type().cost()
+            + 3
+            + 1
+            + MAX_DOCUMENT_TYPE_NAME_SIZE;
+        for _read in ["root node on opening", "root key"] {
+            cost.add_assign(GroveDb::worst_case_for_get_raw(
+                &root,
+                &current,
+                tree_element_size,
+                TreeType::NormalTree,
+                grove_version,
+            )?);
+        }
         cost.add_assign(GroveDb::worst_case_for_get(
             &history,
             &version,

@@ -18,16 +18,18 @@ use grovedb::Element;
 use grovedb_costs::OperationCost;
 use std::ops::AddAssign;
 
-/// A drive holding a real contract, applied as a block applies it, keeping its history or not,
-/// whose stored contract item is then replaced with one of `estimated_stored_contract_size`
-/// bytes and storage flags naming an owner and holding an entry for every epoch up to
-/// `PRICED_EPOCH`: its current version, for a contract that keeps its
-/// history. Returns the drive and the contract's id.
-/// The epoch the largest contract is priced at, every epoch up to it one it grew in.
-const PRICED_EPOCH: u16 = 40;
+/// The epochs the largest contract is priced at: the first, where its flags name the owner alone,
+/// and a later one, every epoch up to it one the contract grew in.
+const PRICED_EPOCHS: [u16; 2] = [0, 40];
 
+/// A drive holding a real contract, applied as a block applies it, keeping its history or not,
+/// whose stored contract item (its current version, for a contract that keeps its history) is
+/// then replaced with one of `estimated_stored_contract_size` bytes and storage flags naming an
+/// owner and, after the first epoch, holding an entry for every epoch up to `priced_epoch`.
+/// Returns the drive and the contract's id.
 fn drive_holding_a_largest_contract(
     keeps_history: bool,
+    priced_epoch: u16,
     platform_version: &PlatformVersion,
 ) -> (Drive, [u8; 32]) {
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
@@ -47,13 +49,17 @@ fn drive_holding_a_largest_contract(
     let contract_id = contract.id().to_buffer();
     let grove_version = &platform_version.drive.grove_version;
     // Grown in every epoch up to the one priced, each time by the most a contract takes
-    let flags = StorageFlags::MultiEpochOwned(
-        0,
-        (1..=PRICED_EPOCH)
-            .map(|epoch| (epoch, estimated_stored_contract_size(platform_version)))
-            .collect(),
-        [9; 32],
-    )
+    let flags = if priced_epoch == 0 {
+        StorageFlags::SingleEpochOwned(0, [9; 32])
+    } else {
+        StorageFlags::MultiEpochOwned(
+            0,
+            (1..=priced_epoch)
+                .map(|epoch| (epoch, estimated_stored_contract_size(platform_version)))
+                .collect(),
+            [9; 32],
+        )
+    }
     .to_some_element_flags();
     let largest = Element::Item(
         vec![0x5a; estimated_stored_contract_size(platform_version) as usize],
@@ -73,7 +79,7 @@ fn drive_holding_a_largest_contract(
         let Element::Reference(SiblingReference(encoded_time), max_hops, _) = current else {
             panic!("expected a sibling reference, got {current:?}");
         };
-        // The reference and the history tree carry the same grown flags
+        // The reference carries the contract element's flags, so the grown ones
         drive
             .grove
             .insert(
@@ -156,19 +162,22 @@ fn billed_fetch(
 #[test]
 fn should_estimate_at_least_the_fetch_of_a_largest_contract_with_or_without_history() {
     let platform_version = PlatformVersion::latest();
-    let epoch = Epoch::new(PRICED_EPOCH).expect("expected the epoch");
-    for keeps_history in [false, true] {
-        let (drive, contract_id) =
-            drive_holding_a_largest_contract(keeps_history, platform_version);
-        let estimated = drive
-            .estimated_contract_fetch_cost(&epoch, platform_version)
-            .expect("expected the estimate")
-            .processing_fee;
-        let billed = billed_fetch(&drive, &contract_id, &epoch, platform_version);
-        assert!(
-            estimated >= billed,
-            "keeps history {keeps_history}: estimated {estimated} < billed {billed}"
-        );
+    for priced_epoch in PRICED_EPOCHS {
+        let epoch = Epoch::new(priced_epoch).expect("expected the epoch");
+        for keeps_history in [false, true] {
+            let (drive, contract_id) =
+                drive_holding_a_largest_contract(keeps_history, priced_epoch, platform_version);
+            let estimated = drive
+                .estimated_contract_fetch_cost(&epoch, platform_version)
+                .expect("expected the estimate")
+                .processing_fee;
+            let billed = billed_fetch(&drive, &contract_id, &epoch, platform_version);
+            assert!(
+                estimated >= billed,
+                "epoch {priced_epoch}, keeps history {keeps_history}: estimated {estimated} < \
+                 billed {billed}"
+            );
+        }
     }
 }
 
