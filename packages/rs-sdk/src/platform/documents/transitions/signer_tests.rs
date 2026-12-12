@@ -15,13 +15,17 @@ use crate::platform::transition::update_price_of_document::prepare_price_update_
 use crate::sdk::put_test_support::CountingSigner;
 use crate::{Error, SdkBuilder};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
+use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use dpp::data_contract::document_type::random_document::CreateRandomDocument;
+use dpp::data_contract::DataContract;
 use dpp::document::{DocumentV0Getters, DocumentV0Setters};
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::state_transition::{StateTransition, StateTransitionOwned};
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+use dpp::tests::fixtures::document_permissions::dpns_like;
 use dpp::version::PlatformVersion;
 use drive_proof_verifier::types::IdentityContractNonceFetcher;
 use std::sync::Arc;
@@ -29,6 +33,15 @@ use std::sync::Arc;
 const EDITOR: Identifier = Identifier::new([2; 32]);
 const RECIPIENT: Identifier = Identifier::new([3; 32]);
 const DOCUMENT_TYPE: &str = "domain";
+
+/// A DPNS-like contract whose `domain` type declares permissions: another identity's action on
+/// a document is one only such a type may grant.
+fn permission_contract(version: &PlatformVersion) -> Arc<DataContract> {
+    Arc::new(
+        DataContract::from_json(dpns_like(), true, version)
+            .expect("the DPNS-like contract registers"),
+    )
+}
 
 /// The identity a signed transition names, which its nonce and signature are checked against.
 fn signed_as(built: &str, transition: Result<StateTransition, Error>) -> Identifier {
@@ -48,9 +61,7 @@ async fn should_reserve_the_signers_nonce_for_each_action_on_anothers_document()
         .with_version(version)
         .build()
         .expect("a mock SDK");
-    let contract = Arc::new(
-        load_system_data_contract(SystemDataContract::DPNS, version).expect("the DPNS contract"),
-    );
+    let contract = permission_contract(version);
     sdk.mock()
         .expect_fetch(
             (EDITOR, contract.id()),
@@ -255,4 +266,147 @@ async fn should_refuse_to_sign_as_another_identity_before_reserving_a_nonce_at_p
         ),
         "expected the version refusal, got {refused:?}"
     );
+}
+
+/// On a document type without permissions only the document's owner signs a replace, delete,
+/// transfer or price update, so a builder naming another signer refuses before that signer's
+/// nonce is reserved: the mock SDK holds none, so a builder reading one first would fail with
+/// the mock's error instead. An erase, which any identity may continue, is signed as asked.
+#[tokio::test]
+async fn should_refuse_another_signer_on_an_owner_only_type_before_reserving_a_nonce() {
+    let version = PlatformVersion::latest();
+    let mut sdk = SdkBuilder::new_mock()
+        .with_version(version)
+        .build()
+        .expect("a mock SDK");
+    let contract = Arc::new(
+        load_system_data_contract(SystemDataContract::DPNS, version).expect("the DPNS contract"),
+    );
+    let document_type = contract
+        .document_type_cloned_for_name(DOCUMENT_TYPE)
+        .expect("the domain document type");
+    assert!(document_type.permissions().is_none());
+    let mut document = document_type
+        .random_document(Some(1), version)
+        .expect("a random domain");
+    document.set_revision(Some(2));
+    let key =
+        IdentityPublicKey::random_ecdsa_critical_level_authentication_key(1, Some(1), version)
+            .expect("an authentication key")
+            .0;
+    let signer = CountingSigner::default();
+    let options = StateTransitionCreationOptions {
+        signer_identity_id: Some(EDITOR),
+        ..Default::default()
+    };
+    let settings = Some(PutSettings {
+        state_transition_creation_options: Some(options),
+        ..Default::default()
+    });
+    let name = || DOCUMENT_TYPE.to_string();
+
+    let refused = [
+        (
+            "replace builder",
+            DocumentReplaceTransitionBuilder::new(contract.clone(), name(), document.clone())
+                .with_state_transition_creation_options(options)
+                .sign(&sdk, &key, &signer, version)
+                .await,
+        ),
+        (
+            "delete builder",
+            DocumentDeleteTransitionBuilder::from_document(contract.clone(), name(), &document)
+                .with_state_transition_creation_options(options)
+                .sign(&sdk, &key, &signer, version)
+                .await,
+        ),
+        (
+            "transfer builder",
+            DocumentTransferTransitionBuilder::new(
+                contract.clone(),
+                name(),
+                document.clone(),
+                RECIPIENT,
+            )
+            .with_state_transition_creation_options(options)
+            .sign(&sdk, &key, &signer, version)
+            .await,
+        ),
+        (
+            "set price builder",
+            DocumentSetPriceTransitionBuilder::new(contract.clone(), name(), document.clone(), 100)
+                .with_state_transition_creation_options(options)
+                .sign(&sdk, &key, &signer, version)
+                .await,
+        ),
+        (
+            "put of a replacement",
+            prepare_document_state_transition(
+                &document,
+                &sdk,
+                document_type.clone(),
+                None,
+                key.clone(),
+                None,
+                &signer,
+                settings,
+            )
+            .await,
+        ),
+        (
+            "document transfer",
+            prepare_transfer_state_transition(
+                &document,
+                RECIPIENT,
+                &sdk,
+                document_type.clone(),
+                key.clone(),
+                None,
+                &signer,
+                settings,
+            )
+            .await,
+        ),
+        (
+            "document price update",
+            prepare_price_update_state_transition(
+                &document,
+                100,
+                &sdk,
+                document_type.clone(),
+                key.clone(),
+                None,
+                &signer,
+                settings,
+            )
+            .await,
+        ),
+    ];
+    for (built, transition) in refused {
+        assert!(
+            matches!(
+                transition,
+                Err(Error::Protocol(dpp::ProtocolError::NotSupported(_)))
+            ),
+            "{built}: expected the owner-only refusal, got {transition:?}"
+        );
+    }
+
+    sdk.mock()
+        .expect_fetch(
+            (EDITOR, contract.id()),
+            Some(IdentityContractNonceFetcher(7)),
+        )
+        .await
+        .expect("expects the editor's identity contract nonce read");
+    let erase = DocumentEraseTransitionBuilder::new(
+        contract.clone(),
+        name(),
+        document.id(),
+        document.owner_id(),
+    )
+    .with_state_transition_creation_options(options)
+    .sign(&sdk, &key, &signer, version)
+    .await;
+    assert_eq!(signed_as("erase builder", erase), EDITOR);
 }
