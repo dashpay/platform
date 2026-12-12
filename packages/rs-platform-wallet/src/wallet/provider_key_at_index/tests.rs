@@ -237,27 +237,30 @@ fn populate_platform_node_pool_lands_typed_eddsa_rows() {
 #[cfg(feature = "eddsa")]
 #[test]
 fn populate_platform_node_pool_validates_batch_before_mutating() {
-    use key_wallet::managed_account::address_pool::AddressPoolType;
-
     let wallet = seed_bearing_wallet(Network::Mainnet);
-    let keys = derive_platform_node_public_keys(&wallet, Network::Mainnet, 2).unwrap();
+    let keys = derive_platform_node_public_keys(&wallet, Network::Mainnet, 3).unwrap();
     let invalid_child_index = 1u32 << 31;
-    let mut invalid_index = keys.clone();
+    let expected_invalid_index_msg = format!(
+        "failed to build hardened child index {invalid_child_index}: \
+         InvalidChildNumber({invalid_child_index})"
+    );
+    let dup_address = Address::new(
+        Network::Mainnet,
+        Payload::PubkeyHash(PubkeyHash::from_byte_array(keys[0].node_id)),
+    );
+    let expected_dup_msg = format!(
+        "failed to store platform node key 1 in its pool: \
+         Invalid parameter: {dup_address} is already stored at another index"
+    );
+
+    let mut invalid_index = keys[..2].to_vec();
     invalid_index[1].index = invalid_child_index;
-    let mut duplicate_node_id = keys;
+    let mut duplicate_node_id = keys[..2].to_vec();
     duplicate_node_id[1].node_id = duplicate_node_id[0].node_id;
 
-    for (batch, expected_prefix, forbidden_debug) in [
-        (
-            invalid_index,
-            format!("failed to build hardened child index {invalid_child_index}: "),
-            "InvalidChildIndex",
-        ),
-        (
-            duplicate_node_id,
-            "failed to store platform node key 1 in its pool: ".to_string(),
-            "PoolRefused",
-        ),
+    for (label, batch, expected_msg) in [
+        ("invalid_index", invalid_index, &expected_invalid_index_msg),
+        ("duplicate_node_id", duplicate_node_id, &expected_dup_msg),
     ] {
         let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
 
@@ -265,20 +268,12 @@ fn populate_platform_node_pool_validates_batch_before_mutating() {
 
         match result {
             Err(PlatformWalletError::KeyDerivation(msg)) => {
-                assert!(
-                    msg.starts_with(&expected_prefix),
-                    "expected KeyDerivation starting with `{expected_prefix}`, got `{msg}`"
-                );
-                assert!(
-                    msg.len() > expected_prefix.len(),
-                    "expected underlying display message after `{expected_prefix}`, got `{msg}`"
-                );
-                assert!(
-                    !msg.contains(forbidden_debug),
-                    "KeyDerivation must not expose internal `{forbidden_debug}` debug formatting: `{msg}`"
+                assert_eq!(
+                    &msg, expected_msg,
+                    "{label}: unexpected KeyDerivation message"
                 );
             }
-            other => panic!("expected Err(KeyDerivation), got {other:?}"),
+            other => panic!("{label}: expected Err(KeyDerivation), got {other:?}"),
         }
         let account = wallet_info
             .accounts
@@ -291,8 +286,53 @@ fn populate_platform_node_pool_validates_batch_before_mutating() {
             .into_iter()
             .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
             .unwrap();
-        assert!(pool.addresses().is_empty());
+        assert!(
+            pool.addresses().is_empty(),
+            "{label}: a refused later key must not leave earlier keys inserted"
+        );
     }
+}
+
+#[cfg(feature = "eddsa")]
+#[test]
+fn populate_platform_node_pool_validates_all_indices_before_inserting() {
+    let wallet = seed_bearing_wallet(Network::Mainnet);
+    let mut batch = derive_platform_node_public_keys(&wallet, Network::Mainnet, 3)
+        .expect("platform-node derivation");
+    let invalid_child_index = 1u32 << 31;
+    // Duplicate address at index 1 followed by an invalid hardened child
+    // index at index 2: entry construction validates every index first.
+    batch[1].node_id = batch[0].node_id;
+    batch[2].index = invalid_child_index;
+
+    let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+    let result = populate_platform_node_pool(&mut wallet_info, &batch, Network::Mainnet);
+
+    let expected = format!(
+        "failed to build hardened child index {invalid_child_index}: \
+         InvalidChildNumber({invalid_child_index})"
+    );
+    match result {
+        Err(PlatformWalletError::KeyDerivation(msg)) => {
+            assert_eq!(msg, expected);
+        }
+        other => panic!("expected Err(KeyDerivation), got {other:?}"),
+    }
+    let account = wallet_info
+        .accounts
+        .provider_platform_keys
+        .as_ref()
+        .expect("managed platform-node account");
+    let pool = account
+        .managed_account_type()
+        .address_pools()
+        .into_iter()
+        .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
+        .expect("AbsentHardened pool");
+    assert!(
+        pool.addresses().is_empty(),
+        "failed batch must leave pool untouched"
+    );
 }
 
 #[test]

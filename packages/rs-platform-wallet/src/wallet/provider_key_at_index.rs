@@ -160,6 +160,14 @@ pub fn insert_platform_node_entry(
     used: bool,
 ) -> Result<(), PlatformNodePoolError> {
     let info = platform_node_entry(network, index, address, public_key, used)?;
+    insert_built_platform_node_entry(pool, info)
+}
+
+fn insert_built_platform_node_entry(
+    pool: &mut AddressPool,
+    info: AddressInfo,
+) -> Result<(), PlatformNodePoolError> {
+    let index = info.index;
     pool.insert(info)
         .map_err(|source| PlatformNodePoolError::PoolRefused { index, source })
 }
@@ -266,14 +274,21 @@ pub fn populate_platform_node_pool(
     keys: &[ProviderPlatformNodePubKey],
     network: Network,
 ) -> Result<(), PlatformWalletError> {
+    if keys.is_empty() {
+        return Ok(());
+    }
     // No platform-node account or hardened pool: nothing to populate.
     let Ok(pool) = platform_node_pool(wallet_info) else {
         return Ok(());
     };
     let to_key_derivation = |error: PlatformNodePoolError| match error {
         PlatformNodePoolError::InvalidChildIndex { index, source } => {
+            let detail = match &source {
+                KeyWalletError::Bip32(bip32_error) => format!("{bip32_error:?}"),
+                other => other.to_string(),
+            };
             PlatformWalletError::KeyDerivation(format!(
-                "failed to build hardened child index {index}: {source}"
+                "failed to build hardened child index {index}: {detail}"
             ))
         }
         PlatformNodePoolError::PoolRefused { index, source } => PlatformWalletError::KeyDerivation(
@@ -281,21 +296,21 @@ pub fn populate_platform_node_pool(
         ),
         other => PlatformWalletError::KeyDerivation(other.to_string()),
     };
-    // Insert into a copy and keep it only once every key landed, so a
-    // refused key leaves the pool untouched.
-    let mut staged = pool.clone();
+    // Build and validate every entry before inserting any into the staged pool
+    // so a later invalid child index is reported ahead of an earlier duplicate.
+    let mut entries = Vec::with_capacity(keys.len());
     for key in keys {
         let payload = Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id));
         let address = Address::new(network, payload);
-        insert_platform_node_entry(
-            &mut staged,
-            network,
-            key.index,
-            address,
-            key.public_key,
-            false,
-        )
-        .map_err(to_key_derivation)?;
+        let entry = platform_node_entry(network, key.index, address, key.public_key, false)
+            .map_err(&to_key_derivation)?;
+        entries.push(entry);
+    }
+    // Insert into a copy and keep it only once every key landed, so a
+    // refused key leaves the pool untouched.
+    let mut staged = pool.clone();
+    for entry in entries {
+        insert_built_platform_node_entry(&mut staged, entry).map_err(&to_key_derivation)?;
     }
     *pool = staged;
     Ok(())
