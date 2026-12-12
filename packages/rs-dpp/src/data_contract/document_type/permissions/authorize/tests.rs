@@ -1023,6 +1023,61 @@ fn should_decide_as_the_shortcuts_their_rules_stand_for() {
 /// What a write changes, as a decision judges it: by value, a removed property counting, never
 /// a `$`-key or a property a `generatedFrom` function filled in; what moderation admitted only
 /// for the owner, whose change of nothing else is moderation's own.
+/// A change set leaves out the top-level properties a type declares `generatedFrom` on, those
+/// generated from a nested param included, and never a nested generated property: its params
+/// sit inside the object holding it, whose change a rule covers.
+#[test]
+fn should_leave_out_the_top_level_generated_properties_of_a_type() {
+    let generated = |param: &str, position: u64| {
+        json!({
+            "type": "string",
+            "maxLength": 32,
+            "position": position,
+            "generatedFrom": { "function": "sys.stringTransformations.lowercase", "params": [param] }
+        })
+    };
+    let value = platform_value::to_value(contract_json(
+        json!({}),
+        serde_json::Value::Null,
+        json!({
+            "handle": {
+                "type": "object",
+                "documentsMutable": true,
+                "canBeDeleted": true,
+                "properties": {
+                    "label": { "type": "string", "maxLength": 32, "position": 0 },
+                    "normalizedLabel": generated("label", 1),
+                    "profile": {
+                        "type": "object",
+                        "position": 2,
+                        "properties": {
+                            "display": { "type": "string", "maxLength": 32, "position": 0 },
+                            "normalizedDisplay": generated("profile.display", 1)
+                        },
+                        "additionalProperties": false
+                    },
+                    "slug": generated("profile.display", 3)
+                },
+                "required": ["label"],
+                "additionalProperties": false,
+                "permissions": {
+                    "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["label", "profile"] }
+                }
+            }
+        }),
+    ))
+    .expect("the contract converts");
+    let contract = DataContract::from_value(value, true, PlatformVersion::latest())
+        .expect("the contract registers");
+    let handle = contract
+        .document_type_for_name("handle")
+        .expect("the handle type");
+    assert_eq!(
+        ChangeSet::generated_exclusions(handle),
+        BTreeSet::from(["normalizedLabel".to_string(), "slug".to_string()])
+    );
+}
+
 #[test]
 fn should_take_the_change_set_by_value() {
     let fields = |names: &[&str]| -> BTreeSet<String> {

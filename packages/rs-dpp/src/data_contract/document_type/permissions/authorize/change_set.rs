@@ -1,4 +1,6 @@
+use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::property::DocumentProperty;
+use crate::data_contract::document_type::DocumentTypeRef;
 use indexmap::IndexMap;
 use platform_value::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -17,6 +19,22 @@ pub struct ChangeSet {
 }
 
 impl ChangeSet {
+    /// The properties of `document_type` a change set leaves out whatever a write sends: every
+    /// top-level property it declares `generatedFrom` on. A value a write sends for one must be
+    /// the one its function generates, so the writer does not choose it. A nested generated
+    /// property is not among them: registration keeps its params inside the same top-level
+    /// object, whose change a rule must cover anyway. A caller adds to these the properties the
+    /// platform filled in for this write, which the type does not tell.
+    pub fn generated_exclusions(document_type: DocumentTypeRef<'_>) -> BTreeSet<String> {
+        document_type
+            .generated_from_fields()
+            .iter()
+            .map(|(path, _)| path)
+            .filter(|path| !path.contains('.'))
+            .cloned()
+            .collect()
+    }
+
     /// What a create writing `written` sets: every top-level property it holds but `$`-keys,
     /// those whose value the writer does not choose (`filled`: the type's top-level
     /// `generatedFrom` properties and any other the platform filled in) and those its

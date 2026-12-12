@@ -493,28 +493,22 @@ fn replace_action_mut(
     }
 }
 
-/// The properties of `written` whose value the writer does not choose, which no grant needs to
-/// cover: those the platform filled in, which the transition, whose data is `supplied`, did not
-/// carry, and every top-level property `document_type` declares `generatedFrom` on, whether the
-/// transition carries it or not, since a value it carries must be the one the function
-/// generates. A nested generated property is not among them: its params sit inside the same
-/// top-level object, whose change needs a grant on that object anyway.
+/// The properties whose value the writer does not choose, which no grant needs to cover: those
+/// `document_type` declares so ([`ChangeSet::generated_exclusions`]), and those of `written` the
+/// platform filled in, which the transition, whose data is `supplied`, did not carry.
 fn filled_properties(
     document_type: DocumentTypeRef<'_>,
     written: &BTreeMap<String, Value>,
     supplied: &BTreeMap<String, Value>,
 ) -> BTreeSet<String> {
-    let generated = document_type
-        .generated_from_fields()
-        .iter()
-        .map(|(path, _)| path)
-        .filter(|path| !path.contains('.'));
-    written
-        .keys()
-        .filter(|property| !supplied.contains_key(*property))
-        .chain(generated)
-        .cloned()
-        .collect()
+    let mut filled = ChangeSet::generated_exclusions(document_type);
+    filled.extend(
+        written
+            .keys()
+            .filter(|property| !supplied.contains_key(*property))
+            .cloned(),
+    );
+    filled
 }
 
 /// The fields of `written` the type keeps for the contract's moderators that the moderation
