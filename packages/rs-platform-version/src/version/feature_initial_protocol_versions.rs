@@ -118,3 +118,9 @@ pub const CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// it, as software that predates them cannot decode one, so no address of the type holds
 /// credits earlier.
 pub const POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
+/// A private document type may hold its entries in more than one store, a bucket, from protocol
+/// version 16 (`private: { entrySize, buckets }`): the keyword is in the typed definitions
+/// contracts carry from that version, and the `PrivateDocumentCreateFromShieldedPool` version
+/// that names a bucket (version 1) is not active before it, as software that predates it cannot
+/// decode one.
+pub const PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;

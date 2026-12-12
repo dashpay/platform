@@ -4,6 +4,7 @@ use crate::consensus::basic::document::{
 };
 use crate::consensus::basic::state_transition::ShieldedInvalidValueBalanceError;
 use crate::consensus::basic::BasicError;
+use crate::shielded::SerializedAction;
 use crate::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
 use crate::state_transition::state_transitions::shielded::common_validation::{
     validate_actions_count, validate_anchor_not_zero, validate_encrypted_note_sizes,
@@ -70,29 +71,51 @@ pub fn validate_private_document_create_entries(
 }
 
 impl StateTransitionStructureValidation for PrivateDocumentCreateFromShieldedPoolTransitionV0 {
-    /// Checks what needs no state: the entries (`validate_private_document_create_entries`),
-    /// then the bundle's actions, value balance, proof and anchor.
+    /// Checks what needs no state (`validate_private_document_create_structure`).
     fn validate_structure(
         &self,
         platform_version: &PlatformVersion,
     ) -> SimpleConsensusValidationResult {
-        let result = validate_private_document_create_entries(&self.entries, platform_version);
+        validate_private_document_create_structure(
+            &self.entries,
+            &self.actions,
+            self.value_balance,
+            &self.proof,
+            &self.anchor,
+            platform_version,
+        )
+    }
+}
+
+/// What a private document create's structure check covers, the same in every version: the
+/// entries (`validate_private_document_create_entries`), then the bundle's actions, value
+/// balance, proof and anchor.
+pub fn validate_private_document_create_structure(
+    entries: &[BinaryData],
+    actions: &[SerializedAction],
+    value_balance: u64,
+    proof: &[u8],
+    anchor: &[u8; 32],
+    platform_version: &PlatformVersion,
+) -> SimpleConsensusValidationResult {
+    {
+        let result = validate_private_document_create_entries(entries, platform_version);
         if !result.is_valid() {
             return result;
         }
         let limits = &platform_version.system_limits;
 
-        let result = validate_actions_count(&self.actions, limits.max_shielded_transition_actions);
+        let result = validate_actions_count(actions, limits.max_shielded_transition_actions);
         if !result.is_valid() {
             return result;
         }
 
-        let result = validate_encrypted_note_sizes(&self.actions);
+        let result = validate_encrypted_note_sizes(actions);
         if !result.is_valid() {
             return result;
         }
 
-        if self.value_balance == 0 {
+        if value_balance == 0 {
             return SimpleConsensusValidationResult::new_with_error(
                 BasicError::ShieldedInvalidValueBalanceError(
                     ShieldedInvalidValueBalanceError::new(
@@ -104,7 +127,7 @@ impl StateTransitionStructureValidation for PrivateDocumentCreateFromShieldedPoo
             );
         }
 
-        if self.value_balance > i64::MAX as u64 {
+        if value_balance > i64::MAX as u64 {
             return SimpleConsensusValidationResult::new_with_error(
                 BasicError::ShieldedInvalidValueBalanceError(
                     ShieldedInvalidValueBalanceError::new(
@@ -116,12 +139,12 @@ impl StateTransitionStructureValidation for PrivateDocumentCreateFromShieldedPoo
             );
         }
 
-        let result = validate_proof_not_empty(&self.proof);
+        let result = validate_proof_not_empty(proof);
         if !result.is_valid() {
             return result;
         }
 
-        validate_anchor_not_zero(&self.anchor)
+        validate_anchor_not_zero(anchor)
     }
 }
 
