@@ -349,10 +349,16 @@ pub fn populate_platform_node_pool(
     let Ok(pool) = platform_node_pool(wallet_info) else {
         return Ok(());
     };
-    let to_key_derivation = |index: u32, error: PlatformNodePoolError| {
-        PlatformWalletError::KeyDerivation(format!(
-            "failed to store platform node key {index}: {error:?}"
-        ))
+    let to_key_derivation = |error: PlatformNodePoolError| match error {
+        PlatformNodePoolError::InvalidChildIndex { index, source } => {
+            PlatformWalletError::KeyDerivation(format!(
+                "failed to build hardened child index {index}: {source}"
+            ))
+        }
+        PlatformNodePoolError::PoolRefused { index, source } => PlatformWalletError::KeyDerivation(
+            format!("failed to store platform node key {index} in its pool: {source}"),
+        ),
+        other => PlatformWalletError::KeyDerivation(other.to_string()),
     };
     // Insert into a copy and keep it only once every key landed, so a
     // refused key leaves the pool untouched.
@@ -368,7 +374,7 @@ pub fn populate_platform_node_pool(
             key.public_key,
             false,
         )
-        .map_err(|error| to_key_derivation(key.index, error))?;
+        .map_err(to_key_derivation)?;
     }
     *pool = staged;
     Ok(())
@@ -1271,18 +1277,46 @@ mod tests {
         let wallet = seed_bearing_wallet(Network::Mainnet);
         let keys = derive_platform_node_public_keys(&wallet, Network::Mainnet, 2)
             .expect("platform-node derivation");
+        let invalid_child_index = 1u32 << 31;
         let mut invalid_index = keys.clone();
-        invalid_index[1].index = 1 << 31;
+        invalid_index[1].index = invalid_child_index;
         // Passes entry construction; the pool refuses the second insert.
         let mut duplicate_node_id = keys;
         duplicate_node_id[1].node_id = duplicate_node_id[0].node_id;
 
-        for batch in [invalid_index, duplicate_node_id] {
+        for (batch, expected_prefix, forbidden_debug) in [
+            (
+                invalid_index,
+                format!("failed to build hardened child index {invalid_child_index}: "),
+                "InvalidChildIndex",
+            ),
+            (
+                duplicate_node_id,
+                "failed to store platform node key 1 in its pool: ".to_string(),
+                "PoolRefused",
+            ),
+        ] {
             let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
 
             let result = populate_platform_node_pool(&mut wallet_info, &batch, Network::Mainnet);
 
-            assert!(matches!(result, Err(PlatformWalletError::KeyDerivation(_))));
+            match result {
+                Err(PlatformWalletError::KeyDerivation(msg)) => {
+                    assert!(
+                        msg.starts_with(&expected_prefix),
+                        "expected KeyDerivation starting with `{expected_prefix}`, got `{msg}`"
+                    );
+                    assert!(
+                        msg.len() > expected_prefix.len(),
+                        "expected underlying display message after `{expected_prefix}`, got `{msg}`"
+                    );
+                    assert!(
+                        !msg.contains(forbidden_debug),
+                        "KeyDerivation must not expose internal `{forbidden_debug}` debug formatting: `{msg}`"
+                    );
+                }
+                other => panic!("expected Err(KeyDerivation), got {other:?}"),
+            }
             let account = wallet_info
                 .accounts
                 .provider_platform_keys

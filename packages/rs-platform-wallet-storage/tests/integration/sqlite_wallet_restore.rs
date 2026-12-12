@@ -1108,13 +1108,14 @@ fn should_reject_a_keyless_pool_address_stored_at_two_derivation_indices() {
 
 /// An invalid hardened child index (`1 << 31`) on a typed platform-node row
 /// must be rejected through the shared insert and log its row coordinates,
-/// even when the row also carries a negative reservation timestamp.
+/// even when the row also carries a negative or non-integer reservation
+/// timestamp.
 #[test]
 #[tracing_test::traced_test]
 fn should_report_row_coordinates_for_invalid_hardened_platform_node_index() {
     const INVALID_INDEX: u32 = 1 << 31;
 
-    for reserved_at_sql in ["NULL", "-1"] {
+    for reserved_at_sql in ["NULL", "-1", "'not-a-timestamp'"] {
         let wallet =
             Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
         let wallet_id = hex::encode(wallet.wallet_id);
