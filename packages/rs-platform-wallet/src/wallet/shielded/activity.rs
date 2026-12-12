@@ -41,8 +41,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::changeset::ShieldedSubwalletStartState;
-use crate::wallet::shielded::store::{ShieldedNote, ShieldedOutgoingNote};
+use crate::wallet::shielded::store::{ShieldedNote, ShieldedOutgoingNote, SubwalletState};
 
 /// How an entry's net direction reads relative to the wallet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -533,43 +532,83 @@ fn cluster_events<'a>(
     clusters
 }
 
-/// Hosts upsert by id and may return the old aggregate alongside its
-/// replacements indefinitely. Split only fully backed scan rows, never
-/// a live recording, and let surviving rows own their commitments first.
+#[derive(Default)]
+pub(super) struct ActivityCorrections {
+    pub removed: BTreeSet<[u8; 32]>,
+    pub upserts: Vec<ShieldedActivityEntry>,
+}
+
+fn is_scan(row: &ShieldedActivityEntry) -> bool {
+    row.created_at_ms == 0
+        && row.block_height.is_none()
+        && row.status == ShieldedActivityStatus::Confirmed
+        && matches!(
+            row.kind,
+            ShieldedActivityKind::Sent
+                | ShieldedActivityKind::Received
+                | ShieldedActivityKind::ShieldedSpend
+        )
+}
+
+/// Reconcile the host snapshot with any earlier restore before assigning
+/// ownership. A superseded aggregate must not suppress its own replacements.
 pub(super) fn restore_activity(
-    snapshot: &ShieldedSubwalletStartState,
+    state: &mut SubwalletState,
+    snapshot: &[ShieldedActivityEntry],
     is_own: impl Fn(&[u8]) -> bool,
-    mut owners: BTreeMap<[u8; 32], [u8; 32]>,
-) -> Vec<ShieldedActivityEntry> {
-    let mut rows = snapshot.activity.clone();
-    let is_scan = |row: &ShieldedActivityEntry| {
-        row.created_at_ms == 0
-            && row.block_height.is_none()
-            && row.status == ShieldedActivityStatus::Confirmed
-            && matches!(
-                row.kind,
-                ShieldedActivityKind::Sent
-                    | ShieldedActivityKind::Received
-                    | ShieldedActivityKind::ShieldedSpend
-            )
-    };
-    for row in &mut rows {
-        if is_scan(row) && row.kind == ShieldedActivityKind::Sent {
-            row.fee = None;
+) -> ActivityCorrections {
+    let mut changes = ActivityCorrections::default();
+    let persisted: BTreeMap<_, _> = snapshot.iter().map(|row| (row.id, row)).collect();
+    for row in snapshot {
+        let current = state.activity.entry(row.id).or_insert_with(|| row.clone());
+        if is_scan(current) && !is_scan(row) {
+            current.clone_from(row);
+        }
+        if current.status != ShieldedActivityStatus::Confirmed
+            && state
+                .redrives
+                .get(&row.id)
+                .is_some_and(|record| record.identity_user_abandoned)
+        {
+            current.status = ShieldedActivityStatus::Unknown;
         }
     }
+    let affected = split_legacy_rows(state, is_own, &mut changes.removed);
+    for row in state.activity.values_mut() {
+        let scanned_send = is_scan(row) && row.kind == ShieldedActivityKind::Sent;
+        if scanned_send {
+            row.fee = None;
+        }
+        let correct = match persisted.get(&row.id) {
+            Some(old) => scanned_send && old.fee.is_some(),
+            None => is_scan(row) && row.note_cmxs.iter().any(|cmx| affected.contains(cmx)),
+        };
+        if correct {
+            changes.upserts.push(row.clone());
+        }
+    }
+    changes
+}
+
+fn split_legacy_rows(
+    state: &mut SubwalletState,
+    is_own: impl Fn(&[u8]) -> bool,
+    removed: &mut BTreeSet<[u8; 32]>,
+) -> BTreeSet<[u8; 32]> {
+    let mut affected = BTreeSet::new();
+    let rows = &mut state.activity;
     let candidate = |row: &ShieldedActivityEntry| is_scan(row) && row.note_cmxs.len() > 1;
-    if !rows.iter().any(candidate) {
-        return rows;
+    if !rows.values().any(candidate) {
+        return affected;
     }
 
-    let mut clusters = cluster_events(&snapshot.notes, &snapshot.outgoing_notes);
+    let mut clusters = cluster_events(&state.notes, &state.outgoing_notes);
     let by_cmx: BTreeMap<_, _> = clusters
         .iter()
         .flat_map(|(key, cluster)| cluster.commitments().map(|cmx| (cmx, *key)))
         .collect();
     let mut rebuild = BTreeSet::new();
-    rows.retain(|row| {
+    rows.retain(|_, row| {
         if !candidate(row) {
             return true;
         }
@@ -584,31 +623,36 @@ pub(super) fn restore_activity(
         if keys.len() < 2 || !keys.iter().any(|key| key.receipt.is_some()) {
             return true;
         }
-        let commitments: Vec<_> = keys
+        let mut commitments: Vec<_> = keys
             .iter()
             .flat_map(|key| clusters[key].commitments())
             .collect();
-        if compute_activity_id(&commitments) != row.id {
+        let mut expected = row.note_cmxs.clone();
+        commitments.sort_unstable();
+        expected.sort_unstable();
+        if commitments != expected || compute_activity_id(&commitments) != row.id {
             return true;
         }
         rebuild.extend(keys);
+        removed.insert(row.id);
+        affected.extend(commitments);
         false
     });
     if !rebuild.is_empty() {
         clusters.retain(|key, _| rebuild.contains(key));
-        owners.extend(
-            rows.iter()
-                .flat_map(|row| row.note_cmxs.iter().map(|cmx| (*cmx, row.id))),
-        );
+        let owners = rows
+            .values()
+            .flat_map(|row| row.note_cmxs.iter().map(|cmx| (*cmx, row.id)))
+            .collect();
         let derived = derive_clusters(
             clusters,
-            snapshot.notes.iter().any(|note| note.is_spent),
+            state.notes.iter().any(|note| note.is_spent),
             is_own,
             &owners,
         );
-        rows.extend(derived.new_entries);
+        rows.extend(derived.new_entries.into_iter().map(|row| (row.id, row)));
     }
-    rows
+    affected
 }
 
 /// Reconstruct activity entries best-effort from a subwallet's persisted
@@ -1208,27 +1252,70 @@ mod tests {
             note_cmxs: cmxs,
             spent_nullifiers: vec![],
         };
-        let mut snapshot = ShieldedSubwalletStartState {
-            notes: vec![first],
-            activity: vec![aggregate],
-            ..Default::default()
-        };
-        let restore = |snapshot: &ShieldedSubwalletStartState| {
-            restore_activity(snapshot, |_| false, BTreeMap::new())
-        };
-        assert_eq!(restore(&snapshot), snapshot.activity);
-        snapshot.notes.push(second);
-        let rows = restore(&snapshot);
+        let mut state = SubwalletState::default();
+        state.save_note(&first);
+        let snapshot = std::slice::from_ref(&aggregate);
+        let partial = restore_activity(&mut state, snapshot, |_| false);
+        assert!(partial.removed.is_empty() && partial.upserts.is_empty());
+        assert_eq!(state.activity[&aggregate.id], aggregate);
+        state.save_note(&second);
+        let complete = restore_activity(&mut state, snapshot, |_| false);
+        let retry = restore_activity(&mut state, snapshot, |_| false);
+        assert_eq!(retry.removed, complete.removed);
+        assert_eq!(retry.upserts, complete.upserts);
+        let rows = complete.upserts;
         assert_eq!(rows.len(), 2);
         assert_eq!(
             rows.iter().map(|row| row.amount).sum::<u64>(),
-            snapshot.activity[0].amount
+            aggregate.amount
         );
-        for note in &snapshot.notes {
+        for note in &state.notes {
             assert!(rows
                 .iter()
                 .any(|row| row.note_cmxs == [note.cmx] && row.amount == note.value));
         }
+    }
+
+    #[test]
+    fn should_wait_for_outgoing_recovery_before_splitting_a_change_commitment_seen_twice() {
+        let receipt = own_note(1, 11, 100, 7000, false);
+        let change = own_note(2, 12, 100, 3000, false);
+        let cmxs = vec![receipt.cmx, change.cmx, change.cmx];
+        let aggregate = ShieldedActivityEntry {
+            id: compute_activity_id(&cmxs),
+            kind: ShieldedActivityKind::ShieldedSpend,
+            direction: ShieldedDirection::SelfTransfer,
+            amount: receipt.value + change.value,
+            fee: None,
+            counterparty: None,
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: 0,
+            min_note_position: Some(0),
+            note_cmxs: cmxs,
+            spent_nullifiers: vec![],
+        };
+        let mut state = SubwalletState::default();
+        state.save_note(&own_note(3, 13, 99, 5000, true));
+        state.save_note(&receipt);
+        state.save_note(&change);
+        let snapshot = std::slice::from_ref(&aggregate);
+        let partial = restore_activity(&mut state, snapshot, |_| true);
+        assert!(partial.removed.is_empty() && partial.upserts.is_empty());
+        assert_eq!(state.activity[&aggregate.id], aggregate);
+
+        state.record_outgoing_note(&outgoing(2, addr(1), 100, change.value, vec![]));
+        let complete = restore_activity(&mut state, snapshot, |_| true);
+        assert_eq!(complete.removed, BTreeSet::from([aggregate.id]));
+        assert_eq!(complete.upserts.len(), 2);
+        let received: Vec<_> = complete
+            .upserts
+            .iter()
+            .filter(|row| row.kind == ShieldedActivityKind::Received)
+            .map(|row| row.amount)
+            .collect();
+        assert_eq!(received, [receipt.value]);
     }
 
     #[test]
@@ -1698,18 +1785,16 @@ mod tests {
 
         let mut cached = sent.clone();
         cached.fee = Some(15_200);
-        let snapshot = ShieldedSubwalletStartState {
+        let mut state = SubwalletState {
             notes: input.notes,
             outgoing_notes: input.outgoing,
-            activity: vec![cached],
             ..Default::default()
         };
-        let restored = restore_activity(
-            &snapshot,
-            |recipient| is_own_recipient(recipient, &input.own_addresses),
-            BTreeMap::new(),
-        );
-        assert_eq!(restored.as_slice(), std::slice::from_ref(sent));
+        let changes = restore_activity(&mut state, &[cached], |recipient| {
+            is_own_recipient(recipient, &input.own_addresses)
+        });
+        assert_eq!(state.activity.get(&sent.id), Some(sent));
+        assert_eq!(changes.upserts.as_slice(), std::slice::from_ref(sent));
     }
 
     #[test]

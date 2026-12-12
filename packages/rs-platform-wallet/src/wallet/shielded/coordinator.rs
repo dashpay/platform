@@ -85,7 +85,7 @@ use std::time::Instant;
 
 use tokio::sync::{watch, RwLock};
 
-use super::activity::{restore_activity, ShieldedActivityStatus};
+use super::activity::ShieldedActivityStatus;
 use super::activity_recorder::{
     changeset_for_entry, identity_redrive_output_cmxs, with_status, IdentityRecoveryError,
 };
@@ -610,10 +610,20 @@ impl ShieldedInstall<'_> {
     pub async fn restore(
         &self,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> Result<ShieldedChangeSet, PlatformWalletError> {
         self.coordinator
             .restore_locked(self.wallet_id, snapshot)
             .await
+    }
+
+    pub async fn publish_corrections(self, corrections: ShieldedChangeSet) {
+        if corrections.is_empty() {
+            return;
+        }
+        let coordinator = self.coordinator;
+        let epoch = coordinator.store_epoch.watch();
+        drop(self);
+        coordinator.queue_pass_changeset(&epoch, corrections).await;
     }
 
     /// See [`is_hydrated`](NetworkShieldedCoordinator::is_hydrated).
@@ -1760,7 +1770,10 @@ impl NetworkShieldedCoordinator {
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
     ) -> Result<(), crate::error::PlatformWalletError> {
-        self.begin_install(wallet_id).await.restore(snapshot).await
+        let install = self.begin_install(wallet_id).await;
+        let corrections = install.restore(snapshot).await?;
+        install.publish_corrections(corrections).await;
+        Ok(())
     }
 
     /// [`restore_for_wallet`](Self::restore_for_wallet)'s body, with the
@@ -1771,9 +1784,10 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> Result<ShieldedChangeSet, PlatformWalletError> {
+        let mut corrections = ShieldedChangeSet::default();
         if snapshot.is_empty() {
-            return Ok(());
+            return Ok(corrections);
         }
         // Snapshot of this wallet's registered subwallets and their
         // viewing keys. Cheaper than holding the accounts read lock
@@ -1787,7 +1801,7 @@ impl NetworkShieldedCoordinator {
                 .collect()
         };
         if registered.is_empty() {
-            return Ok(());
+            return Ok(corrections);
         }
 
         let mut store = self.store.write().await;
@@ -1860,30 +1874,16 @@ impl NetworkShieldedCoordinator {
             // dedupe set (`existing_ids`) includes them this session — a
             // rich live entry restored here is never clobbered by a
             // coarser re-derivation. Idempotent (upsert by `entry.id`).
-            let abandoned: HashSet<_> = store
-                .pending_redrives(*id)
-                .map_err(PlatformWalletError::from)?
-                .into_iter()
-                .filter(|record| record.identity_user_abandoned)
-                .map(|record| record.activity_id)
-                .collect();
-            let owners = store
-                .get_activity(*id, 0, usize::MAX)
-                .map_err(PlatformWalletError::from)?
-                .into_iter()
-                .flat_map(|row| row.note_cmxs.into_iter().map(move |cmx| (cmx, row.id)))
-                .collect();
-            for mut entry in
-                restore_activity(sub, |recipient| views.is_own_recipient(recipient), owners)
-            {
-                if abandoned.contains(&entry.id)
-                    && entry.status != ShieldedActivityStatus::Confirmed
-                {
-                    entry.status = ShieldedActivityStatus::Unknown;
-                }
-                store.save_activity(*id, &entry).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
+            let restored = store.restore_activity(*id, &sub.activity, |recipient| {
+                views.is_own_recipient(recipient)
+            });
+            if !restored.removed.is_empty() {
+                corrections
+                    .removed_activity_ids
+                    .insert(*id, restored.removed);
+            }
+            for entry in restored.upserts {
+                corrections.record_activity_entry(*id, entry);
             }
             // Watermark restore is advance-only. A snapshot loaded
             // before a sync pass committed (a mid-session re-bind that
@@ -1902,7 +1902,7 @@ impl NetworkShieldedCoordinator {
                 !sub.notes.is_empty(),
             );
         }
-        Ok(())
+        Ok(corrections)
     }
 
     /// Drop every wallet registration, purge all per-subwallet
@@ -6258,13 +6258,29 @@ mod tests {
             ShieldedSubwalletStartState {
                 notes: vec![receipt.clone()],
                 outgoing_notes: vec![send.clone()],
-                activity: vec![aggregate],
+                activity: vec![aggregate.clone()],
                 ..Default::default()
             },
         );
-        for restart in 0..2 {
+        for restart in 0..3 {
             let coordinator = coordinator_with_one_wallet(&dir).await;
             let keys = coordinator.accounts.read().await[&id].clone();
+            let recorder = Arc::new(RecordingPersistence::default());
+            coordinator.persisters.write().await.insert(
+                id.wallet_id,
+                WalletPersister::new(id.wallet_id, recorder.clone()),
+            );
+            if restart == 0 {
+                let outgoing = std::mem::take(
+                    &mut snapshot.per_subwallet.get_mut(&id).unwrap().outgoing_notes,
+                );
+                coordinator
+                    .restore_for_wallet(id.wallet_id, &snapshot)
+                    .await
+                    .unwrap();
+                assert!(recorder.0.lock().unwrap().is_empty());
+                snapshot.per_subwallet.get_mut(&id).unwrap().outgoing_notes = outgoing;
+            }
             coordinator
                 .restore_for_wallet(id.wallet_id, &snapshot)
                 .await
@@ -6287,6 +6303,16 @@ mod tests {
                 .unwrap();
             assert_eq!(rows.len(), 2);
             assert_eq!(rows, restored);
+            let corrections = recorder.0.lock().unwrap();
+            if restart == 2 {
+                assert!(corrections.is_empty());
+                break;
+            }
+            assert_eq!(corrections.len(), 1);
+            assert_eq!(
+                corrections[0].removed_activity_ids[&id],
+                BTreeSet::from([aggregate.id])
+            );
             let received = rows
                 .iter()
                 .find(|row| row.kind == ShieldedActivityKind::Received)
@@ -6300,6 +6326,9 @@ mod tests {
             assert_eq!(sent.note_cmxs, [send.cmx]);
             assert_eq!(sent.amount, send.value);
             if restart == 0 {
+                let replacements = &corrections[0].activity_entries[&id];
+                assert_eq!(replacements.len(), 2);
+                assert!(replacements.contains(received) && replacements.contains(sent));
                 snapshot
                     .per_subwallet
                     .get_mut(&id)
@@ -6308,6 +6337,13 @@ mod tests {
                     .extend([received.clone(), live.clone()]);
             } else {
                 assert_eq!(sent, &live);
+                assert!(corrections[0].activity_entries.is_empty());
+                snapshot
+                    .per_subwallet
+                    .get_mut(&id)
+                    .unwrap()
+                    .activity
+                    .retain(|row| row.id != aggregate.id);
             }
         }
         std::fs::remove_dir_all(dir).unwrap();

@@ -1029,6 +1029,9 @@ abstract class NativePersistenceBridge {
         lastSyncedIndex: Long,
     ): Int = 0
 
+    /** Retire a superseded scan row in the same round as its replacements. */
+    open fun onRemoveShieldedActivity(walletId: ByteArray, accountIndex: Int, entryId: ByteArray): Int = 0
+
     /** One `ShieldedActivityFFI`. Descriptor `([B[BI[BBBBJJZJZJ[BZ[B[B[B[B)I`. */
     @Suppress("LongParameterList")
     open fun onPersistShieldedActivity(
