@@ -354,21 +354,18 @@ impl BatchTransitionJudgedReplaceTransformerV1 for BatchTransition {
             }
         }
 
-        // The fields the replace changes as the document stores them, which the moderation
-        // judgement and the permission decision both read: a value that compares equal but is
-        // stored apart, such as a negative zero, is a change to each
+        // The fields the replace changes as the document stores them, compared once for the
+        // moderation judgement and the permission decision, which both read them: a value that
+        // compares equal but is stored apart, such as a negative zero, is a change to each. The
+        // moderation judgement stamps the action and leaves its properties as they are
         let document_type = contract
             .document_type_for_name(document_replace_transition.base().document_type_name())?;
         let changed_fields = replace_action_mut(&mut document_replace_action).map(|replace| {
-            ChangeSet::of_replace(
+            ChangeSet::stored_changes(
                 original_document.properties(),
                 replace.data(),
-                &BTreeSet::new(),
-                &BTreeSet::new(),
-                false,
                 document_type.properties(),
             )
-            .fields
         });
 
         // A field only the contract's moderators write, changed by a writer who does not
@@ -403,13 +400,11 @@ impl BatchTransitionJudgedReplaceTransformerV1 for BatchTransition {
                 let filled = filled_properties(written, document_replace_transition.data());
                 let admitted =
                     admitted_moderator_fields(contract, transition, changed_fields.iter());
-                Some(ChangeSet::of_replace(
-                    original_document.properties(),
-                    written,
+                Some(ChangeSet::of_stored_changes(
+                    changed_fields,
                     &filled,
                     &admitted,
                     owner_id == stored_owner_id,
-                    document_type.properties(),
                 ))
             }
             _ => None,
