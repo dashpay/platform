@@ -207,3 +207,61 @@ async fn should_date_a_payment_by_the_pass_that_saw_it_when_its_derivation_faile
     );
     assert_eq!(row_of(&entries, RESTORED_VALUE).created_at_ms, 0);
 }
+
+#[tokio::test]
+async fn should_date_a_payment_after_a_relaunch_when_the_pass_that_saw_it_saved_no_row() {
+    let keys = viewing_keys();
+    let restored = owned_note(&keys, RESTORED_VALUE);
+    let new_payment = owned_note(&keys, FIRST_NEW_VALUE);
+    let path = tree_path();
+    let host = Arc::new(RecordingPersistence::default());
+    let sub = SubwalletId::new(WALLET, 0);
+    let fail_next_derivation = |coordinator: &super::NetworkShieldedCoordinator| {
+        coordinator
+            .fail_next_derivation
+            .store(true, std::sync::atomic::Ordering::SeqCst)
+    };
+
+    // A first scan has nothing to date: it hands its watermark over even
+    // when its derivation fails.
+    {
+        let (sdk, _) = chunked_pool_at(&[vec![restored.clone()]], 100).await;
+        let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+        fail_next_derivation(&coordinator);
+        coordinator.sync(true, &CancellationToken::new()).await;
+    }
+    let first_watermark = host.start_state().per_subwallet[&sub].last_synced_index;
+    assert!(first_watermark > 0);
+
+    // The pass that sees the payment saves no row for it.
+    let (sdk, _) = chunked_pool_at(&[vec![restored.clone(), new_payment.clone()]], 110).await;
+    {
+        let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+        coordinator
+            .restore_for_wallet(WALLET, &host.start_state())
+            .await
+            .expect("restore");
+        fail_next_derivation(&coordinator);
+        coordinator.sync(true, &CancellationToken::new()).await;
+    }
+    assert_eq!(
+        host.start_state().per_subwallet[&sub].last_synced_index,
+        first_watermark
+    );
+
+    // After a relaunch a pass sees it again and dates it.
+    let (sdk, _) = chunked_pool_at(&[vec![restored, new_payment]], 120).await;
+    let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+    coordinator
+        .restore_for_wallet(WALLET, &host.start_state())
+        .await
+        .expect("restore");
+    let before = ShieldedActivityEntry::now_ms();
+    coordinator.sync(true, &CancellationToken::new()).await;
+    let after = ShieldedActivityEntry::now_ms();
+    let entries = activity(&coordinator).await;
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert!((before..=after).contains(&row_of(&entries, FIRST_NEW_VALUE).created_at_ms));
+    assert_eq!(row_of(&entries, RESTORED_VALUE).created_at_ms, 0);
+    assert!(host.start_state().per_subwallet[&sub].last_synced_index > first_watermark);
+}
