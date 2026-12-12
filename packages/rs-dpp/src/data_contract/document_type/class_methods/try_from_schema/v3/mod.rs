@@ -688,7 +688,8 @@ fn parse_generation_3(
     let private_document = if declares_private_document {
         match definition {
             Some(definition) => typed_keywords::private_document(definition, name)?,
-            None => common::parse_private_document_keyword(&v2.schema, name)?,
+            // Protocol 15 dispatches to the unchanged one-store parser.
+            None => common::parse_private_document_keyword(&v2.schema, name, platform_version)?,
         }
     } else {
         None

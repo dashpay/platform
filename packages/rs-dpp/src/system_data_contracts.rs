@@ -1794,8 +1794,6 @@ mod dashpay_tests {
     use crate::data_contract::document_type::property_constraints::{
         AffixPosition, BytesOperand, ConstraintExpression, PropertyConstraint,
     };
-    use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
-    use crate::data_contract::document_type::PropertyReference;
     use crate::data_contract::document_type::{
         ByteArrayPropertySizes, DistinctFrom, DocumentPropertyReferenceTarget,
         DocumentPropertyType, DocumentTypeRef, EncryptedFor, EncryptedForRecipient,
@@ -2121,307 +2119,6 @@ mod dashpay_tests {
         assert_eq!(read.properties(), &with_address.properties);
     }
 
-    /// From protocol version 16 a contact request is a document of its own type,
-    /// `contactRequestV2`, whose key comes from a key exchange between the two identities
-    /// (the `keyExchange` type of the key exchange system contract). It has the properties of
-    /// `contactRequest` but the two key indexes, which the exchange names, and one more
-    /// required property, `keyExchangeId`: the exchange, which must be between the request's
-    /// writer and its recipient, written by either. No property of the type declares
-    /// `encryptedFor`, whose one scheme is the secp256k1 key exchange, and the type requires no
-    /// bounded key: the key is bound to the exchange's document type.
-    #[test]
-    fn should_define_contact_request_v2_as_a_contact_request_that_names_a_key_exchange() {
-        let contract = dashpay();
-        let classical = document_type(&contract, "contactRequest");
-        let v2 = document_type(&contract, "contactRequestV2");
-
-        let shared = [
-            "toUserId",
-            "encryptedPublicKey",
-            "accountReference",
-            "encryptedAccountLabel",
-            "autoAcceptProof",
-            "encryptedShieldedAddress",
-        ];
-        let names = v2
-            .properties()
-            .keys()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        assert_eq!(names[..6], shared, "in position order");
-        assert_eq!(names[6..], ["keyExchangeId"]);
-        for name in shared {
-            let in_classical = &classical.properties()[name];
-            let in_v2 = &v2.properties()[name];
-            assert_eq!(in_v2.property_type, in_classical.property_type, "{name}");
-            assert_eq!(in_v2.required, in_classical.required, "{name}");
-            assert_eq!(in_v2.transient, in_classical.transient, "{name}");
-            assert_eq!(in_v2.encrypted_for, None, "{name}");
-        }
-        assert_eq!(
-            v2.properties()["toUserId"].distinct_from,
-            classical.properties()["toUserId"].distinct_from
-        );
-        for key_index in ["senderKeyIndex", "recipientKeyIndex"] {
-            assert!(classical.properties().contains_key(key_index));
-            assert!(!v2.properties().contains_key(key_index), "{key_index}");
-        }
-
-        // The exchange: a document of the key exchange contract's one type, whose writer and
-        // recipient are this request's writer and recipient, or the reverse.
-        let key_exchange_id = &v2.properties()["keyExchangeId"];
-        assert!(key_exchange_id.required);
-        assert_eq!(key_exchange_id.encrypted_for, None);
-        let Some(PropertyReference::Value(DocumentPropertyReferenceTarget::AnyOf(operands))) =
-            key_exchange_id.property_type.reference()
-        else {
-            panic!(
-                "keyExchangeId refers to any of two exchanges: {:?}",
-                key_exchange_id.property_type
-            );
-        };
-        let directions = operands
-            .operands()
-            .iter()
-            .map(|operand| match operand {
-                DocumentPropertyReferenceTarget::PermanentDocument {
-                    contract_id,
-                    document_type_name,
-                    property_agreement,
-                    ..
-                } => {
-                    assert_eq!(*contract_id, Some(SystemDataContract::KeyExchange.id()));
-                    assert_eq!(
-                        document_type_name,
-                        key_exchange_contract::v1::document_types::key_exchange::NAME
-                    );
-                    // The referring property, then the exchange's property it must equal.
-                    property_agreement
-                        .iter()
-                        .map(|(referring, referenced)| (referring.as_str(), referenced.as_str()))
-                        .collect::<Vec<_>>()
-                }
-                other => panic!("an exchange document: {other:?}"),
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            directions,
-            [
-                // Written by the request's writer to its recipient.
-                vec![("$ownerId", "$ownerId"), ("toUserId", "toUserId")],
-                // Written by the request's recipient to its writer.
-                vec![("$ownerId", "toUserId"), ("toUserId", "$ownerId")],
-            ]
-        );
-
-        // What the classical type requires but the two key indexes, and the exchange.
-        let mut required = v2
-            .required_fields()
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        required.sort_unstable();
-        assert_eq!(
-            required,
-            [
-                "$createdAt",
-                "$createdAtCoreBlockHeight",
-                "accountReference",
-                "encryptedPublicKey",
-                "keyExchangeId",
-                "toUserId",
-            ]
-        );
-
-        // The same indices and the same rules for a stored request. No bounded key: the key
-        // a request is encapsulated to is bound to the exchange's document type.
-        assert_eq!(v2.indexes(), classical.indexes());
-        assert_eq!(v2.indexes().len(), 4);
-        assert!(!v2.documents_mutable());
-        assert!(!v2.documents_can_be_deleted());
-        assert_eq!(
-            v2.creation_restriction_mode(),
-            CreationRestrictionMode::NoRestrictions
-        );
-        assert!(classical
-            .requires_identity_encryption_bounded_key()
-            .is_some());
-        assert!(v2.requires_identity_encryption_bounded_key().is_none());
-        assert!(v2.requires_identity_decryption_bounded_key().is_none());
-
-        // No DashPay type carries the exchange's own properties.
-        for name in ["kemCiphertext", "senderRecovery"] {
-            for document_type_name in [
-                "contactRequest",
-                "contactRequestV2",
-                "privateContactRequest",
-            ] {
-                assert!(document_type(&contract, document_type_name)
-                    .flattened_properties()
-                    .get(name)
-                    .is_none());
-            }
-        }
-    }
-
-    /// DashPay v4 keeps the `contactRequest` type with everything v3 gives it, so that stored
-    /// requests stay readable and queryable, and closes it to new documents: from protocol
-    /// version 16 a contact request is a `contactRequestV2`.
-    #[test]
-    fn should_close_the_contact_request_type_to_new_documents_and_change_nothing_else_of_it() {
-        let v4 = dashpay();
-        let protocol_version_15 = PlatformVersion::get(15).expect("protocol version 15");
-        let v3 = load_system_data_contract(SystemDataContract::Dashpay, protocol_version_15)
-            .expect("DashPay v3");
-        let before = document_type(&v3, "contactRequest");
-        let after = document_type(&v4, "contactRequest");
-
-        assert_eq!(
-            before.creation_restriction_mode(),
-            CreationRestrictionMode::NoRestrictions
-        );
-        assert_eq!(
-            after.creation_restriction_mode(),
-            CreationRestrictionMode::NoCreationAllowed
-        );
-
-        assert_eq!(after.properties(), before.properties());
-        assert_eq!(after.required_fields(), before.required_fields());
-        assert_eq!(after.indexes(), before.indexes());
-        assert_eq!(after.documents_mutable(), before.documents_mutable());
-        assert_eq!(
-            after.documents_can_be_deleted(),
-            before.documents_can_be_deleted()
-        );
-        assert_eq!(
-            after.documents_keep_history(),
-            before.documents_keep_history()
-        );
-        assert_eq!(
-            after.documents_transferable(),
-            before.documents_transferable()
-        );
-        assert_eq!(after.trade_mode(), before.trade_mode());
-        assert_eq!(
-            after.requires_identity_encryption_bounded_key(),
-            before.requires_identity_encryption_bounded_key()
-        );
-        assert_eq!(
-            after.requires_identity_decryption_bounded_key(),
-            before.requires_identity_decryption_bounded_key()
-        );
-
-        // Of the three request types, only the classical one is closed.
-        for open in ["contactRequestV2", "privateContactRequest"] {
-            assert_eq!(
-                document_type(&v4, open).creation_restriction_mode(),
-                CreationRestrictionMode::NoRestrictions,
-                "{open}"
-            );
-        }
-    }
-
-    /// Closing `contactRequest` to new documents leaves its stored form alone: a request stored
-    /// under DashPay v3 is read under v4 as the same document, and v4 writes it as the same
-    /// bytes. A `contactRequestV2` with the same values, the exchange it names in place of the
-    /// two key indexes, reads back as it was written.
-    #[test]
-    fn should_store_a_contact_request_as_before_and_read_a_contact_request_v2_back() {
-        let v4 = dashpay();
-        let protocol_version_15 = PlatformVersion::get(15).expect("protocol version 15");
-        let v3 = load_system_data_contract(SystemDataContract::Dashpay, protocol_version_15)
-            .expect("DashPay v3");
-        assert!(v3.document_type_for_name("contactRequestV2").is_err());
-
-        let classical = DocumentV0 {
-            id: Identifier::from([4; 32]),
-            owner_id: Identifier::from([5; 32]),
-            properties: BTreeMap::from([
-                ("toUserId".to_string(), Value::Identifier([6; 32])),
-                ("encryptedPublicKey".to_string(), Value::Bytes(vec![7; 96])),
-                ("senderKeyIndex".to_string(), Value::I64(2)),
-                ("recipientKeyIndex".to_string(), Value::I64(3)),
-                ("accountReference".to_string(), Value::I64(0x0123_4567)),
-                (
-                    "encryptedAccountLabel".to_string(),
-                    Value::Bytes(vec![8; 48]),
-                ),
-                ("autoAcceptProof".to_string(), Value::Bytes(vec![9; 38])),
-                (
-                    "encryptedShieldedAddress".to_string(),
-                    Value::Bytes(vec![10; 64]),
-                ),
-            ]),
-            created_at: Some(1_700_000_000_000),
-            created_at_core_block_height: Some(2_000_000),
-            ..Default::default()
-        };
-        let under_v3 = classical
-            .serialize(
-                document_type(&v3, "contactRequest"),
-                &v3,
-                protocol_version_15,
-            )
-            .expect("the contact request serializes under v3");
-
-        let read = Document::from_bytes(
-            &under_v3,
-            document_type(&v4, "contactRequest"),
-            PlatformVersion::latest(),
-        )
-        .expect("a v3 contact request reads under v4");
-        assert_eq!(read.properties(), &classical.properties);
-        assert_eq!(read.id(), classical.id);
-        assert_eq!(read.owner_id(), classical.owner_id);
-        assert_eq!(read.created_at(), classical.created_at);
-        assert_eq!(
-            read.created_at_core_block_height(),
-            classical.created_at_core_block_height
-        );
-        let under_v4 = classical
-            .serialize(
-                document_type(&v4, "contactRequest"),
-                &v4,
-                PlatformVersion::latest(),
-            )
-            .expect("the contact request serializes under v4");
-        assert_eq!(under_v4, under_v3);
-
-        // The same request as a `contactRequestV2`: without the two key indexes, with the
-        // exchange it names. It reads back as it was written.
-        let mut v2 = classical.clone();
-        v2.properties.remove("senderKeyIndex");
-        v2.properties.remove("recipientKeyIndex");
-        v2.properties
-            .insert("keyExchangeId".to_string(), Value::Identifier([11; 32]));
-        let v2_bytes = v2
-            .serialize(
-                document_type(&v4, "contactRequestV2"),
-                &v4,
-                PlatformVersion::latest(),
-            )
-            .expect("the contact request serializes as a contactRequestV2");
-        let read = Document::from_bytes(
-            &v2_bytes,
-            document_type(&v4, "contactRequestV2"),
-            PlatformVersion::latest(),
-        )
-        .expect("a contactRequestV2 reads back");
-        assert_eq!(read.properties(), &v2.properties);
-
-        // Without the exchange it does not serialize: a required property is stored without
-        // a byte saying whether it is there.
-        let mut without_exchange = v2.clone();
-        without_exchange.properties.remove("keyExchangeId");
-        assert!(without_exchange
-            .serialize(
-                document_type(&v4, "contactRequestV2"),
-                &v4,
-                PlatformVersion::latest(),
-            )
-            .is_err());
-    }
-
     /// The profile's three rules. The Core address starts with its DIP-33 type byte, 0x00
     /// (P2PKH) or 0x01 (P2SH); a profile without it reads its first byte as 0, so the rule
     /// holds. The post-quantum Platform address starts with 0x02 (P2PQKH) or 0x03 (P2PQSH),
@@ -2699,21 +2396,18 @@ mod token_market_tests {
 mod key_exchange_tests {
     use super::*;
     use crate::data_contract::accessors::v0::DataContractV0Getters;
-    use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
-    use crate::data_contract::document_type::random_document::CreateRandomDocument;
+    use crate::data_contract::document_type::accessors::{
+        DocumentTypeV0Getters, DocumentTypeV2Getters,
+    };
     use crate::data_contract::document_type::{
-        ByteArrayPropertySizes, DistinctFrom, DocumentPropertyReferenceTarget,
-        DocumentPropertyType, DocumentTypeRef,
+        decode_private_document_payload, encode_private_document_payload, DocumentTypeRef,
     };
     use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
-    use crate::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
-    use crate::document::serialization_traits::DocumentPlatformConversionMethodsV0;
     use crate::document::transfer::Transferable;
-    use crate::document::{Document, DocumentV0Getters, DocumentV0Setters};
-    use crate::identity::Purpose;
     use crate::nft::TradeMode;
     use crate::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
-    use platform_value::{Identifier, Value};
+    use crate::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
+    use platform_value::Value;
     use std::collections::BTreeMap;
 
     /// The key exchange contract, registered as the chain registers it, under full validation.
@@ -2728,55 +2422,20 @@ mod key_exchange_tests {
             .expect("the keyExchange type")
     }
 
-    /// An exchange from the identity `[1; 32]` to the identity `[2; 32]`, with the properties
-    /// given.
-    fn exchange(contract: &DataContract, properties: BTreeMap<String, Value>) -> Document {
-        let mut document = document_type(contract)
-            .random_document(Some(7), PlatformVersion::latest())
-            .expect("a random document");
-        document.set_owner_id(Identifier::from([1; 32]));
-        document.set_properties(properties);
-        document
-    }
-
-    fn properties() -> BTreeMap<String, Value> {
-        BTreeMap::from([
-            (
-                key_exchange::properties::TO_USER_ID.to_string(),
-                Value::Identifier([2; 32]),
-            ),
-            (
-                key_exchange::properties::RECIPIENT_KEY_INDEX.to_string(),
-                Value::U32(5),
-            ),
-            (
-                key_exchange::properties::KEM_CIPHERTEXT.to_string(),
-                Value::Bytes(vec![0xC1; key_exchange::KEM_CIPHERTEXT_LENGTH]),
-            ),
-            (
-                key_exchange::properties::SENDER_RECOVERY.to_string(),
-                Value::Bytes(vec![0x5E; key_exchange::SENDER_RECOVERY_LENGTH]),
-            ),
-        ])
-    }
-
-    fn is_valid(contract: &DataContract, document: &Document) -> bool {
-        contract
-            .validate_document(key_exchange::NAME, document, PlatformVersion::latest())
-            .expect("validation executes")
-            .is_valid()
-    }
-
-    /// The one document type is what other contracts rely on: a document is never replaced,
-    /// deleted, transferred or sold, so a reference to one holds for good.
     #[test]
-    fn should_hold_one_document_type_whose_documents_never_change() {
+    fn should_register_only_a_private_key_exchange_type() {
         let contract = contract();
         assert_eq!(contract.id(), key_exchange_contract::ID);
         assert_eq!(contract.owner_id(), key_exchange_contract::OWNER_ID);
         assert_eq!(contract.document_types().len(), 1);
 
         let document_type = document_type(&contract);
+        let private = document_type
+            .private_document()
+            .expect("keyExchange is private");
+        assert_eq!(private.entry_size(), key_exchange::ENTRY_SIZE);
+        assert_eq!(private.buckets(), key_exchange::BUCKETS);
+        assert!(document_type.indexes().is_empty());
         assert!(!document_type.documents_mutable());
         assert!(!document_type.documents_can_be_deleted());
         assert_eq!(document_type.documents_transferable(), Transferable::Never);
@@ -2793,204 +2452,34 @@ mod key_exchange_tests {
         );
     }
 
-    /// The recipient and its key are one reference to an identity key: a DECRYPTION key bound
-    /// to this document type. The recipient is not the writer.
     #[test]
-    fn should_address_an_exchange_to_a_bound_decryption_key_of_another_identity() {
+    fn should_leave_room_for_the_envelope_after_both_hybrid_primitives() {
         let contract = contract();
-        let document_type = document_type(&contract);
-        let to_user_id = document_type
-            .flattened_properties()
-            .get(key_exchange::properties::TO_USER_ID)
-            .expect("toUserId");
-
-        match &to_user_id.property_type {
-            DocumentPropertyType::IdentifierWithReference(
-                DocumentPropertyReferenceTarget::IdentityPublicKey {
-                    key_id_property,
-                    key_requirements,
-                },
-            ) => {
-                assert_eq!(
-                    key_id_property,
-                    key_exchange::properties::RECIPIENT_KEY_INDEX
-                );
-                assert_eq!(key_requirements.purpose, Some(Purpose::DECRYPTION));
-                assert_eq!(
-                    key_requirements.bound_to.as_deref(),
-                    Some(key_exchange::NAME)
-                );
-            }
-            other => panic!("toUserId: {other:?}"),
-        }
-        assert_eq!(to_user_id.distinct_from, Some(DistinctFrom::OwnerId));
+        let entry_size = document_type(&contract)
+            .private_document()
+            .expect("private exchange")
+            .entry_size() as usize;
+        // The SDK also needs the exchange id, version, identities, key ids,
+        // recovery data, authentication tags and padding inside the fixed slot.
+        let primitives =
+            ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE + ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE;
+        assert_eq!(entry_size, primitives + 578);
     }
 
-    /// Every property is stored at one fixed size, in position order: the identifier, the four
-    /// bytes of a key id, the ciphertext and the sender's recovery.
     #[test]
-    fn should_store_every_property_at_a_fixed_size_in_position_order() {
+    fn should_round_trip_the_private_exchange_id_in_the_client_payload() {
         let contract = contract();
         let document_type = document_type(&contract);
-        let stored: Vec<(&str, DocumentPropertyType)> = document_type
-            .properties()
-            .iter()
-            .map(|(name, property)| (name.as_str(), property.property_type.clone()))
-            .collect();
-
-        assert_eq!(stored.len(), 4);
-        assert_eq!(stored[0].0, key_exchange::properties::TO_USER_ID);
-        assert!(matches!(
-            stored[0].1,
-            DocumentPropertyType::IdentifierWithReference(_)
-        ));
-        assert_eq!(
-            stored[1],
-            (
-                key_exchange::properties::RECIPIENT_KEY_INDEX,
-                DocumentPropertyType::U32
-            )
-        );
-        for (position, name, length) in [
-            (
-                2,
-                key_exchange::properties::KEM_CIPHERTEXT,
-                key_exchange::KEM_CIPHERTEXT_LENGTH,
-            ),
-            (
-                3,
-                key_exchange::properties::SENDER_RECOVERY,
-                key_exchange::SENDER_RECOVERY_LENGTH,
-            ),
-        ] {
-            assert_eq!(
-                stored[position],
-                (
-                    name,
-                    DocumentPropertyType::ByteArray(ByteArrayPropertySizes {
-                        min_size: Some(length as u16),
-                        max_size: Some(length as u16),
-                    })
-                )
-            );
-        }
-        let required: Vec<&str> = document_type
-            .required_fields()
-            .iter()
-            .map(String::as_str)
-            .collect();
-        for name in [
-            "$createdAt",
-            key_exchange::properties::TO_USER_ID,
-            key_exchange::properties::RECIPIENT_KEY_INDEX,
-            key_exchange::properties::KEM_CIPHERTEXT,
-            key_exchange::properties::SENDER_RECOVERY,
-        ] {
-            assert!(required.contains(&name), "{name} is required");
-        }
-    }
-
-    /// The three ways a wallet reads exchanges, none unique: a pair may exchange again.
-    #[test]
-    fn should_index_exchanges_by_sender_by_recipient_and_by_pair_without_uniqueness() {
-        let contract = contract();
-        let document_type = document_type(&contract);
-        let indexes: BTreeMap<&str, (Vec<&str>, bool)> = document_type
-            .indexes()
-            .values()
-            .map(|index| {
-                (
-                    index.name.as_str(),
-                    (
-                        index
-                            .properties
-                            .iter()
-                            .map(|property| property.name.as_str())
-                            .collect(),
-                        index.unique,
-                    ),
-                )
-            })
-            .collect();
-
-        assert_eq!(
-            indexes,
-            BTreeMap::from([
-                (
-                    key_exchange::indexes::BY_OWNER,
-                    (vec!["$ownerId", "$createdAt"], false)
-                ),
-                (
-                    key_exchange::indexes::BY_RECIPIENT,
-                    (vec!["toUserId", "$createdAt"], false)
-                ),
-                (
-                    key_exchange::indexes::BY_PAIR,
-                    (vec!["$ownerId", "toUserId", "$createdAt"], false)
-                ),
-            ])
-        );
-    }
-
-    /// The schema holds the two byte arrays to their one size and every property to being
-    /// there. What the bytes are is the two identities' business.
-    #[test]
-    fn should_refuse_through_the_schema_a_wrong_size_or_a_missing_property() {
-        let contract = contract();
-        assert!(is_valid(&contract, &exchange(&contract, properties())));
-
-        for (name, length) in [
-            (
-                key_exchange::properties::KEM_CIPHERTEXT,
-                key_exchange::KEM_CIPHERTEXT_LENGTH,
-            ),
-            (
-                key_exchange::properties::SENDER_RECOVERY,
-                key_exchange::SENDER_RECOVERY_LENGTH,
-            ),
-        ] {
-            for wrong in [length - 1, length + 1] {
-                let mut properties = properties();
-                properties.insert(name.to_string(), Value::Bytes(vec![0; wrong]));
-                assert!(
-                    !is_valid(&contract, &exchange(&contract, properties)),
-                    "{name} of {wrong} bytes"
-                );
-            }
-        }
-        for name in [
-            key_exchange::properties::TO_USER_ID,
-            key_exchange::properties::RECIPIENT_KEY_INDEX,
-            key_exchange::properties::KEM_CIPHERTEXT,
-            key_exchange::properties::SENDER_RECOVERY,
-        ] {
-            let mut properties = properties();
-            properties.remove(name);
-            assert!(
-                !is_valid(&contract, &exchange(&contract, properties)),
-                "without {name}"
-            );
-        }
-        let mut with_sender_key = properties();
-        with_sender_key.insert("senderKeyIndex".to_string(), Value::U32(1));
-        assert!(!is_valid(&contract, &exchange(&contract, with_sender_key)));
-    }
-
-    /// A stored exchange reads back as written.
-    #[test]
-    fn should_read_a_stored_exchange_back_as_written() {
-        let platform_version = PlatformVersion::latest();
-        let contract = contract();
-        let document_type = document_type(&contract);
-        let document = exchange(&contract, properties());
-
-        let stored = document
-            .serialize(document_type, &contract, platform_version)
-            .expect("an exchange serializes");
-        let read = Document::from_bytes(&stored, document_type, platform_version)
-            .expect("a stored exchange reads back");
-        assert_eq!(read.properties(), document.properties());
-        assert_eq!(read.owner_id(), document.owner_id());
+        let properties = BTreeMap::from([(
+            key_exchange::properties::EXCHANGE_ID.to_string(),
+            Value::Bytes32([0x42; 32]),
+        )]);
+        let encoded = encode_private_document_payload(document_type, properties.clone())
+            .expect("encode exchange payload");
+        let decoded =
+            decode_private_document_payload(document_type, &encoded, PlatformVersion::latest())
+                .expect("decode exchange payload");
+        assert_eq!(decoded, properties);
     }
 
     #[test]

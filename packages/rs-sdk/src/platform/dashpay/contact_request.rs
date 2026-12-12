@@ -1,28 +1,17 @@
 //! Contact request creation and state transition helpers
 //!
-//! Implements DIP-15 DashPay contact request functionality, and from protocol version 16 the
-//! contact request that names a key exchange, whose key comes from the secret of a
-//! `keyExchange` document in place of the secp256k1 key exchange (see
-//! [`super::ContactRequestKind`]).
+//! Implements DIP-15 DashPay contact request functionality
 
-use super::contact_request_v2::{
-    dashpay_contact_requests_name_a_key_exchange, names_a_key_exchange, request_key,
-    ContactRequestKind, CONTACT_REQUEST, CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME, KEY_EXCHANGE_ID,
-};
-use super::dashpay_contract_id;
-use crate::platform::transition::broadcast::{
-    wait_after_broadcast, BroadcastStateTransition, BROADCAST_STATE_TRANSITION_METHOD,
-};
+use crate::platform::transition::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use crate::platform::transition::put_document::prepare_document_state_transition;
 use crate::platform::transition::waitable::Waitable;
 use crate::platform::Document;
-use crate::platform::ProtocolRequirement;
 use crate::{Error, Sdk};
+use dash_context_provider::ContextProviderError;
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{Rng, RngCore, SeedableRng};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
-use dpp::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use dpp::data_contract::document_type::{DocumentType, DocumentTypeRef};
 use dpp::data_contract::DataContract;
 use dpp::document::DocumentV0;
@@ -30,32 +19,28 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::Purpose;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyType, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, SecurityLevel};
 use dpp::platform_value::{Bytes32, Value};
 use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
-use dpp::version::feature_initial_protocol_versions::{
-    DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION,
-    DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION,
-};
+use dpp::version::feature_initial_protocol_versions::DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION;
 use platform_encryption::{
     derive_shared_key_ecdh, encrypt_account_label, encrypt_extended_public_key,
     encrypt_shielded_address, COMPACT_XPUB_LEN, SHIELDED_ADDRESS_LEN,
 };
 use secp256k1::{PublicKey, SecretKey};
 use std::collections::BTreeMap;
-use std::future::Ready;
 use std::sync::Arc;
-use zeroize::Zeroizing;
+
+/// The DashPay document type of a contact request.
+const CONTACT_REQUEST: &str = "contactRequest";
 
 /// The `contactRequest` property that carries the sender's shielded payment address.
 const ENCRYPTED_SHIELDED_ADDRESS: &str = "encryptedShieldedAddress";
 
-/// A contact request prepared by [`Sdk::prepare_contact_request`] or
-/// [`Sdk::prepare_contact_request_v2`]: the document type of the DashPay contract the SDK
-/// resolves for its protocol version, `contactRequest` or for a request that names a key
-/// exchange `contactRequestV2`, which the request document is built as and whose rules the
-/// key that signs it must meet. A caller
+/// A contact request prepared by [`Sdk::prepare_contact_request`]: the `contactRequest`
+/// document type of the DashPay contract the SDK resolves for its protocol version, which the
+/// request document is built as and whose rules the key that signs it must meet. A caller
 /// choosing the key reads them here, then sends through [`Sdk::submit_contact_request`], so the
 /// key is judged by the contract the document is built against and never by another snapshot
 /// of it. It also holds the shielded address the request carries, if any.
@@ -79,9 +64,8 @@ impl std::fmt::Debug for PreparedContactRequest {
 }
 
 /// Refuse an auto-accept proof outside 38-102 bytes. It depends on the input alone, so callers
-/// run it before resolving the DashPay contract or asking the host for anything, and a caller
-/// that pays for a write before the request (a key exchange) runs it before that write.
-pub fn check_auto_accept_proof(proof: Option<&[u8]>) -> Result<(), Error> {
+/// run it before resolving the DashPay contract or asking the host for anything.
+fn check_auto_accept_proof(proof: Option<&[u8]>) -> Result<(), Error> {
     match proof {
         Some(proof) if proof.len() < 38 || proof.len() > 102 => Err(Error::Generic(format!(
             "autoAcceptProof must be 38-102 bytes, got {}",
@@ -109,17 +93,15 @@ impl PreparedContactRequest {
         }
     }
 
-    /// The security level the key signing the request document must meet.
+    /// The security level the key signing the `contactRequest` document must meet.
     pub fn signing_security_level_requirement(&self) -> SecurityLevel {
         self.contact_request_document_type
             .as_ref()
             .security_level_requirement()
     }
 
-    /// The document type the request is built as, which the signing key's contract bounds
-    /// must cover: `contactRequest`, or `contactRequestV2` for a request prepared to name a
-    /// key exchange. A key bound to one of the two types does not sign a document of the
-    /// other.
+    /// The `contactRequest` document type the request is built as, which the signing key's
+    /// contract bounds must cover.
     pub fn contact_request_document_type(&self) -> DocumentTypeRef<'_> {
         self.contact_request_document_type.as_ref()
     }
@@ -135,31 +117,13 @@ impl PreparedContactRequest {
     pub fn with_shielded_address(&self) -> bool {
         self.shielded_address.is_some()
     }
-
-    /// The kind of request this was prepared as, which is the document type it is built as.
-    pub fn kind(&self) -> ContactRequestKind {
-        if names_a_key_exchange(self.contact_request_document_type.as_ref()) {
-            ContactRequestKind::KeyExchange
-        } else {
-            ContactRequestKind::Classical
-        }
-    }
 }
 
-/// What keys a contact request: the ECDH provider of a classical request, or the key
-/// exchange a `contactRequestV2` names.
+/// ECDH provider for contact request encryption
 ///
-/// A classical request (DIP-15) is keyed by a secp256k1 key exchange, in one of two modes:
+/// Supports two modes:
 /// 1. Client-side ECDH (preferred for hardware wallets)
 /// 2. SDK-side ECDH (for software wallets providing private keys)
-///
-/// A `contactRequestV2` (protocol version 16) runs no key exchange of its own: it names a
-/// stored `keyExchange` document between its sender and its recipient and is keyed with that
-/// exchange's secret. Build one with [`EcdhProvider::key_exchange`].
-///
-/// The provider and the document type the request was prepared as must agree: a classical
-/// provider with a request prepared as a `contactRequestV2` is refused, and so is
-/// [`EcdhProvider::KeyExchange`] with one prepared as a `contactRequest`.
 pub enum EcdhProvider<F, Fut, G, Gut>
 where
     F: FnOnce(&IdentityPublicKey, u32) -> Fut,
@@ -183,65 +147,6 @@ where
         /// Returns: Private key for ECDH
         get_private_key: F,
     },
-    /// No key exchange of the request's own: the request is a `contactRequestV2` that names
-    /// the stored key exchange `key_exchange_id`. The SDK derives the request key from the
-    /// exchange's secret, its id, the DashPay contract, the document type and the sender, and
-    /// writes `keyExchangeId`. The request has no `senderKeyIndex` and no
-    /// `recipientKeyIndex`, and those of the input are not read.
-    ///
-    /// The exchange must be stored and be between the request's sender and its recipient,
-    /// written by either: consensus refuses the request otherwise, after the fee is charged.
-    /// The SDK does not read the exchange here; the caller found it by its two identities
-    /// (`Sdk::fetch_key_exchanges_between`) or has just written it (`Sdk::send_key_exchange`).
-    ///
-    /// [`EcdhProvider::key_exchange`] builds this variant without naming the two callback
-    /// types it does not use.
-    KeyExchange {
-        /// The id of the `keyExchange` document.
-        key_exchange_id: Identifier,
-        /// The secret of that exchange: what its writer opens from its `senderRecovery` and
-        /// the other party decapsulates.
-        shared_secret: Zeroizing<[u8; 32]>,
-    },
-}
-
-/// The SDK-side ECDH callback of a provider that never performs ECDH.
-pub type NoEcdhPrivateKey = fn(&IdentityPublicKey, u32) -> Ready<Result<SecretKey, Error>>;
-
-/// The client-side ECDH callback of a provider that never performs ECDH.
-pub type NoEcdhSharedSecret = fn(&PublicKey) -> Ready<Result<[u8; 32], Error>>;
-
-/// The type of the provider [`EcdhProvider::key_exchange`] builds: one whose two ECDH
-/// callbacks are never called.
-pub type KeyExchangeProvider = EcdhProvider<
-    NoEcdhPrivateKey,
-    Ready<Result<SecretKey, Error>>,
-    NoEcdhSharedSecret,
-    Ready<Result<[u8; 32], Error>>,
->;
-
-impl KeyExchangeProvider {
-    /// The provider of a contact request that names a key exchange:
-    /// [`EcdhProvider::KeyExchange`] with the exchange's id and its secret.
-    pub fn key_exchange(key_exchange_id: Identifier, shared_secret: Zeroizing<[u8; 32]>) -> Self {
-        EcdhProvider::KeyExchange {
-            key_exchange_id,
-            shared_secret,
-        }
-    }
-}
-
-impl<F, Fut, G, Gut> EcdhProvider<F, Fut, G, Gut>
-where
-    F: FnOnce(&IdentityPublicKey, u32) -> Fut,
-    Fut: std::future::Future<Output = Result<SecretKey, Error>>,
-    G: FnOnce(&PublicKey) -> Gut,
-    Gut: std::future::Future<Output = Result<[u8; 32], Error>>,
-{
-    /// Whether the request this provider keys names a key exchange.
-    fn is_key_exchange(&self) -> bool {
-        matches!(self, EcdhProvider::KeyExchange { .. })
-    }
 }
 
 /// Recipient identity specification for contact requests
@@ -281,11 +186,9 @@ pub struct ContactRequestInput {
     pub sender_identity: Identity,
     /// The recipient - can be either an Identifier (will be fetched) or a complete Identity
     pub recipient: RecipientIdentity,
-    /// The sender's encryption key index for ECDH. Not read for a request that names a key
-    /// exchange, which has no such property.
+    /// The sender's encryption key index for ECDH
     pub sender_key_index: u32,
-    /// The recipient's encryption key index for ECDH. Not read for a request that names a
-    /// key exchange, which has no such property.
+    /// The recipient's encryption key index for ECDH
     pub recipient_key_index: u32,
     /// Reference to the DashPay receiving account
     pub account_reference: u32,
@@ -334,78 +237,6 @@ fn ensure_carries_shielded_address(
         "the DashPay contract of this network has no {ENCRYPTED_SHIELDED_ADDRESS} on contact \
          requests; it is added at protocol version 15"
     )))
-}
-
-/// The keys of a classical request's secp256k1 key exchange: the sender's key
-/// `sender_key_index` and the secp256k1 point of the recipient's key `recipient_key_index`.
-fn dip15_keys<'a>(
-    sender_identity: &'a Identity,
-    sender_key_index: u32,
-    recipient_identity: &Identity,
-    recipient_key_index: u32,
-) -> Result<(&'a IdentityPublicKey, PublicKey), Error> {
-    // A key encapsulation key is no secp256k1 point: it is the key of a key exchange, which
-    // a contactRequestV2 names. Said first, before the sender's key is judged.
-    if recipient_identity
-        .public_keys()
-        .get(&recipient_key_index)
-        .is_some_and(|key| key.key_type() == KeyType::ML_KEM_768_ECDH_P384)
-    {
-        return Err(Error::Generic(format!(
-            "Recipient key at index {} is an ML_KEM_768_ECDH_P384 key: a key exchange is \
-             written to it, and a contact request then names that exchange, built with \
-             EcdhProvider::key_exchange",
-            recipient_key_index
-        )));
-    }
-
-    // Verify sender has the encryption key at the specified index
-    let sender_key = sender_identity
-        .public_keys()
-        .get(&sender_key_index)
-        .ok_or_else(|| {
-            Error::Generic(format!(
-                "Sender identity does not have encryption key at index {}",
-                sender_key_index
-            ))
-        })?;
-
-    // Sender always references its own ENCRYPTION key (the live
-    // convention of both on-chain cohorts).
-    if !sender_key_purpose_is_valid(sender_key.purpose()) {
-        return Err(Error::Generic(format!(
-            "Sender key at index {} is not an encryption key",
-            sender_key_index
-        )));
-    }
-
-    // Verify recipient has the referenced key at the specified index.
-    let recipient_key = recipient_identity
-        .public_keys()
-        .get(&recipient_key_index)
-        .ok_or_else(|| {
-            Error::Generic(format!(
-                "Recipient identity does not have a key at index {}",
-                recipient_key_index
-            ))
-        })?;
-
-    // Accept either a DECRYPTION key (newest cohort / our original
-    // convention) OR an ENCRYPTION key (the dominant mobile cohort, whose
-    // identities carry no DECRYPTION key and reference their ENCRYPTION
-    // key for recipientKeyIndex).
-    if !recipient_key_purpose_is_valid(recipient_key.purpose()) {
-        return Err(Error::Generic(format!(
-            "Recipient key at index {} is not a decryption or encryption key",
-            recipient_key_index
-        )));
-    }
-
-    // Get the recipient's public key data for ECDH
-    let recipient_public_key = PublicKey::from_slice(recipient_key.data().as_slice())
-        .map_err(|e| Error::Generic(format!("Invalid recipient public key: {}", e)))?;
-
-    Ok((sender_key, recipient_public_key))
 }
 
 /// A contact request's `encryptedShieldedAddress`: `address` under the request's shared key
@@ -604,12 +435,7 @@ impl Sdk {
         Hut: std::future::Future<Output = Result<Vec<u8>, Error>>,
     {
         check_auto_accept_proof(input.auto_accept_proof.as_deref())?;
-        let prepared = self
-            .prepare_contact_request_of_kind(
-                input.shielded_address,
-                ecdh_provider.is_key_exchange(),
-            )
-            .await?;
+        let prepared = self.prepare_contact_request(input.shielded_address).await?;
         self.build_contact_request(&prepared, input, ecdh_provider, get_extended_public_key)
             .await
     }
@@ -624,104 +450,19 @@ impl Sdk {
     /// [`ContactRequestInput::shielded_address`]); the contract is then resolved at a protocol
     /// version that has the property for it, and the request is sent with it.
     /// Preparation fails if the resolved document type cannot carry the address.
-    ///
-    /// A request that will name a key exchange is prepared with
-    /// [`Sdk::prepare_contact_request_v2`]. From protocol version 16 it has to be: the
-    /// network's DashPay keeps the `contactRequest` type for the requests already stored and
-    /// takes no new one (`creationRestrictionMode` 2), and this method then returns
-    /// [`Error::InvalidRequest`] in place of a request consensus would refuse after the fee
-    /// is charged. An SDK that knows the network runs protocol version 16 or later and holds
-    /// the DashPay from before it reads the network's again first.
     pub async fn prepare_contact_request(
         &self,
         shielded_address: Option<[u8; SHIELDED_ADDRESS_LEN]>,
-    ) -> Result<PreparedContactRequest, Error> {
-        self.prepare_contact_request_of_kind(shielded_address, false)
-            .await
-    }
-
-    /// Prepare a contact request like [`Sdk::prepare_contact_request`], for a request that
-    /// will name a key exchange ([`EcdhProvider::key_exchange`]): the contract is resolved at
-    /// the network's DashPay when the context provider's has no `contactRequestV2`, the
-    /// document type that comes with DashPay v4 at protocol version 16, and the request is
-    /// built as a document of that type. Preparation fails if the network's DashPay lacks
-    /// the type.
-    pub async fn prepare_contact_request_v2(
-        &self,
-        shielded_address: Option<[u8; SHIELDED_ADDRESS_LEN]>,
-    ) -> Result<PreparedContactRequest, Error> {
-        self.prepare_contact_request_of_kind(shielded_address, true)
-            .await
-    }
-
-    /// The kind of contact request this network takes a new one of: one that names a key
-    /// exchange where DashPay keeps the `contactRequest` type for the requests already stored
-    /// and takes no new one (`creationRestrictionMode` 2, protocol version 16), a classical
-    /// one otherwise. Read from the DashPay contract, as [`Sdk::prepare_contact_request`]
-    /// reads its refusal: what a caller asks before it chooses keys for a request.
-    ///
-    /// When the DashPay the context provider holds has no `contactRequestV2`, the network's
-    /// is read and decides, as for preparing a request (#6871).
-    pub async fn new_contact_request_kind(&self) -> Result<ContactRequestKind, Error> {
-        let dashpay_contract = self.dashpay_contract_for_contact_request(false).await?;
-        let closed = dashpay_contract
-            .document_type_for_name(CONTACT_REQUEST)
-            .map_err(|_| {
-                Error::Generic("DashPay contactRequest document type not found".to_string())
-            })?
-            .creation_restriction_mode()
-            == CreationRestrictionMode::NoCreationAllowed;
-        Ok(if closed {
-            ContactRequestKind::KeyExchange
-        } else {
-            ContactRequestKind::Classical
-        })
-    }
-
-    /// [`Sdk::prepare_contact_request`] for a classical request, and
-    /// [`Sdk::prepare_contact_request_v2`] for one that names a key exchange (`v2`).
-    async fn prepare_contact_request_of_kind(
-        &self,
-        shielded_address: Option<[u8; SHIELDED_ADDRESS_LEN]>,
-        v2: bool,
     ) -> Result<PreparedContactRequest, Error> {
         let with_shielded_address = shielded_address.is_some();
         let dashpay_contract = self
             .dashpay_contract_for_contact_request(with_shielded_address)
             .await?;
-        let contact_request_document_type = if v2 {
-            dashpay_contract
-                .document_type_cloned_for_name(CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME)
-                .ok()
-                .filter(|document_type| names_a_key_exchange(document_type.as_ref()))
-                .ok_or_else(|| {
-                    Error::Generic(format!(
-                        "the DashPay contract of this network has no \
-                         {CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME} document type, the contact \
-                         request that names a key exchange; it is added at protocol version 16"
-                    ))
-                })?
-        } else {
-            let document_type = dashpay_contract
-                .document_type_cloned_for_name(CONTACT_REQUEST)
-                .map_err(|_| {
-                    Error::Generic("DashPay contactRequest document type not found".to_string())
-                })?;
-            // From protocol version 16 DashPay keeps the type for the requests already stored
-            // and takes no new one. Consensus refuses a create after the fee is charged, so
-            // the request is refused here, from what the contract itself declares.
-            if document_type.creation_restriction_mode()
-                == CreationRestrictionMode::NoCreationAllowed
-            {
-                return Err(Error::InvalidRequest(format!(
-                    "the DashPay contract of this network takes no new {CONTACT_REQUEST} \
-                     document (creationRestrictionMode 2, from protocol version 16): a contact \
-                     request there is a {CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME}, prepared \
-                     with prepare_contact_request_v2 and keyed by EcdhProvider::key_exchange"
-                )));
-            }
-            document_type
-        };
+        let contact_request_document_type = dashpay_contract
+            .document_type_cloned_for_name(CONTACT_REQUEST)
+            .map_err(|_| {
+                Error::Generic("DashPay contactRequest document type not found".to_string())
+            })?;
         if with_shielded_address {
             ensure_carries_shielded_address(contact_request_document_type.as_ref())?;
         }
@@ -732,7 +473,7 @@ impl Sdk {
     }
 
     /// The contact request document [`Sdk::create_contact_request`] describes, built as
-    /// `prepared`'s document type.
+    /// `prepared`'s `contactRequest` document type.
     async fn build_contact_request<F, Fut, G, Gut, H, Hut>(
         &self,
         prepared: &PreparedContactRequest,
@@ -751,87 +492,85 @@ impl Sdk {
         let shielded_address = prepared.shielded_address(input.shielded_address)?;
 
         check_auto_accept_proof(input.auto_accept_proof.as_deref())?;
-        // The provider keys the kind of request that was prepared. A contactRequestV2 keyed
-        // by the secp256k1 exchange would lack the keyExchangeId its type requires, and a
-        // contactRequest takes none: consensus would refuse either after the fee is charged.
-        match (prepared.kind(), ecdh_provider.is_key_exchange()) {
-            (ContactRequestKind::KeyExchange, false) => {
-                return Err(Error::InvalidRequest(format!(
-                    "this contact request was prepared as a \
-                     {CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME}, which names a key exchange and is \
-                     keyed by EcdhProvider::key_exchange; prepare it with \
-                     prepare_contact_request to send a classical request, which a network \
-                     takes below protocol version 16"
-                )));
-            }
-            (ContactRequestKind::Classical, true) => {
-                return Err(Error::InvalidRequest(format!(
-                    "this contact request was prepared as a {CONTACT_REQUEST}, which has no \
-                     {KEY_EXCHANGE_ID}; a request that names a key exchange is a \
-                     {CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME}, prepared with \
-                     prepare_contact_request_v2"
-                )));
-            }
-            _ => {}
-        }
         // Another SDK may have prepared the request: this one must run a version with the
         // address too.
         if shielded_address.is_some() {
             self.require_shielded_address_protocol_version().await?;
         }
-        // And one that builds a contactRequestV2 the network takes, before the host is asked
-        // for anything.
-        if prepared.kind() == ContactRequestKind::KeyExchange {
-            self.require_contact_request_v2_build_version().await?;
+
+        // Fetch recipient identity if only ID was provided
+        let recipient_identity = match input.recipient {
+            RecipientIdentity::Identity(identity) => identity,
+            RecipientIdentity::Identifier(id) => {
+                use crate::platform::Fetch;
+                Identity::fetch(self, id)
+                    .await?
+                    .ok_or_else(|| Error::Generic(format!("Recipient identity {} not found", id)))?
+            }
+        };
+
+        // Verify sender has the encryption key at the specified index
+        let sender_key = input
+            .sender_identity
+            .public_keys()
+            .get(&input.sender_key_index)
+            .ok_or_else(|| {
+                Error::Generic(format!(
+                    "Sender identity does not have encryption key at index {}",
+                    input.sender_key_index
+                ))
+            })?;
+
+        // Sender always references its own ENCRYPTION key (the live
+        // convention of both on-chain cohorts).
+        if !sender_key_purpose_is_valid(sender_key.purpose()) {
+            return Err(Error::Generic(format!(
+                "Sender key at index {} is not an encryption key",
+                input.sender_key_index
+            )));
         }
 
-        let contact_request_document_type = prepared.contact_request_document_type();
-        let sender_id = input.sender_identity.id().to_owned();
-        let recipient_id = input.recipient.id();
+        // Verify recipient has the referenced key at the specified index.
+        let recipient_key = recipient_identity
+            .public_keys()
+            .get(&input.recipient_key_index)
+            .ok_or_else(|| {
+                Error::Generic(format!(
+                    "Recipient identity does not have a key at index {}",
+                    input.recipient_key_index
+                ))
+            })?;
 
-        // The key the request's private fields are encrypted under, and for a
-        // contactRequestV2 the exchange it names. Only a classical request reads the
-        // recipient's keys, so only it fetches a recipient given by id.
-        let (shared_key, key_exchange_id) = match ecdh_provider {
+        // Accept either a DECRYPTION key (newest cohort / our original
+        // convention) OR an ENCRYPTION key (the dominant mobile cohort, whose
+        // identities carry no DECRYPTION key and reference their ENCRYPTION
+        // key for recipientKeyIndex).
+        if !recipient_key_purpose_is_valid(recipient_key.purpose()) {
+            return Err(Error::Generic(format!(
+                "Recipient key at index {} is not a decryption or encryption key",
+                input.recipient_key_index
+            )));
+        }
+
+        // Get the recipient's public key data for ECDH
+        let recipient_public_key_data = recipient_key.data();
+        let recipient_public_key = PublicKey::from_slice(recipient_public_key_data.as_slice())
+            .map_err(|e| Error::Generic(format!("Invalid recipient public key: {}", e)))?;
+
+        let contact_request_document_type = prepared.contact_request_document_type();
+
+        // Derive shared secret using ECDH (either client-side or SDK-side)
+        let shared_key = match ecdh_provider {
             EcdhProvider::ClientSide { get_shared_secret } => {
-                let recipient_identity = self.recipient_identity(input.recipient).await?;
-                let (_, recipient_public_key) = dip15_keys(
-                    &input.sender_identity,
-                    input.sender_key_index,
-                    &recipient_identity,
-                    input.recipient_key_index,
-                )?;
                 // Client performs ECDH and provides the shared secret
-                let shared_key = get_shared_secret(&recipient_public_key).await?;
-                (Zeroizing::new(shared_key), None)
+                get_shared_secret(&recipient_public_key).await?
             }
             EcdhProvider::SdkSide { get_private_key } => {
-                let recipient_identity = self.recipient_identity(input.recipient).await?;
-                let (sender_key, recipient_public_key) = dip15_keys(
-                    &input.sender_identity,
-                    input.sender_key_index,
-                    &recipient_identity,
-                    input.recipient_key_index,
-                )?;
                 // SDK performs ECDH using the provided private key
                 let sender_private_key =
                     get_private_key(sender_key, input.sender_key_index).await?;
-                let shared_key = derive_shared_key_ecdh(&sender_private_key, &recipient_public_key);
-                (Zeroizing::new(shared_key), None)
+                derive_shared_key_ecdh(&sender_private_key, &recipient_public_key)
             }
-            EcdhProvider::KeyExchange {
-                key_exchange_id,
-                shared_secret,
-            } => (
-                // The key of this use of the exchange: this contract, this type, this sender
-                request_key(
-                    &shared_secret,
-                    &key_exchange_id,
-                    &prepared.dashpay_contract_id(),
-                    &sender_id,
-                ),
-                Some(key_exchange_id),
-            ),
         };
 
         // Get the extended public key to encrypt. Per DIP-15 the callback must
@@ -901,6 +640,7 @@ impl Sdk {
             .transpose()?;
 
         // Generate document ID
+        let sender_id = input.sender_identity.id().to_owned();
         let document_id = Document::generate_document_id_v0(
             &prepared.dashpay_contract_id(),
             &sender_id,
@@ -910,6 +650,7 @@ impl Sdk {
 
         // Build document properties
         let mut properties = BTreeMap::new();
+        let recipient_id = recipient_identity.id().to_owned();
         properties.insert(
             "toUserId".to_string(),
             Value::Identifier(recipient_id.to_buffer()),
@@ -918,26 +659,14 @@ impl Sdk {
             "encryptedPublicKey".to_string(),
             Value::Bytes(encrypted_public_key),
         );
-        // A classical request names the two keys of its exchange; a contactRequestV2 names
-        // the stored exchange and has neither property.
-        match key_exchange_id {
-            Some(key_exchange_id) => {
-                properties.insert(
-                    KEY_EXCHANGE_ID.to_string(),
-                    Value::Identifier(key_exchange_id.to_buffer()),
-                );
-            }
-            None => {
-                properties.insert(
-                    "senderKeyIndex".to_string(),
-                    Value::U32(input.sender_key_index),
-                );
-                properties.insert(
-                    "recipientKeyIndex".to_string(),
-                    Value::U32(input.recipient_key_index),
-                );
-            }
-        }
+        properties.insert(
+            "senderKeyIndex".to_string(),
+            Value::U32(input.sender_key_index),
+        );
+        properties.insert(
+            "recipientKeyIndex".to_string(),
+            Value::U32(input.recipient_key_index),
+        );
         properties.insert(
             "accountReference".to_string(),
             Value::U32(input.account_reference),
@@ -967,19 +696,6 @@ impl Sdk {
         })
     }
 
-    /// The recipient's identity: the one given, or the one fetched for the id given.
-    async fn recipient_identity(&self, recipient: RecipientIdentity) -> Result<Identity, Error> {
-        match recipient {
-            RecipientIdentity::Identity(identity) => Ok(identity),
-            RecipientIdentity::Identifier(id) => {
-                use crate::platform::Fetch;
-                Identity::fetch(self, id)
-                    .await?
-                    .ok_or_else(|| Error::Generic(format!("Recipient identity {} not found", id)))
-            }
-        }
-    }
-
     /// Learn the network's protocol version if this SDK runs one where contact requests carry
     /// no shielded address, and refuse if the network does not carry one either.
     async fn require_shielded_address_protocol_version(&self) -> Result<(), Error> {
@@ -995,21 +711,8 @@ impl Sdk {
     /// For a request that carries a shielded address the SDK first learns the network's
     /// protocol version. An unpinned SDK starts below 15 and takes the context provider's
     /// DashPay at its own version, which has no property for the address, so the request
-    /// would be refused on a network that accepts it.
-    ///
-    /// The DashPay the context provider holds is used when it has the `contactRequestV2`
-    /// type, asked of the provider alone. Otherwise the network's DashPay is read once, given
-    /// to the provider, and used, for a classical request and a `v2` one alike: whether the
-    /// network takes a classical request or a `contactRequestV2` is what its DashPay
-    /// declares, and the provider's copy may be the one from before an upgrade that replaced
-    /// it, or none (#6871). A classical request on a network below protocol version 16
-    /// therefore costs one read of DashPay; preparing is rare, so the answer is not kept. A
-    /// failed read is an error.
-    ///
-    /// The read asks for a proof whatever this SDK's ordinary proof setting
-    /// ([`Sdk::refetch_system_data_contract`]): an SDK built without proofs still reads the
-    /// network's DashPay, proved with its context provider's quorum keys, and fails when it
-    /// cannot. A stale copy from the provider never stands in for it.
+    /// would be refused on a network that accepts it. A request without an address resolves
+    /// the contract as before, with no extra read.
     async fn dashpay_contract_for_contact_request(
         &self,
         with_shielded_address: bool,
@@ -1017,35 +720,7 @@ impl Sdk {
         if with_shielded_address {
             self.require_shielded_address_protocol_version().await?;
         }
-        let dashpay_id = dashpay_contract_id();
-        let held = self
-            .context_provider_arc()
-            .get_data_contract(&dashpay_id, self.version())?;
-        if let Some(held) = held
-            .as_ref()
-            .filter(|contract| dashpay_contact_requests_name_a_key_exchange(contract))
-        {
-            return Ok(Arc::clone(held));
-        }
-        self.refetch_system_data_contract(dashpay_id)
-            .await?
-            .ok_or_else(|| Error::Generic("DashPay contract not found".to_string()))
-    }
-
-    /// Refuses to build a `contactRequestV2` on an SDK that cannot build one the network
-    /// takes: whether the type exists is the network's DashPay's answer, given at
-    /// preparation, possibly by another SDK, but the transition is built at this SDK's
-    /// protocol version. The SDK's protocol gate decides ([`Sdk::ensure_protocol_requirement`]):
-    /// an SDK pinned below 16 is refused, and an unpinned one below it asks the network with a
-    /// proved query, whatever its ordinary proof setting, and is refused with the query's
-    /// failure as the cause when that does not show 16.
-    async fn require_contact_request_v2_build_version(&self) -> Result<(), Error> {
-        self.ensure_protocol_requirement(ProtocolRequirement {
-            protocol_version: DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION,
-            method: BROADCAST_STATE_TRANSITION_METHOD,
-            feature: Some("contact requests that name a key exchange"),
-        })
-        .await
+        self.fetch_dashpay_contract().await
     }
 
     /// Send a contact request to the platform
@@ -1088,10 +763,7 @@ impl Sdk {
     {
         check_auto_accept_proof(input.contact_request.auto_accept_proof.as_deref())?;
         let prepared = self
-            .prepare_contact_request_of_kind(
-                input.contact_request.shielded_address,
-                ecdh_provider.is_key_exchange(),
-            )
+            .prepare_contact_request(input.contact_request.shielded_address)
             .await?;
         self.submit_contact_request(prepared, input, ecdh_provider, get_extended_public_key)
             .await
@@ -1126,14 +798,16 @@ impl Sdk {
         if prepared.with_shielded_address() {
             self.require_shielded_address_protocol_version().await?;
         }
-        // The confirmation proof is verified with this SDK's provider, which another SDK's
-        // preparation did not update: it must resolve the prepared type, contactRequestV2
-        // included, before anything is signed.
-        self.require_confirmable_document_type(
-            prepared.dashpay_contract_id(),
-            prepared.contact_request_document_type().name(),
-        )
-        .await?;
+        let contract_id = prepared.dashpay_contract_id();
+        self.context_provider_arc()
+            .get_data_contract(&contract_id, self.version())?
+            .ok_or_else(|| {
+                ContextProviderError::DataContractFailure(format!(
+                    "the submitting SDK's context provider cannot resolve DashPay contract \
+                     {contract_id} for confirmation; configure the provider before submitting \
+                     the contact request"
+                ))
+            })?;
 
         let SignedContactRequest {
             state_transition,
@@ -1183,10 +857,7 @@ impl Sdk {
     {
         check_auto_accept_proof(input.contact_request.auto_accept_proof.as_deref())?;
         let prepared = self
-            .prepare_contact_request_of_kind(
-                input.contact_request.shielded_address,
-                ecdh_provider.is_key_exchange(),
-            )
+            .prepare_contact_request(input.contact_request.shielded_address)
             .await?;
         self.sign_prepared_contact_request(prepared, input, ecdh_provider, get_extended_public_key)
             .await
@@ -1289,7 +960,6 @@ mod tests {
     use super::*;
     #[cfg(feature = "mocks")]
     use crate::sdk::put_test_support::CountingSigner;
-    use dash_context_provider::ContextProviderError;
     use dpp::dashcore::key::rand::{self, RngCore};
     use dpp::data_contract::DataContract;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
@@ -1301,13 +971,6 @@ mod tests {
     fn dashpay(platform_version: &PlatformVersion) -> DataContract {
         load_system_data_contract(SystemDataContract::Dashpay, platform_version)
             .expect("the DashPay contract loads")
-    }
-
-    /// The last protocol version whose DashPay takes a new `contactRequest`. From 16 the
-    /// type is closed to new documents, so what is tested of building and sending a
-    /// classical request is tested here.
-    fn classical() -> &'static PlatformVersion {
-        PlatformVersion::get(15).expect("protocol version 15")
     }
 
     #[test]
@@ -1631,16 +1294,17 @@ mod tests {
         }
     }
 
-    /// DashPay v3, the last that takes a new `contactRequest`, with that type requiring a
-    /// CRITICAL key, where the bundled one requires HIGH.
+    /// The latest DashPay contract with its `contactRequest` type requiring a CRITICAL key,
+    /// where the bundled one requires HIGH.
     #[cfg(feature = "mocks")]
     fn dashpay_with_critical_contact_request() -> DataContract {
         use crate::platform::system_data_contract::tests::with_document_security_level;
         use dpp::identity::SecurityLevel;
         use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+        use dpp::version::PlatformVersion;
 
         with_document_security_level(
-            load_system_data_contract(SystemDataContract::Dashpay, classical())
+            load_system_data_contract(SystemDataContract::Dashpay, PlatformVersion::latest())
                 .expect("the DashPay contract loads"),
             "contactRequest",
             SecurityLevel::CRITICAL,
@@ -1651,22 +1315,18 @@ mod tests {
     #[tokio::test]
     async fn should_prepare_the_signing_requirement_from_the_dashpay_contract_the_provider_holds() {
         use dpp::identity::SecurityLevel;
+        use dpp::version::PlatformVersion;
 
+        // No network expectation: a fetch would fail the test
         let held = dashpay_with_critical_contact_request();
-        let mut sdk = crate::SdkBuilder::new_mock()
-            .with_version(classical())
+        let sdk = crate::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
             .with_context_provider(DashPayProvider {
                 contract: Some(Arc::new(held.clone())),
                 ..Default::default()
             })
             .build()
             .expect("the mock SDK builds");
-        // The provider's DashPay has no contactRequestV2, so the network's is read: a network
-        // at 15 holds the same contract
-        sdk.mock()
-            .expect_fetch(held.id(), Some(held.clone()))
-            .await
-            .expect("the DashPay fetch is expected");
 
         let prepared = sdk
             .prepare_contact_request(None)
@@ -1685,9 +1345,10 @@ mod tests {
     #[tokio::test]
     async fn should_prepare_the_signing_requirement_from_the_fetched_dashpay_contract() {
         use dpp::identity::SecurityLevel;
+        use dpp::version::PlatformVersion;
 
         let mut sdk = crate::SdkBuilder::new_mock()
-            .with_version(classical())
+            .with_version(PlatformVersion::latest())
             .with_context_provider(DashPayProvider::default())
             .build()
             .expect("the mock SDK builds");
@@ -1728,8 +1389,10 @@ mod tests {
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_register_the_fetched_dashpay_contract_for_the_confirmation_proof() {
+        use dpp::version::PlatformVersion;
+
         let mut sdk = crate::SdkBuilder::new_mock()
-            .with_version(classical())
+            .with_version(PlatformVersion::latest())
             .with_context_provider(DashPayProvider::default())
             .build()
             .expect("the mock SDK builds");
@@ -1753,8 +1416,8 @@ mod tests {
     #[tokio::test]
     async fn should_refuse_contact_request_before_signing_when_submitting_provider_lacks_contract()
     {
-        let version = classical();
-        let mut preparing_sdk = crate::SdkBuilder::new_mock()
+        let version = PlatformVersion::latest();
+        let preparing_sdk = crate::SdkBuilder::new_mock()
             .with_version(version)
             .with_context_provider(DashPayProvider {
                 contract: Some(Arc::new(dashpay(version))),
@@ -1762,31 +1425,14 @@ mod tests {
             })
             .build()
             .expect("the preparing SDK builds");
-        // The provider's DashPay has no contactRequestV2, so the network's is read: a network
-        // at 15 holds the same contract
-        preparing_sdk
-            .mock()
-            .expect_fetch(dashpay(version).id(), Some(dashpay(version)))
-            .await
-            .expect("the DashPay fetch is expected");
         let prepared = preparing_sdk.prepare_contact_request(None).await.unwrap();
         let contract_id = prepared.dashpay_contract_id();
-        // A provider that resolves nothing, even a contract it is given: the network's
-        // DashPay is fetched for it, and submission still fails before signing. No broadcast
-        // is staged.
-        let mut submitting_sdk = crate::SdkBuilder::new_mock()
+        // No fetch or broadcast expectations: submission must fail locally.
+        let submitting_sdk = crate::SdkBuilder::new_mock()
             .with_version(version)
-            .with_context_provider(DashPayProvider {
-                resolves_from: u32::MAX,
-                ..Default::default()
-            })
+            .with_context_provider(DashPayProvider::default())
             .build()
             .expect("the submitting SDK builds");
-        submitting_sdk
-            .mock()
-            .expect_fetch(contract_id, Some(dashpay(version)))
-            .await
-            .expect("the DashPay fetch is expected");
         let signer = Arc::new(CountingSigner::default());
         let refusal = submitting_sdk
             .submit_contact_request(
@@ -1824,48 +1470,20 @@ mod tests {
         assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
-    /// A request prepared as a `contactRequestV2` and submitted through an SDK whose provider
-    /// still holds the DashPay from before protocol version 16: the submitting SDK gives its
-    /// provider the network's DashPay before signing, so the proof that confirms the request
-    /// can be verified.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_give_a_submitting_provider_the_dashpay_with_the_prepared_type() {
-        let latest = PlatformVersion::latest();
-        let held = Arc::new(dashpay(classical()));
-        let mut sdk = crate::SdkBuilder::new_mock()
-            .with_version(latest)
-            .with_context_provider(DashPayProvider {
-                registered: std::sync::Mutex::new(Some(Arc::clone(&held))),
-                ..Default::default()
-            })
-            .build()
-            .expect("the mock SDK builds");
-        let current = dashpay(latest);
-        sdk.mock()
-            .expect_fetch(current.id(), Some(current.clone()))
-            .await
-            .expect("the DashPay fetch is expected");
-
-        sdk.require_confirmable_document_type(current.id(), CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME)
-            .await
-            .expect("the provider resolves contactRequestV2 once given the network's DashPay");
-    }
-
     /// A malformed auto-accept proof is refused from the input alone, before the DashPay
     /// contract is resolved: an SDK whose provider lacks it and cannot fetch it still reports
     /// the proof.
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_refuse_a_malformed_auto_accept_proof_before_resolving_dashpay() {
-        let version = classical();
+        let version = PlatformVersion::latest();
         // No fetch expectations: resolving DashPay would fail with a mock error.
         let sdk = crate::SdkBuilder::new_mock()
             .with_version(version)
             .with_context_provider(DashPayProvider::default())
             .build()
             .expect("the SDK builds");
-        let mut preparing_sdk = crate::SdkBuilder::new_mock()
+        let preparing_sdk = crate::SdkBuilder::new_mock()
             .with_version(version)
             .with_context_provider(DashPayProvider {
                 contract: Some(Arc::new(dashpay(version))),
@@ -1873,13 +1491,6 @@ mod tests {
             })
             .build()
             .expect("the preparing SDK builds");
-        // The provider's DashPay has no contactRequestV2, so the network's is read: a network
-        // at 15 holds the same contract
-        preparing_sdk
-            .mock()
-            .expect_fetch(dashpay(version).id(), Some(dashpay(version)))
-            .await
-            .expect("the DashPay fetch is expected");
 
         for entry in ["create", "send", "sign", "submit"] {
             let mut input = contact_request_input(None);
@@ -1945,8 +1556,8 @@ mod tests {
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_refuse_a_mismatched_address_before_checking_the_submitting_provider() {
-        let version = classical();
-        let mut preparing_sdk = crate::SdkBuilder::new_mock()
+        let version = PlatformVersion::latest();
+        let preparing_sdk = crate::SdkBuilder::new_mock()
             .with_version(version)
             .with_context_provider(DashPayProvider {
                 contract: Some(Arc::new(dashpay(version))),
@@ -1954,13 +1565,6 @@ mod tests {
             })
             .build()
             .expect("the preparing SDK builds");
-        // The provider's DashPay has no contactRequestV2, so the network's is read: a network
-        // at 15 holds the same contract
-        preparing_sdk
-            .mock()
-            .expect_fetch(dashpay(version).id(), Some(dashpay(version)))
-            .await
-            .expect("the DashPay fetch is expected");
         let prepared = preparing_sdk.prepare_contact_request(None).await.unwrap();
         let submitting_sdk = crate::SdkBuilder::new_mock()
             .with_version(version)
@@ -2004,8 +1608,8 @@ mod tests {
     #[tokio::test]
     async fn should_learn_the_network_version_before_checking_the_submitting_provider_for_a_shielded_address(
     ) {
-        let version = classical();
-        let (preparing, _preparing_directory) = sdk_on_the_classical_network(version).await;
+        let latest = PlatformVersion::latest();
+        let (preparing, _preparing_directory) = sdk_resolving(latest, &dashpay(latest)).await;
         let prepared = preparing
             .prepare_contact_request(Some([3u8; SHIELDED_ADDRESS_LEN]))
             .await
@@ -2015,15 +1619,12 @@ mod tests {
             .with_initial_version(PlatformVersion::get(14).expect("protocol version 14"))
             .with_dump_dir(directory.path())
             .with_context_provider(DashPayProvider {
-                contract: Some(Arc::new(dashpay(version))),
+                contract: Some(Arc::new(dashpay(latest))),
                 resolves_from: DASHPAY_CONTACT_REQUEST_SHIELDED_ADDRESS_INITIAL_PROTOCOL_VERSION,
                 ..Default::default()
             })
             .build()
             .expect("the submitting SDK builds");
-        submitting
-            .mock()
-            .set_response_protocol_version(version.protocol_version);
         crate::sdk::test::expect_epoch_refresh(&mut submitting).await;
         let signer = Arc::new(CountingSigner::default());
 
@@ -2036,7 +1637,7 @@ mod tests {
                         IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
                             3,
                             Some(1),
-                            version,
+                            latest,
                         )
                         .unwrap()
                         .0,
@@ -2058,7 +1659,7 @@ mod tests {
         );
         assert_eq!(
             submitting.protocol_version_number(),
-            version.protocol_version
+            latest.protocol_version
         );
         assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
@@ -2071,11 +1672,12 @@ mod tests {
     async fn should_confirm_against_the_contract_the_request_was_built_from_on_the_trusted_provider(
     ) {
         use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+        use dpp::version::PlatformVersion;
         use rs_sdk_trusted_context_provider::TrustedHttpContextProvider;
         use std::num::NonZeroUsize;
 
         let mut sdk = crate::SdkBuilder::new_mock()
-            .with_version(classical())
+            .with_version(PlatformVersion::latest())
             .build()
             .expect("the mock SDK builds");
         sdk.set_context_provider(
@@ -2150,65 +1752,26 @@ mod tests {
         );
     }
 
-    /// A classical request whose provider holds the DashPay from before protocol version 16 is
-    /// prepared from the network's DashPay, read again each time: where the network's is v4,
-    /// its closed `contactRequest` refuses the request before the host is asked for a key;
-    /// where it is v3, the request is prepared. A second prepare reads it again, as preparing
-    /// keeps no answer: with the network's answer withdrawn it fails.
+    /// A request without an address resolves the contract as before. No answer to a
+    /// version lookup is staged here, so the call succeeds only if it makes none.
     #[cfg(feature = "mocks")]
     #[tokio::test]
-    async fn should_prepare_a_classical_request_from_the_networks_dashpay_read_each_time() {
-        let latest = PlatformVersion::latest();
-        let held = Arc::new(dashpay(classical()));
-        let holding = || DashPayProvider {
-            registered: std::sync::Mutex::new(Some(Arc::clone(&held))),
-            ..Default::default()
-        };
-
-        let mut upgraded = crate::SdkBuilder::new_mock()
-            .with_initial_version(latest)
-            .with_context_provider(holding())
+    async fn should_resolve_the_schema_of_a_request_without_an_address_at_the_seeded_version() {
+        let seeded = PlatformVersion::get(14).expect("protocol version 14");
+        let directory = tempfile::tempdir().expect("a mock dump directory");
+        let mut sdk: Sdk = crate::SdkBuilder::new_mock()
+            .with_initial_version(seeded)
+            .with_dump_dir(directory.path())
             .build()
-            .expect("the mock SDK builds");
-        let current = dashpay(latest);
-        upgraded
-            .mock()
-            .expect_fetch(current.id(), Some(current.clone()))
+            .expect("a mock sdk");
+        let held = dashpay(seeded);
+        sdk.mock()
+            .expect_fetch(held.id(), Some(held.clone()))
             .await
             .expect("the DashPay fetch is expected");
-        let refusal = upgraded
-            .prepare_contact_request(None)
-            .await
-            .expect_err("the network's DashPay takes no new contactRequest");
-        assert!(matches!(&refusal, Error::InvalidRequest(_)), "{refusal}");
 
-        let mut before = crate::SdkBuilder::new_mock()
-            .with_initial_version(latest)
-            .with_context_provider(holding())
-            .build()
-            .expect("the mock SDK builds");
-        before
-            .mock()
-            .expect_fetch(held.id(), Some(held.as_ref().clone()))
-            .await
-            .expect("the DashPay fetch is expected");
-        let prepared = before
-            .prepare_contact_request(None)
-            .await
-            .expect("prepared against the network's DashPay, v3");
-        assert_eq!(prepared.kind(), ContactRequestKind::Classical);
-
-        assert!(
-            before
-                .mock()
-                .remove_fetch_expectation::<DataContract, _>(held.id())
-                .await,
-            "the answer is withdrawn"
-        );
-        before
-            .prepare_contact_request(None)
-            .await
-            .expect_err("a second prepare reads the network's DashPay again");
+        let (_, carries_address) = resolved_schema(&sdk, false).await;
+        assert!(!carries_address, "the contract resolved is the one held");
     }
 
     /// The SDK-side ECDH branch, never taken: the tests hand the shared key over.
@@ -2304,19 +1867,6 @@ mod tests {
         .await
     }
 
-    /// A mock SDK seeded at `seeded` on a network at protocol version 15, the last that takes
-    /// a classical request: every response reports that version, and the SDK resolves the
-    /// DashPay of that version. With its dump directory.
-    #[cfg(feature = "mocks")]
-    async fn sdk_on_the_classical_network(
-        seeded: &'static PlatformVersion,
-    ) -> (Sdk, tempfile::TempDir) {
-        let (mut sdk, directory) = sdk_resolving(seeded, &dashpay(classical())).await;
-        sdk.mock()
-            .set_response_protocol_version(classical().protocol_version);
-        (sdk, directory)
-    }
-
     /// A mock SDK seeded at `version` that holds `contract` as the DashPay it resolves,
     /// with its dump directory.
     #[cfg(feature = "mocks")]
@@ -2334,10 +1884,6 @@ mod tests {
             .expect_fetch(contract.id(), Some(contract.clone()))
             .await
             .expect("the DashPay fetch is expected");
-        // An unpinned SDK seeded below 15 learns the network's version before it resolves
-        // DashPay for a request with a shielded address; the network runs the version its
-        // responses report (the latest unless set)
-        crate::sdk::test::expect_epoch_refresh(&mut sdk).await;
         (sdk, directory)
     }
 
@@ -2347,9 +1893,8 @@ mod tests {
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_put_the_encrypted_shielded_address_on_a_created_contact_request() {
-        let (sdk, _directory) =
-            sdk_on_the_classical_network(PlatformVersion::get(14).expect("protocol version 14"))
-                .await;
+        let (mut sdk, _directory) = sdk_at_14_resolving(&dashpay(PlatformVersion::latest())).await;
+        crate::sdk::test::expect_epoch_refresh(&mut sdk).await;
         let address = [3u8; SHIELDED_ADDRESS_LEN];
 
         let (created, asked_secret, asked_xpub) =
@@ -2467,8 +2012,8 @@ mod tests {
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_put_the_prepared_shielded_address_on_a_request_that_leaves_it_unset() {
-        let version = classical();
-        let (sdk, _directory) = sdk_on_the_classical_network(version).await;
+        let latest = PlatformVersion::latest();
+        let (sdk, _directory) = sdk_resolving(latest, &dashpay(latest)).await;
         let address = [3u8; SHIELDED_ADDRESS_LEN];
         let prepared = sdk
             .prepare_contact_request(Some(address))
@@ -2496,10 +2041,10 @@ mod tests {
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_refuse_a_request_whose_address_differs_from_its_preparation() {
-        let version = classical();
+        let latest = PlatformVersion::latest();
         let other = Some([9u8; SHIELDED_ADDRESS_LEN]);
         for prepared_with in [None, Some([3u8; SHIELDED_ADDRESS_LEN])] {
-            let (sdk, _directory) = sdk_on_the_classical_network(version).await;
+            let (sdk, _directory) = sdk_resolving(latest, &dashpay(latest)).await;
             let prepared = sdk
                 .prepare_contact_request(prepared_with)
                 .await
@@ -2526,8 +2071,8 @@ mod tests {
     async fn should_refuse_signing_a_shielded_address_on_an_sdk_below_protocol_version_15() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        let version = classical();
-        let (preparing, _directory) = sdk_on_the_classical_network(version).await;
+        let latest = PlatformVersion::latest();
+        let (preparing, _directory) = sdk_resolving(latest, &dashpay(latest)).await;
         let prepared = preparing
             .prepare_contact_request(Some([3u8; SHIELDED_ADDRESS_LEN]))
             .await
@@ -2553,7 +2098,7 @@ mod tests {
                         IdentityPublicKey::random_ecdsa_critical_level_authentication_key(
                             3,
                             Some(1),
-                            version,
+                            latest,
                         )
                         .unwrap()
                         .0,
@@ -2601,766 +2146,5 @@ mod tests {
             "the host answered for the request"
         );
         assert!(!created.properties.contains_key(ENCRYPTED_SHIELDED_ADDRESS));
-    }
-
-    /// The secret of the key exchange the tests' `contactRequestV2` requests name.
-    #[cfg(feature = "mocks")]
-    const KEY_EXCHANGE_SECRET: [u8; 32] = [0x44; 32];
-
-    /// The id of that key exchange.
-    #[cfg(feature = "mocks")]
-    const KEY_EXCHANGE: [u8; 32] = [0x45; 32];
-
-    /// A request from the identity `01…01` to the identity `02…02`, with an account label,
-    /// carrying `shielded_address`. The sender has no key and the recipient is given by id
-    /// alone: a request that names a key exchange reads no key of either, and the mock has no
-    /// identity to answer a fetch with.
-    #[cfg(feature = "mocks")]
-    fn contact_request_v2_input(
-        shielded_address: Option<[u8; SHIELDED_ADDRESS_LEN]>,
-    ) -> ContactRequestInput {
-        use dpp::identity::v0::IdentityV0;
-
-        ContactRequestInput {
-            sender_identity: Identity::V0(IdentityV0 {
-                id: Identifier::from([1; 32]),
-                public_keys: BTreeMap::new(),
-                balance: 0,
-                revision: 0,
-            }),
-            recipient: RecipientIdentity::Identifier(Identifier::from([2; 32])),
-            sender_key_index: 0,
-            recipient_key_index: 0,
-            account_reference: 5,
-            account_label: Some("savings".to_string()),
-            auto_accept_proof: None,
-            shielded_address,
-        }
-    }
-
-    /// The provider of the tests' `contactRequestV2` requests.
-    #[cfg(feature = "mocks")]
-    fn key_exchange_provider() -> KeyExchangeProvider {
-        EcdhProvider::key_exchange(
-            Identifier::from(KEY_EXCHANGE),
-            Zeroizing::new(KEY_EXCHANGE_SECRET),
-        )
-    }
-
-    /// `create_contact_request` for `input` as a request that names the tests' key exchange,
-    /// and whether it asked the host for the extended public key.
-    #[cfg(feature = "mocks")]
-    async fn created_contact_request_v2(
-        sdk: &Sdk,
-        input: ContactRequestInput,
-    ) -> (Result<ContactRequestResult, Error>, bool) {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
-        let asked_xpub = AtomicBool::new(false);
-        let created = sdk
-            .create_contact_request(input, key_exchange_provider(), |_| {
-                asked_xpub.store(true, Ordering::SeqCst);
-                std::future::ready(Ok(vec![4u8; COMPACT_XPUB_LEN]))
-            })
-            .await;
-        (created, asked_xpub.load(Ordering::SeqCst))
-    }
-
-    /// The stored form of a created request: the document its sender owns.
-    #[cfg(feature = "mocks")]
-    fn stored(created: &ContactRequestResult) -> Document {
-        Document::V0(DocumentV0 {
-            id: created.id,
-            owner_id: created.owner_id,
-            properties: created.properties.clone(),
-            ..Default::default()
-        })
-    }
-
-    /// The public creation path builds a `contactRequestV2` when it is given the key exchange
-    /// provider. The request names the exchange and no key index, passes that type's checks
-    /// and not those of `contactRequest`, and its id is one of that type. Its three encrypted
-    /// properties read under the key either identity derives from the exchange's secret, and
-    /// not under the key of a request the recipient writes back over the same exchange.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_create_a_contact_request_v2_that_names_its_key_exchange() {
-        use crate::platform::dashpay::{
-            contact_request_key_exchange_id, contact_request_v2_key, ContactRequestKind,
-        };
-        use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
-        use dpp::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
-        use platform_encryption::{decrypt_account_label, decrypt_extended_public_key};
-
-        let latest = PlatformVersion::latest();
-        let contract = dashpay(latest);
-        let (sdk, _directory) = sdk_resolving(latest, &contract).await;
-        let address = [3u8; SHIELDED_ADDRESS_LEN];
-
-        let (created, asked_xpub) =
-            created_contact_request_v2(&sdk, contact_request_v2_input(Some(address))).await;
-        let created = created.expect("the request is created");
-        assert!(asked_xpub, "the host answered for the request");
-
-        let bytes = |name: &str| {
-            created
-                .properties
-                .get(name)
-                .unwrap_or_else(|| panic!("the request carries {name}"))
-                .to_binary_bytes()
-                .expect("bytes")
-        };
-        assert_eq!(
-            created.properties[KEY_EXCHANGE_ID],
-            Value::Identifier(KEY_EXCHANGE)
-        );
-        assert_eq!(
-            created.properties["toUserId"],
-            Value::Identifier([2; 32]),
-            "the recipient given by id alone"
-        );
-        assert!(!created.properties.contains_key("senderKeyIndex"));
-        assert!(!created.properties.contains_key("recipientKeyIndex"));
-        assert_eq!(bytes("encryptedPublicKey").len(), 96);
-
-        let judged_as = |document_type_name: &str| {
-            contract
-                .validate_document_properties(
-                    document_type_name,
-                    Value::from(created.properties.clone()),
-                    &DocumentSystemValues::default(),
-                    latest,
-                )
-                .expect("the contract judges the request")
-        };
-        let validation = judged_as(CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME);
-        assert!(validation.is_valid(), "{:?}", validation.errors);
-        assert!(
-            !judged_as(CONTACT_REQUEST).is_valid(),
-            "contactRequest takes no keyExchangeId and requires the key indexes"
-        );
-        assert_eq!(
-            created.id,
-            Document::generate_document_id_v0(
-                &contract.id(),
-                &created.owner_id,
-                CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
-                created.entropy.as_slice(),
-            )
-        );
-
-        let request = stored(&created);
-        assert_eq!(
-            ContactRequestKind::of(&request),
-            ContactRequestKind::KeyExchange
-        );
-        assert_eq!(
-            contact_request_key_exchange_id(&request),
-            Ok(Identifier::from(KEY_EXCHANGE))
-        );
-        let key = contact_request_v2_key(&request, &KEY_EXCHANGE_SECRET)
-            .expect("the request names an exchange");
-
-        assert_eq!(
-            decrypt_extended_public_key(&key, &bytes("encryptedPublicKey"))
-                .expect("the key decrypts"),
-            vec![4u8; COMPACT_XPUB_LEN]
-        );
-        assert_eq!(
-            decrypt_account_label(&key, &bytes("encryptedAccountLabel"))
-                .expect("the label decrypts"),
-            "savings"
-        );
-        assert_eq!(
-            decrypt_shielded_address(&key, &bytes(ENCRYPTED_SHIELDED_ADDRESS))
-                .expect("the address decrypts"),
-            address
-        );
-
-        // The request the recipient writes back over the same exchange has another key
-        let mut answer = stored(&created);
-        let Document::V0(v0) = &mut answer;
-        v0.owner_id = Identifier::from([2; 32]);
-        let answer_key = contact_request_v2_key(&answer, &KEY_EXCHANGE_SECRET)
-            .expect("the answer names the exchange");
-        assert_ne!(*answer_key, *key);
-        assert_ne!(
-            decrypt_extended_public_key(&answer_key, &bytes("encryptedPublicKey")).ok(),
-            Some(vec![4u8; COMPACT_XPUB_LEN])
-        );
-    }
-
-    /// Two requests built on one exchange by one sender share their key, and each encrypts
-    /// under IVs of its own: the same extended public key never encrypts the same way twice.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_encrypt_anew_for_every_request_built_on_one_key_exchange() {
-        let latest = PlatformVersion::latest();
-        let (sdk, _directory) = sdk_resolving(latest, &dashpay(latest)).await;
-
-        let mut requests = vec![];
-        for _ in 0..2 {
-            let (created, _) =
-                created_contact_request_v2(&sdk, contact_request_v2_input(None)).await;
-            requests.push(created.expect("the request is created"));
-        }
-        assert_eq!(
-            requests[0].properties[KEY_EXCHANGE_ID],
-            requests[1].properties[KEY_EXCHANGE_ID]
-        );
-        assert_ne!(
-            requests[0].properties["encryptedPublicKey"],
-            requests[1].properties["encryptedPublicKey"]
-        );
-        assert_ne!(requests[0].entropy, requests[1].entropy);
-    }
-
-    /// A classical request to an `ML_KEM_768_ECDH_P384` key is refused before the host is
-    /// asked for the shared secret or the extended public key: the key is no secp256k1 point,
-    /// and what is written to it is a key exchange.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_refuse_a_classical_request_to_a_key_encapsulation_key() {
-        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-        use dpp::identity::v0::IdentityV0;
-        use dpp::platform_value::BinaryData;
-        use dpp::util::ml_kem_768_ecdh_p384;
-
-        let version = classical();
-        let (sdk, _directory) = sdk_on_the_classical_network(version).await;
-
-        let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
-            id: 2,
-            purpose: Purpose::DECRYPTION,
-            security_level: SecurityLevel::MEDIUM,
-            contract_bounds: None,
-            key_type: KeyType::ML_KEM_768_ECDH_P384,
-            read_only: false,
-            data: BinaryData::new(
-                ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(
-                    &[7; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE],
-                )
-                .expect("an encapsulation key"),
-            ),
-            disabled_at: None,
-        });
-        let mut input = contact_request_input(None);
-        input.recipient = RecipientIdentity::Identity(Identity::V0(IdentityV0 {
-            id: Identifier::from([2; 32]),
-            public_keys: BTreeMap::from([(2, key)]),
-            balance: 0,
-            revision: 0,
-        }));
-
-        let (created, asked_secret, asked_xpub) = created_contact_request(&sdk, input).await;
-        let refusal = created
-            .expect_err("an ECDH provider cannot key a request to a key encapsulation key")
-            .to_string();
-        assert!(refusal.contains("EcdhProvider::key_exchange"), "{refusal}");
-        assert!(!asked_secret, "the shared secret was not asked for");
-        assert!(!asked_xpub, "the extended public key was not asked for");
-    }
-
-    /// A classical request built with the same SDK is what it was: it names no key exchange,
-    /// and its fields are under the shared key the host gave.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_create_a_classical_contact_request_that_names_no_key_exchange() {
-        use crate::platform::dashpay::ContactRequestKind;
-        use platform_encryption::decrypt_extended_public_key;
-
-        let version = classical();
-        let (sdk, _directory) = sdk_on_the_classical_network(version).await;
-
-        let (created, asked_secret, asked_xpub) =
-            created_contact_request(&sdk, contact_request_input(None)).await;
-        let created = created.expect("the classical request is created");
-        assert!(asked_secret && asked_xpub);
-        assert!(!created.properties.contains_key(KEY_EXCHANGE_ID));
-        assert_eq!(created.properties["senderKeyIndex"], Value::U32(1));
-        assert_eq!(created.properties["recipientKeyIndex"], Value::U32(2));
-        assert_eq!(
-            ContactRequestKind::of(&stored(&created)),
-            ContactRequestKind::Classical
-        );
-        assert_eq!(
-            decrypt_extended_public_key(
-                &SHARED_KEY,
-                &created.properties["encryptedPublicKey"]
-                    .to_binary_bytes()
-                    .expect("bytes")
-            )
-            .expect("the shared key decrypts"),
-            vec![4u8; COMPACT_XPUB_LEN]
-        );
-    }
-
-    /// A request that names a key exchange on a network whose version the SDK cannot raise to
-    /// 16 (no answer to the version lookup is staged) is refused before the host is asked for
-    /// anything.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_refuse_a_contact_request_v2_below_protocol_version_16() {
-        let seeded = PlatformVersion::get(15).expect("protocol version 15");
-        let (sdk, _directory) = sdk_resolving(seeded, &dashpay(seeded)).await;
-
-        let (created, asked_xpub) =
-            created_contact_request_v2(&sdk, contact_request_v2_input(None)).await;
-        assert!(created.is_err(), "the request is refused");
-        assert!(!asked_xpub, "the extended public key was not asked for");
-        assert!(sdk.prepare_contact_request_v2(None).await.is_err());
-    }
-
-    /// A request is keyed by the provider of the kind it was prepared as. One prepared as a
-    /// `contactRequestV2` requires `keyExchangeId`: keyed by the secp256k1 exchange it would
-    /// lack it and be refused by consensus after the fee is charged, so it is refused here,
-    /// before the host is asked for anything. One prepared as a classical request has no
-    /// property to name an exchange with.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_refuse_a_provider_of_another_kind_than_the_request_was_prepared_as() {
-        use crate::platform::dashpay::ContactRequestKind;
-
-        let latest = PlatformVersion::latest();
-        let (sdk, _directory) = sdk_resolving(latest, &dashpay(latest)).await;
-        // A classical request is prepared where DashPay still takes one.
-        let (classical_sdk, _classical_directory) =
-            sdk_resolving(latest, &dashpay(classical())).await;
-
-        let v2 = sdk
-            .prepare_contact_request_v2(None)
-            .await
-            .expect("a contactRequestV2 is prepared");
-        assert_eq!(v2.kind(), ContactRequestKind::KeyExchange);
-        assert_eq!(
-            v2.contact_request_document_type().name(),
-            CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME
-        );
-        let refusal = sdk
-            .build_contact_request(
-                &v2,
-                contact_request_input(None),
-                EcdhProvider::<NoPrivateKey, _, _, _>::ClientSide {
-                    get_shared_secret:
-                        |_: &PublicKey| -> std::future::Ready<Result<[u8; 32], Error>> {
-                            panic!("the shared secret must not be asked for")
-                        },
-                },
-                |_| -> std::future::Ready<Result<Vec<u8>, Error>> {
-                    panic!("the extended public key must not be asked for")
-                },
-            )
-            .await
-            .expect_err("a request prepared as a contactRequestV2 is not keyed by ECDH");
-        assert!(
-            matches!(&refusal, Error::InvalidRequest(message) if message.contains("EcdhProvider::key_exchange")),
-            "{refusal}"
-        );
-
-        let classical = classical_sdk
-            .prepare_contact_request(None)
-            .await
-            .expect("a classical request is prepared");
-        assert_eq!(classical.kind(), ContactRequestKind::Classical);
-        assert_eq!(
-            classical.contact_request_document_type().name(),
-            CONTACT_REQUEST
-        );
-        let refusal = classical_sdk
-            .build_contact_request(
-                &classical,
-                contact_request_v2_input(None),
-                key_exchange_provider(),
-                |_| -> std::future::Ready<Result<Vec<u8>, Error>> {
-                    panic!("the extended public key must not be asked for")
-                },
-            )
-            .await
-            .expect_err("a request prepared as a classical one names no key exchange");
-        assert!(
-            matches!(&refusal, Error::InvalidRequest(message)
-                if message.contains("prepare_contact_request_v2")),
-            "{refusal}"
-        );
-    }
-
-    /// The request an SDK reads a system contract with: proved, whatever the SDK's ordinary
-    /// proof setting.
-    #[cfg(feature = "mocks")]
-    fn proved_contract_request(
-        contract_id: Identifier,
-    ) -> dapi_grpc::platform::v0::GetDataContractRequest {
-        use dapi_grpc::platform::v0::{get_data_contract_request, GetDataContractRequest};
-        GetDataContractRequest {
-            version: Some(get_data_contract_request::Version::V0(
-                get_data_contract_request::GetDataContractRequestV0 {
-                    id: contract_id.to_vec(),
-                    prove: true,
-                },
-            )),
-        }
-    }
-
-    /// An unpinned SDK built without proofs, whose provider holds the DashPay of protocol
-    /// version 15, on a network at protocol version 16: it reads the network's DashPay with a
-    /// proof anyway, which has `contactRequestV2` and a closed `contactRequest`. The classical
-    /// preparation is refused, the `v2` one succeeds, and the SDK builds the request. (A mock
-    /// decodes a staged contract at the SDK's own version, so the SDK starts at the latest;
-    /// an SDK below 16 asks the network with the gate's proved probe, the gate's own tests.)
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_read_dashpay_proved_and_build_a_contact_request_v2_without_proofs() {
-        let latest = PlatformVersion::latest();
-        let mut sdk = crate::SdkBuilder::new_mock()
-            .with_initial_version(latest)
-            .with_proofs(false)
-            .with_context_provider(DashPayProvider {
-                contract: Some(Arc::new(dashpay(classical()))),
-                ..Default::default()
-            })
-            .build()
-            .expect("the mock SDK builds");
-        let deployed = dashpay(latest);
-        sdk.mock()
-            .expect_fetch::<DataContract, _>(
-                proved_contract_request(deployed.id()),
-                Some(deployed.clone()),
-            )
-            .await
-            .expect("the proved DashPay read is expected");
-
-        let refusal = sdk
-            .prepare_contact_request(None)
-            .await
-            .expect_err("the network's DashPay takes no new classical request");
-        assert!(matches!(&refusal, Error::InvalidRequest(_)), "{refusal}");
-
-        let prepared = sdk
-            .prepare_contact_request_v2(None)
-            .await
-            .expect("the network's DashPay has contactRequestV2");
-        let built = sdk
-            .build_contact_request(
-                &prepared,
-                contact_request_v2_input(None),
-                key_exchange_provider(),
-                |_| std::future::ready(Ok(vec![4u8; COMPACT_XPUB_LEN])),
-            )
-            .await;
-        assert!(built.is_ok(), "{:?}", built.err());
-    }
-
-    /// An SDK built without proofs whose DashPay read cannot be verified gets the failure, not
-    /// its provider's DashPay of protocol version 15: no answer is staged, so the read fails.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_fail_rather_than_prepare_from_a_stale_provider_without_proofs() {
-        let sdk = crate::SdkBuilder::new_mock()
-            .with_version(classical())
-            .with_proofs(false)
-            .with_context_provider(DashPayProvider {
-                contract: Some(Arc::new(dashpay(classical()))),
-                ..Default::default()
-            })
-            .build()
-            .expect("the mock SDK builds");
-
-        sdk.prepare_contact_request(None)
-            .await
-            .expect_err("the deployed DashPay cannot be read, so nothing is prepared");
-    }
-
-    /// A `contactRequestV2` prepared where the network's DashPay has the type, built by an SDK
-    /// pinned at protocol version 13: the transition would carry a document id that version
-    /// derives, which the network refuses, so the build is refused before the host is asked
-    /// for anything.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_refuse_building_a_contact_request_v2_on_an_sdk_pinned_below_16() {
-        let latest = PlatformVersion::latest();
-        let (preparing, _directory) = sdk_resolving(latest, &dashpay(latest)).await;
-        let prepared = preparing
-            .prepare_contact_request_v2(None)
-            .await
-            .expect("a contactRequestV2 is prepared");
-
-        let pinned = crate::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::get(13).expect("protocol version 13"))
-            .build()
-            .expect("the mock SDK builds");
-        let refusal = pinned
-            .build_contact_request(
-                &prepared,
-                contact_request_v2_input(None),
-                key_exchange_provider(),
-                |_| -> std::future::Ready<Result<Vec<u8>, Error>> {
-                    panic!("the extended public key must not be asked for")
-                },
-            )
-            .await
-            .expect_err("an SDK pinned at 13 builds no contactRequestV2");
-        assert!(
-            refusal.to_string().contains("protocol version 16"),
-            "{refusal}"
-        );
-    }
-
-    /// An SDK at a protocol version with `contactRequestV2`, resolving a DashPay contract that
-    /// lacks the type: preparing a request that names a key exchange is refused, and so is
-    /// building one against a request prepared as a classical one.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_refuse_a_contact_request_v2_the_contract_lacks() {
-        let without_properties = dashpay(PlatformVersion::get(15).expect("protocol version 15"));
-        let (sdk, _directory) = sdk_resolving(PlatformVersion::latest(), &without_properties).await;
-
-        let refusal = sdk
-            .prepare_contact_request_v2(None)
-            .await
-            .expect_err("preparing a request of a type the contract lacks is refused")
-            .to_string();
-        assert!(
-            refusal.contains(CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME),
-            "{refusal}"
-        );
-
-        let prepared = sdk
-            .prepare_contact_request(None)
-            .await
-            .expect("a classical request is prepared");
-        let refusal = sdk
-            .build_contact_request(
-                &prepared,
-                contact_request_v2_input(None),
-                key_exchange_provider(),
-                |_| std::future::ready(Ok(vec![4u8; COMPACT_XPUB_LEN])),
-            )
-            .await
-            .expect_err("building a request that names an exchange as a contactRequest is refused")
-            .to_string();
-        assert!(refusal.contains(KEY_EXCHANGE_ID), "{refusal}");
-    }
-
-    /// An SDK that was running when the network upgraded to protocol version 16 may hold the
-    /// DashPay of the version before: a context provider that keeps a contract it was given
-    /// keeps serving it. A request that names a key exchange is then prepared against the
-    /// network's DashPay, read again, which takes the older one's place in the provider, so
-    /// the proof confirming the request is verified with it too.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_prepare_a_contact_request_v2_when_the_provider_holds_dashpay_from_before_the_upgrade(
-    ) {
-        use dash_context_provider::ContextProvider;
-
-        let latest = PlatformVersion::latest();
-        let before_upgrade = dashpay(PlatformVersion::get(15).expect("protocol version 15"));
-        let after_upgrade = dashpay(latest);
-        assert_eq!(before_upgrade.id(), after_upgrade.id());
-
-        let provider = DashPayProvider::default();
-        provider.register_data_contract(Arc::new(before_upgrade));
-        let mut sdk = crate::SdkBuilder::new_mock()
-            .with_version(latest)
-            .with_context_provider(provider)
-            .build()
-            .expect("the mock SDK builds");
-
-        sdk.mock()
-            .expect_fetch(after_upgrade.id(), Some(after_upgrade.clone()))
-            .await
-            .expect("the DashPay fetch is expected");
-        let prepared = sdk
-            .prepare_contact_request_v2(None)
-            .await
-            .expect("the request is prepared against the network's DashPay");
-        assert!(names_a_key_exchange(
-            prepared.contact_request_document_type()
-        ));
-
-        let held = sdk
-            .context_provider_arc()
-            .get_data_contract(&after_upgrade.id(), latest)
-            .expect("the provider answers")
-            .expect("the provider holds DashPay");
-        assert!(
-            dashpay_contact_requests_name_a_key_exchange(&held),
-            "the provider holds the network's DashPay for the confirmation proof"
-        );
-    }
-
-    /// The same SDK asked for a classical request. The DashPay it holds, from before the
-    /// upgrade, still takes one, and the network no longer does: a create would be refused
-    /// after the fee is charged. The SDK knows the network's version, so it reads the
-    /// network's DashPay again, which is closed to a new `contactRequest`, and refuses.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_refuse_a_classical_request_when_the_provider_holds_dashpay_from_before_the_upgrade(
-    ) {
-        use dash_context_provider::ContextProvider;
-
-        let latest = PlatformVersion::latest();
-        let after_upgrade = dashpay(latest);
-
-        let provider = DashPayProvider::default();
-        provider.register_data_contract(Arc::new(dashpay(classical())));
-        let mut sdk = crate::SdkBuilder::new_mock()
-            .with_version(latest)
-            .with_context_provider(provider)
-            .build()
-            .expect("the mock SDK builds");
-        sdk.mock()
-            .expect_fetch(after_upgrade.id(), Some(after_upgrade.clone()))
-            .await
-            .expect("the DashPay fetch is expected");
-
-        let refusal = sdk
-            .prepare_contact_request(None)
-            .await
-            .expect_err("the network takes no new contactRequest");
-        assert!(
-            matches!(&refusal, Error::InvalidRequest(message)
-                if message.contains("prepare_contact_request_v2")),
-            "{refusal}"
-        );
-
-        let held = sdk
-            .context_provider_arc()
-            .get_data_contract(&after_upgrade.id(), latest)
-            .expect("the provider answers")
-            .expect("the provider holds DashPay");
-        assert!(dashpay_contact_requests_name_a_key_exchange(&held));
-    }
-
-    /// From protocol version 16 DashPay keeps `contactRequest` for the requests already
-    /// stored and takes no new one (`creationRestrictionMode` 2). Consensus refuses a create
-    /// after the fee is charged, so the SDK refuses to prepare one, and the public creation
-    /// path refuses before the host is asked for the shared secret or the extended public
-    /// key. A request that names a key exchange is prepared on the same SDK.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_refuse_a_classical_request_where_dashpay_takes_no_new_one() {
-        let latest = PlatformVersion::latest();
-        let contract = dashpay(latest);
-        assert_eq!(
-            contract
-                .document_type_for_name(CONTACT_REQUEST)
-                .expect("DashPay keeps the contactRequest type")
-                .creation_restriction_mode(),
-            CreationRestrictionMode::NoCreationAllowed
-        );
-        let (sdk, _directory) = sdk_resolving(latest, &contract).await;
-
-        let refusal = sdk
-            .prepare_contact_request(None)
-            .await
-            .expect_err("DashPay takes no new contactRequest");
-        assert!(
-            matches!(&refusal, Error::InvalidRequest(message)
-                if message.contains(CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME)
-                    && message.contains("prepare_contact_request_v2")),
-            "{refusal}"
-        );
-
-        let (created, asked_secret, asked_xpub) =
-            created_contact_request(&sdk, contact_request_input(None)).await;
-        assert!(
-            matches!(&created, Err(Error::InvalidRequest(_))),
-            "{created:?}"
-        );
-        assert!(
-            !asked_secret && !asked_xpub,
-            "the host was asked for keys of a request that is not sent"
-        );
-
-        sdk.prepare_contact_request_v2(None)
-            .await
-            .expect("the contactRequestV2 is prepared");
-
-        // Which is the kind the network takes a new one of, and a classical one where
-        // DashPay still takes it.
-        assert_eq!(
-            sdk.new_contact_request_kind().await.expect("the kind"),
-            ContactRequestKind::KeyExchange
-        );
-        let (before, _before_directory) = sdk_on_the_classical_network(classical()).await;
-        assert_eq!(
-            before.new_contact_request_kind().await.expect("the kind"),
-            ContactRequestKind::Classical
-        );
-    }
-
-    /// The same SDK reads the requests that name a key exchange: a query names their document
-    /// type, which the held DashPay from before the upgrade does not have, so the network's
-    /// DashPay is read first and the query is made with it. The mock answers that query alone.
-    #[cfg(feature = "mocks")]
-    #[tokio::test]
-    async fn should_read_contact_requests_v2_when_the_provider_holds_dashpay_from_before_the_upgrade(
-    ) {
-        use crate::platform::documents::document_query::DocumentQuery;
-        use dash_context_provider::ContextProvider;
-        use dpp::platform_value::platform_value;
-        use drive::query::{OrderClause, WhereClause, WhereOperator};
-        use drive_proof_verifier::types::Documents;
-
-        let latest = PlatformVersion::latest();
-        let before_upgrade = dashpay(PlatformVersion::get(15).expect("protocol version 15"));
-        let after_upgrade = dashpay(latest);
-
-        let provider = DashPayProvider::default();
-        provider.register_data_contract(Arc::new(before_upgrade));
-        let mut sdk = crate::SdkBuilder::new_mock()
-            .with_version(latest)
-            .with_context_provider(provider)
-            .build()
-            .expect("the mock SDK builds");
-
-        let recipient = Identifier::new([7; 32]);
-        sdk.mock()
-            .expect_fetch(after_upgrade.id(), Some(after_upgrade.clone()))
-            .await
-            .expect("the DashPay fetch is expected");
-        let query = DocumentQuery {
-            select: drive::query::SelectProjection::documents(),
-            data_contract: Arc::new(after_upgrade.clone()),
-            document_type_name: CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME.to_string(),
-            where_clauses: vec![WhereClause {
-                field: "toUserId".to_string(),
-                operator: WhereOperator::Equal,
-                value: platform_value!(recipient),
-            }],
-            time_range_clauses: vec![],
-            integer_range_clauses: vec![],
-            sub_queries: vec![],
-            group_by: vec![],
-            having: vec![],
-            order_by_clauses: vec![OrderClause {
-                field: "$createdAt".to_string(),
-                ascending: true,
-            }],
-            limit: 100,
-            offset: None,
-            start: None,
-        };
-        sdk.mock()
-            .expect_fetch_many::<Identifier, Document, _, Documents>(
-                query,
-                Some(Documents::default()),
-            )
-            .await
-            .expect("the contactRequestV2 query is expected");
-
-        let read = sdk
-            .fetch_received_contact_requests_v2_resumable(recipient, None)
-            .await
-            .expect("the requests are read with the network's DashPay");
-        assert!(read.documents.is_empty());
-        assert!(read.complete);
-
-        let held = sdk
-            .context_provider_arc()
-            .get_data_contract(&after_upgrade.id(), latest)
-            .expect("the provider answers")
-            .expect("the provider holds DashPay");
-        assert!(dashpay_contact_requests_name_a_key_exchange(&held));
     }
 }

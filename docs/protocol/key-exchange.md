@@ -1,192 +1,248 @@
-# Key exchange
+# Private key exchange
 
-The key exchange system contract is where two identities establish one secret
-that only they know. The exchange is a document of its own, not part of any
-application: an application's documents then use the secret, for example to
-encrypt what one of the two sends the other, and may name the exchange they
-use.
+The key exchange system contract lets two identities establish one secret for
+use by multiple applications. Either party can use it to send a message. The
+recipient need not publish a second exchange to reply.
 
-It activates at protocol version 16: a chain born at 16 registers it at genesis
-(`create_genesis_state` v1, behind a `>= 16` version branch), an older chain
-inserts it on the upgrade to 16 (`transition_to_version_16`), and the Drive
-system contract cache and the trusted context provider serve it from 16 on.
+Protocol version 16 installs the contract at genesis or on the first block of
+the upgrade. Its ID is `8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu`,
+its owner is the all-zero system identity, and its registry entry is
+`SystemDataContract::KeyExchange` (13). Earlier versions have no such contract.
 
-- Contract ID: `8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu`
-- Owner: the all-zero system identity
-- Registry entry: `SystemDataContract::KeyExchange = 13`
-- Schema version: 1
-- Document type: `keyExchange`
+## What the chain stores
 
-## The exchange
+The contract has one document type, `keyExchange`, with 256 private stores
+numbered 0 through 255. Each entry is 5,120 bytes before Drive adds its block
+header. Entries are append-only. There is no public document ID, owner,
+recipient, pair index or reference to an exchange. The bucket, block, number
+of entries and encrypted bytes are public. An observer can correlate these
+with other activity, including a public document identifying the parties.
 
-The scheme is a key encapsulation, the ML-KEM-768 and ECDH P-384 composite of
-the identity key type `ML_KEM_768_ECDH_P384` (13). The secret stays hidden
-while either of the two schemes holds.
+A sender uses `PrivateDocumentCreateFromShieldedPool` version 1 to name the
+bucket. Version 0 always appends to bucket 0. A regular document Batch is
+refused with `DocumentTypePrivateError`. The private transition checks the
+proof, payment, bucket and entry size. It cannot determine whether the bytes
+are a valid exchange. The private entry fee applies with no identity-key read.
+An identity balance alone cannot pay for the append. A request in a different
+contract requires its own shielded transition.
 
-1. The recipient registers a `DECRYPTION` identity key of that type, bound to
-   this contract's `keyExchange` document type. The type declares
-   `requiresIdentityDecryptionBoundedKey: 2`: an identity may bind any number
-   of keys to it, and Platform keeps a pointer to the newest, which
-   `getIdentitiesContractKeys` returns.
-2. The sender encapsulates to that key and writes a `keyExchange` document with
-   the ciphertext.
-3. The sender has the 32-byte shared secret `ss` from the encapsulation. The
-   recipient gets it by decapsulating the ciphertext with its private key.
+The schema describes the client payload inside the encrypted entry. Its only
+property, `exchangeId`, is required at position 0 and holds 32 random bytes
+chosen afresh by the initiator. Clients must authenticate this value with the
+exchange. A wallet identifies an exchange by the authenticated initiator's
+identity and `exchangeId` together. A different sender could choose the same
+ID. Reject conflicting reuse of an ID by the same initiator. A new exchange
+between the same pair uses a new ID.
 
-One document is the whole exchange. Both identities derive what they need from
-the one secret, in both directions, so the recipient writes nothing back and
-the sender registers no key in this contract.
+## Keys for a new exchange
 
-The two constructions below are client conventions, not consensus rules:
-consensus checks neither, and of `senderRecovery` it checks only the length.
-Wallets that follow them derive the same keys as each other, and a wallet
-restored from its seed opens the exchanges it wrote. They are new compositions
-of standard parts (SHA-256, ChaCha20-Poly1305 and the composite key
-encapsulation) and have not been reviewed by a cryptographer.
+The wallet enforces these rules. The chain cannot inspect the encrypted
+entry or choose a signing key on the parties' behalf.
 
-### One key for each use
+| Party | Required identity key | Use |
+| --- | --- | --- |
+| Initiator | `ML_DSA_65_ECDSA_P384` (11), `AUTHENTICATION`, level `HIGH` or `CRITICAL` | Sign the exchange. Prefer `HIGH`. Both signature components must verify. |
+| Recipient | `ML_KEM_768_ECDH_P384` (13), `DECRYPTION`, bound to this contract's `keyExchange` type | Decapsulate the shared secret. |
 
-`ss` is never used as a key. The wallet keeps it to itself and gives each use
-of the exchange only the key derived for that use. A use is one document type
-of one contract, written by one of the two identities:
+An existing base authentication key qualifies if it meets the signing
+requirements. It may be unbound. If it has bounds, verify that they authorize
+this contract and type. Never use a master key or accept a standalone ML-DSA
+or ECDSA signature. An initiator without an eligible composite key must add
+one before sending. Receiving alone requires no signing key.
+
+For example, protocol version 16 permits six keys at identity creation.
+The SDK's four default base keys are `ML_DSA_65`. Choosing type 11 for the
+base `HIGH` authentication key instead would leave two slots for a legacy
+DashPay pair. The wallet could then add type 13 in an identity update. If
+it keeps all four defaults and the legacy pair, both hybrid keys must be
+added later. This example leaves the SDK's registration defaults unchanged.
+
+### Writing and checking an entry
+
+1. Before signing, check that both keys exist, are enabled, have not expired
+   and meet the requirements above. The parties must be different identities.
+   `requiresIdentityDecryptionBoundedKey: 2` permits multiple recipient keys
+   and keeps a pointer to the newest. A client can look up the bound keys with
+   `getIdentitiesContractKeys`.
+2. Encapsulate to the recipient's key. The initiator and recipient obtain
+   the same 32-byte secret `ss` by encapsulation and decapsulation. Authenticate
+   the parties, their key IDs, the encapsulation, the format, the bucket and
+   the private exchange ID with the composite signature.
+3. After decryption, look up the exact signing key ID from the envelope in
+   the sender's proved identity state. Verify both halves of the signature,
+   the intended recipient and the identified recipient key. Ignore malformed
+   entries, replays and signatures that fail either check. Never substitute
+   the newest key. If key material or a proof is unavailable, defer acceptance.
+4. For both keys, evaluate disablement and expiry at the **entry's append
+   time**. A verified `getPrivateDocumentEntries` page proves the stored
+   `PrivateDocumentEntry.block_height` and `block_time_ms` in Drive's 16-byte
+   header. Reject the entry if either key has `disabled_at <= block_time_ms`
+   or `expires_at <= block_time_ms`. A later disablement or expiry leaves
+   earlier entries readable. Never use the query response time or a
+   sender-supplied timestamp. Retain historical keys needed for recovery.
+
+A private DashPay request uses a separate encrypted entry. Legacy requests
+remain readable, with no public fallback for new hybrid requests.
+
+### Entry layout, format version 1
+
+The SDK writes and reads this layout (`platform_encryption::key_exchange`,
+`dash_sdk::platform::key_exchange`). `H` is SHA-256, `||` concatenates raw
+bytes, and every derived key is 32 bytes.
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 1 | Format version, `1`, in clear |
+| 1 | 1,137 | `kem_ciphertext`, in clear |
+| 1,138 | 48 | `recovery` = ChaCha20-Poly1305(`rk`, nonce 0, aad bytes 0..1,138, `ss`) |
+| 1,186 | 3,934 | `body` = ChaCha20-Poly1305(`ek`, nonce 0, aad bytes 0..1,186, plaintext) |
 
 ```text
-key = SHA-256("Dash/KeyExchange/v1/use" || ss || exchange document id || contract id
-              || u32le(len(document type)) || document type || writer id)
+rk = H("Dash/KeyExchange/v1/recovery" || recovery secret || version || kem_ciphertext)
+ek = H("Dash/KeyExchange/v1/entry" || ss || version)
 ```
 
-The exchange document id is the `$id` of the `keyExchange` document. The
-contract id and the document type name the type that uses the key, and the
-writer id is the `$ownerId` of the document encrypted under it.
+The 3,918-byte plaintext of `body`:
 
-The bytes hashed, in this formula and in the recovery key's below: `||`
-concatenates, with nothing between the parts. A label is its ASCII bytes, with
-no length and no terminator. `ss` and the recovery secret are 32 bytes. Every
-identifier (the exchange document id, the contract id, the writer id,
-`$ownerId`, `toUserId`) is its raw 32 bytes, not its Base58 text. The document
-type is its name's UTF-8 bytes after their length, `u32le(len)`, four bytes
-little endian, which keeps a type name from running into the writer id.
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 32 | `exchangeId` |
+| 32 | 32 | Initiator identity ID |
+| 64 | 32 | Recipient identity ID |
+| 96 | 4 | Initiator key ID (type 11), u32 little endian |
+| 100 | 4 | Recipient key ID (type 13), u32 little endian |
+| 104 | 1 | Bucket |
+| 105 | 3,405 | Composite signature over `m` |
+| 3,510 | 408 | Zero padding |
 
-So each direction of an exchange, and each application that uses it, has its
-own key, and an application given its key learns nothing of the others. The
-encapsulation binds `ss` to the recipient's key and the ciphertext only, not to
-the identities, the application or the direction: an application given `ss`
-itself could derive the key of every other use.
+The initiator signs `m` as an identity key signs data:
+
+```text
+m = H("Dash/KeyExchange/v1/sign" || version || contract id || u32le(len(type)) || type
+      || bucket || exchangeId || initiator id || recipient id || u32le(initiator key id)
+      || u32le(recipient key id) || H(kem_ciphertext) || H(recovery))
+```
+
+The version is in clear so a reader knows how to parse a later layout, and it
+is bound as associated data of both seals and inside `m`. Refuse an entry of
+an unknown version, a padding that is not zero, or a body naming another
+bucket than the one the entry was read from. A zero nonce is safe because each
+key seals once: `ek` follows from `ss` and `rk` from `kem_ciphertext`, both
+fresh for every encapsulation. So the encapsulation randomness must be fresh
+for every entry, a retry included.
+
+The recipient tries each of its type-13 keys bound to `keyExchange` that was in
+force at the entry's append time. The key's metadata rules out the rest at no
+cost. Each key left costs one decapsulation (ML-KEM-768 and ECDH on P-384) and
+one ChaCha20-Poly1305 check of 3,934 bytes per entry, because a decapsulation
+with the wrong key yields a secret anyway and only the body's tag tells. An
+identity holding `n` such keys pays `n` of each for every entry in its column.
+Keep one, and disable a replaced key once its exchanges have been read. The key
+that opens the body must be the one the body names.
 
 ### Sender recovery
 
-An encapsulation leaves its sender nothing to compute `ss` from again, so the
-document carries it encrypted to the sender in `senderRecovery`:
+The sender must be able to recover `ss` from the entry and the wallet seed
+without first knowing the recipient. Bind the recovery data to the
+encapsulation and authenticate it before use. Never derive the recovery
+secret from a publicly registered identity key or publish its public key.
+
+The proposed convention in #6840 uses the 32-byte private key at the fully
+hardened path `m/9'/coin'/5'/65538'/identity_index'`. Here `coin` is the
+network's coin type and `identity_index` is the identity's wallet index.
+The path is provisional. All clients must agree on it before deployment
+because it determines both sender recovery and the outgoing row.
+
+## Finding entries and restoring a wallet
+
+Wallets use a 16 × 16 grid. The sender writes one copy at the intersection
+of its private row and the recipient's public column. The chain accepts any
+in-range bucket regardless of the parties.
 
 ```text
-rk             = SHA-256("Dash/KeyExchange/v1/recovery" || recovery secret || $ownerId || toUserId)
-senderRecovery = nonce (12 bytes) || ChaCha20-Poly1305(rk, nonce, aad kemCiphertext, ss)
+row    = SHA-256("Dash/KeyExchange/v1/row" || recovery secret || sender id)[0] >> 4
+column = SHA-256("Dash/KeyExchange/v1/column" || recipient id)[0] >> 4
+bucket = (row << 4) | column
 ```
 
-The 60 bytes are the nonce, `ss` encrypted (32 bytes) and the tag (16 bytes).
-`$ownerId`, `toUserId` and `kemCiphertext` are the exchange document's own, the
-identifiers as their raw 32 bytes, and `kemCiphertext` (its 1,137 bytes) is the
-associated data.
+Concatenate raw bytes. Labels are ASCII without length or terminator. Each
+identity ID and the recovery secret are 32 bytes. Take the upper four bits
+of each digest's first byte. For a recovery secret of 32 copies of `0x11`,
+a sender ID of 32 copies of `0x22` and a recipient ID of 32 copies of `0x33`,
+the digests begin with `0x63` and `0xc4`. Row 6 and column 12 give bucket
+108 (`0x6c`).
 
-The tag check fails if the recovery key, the field or `kemCiphertext` changes:
-a field opened under the key of another pair or another recovery secret, one
-altered, and one put beside another ciphertext do not open. It does not
-identify the exchange document, whose id is not an input. The use key is what
-binds the document id: a use reads the secret recovered here only through the
-key derived with the exchange's id.
+An entry vector, every input fixed:
 
-The recovery secret is 32 bytes the wallet derives from its seed. The
-derivation path is the wallet's to define, and a wallet restored from the seed
-opens its exchanges only if it uses the same one. It must not come from a key
-whose public half is published. It opens every exchange the wallet wrote, so it
-is as sensitive as the seed.
+| Input | Value |
+| --- | --- |
+| Recovery secret | 32 × `0x11` |
+| Initiator ID | 32 × `0x22` |
+| Recipient ID | 32 × `0x33` |
+| Recipient type-13 private key | 112 × `0x44` (64-byte ML-KEM seed, then the P-384 scalar), key ID 3, bound to `keyExchange` |
+| Initiator type-11 private key | 80 × `0x55` (32-byte ML-DSA-65 seed, then the P-384 scalar), key ID 2, `AUTHENTICATION` `HIGH` |
+| `exchangeId` | 32 × `0x66` |
+| Encapsulation randomness | 80 × `0x77` |
 
-`rk` is one key for every exchange of a pair, so the nonce is 12 fresh random
-bytes for every exchange built, a retry included: two fields sealed under one
-`rk` with one nonce expose both secrets.
+Both halves of the composite signature are deterministic, so the entry is too:
+bucket 108, SHA-256 of the 5,120 bytes
+`decab115c3ea35258cbb47c9b2e18744dd8ba0a65dbc343f6621ae27cb7627ce`. Its hex is
+`packages/rs-sdk/src/platform/key_exchange_entry_v1.hex`. Opened as the
+recipient, with the key above, and as the initiator, with its recovery secret,
+it gives the same exchange: the IDs and key IDs above, bucket 108, and
+`ss` = `df890bcc4bf27de883432d92c362298276f458ce4780a33321e1fc743237450f`. The use
+key for the key exchange contract, `keyExchange` and the initiator as writer is
+`d9bcc8a8bbf6a38cfae579da647376bc1e018aa31ac4fa222d1b6a0ce884368e`. The test
+`should_reproduce_the_guide_vector` in that module rebuilds all of it.
 
-## `keyExchange`
+Rotating an identity key leaves these coordinates unchanged. The public
+column narrows the possible recipients. The row is visible in each bucket
+number, but computing a particular sender's row requires its recovery secret.
+An observer can still correlate traffic in the same row.
 
-The type is immutable (`documentsMutable: false`) and undeletable
-(`canBeDeleted: false`), and its documents cannot be transferred or sold.
+A wallet scans the 16 buckets in its column for incoming entries. To restore
+both directions it also scans its row, reading their intersection once.
+This is 31 buckets for one identity. With uniform traffic this minimizes the
+two-way scan among rectangular layouts of 256 buckets that store one copy.
+Traffic can be uneven. A wallet with several identities should combine the
+bucket sets before fetching them.
 
-| Position | Property | Type | Meaning |
-| --- | --- | --- | --- |
-| 0 | `toUserId` | identifier, required | The other identity |
-| 1 | `recipientKeyIndex` | integer 0 to 4294967295, stored in four bytes, required | The id of the recipient's key the ciphertext is for |
-| 2 | `kemCiphertext` | 1,137 bytes, required | The key encapsulation: an ML-KEM-768 ciphertext (1,088 bytes), then a compressed P-384 point (49 bytes) |
-| 3 | `senderRecovery` | 60 bytes, required | `ss` encrypted to the sender, so that a wallet restored from its seed recovers it ([Sender recovery](#sender-recovery)) |
+1. Check counts first. Use `getPathElements` with proofs enabled at the path
+   `[DataContractDocuments, contract ID, [1], UTF-8("keyExchange")]`.
+   Each requested key is a single byte. Verify the proof against the signed
+   root and read each `PrivateDocumentStore` count. Four batches of 64 keys
+   cover every bucket within the query limit of 100. Asking for a particular
+   row or column discloses it to the service.
+2. Keep a cursor for each bucket. Request proved `getPrivateDocumentEntries`
+   V1 pages only where the count has grown. A page proof can include a
+   compacted chunk even when there are no new entries. Check the returned
+   bucket and positions and process each verified page before advancing the
+   cursor. The service can see which pages the wallet requests.
+3. On restore, use a verified starting position at the identity's creation
+   if available. Otherwise start at position zero. Never skip history based
+   only on a hint from a server. The sender must be able to recover outgoing
+   entries even when no contact list survives.
 
-`$createdAt` is required. Additional properties are rejected.
+## Application keys
 
-## What consensus checks
+Keep the shared secret in the wallet. For each application give it only the
+key for its contract, document type and writing direction. The proposed
+client convention is
 
-- **The recipient's key.** `toUserId` carries a reference to an identity key
-  (`refersTo` of type `identityPublicKey`, with `keyIdProperty:
-  "recipientKeyIndex"`). When the document is created the key must exist
-  (`ReferencedIdentityKeyNotFoundError`, 40123), not be disabled
-  (`ReferencedIdentityKeyDisabledError`, 40124), have the purpose `DECRYPTION`
-  and be bound to the `keyExchange` type of this contract
-  (`ReferencedIdentityKeyRequirementNotMetError`, 40136). The check is one
-  billed read of the key. A refused create is paid.
-- **Not oneself.** `toUserId` differs from the writer (`distinctFrom`,
-  `DocumentPropertyNotDistinctError`, 10419).
-- **Sizes.** The two byte arrays have exactly their sizes.
-
-What it does not check:
-
-- **The key's type.** `keyRequirements` can require a key's purpose and what it
-  is bound to, not its type. An identity can bind a `DECRYPTION` key of another
-  type to `keyExchange`, and a document naming it is accepted. A sender checks
-  that the key it encapsulates to is an `ML_KEM_768_ECDH_P384` key.
-- **The ciphertext and the recovery.** Consensus never reads inside them, and
-  the two constructions in [The exchange](#the-exchange) are conventions of the
-  wallets. A document whose ciphertext its recipient cannot open is useless to
-  the two identities and harms nobody else.
-
-## Indexes
-
-None is unique. A pair may exchange again to replace its secret, and two
-devices of one identity may each start an exchange with the same identity.
-
-| Index | Properties | Answers |
-| --- | --- | --- |
-| `ownerIdCreatedAt` | `$ownerId`, `$createdAt` | The exchanges an identity started |
-| `toUserIdCreatedAt` | `toUserId`, `$createdAt` | The exchanges addressed to an identity |
-| `ownerIdToUserIdCreatedAt` | `$ownerId`, `toUserId`, `$createdAt` | The exchanges one identity started with one other. For the other direction, query with the two ids swapped |
-
-## Using an exchange from another contract
-
-Because an exchange never changes and is never deleted, a document of another
-contract can refer to one as a `permanentDocument`, and state with `where` who
-it must be between. This property requires an exchange between the document's
-writer and its `toUserId`, started by either:
-
-```json
-"keyExchangeId": {
-  "type": "array", "byteArray": true, "minItems": 32, "maxItems": 32,
-  "contentMediaType": "application/x.dash.dpp.identifier",
-  "refersTo": {
-    "anyOf": [
-      {
-        "type": "permanentDocument",
-        "contractId": "8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu",
-        "documentType": "keyExchange",
-        "where": { "$ownerId": "$ownerId", "toUserId": "toUserId" }
-      },
-      {
-        "type": "permanentDocument",
-        "contractId": "8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu",
-        "documentType": "keyExchange",
-        "where": { "$ownerId": "toUserId", "toUserId": "$ownerId" }
-      }
-    ]
-  },
-  "position": 1
-}
+```text
+key = SHA-256("Dash/KeyExchange/v1/use" || ss || exchangeId || contract id
+              || u32le(len(document type)) || document type || writer id)
 ```
 
-A document naming an exchange of two other identities is refused
-(`ReferencedDocumentPropertyMismatchError`, 40127), and one naming no exchange
-with `ReferencedEntityNotFoundError` (40120). Since the pair's indexes are not
-unique, a document names the exchange it uses by its id.
+Here `||` concatenates bytes without separators. The label is ASCII with no
+terminator or length. The secret, private exchange ID, application contract
+ID and writer's identity ID each occupy 32 raw bytes. The document type is
+the UTF-8 name in the application contract, prefixed by its byte length as a
+four-byte little-endian integer. The writer is the party sending the
+application message, which can be either party to the exchange.
+
+The two parties can derive both directions. Authentication under a derived
+symmetric key alone cannot prove which party wrote a message. Keep any
+exchange identifier inside the application's authenticated ciphertext.
+Publishing it would let observers link uses of the same exchange. These
+client conventions require independent cryptographic review before deployment.
