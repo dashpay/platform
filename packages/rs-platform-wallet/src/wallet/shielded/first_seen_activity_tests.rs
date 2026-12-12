@@ -8,6 +8,7 @@
 //! own `Received` row dated at that pass, and the restored row must stay
 //! undated.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
@@ -125,6 +126,7 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
         committed_at_ms: at_ms,
         ..Default::default()
     };
+    let scanned: BTreeSet<SubwalletId> = [sub].into();
     let seen = |from_position: u64, at_ms: u64| FirstSeen {
         from_position,
         at_ms,
@@ -132,17 +134,17 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
 
     // A pass whose derivation did not run keeps its sighting for the next.
     assert_eq!(
-        coordinator.record_sightings(&pass(5, 1))[&sub],
+        coordinator.record_sightings(&pass(5, 1), &scanned)[&sub],
         vec![seen(5, 1)]
     );
     assert_eq!(
-        coordinator.record_sightings(&pass(7, 2))[&sub],
+        coordinator.record_sightings(&pass(7, 2), &scanned)[&sub],
         vec![seen(5, 1), seen(7, 2)]
     );
     // A pass that starts where the last sighting did is the first to see
     // what lies past it.
     assert_eq!(
-        coordinator.record_sightings(&pass(7, 3))[&sub],
+        coordinator.record_sightings(&pass(7, 3), &scanned)[&sub],
         vec![seen(5, 1), seen(7, 3)]
     );
     // A pass that found nothing of the subwallet adds no sighting.
@@ -152,28 +154,74 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
         ..Default::default()
     };
     assert_eq!(
-        coordinator.record_sightings(&idle)[&sub],
+        coordinator.record_sightings(&idle, &scanned)[&sub],
         vec![seen(5, 1), seen(7, 3)]
     );
     // A pass the subwallet is not part of keeps its sightings.
     assert_eq!(
-        coordinator.record_sightings(&MultiSyncNotesResult::default())[&sub],
+        coordinator.record_sightings(&MultiSyncNotesResult::default(), &scanned)[&sub],
         vec![seen(5, 1), seen(7, 3)]
     );
-    // A first scan (watermark 0, e.g. after Clear) stays undated.
-    assert!(!coordinator.record_sightings(&pass(0, 4)).contains_key(&sub));
+    // A first scan (no completed scan before, e.g. after Clear) stays
+    // undated.
+    assert!(!coordinator
+        .record_sightings(&pass(0, 4), &BTreeSet::new())
+        .contains_key(&sub));
+    // A completed scan of an empty pool leaves the watermark at 0: what
+    // the next pass finds is seen then.
+    assert_eq!(
+        coordinator.record_sightings(&pass(0, 5), &scanned)[&sub],
+        vec![seen(0, 5)]
+    );
+    coordinator.record_sightings(&pass(0, 6), &BTreeSet::new());
     // Nor does an idle pass give a subwallet without sightings an entry.
-    assert!(!coordinator.record_sightings(&idle).contains_key(&sub));
+    assert!(!coordinator
+        .record_sightings(&idle, &scanned)
+        .contains_key(&sub));
 
     // While derivation keeps leaving entries unsaved the list stays
     // bounded: past the cap, the newest notes share the last sighting.
     for from in 1..=MAX_UNDATED_SIGHTINGS as u64 {
-        coordinator.record_sightings(&pass(from, from));
+        coordinator.record_sightings(&pass(from, from), &scanned);
     }
-    let capped = coordinator.record_sightings(&pass(1_000, 1_000))[&sub].clone();
+    let capped = coordinator.record_sightings(&pass(1_000, 1_000), &scanned)[&sub].clone();
     assert_eq!(capped.len(), MAX_UNDATED_SIGHTINGS);
     assert_eq!(
         capped.last(),
         Some(&seen(MAX_UNDATED_SIGHTINGS as u64, 1_000))
+    );
+}
+
+#[tokio::test]
+async fn should_date_the_first_payment_after_a_completed_scan_of_an_empty_pool() {
+    let keys = viewing_keys();
+    let path = tree_path();
+    let host = Arc::new(RecordingPersistence::default());
+    {
+        let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
+        let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+        assert_eq!(
+            coordinator
+                .sync(true, &CancellationToken::new())
+                .await
+                .success_count(),
+            1
+        );
+    }
+
+    let (sdk, _) = chunked_pool_at(&[vec![owned_note(&keys, FIRST_NEW_VALUE)]], 110).await;
+    let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+    coordinator
+        .restore_for_wallet(WALLET, &host.start_state())
+        .await
+        .expect("restore");
+    let before = ShieldedActivityEntry::now_ms();
+    coordinator.sync(true, &CancellationToken::new()).await;
+    let after = ShieldedActivityEntry::now_ms();
+    let entries = activity(&coordinator).await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert!(
+        (before..=after).contains(&entries[0].created_at_ms),
+        "{entries:?}"
     );
 }
