@@ -7369,12 +7369,13 @@ unsafe fn apply_payment_rows(rows: &[PaymentRestoreEntryFFI], managed: &mut Mana
 ///
 /// Without this the contact-profile cache starts empty on every
 /// relaunch, so the requests/contacts UI shows raw identity ids until
-/// the next profile sweep re-fetches every contact — a visible
+/// a profile sweep re-fetches every contact — a visible
 /// cold-start flicker plus write amplification. Direct map inserts, NO
 /// persister round — the rows ARE the persisted state. Only **present**
 /// profiles are persisted, so every restored entry rebuilds as
 /// `ContactProfileEntry { profile: Some(..), checked_at_ms }`; the
-/// confirmed-absent negative cache rebuilds on the next sweep.
+/// confirmed-absent negative cache rebuilds on the next sweep. Each restored
+/// `checked_at_ms` gates that contact's next refetch.
 ///
 /// # Safety
 ///
@@ -7442,7 +7443,7 @@ unsafe fn apply_contact_profile_rows(
     managed: &mut ManagedIdentity,
 ) {
     for row in rows {
-        managed.dashpay_contact_profiles_mut().insert(
+        managed.restore_dashpay_contact_profile(
             Identifier::from(row.contact_id),
             ContactProfileEntry {
                 profile: Some(profile_from_restore_row(row)),

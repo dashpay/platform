@@ -192,7 +192,7 @@ pub struct IdentityEntryFFI {
 /// The profile-field block (`display_name` … `public_message`) is the
 /// SAME shape as the own-profile fields on [`IdentityEntryFFI`]; the
 /// only additions are the leading `contact_id` key, the `is_present`
-/// discriminator, and the trailing `checked_at_ms` self-heal timestamp.
+/// discriminator, and the trailing `checked_at_ms` check time.
 /// Confirmed-absent cache entries DO reach this struct, as
 /// `is_present == false` tombstones (null strings / zeroed bytes) that
 /// tell Swift to delete the persisted row.
@@ -258,8 +258,8 @@ pub struct ContactProfileRowFFI {
     /// Heap-allocated `publicMessage`; `null` when `None`. Freed in
     /// [`free_identity_entry_ffi`].
     pub public_message: *const c_char,
-    /// Wall-clock ms of the last fetch attempt — the
-    /// [`ContactProfileEntry::checked_at_ms`] self-heal timestamp.
+    /// Wall-clock ms of the last check —
+    /// [`ContactProfileEntry::checked_at_ms`], which gates the next refetch.
     pub checked_at_ms: u64,
 }
 

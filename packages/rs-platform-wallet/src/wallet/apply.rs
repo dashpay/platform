@@ -1882,8 +1882,7 @@ mod tests {
             .identity_manager
             .managed_identity_mut(&owner)
             .expect("a managed")
-            .dashpay_contact_profiles_mut()
-            .insert(
+            .restore_dashpay_contact_profile(
                 contact,
                 ContactProfileEntry {
                     profile: Some(DashPayProfile {
@@ -1920,8 +1919,7 @@ mod tests {
             .identity_manager
             .managed_identity_mut(&owner)
             .expect("a managed")
-            .dashpay_contact_profiles_mut()
-            .insert(
+            .restore_dashpay_contact_profile(
                 contact,
                 ContactProfileEntry {
                     profile: Some(DashPayProfile {

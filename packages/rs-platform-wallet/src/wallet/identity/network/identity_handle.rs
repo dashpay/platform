@@ -813,6 +813,10 @@ pub struct IdentityWallet<B: TransactionBroadcaster + ?Sized = SpvBroadcaster> {
     /// Serializes DPNS marketplace mutations and sync reconciliation for
     /// this wallet. Every cloned handle shares the same gate.
     pub(crate) dpns_operation_gate: Arc<super::dpns_marketplace::DpnsOperationGate>,
+    /// Runs one contact-profile sweep at a time for this wallet, so an
+    /// earlier sweep's answers never land after a later sweep's. Every cloned
+    /// handle shares it.
+    pub(crate) contact_profile_sync_turn: Arc<tokio::sync::Mutex<()>>,
     /// Bounded ownership-scan cursors, one per wallet identity. This is a
     /// short-lived in-memory optimization; durable marketplace rows remain
     /// the source rendered after process restart.
@@ -851,6 +855,7 @@ impl<B: TransactionBroadcaster + ?Sized> Clone for IdentityWallet<B> {
             sdk_writer: Arc::clone(&self.sdk_writer),
             document_erase_gate: Arc::clone(&self.document_erase_gate),
             dpns_operation_gate: Arc::clone(&self.dpns_operation_gate),
+            contact_profile_sync_turn: Arc::clone(&self.contact_profile_sync_turn),
             dpns_sync_progress: Arc::clone(&self.dpns_sync_progress),
             #[cfg(feature = "shielded")]
             contact_shielded_addresses: self.contact_shielded_addresses.clone(),

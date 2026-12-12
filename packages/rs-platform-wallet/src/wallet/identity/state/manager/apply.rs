@@ -67,9 +67,11 @@ impl IdentityManager {
             existing
                 .dashpay_payments_mut()
                 .extend(entry.dashpay_payments);
-            existing
-                .dashpay_contact_profiles_mut()
-                .extend(entry.contact_profiles);
+            // Each persisted contact profile replaces the cached one together
+            // with its proof-height watermark.
+            for (contact_id, persisted) in entry.contact_profiles {
+                existing.restore_dashpay_contact_profile(contact_id, persisted);
+            }
             // Ignored senders: union (un-ignore is carried by an explicit
             // `ContactChangeSet::unignored` removal, applied separately).
             for sender in entry.ignored_senders {
@@ -117,7 +119,9 @@ impl IdentityManager {
                 managed.contested_dpns_names = entry.contested_dpns_names;
                 *managed.dashpay_profile_mut() = entry.dashpay_profile;
                 *managed.dashpay_payments_mut() = entry.dashpay_payments;
-                *managed.dashpay_contact_profiles_mut() = entry.contact_profiles;
+                for (contact_id, persisted) in entry.contact_profiles {
+                    managed.restore_dashpay_contact_profile(contact_id, persisted);
+                }
                 // Fresh-constructed identity: the ignored set starts empty,
                 // so per-element apply reproduces the wholesale assign.
                 for sender in entry.ignored_senders {
@@ -149,7 +153,9 @@ impl IdentityManager {
                 managed.contested_dpns_names = entry.contested_dpns_names;
                 *managed.dashpay_profile_mut() = entry.dashpay_profile;
                 *managed.dashpay_payments_mut() = entry.dashpay_payments;
-                *managed.dashpay_contact_profiles_mut() = entry.contact_profiles;
+                for (contact_id, persisted) in entry.contact_profiles {
+                    managed.restore_dashpay_contact_profile(contact_id, persisted);
+                }
                 // Fresh-constructed identity: the ignored set starts empty,
                 // so per-element apply reproduces the wholesale assign.
                 for sender in entry.ignored_senders {
@@ -251,5 +257,107 @@ mod tests {
             .expect("identity must exist")
             .contested_dpns_names
             .is_empty());
+    }
+
+    /// A persisted entry that replaces a cached contact profile drops that
+    /// contact's proof-height watermark and keeps the others'.
+    #[test]
+    fn should_drop_the_proof_height_of_a_contact_profile_replaced_from_persistence() {
+        use crate::wallet::identity::{ContactProfileEntry, DashPayProfile};
+
+        let id = Identifier::from([0x53; 32]);
+        let replaced = Identifier::from([0x54; 32]);
+        let kept = Identifier::from([0x55; 32]);
+        let mut manager = IdentityManager::default();
+        manager.apply_identity_entry(entry(id, &[]));
+        let (cache, heights, _) = manager
+            .locate_mut(&id)
+            .expect("identity must exist")
+            .dashpay_contact_profile_sync_mut();
+        cache.insert(
+            replaced,
+            ContactProfileEntry {
+                profile: Some(DashPayProfile {
+                    display_name: Some("Bobby".to_string()),
+                    ..DashPayProfile::default()
+                }),
+                checked_at_ms: 5,
+            },
+        );
+        heights.insert(replaced, 10);
+        heights.insert(kept, 11);
+
+        let mut persisted = entry(id, &[]);
+        persisted.contact_profiles.insert(
+            replaced,
+            ContactProfileEntry {
+                profile: Some(DashPayProfile::default()),
+                checked_at_ms: 1,
+            },
+        );
+        manager.apply_identity_entry(persisted);
+
+        let (cache, heights, _) = manager
+            .locate_mut(&id)
+            .expect("identity must exist")
+            .dashpay_contact_profile_sync_mut();
+        assert_eq!(
+            cache.get(&replaced).map(|e| e.checked_at_ms),
+            Some(1),
+            "a changed profile comes with its own check time"
+        );
+        assert_eq!(heights.get(&replaced), None);
+        assert_eq!(heights.get(&kept), Some(&11));
+    }
+
+    /// A persisted entry that carries the cached contact profile unchanged
+    /// keeps that contact's proof-height watermark, so a lower proof cannot
+    /// revert the profile afterwards, and its later check time, so the
+    /// contact is not due again early.
+    #[test]
+    fn should_keep_the_proof_height_of_a_contact_profile_replayed_unchanged() {
+        use crate::wallet::identity::{ContactProfileEntry, DashPayProfile};
+
+        let id = Identifier::from([0x56; 32]);
+        let contact = Identifier::from([0x57; 32]);
+        let cached = DashPayProfile {
+            display_name: Some("Bobby".to_string()),
+            ..DashPayProfile::default()
+        };
+        let mut manager = IdentityManager::default();
+        manager.apply_identity_entry(entry(id, &[]));
+        let (cache, heights, _) = manager
+            .locate_mut(&id)
+            .expect("identity must exist")
+            .dashpay_contact_profile_sync_mut();
+        cache.insert(
+            contact,
+            ContactProfileEntry {
+                profile: Some(cached.clone()),
+                checked_at_ms: 5,
+            },
+        );
+        heights.insert(contact, 10);
+
+        let mut persisted = entry(id, &[]);
+        persisted.contact_profiles.insert(
+            contact,
+            ContactProfileEntry {
+                profile: Some(cached.clone()),
+                checked_at_ms: 1,
+            },
+        );
+        manager.apply_identity_entry(persisted);
+
+        let (cache, heights, _) = manager
+            .locate_mut(&id)
+            .expect("identity must exist")
+            .dashpay_contact_profile_sync_mut();
+        assert_eq!(heights.get(&contact), Some(&10));
+        assert_eq!(
+            cache.get(&contact).and_then(|e| e.profile.clone()),
+            Some(cached)
+        );
+        assert_eq!(cache.get(&contact).map(|e| e.checked_at_ms), Some(5));
     }
 }

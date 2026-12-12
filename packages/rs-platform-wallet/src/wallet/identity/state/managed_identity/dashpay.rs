@@ -292,6 +292,18 @@ pub struct DashPayState {
     /// `sync_contact_profiles`; public-data only (never `contactInfo`-derived).
     pub contact_profiles: BTreeMap<Identifier, ContactProfileEntry>,
 
+    /// The block height of the proof each entry of `contact_profiles` was
+    /// taken from, so a proof from a node behind it is refused rather than
+    /// reverting a newer profile. In-memory only: a relaunch starts empty and
+    /// takes the first answer.
+    pub(crate) contact_profile_heights: BTreeMap<Identifier, u64>,
+
+    /// `contact_profiles` changed since the last store of it confirmed
+    /// durable. A failed or unconfirmed store leaves it set, and every sweep
+    /// stores a fresh snapshot until one is confirmed. In-memory only: a
+    /// relaunch loads what is persisted.
+    pub(crate) contact_profiles_unsettled: bool,
+
     /// Contacts handled by this process's historical-payment reconciliation.
     /// Only outgoing request changes clear the mark. Durable coverage decides
     /// whether to rewind; a process-local mark alone never certifies a scan.
