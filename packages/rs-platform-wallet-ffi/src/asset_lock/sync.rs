@@ -832,6 +832,25 @@ mod tests {
         unsafe { crate::error::platform_wallet_ffi_result_free(&mut invalid) };
     }
 
+    /// A host orders held-back results by the mirror's numeric value, so the
+    /// values must keep the wallet's order.
+    #[test]
+    fn should_keep_the_wallets_report_order_in_the_mirrors_values() {
+        use super::{AssetLockCatchUpReport, AssetLockCatchUpReportFFI as Mirror};
+        let ranked = [
+            AssetLockCatchUpReport::NotReported,
+            AssetLockCatchUpReport::AtOnce,
+            AssetLockCatchUpReport::AfterPass,
+            AssetLockCatchUpReport::AfterPassLast,
+        ];
+        assert!(ranked.windows(2).all(|pair| pair[0] < pair[1]));
+        let values: Vec<u32> = ranked
+            .iter()
+            .map(|report| Mirror::from(*report) as u32)
+            .collect();
+        assert!(values.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
     /// A lock that could not be re-broadcast after a restart must not read
     /// as an ordinary proof wait: the host leaves that one unreported.
     #[test]

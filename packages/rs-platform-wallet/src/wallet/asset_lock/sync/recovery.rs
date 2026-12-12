@@ -71,11 +71,149 @@ impl AssetLockCatchUpReport {
             // before dispatch); an earlier attempt may be on the network.
             PlatformWalletError::TransactionBroadcastUnconfirmed(..) => Self::AfterPassLast,
             // The ordinary end of a catch-up: the proof wait reached its
-            // deadline (SPV has not reached the funding block, the chain
-            // lock has not fired). Every other failure is left unreported
-            // too, as it was before this classification existed: reporting
-            // one is a decision to take for that failure, not by default.
-            _ => Self::NotReported,
+            // deadline (`FinalityTimeout`: SPV has not reached the funding
+            // block, the chain lock has not fired). Every other failure is
+            // left unreported too, as it was before this classification
+            // existed. They are listed, not matched by `_`, so that a new
+            // variant does not compile until its report class is chosen
+            // here.
+            PlatformWalletError::DocumentEraseBusy
+            | PlatformWalletError::WalletCreation(..)
+            | PlatformWalletError::PersisterLoad(..)
+            | PlatformWalletError::PersisterStore(..)
+            | PlatformWalletError::PersisterFlush(..)
+            | PlatformWalletError::PersisterRestore(..)
+            | PlatformWalletError::WalletNotFound(..)
+            | PlatformWalletError::AccountNotFound(..)
+            | PlatformWalletError::WalletRemovedBeforeSend(..)
+            | PlatformWalletError::PreparedPaymentAddressTaken(..)
+            | PlatformWalletError::WalletAlreadyExists(..)
+            | PlatformWalletError::IdentityAlreadyExists(..)
+            | PlatformWalletError::IdentityNotFound(..)
+            | PlatformWalletError::IdentityBalanceUnavailable(..)
+            | PlatformWalletError::NoPrimaryIdentity
+            | PlatformWalletError::InvalidIdentityData(..)
+            | PlatformWalletError::NoUsableSigningKey { .. }
+            | PlatformWalletError::InvitationNetworkMismatch { .. }
+            | PlatformWalletError::InvitationClaimedByThisWallet { .. }
+            | PlatformWalletError::InvitationAlreadyClaimed { .. }
+            | PlatformWalletError::InvitationKeysAlreadyRegistered { .. }
+            | PlatformWalletError::InvitationNotReady(..)
+            | PlatformWalletError::Persistence(..)
+            | PlatformWalletError::ContactRequestNotFound(..)
+            | PlatformWalletError::IdentityIndexNotSet(..)
+            | PlatformWalletError::IdentityDiscoveryIncomplete { .. }
+            | PlatformWalletError::DashpayReceivingAccountAlreadyExists { .. }
+            | PlatformWalletError::DashpayExternalAccountAlreadyExists { .. }
+            | PlatformWalletError::DashpayAccountBuild { .. }
+            | PlatformWalletError::AssetLockTransaction(..)
+            | PlatformWalletError::TransactionBroadcast(..)
+            | PlatformWalletError::StaleReservation
+            | PlatformWalletError::TransactionBuild(..)
+            | PlatformWalletError::InputMidBroadcast { .. }
+            | PlatformWalletError::MessageSigningAddressInvalid { .. }
+            | PlatformWalletError::MessageSigningMessageInvalid { .. }
+            | PlatformWalletError::MessageSigningKeyUnavailable { .. }
+            | PlatformWalletError::MessageSigningFailed { .. }
+            | PlatformWalletError::CoreInsufficientFunds { .. }
+            | PlatformWalletError::CorePooledInsufficientFunds { .. }
+            | PlatformWalletError::CoreFundsAwaitingFinality { .. }
+            | PlatformWalletError::NoSpendableInputs { .. }
+            | PlatformWalletError::AssetLockProofWait(..)
+            | PlatformWalletError::AssetLockNotTracked(..)
+            | PlatformWalletError::AssetLockAlreadyConsumed(..)
+            | PlatformWalletError::AssetLockFundingMismatch { .. }
+            | PlatformWalletError::AssetLockInsufficientFunds { .. }
+            | PlatformWalletError::AssetLockFeeAboveCeiling { .. }
+            | PlatformWalletError::AssetLockFundsAwaitingFinality { .. }
+            | PlatformWalletError::AssetLockRecipientMismatch { .. }
+            | PlatformWalletError::PaymentAlreadyDispatched { .. }
+            | PlatformWalletError::RefusedBeforeDispatch { .. }
+            | PlatformWalletError::Sdk(..)
+            | PlatformWalletError::IdentityLookupFailed { .. }
+            | PlatformWalletError::PrivateContactRequestNeedsPrivateReply(..)
+            | PlatformWalletError::PrivateContactRequestPending(..)
+            | PlatformWalletError::PublicContactRequestUnconfirmed(..)
+            | PlatformWalletError::PrivateContactStoreNotRead(..)
+            | PlatformWalletError::PrivateContactPaymentsNotRestored
+            | PlatformWalletError::PrivateContactRecoveryUnsupported
+            | PlatformWalletError::DpnsNameNotFound { .. }
+            | PlatformWalletError::DecisionProposalNotFound { .. }
+            | PlatformWalletError::ContractNotFound { .. }
+            | PlatformWalletError::DocumentNotFound { .. }
+            | PlatformWalletError::DocumentNotForSale { .. }
+            | PlatformWalletError::DocumentPriceChanged { .. }
+            | PlatformWalletError::InsufficientIdentityCredits { .. }
+            | PlatformWalletError::ContestedNameNotTradable { .. }
+            | PlatformWalletError::AddressNonceMismatch { .. }
+            | PlatformWalletError::AddressSync(..)
+            | PlatformWalletError::AddressOperation(..)
+            | PlatformWalletError::BalanceHistoryInconsistentHeights { .. }
+            | PlatformWalletError::InvalidParameter(..)
+            | PlatformWalletError::MasternodeListUnavailable
+            | PlatformWalletError::OnlyOutputAddressesFunded { .. }
+            | PlatformWalletError::OnlyDustInputs { .. }
+            | PlatformWalletError::ChangeBelowMinimumOutput { .. }
+            | PlatformWalletError::InputSumOverflow
+            | PlatformWalletError::WithdrawalAmountOutOfRange { .. }
+            | PlatformWalletError::AddressNotFound(..)
+            | PlatformWalletError::KeyDerivation(..)
+            | PlatformWalletError::WalletLocked
+            | PlatformWalletError::SeedMismatch { .. }
+            | PlatformWalletError::SeedBindingUnanswered { .. }
+            | PlatformWalletError::ContactSyncUnreachable { .. }
+            | PlatformWalletError::SpvAlreadyRunning
+            | PlatformWalletError::NoWalletsConfigured
+            | PlatformWalletError::SpvError(..)
+            | PlatformWalletError::QuorumNotVerified { .. }
+            | PlatformWalletError::SpvProcessRestartRequired(..)
+            | PlatformWalletError::TokenError(..)
+            | PlatformWalletError::TokenOperationFailed { .. }
+            | PlatformWalletError::FinalityTimeout(..)
+            | PlatformWalletError::AssetLockExpired(..)
+            | PlatformWalletError::AssetLockNotChainLocked { .. }
+            | PlatformWalletError::ShieldedNoUnspentNotes
+            | PlatformWalletError::ShieldedInsufficientBalance { .. }
+            | PlatformWalletError::ShieldedPlanChanged { .. }
+            | PlatformWalletError::ShieldedSpendTooManyNotes { .. }
+            | PlatformWalletError::ShieldedWithdrawalAmountOutOfRange { .. }
+            | PlatformWalletError::NetworkProtocolVersionUnsupported { .. }
+            | PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. }
+            | PlatformWalletError::IdentityFundingBelowMinimum { .. }
+            | PlatformWalletError::WalletRemovedBeforeKeysStored(..)
+            | PlatformWalletError::PlatformShieldCapacityExceeded { .. }
+            | PlatformWalletError::ShieldedBuildError(..)
+            | PlatformWalletError::ShieldedBroadcastFailed(..)
+            | PlatformWalletError::ShieldedBroadcastMaybeDelivered(..)
+            | PlatformWalletError::ShieldedBroadcastUnconfirmed { .. }
+            | PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. }
+            | PlatformWalletError::ShieldedIdentityDebitPending { .. }
+            | PlatformWalletError::ShieldedTipPending
+            | PlatformWalletError::ShieldedBalanceBusy
+            | PlatformWalletError::PlatformAddressStateBusy
+            | PlatformWalletError::ShieldedTipRecipientMismatch { .. }
+            | PlatformWalletError::ShieldedRecoveryCorrupted { .. }
+            | PlatformWalletError::ShieldedRecoveryKeysRequired { .. }
+            | PlatformWalletError::ShieldedSpendUnconfirmed { .. }
+            | PlatformWalletError::ShieldedSpendNotExecuted { .. }
+            | PlatformWalletError::MasternodeWithdrawalUnconfirmed { .. }
+            | PlatformWalletError::ShieldedSyncFailed(..)
+            | PlatformWalletError::ShutdownIncomplete(..)
+            | PlatformWalletError::ShieldedTreeUpdateFailed(..)
+            | PlatformWalletError::ShieldedStoreError(..)
+            | PlatformWalletError::ShieldedMerkleWitnessUnavailable(..)
+            | PlatformWalletError::ShieldedNoRecordedAnchor(..)
+            | PlatformWalletError::ShieldedKeyDerivation(..)
+            | PlatformWalletError::ShieldedNotBound
+            | PlatformWalletError::ShieldedTooManyNotes { .. }
+            | PlatformWalletError::ShieldedProtocolVersionMismatch { .. }
+            | PlatformWalletError::TokenShieldedPoolDisabled { .. }
+            | PlatformWalletError::TokenConfigurationUnavailable { .. }
+            | PlatformWalletError::TokenMintToPoolNotPermitted { .. }
+            | PlatformWalletError::TokenShieldedInsufficientBalance { .. }
+            | PlatformWalletError::TokenShieldedPoolSpendPending { .. }
+            | PlatformWalletError::ShieldedOperationInProgress
+            | PlatformWalletError::MasternodeVotingKeyNotInWallet { .. } => Self::NotReported,
         }
     }
 }
