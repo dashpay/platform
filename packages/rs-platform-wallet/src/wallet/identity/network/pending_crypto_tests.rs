@@ -1,15 +1,21 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use dash_sdk::SdkBuilder;
+use dpp::identity::{v0::IdentityV0, Identity};
+use dpp::prelude::Identifier;
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use key_wallet::Network;
+
 use super::IdentityWallet;
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
-use crate::events::{EventHandler, PlatformEventHandler};
+use crate::test_support::doubles::NoopEventHandler;
+use crate::util::lock_unpoisoned;
 use crate::wallet::persister::WalletPersister;
-use dpp::identity::{v0::IdentityV0, Identity};
-use dpp::prelude::Identifier;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use crate::PlatformWalletManager;
 
 #[derive(Default)]
 pub(super) struct CheckedPersistence {
@@ -24,9 +30,7 @@ impl PlatformWalletPersistence for CheckedPersistence {
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
         if !changeset.pending_contact_crypto_added.is_empty() {
-            self.check
-                .lock()
-                .unwrap()
+            lock_unpoisoned(&self.check)
                 .as_ref()
                 .expect("installed check")();
             self.writes.fetch_add(
@@ -36,17 +40,15 @@ impl PlatformWalletPersistence for CheckedPersistence {
         }
         Ok(())
     }
+
     fn flush(&self, _: [u8; 32]) -> Result<(), PersistenceError> {
         Ok(())
     }
+
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(ClientStartState::default())
     }
 }
-
-struct NoopEvents;
-impl EventHandler for NoopEvents {}
-impl PlatformEventHandler for NoopEvents {}
 
 pub(super) async fn fixture() -> (
     IdentityWallet<SpvBroadcaster>,
@@ -54,14 +56,14 @@ pub(super) async fn fixture() -> (
     Arc<CheckedPersistence>,
 ) {
     let backend = Arc::new(CheckedPersistence::default());
-    let manager = crate::PlatformWalletManager::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+    let manager = PlatformWalletManager::new(
+        Arc::new(SdkBuilder::new_mock().build().unwrap()),
         backend.clone(),
-        Arc::new(NoopEvents),
+        Arc::new(NoopEventHandler),
     );
     let wallet = manager
         .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
+            Network::Testnet,
             &[42; 64],
             WalletAccountCreationOptions::None,
             Some(0),
@@ -89,8 +91,7 @@ pub(super) async fn fixture() -> (
             .unwrap();
     }
     let wm = Arc::downgrade(&iw.wallet_manager);
-    *backend.check.lock().unwrap() = Some(Box::new(move || {
-        // Removal needs this same write guard before it can persist the delete.
+    *lock_unpoisoned(&backend.check) = Some(Box::new(move || {
         assert!(
             wm.upgrade().unwrap().try_write().is_err(),
             "identity removal must not overtake pending-crypto persistence"

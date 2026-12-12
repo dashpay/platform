@@ -7,6 +7,7 @@ use dashcore::Transaction;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
 use dpp::identity::state_transition::asset_lock_proof::validate_asset_lock_transaction_inputs::validate_asset_lock_transaction_inputs;
+use dpp::version::PlatformVersion;
 
 use crate::error::PlatformWalletError;
 
@@ -14,37 +15,30 @@ mod build;
 #[cfg(test)]
 mod funded_lock_tests;
 pub(crate) mod funding_account;
-mod operation;
-pub use operation::{
-    AssetLockOperationContext, AssetLockOperationRegistration, AssetLockOperationSnapshot,
-    AssetLockOperationState,
-};
 pub mod lock_notify_handler;
 pub mod manager;
+mod operation;
 pub mod orchestration;
 pub mod restored_record;
 pub(crate) mod sync;
+#[cfg(test)]
+pub(super) mod test_harness;
 pub mod tracked;
 
 pub use build::AssetLockBuiltObserver;
 pub use lock_notify_handler::LockNotifyHandler;
+pub use operation::{
+    AssetLockOperationContext, AssetLockOperationRegistration, AssetLockOperationSnapshot,
+    AssetLockOperationState,
+};
 pub use orchestration::AssetLockFunding;
 
-/// The asset-lock input cap this protocol version holds an instant proof to
+/// The asset-lock input cap this protocol version enforces
 /// (`max_asset_lock_transaction_inputs`, 100 since protocol version 11).
-/// Dash Core's relay policy refuses the same bound
-/// (`MAX_STANDARD_ASSET_LOCK_INPUTS`, `assetlocktx-too-many-inputs`), and
-/// peers drop such a lock silently, so every broadcasting build refuses it
-/// before anything reaches the wire. key-wallet's builder refuses it too
-/// (`TooManyInputs`, dashpay/rust-dashcore#1541), so the build-only
-/// `build_asset_lock_transaction*` cannot make such a lock either.
-/// Tighter than key-wallet's standard-transaction input limit.
-///
-/// The shielded pooled drain counts candidates against it before a
-/// transaction exists; a built transaction is judged by
-/// [`input_cap_violation`].
+/// Dash Core's relay policy (`MAX_STANDARD_ASSET_LOCK_INPUTS`) refuses the
+/// same bound.
 #[cfg(feature = "shielded")]
-pub(crate) fn max_asset_lock_inputs(version: &dpp::version::PlatformVersion) -> usize {
+pub(crate) fn max_asset_lock_inputs(version: &PlatformVersion) -> usize {
     usize::from(
         version
             .dpp
@@ -55,25 +49,11 @@ pub(crate) fn max_asset_lock_inputs(version: &dpp::version::PlatformVersion) -> 
     )
 }
 
-/// The refusal an asset-lock transaction over the input cap draws, or
-/// `None` when it fits.
-///
-/// The cap itself is judged by DPP's own input check for the transaction
-/// (`validate_asset_lock_transaction_inputs`), and its verdict is projected
-/// onto the wallet's error. The wallet owns no second definition of the
-/// bound. It asks that check rather than the transaction structure check:
-/// from protocol 15 the structure check no longer caps inputs, as a chain
-/// proof's transaction is not carried in the state transition, while Dash
-/// Core still refuses to relay a larger lock whichever proof would follow. A funded build asks before the lock is tracked or sent
-/// (`build.rs`), and a resume of a tracked `Built` / `Broadcast` row asks
-/// before any re-send (`sync/recovery.rs`): a row built by a version before
-/// the pre-broadcast check, or by the build-only API before key-wallet capped
-/// it, is otherwise re-sent on
-/// every resume, dropped silently by every peer, and never settles.
-/// `resumed` is which of the two asks: `true` for the resume.
+/// Refusal drawn by an asset-lock transaction exceeding DPP's input cap
+/// (`validate_asset_lock_transaction_inputs`), or `None` if it fits.
 pub(crate) fn input_cap_violation(
     transaction: &Transaction,
-    platform_version: &dpp::version::PlatformVersion,
+    platform_version: &PlatformVersion,
     resumed: bool,
 ) -> Option<PlatformWalletError> {
     let result = validate_asset_lock_transaction_inputs(transaction, platform_version);
@@ -93,11 +73,7 @@ pub(crate) fn input_cap_violation(
 mod tests {
     use super::*;
     use dpp::tests::fixtures::instant_asset_lock_proof_transaction_fixture_with_inputs;
-    use dpp::version::PlatformVersion;
 
-    /// Dash Core does not relay an asset lock over the input cap, whether or not Platform could
-    /// redeem it with a chain proof, so the wallet keeps refusing to send one at the latest
-    /// protocol version, where the cap holds only instant proofs.
     #[test]
     fn should_refuse_an_asset_lock_over_the_input_cap_at_the_latest_protocol_version() {
         let over_cap = instant_asset_lock_proof_transaction_fixture_with_inputs(None, None, 101);

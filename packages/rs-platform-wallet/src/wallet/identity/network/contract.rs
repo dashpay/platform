@@ -1,50 +1,5 @@
-//! Data contract create / update operations on `IdentityWallet`.
-//!
-//! These live on `IdentityWallet` (rather than in `rs-sdk-ffi`)
-//! because contract creation is a wallet-level operation: it spans
-//! an identity (the owner), needs the wallet's signer, and changes
-//! local state the persister tracks. Per `swift-sdk/CLAUDE.md`,
-//! "anything that spans identities / platform balances / core sync
-//! / tokens / DashPay / identity key derivation / identity
-//! registration belongs in the `platform-wallet` crate."
-//!
-//! Mirrors the identity-flow shape:
-//!   - Library function takes a `Signer<IdentityPublicKey>` reference
-//!     so the FFI's external `KeychainSigner` trampoline can route
-//!     signing back to Swift / Keychain without crossing seed bytes.
-//!   - Caller passes the contract content as JSON strings (the V1
-//!     serialization format struct is `pub(in crate::data_contract)`
-//!     in `rs-dpp`, so we round-trip through serde_json to construct
-//!     it via the public `DataContractInSerializationFormat::Deserialize`
-//!     entry point).
-//!   - Broadcast goes through
-//!     `dash_sdk::platform::transition::put_contract::PutContract::put_to_platform_and_wait_for_response`
-//!     on the platform-wallet runtime (8 MB worker stack) instead of
-//!     the rs-sdk-ffi runtime (mobile-tuned default stack). That's
-//!     what fixes the `EXC_BAD_ACCESS` in
-//!     `grovedb_query::proofs::encoding::Op::decode` we saw under
-//!     the rs-sdk-ffi path — classic stack-guard fingerprint, not
-//!     memory unsafety.
+//! Data contract create, update, and update-preview operations on `IdentityWallet`.
 
-use super::key_selection::WALLET_SIGNING_KEY_TYPES;
-use super::signing_key::{CONTRACT_CREATE_SIGNING_LEVELS, CONTRACT_UPDATE_SIGNING_LEVELS};
-use async_trait::async_trait;
-
-use dpp::address_funds::AddressWitness;
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::data_contract::config::v2::DataContractConfigGettersV2;
-use dpp::data_contract::full_validation_is_built_in;
-use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
-use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
-use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity, Purpose, SecurityLevel};
-use dpp::platform_value::BinaryData;
-use dpp::prelude::{DataContract, Identifier};
-use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
-use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
-use dpp::version::{PlatformVersion, TryFromPlatformVersioned, PLATFORM_VERSIONS};
-use dpp::ProtocolError;
 use std::collections::BTreeSet;
 
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
@@ -54,53 +9,31 @@ use dash_sdk::platform::transition::put_contract::{
     ensure_private_document_entries_fit, PutContract,
 };
 use dash_sdk::platform::Fetch;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::config::v2::DataContractConfigGettersV2;
+use dpp::data_contract::full_validation_is_built_in;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
+use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+use dpp::identity::signer::Signer;
+use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity, Purpose, SecurityLevel};
+use dpp::prelude::{DataContract, Identifier};
+use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
+use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
+use dpp::version::{PlatformVersion, TryFromPlatformVersioned, PLATFORM_VERSIONS};
+use dpp::ProtocolError;
 
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 
-use super::signing_key::{reports_key_unavailable, SigningAttempts};
+use super::key_selection::WALLET_SIGNING_KEY_TYPES;
+use super::signing_key::{
+    reports_key_unavailable, SigningAttempts, CONTRACT_CREATE_SIGNING_LEVELS,
+    CONTRACT_UPDATE_SIGNING_LEVELS,
+};
+use super::tx_pipeline::SignerRef;
 use super::*;
 
-/// Borrowed-signer adapter — same shape as the local `SignerRef`
-/// in `update.rs` / `dpns.rs` / `transfer.rs`. Lets the
-/// `Signer<IdentityPublicKey>` trait bound on the SDK's
-/// `PutContract` extension be satisfied with a `&S` instead of a
-/// `Box<S>` / `Arc<S>` per call.
-struct SignerRef<'a, S: ?Sized>(&'a S);
-
-impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignerRef")
-    }
-}
-
-#[async_trait]
-impl<'a, K, S> Signer<K> for SignerRef<'a, S>
-where
-    K: Send + Sync,
-    S: Signer<K> + ?Sized + Send + Sync,
-{
-    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.sign(key, data).await
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        self.0.sign_create_witness(key, data).await
-    }
-
-    fn can_sign_with(&self, key: &K) -> bool {
-        self.0.can_sign_with(key)
-    }
-}
-
-/// The key a data contract create or update (`transition`) of `identity` is
-/// signed with: an AUTHENTICATION key at one of `security_levels`
-/// ([`CONTRACT_CREATE_SIGNING_LEVELS`] or [`CONTRACT_UPDATE_SIGNING_LEVELS`])
-/// with no contract bounds that `signer` can sign with, in
-/// [`super::signing_key::contract_signing_key`]'s order.
 fn contract_signing_key(
     identity: &Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -120,10 +53,6 @@ fn contract_signing_key(
 }
 
 impl IdentityWallet {
-    /// [`contract_signing_key`] of `owner_identity_id` as this wallet holds it
-    /// now: each attempt of a write reads the identity again, so a key
-    /// disabled while the host was signing is not chosen for the next. The
-    /// wallet manager lock is released before `signer` is asked.
     async fn contract_signing_key_now(
         &self,
         owner_identity_id: &Identifier,
@@ -131,18 +60,7 @@ impl IdentityWallet {
         security_levels: &[SecurityLevel],
         transition: &str,
     ) -> Result<IdentityPublicKey, PlatformWalletError> {
-        let identity = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            info.identity_manager
-                .identity(owner_identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?
-        };
+        let identity = self.clone_identity(owner_identity_id).await?;
         contract_signing_key(
             &identity,
             signer,
@@ -152,23 +70,7 @@ impl IdentityWallet {
         )
     }
 
-    /// The protocol version to build a new contract at again, after dpp refused to build it
-    /// under full validation at `refused_at`, the SDK's version, as not supported.
-    ///
-    /// An SDK that has not heard from the network yet runs at the version it started with,
-    /// which can be one this build of dpp makes no full validation of a document type's
-    /// schema at (protocol versions 1 to 14, [`full_validation_is_built_in`]) on a network
-    /// that is past it. Only dpp knows whether a contract needs that check (one with no
-    /// document type does not), so it is asked first, by building the contract. Where it
-    /// refused, the first version it makes the check at is required of the network through
-    /// the SDK's protocol gate, which asks with a proved request and raises the SDK's version
-    /// from the answer. It refuses with `ProtocolVersionNotActive`: on a network that really
-    /// is below that version, and when the request fails, with its failure as the cause, so a
-    /// failed request is told apart from a contract that does not validate. Nothing is built
-    /// or signed then.
-    ///
-    /// An update needs none of this: it fetches the contract it updates, with a proof, before
-    /// it builds anything.
+    /// Ask the network's protocol version when DPP lacks built-in full schema validation at `refused_at`.
     async fn version_validating_a_new_contract(
         &self,
         refused_at: &PlatformVersion,
@@ -177,7 +79,6 @@ impl IdentityWallet {
             later.protocol_version > refused_at.protocol_version
                 && full_validation_is_built_in(later)
         }) else {
-            // No later version this build validates a contract at: the build refuses it again
             return Ok(self.sdk.version());
         };
         self.sdk
@@ -190,52 +91,11 @@ impl IdentityWallet {
         Ok(self.sdk.version())
     }
 
-    /// Create a new data contract owned by `owner_identity_id` and
-    /// broadcast it to Platform.
+    /// Create a new data contract owned by `owner_identity_id` from JSON sections and broadcast it.
     ///
-    /// The contract content arrives as JSON strings — every field
-    /// beyond `documents_schema_json` is optional and absent when
-    /// `None`. The function:
-    ///   1. Looks up `owner_identity_id` in the in-memory wallet
-    ///      manager and picks an AUTHENTICATION key of one of
-    ///      `WALLET_SIGNING_KEY_TYPES` at HIGH or stronger short of
-    ///      MASTER, the levels DPP accepts for a contract-create signature
-    ///      (HIGH preferred).
-    ///   2. Generates the deterministic contract id from
-    ///      `(owner_id, identity_nonce)`.
-    ///   3. Assembles a V1 serialization-format payload carrying
-    ///      every supplied field, deserializes it via the public
-    ///      `DataContractInSerializationFormat` enum entry point,
-    ///      and validates through `try_from_platform_versioned`.
-    ///   4. Broadcasts via
-    ///      `DataContract::put_to_platform_and_wait_for_response`
-    ///      on the platform-wallet runtime.
-    ///   5. Returns the confirmed `DataContract` from Platform.
-    ///
-    /// # JSON shapes
-    ///
-    /// - `documents_schema_json`: object keyed by document type
-    ///   name, each value a JSON Schema. Pass `"{}"` for token-
-    ///   only contracts.
-    /// - `tokens_schema_json`: object keyed by stringified slot
-    ///   index (`"0"`, `"1"`, …), each value a `TokenConfiguration`
-    ///   JSON. The Swift form's three-level `$formatVersion: "0"`
-    ///   tags (token / convention / localization) are required —
-    ///   the V1 struct's tagged enums fail to deserialize without
-    ///   them.
-    /// - `groups_schema_json`: object keyed by stringified group
-    ///   position, each value a `Group` JSON.
-    /// - `keywords_json`: JSON array of strings.
-    /// - `description`: plain (non-JSON) string.
-    /// - `config_json`: `DataContractConfig` JSON, or `None`. The
-    ///   function always tags the assembled config with the
-    ///   protocol-required `$formatVersion` (the running
-    ///   `PlatformVersion`'s `contract_versions.config
-    ///   .default_current_version`) — since protocol v12 the network
-    ///   rejects a V0 config, so a hardcoded "0" tag would fail. A
-    ///   flags-only or absent config deserializes into a valid V1
-    ///   because every `DataContractConfigV1` field has a serde
-    ///   default.
+    /// Tags `config` with the active protocol version's `default_current_version`, validates via
+    /// `DataContract::try_from_platform_versioned` (probing the network protocol version once if
+    /// legacy schema validation is not compiled in), and broadcasts via `PutContract`.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_data_contract_with_signer<S>(
         &self,
@@ -251,8 +111,6 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // 1. Owner identity + signing key from the wallet manager. A missing
-        //    key is refused here, before the contract is built.
         let signer = &SigningAttempts::new(signer);
         let first_key = self
             .contract_signing_key_now(
@@ -263,20 +121,6 @@ impl IdentityWallet {
             )
             .await?;
 
-        // Protocol-required config version. Since protocol v12 the
-        // network rejects a V0 `DataContractConfig` (it lacks
-        // `sized_integer_types`): the data-contract-create basic-
-        // structure validator enforces
-        // `config().version() >= contract_versions.config.min_version`,
-        // and that minimum is 1 for v12+. We therefore tag every
-        // config we build with the protocol's
-        // `default_current_version` (which equals `min_version` here)
-        // rather than a hardcoded "0".
-        //
-        // The contract is built at the SDK's version under full validation. Where dpp
-        // refuses that as not supported at a version it does not validate a document type's
-        // schema at, the network's version is required first and the contract is assembled
-        // and built again at it ([`Self::version_validating_a_new_contract`]), once.
         let mut platform_version = self.sdk.version();
         let mut asked_the_network = false;
         let data_contract = loop {
@@ -286,40 +130,22 @@ impl IdentityWallet {
                 .config
                 .default_current_version;
 
-            // 2. Build the V1 serialization format with a placeholder id.
-            //    The SDK's `DataContractCreateTransition::new_from_data_contract`
-            //    fetches the identity nonce itself and overwrites the
-            //    contract id with the canonical
-            //    `generate_data_contract_id_v0(owner, fetched_nonce)` —
-            //    so any id we set here is dropped on the floor. Earlier
-            //    revisions also pre-fetched the nonce via
-            //    `sdk.get_identity_nonce(.., bump = true, ..)` for an
-            //    in-place id computation, which double-bumped the network
-            //    nonce (the SDK's own put-path bumps it a second time)
-            //    and wasted one slot per call. Dropping the local fetch
-            //    keeps the broadcast on a single nonce increment.
-            let placeholder_id = Identifier::default();
-
+            // Placeholder id: PutContract fetches/bumps the nonce and overwrites the contract id.
             let mut format_value = serde_json::Map::new();
-            format_value.insert(
-                "$formatVersion".to_string(),
-                serde_json::Value::String("1".to_string()),
-            );
+            format_value.insert("$formatVersion".to_string(), "1".into());
             format_value.insert(
                 "id".to_string(),
-                serde_json::Value::String(bs58::encode(placeholder_id.to_buffer()).into_string()),
+                bs58::encode(Identifier::default().to_buffer())
+                    .into_string()
+                    .into(),
             );
             format_value.insert(
                 "ownerId".to_string(),
-                serde_json::Value::String(
-                    bs58::encode(owner_identity_id.to_buffer()).into_string(),
-                ),
+                bs58::encode(owner_identity_id.to_buffer())
+                    .into_string()
+                    .into(),
             );
-            format_value.insert(
-                "version".to_string(),
-                serde_json::Value::Number(serde_json::Number::from(INITIAL_DATA_CONTRACT_VERSION)),
-            );
-
+            format_value.insert("version".to_string(), INITIAL_DATA_CONTRACT_VERSION.into());
             format_value.insert(
                 "documentSchemas".to_string(),
                 parse_required_json("documents_schema_json", documents_schema_json)?,
@@ -334,25 +160,14 @@ impl IdentityWallet {
                 format_value.insert("keywords".to_string(), v);
             }
             if let Some(s) = description.filter(|s| !s.is_empty()) {
-                format_value.insert(
-                    "description".to_string(),
-                    serde_json::Value::String(s.to_string()),
-                );
+                format_value.insert("description".to_string(), s.into());
             }
-            // We always insert a `config` block (even when `config_json` is
-            // None) so the version tag is explicit rather than relying on
-            // the serialization format's `#[serde(default)]`; this keeps the
-            // emitted config aligned with the running protocol version. See
-            // `build_config_object` for the full assembly contract.
-            let config_obj = build_config_object(config_json, config_format_version)?;
-            format_value.insert("config".to_string(), serde_json::Value::Object(config_obj));
+            format_value.insert(
+                "config".to_string(),
+                serde_json::Value::Object(build_config_object(config_json, config_format_version)?),
+            );
 
-            // Round-trip through a string instead of `from_value` —
-            // serde's `#[serde(tag = "...")]` enum dispatch can drop /
-            // reorder fields through the `from_value` path and produce
-            // a misleading "missing field `$formatVersion`" error even
-            // when the field is present in the assembled `Map`. Going
-            // via `to_string` + `from_str` avoids that.
+            // Round-trip through JSON text so serde's tagged-enum dispatch preserves field order.
             let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(format_value))
                 .map_err(|e| {
                     PlatformWalletError::InvalidIdentityData(format!(
@@ -390,19 +205,8 @@ impl IdentityWallet {
             }
         };
 
-        // 3. Broadcast via `PutContract`. This runs on the
-        //    platform-wallet 8 MB-stack worker, so the proof-
-        //    verification recursion in GroveDB doesn't blow the
-        //    stack like it does on the rs-sdk-ffi runtime. The
-        //    SDK fetches+bumps the identity nonce internally and
-        //    overwrites the contract id with the canonical
-        //    `(owner, nonce)` derivation; the placeholder id we
-        //    set above is intentionally discarded.
-        //    A key the signer reports unavailable when asked to sign is
-        //    passed over and the next eligible key signs: nothing was sent
-        //    with the first.
         let data_contract = &data_contract;
-        let confirmed = signer
+        signer
             .sign_with_a_usable_key_after(
                 first_key,
                 || {
@@ -431,72 +235,14 @@ impl IdentityWallet {
                         })
                 },
             )
-            .await?;
-
-        Ok(confirmed)
+            .await
     }
 
-    /// Update an existing data contract owned by `owner_identity_id`
-    /// and broadcast the change to Platform.
+    /// Update an existing data contract owned by `owner_identity_id` by additively merging the
+    /// supplied JSON sections onto the live on-chain contract and broadcasting the update.
     ///
-    /// Mirrors `create_data_contract_with_signer` but targets an
-    /// already-registered contract. Unlike create, the caller-supplied
-    /// JSON sections are *merged onto the fetched on-chain contract*
-    /// rather than used to build the payload from scratch. A
-    /// `DataContractUpdateTransition` broadcasts a complete contract
-    /// definition (not a diff), so anything the caller omits would
-    /// otherwise be reset to serde defaults — wiping live keywords /
-    /// description / config and, worse, dropping document-type / token /
-    /// group entries (which DPP rejects as illegal removals). Seeding
-    /// from `existing` keeps every untouched section intact. The
-    /// function:
-    ///   1. Looks up `owner_identity_id` in the in-memory wallet
-    ///      manager and picks a CRITICAL AUTHENTICATION key of one of
-    ///      `WALLET_SIGNING_KEY_TYPES`, the only level DPP accepts for a
-    ///      contract-update signature.
-    ///   2. Fetches the *current* contract from Platform and validates
-    ///      that it is actually owned by `owner_identity_id` — this
-    ///      runs *before* any nonce fetch/bump so a bad (owner,
-    ///      contract) pair fails as a local validation error instead of
-    ///      consuming nonce state. The bumped version is
-    ///      `existing.version() + 1` (DPP rejects an update that doesn't
-    ///      strictly increment the version), so the caller doesn't have
-    ///      to track local version state.
-    ///   3. Serializes `existing` into its canonical
-    ///      `DataContractInSerializationFormat` JSON (already a valid V1
-    ///      on-chain contract, so the config version is preserved with
-    ///      no manual tagging), then overlays the caller's sections:
-    ///      `documentSchemas` / `tokens` / `groups` are merged key-by-
-    ///      key (add or replace an entry; never drop an existing one),
-    ///      and `keywords` / `description` / `config` are overridden
-    ///      only when the caller supplies them. The id + owner stay as
-    ///      `existing`'s and the version is the bumped value. The merged
-    ///      Value is deserialized via the public
-    ///      `DataContractInSerializationFormat` enum entry point and
-    ///      validated through `try_from_platform_versioned`.
-    ///   4. Fetches + bumps the identity-contract nonce, builds a
-    ///      `DataContractUpdateTransition`, signs it via the external
-    ///      signer, broadcasts, and waits for the confirmed contract.
-    ///
-    /// `expected_current_version` binds the update to the contract a
-    /// caller reviewed (see `preview_data_contract_update`): when it is
-    /// `Some` and the contract Platform now holds is at another version,
-    /// the update is refused before any nonce is read, and the caller
-    /// should review again. `None` updates whatever version is live.
-    ///
-    /// A broadcast that may have reached Platform but whose result could
-    /// not be confirmed comes back as the SDK's
-    /// `StateTransitionResultUnconfirmed`: the update may have executed.
-    ///
-    /// # JSON shapes
-    ///
-    /// Identical to `create_data_contract_with_signer`, but every
-    /// section is *additive / overlay*: an empty `documents_schema_json`
-    /// (`"{}"`) or a `None` for an optional section preserves whatever
-    /// is already on-chain rather than clearing it. Because the payload
-    /// is seeded from the fetched V1 contract, the config keeps its
-    /// on-chain `$formatVersion` automatically; a caller-supplied
-    /// `config_json` is only used to override it.
+    /// If `expected_current_version` is `Some`, refuses before reading a nonce when the live
+    /// contract version differs.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_data_contract_with_signer<S>(
         &self,
@@ -514,9 +260,6 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // 1. Owner identity + signing key from the wallet manager. Contract
-        //    update requires the same key as create. A missing key is refused
-        //    here, before the contract is fetched.
         let signer = &SigningAttempts::new(signer);
         let first_key = self
             .contract_signing_key_now(
@@ -527,12 +270,6 @@ impl IdentityWallet {
             )
             .await?;
 
-        // 2 + 3. Fetch the live contract and build the contract the
-        //    update puts in its place. `preview_data_contract_update`
-        //    builds it the same way, so what a preview reports is what
-        //    this broadcasts.
-        //    A contract that changed since the caller's review is refused
-        //    there, before the draft is built and before any nonce is read.
         let ContractUpdateDraft { updated, .. } = self
             .draft_data_contract_update(
                 owner_identity_id,
@@ -548,24 +285,12 @@ impl IdentityWallet {
             .await?;
         let platform_version = self.sdk.version();
 
-        // 4. Build + broadcast the update transition. There's no
-        //    `UpdateContract` SDK extension mirroring `PutContract`,
-        //    so assemble the `DataContractUpdateTransition` directly:
-        //    fetch+bump the identity-contract nonce, sign via the
-        //    external signer, broadcast on the platform-wallet 8 MB
-        //    worker stack, and wait for the contract. The SDK's combined
-        //    broadcast and wait marks a wait that fails after the
-        //    transition may have been accepted as unconfirmed, and waits
-        //    for the affected state, as an update proof requires.
         let new_identity_contract_nonce = self
             .sdk
             .get_identity_contract_nonce(*owner_identity_id, *contract_id, true, None)
             .await
             .map_err(PlatformWalletError::Sdk)?;
 
-        // A key the signer reports unavailable when asked to sign is passed
-        // over and the next eligible key signs the same update, under the
-        // same nonce: nothing is sent until the transition is signed.
         let updated = &updated;
         let transition = signer
             .sign_with_a_usable_key_after(
@@ -579,10 +304,7 @@ impl IdentityWallet {
                     )
                 },
                 |signing_key| async move {
-                    let key_id = {
-                        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-                        signing_key.id()
-                    };
+                    let key_id = signing_key.id();
                     let partial_identity = PartialIdentity {
                         id: *owner_identity_id,
                         loaded_public_keys: [(key_id, signing_key)].into_iter().collect(),
@@ -603,9 +325,6 @@ impl IdentityWallet {
                     )
                     .await
                     .map_err(|e| {
-                        // The signer's key-unavailable report stays typed, so the
-                        // FFI boundary restores code 31; any other failure to build
-                        // the transition is stringified.
                         if reports_key_unavailable(&e) {
                             PlatformWalletError::Sdk(e.into())
                         } else {
@@ -623,28 +342,11 @@ impl IdentityWallet {
             .await
             .map_err(PlatformWalletError::Sdk)?;
 
-        // The proof-verified contract replaces the SDK's resolver entry, so
-        // a document of a type this update added can be built and verified
-        // on this SDK without another fetch.
         self.register_contract_for_proof_verification(&confirmed);
-
         Ok(confirmed)
     }
 
-    /// Report what `update_data_contract_with_signer` would change, called
-    /// with the same sections, without signing or broadcasting anything.
-    ///
-    /// Fetches the contract as Platform holds it, checks that
-    /// `owner_identity_id` owns it, merges the supplied sections onto it and
-    /// builds the updated contract exactly as the update does, then compares
-    /// the two. A section the update would refuse to build (JSON that does
-    /// not parse, a schema the contract parser rejects, a private document
-    /// type whose entries do not fit) is the same error here.
-    ///
-    /// The preview says what the update changes, not whether Platform accepts
-    /// it: the contract update rules are checked by the network when the
-    /// update is broadcast. It reads the contract once, so a contract that
-    /// changes between the preview and the update is updated as it is then.
+    /// Preview what `update_data_contract_with_signer` would change without signing or broadcasting.
     #[allow(clippy::too_many_arguments)]
     pub async fn preview_data_contract_update(
         &self,
@@ -670,9 +372,9 @@ impl IdentityWallet {
                 None,
             )
             .await?;
-        let platform_version = self.sdk.version();
-        let existing_format = contract_format_json(&draft.existing, "existing", platform_version)?;
-        let updated_format = contract_format_json(&draft.updated, "updated", platform_version)?;
+        let pv = self.sdk.version();
+        let existing_format = contract_format_json(&draft.existing, "existing", pv)?;
+        let updated_format = contract_format_json(&draft.updated, "updated", pv)?;
 
         let mut preview = DataContractUpdatePreview::between(
             draft.existing.version(),
@@ -689,15 +391,6 @@ impl IdentityWallet {
         Ok(preview)
     }
 
-    /// Fetch the contract `contract_id` as Platform holds it and build the
-    /// contract an update with these sections puts in its place: the shared
-    /// first half of `update_data_contract_with_signer` and
-    /// `preview_data_contract_update`. Reads Platform, writes nothing and
-    /// consumes no nonce.
-    ///
-    /// With `expected_current_version`, a contract Platform now holds at
-    /// another version is refused right after the ownership check, before
-    /// the sections are merged, so a build error cannot hide the mismatch.
     #[allow(clippy::too_many_arguments)]
     async fn draft_data_contract_update(
         &self,
@@ -711,12 +404,6 @@ impl IdentityWallet {
         config_json: Option<&str>,
         expected_current_version: Option<u32>,
     ) -> Result<ContractUpdateDraft, PlatformWalletError> {
-        // 2. Fetch the live contract. We seed the update payload from
-        //    it (so omitted sections are preserved) and read its
-        //    current version to bump.
-        // A failed fetch (a timeout, a proof that does not verify) keeps the
-        // SDK's typed error; only a contract that is not there is reported
-        // as invalid input.
         let existing = DataContract::fetch(&self.sdk, *contract_id)
             .await
             .map_err(PlatformWalletError::Sdk)?
@@ -726,12 +413,6 @@ impl IdentityWallet {
                 ))
             })?;
 
-        // Reject an owner/contract mismatch *before* touching nonce
-        // state. If `contract_id` belongs to a different owner, the
-        // network would reject the transition anyway — but only after
-        // we'd fetched+bumped the identity-contract nonce for the
-        // supplied pair, turning a bad request into stateful nonce
-        // consumption. Fail it as a local validation error instead.
         if existing.owner_id() != *owner_identity_id {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
                 "Data contract {contract_id} is owned by {}, not {owner_identity_id}; \
@@ -756,16 +437,8 @@ impl IdentityWallet {
             )
         })?;
 
-        // 3. Build the updated serialization-format payload by merging
-        //    the caller's sections onto the fetched contract. `existing`
-        //    is already a valid V1 on-chain contract, so serializing it
-        //    to the canonical `DataContractInSerializationFormat` JSON
-        //    gives us a base that carries every live field (config keeps
-        //    its on-chain version, document/token/group sets are
-        //    complete). We then overlay only what the caller supplied.
         let platform_version = self.sdk.version();
         let base_value = contract_format_json(&existing, "existing", platform_version)?;
-
         let merged_value = merge_contract_update_payload(
             base_value,
             new_version,
@@ -777,9 +450,6 @@ impl IdentityWallet {
             parse_optional_json("config_json", config_json)?,
         )?;
 
-        // Round-trip through a string instead of `from_value` — see
-        // `create_data_contract_with_signer` for why the tagged-enum
-        // dispatch needs `to_string` + `from_str`.
         let serialized = serde_json::to_string_pretty(&merged_value).map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(
                 "Failed to serialize updated contract format: {e}"
@@ -801,9 +471,6 @@ impl IdentityWallet {
                     ))
                 })?;
 
-        // A private document type the update adds, or whose properties it changes, takes entries
-        // that must hold its largest payload, as `PutContract` checks on create; `existing` is the
-        // contract as Platform holds it, so an unchanged type is not checked again.
         ensure_private_document_entries_fit(&updated, Some(&existing))
             .map_err(PlatformWalletError::Sdk)?;
 
@@ -811,66 +478,41 @@ impl IdentityWallet {
     }
 }
 
-/// The contract Platform holds and the contract an update would put in its
-/// place, as `IdentityWallet::draft_data_contract_update` builds them.
 struct ContractUpdateDraft {
     existing: DataContract,
     updated: DataContract,
 }
 
-/// The entries of one keyed section of a contract (document types by name,
-/// tokens or groups by position) that an update adds or changes. An update
-/// never removes an entry: the sections it supplies are merged onto the
-/// contract Platform holds.
+/// Added and changed entries of one keyed contract section (updates never remove entries).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContractSectionChanges {
-    /// Keys the contract does not have yet.
     pub added: Vec<String>,
-    /// Keys the contract has, with a different definition.
     pub changed: Vec<String>,
 }
 
 impl ContractSectionChanges {
-    /// Whether the update leaves the section as it is.
     pub fn is_empty(&self) -> bool {
         self.added.is_empty() && self.changed.is_empty()
     }
 }
 
-/// What an update would change in a data contract, read against the contract
-/// as Platform holds it. Built by
-/// `IdentityWallet::preview_data_contract_update`.
+/// Summary of what a contract update would change against the live contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataContractUpdatePreview {
-    /// The version of the contract Platform holds.
     pub current_version: u32,
-    /// The version the update would give it.
     pub new_version: u32,
-    /// Document types, by name.
     pub document_types: ContractSectionChanges,
-    /// Tokens, by contract position.
     pub tokens: ContractSectionChanges,
-    /// Groups, by contract position.
     pub groups: ContractSectionChanges,
-    /// Whether the keywords would differ.
     pub keywords_changed: bool,
-    /// Whether the description would differ.
     pub description_changed: bool,
-    /// Whether the contract configuration would differ.
     pub config_changed: bool,
-    /// The members of the contract configuration that would differ (for
-    /// example `readonly` or `moderation`), sorted.
     pub config_changed_fields: Vec<String>,
-    /// Identities the configuration would newly name as moderators, base58,
-    /// sorted: the appointed set, or the interim set of an elected contract.
     pub moderators_added: Vec<String>,
-    /// Identities the configuration would no longer name as moderators.
     pub moderators_removed: Vec<String>,
 }
 
 impl DataContractUpdatePreview {
-    /// Whether the update would change anything besides the version, which
-    /// every update raises.
     pub fn has_changes(&self) -> bool {
         !self.document_types.is_empty()
             || !self.tokens.is_empty()
@@ -880,10 +522,6 @@ impl DataContractUpdatePreview {
             || self.config_changed
     }
 
-    /// Compare two contracts in their serialization-format JSON
-    /// (`contract_format_json`). Both sides are read in that one form, so a
-    /// section the update did not touch compares equal however the caller
-    /// wrote its JSON.
     fn between(
         current_version: u32,
         new_version: u32,
@@ -910,8 +548,6 @@ impl DataContractUpdatePreview {
     }
 }
 
-/// The members of two JSON objects whose values differ, sorted. A side that
-/// is absent or not an object counts as empty.
 fn object_member_changes(
     existing: Option<&serde_json::Value>,
     updated: Option<&serde_json::Value>,
@@ -931,20 +567,15 @@ fn object_member_changes(
         .collect()
 }
 
-/// The identities `contract`'s configuration names as moderators: the
-/// appointed set, or the interim set of an elected declaration. Empty when
-/// the contract has no moderation, or only its owner moderates.
 fn named_moderators(contract: &DataContract) -> BTreeSet<Identifier> {
     contract
         .config()
         .moderation()
-        .and_then(|moderation| moderation.moderators.identity_ids())
+        .and_then(|m| m.moderators.identity_ids())
         .cloned()
         .unwrap_or_default()
 }
 
-/// The identities `updated` names that `existing` does not, and the reverse,
-/// each base58 and sorted.
 fn moderator_changes(
     existing: &BTreeSet<Identifier>,
     updated: &BTreeSet<Identifier>,
@@ -962,29 +593,21 @@ fn moderator_changes(
     )
 }
 
-/// A document type definition with its `indices` listed by name, so a
-/// reordering of unchanged indexes does not count as a change. Platform
-/// reads indexes by name; a changed index, or a changed property order
-/// within one, still differs.
-fn with_indices_by_name(definition: &serde_json::Value) -> serde_json::Value {
+fn canonical_schema_json(definition: &serde_json::Value) -> String {
     let mut definition = definition.clone();
     if let Some(serde_json::Value::Array(indices)) = definition.get_mut("indices") {
         indices.sort_by(|a, b| {
-            let name = |index: &serde_json::Value| {
-                index
-                    .get("name")
+            let name = |idx: &serde_json::Value| {
+                idx.get("name")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_owned)
             };
             name(a).cmp(&name(b))
         });
     }
-    definition
+    definition.to_string()
 }
 
-/// The keys of the keyed section `section` that `updated` adds to, or
-/// defines differently from, `existing`. A section that is absent or not an
-/// object counts as empty. Keys are sorted, numeric positions by value.
 fn section_changes(
     existing: &serde_json::Value,
     updated: &serde_json::Value,
@@ -995,40 +618,30 @@ fn section_changes(
     let Some(updated_entries) = updated.get(section).and_then(serde_json::Value::as_object) else {
         return changes;
     };
-    // A document type is compared as text, member order included:
-    // `serde_json::Value` equality ignores the order of an object's members,
-    // but Platform stores and checks it (protocol version 15 refuses a
-    // reorder), so a reordered schema must show as a change.
-    let differs = |existing: &serde_json::Value, updated: &serde_json::Value| {
+    // Compare document schemas as serialized text so member reordering counts as a change.
+    let differs = |a: &serde_json::Value, b: &serde_json::Value| {
         if section == "documentSchemas" {
-            let existing_text = with_indices_by_name(existing).to_string();
-            let updated_text = with_indices_by_name(updated).to_string();
-            existing_text != updated_text
+            canonical_schema_json(a) != canonical_schema_json(b)
         } else {
-            existing != updated
+            a != b
         }
     };
     for (key, definition) in updated_entries {
         match existing_entries.and_then(|entries| entries.get(key)) {
             None => changes.added.push(key.clone()),
-            Some(existing_definition) if differs(existing_definition, definition) => {
-                changes.changed.push(key.clone())
-            }
+            Some(prev) if differs(prev, definition) => changes.changed.push(key.clone()),
             Some(_) => {}
         }
     }
-    let positions_then_names = |key: &String| match key.parse::<u64>() {
-        Ok(position) => (0, position, String::new()),
+    let sort_key = |key: &String| match key.parse::<u64>() {
+        Ok(pos) => (0, pos, String::new()),
         Err(_) => (1, 0, key.clone()),
     };
-    changes.added.sort_by_cached_key(positions_then_names);
-    changes.changed.sort_by_cached_key(positions_then_names);
+    changes.added.sort_by_cached_key(sort_key);
+    changes.changed.sort_by_cached_key(sort_key);
     changes
 }
 
-/// `contract` in its serialization-format JSON, the form the update merges
-/// the caller's sections onto.
-/// `which` names the contract in errors (`existing` or `updated`).
 fn contract_format_json(
     contract: &DataContract,
     which: &str,
@@ -1048,8 +661,6 @@ fn contract_format_json(
     })
 }
 
-/// Parse a required JSON `&str`. `field_name` only feeds the error
-/// message — it has no semantic effect.
 fn parse_required_json(
     field_name: &str,
     s: &str,
@@ -1059,10 +670,6 @@ fn parse_required_json(
     })
 }
 
-/// Parse an optional JSON `&str`. `None` / empty input yields
-/// `Ok(None)` so the caller can omit the field entirely from the
-/// assembled format Value (and let the V1 struct's serde defaults
-/// take over).
 fn parse_optional_json(
     field_name: &str,
     s: Option<&str>,
@@ -1075,28 +682,6 @@ fn parse_optional_json(
     })
 }
 
-/// Overlay the caller-supplied update sections onto `base` — the
-/// serialization-format JSON of the *fetched* on-chain contract.
-///
-/// `base` must be a JSON object (the serialized
-/// `DataContractInSerializationFormat`), already carrying the live
-/// `documentSchemas` / `tokens` / `groups` / `keywords` / `description`
-/// / `config`. The merge is deliberately *additive* so an update that
-/// only touches one section never resets the others to serde defaults:
-///
-/// - `version` is set to `new_version` (the bumped value).
-/// - `documents` / `tokens` / `groups`: each supplied map is merged
-///   key-by-key into the existing map — an entry is added or replaced,
-///   but existing keys the caller didn't mention are kept. (DPP rejects
-///   document-type / token / group *removals* on update, so dropping
-///   the untouched ones would fail the transition.)
-/// - `keywords` / `description` / `config`: overridden wholesale, but
-///   only when the caller actually supplied them. A supplied `config`
-///   that lacks the `$formatVersion` tag inherits the base contract's
-///   on-chain config version so the tagged-enum dispatch still resolves.
-///
-/// The id + owner stay as whatever `base` carries (the fetched
-/// contract's), so the caller cannot retarget the update.
 #[allow(clippy::too_many_arguments)]
 fn merge_contract_update_payload(
     mut base: serde_json::Value,
@@ -1114,11 +699,7 @@ fn merge_contract_update_payload(
         )
     })?;
 
-    obj.insert(
-        "version".to_string(),
-        serde_json::Value::Number(serde_json::Number::from(new_version)),
-    );
-
+    obj.insert("version".to_string(), new_version.into());
     merge_map_section(obj, "documentSchemas", documents)?;
     if let Some(v) = tokens {
         merge_map_section(obj, "tokens", canonical_position_keys("tokens", v)?)?;
@@ -1126,22 +707,13 @@ fn merge_contract_update_payload(
     if let Some(v) = groups {
         merge_map_section(obj, "groups", canonical_position_keys("groups", v)?)?;
     }
-
     if let Some(v) = keywords {
         obj.insert("keywords".to_string(), v);
     }
     if let Some(s) = description {
-        obj.insert(
-            "description".to_string(),
-            serde_json::Value::String(s.to_string()),
-        );
+        obj.insert("description".to_string(), s.into());
     }
     if let Some(mut v) = config {
-        // `DataContractConfig` is a `#[serde(tag = "$formatVersion")]`
-        // enum and the Swift form-builder sends a bare flags dict. When
-        // the caller omits the tag, inherit the base contract's
-        // on-chain config version so the tagged-enum dispatch resolves
-        // to the variant the network already accepts.
         if let Some(supplied) = v.as_object_mut() {
             if !supplied.contains_key("$formatVersion") {
                 if let Some(existing_tag) = obj
@@ -1155,20 +727,9 @@ fn merge_contract_update_payload(
         }
         obj.insert("config".to_string(), v);
     }
-
     Ok(base)
 }
 
-/// Re-key a caller-supplied tokens or groups map by its contract
-/// positions written in canonical decimal form, the form the fetched
-/// contract's section carries.
-///
-/// The contract parser reads a key as a `u16` position, so `"0"` and
-/// `"00"` would name the same token or group, and one of the two
-/// definitions would be dropped without a word. A key that is not a
-/// position, or two keys naming one position, is refused instead. A
-/// value that is not an object is left for `merge_map_section` to
-/// judge.
 fn canonical_position_keys(
     section: &str,
     supplied: serde_json::Value,
@@ -1193,11 +754,6 @@ fn canonical_position_keys(
     Ok(serde_json::Value::Object(canonical))
 }
 
-/// Merge a caller-supplied keyed map (`addition`, e.g. document
-/// schemas keyed by type name, or tokens keyed by stringified slot)
-/// into the same section already present in `base`. Adds or replaces
-/// each key; never drops an existing one. Inserts the section if the
-/// base didn't carry it. `addition` must be a JSON object.
 fn merge_map_section(
     base: &mut serde_json::Map<String, serde_json::Value>,
     section: &str,
@@ -1205,7 +761,6 @@ fn merge_map_section(
 ) -> Result<(), PlatformWalletError> {
     let addition = match addition {
         serde_json::Value::Object(map) => map,
-        // An empty / absent section is a no-op overlay (preserve base).
         serde_json::Value::Null => return Ok(()),
         _ => {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
@@ -1213,13 +768,8 @@ fn merge_map_section(
             )))
         }
     };
-
     match base.get_mut(section) {
-        Some(serde_json::Value::Object(existing)) => {
-            for (k, v) in addition {
-                existing.insert(k, v);
-            }
-        }
+        Some(serde_json::Value::Object(existing)) => existing.extend(addition),
         _ => {
             base.insert(section.to_string(), serde_json::Value::Object(addition));
         }
@@ -1227,34 +777,6 @@ fn merge_map_section(
     Ok(())
 }
 
-/// Assemble the `config` block for a data-contract serialization-format
-/// payload, tagged with the protocol-required `$formatVersion`.
-///
-/// `DataContractConfig` is itself a `#[serde(tag = "$formatVersion")]`
-/// enum; the Swift form-builder shape sends a bare flags dict (e.g.
-/// `{"canBeDeleted": true}`) or omits config entirely. We tag the dict
-/// with `config_format_version` so the tagged-enum dispatch picks a
-/// variant the network will accept — since protocol v12 the network
-/// rejects a V0 config, so the caller passes the running
-/// `PlatformVersion`'s `contract_versions.config.default_current_version`
-/// (1 on v12) rather than a hardcoded "0". `DataContractConfigV1` is
-/// `#[serde(rename_all = "camelCase", default)]`, so a flags-only (or
-/// empty) dict deserializes into a valid V1 — every field, including
-/// `sized_integer_types: true`, has a serde default.
-///
-/// The `$formatVersion` insert is an **unconditional overwrite**: any
-/// caller-supplied wire-level `$formatVersion` inside `config_json` is
-/// replaced. This is deliberate — the helper's contract is to always
-/// emit a network-acceptable version tag, no caller in this codebase
-/// sets the wire-level tag (the whole point of the helper is to abstract
-/// it), and honoring a caller-supplied "0" on v12+ would only earn a
-/// network rejection.
-///
-/// Inputs:
-///   - `None` / empty `config_json` -> empty map, then the version tag.
-///   - `Some(object)` -> that object's fields preserved, then the tag.
-///   - `Some(non-object)` (array / string / number) ->
-///     `PlatformWalletError::InvalidIdentityData`.
 fn build_config_object(
     config_json: Option<&str>,
     config_format_version: u16,
@@ -1270,30 +792,56 @@ fn build_config_object(
     };
     config_obj.insert(
         "$formatVersion".to_string(),
-        serde_json::Value::String(config_format_version.to_string()),
+        config_format_version.to_string().into(),
     );
     Ok(config_obj)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::signing_key::tests::{
+        assert_sent_once_with_the_next_key, available, wallet_and_signer_disabling_key_2,
+        wallet_with_signing_keys_on, MismatchedStoredKeys,
+    };
     use super::*;
+    use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
+    use crate::wallet::persister::NoPlatformPersistence;
+    use crate::PlatformWallet;
+    use dash_sdk::platform::types::epoch::EpochQuery;
+    use dash_sdk::platform::LimitQuery;
+    use dash_sdk::query_types::{
+        ExtendedEpochInfos, IdentityContractNonceFetcher, IdentityNonceFetcher,
+    };
+    use dash_sdk::SdkBuilder;
+    use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
+    use dpp::block::extended_epoch_info::ExtendedEpochInfo;
+    use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+    use dpp::data_contract::factory::DataContractFactory;
+    use dpp::data_contract::TokenConfiguration;
+    use dpp::platform_value::platform_value;
+    use dpp::version::LATEST_VERSION;
     use serde_json::json;
+    use std::sync::Arc;
 
-    /// A minimal serialized-V1-contract base value, shaped like the
-    /// output of `serde_json::to_value(&DataContractInSerializationFormat)`.
+    const NOTE_SCHEMA_JSON: &str = r#"{"note": {"type": "object", "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#;
+    const COMMENT_SCHEMA_JSON: &str = r#"{"comment": {"type": "object", "properties": {"text": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#;
+
+    fn latest_config_version() -> u16 {
+        PlatformVersion::latest()
+            .dpp
+            .contract_versions
+            .config
+            .default_current_version
+    }
+
     fn base_contract() -> serde_json::Value {
         json!({
             "$formatVersion": "1",
             "id": "11111111111111111111111111111111",
             "ownerId": "22222222222222222222222222222222",
             "version": 1,
-            "documentSchemas": {
-                "note": { "type": "object" }
-            },
-            "tokens": {
-                "0": { "conventions": {} }
-            },
+            "documentSchemas": { "note": { "type": "object" } },
+            "tokens": { "0": { "conventions": {} } },
             "groups": {},
             "keywords": ["alpha", "beta"],
             "description": "original description",
@@ -1301,195 +849,6 @@ mod tests {
         })
     }
 
-    #[test]
-    fn merge_preserves_omitted_sections_and_adds_supplied_document() {
-        // Caller adds one new document type and supplies nothing else.
-        let merged = merge_contract_update_payload(
-            base_contract(),
-            2,
-            json!({ "comment": { "type": "object" } }),
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("merge");
-
-        // Version bumped.
-        assert_eq!(merged["version"], json!(2));
-
-        // New document type added; existing one preserved (not dropped).
-        let docs = merged["documentSchemas"].as_object().unwrap();
-        assert!(docs.contains_key("note"), "existing doc type preserved");
-        assert!(docs.contains_key("comment"), "new doc type added");
-        assert_eq!(docs.len(), 2);
-
-        // Omitted sections kept verbatim from the fetched contract.
-        assert_eq!(merged["keywords"], json!(["alpha", "beta"]));
-        assert_eq!(merged["description"], json!("original description"));
-        assert_eq!(merged["tokens"], json!({ "0": { "conventions": {} } }));
-        assert_eq!(
-            merged["config"],
-            json!({ "$formatVersion": "1", "canBeDeleted": false })
-        );
-
-        // Id + owner unchanged.
-        assert_eq!(merged["id"], json!("11111111111111111111111111111111"));
-        assert_eq!(merged["ownerId"], json!("22222222222222222222222222222222"));
-    }
-
-    #[test]
-    fn merge_replaces_existing_document_entry_by_key() {
-        let merged = merge_contract_update_payload(
-            base_contract(),
-            2,
-            json!({ "note": { "type": "object", "revised": true } }),
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("merge");
-
-        let docs = merged["documentSchemas"].as_object().unwrap();
-        assert_eq!(docs.len(), 1, "no extra key added");
-        assert_eq!(docs["note"], json!({ "type": "object", "revised": true }));
-    }
-
-    #[test]
-    fn merge_empty_documents_is_a_noop_overlay() {
-        // Token-only update path passes "{}" for documents.
-        let merged = merge_contract_update_payload(
-            base_contract(),
-            2,
-            json!({}),
-            Some(json!({ "1": { "conventions": {} } })),
-            None,
-            None,
-            None,
-            None,
-        )
-        .expect("merge");
-
-        // Existing document type still present.
-        assert!(merged["documentSchemas"]
-            .as_object()
-            .unwrap()
-            .contains_key("note"));
-        // New token slot merged alongside the existing one.
-        let tokens = merged["tokens"].as_object().unwrap();
-        assert!(tokens.contains_key("0"), "existing token slot preserved");
-        assert!(tokens.contains_key("1"), "new token slot added");
-    }
-
-    #[test]
-    fn merge_overrides_keywords_description_and_config_only_when_supplied() {
-        let merged = merge_contract_update_payload(
-            base_contract(),
-            2,
-            json!({}),
-            None,
-            None,
-            Some(json!(["gamma"])),
-            Some("new description"),
-            // Caller supplies a config without the format tag — should
-            // inherit the base contract's on-chain version.
-            Some(json!({ "canBeDeleted": true })),
-        )
-        .expect("merge");
-
-        assert_eq!(merged["keywords"], json!(["gamma"]));
-        assert_eq!(merged["description"], json!("new description"));
-        assert_eq!(merged["config"]["$formatVersion"], json!("1"));
-        assert_eq!(merged["config"]["canBeDeleted"], json!(true));
-    }
-
-    #[test]
-    fn should_report_added_and_changed_entries_of_each_section() {
-        let existing = base_contract();
-        let updated = merge_contract_update_payload(
-            existing.clone(),
-            2,
-            json!({
-                "note": { "type": "object", "revised": true },
-                "comment": { "type": "object" }
-            }),
-            Some(json!({ "0": { "conventions": {} }, "10": {}, "2": {} })),
-            Some(json!({ "0": { "requiredPower": 1 } })),
-            None,
-            None,
-            None,
-        )
-        .expect("merge");
-
-        let preview = DataContractUpdatePreview::between(1, 2, &existing, &updated);
-
-        assert_eq!(preview.current_version, 1);
-        assert_eq!(preview.new_version, 2);
-        assert_eq!(preview.document_types.added, vec!["comment"]);
-        assert_eq!(preview.document_types.changed, vec!["note"]);
-        // Token 0 was sent again as it is, so it is not a change; positions
-        // sort by value, not as text.
-        assert_eq!(preview.tokens.added, vec!["2", "10"]);
-        assert!(preview.tokens.changed.is_empty());
-        assert_eq!(preview.groups.added, vec!["0"]);
-        assert!(!preview.keywords_changed);
-        assert!(!preview.description_changed);
-        assert!(!preview.config_changed);
-        assert!(preview.has_changes());
-    }
-
-    #[test]
-    fn should_report_changed_keywords_description_and_config() {
-        let existing = base_contract();
-        let updated = merge_contract_update_payload(
-            existing.clone(),
-            2,
-            json!({}),
-            None,
-            None,
-            Some(json!(["gamma"])),
-            Some("new description"),
-            Some(json!({ "canBeDeleted": true })),
-        )
-        .expect("merge");
-
-        let preview = DataContractUpdatePreview::between(1, 2, &existing, &updated);
-
-        assert!(preview.document_types.is_empty());
-        assert!(preview.tokens.is_empty());
-        assert!(preview.groups.is_empty());
-        assert!(preview.keywords_changed);
-        assert!(preview.description_changed);
-        assert!(preview.config_changed);
-        assert!(preview.has_changes());
-    }
-
-    #[test]
-    fn should_report_no_changes_when_every_section_is_sent_as_it_is() {
-        let existing = base_contract();
-        let updated = merge_contract_update_payload(
-            existing.clone(),
-            2,
-            json!({ "note": { "type": "object" } }),
-            Some(json!({ "0": { "conventions": {} } })),
-            None,
-            Some(json!(["alpha", "beta"])),
-            Some("original description"),
-            Some(json!({ "canBeDeleted": false })),
-        )
-        .expect("merge");
-
-        let preview = DataContractUpdatePreview::between(1, 2, &existing, &updated);
-
-        assert_eq!(preview.new_version, 2);
-        assert!(!preview.has_changes(), "{preview:?}");
-    }
-
-    /// A contract with one document type, built as the update builds one,
-    /// from serialization-format JSON.
     fn build_contract(format: serde_json::Value) -> DataContract {
         let format: DataContractInSerializationFormat =
             serde_json::from_str(&format.to_string()).expect("format deserializes");
@@ -1503,76 +862,90 @@ mod tests {
         .expect("contract builds")
     }
 
-    /// The preview compares the built contracts, so it has to read a section
-    /// the update did not touch as unchanged after the merged payload went
-    /// through the contract parser and back.
-    #[test]
-    fn should_report_only_the_supplied_document_type_after_the_contract_is_rebuilt() {
-        let platform_version = PlatformVersion::latest();
-        let note = json!({
-            "type": "object",
-            "properties": {
-                "message": { "type": "string", "position": 0, "maxLength": 63 }
-            },
-            "additionalProperties": false
-        });
-        let id = bs58::encode(Identifier::default().to_buffer()).into_string();
-        let existing = build_contract(json!({
-            "$formatVersion": "1",
-            "id": id,
-            "ownerId": id,
-            "version": INITIAL_DATA_CONTRACT_VERSION,
-            "documentSchemas": { "note": note },
-            "keywords": ["alpha"],
-            "description": "original description",
-            "config": { "$formatVersion": latest_config_version().to_string() }
-        }));
-        let existing_format =
-            contract_format_json(&existing, "existing", platform_version).expect("format");
-
-        let rebuild = |documents: serde_json::Value| {
-            let merged = merge_contract_update_payload(
-                existing_format.clone(),
-                existing.version() + 1,
-                documents,
-                None,
-                None,
-                None,
+    fn registered_contract_for(owner: Identifier) -> DataContract {
+        DataContractFactory::new(PlatformVersion::latest().protocol_version)
+            .unwrap()
+            .create_with_value_config(
+                owner,
+                1,
+                platform_value!({
+                    "note": {
+                        "type": "object",
+                        "properties": { "message": { "type": "string", "maxLength": 63, "position": 0 } },
+                        "additionalProperties": false
+                    }
+                }),
                 None,
                 None,
             )
-            .expect("merge");
-            let updated = build_contract(merged);
-            let updated_format =
-                contract_format_json(&updated, "updated", platform_version).expect("format");
-            DataContractUpdatePreview::between(
-                existing.version(),
-                updated.version(),
-                &existing_format,
-                &updated_format,
-            )
-        };
+            .unwrap()
+            .data_contract_owned()
+    }
 
-        let untouched = rebuild(json!({}));
-        assert!(!untouched.has_changes(), "{untouched:?}");
-        assert_eq!(untouched.new_version, untouched.current_version + 1);
+    fn mock_latest_sdk() -> dash_sdk::Sdk {
+        SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap()
+    }
 
-        let comment = json!({
-            "type": "object",
-            "properties": {
-                "text": { "type": "string", "position": 0, "maxLength": 63 }
-            },
-            "additionalProperties": false
-        });
-        let added = rebuild(json!({ "comment": comment }));
-        assert_eq!(added.document_types.added, vec!["comment"]);
-        assert!(added.document_types.changed.is_empty(), "{added:?}");
-        assert!(!added.keywords_changed && !added.description_changed && !added.config_changed);
+    async fn wallet_answering_only_the_fetch_of(contract: &DataContract) -> Arc<PlatformWallet> {
+        let mut sdk = mock_latest_sdk();
+        sdk.mock()
+            .expect_fetch(contract.id(), Some(contract.clone()))
+            .await
+            .unwrap();
+        wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
     }
 
     #[test]
-    fn should_merge_token_and_group_positions_in_canonical_form() {
+    fn should_merge_contract_update_payloads_additively_with_canonical_keys() {
+        // Add doc type, preserve omitted sections
         let merged = merge_contract_update_payload(
+            base_contract(),
+            2,
+            json!({ "comment": { "type": "object" } }),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("merge");
+        assert_eq!(merged["version"], json!(2));
+        let docs = merged["documentSchemas"].as_object().unwrap();
+        assert_eq!(docs.len(), 2);
+        assert!(docs.contains_key("note") && docs.contains_key("comment"));
+        assert_eq!(merged["keywords"], json!(["alpha", "beta"]));
+        assert_eq!(merged["description"], json!("original description"));
+        assert_eq!(merged["tokens"], json!({ "0": { "conventions": {} } }));
+        assert_eq!(
+            merged["config"],
+            json!({ "$formatVersion": "1", "canBeDeleted": false })
+        );
+        assert_eq!(merged["id"], json!("11111111111111111111111111111111"));
+        assert_eq!(merged["ownerId"], json!("22222222222222222222222222222222"));
+
+        // Replace existing doc type by key
+        let replaced = merge_contract_update_payload(
+            base_contract(),
+            2,
+            json!({ "note": { "type": "object", "revised": true } }),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("merge");
+        assert_eq!(replaced["documentSchemas"].as_object().unwrap().len(), 1);
+        assert_eq!(
+            replaced["documentSchemas"]["note"],
+            json!({ "type": "object", "revised": true })
+        );
+
+        // Empty documents is a no-op overlay; canonicalizes token/group positions
+        let canonical = merge_contract_update_payload(
             base_contract(),
             2,
             json!({}),
@@ -1583,15 +956,32 @@ mod tests {
             None,
         )
         .expect("merge");
+        assert!(canonical["documentSchemas"]
+            .as_object()
+            .unwrap()
+            .contains_key("note"));
+        let tokens = canonical["tokens"].as_object().unwrap();
+        assert!(tokens.contains_key("0") && tokens.contains_key("1") && !tokens.contains_key("01"));
+        assert!(canonical["groups"].as_object().unwrap().contains_key("2"));
 
-        let tokens = merged["tokens"].as_object().unwrap();
-        assert!(tokens.contains_key("0") && tokens.contains_key("1"));
-        assert!(!tokens.contains_key("01"));
-        assert!(merged["groups"].as_object().unwrap().contains_key("2"));
-    }
+        // Override keywords, description, config (inheriting $formatVersion)
+        let overridden = merge_contract_update_payload(
+            base_contract(),
+            2,
+            json!({}),
+            None,
+            None,
+            Some(json!(["gamma"])),
+            Some("new description"),
+            Some(json!({ "canBeDeleted": true })),
+        )
+        .expect("merge");
+        assert_eq!(overridden["keywords"], json!(["gamma"]));
+        assert_eq!(overridden["description"], json!("new description"));
+        assert_eq!(overridden["config"]["$formatVersion"], json!("1"));
+        assert_eq!(overridden["config"]["canBeDeleted"], json!(true));
 
-    #[test]
-    fn should_refuse_two_keys_naming_one_position() {
+        // Refuse duplicate and invalid positions
         for (tokens, groups) in [
             (Some(json!({ "0": {}, "00": {} })), None),
             (
@@ -1609,16 +999,9 @@ mod tests {
                 None,
                 None,
             )
-            .expect_err("a repeated position must be refused");
-            assert!(
-                err.to_string().contains("more than once"),
-                "unexpected error: {err}"
-            );
+            .expect_err("duplicate position");
+            assert!(err.to_string().contains("more than once"), "{err}");
         }
-    }
-
-    #[test]
-    fn should_refuse_a_key_that_is_not_a_position() {
         for key in ["group", "-1", "65536"] {
             let err = merge_contract_update_payload(
                 base_contract(),
@@ -1630,65 +1013,235 @@ mod tests {
                 None,
                 None,
             )
-            .expect_err("a key that is not a position must be refused");
+            .expect_err("bad position");
             assert!(
                 err.to_string().contains("is not a contract position"),
-                "unexpected error for {key}: {err}"
+                "{err}"
             );
         }
     }
 
-    /// A registered contract owned by `[1; 32]` with one document type,
-    /// `note`.
-    fn registered_contract() -> DataContract {
-        use dpp::data_contract::factory::DataContractFactory;
-        use dpp::platform_value::platform_value;
-        DataContractFactory::new(PlatformVersion::latest().protocol_version)
-            .unwrap()
-            .create_with_value_config(
-                Identifier::from([1; 32]),
-                1,
-                platform_value!({
-                    "note": { "type": "object",
-                    "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}},
-                    "additionalProperties": false }
-                }),
+    #[test]
+    fn should_diff_sections_indices_member_order_config_fields_and_moderators() {
+        let existing = base_contract();
+        let updated = merge_contract_update_payload(
+            existing.clone(),
+            2,
+            json!({ "note": { "type": "object", "revised": true }, "comment": { "type": "object" } }),
+            Some(json!({ "0": { "conventions": {} }, "10": {}, "2": {} })),
+            Some(json!({ "0": { "requiredPower": 1 } })),
+            None,
+            None,
+            None,
+        )
+        .expect("merge");
+        let p = DataContractUpdatePreview::between(1, 2, &existing, &updated);
+        assert_eq!((p.current_version, p.new_version), (1, 2));
+        assert_eq!(p.document_types.added, vec!["comment"]);
+        assert_eq!(p.document_types.changed, vec!["note"]);
+        assert_eq!(p.tokens.added, vec!["2", "10"]);
+        assert!(p.tokens.changed.is_empty());
+        assert_eq!(p.groups.added, vec!["0"]);
+        assert!(
+            !p.keywords_changed && !p.description_changed && !p.config_changed && p.has_changes()
+        );
+
+        // Keywords, description, config changed
+        let changed = merge_contract_update_payload(
+            existing.clone(),
+            2,
+            json!({}),
+            None,
+            None,
+            Some(json!(["gamma"])),
+            Some("new description"),
+            Some(json!({ "canBeDeleted": true })),
+        )
+        .expect("merge");
+        let p = DataContractUpdatePreview::between(1, 2, &existing, &changed);
+        assert!(p.document_types.is_empty() && p.tokens.is_empty() && p.groups.is_empty());
+        assert!(p.keywords_changed && p.description_changed && p.config_changed && p.has_changes());
+
+        // Identical sections -> no changes
+        let same = merge_contract_update_payload(
+            existing.clone(),
+            2,
+            json!({ "note": { "type": "object" } }),
+            Some(json!({ "0": { "conventions": {} } })),
+            None,
+            Some(json!(["alpha", "beta"])),
+            Some("original description"),
+            Some(json!({ "canBeDeleted": false })),
+        )
+        .expect("merge");
+        let p = DataContractUpdatePreview::between(1, 2, &existing, &same);
+        assert_eq!(p.new_version, 2);
+        assert!(!p.has_changes(), "{p:?}");
+
+        // Index reordering is ignored; index change is detected
+        let note = |indices: serde_json::Value| json!({ "note": { "type": "object", "properties": {}, "indices": indices } });
+        let by_a = json!({ "name": "byA", "properties": [{ "a": "asc" }] });
+        let by_b = json!({ "name": "byB", "properties": [{ "b": "asc" }] });
+        let idx_base = json!({ "documentSchemas": note(json!([by_a.clone(), by_b.clone()])) });
+        let idx_reordered = json!({ "documentSchemas": note(json!([by_b, by_a.clone()])) });
+        assert!(section_changes(&idx_base, &idx_reordered, "documentSchemas").is_empty());
+        let idx_changed = json!({ "documentSchemas": note(json!([by_a, { "name": "byB", "properties": [{ "b": "desc" }] }])) });
+        assert_eq!(
+            section_changes(&idx_base, &idx_changed, "documentSchemas").changed,
+            vec!["note"]
+        );
+
+        // Object member reordering counts as a change
+        let a: serde_json::Value = serde_json::from_str(
+            r#"{"documentSchemas":{"note":{"type":"object","properties":{"z":{"type":"string","position":0},"a":{"type":"string","position":1}}}}}"#,
+        ).unwrap();
+        let b: serde_json::Value = serde_json::from_str(
+            r#"{"documentSchemas":{"note":{"type":"object","properties":{"a":{"type":"string","position":1},"z":{"type":"string","position":0}}}}}"#,
+        ).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(
+            section_changes(&a, &b, "documentSchemas").changed,
+            vec!["note"]
+        );
+        assert!(section_changes(&a, &a.clone(), "documentSchemas").is_empty());
+
+        // Config member diff & moderator diff
+        let cfg_a =
+            json!({ "config": { "$formatVersion": "2", "readonly": false, "moderation": null } });
+        let cfg_b = json!({ "config": { "$formatVersion": "2", "readonly": false, "moderation": { "moderators": { "$type": "contractOwner" } } } });
+        let p = DataContractUpdatePreview::between(1, 2, &cfg_a, &cfg_b);
+        assert!(p.config_changed && p.config_changed_fields == vec!["moderation"]);
+
+        let (kept, revoked, granted) = (
+            Identifier::from([1; 32]),
+            Identifier::from([2; 32]),
+            Identifier::from([3; 32]),
+        );
+        let (added, removed) = moderator_changes(
+            &BTreeSet::from([kept, revoked]),
+            &BTreeSet::from([kept, granted]),
+        );
+        assert_eq!(added, vec![bs58::encode(granted.to_buffer()).into_string()]);
+        assert_eq!(
+            removed,
+            vec![bs58::encode(revoked.to_buffer()).into_string()]
+        );
+        assert_eq!(
+            moderator_changes(&BTreeSet::from([kept]), &BTreeSet::from([kept])),
+            (vec![], vec![])
+        );
+    }
+
+    #[test]
+    fn should_report_only_supplied_document_type_after_contract_rebuild_and_validate_config_object()
+    {
+        let pv = PlatformVersion::latest();
+        let version = latest_config_version();
+        let id = bs58::encode(Identifier::default().to_buffer()).into_string();
+        let existing = build_contract(json!({
+            "$formatVersion": "1",
+            "id": id,
+            "ownerId": id,
+            "version": INITIAL_DATA_CONTRACT_VERSION,
+            "documentSchemas": { "note": {
+                "type": "object",
+                "properties": { "message": { "type": "string", "position": 0, "maxLength": 63 } },
+                "additionalProperties": false
+            } },
+            "keywords": ["alpha"],
+            "description": "original description",
+            "config": { "$formatVersion": version.to_string() }
+        }));
+        let existing_format = contract_format_json(&existing, "existing", pv).expect("format");
+        let rebuild = |docs: serde_json::Value| {
+            let merged = merge_contract_update_payload(
+                existing_format.clone(),
+                existing.version() + 1,
+                docs,
+                None,
+                None,
+                None,
                 None,
                 None,
             )
-            .unwrap()
-            .data_contract_owned()
-    }
+            .expect("merge");
+            let updated = build_contract(merged);
+            let updated_format = contract_format_json(&updated, "updated", pv).expect("format");
+            DataContractUpdatePreview::between(
+                existing.version(),
+                updated.version(),
+                &existing_format,
+                &updated_format,
+            )
+        };
+        let untouched = rebuild(json!({}));
+        assert!(!untouched.has_changes() && untouched.new_version == untouched.current_version + 1);
+        let added = rebuild(json!({
+            "comment": {
+                "type": "object",
+                "properties": { "text": { "type": "string", "position": 0, "maxLength": 63 } },
+                "additionalProperties": false
+            }
+        }));
+        assert_eq!(added.document_types.added, vec!["comment"]);
+        assert!(added.document_types.changed.is_empty());
+        assert!(!added.keywords_changed && !added.description_changed && !added.config_changed);
 
-    /// A wallet over a mock SDK that answers only the fetch of `contract`:
-    /// any other request (a nonce read, a broadcast) fails the call.
-    async fn wallet_answering_only_the_fetch_of(
-        contract: &DataContract,
-    ) -> std::sync::Arc<crate::PlatformWallet> {
-        use super::super::signing_key::tests::wallet_with_signing_keys_on;
-        use crate::wallet::persister::NoPlatformPersistence;
-        let mut sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
-            .build()
-            .unwrap();
-        sdk.mock()
-            .expect_fetch(contract.id(), Some(contract.clone()))
-            .await
-            .unwrap();
-        wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await
+        // build_config_object cases
+        let v_str = serde_json::Value::String(version.to_string());
+        for empty in [None, Some("")] {
+            let obj = build_config_object(empty, version).expect("empty config");
+            assert_eq!(obj.get("$formatVersion"), Some(&v_str));
+            assert_eq!(obj.len(), 1);
+        }
+        let flags = build_config_object(Some(r#"{"canBeDeleted":true}"#), version).expect("flags");
+        assert_eq!(
+            flags.get("canBeDeleted"),
+            Some(&serde_json::Value::Bool(true))
+        );
+        assert_eq!(flags.get("$formatVersion"), Some(&v_str));
+
+        let overwritten =
+            build_config_object(Some(r#"{"$formatVersion":"0"}"#), version).expect("overwrite");
+        assert_eq!(overwritten.get("$formatVersion"), Some(&v_str));
+
+        for bad in ["[]", "\"x\"", "5"] {
+            assert!(matches!(
+                build_config_object(Some(bad), version),
+                Err(PlatformWalletError::InvalidIdentityData(_))
+            ));
+        }
+
+        // Round-trip built config validates at latest platform version
+        let assembled = json!({
+            "$formatVersion": "1",
+            "id": id,
+            "ownerId": id,
+            "version": INITIAL_DATA_CONTRACT_VERSION,
+            "documentSchemas": { "note": {
+                "type": "object",
+                "properties": { "message": { "type": "string", "position": 0, "maxLength": 63 } },
+                "additionalProperties": false
+            } },
+            "config": serde_json::Value::Object(flags),
+        });
+        let format: DataContractInSerializationFormat =
+            serde_json::from_str(&assembled.to_string()).expect("deserializes");
+        let mut errors = vec![];
+        assert!(DataContract::try_from_platform_versioned(format, true, &mut errors, pv).is_ok());
     }
 
     #[tokio::test]
-    async fn should_preview_the_update_of_the_fetched_contract() {
-        let contract = registered_contract();
+    async fn should_preview_contract_updates_and_refuse_wrong_owner_or_stale_version() {
+        let owner_id = Identifier::from([1; 32]);
+        let contract = registered_contract_for(owner_id);
         let wallet = wallet_answering_only_the_fetch_of(&contract).await;
-
         let preview = wallet
             .identity()
             .preview_data_contract_update(
-                &Identifier::from([1; 32]),
+                &owner_id,
                 &contract.id(),
-                r#"{"comment": {"type": "object", "properties": {"text": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#,
+                COMMENT_SCHEMA_JSON,
                 None,
                 None,
                 Some(r#"["notes"]"#),
@@ -1697,21 +1250,20 @@ mod tests {
             )
             .await
             .expect("preview");
-
-        assert_eq!(preview.current_version, contract.version());
-        assert_eq!(preview.new_version, contract.version() + 1);
+        assert_eq!(
+            (preview.current_version, preview.new_version),
+            (contract.version(), contract.version() + 1)
+        );
         assert_eq!(preview.document_types.added, vec!["comment"]);
-        assert!(preview.document_types.changed.is_empty());
-        assert!(preview.keywords_changed);
-        assert!(!preview.description_changed);
-        assert!(preview.has_changes());
-    }
+        assert!(
+            preview.document_types.changed.is_empty()
+                && preview.keywords_changed
+                && !preview.description_changed
+                && preview.has_changes()
+        );
 
-    #[tokio::test]
-    async fn should_refuse_a_preview_for_an_identity_that_does_not_own_the_contract() {
-        let contract = registered_contract();
+        // Wrong owner & stale reviewed version refused
         let wallet = wallet_answering_only_the_fetch_of(&contract).await;
-
         let err = wallet
             .identity()
             .preview_data_contract_update(
@@ -1725,101 +1277,123 @@ mod tests {
                 None,
             )
             .await
-            .expect_err("a preview by another identity must be refused");
+            .expect_err("wrong owner");
+        assert!(err.to_string().contains("cannot update with this identity"));
 
-        assert!(
-            err.to_string().contains("cannot update with this identity"),
-            "unexpected error: {err}"
-        );
-    }
-
-    /// Through the public update: the stale review is refused before the
-    /// draft is built and before any nonce is read. The mock answers only the
-    /// contract fetch, so a nonce request or a broadcast would fail the call
-    /// with another error.
-    #[tokio::test]
-    async fn should_refuse_a_stale_reviewed_version_through_the_public_update() {
-        use super::super::signing_key::tests::available;
-        // Owned by the identity the test wallet holds, whose keys 1 and 2
-        // are CRITICAL ECDSA authentication keys.
-        let contract = {
-            use dpp::data_contract::factory::DataContractFactory;
-            use dpp::platform_value::platform_value;
-            DataContractFactory::new(PlatformVersion::latest().protocol_version)
-                .unwrap()
-                .create_with_value_config(
-                    Identifier::default(),
-                    1,
-                    platform_value!({
-                        "note": { "type": "object",
-                        "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}},
-                        "additionalProperties": false }
-                    }),
-                    None,
-                    None,
-                )
-                .unwrap()
-                .data_contract_owned()
-        };
         let wallet = wallet_answering_only_the_fetch_of(&contract).await;
-
         let err = wallet
             .identity()
-            .update_data_contract_with_signer(
-                &Identifier::default(),
+            .draft_data_contract_update(
+                &owner_id,
                 &contract.id(),
-                r#"{"broken": {"type": "not-a-type"}}"#,
+                r#"{"broken":{"type":"not-a-type"}}"#,
                 None,
                 None,
                 None,
                 None,
                 None,
                 Some(contract.version() + 7),
+            )
+            .await
+            .err()
+            .expect("stale");
+        assert!(err.to_string().contains("not the reviewed version"));
+
+        let def_c = registered_contract_for(Identifier::default());
+        let wallet = wallet_answering_only_the_fetch_of(&def_c).await;
+        let err = wallet
+            .identity()
+            .update_data_contract_with_signer(
+                &Identifier::default(),
+                &def_c.id(),
+                r#"{"broken":{"type":"not-a-type"}}"#,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(def_c.version() + 7),
                 &available(&[1, 2]),
             )
             .await
-            .expect_err("a stale reviewed version must be refused");
+            .expect_err("stale");
+        assert!(err.to_string().contains("not the reviewed version"));
 
-        assert!(
-            err.to_string().contains("not the reviewed version"),
-            "unexpected error: {err}"
+        // Moderator appointments through public preview
+        let base58 = |id: Identifier| bs58::encode(id.to_buffer()).into_string();
+        let (kept, revoked, granted) = (
+            Identifier::from([0x11; 32]),
+            Identifier::from([0x22; 32]),
+            Identifier::from([0x33; 32]),
         );
+        let cfg_v = latest_config_version().to_string();
+        let mod_c = build_contract(json!({
+            "$formatVersion": "1", "id": base58(Identifier::from([9; 32])), "ownerId": base58(owner_id),
+            "version": INITIAL_DATA_CONTRACT_VERSION,
+            "documentSchemas": { "note": { "type": "object", "properties": { "message": { "type": "string", "position": 0, "maxLength": 63 } }, "additionalProperties": false } },
+            "config": { "$formatVersion": cfg_v, "moderation": { "moderators": { "$type": "appointedModerators", "identities": [base58(kept), base58(revoked)] } } }
+        }));
+        assert_eq!(named_moderators(&mod_c), BTreeSet::from([kept, revoked]));
+        let wallet = wallet_answering_only_the_fetch_of(&mod_c).await;
+        let cfg_json = json!({ "$formatVersion": cfg_v, "moderation": { "moderators": { "$type": "appointedModerators", "identities": [base58(kept), base58(granted)] } } }).to_string();
+        let preview = wallet
+            .identity()
+            .preview_data_contract_update(
+                &owner_id,
+                &mod_c.id(),
+                "{}",
+                None,
+                None,
+                None,
+                None,
+                Some(&cfg_json),
+            )
+            .await
+            .expect("preview");
+        assert_eq!(
+            (preview.moderators_added, preview.moderators_removed),
+            (vec![base58(granted)], vec![base58(revoked)])
+        );
+        assert!(preview.config_changed && preview.config_changed_fields == vec!["moderation"]);
     }
 
-    /// A contract create and a contract update pass over a key whose stored
-    /// private key is not the key's, and send one transition, signed with the
-    /// next key: see `assert_sent_once_with_the_next_key`.
     #[tokio::test]
-    async fn should_send_a_contract_create_and_update_once_signed_with_the_next_key() {
-        use super::super::signing_key::tests::{
-            assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
-        };
-        use crate::wallet::persister::NoPlatformPersistence;
-        use dash_sdk::query_types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
-        use dpp::data_contract::factory::DataContractFactory;
-        use dpp::platform_value::platform_value;
-
+    async fn should_fallback_to_next_signing_key_on_contract_create_and_update() {
+        // Key fallback on create, update, exhausted keys, and disabled key
         let owner = Identifier::default();
-        let mock_sdk = || {
-            dash_sdk::SdkBuilder::new_mock()
-                .with_version(PlatformVersion::latest())
-                .build()
-                .unwrap()
+        let sdk_with_nonce = || async {
+            let mut sdk = mock_latest_sdk();
+            sdk.mock()
+                .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
+                .await
+                .unwrap();
+            sdk
+        };
+        let sdk_with_contract_and_nonce = |c: &DataContract| {
+            let c = c.clone();
+            async move {
+                let mut sdk = mock_latest_sdk();
+                sdk.mock()
+                    .expect_fetch(c.id(), Some(c.clone()))
+                    .await
+                    .unwrap();
+                sdk.mock()
+                    .expect_fetch((owner, c.id()), Some(IdentityContractNonceFetcher(3)))
+                    .await
+                    .unwrap();
+                sdk
+            }
         };
 
-        let mut sdk = mock_sdk();
-        sdk.mock()
-            .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
-            .await
-            .expect("expects the nonce read");
         let wallet =
-            wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+            wallet_with_signing_keys_on(sdk_with_nonce().await, Arc::new(NoPlatformPersistence))
+                .await;
         let signer = MismatchedStoredKeys::new(&[1]);
-        let error = wallet
+        let err = wallet
             .identity()
             .create_data_contract_with_signer(
                 &owner,
-                r#"{"note": {"type": "object", "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#,
+                NOTE_SCHEMA_JSON,
                 None,
                 None,
                 None,
@@ -1828,45 +1402,22 @@ mod tests {
                 &signer,
             )
             .await
-            .expect_err("the mock answers no broadcast");
-        assert_sent_once_with_the_next_key(&signer, &[1], 2, &("create", error));
+            .expect_err("no broadcast");
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &("create", err));
 
-        let contract = DataContractFactory::new(PlatformVersion::latest().protocol_version)
-            .unwrap()
-            .create_with_value_config(
-                owner,
-                1,
-                platform_value!({
-                    "note": { "type": "object",
-                    "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}},
-                    "additionalProperties": false }
-                }),
-                None,
-                None,
-            )
-            .unwrap()
-            .data_contract_owned();
-        let mut sdk = mock_sdk();
-        sdk.mock()
-            .expect_fetch(contract.id(), Some(contract.clone()))
-            .await
-            .expect("expects the contract read");
-        sdk.mock()
-            .expect_fetch(
-                (owner, contract.id()),
-                Some(IdentityContractNonceFetcher(3)),
-            )
-            .await
-            .expect("expects the nonce read");
-        let wallet =
-            wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+        let c = registered_contract_for(owner);
+        let wallet = wallet_with_signing_keys_on(
+            sdk_with_contract_and_nonce(&c).await,
+            Arc::new(NoPlatformPersistence),
+        )
+        .await;
         let signer = MismatchedStoredKeys::new(&[1]);
-        let error = wallet
+        let err = wallet
             .identity()
             .update_data_contract_with_signer(
                 &owner,
-                &contract.id(),
-                r#"{"comment": {"type": "object", "properties": {"text": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#,
+                &c.id(),
+                COMMENT_SCHEMA_JSON,
                 None,
                 None,
                 None,
@@ -1876,32 +1427,21 @@ mod tests {
                 &signer,
             )
             .await
-            .expect_err("the mock answers no broadcast");
-        assert_sent_once_with_the_next_key(&signer, &[1], 2, &("update", error));
+            .expect_err("no broadcast");
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &("update", err));
 
-        // With no key left, the update ends in the signer's own report, typed so that the
-        // host reads it as key unavailable (FFI code 31), and nothing was sent.
-        let mut sdk = mock_sdk();
-        sdk.mock()
-            .expect_fetch(contract.id(), Some(contract.clone()))
-            .await
-            .expect("expects the contract read");
-        sdk.mock()
-            .expect_fetch(
-                (owner, contract.id()),
-                Some(IdentityContractNonceFetcher(3)),
-            )
-            .await
-            .expect("expects the nonce read");
-        let wallet =
-            wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+        let wallet = wallet_with_signing_keys_on(
+            sdk_with_contract_and_nonce(&c).await,
+            Arc::new(NoPlatformPersistence),
+        )
+        .await;
         let signer = MismatchedStoredKeys::new(&[1, 2]);
-        let error = wallet
+        let err = wallet
             .identity()
             .update_data_contract_with_signer(
                 &owner,
-                &contract.id(),
-                r#"{"comment": {"type": "object", "properties": {"text": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#,
+                &c.id(),
+                COMMENT_SCHEMA_JSON,
                 None,
                 None,
                 None,
@@ -1911,43 +1451,18 @@ mod tests {
                 &signer,
             )
             .await
-            .expect_err("no key signs");
+            .expect_err("no key");
         assert_eq!(signer.asked(), vec![1, 2]);
         assert!(
-            matches!(
-                &error,
-                PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(message)))
-                    if message.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
-                        && message.contains("the stored private key is not key 2's")
-            ),
-            "{error:?}"
+            matches!(&err, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(m))) if m.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX) && m.contains("the stored private key is not key 2's"))
         );
-    }
 
-    /// Each attempt of a contract write chooses its key from the identity as the wallet
-    /// holds it then. Key 2 is disabled while the host refuses key 1, so the create goes on
-    /// with key 3, not with the key a copy taken before signing would still offer.
-    #[tokio::test]
-    async fn should_not_choose_a_contract_key_disabled_while_the_host_was_signing() {
-        use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
-        use dash_sdk::query_types::IdentityNonceFetcher;
-
-        let owner = Identifier::default();
-        let mut sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
-            .build()
-            .unwrap();
-        sdk.mock()
-            .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
-            .await
-            .expect("expects the nonce read");
-        let (wallet, signer) = wallet_and_signer_disabling_key_2(sdk).await;
-
-        let error = wallet
+        let (wallet, signer) = wallet_and_signer_disabling_key_2(sdk_with_nonce().await).await;
+        let err = wallet
             .identity()
             .create_data_contract_with_signer(
                 &owner,
-                r#"{"note": {"type": "object", "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#,
+                NOTE_SCHEMA_JSON,
                 None,
                 None,
                 None,
@@ -1957,48 +1472,26 @@ mod tests {
             )
             .await
             .unwrap_err();
-
-        assert_eq!(*signer.asked.lock().unwrap(), vec![1, 3], "{error:?}");
-        assert!(
-            format!("{error:?}").contains("BroadcastStateTransitionRequest"),
-            "{error:?}"
-        );
+        assert_eq!(*signer.asked.lock().unwrap(), vec![1, 3]);
+        assert!(format!("{err:?}").contains("BroadcastStateTransitionRequest"));
     }
 
-    /// A new contract is built under full validation, which a build of dpp without the schema
-    /// checks of protocol versions 1 to 14 makes at none of them
-    /// (`dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION`). An SDK that starts at such a version, on
-    /// a network past it, asks for the network's version before the contract is built: the
-    /// create goes as far as the broadcast, where it would have been refused as not supported
-    /// before anything was asked of the network. In a build with those checks the contract is
-    /// built at the version the SDK started with, as before, and nothing is asked first.
     #[tokio::test]
-    async fn should_build_a_new_contract_at_the_network_s_version_where_its_own_is_not_validated() {
-        use super::super::signing_key::tests::{
-            assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
-        };
-        use crate::wallet::persister::NoPlatformPersistence;
-        use dash_sdk::platform::types::epoch::EpochQuery;
-        use dash_sdk::platform::LimitQuery;
-        use dash_sdk::query_types::{ExtendedEpochInfos, IdentityNonceFetcher};
-        use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
-        use dpp::block::extended_epoch_info::ExtendedEpochInfo;
-
+    async fn should_probe_protocol_version_when_creating_data_contract() {
         let owner = Identifier::default();
-        let started_at = PlatformVersion::get(14).expect("protocol version 14");
-        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        // Protocol version probing on create: (1) probes & succeeds, (2) unprobed returns ProtocolVersionNotActive, (3) token-only builds at v14
+        let started_at = PlatformVersion::get(14).unwrap();
+        let mut sdk = SdkBuilder::new_mock()
             .with_initial_version(started_at)
             .build()
-            .expect("mock sdk");
-        // The proved epoch queries a refresh of the protocol version sends, answered as a
-        // network at the latest protocol version signs them
+            .unwrap();
         let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
             index: 0,
             first_block_time: 0,
             first_block_height: 0,
             first_core_block_height: 0,
             fee_multiplier_permille: 0,
-            protocol_version: dpp::version::LATEST_VERSION,
+            protocol_version: LATEST_VERSION,
         });
         sdk.mock()
             .expect_fetch::<ExtendedEpochInfo, _>(
@@ -2010,7 +1503,7 @@ mod tests {
                 Some(epoch.clone()),
             )
             .await
-            .expect("expects the epoch probe");
+            .unwrap();
         sdk.mock()
             .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
                 LimitQuery {
@@ -2021,20 +1514,18 @@ mod tests {
                 Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
             )
             .await
-            .expect("expects the epoch refresh");
+            .unwrap();
         sdk.mock()
             .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
             .await
-            .expect("expects the nonce read");
-        let wallet =
-            wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+            .unwrap();
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
         let signer = MismatchedStoredKeys::new(&[]);
-
-        let error = wallet
+        let err = wallet
             .identity()
             .create_data_contract_with_signer(
                 &owner,
-                r#"{"note": {"type": "object", "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#,
+                NOTE_SCHEMA_JSON,
                 None,
                 None,
                 None,
@@ -2043,39 +1534,23 @@ mod tests {
                 &signer,
             )
             .await
-            .expect_err("the mock answers no broadcast");
+            .expect_err("no broadcast");
+        assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &err));
 
-        // Built, signed with the first key and sent: not refused while it was built. (The
-        // SDK's version after the call says nothing of the version the contract was built
-        // at: a mock's answers raise it as the request goes on.)
-        assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
-    }
-
-    /// Where the network's version cannot be learned (here the mock answers no epoch query),
-    /// a new contract that needs it is refused with the SDK's `ProtocolVersionNotActive`, not
-    /// with a contract-build error: nothing is built or signed, and the caller can tell a
-    /// failed request from a contract that does not validate. In a build with the schema
-    /// checks of protocol versions 1 to 14 nothing is asked first, and the create goes on.
-    #[tokio::test]
-    async fn should_refuse_a_new_contract_as_not_active_when_the_network_s_version_is_not_learned()
-    {
-        use super::super::signing_key::tests::{wallet_with_signing_keys_on, MismatchedStoredKeys};
-        use crate::wallet::persister::NoPlatformPersistence;
-
-        let owner = Identifier::default();
-        let sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_initial_version(PlatformVersion::get(14).expect("protocol version 14"))
-            .build()
-            .expect("mock sdk");
-        let wallet =
-            wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+        let wallet = wallet_with_signing_keys_on(
+            SdkBuilder::new_mock()
+                .with_initial_version(started_at)
+                .build()
+                .unwrap(),
+            Arc::new(NoPlatformPersistence),
+        )
+        .await;
         let signer = MismatchedStoredKeys::new(&[]);
-
-        let error = wallet
+        let err = wallet
             .identity()
             .create_data_contract_with_signer(
                 &owner,
-                r#"{"note": {"type": "object", "properties": {"message": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#,
+                NOTE_SCHEMA_JSON,
                 None,
                 None,
                 None,
@@ -2084,62 +1559,33 @@ mod tests {
                 &signer,
             )
             .await
-            .expect_err("the mock answers nothing");
-
-        let not_active = matches!(
-            &error,
-            PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { required, .. })
-                if *required > 14
-        );
+            .expect_err("nothing");
+        let not_active = matches!(&err, PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { required, .. }) if *required > 14);
         assert_eq!(
             not_active,
             !dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION,
-            "{error:?}"
+            "{err:?}"
         );
         if not_active {
-            assert!(signer.asked().is_empty(), "{error:?}");
+            assert!(signer.asked().is_empty());
         }
-    }
 
-    /// A contract with no document type has no schema for dpp to hold to JSON Schema, so it
-    /// is built under full validation at protocol version 14 in every build: the create goes
-    /// on at the version the SDK started with, and the network is asked nothing first (the
-    /// mock answers no epoch query).
-    #[tokio::test]
-    async fn should_build_a_token_only_contract_at_protocol_version_14_without_asking_the_network()
-    {
-        use super::super::signing_key::tests::{
-            assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
-        };
-        use crate::wallet::persister::NoPlatformPersistence;
-        use dash_sdk::query_types::IdentityNonceFetcher;
-        use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
-        use dpp::data_contract::TokenConfiguration;
-
-        let owner = Identifier::default();
-        let started_at = PlatformVersion::get(14).expect("protocol version 14");
-        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+        let mut sdk = SdkBuilder::new_mock()
             .with_initial_version(started_at)
             .build()
-            .expect("mock sdk");
+            .unwrap();
         sdk.mock()
             .expect_fetch(owner, Some(IdentityNonceFetcher(3)))
             .await
-            .expect("expects the nonce read");
-        let wallet =
-            wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+            .unwrap();
+        let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
         let signer = MismatchedStoredKeys::new(&[]);
-        let tokens = serde_json::to_string(&json!({
-            "0": TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
-        }))
-        .expect("a token configuration serializes");
+        let tokens = serde_json::to_string(&json!({ "0": TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()) })).unwrap();
         assert_eq!(
             wallet.identity().sdk.version().protocol_version,
-            started_at.protocol_version,
-            "the create starts at the version the SDK started with"
+            started_at.protocol_version
         );
-
-        let error = wallet
+        let err = wallet
             .identity()
             .create_data_contract_with_signer(
                 &owner,
@@ -2152,332 +1598,7 @@ mod tests {
                 &signer,
             )
             .await
-            .expect_err("the mock answers no broadcast");
-
-        // Built and sent: had the network been asked first, the mock's silence would have
-        // refused the create as not active before anything was signed
-        assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
-    }
-
-    #[tokio::test]
-    async fn should_refuse_a_stale_reviewed_version_before_building_the_draft() {
-        let contract = registered_contract();
-        let wallet = wallet_answering_only_the_fetch_of(&contract).await;
-
-        // The documents section would fail to build; the stale version must
-        // be what the caller hears about.
-        let err = wallet
-            .identity()
-            .draft_data_contract_update(
-                &Identifier::from([1; 32]),
-                &contract.id(),
-                r#"{"broken": {"type": "not-a-type"}}"#,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some(contract.version() + 7),
-            )
-            .await
-            .err()
-            .expect("a stale reviewed version must be refused");
-
-        assert!(
-            err.to_string().contains("not the reviewed version"),
-            "unexpected error: {err}"
-        );
-    }
-
-    #[test]
-    fn should_not_count_a_reordering_of_unchanged_indexes_as_a_change() {
-        let note = |indices: serde_json::Value| json!({ "note": { "type": "object", "properties": {}, "indices": indices } });
-        let by_a = json!({ "name": "byA", "properties": [{ "a": "asc" }] });
-        let by_b = json!({ "name": "byB", "properties": [{ "b": "asc" }] });
-        let existing = json!({ "documentSchemas": note(json!([by_a.clone(), by_b.clone()])) });
-
-        let reordered = json!({ "documentSchemas": note(json!([by_b.clone(), by_a.clone()])) });
-        assert!(section_changes(&existing, &reordered, "documentSchemas").is_empty());
-
-        let changed_index = json!({ "documentSchemas": note(json!([
-            by_a,
-            { "name": "byB", "properties": [{ "b": "desc" }] }
-        ])) });
-        assert_eq!(
-            section_changes(&existing, &changed_index, "documentSchemas").changed,
-            vec!["note"]
-        );
-    }
-
-    #[test]
-    fn should_name_the_configuration_members_that_change() {
-        let existing =
-            json!({ "config": { "$formatVersion": "2", "readonly": false, "moderation": null } });
-        let updated = json!({ "config": {
-            "$formatVersion": "2", "readonly": false,
-            "moderation": { "moderators": { "$type": "contractOwner" } }
-        } });
-
-        let preview = DataContractUpdatePreview::between(1, 2, &existing, &updated);
-
-        assert!(preview.config_changed);
-        assert_eq!(preview.config_changed_fields, vec!["moderation"]);
-    }
-
-    #[test]
-    fn should_list_moderators_added_and_removed() {
-        let kept = Identifier::from([1; 32]);
-        let revoked = Identifier::from([2; 32]);
-        let granted = Identifier::from([3; 32]);
-        let existing = BTreeSet::from([kept, revoked]);
-        let updated = BTreeSet::from([kept, granted]);
-
-        let (added, removed) = moderator_changes(&existing, &updated);
-
-        assert_eq!(added, vec![bs58::encode(granted.to_buffer()).into_string()]);
-        assert_eq!(
-            removed,
-            vec![bs58::encode(revoked.to_buffer()).into_string()]
-        );
-        assert_eq!(moderator_changes(&existing, &existing), (vec![], vec![]));
-    }
-
-    #[test]
-    fn should_count_a_reordering_of_an_objects_members_as_a_change() {
-        let existing: serde_json::Value = serde_json::from_str(
-            r#"{"documentSchemas":{"note":{"type":"object","properties":{"z":{"type":"string","position":0},"a":{"type":"string","position":1}}}}}"#,
-        )
-        .unwrap();
-        let reordered: serde_json::Value = serde_json::from_str(
-            r#"{"documentSchemas":{"note":{"type":"object","properties":{"a":{"type":"string","position":1},"z":{"type":"string","position":0}}}}}"#,
-        )
-        .unwrap();
-
-        // `Value` equality ignores member order; the preview must not.
-        assert_eq!(existing, reordered);
-        assert_eq!(
-            section_changes(&existing, &reordered, "documentSchemas").changed,
-            vec!["note"]
-        );
-        assert!(section_changes(&existing, &existing.clone(), "documentSchemas").is_empty());
-    }
-
-    /// Through the public preview, against a contract whose configuration
-    /// appoints two moderators: the update keeps one and appoints another.
-    #[tokio::test]
-    async fn should_report_moderator_appointments_through_the_public_preview() {
-        let platform_version = PlatformVersion::latest();
-        let base58 = |id: Identifier| bs58::encode(id.to_buffer()).into_string();
-        let kept = Identifier::from([0x11; 32]);
-        let revoked = Identifier::from([0x22; 32]);
-        let granted = Identifier::from([0x33; 32]);
-        let owner = Identifier::from([1; 32]);
-        let config_version = latest_config_version().to_string();
-        let contract = build_contract(json!({
-            "$formatVersion": "1",
-            "id": base58(Identifier::from([9; 32])),
-            "ownerId": base58(owner),
-            "version": INITIAL_DATA_CONTRACT_VERSION,
-            "documentSchemas": { "note": {
-                "type": "object",
-                "properties": { "message": { "type": "string", "position": 0, "maxLength": 63 } },
-                "additionalProperties": false
-            } },
-            "config": {
-                "$formatVersion": config_version,
-                "moderation": { "moderators": {
-                    "$type": "appointedModerators",
-                    "identities": [base58(kept), base58(revoked)]
-                } }
-            }
-        }));
-        assert_eq!(
-            named_moderators(&contract),
-            BTreeSet::from([kept, revoked]),
-            "fixture must appoint two moderators at {platform_version:?}"
-        );
-        let wallet = wallet_answering_only_the_fetch_of(&contract).await;
-
-        let config = json!({
-            "$formatVersion": config_version,
-            "moderation": { "moderators": {
-                "$type": "appointedModerators",
-                "identities": [base58(kept), base58(granted)]
-            } }
-        })
-        .to_string();
-        let preview = wallet
-            .identity()
-            .preview_data_contract_update(
-                &owner,
-                &contract.id(),
-                "{}",
-                None,
-                None,
-                None,
-                None,
-                Some(&config),
-            )
-            .await
-            .expect("preview");
-
-        assert_eq!(preview.moderators_added, vec![base58(granted)]);
-        assert_eq!(preview.moderators_removed, vec![base58(revoked)]);
-        assert!(preview.config_changed);
-        assert_eq!(preview.config_changed_fields, vec!["moderation"]);
-    }
-
-    /// The current default config version for the latest protocol — 1 on
-    /// v12. Centralized so every assertion below tracks the real protocol
-    /// value rather than a hardcoded literal.
-    fn latest_config_version() -> u16 {
-        PlatformVersion::latest()
-            .dpp
-            .contract_versions
-            .config
-            .default_current_version
-    }
-
-    #[test]
-    fn build_config_object_none_emits_protocol_version_tag() {
-        let version = latest_config_version();
-        let obj = build_config_object(None, version).expect("None config builds");
-        assert_eq!(
-            obj.get("$formatVersion"),
-            Some(&serde_json::Value::String(version.to_string())),
-            "absent config must still carry the protocol-required version tag"
-        );
-        // Nothing else should have been invented.
-        assert_eq!(obj.len(), 1);
-    }
-
-    #[test]
-    fn build_config_object_empty_string_behaves_like_none() {
-        let version = latest_config_version();
-        let obj = build_config_object(Some(""), version).expect("empty config builds");
-        assert_eq!(
-            obj.get("$formatVersion"),
-            Some(&serde_json::Value::String(version.to_string()))
-        );
-        assert_eq!(obj.len(), 1);
-    }
-
-    #[test]
-    fn build_config_object_flags_object_preserves_caller_fields() {
-        let version = latest_config_version();
-        let obj = build_config_object(Some(r#"{"canBeDeleted":true}"#), version)
-            .expect("flags-only config builds");
-        // Caller field preserved verbatim ...
-        assert_eq!(
-            obj.get("canBeDeleted"),
-            Some(&serde_json::Value::Bool(true)),
-            "caller-supplied config flags must be preserved"
-        );
-        // ... alongside the protocol-required version tag.
-        assert_eq!(
-            obj.get("$formatVersion"),
-            Some(&serde_json::Value::String(version.to_string()))
-        );
-    }
-
-    #[test]
-    fn build_config_object_overwrites_caller_supplied_format_version() {
-        // The unconditional overwrite is deliberate (see helper docs):
-        // a caller-set wire-level tag is replaced with the protocol's
-        // required version so the emitted config is always acceptable.
-        let version = latest_config_version();
-        let obj = build_config_object(Some(r#"{"$formatVersion":"0"}"#), version)
-            .expect("config with caller tag builds");
-        assert_eq!(
-            obj.get("$formatVersion"),
-            Some(&serde_json::Value::String(version.to_string())),
-            "caller-supplied $formatVersion must be overwritten with the protocol version"
-        );
-    }
-
-    #[test]
-    fn build_config_object_rejects_non_object_json() {
-        let version = latest_config_version();
-        for bad in [r#"[]"#, r#""x""#, r#"5"#] {
-            let err = build_config_object(Some(bad), version)
-                .expect_err("non-object config_json must be rejected");
-            assert!(
-                matches!(err, PlatformWalletError::InvalidIdentityData(_)),
-                "expected InvalidIdentityData for {bad:?}, got {err:?}"
-            );
-        }
-    }
-
-    /// Round-trip: the bytes the helper feeds into the contract format
-    /// must actually validate as a `DataContract` at the latest protocol
-    /// version — this is the assertion that would have caught the original
-    /// hardcoded-"0" v12 rejection at unit-test time.
-    ///
-    /// A document type is included because `full_validation` rejects a
-    /// contract carrying neither document schemas nor tokens
-    /// (`DocumentTypesAreMissingError`); the config block is still the
-    /// subject under test — its version tag is what makes (or breaks)
-    /// validation at v12.
-    #[test]
-    fn build_config_object_output_validates_at_latest_version() {
-        let platform_version = PlatformVersion::latest();
-        let version = latest_config_version();
-
-        let config_obj = build_config_object(Some(r#"{"canBeDeleted":true}"#), version)
-            .expect("flags-only config builds");
-
-        // Minimal serialization-format payload: one trivial document type
-        // plus the assembled config block under test.
-        let mut document_schemas = serde_json::Map::new();
-        document_schemas.insert(
-            "note".to_string(),
-            serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "message": {"type": "string", "position": 0, "maxLength": 63}
-                },
-                "additionalProperties": false
-            }),
-        );
-
-        let mut format_value = serde_json::Map::new();
-        format_value.insert(
-            "$formatVersion".to_string(),
-            serde_json::Value::String("1".to_string()),
-        );
-        format_value.insert(
-            "id".to_string(),
-            serde_json::Value::String(
-                bs58::encode(Identifier::default().to_buffer()).into_string(),
-            ),
-        );
-        format_value.insert(
-            "ownerId".to_string(),
-            serde_json::Value::String(
-                bs58::encode(Identifier::default().to_buffer()).into_string(),
-            ),
-        );
-        format_value.insert(
-            "version".to_string(),
-            serde_json::Value::Number(serde_json::Number::from(INITIAL_DATA_CONTRACT_VERSION)),
-        );
-        format_value.insert(
-            "documentSchemas".to_string(),
-            serde_json::Value::Object(document_schemas),
-        );
-        format_value.insert("config".to_string(), serde_json::Value::Object(config_obj));
-
-        let serialized = serde_json::to_string(&serde_json::Value::Object(format_value))
-            .expect("format value serializes");
-        let format: DataContractInSerializationFormat =
-            serde_json::from_str(&serialized).expect("format deserializes");
-
-        let mut errors = vec![];
-        let contract =
-            DataContract::try_from_platform_versioned(format, true, &mut errors, platform_version);
-        assert!(
-            contract.is_ok(),
-            "assembled config must validate at the latest version: {contract:?} (errors: {errors:?})"
-        );
+            .expect_err("no broadcast");
+        assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &err));
     }
 }

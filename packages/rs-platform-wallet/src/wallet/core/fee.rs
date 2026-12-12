@@ -1,10 +1,8 @@
 use key_wallet::wallet::managed_wallet_info::fee::FeeRate;
 use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
 
-/// Fee rate, in duffs per kB, of every Core transaction the wallet builds.
-///
-/// Masternodes InstantSend-lock a transaction only when its fee rate is high enough for
-/// the current mempool depth, so the old 1 duff/byte relay minimum is not enough.
+/// Fee rate (duffs per kB) for every Core transaction the wallet builds,
+/// high enough for InstantSend locking.
 pub const CORE_FEE_RATE_DUFFS_PER_KB: u64 = 100_000;
 
 /// Returns [`CORE_FEE_RATE_DUFFS_PER_KB`] as a [`FeeRate`].
@@ -12,22 +10,14 @@ pub fn core_fee_rate() -> FeeRate {
     FeeRate::new(CORE_FEE_RATE_DUFFS_PER_KB)
 }
 
-/// Returns the fee of a `size_bytes`-byte transaction at [`core_fee_rate`],
-/// rounded up as key-wallet's builder rounds it, or `None` if it overflows.
+/// Fee for `size_bytes` at [`core_fee_rate`], rounded up like key-wallet, or `None` on overflow.
 pub fn core_fee_for_size(size_bytes: u64) -> Option<u64> {
     let product = u128::from(CORE_FEE_RATE_DUFFS_PER_KB) * u128::from(size_bytes);
     u64::try_from(product.div_ceil(1000)).ok()
 }
 
-/// Returns an empty builder priced at [`core_fee_rate`] that spends only final
-/// coins.
-///
-/// Every Core transaction the wallet builds starts here, so none falls back to
-/// key-wallet's own default rate, and none selects a coin that is neither
-/// confirmed nor InstantSend-locked. That includes the wallet's own change in
-/// the mempool: when the send that made it never reached the network, a
-/// payment built on it is one no node accepts, and each further send extends
-/// the chain.
+/// Empty builder priced at [`core_fee_rate`] requiring final (confirmed or
+/// InstantSend-locked) inputs so unfinalized mempool change is never spent.
 pub fn core_transaction_builder() -> TransactionBuilder {
     #[expect(
         clippy::disallowed_methods,
@@ -49,18 +39,12 @@ mod tests {
                 Some(core_fee_rate().calculate_fee(size))
             );
         }
-        // The product overflows u64 here, the fee does not.
         assert_eq!(
             core_fee_for_size(1_000_000_000_000_000),
             Some(100_000_000_000_000_000)
         );
         assert_eq!(core_fee_for_size(u64::MAX), None);
-    }
-
-    #[test]
-    fn should_charge_100_duffs_per_byte() {
-        let fee = core_fee_rate().calculate_fee(226);
-        assert_eq!(fee, 22_600);
+        assert_eq!(core_fee_rate().calculate_fee(226), 22_600);
         assert_eq!(core_fee_rate().as_sat_per_kb(), CORE_FEE_RATE_DUFFS_PER_KB);
     }
 }

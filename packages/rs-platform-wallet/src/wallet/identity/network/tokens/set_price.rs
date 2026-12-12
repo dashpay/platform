@@ -1,19 +1,5 @@
-//! Token set-price — configures the direct-purchase pricing schedule
-//! for `(contract, token_position)`. Group-gateable.
-//!
-//! Two external-signer entry points share one path:
-//!
-//! - [`IdentityWallet::token_set_price_schedule_with_external_signer`]
-//!   takes the schedule as rs-dpp defines it, so a tiered `SetPrices`
-//!   schedule (volume pricing) goes through unchanged. `None` clears the
-//!   schedule, which disables direct purchase.
-//! - [`IdentityWallet::token_set_price_with_external_signer`] is the
-//!   flat-price form: `0` clears the schedule, any other value becomes
-//!   `TokenPricingSchedule::SinglePrice(price)`.
-//!
-//! Neither checks the schedule. rs-dpp's structure validation owns those
-//! rules (it refuses an empty `SetPrices` map), and Platform's refusal
-//! comes back as the SDK error with its consensus code.
+//! Token set-price — configures the direct-purchase pricing schedule for
+//! `(contract, token_position)`. Group-gateable.
 
 use std::sync::Arc;
 
@@ -29,21 +15,18 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 
-use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
-use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
 
-/// The schedule the flat-price form stands for: `0` clears the schedule,
-/// any other value is one price for every amount.
+use super::helpers::{apply_token_builder_opts, check_token_signing_key, execute_token_external};
+
 fn flat_price_schedule(price_per_token: Credits) -> Option<TokenPricingSchedule> {
     (price_per_token != 0).then_some(TokenPricingSchedule::SinglePrice(price_per_token))
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Set price with a caller-supplied signer + key. Accepts the full
-    /// `TokenPricingSchedule` so callers can express tiered pricing.
+    /// Set price with a caller-supplied signer + key.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_set_price_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -64,38 +47,22 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             token_position,
             TokenTransitionActionType::SetPriceForDirectPurchase,
         )?;
-
         let mut builder = TokenChangeDirectPurchasePriceTransitionBuilder::new(
             data_contract,
             token_position,
             identity_id,
         );
-
         if let Some(pricing_schedule) = token_pricing_schedule {
             builder = builder.with_token_pricing_schedule(pricing_schedule);
         }
-
-        if let Some(note) = public_note {
-            builder = builder.with_public_note(note);
-        }
-
-        if let Some(gi) = group_info {
-            builder = builder.with_using_group_info(gi);
-        }
-
-        if let Some(opts) = options {
-            builder = builder.with_state_transition_creation_options(opts);
-        }
-
+        let builder =
+            apply_token_builder_opts!(builder, note: public_note, group: group_info, opts: options);
         self.sdk
             .token_set_price_for_direct_purchase(builder, signing_key, signer)
             .await
     }
 
-    /// Set, replace or clear the pricing schedule with an external
-    /// signer. Contract fetched internally. `None` clears the schedule
-    /// (disables direct purchase); `Some` is sent as given, whether it is
-    /// a `SinglePrice` or a tiered `SetPrices` schedule.
+    /// Set, replace, or clear the pricing schedule with an external signer.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_set_price_schedule_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -107,48 +74,23 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         group_info: Option<GroupStateTransitionInfoStatus>,
         signer: &S,
     ) -> Result<SetPriceResult, PlatformWalletError> {
-        let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
-        // A key the signer reports unavailable when asked to sign is passed over and the
-        // next eligible key signs: nothing was sent with the first.
-        let signer = &SigningAttempts::new(signer);
-        let (data_contract, pricing_schedule, public_note, group_info) =
-            (&data_contract, &pricing_schedule, &public_note, &group_info);
-        signer
-            .sign_with_a_usable_key(
-                || {
-                    self.token_resolve_signing_key(
-                        &identity_id,
-                        token_contract_id,
-                        token_position,
-                        signer,
-                        TokenTransitionActionType::SetPriceForDirectPurchase,
-                    )
-                },
-                |signing_key| async move {
-                    let signer = &KeyCheckWitness::new(signer);
-                    self.token_set_price_with_signer(
-                        Arc::clone(data_contract),
-                        token_position,
-                        identity_id,
-                        pricing_schedule.clone(),
-                        &signing_key,
-                        signer,
-                        public_note.clone(),
-                        *group_info,
-                        None,
-                    )
-                    .await
-                    // Keeps the SDK error, so a consensus rejection reaches the FFI
-                    // boundary with its code instead of as rendered text.
-                    .map_err(|e| signer.failure("set price", e))
-                },
+        execute_token_external!(
+            self,
+            contract_id: token_contract_id,
+            actor_id: identity_id,
+            position: token_position,
+            action: TokenTransitionActionType::SetPriceForDirectPurchase,
+            op_name: "set price",
+            signer: signer,
+            refs: (pricing_schedule, public_note),
+            call: |dc, signing_key, witness| self.token_set_price_with_signer(
+                dc, token_position, identity_id, pricing_schedule.clone(), &signing_key, witness,
+                public_note.clone(), group_info, None,
             )
-            .await
+        )
     }
 
-    /// Set a flat price with an external signer. Contract fetched
-    /// internally. `price_per_token == 0` clears the schedule (disables
-    /// direct purchase); any other value lifts to `SinglePrice`.
+    /// Set a flat price with an external signer (`0` clears the schedule).
     #[allow(clippy::too_many_arguments)]
     pub async fn token_set_price_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,

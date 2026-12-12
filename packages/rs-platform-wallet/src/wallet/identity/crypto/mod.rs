@@ -8,6 +8,7 @@ pub mod contact_info;
 pub mod dip14;
 pub mod key_derivation;
 pub mod private_key_match;
+pub mod provider;
 pub mod validation;
 
 pub use auto_accept::derive_auto_accept_private_key;
@@ -29,5 +30,6 @@ pub use key_derivation::{
 };
 pub(crate) use private_key_match::identity_key_with_data;
 pub use private_key_match::{identity_private_key_match, IdentityPrivateKeyMatch};
+pub use provider::{ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed};
 #[allow(deprecated)]
 pub use validation::pubkey_binds_expected_key_data;

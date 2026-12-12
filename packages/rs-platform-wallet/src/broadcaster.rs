@@ -1,45 +1,32 @@
 //! Transaction broadcasting abstraction.
 //!
-//! Network acceptance, not a socket write, is what counts as success for the
-//! production path:
-//!
-//! - [`SpvBroadcaster`] (production, SPV wallets): pure P2P via dash-spv's
-//!   acceptance detection (rust-dashcore#913) — the transaction is sent to a
-//!   subset of peers while withheld from the rest, and a withheld peer
-//!   announcing the txid back, an InstantSend lock, or a confirmation proves
-//!   the network accepted it. Trustless; no DAPI involvement.
-//! - [`DapiBroadcaster`] (fallback for wallets without an SPV runtime):
-//!   submission via DAPI's gRPC endpoint, with every failure conservatively
-//!   classified as [`BroadcastError::MaybeSent`].
+//! Network acceptance—not a socket write—counts as success:
+//! - [`SpvBroadcaster`]: P2P via `dash-spv` acceptance detection (peer echo, InstantSend lock, or
+//!   confirmation).
+//! - [`DapiBroadcaster`]: DAPI gRPC fallback; every failure is conservatively
+//!   [`BroadcastError::MaybeSent`].
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use dash_sdk::dapi_client::{DapiRequestExecutor, IntoInner, RequestSettings};
+use dash_sdk::dapi_grpc::core::v0::BroadcastTransactionRequest;
 use dash_spv::BroadcastResult;
-use dashcore::{Transaction, Txid};
+use dashcore::{consensus, Transaction, Txid};
 
 use crate::error::PlatformWalletError;
 use crate::spv::SpvRuntime;
+use crate::wallet::asset_lock::sync::locate::{BlockHeaderSource, HeaderLookup};
 
-/// A failed broadcast, classified by whether the transaction definitively
-/// never entered the network or its acceptance remains unknown.
-///
-/// The classification decides whether the transaction's reserved inputs are
-/// safe to release for an immediate retry (see
-/// `wallet::reservations::release_reservation_after_rejected_broadcast`).
+/// Failed broadcast classified by whether the transaction definitively never entered the network.
 #[derive(Debug, thiserror::Error)]
 pub enum BroadcastError {
-    /// The network definitively did not take the transaction — a rejection
-    /// from the submitting endpoint, or a failure that provably preceded any
-    /// send. Reserved inputs are safe to release and the send may be retried.
+    /// Definitively never entered the network; reserved inputs may be released and retried.
     #[error("transaction broadcast rejected: {reason}")]
     Rejected { reason: String },
 
-    /// The outcome is unknown — the network may already have accepted the
-    /// transaction even though no signal confirmed it. Reserved inputs must
-    /// be kept until a later sync or the reservation-TTL backstop reconciles
-    /// it.
+    /// Acceptance unknown; keep reserved inputs until sync or reservation-TTL reconciliation.
     #[error("transaction broadcast outcome unknown — the network may already have accepted it: {reason}")]
     MaybeSent { reason: String },
 }
@@ -57,53 +44,24 @@ impl From<BroadcastError> for PlatformWalletError {
     }
 }
 
-/// Broadcasts a signed transaction to the Dash network.
+/// Broadcasts a signed Core transaction to the Dash network.
 ///
-/// `Ok(txid)` means the network accepted the transaction — proven by SPV
-/// peer echo / InstantSend lock / confirmation, or by an accepting Core
-/// endpoint. A successful P2P socket write alone must never satisfy this
-/// contract.
-/// `'static` because the asset-lock manager hands a shared handle onto
-/// itself — broadcaster included — to background tasks (the
-/// readiness-deferred resume retry), and a spawned task cannot borrow.
-/// Every broadcaster is an owned struct anyway; the bound only makes that
-/// requirement explicit.
+/// `Ok(txid)` requires proven network acceptance (SPV peer echo / InstantSend lock / confirmation
+/// or an accepting Core endpoint), never merely a socket write.
 #[async_trait]
 pub trait TransactionBroadcaster: Send + Sync + 'static {
-    /// Contract: [`BroadcastError::Rejected`] is allowed only when the
-    /// transaction definitively did not enter the network. Any timeout,
-    /// transport ambiguity, or unverifiable response must be
-    /// [`BroadcastError::MaybeSent`].
+    /// Return `Err(BroadcastError::Rejected)` only when the transaction definitively never entered
+    /// the network; any ambiguity must be `Err(BroadcastError::MaybeSent)`.
     async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError>;
 
-    /// Resolve once this broadcaster's transport can actually reach the
-    /// network, or when `timeout` elapses. Returns whether readiness was
-    /// reached.
-    ///
-    /// Callers that resume queued work at app start use this so they do not
-    /// race a transport that is still coming up. Losing that race is not a
-    /// retryable stumble: a transport that never dispatched reports
-    /// [`BroadcastError::Rejected`], the resume paths treat that verdict as
-    /// definitive, and nothing reschedules them — so the transaction stays
-    /// un-broadcast for the whole session.
-    ///
-    /// The bound is a plain `Duration` rather than an `Option`, so an
-    /// unbounded readiness wait is unrepresentable. These waits run under
-    /// the FFI's `runtime().block_on(...)`, on host threads the host also
-    /// needs in order to *start* the very transport being waited for; a wait
-    /// with no ceiling there is a deadlock, not a delay.
-    ///
-    /// The default is "always ready" — correct for any broadcaster with no
-    /// startup phase of its own, such as [`DapiBroadcaster`], whose gRPC
-    /// requests carry their own connection handling.
+    /// Wait up to `timeout` until the transport can reach the network; returns whether ready.
+    /// Bounded `Duration` prevents deadlocks when called under FFI `block_on`.
     async fn wait_until_ready(&self, _timeout: Duration) -> bool {
         true
     }
 }
 
 /// Broadcasts transactions via Platform's DAPI gRPC endpoint.
-///
-/// Used by default when no SPV runtime is available.
 pub struct DapiBroadcaster {
     sdk: Arc<dash_sdk::Sdk>,
 }
@@ -117,72 +75,40 @@ impl DapiBroadcaster {
 #[async_trait]
 impl TransactionBroadcaster for DapiBroadcaster {
     async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
-        use dash_sdk::dapi_client::{DapiRequestExecutor, IntoInner, RequestSettings};
-        use dash_sdk::dapi_grpc::core::v0::BroadcastTransactionRequest;
-        use dashcore::consensus;
-
-        let tx_bytes = consensus::serialize(transaction);
-
         let request = BroadcastTransactionRequest {
-            transaction: tx_bytes,
+            transaction: consensus::serialize(transaction),
             allow_high_fees: false,
             bypass_limits: false,
         };
 
-        // Every DAPI failure is classified `MaybeSent`: `sdk.execute` retries
-        // across nodes internally (RequestSettings::default()), so the error
-        // surfaced here is only the *last* attempt's — an earlier attempt may
-        // have delivered the transaction even though the response was lost
-        // (the classic shape being a node that accepts the tx while its gRPC
-        // response times out, followed by a retry that fails differently).
-        // Distinguishing a genuinely pre-send rejection would require
-        // disabling the internal retries and inspecting transport errors;
-        // until then the conservative classification keeps reserved inputs
-        // safe from double-spends at the cost of holding them for the
-        // reservation TTL.
+        // `sdk.execute` retries across nodes and only surfaces the last error, so an earlier
+        // attempt may have delivered the tx; classify all failures conservatively as `MaybeSent`.
         let _response = self
             .sdk
             .execute(request, RequestSettings::default())
             .await
             .into_inner()
             .map_err(|e| BroadcastError::MaybeSent {
-                reason: format!("DAPI broadcast failed: {}", e),
+                reason: format!("DAPI broadcast failed: {e}"),
             })?;
 
         Ok(transaction.txid())
     }
 }
 
-/// The SPV broadcast channel: send through P2P peers and await dash-spv's
-/// network-acceptance verdict (rust-dashcore#913).
+/// SPV broadcast channel delegating to `dash-spv` acceptance detection.
 #[async_trait]
 pub(crate) trait SpvChannel: Send + Sync {
-    /// Broadcast through SPV peers and await dash-spv's network-acceptance
-    /// verdict (a withheld peer announcing the txid back, an InstantSend
-    /// lock, or a confirmation proves propagation).
-    ///
-    /// Error contract: `Err(BroadcastError::Rejected)` means the transaction
-    /// provably never entered the SPV send pipeline (client not started, or
-    /// zero connected peers checked before any dispatch); anything that may
-    /// follow a partial send is `Err(BroadcastError::MaybeSent)`.
     async fn broadcast_and_wait(
         &self,
         transaction: &Transaction,
         timeout: Option<Duration>,
     ) -> Result<BroadcastResult, BroadcastError>;
 
-    /// Resolve once the SPV client is started and has at least one connected
-    /// peer — the two conditions whose absence makes `broadcast_and_wait`
-    /// fail before any send.
     async fn wait_until_ready(&self, timeout: Duration) -> bool;
 
-    /// What the SPV header store holds at `height`. A channel with no header
-    /// store answers `NoSource`.
-    async fn header_hash_at(
-        &self,
-        _height: u32,
-    ) -> crate::wallet::asset_lock::sync::locate::HeaderLookup {
-        crate::wallet::asset_lock::sync::locate::HeaderLookup::NoSource
+    async fn header_hash_at(&self, _height: u32) -> HeaderLookup {
+        HeaderLookup::NoSource
     }
 }
 
@@ -201,21 +127,12 @@ impl SpvChannel for SpvRuntime {
         SpvRuntime::wait_until_ready(self, timeout).await
     }
 
-    async fn header_hash_at(
-        &self,
-        height: u32,
-    ) -> crate::wallet::asset_lock::sync::locate::HeaderLookup {
+    async fn header_hash_at(&self, height: u32) -> HeaderLookup {
         SpvRuntime::header_hash_at(self, height).await
     }
 }
 
-/// Broadcasts purely over the SPV P2P network — no DAPI involvement.
-///
-/// dash-spv sends the transaction to a subset of connected peers while
-/// withholding it from the rest; a withheld peer announcing the txid back
-/// (or an InstantSend lock / confirmation) proves the network accepted it.
-/// dash-spv also injects the transaction into its local mempool pipeline,
-/// so the wallet sees it immediately without a separate relay step.
+/// Broadcasts purely over the SPV P2P network via `dash-spv` acceptance detection.
 pub struct SpvBroadcaster {
     spv: Arc<dyn SpvChannel>,
 }
@@ -237,29 +154,15 @@ impl TransactionBroadcaster for SpvBroadcaster {
         let txid = transaction.txid();
         match self.spv.broadcast_and_wait(transaction, None).await {
             Ok(BroadcastResult::Accepted { relayed_by }) => {
-                tracing::info!(
-                    txid = %txid,
-                    relayed_by,
-                    "SPV broadcast accepted by the network"
-                );
+                tracing::info!(txid = %txid, relayed_by, "SPV broadcast accepted by the network");
                 Ok(txid)
             }
-            // The p2p network has no negative signal (modern Dash Core
-            // removed BIP61 reject), so no-echo is the only failure shape —
-            // and the transaction DID go out to SPV peers, so the outcome
-            // must stay ambiguous. dash-spv keeps rebroadcasting it, and a
-            // later echo/IS-lock/confirmation or the reservation-TTL
-            // backstop reconciles the reservation.
             Ok(BroadcastResult::Uncertain) => Err(BroadcastError::MaybeSent {
                 reason:
                     "SPV broadcast saw no acceptance signal before dash-spv's acceptance timeout"
                         .to_string(),
             }),
-            // Provably never sent (per the SpvChannel error contract): no
-            // bytes reached the network, so the reservation is safe to
-            // release for an immediate retry.
-            Err(never_sent @ BroadcastError::Rejected { .. }) => Err(never_sent),
-            Err(other) => Err(other),
+            Err(err) => Err(err),
         }
     }
 
@@ -269,11 +172,8 @@ impl TransactionBroadcaster for SpvBroadcaster {
 }
 
 #[async_trait]
-impl crate::wallet::asset_lock::sync::locate::BlockHeaderSource for SpvBroadcaster {
-    async fn header_hash_at(
-        &self,
-        height: u32,
-    ) -> crate::wallet::asset_lock::sync::locate::HeaderLookup {
+impl BlockHeaderSource for SpvBroadcaster {
+    async fn header_hash_at(&self, height: u32) -> HeaderLookup {
         self.spv.header_hash_at(height).await
     }
 }
@@ -284,11 +184,11 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::util::lock_unpoisoned;
 
     struct AcceptanceSpy {
         calls: AtomicUsize,
         verdict: Mutex<Option<Result<BroadcastResult, BroadcastError>>>,
-        /// Every readiness budget the channel was handed, in call order.
         readiness_budgets: Mutex<Vec<Duration>>,
     }
 
@@ -310,18 +210,13 @@ mod tests {
             _timeout: Option<Duration>,
         ) -> Result<BroadcastResult, BroadcastError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.verdict
-                .lock()
-                .expect("verdict mutex")
+            lock_unpoisoned(&self.verdict)
                 .take()
                 .expect("one acceptance check")
         }
 
         async fn wait_until_ready(&self, timeout: Duration) -> bool {
-            self.readiness_budgets
-                .lock()
-                .expect("readiness budget mutex")
-                .push(timeout);
+            lock_unpoisoned(&self.readiness_budgets).push(timeout);
             true
         }
     }
@@ -336,17 +231,14 @@ mod tests {
         }
     }
 
-    /// The SPV broadcaster maps dash-spv's verdict directly: peer-echo
-    /// acceptance succeeds, silence stays ambiguous (reservation kept), and
-    /// a provably-never-sent failure is definitive (reservation released).
     #[tokio::test]
     async fn spv_broadcast_maps_dash_spv_verdicts() {
-        let cases: Vec<(Result<BroadcastResult, BroadcastError>, &str)> = vec![
+        let cases = [
             (Ok(BroadcastResult::Accepted { relayed_by: 1 }), "accepted"),
             (Ok(BroadcastResult::Uncertain), "uncertain"),
             (
                 Err(BroadcastError::Rejected {
-                    reason: "SPV broadcast not sent: client not started".to_string(),
+                    reason: "not started".to_string(),
                 }),
                 "never-sent",
             ),
@@ -360,32 +252,25 @@ mod tests {
 
         for (verdict, label) in cases {
             let spv = Arc::new(AcceptanceSpy::with(verdict));
-            let broadcaster = SpvBroadcaster::from_channel(spv.clone());
-
-            let result = broadcaster.broadcast(&transaction()).await;
+            let result = SpvBroadcaster::from_channel(spv.clone())
+                .broadcast(&transaction())
+                .await;
 
             assert_eq!(spv.calls.load(Ordering::SeqCst), 1, "{label}");
             match label {
-                "accepted" => assert!(result.is_ok(), "{label}: got {result:?}"),
+                "accepted" => assert!(result.is_ok(), "{label}: {result:?}"),
                 "never-sent" => assert!(
                     matches!(result, Err(BroadcastError::Rejected { .. })),
-                    "{label}: never-sent must release the reservation, got {result:?}"
+                    "{label}: {result:?}"
                 ),
                 _ => assert!(
                     matches!(result, Err(BroadcastError::MaybeSent { .. })),
-                    "{label}: got {result:?}"
+                    "{label}: {result:?}"
                 ),
             }
         }
     }
 
-    /// The readiness gate the resume paths depend on has to reach the SPV
-    /// channel, budget intact. Callers can only observe readiness through
-    /// `TransactionBroadcaster`, so a `SpvBroadcaster` that silently kept
-    /// the trait's "always ready" default would report a transport that has
-    /// not started as ready and hand the resume straight back into the
-    /// never-sent rejection this gate exists to avoid — with every
-    /// recovery-level test still green.
     #[tokio::test]
     async fn spv_broadcaster_delegates_readiness_to_the_spv_channel() {
         let spv = Arc::new(AcceptanceSpy::with(Ok(BroadcastResult::Accepted {
@@ -394,13 +279,9 @@ mod tests {
         let broadcaster = SpvBroadcaster::from_channel(spv.clone());
 
         assert!(broadcaster.wait_until_ready(Duration::from_secs(7)).await);
-
         assert_eq!(
-            *spv.readiness_budgets
-                .lock()
-                .expect("readiness budget mutex"),
-            vec![Duration::from_secs(7)],
-            "readiness must reach the SPV channel with the caller's budget"
+            *lock_unpoisoned(&spv.readiness_budgets),
+            vec![Duration::from_secs(7)]
         );
     }
 }

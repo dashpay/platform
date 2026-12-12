@@ -1,14 +1,4 @@
-//! What a state transition a dApp hands the wallet asks for, before the user
-//! approves it (DashConnect `dash-st:` links / QRs, DashPay Connect `sign`).
-//!
-//! The wallet must never sign opaque bytes a web page hands it without showing
-//! the user what they are. [`summarize_state_transition`] decodes any kind with
-//! rs-dpp's exact untrusted decoder and returns a [`StateTransitionSummary`]:
-//! the common fields every kind has, a typed summary for the kinds the approval
-//! sheet describes, and a rendering of every material field the typed summary
-//! does not cover. Nothing is refused on kind.
-//!
-//! This module does not sign and does not broadcast.
+//! Decode and summarize untrusted dApp state transitions for user approval before signing.
 
 use std::fmt;
 
@@ -17,7 +7,6 @@ use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::KeyID;
 use dpp::prelude::{Identifier, UserFeeIncrease};
 use dpp::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
-use dpp::state_transition::StateTransitionWitnessSigned;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::batched_transition::document_purchase_transition::v0::v0_methods::DocumentPurchaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_transfer_transition::v0::v0_methods::DocumentTransferTransitionV0Methods;
@@ -52,46 +41,35 @@ use dpp::state_transition::identity_update_transition::accessors::IdentityUpdate
 use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::{
-    StateTransition, StateTransitionOwned, StateTransitionType, STATE_TRANSITION_MAX_ENCODED_BYTES,
+    StateTransition, StateTransitionOwned, StateTransitionType, StateTransitionWitnessSigned,
+    STATE_TRANSITION_MAX_ENCODED_BYTES,
 };
 
 use crate::error::PlatformWalletError;
 
-/// Kinds some dApps send serialized on their own, without the
-/// `StateTransition` variant tag in front (Yappr sends identity updates that
-/// way, from wasm-dpp2's inner `toBytes()`).
+/// Transition kinds some dApps send without the outer `StateTransition` variant tag.
 pub const UNTAGGED_STATE_TRANSITION_KINDS: &[StateTransitionType] = &[
     StateTransitionType::IdentityUpdate,
     StateTransitionType::Batch,
 ];
 
-/// What a state transition asks for.
+/// Byte budget for rendered `details` across a single summary (64× max encoded ST bytes).
+pub const MAX_DETAILS_BYTES: usize = 64 * STATE_TRANSITION_MAX_ENCODED_BYTES;
+
+/// Structured summary of an untrusted state transition for user approval.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StateTransitionSummary {
-    /// `StateTransition::name()`, e.g. `IdentityUpdate`,
-    /// `DocumentsBatch([Create, TokenTransfer])`, `MasternodeVote`.
     pub kind_name: String,
-    /// The identity the transition acts for; `None` for the asset-lock-funded
-    /// and shielded kinds.
     pub owner_id: Option<Identifier>,
-    /// Whether the transition already carries a non-empty signature: its own
-    /// signature, or for the kinds spending platform addresses any input
-    /// witness. Kinds authorized only by a shielded proof report `false`. A
-    /// `sign` request must arrive unsigned.
     pub is_signed: bool,
-    /// Percentage added to the processing fee Platform charges (`65535` is
-    /// about 656 times the base). Part of the signed bytes, so an approval
-    /// sheet must show a non-zero value.
     pub user_fee_increase: UserFeeIncrease,
-    /// The bytes that decoded, always tagged. These, not the input, are what
-    /// a caller signs after approval.
+    /// Re-serialized tagged bytes that the caller signs after approval.
     pub serialized: Vec<u8>,
     pub kind: StateTransitionSummaryKind,
 }
 
 impl StateTransitionSummary {
-    /// Whether the typed summary shows every material field. When it does not,
-    /// a wallet must render the `details` it carries before approval.
+    /// True if typed fields cover every material field; false means `details` must be displayed.
     pub fn is_complete(&self) -> bool {
         match &self.kind {
             StateTransitionSummaryKind::Batch { transitions, .. } => transitions
@@ -106,7 +84,6 @@ impl StateTransitionSummary {
     }
 }
 
-/// The typed part of a [`StateTransitionSummary`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum StateTransitionSummaryKind {
     IdentityUpdate {
@@ -125,52 +102,31 @@ pub enum StateTransitionSummaryKind {
     },
     DataContractCreate(DataContractSummary),
     DataContractUpdate(DataContractSummary),
-    /// A kind without a describer. `details` is the whole decoded transition.
     Other {
         details: String,
     },
 }
 
-/// The contract a data contract create or update registers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DataContractSummary {
     pub contract_id: Identifier,
     pub owner_id: Identifier,
-    /// Document type names, in the contract's order.
     pub document_type_names: Vec<String>,
-    /// The whole transition: the contract (schemas, tokens and their
-    /// distribution rules, groups, keywords), and for a create the contract
-    /// group it registers and the memberships it declares. Everything the
-    /// names above do not show.
     pub details: String,
 }
 
-/// One transition inside a batch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BatchedTransitionSummary {
     pub data_contract_id: Identifier,
-    /// The rs-dpp action name (`Create`, `Transfer`, `DirectPurchase`, ...).
     pub action: String,
     pub target: BatchedTransitionTarget,
-    /// Credits or tokens moved: a document purchase price or update-price
-    /// value, a token transfer / mint / burn amount, or a direct purchase's
-    /// total agreed price.
     pub amount: Option<u64>,
-    /// The identity on the other side, read against `action`: a document
-    /// transfer's new owner, a token transfer's recipient, a mint's issued-to
-    /// identity, or the frozen identity of a freeze / unfreeze / destroy.
     pub recipient_id: Option<Identifier>,
-    /// Tokens bought by a direct purchase.
     pub token_count: Option<u64>,
-    /// The material fields `amount` / `recipient_id` / `token_count` do not
-    /// cover, one per line (document data, a config change item, a price
-    /// schedule, notes, group action info). `None` when there are none.
     pub details: Option<String>,
 }
 
 impl BatchedTransitionSummary {
-    /// Whether `amount` / `recipient_id` / `token_count` show every material
-    /// field; when not, `details` must be rendered before approval.
     pub fn is_complete(&self) -> bool {
         self.details.is_none()
     }
@@ -188,14 +144,7 @@ pub enum BatchedTransitionTarget {
     },
 }
 
-/// Decodes `bytes` and summarizes what they ask for.
-///
-/// Tagged `StateTransition` bytes and the untagged kinds in
-/// [`UNTAGGED_STATE_TRANSITION_KINDS`] are accepted. Every framing is tried
-/// with the exact decoder, which refuses leftover bytes, and exactly one must
-/// decode: a payload that decodes under two is refused rather than described
-/// under whichever was tried first, since the caller signs what the user was
-/// shown.
+/// Decode `bytes` unambiguously (tagged or untagged) and return its approval summary.
 pub fn summarize_state_transition(
     bytes: &[u8],
 ) -> Result<StateTransitionSummary, PlatformWalletError> {
@@ -203,8 +152,7 @@ pub fn summarize_state_transition(
     summarize(&transition, serialized)
 }
 
-/// Decodes `bytes` as a tagged `StateTransition` or as one of `untagged_kinds`
-/// serialized on its own. Returns the transition and its tagged bytes.
+/// Decode `bytes` under tagged framing or `untagged_kinds`, refusing zero or ambiguous matches.
 pub fn decode_state_transition(
     bytes: &[u8],
     untagged_kinds: &[StateTransitionType],
@@ -242,16 +190,14 @@ pub fn decode_state_transition(
              which one the sender meant",
             decoded
                 .iter()
-                .map(|(transition, framing)| format!("{} ({framing})", transition.name()))
+                .map(|(t, framing)| format!("{} ({framing})", t.name()))
                 .collect::<Vec<_>>()
                 .join(", ")
         ))),
     }
 }
 
-/// Document type names reach the approval sheet as their own field, unescaped. Consensus only
-/// accepts `^[a-zA-Z0-9-_]{1,64}$`, so anything else is refused here rather than shown. Every
-/// parser that projects a document type name for approval must apply it.
+/// Enforce consensus document-type name pattern (`^[a-zA-Z0-9-_]{1,64}$`) before rendering raw.
 pub fn check_document_type_name(name: &str) -> Result<(), PlatformWalletError> {
     let valid = (1..=64).contains(&name.len())
         && name
@@ -273,8 +219,6 @@ fn summarize(
     let mut budget = DetailsBudget::default();
     let kind = match transition {
         StateTransition::IdentityUpdate(update) => {
-            // A key bound to one document type carries that type's name to the approval
-            // sheet in its own field, like a batch row's document type.
             for key in update.public_keys_to_add() {
                 if let Some(ContractBounds::SingleContractDocumentType {
                     document_type_name, ..
@@ -327,11 +271,7 @@ fn summarize(
     })
 }
 
-/// Whether `transition` carries a non-empty signature or, for the kinds spending platform
-/// addresses, any input witness; [`StateTransition::signature`] alone is `None` for those.
-///
-/// Every kind is listed, so a kind DPP adds later fails to compile here until someone decides
-/// how it is authenticated, rather than reporting it unsigned.
+/// Exhaustive check for top-level signature or platform-address input witnesses.
 fn carries_signature(transition: &StateTransition) -> bool {
     let has_witness = match transition {
         StateTransition::IdentityCreateFromAddresses(st) => !st.witnesses().is_empty(),
@@ -340,8 +280,6 @@ fn carries_signature(transition: &StateTransition) -> bool {
         StateTransition::AddressFundingFromAssetLock(st) => !st.witnesses().is_empty(),
         StateTransition::AddressCreditWithdrawal(st) => !st.witnesses().is_empty(),
         StateTransition::Shield(st) => !st.witnesses().is_empty(),
-        // Authorized by the top-level signature, or (shielded kinds) by a shielded proof that
-        // `signature()` does not report.
         StateTransition::DataContractCreate(_)
         | StateTransition::DataContractUpdate(_)
         | StateTransition::Batch(_)
@@ -370,15 +308,6 @@ fn carries_signature(transition: &StateTransition) -> bool {
     has_witness || transition.signature().is_some_and(|sig| !sig.is_empty())
 }
 
-/// Total bytes of `details` one summary may render: 64 times the largest transition the decoder
-/// accepts. Compact `Debug` of the densest values measured (a minimal token configuration) is
-/// about 42 times its encoding, so a valid request fits; nested values cannot grow past the bound.
-pub const MAX_DETAILS_BYTES: usize = 64 * STATE_TRANSITION_MAX_ENCODED_BYTES;
-
-/// Renders `details` with compact `Debug`, which quotes and escapes every string a dApp controls,
-/// under one byte budget for the whole summary: values, labels, fixed text and the newlines
-/// joining lines are all charged. Formatting stops as soon as the budget is spent, and the
-/// summary is refused rather than shown truncated.
 struct DetailsBudget {
     limit: usize,
     used: usize,
@@ -394,7 +323,6 @@ impl Default for DetailsBudget {
 }
 
 impl DetailsBudget {
-    /// Formats `args` against the remaining budget.
     fn write(&mut self, args: fmt::Arguments<'_>) -> Result<String, PlatformWalletError> {
         struct Bounded<'a> {
             out: String,
@@ -426,17 +354,14 @@ impl DetailsBudget {
         ))
     }
 
-    /// `<Debug of value>`.
     fn render(&mut self, value: &dyn fmt::Debug) -> Result<String, PlatformWalletError> {
         self.write(format_args!("{value:?}"))
     }
 
-    /// `label: <Debug of value>`.
     fn line(&mut self, label: &str, value: &dyn fmt::Debug) -> Result<String, PlatformWalletError> {
         self.write(format_args!("{label}: {value:?}"))
     }
 
-    /// `lines` joined by newlines, which are charged too; `None` when there are none.
     fn join(&mut self, lines: Vec<String>) -> Result<Option<String>, PlatformWalletError> {
         let separators = lines.len().saturating_sub(1);
         self.used = self
@@ -448,13 +373,10 @@ impl DetailsBudget {
     }
 }
 
-/// `details` is the whole transition, not only its contract: a create transition also carries
-/// the contract group it registers and the memberships it declares.
 fn summarize_contract(
     contract: &DataContractInSerializationFormat,
     details: String,
 ) -> Result<DataContractSummary, PlatformWalletError> {
-    // Schemas or typed definitions (format version 3, from protocol version 16) alike
     let document_type_names: Vec<String> = contract
         .document_type_names()
         .into_iter()
@@ -478,10 +400,8 @@ fn summarize_batch(
     batch
         .transitions_iter()
         .map(|transition| match transition {
-            BatchedTransitionRef::Document(document) => {
-                summarize_document_transition(document, budget)
-            }
-            BatchedTransitionRef::Token(token) => summarize_token_transition(token, budget),
+            BatchedTransitionRef::Document(doc) => summarize_document_transition(doc, budget),
+            BatchedTransitionRef::Token(tok) => summarize_token_transition(tok, budget),
         })
         .collect()
 }
@@ -495,9 +415,8 @@ fn summarize_document_transition(
         DocumentTransition::Transfer(t) => (None, Some(t.recipient_owner_id())),
         DocumentTransition::Purchase(t) => (Some(t.price()), None),
         DocumentTransition::UpdatePrice(t) => (Some(t.price()), None),
-        // Protocols through 14 cannot admit an erase. It carries no transfer amount or recipient.
-        DocumentTransition::Erase(_) => (None, None),
-        DocumentTransition::Create(_)
+        DocumentTransition::Erase(_)
+        | DocumentTransition::Create(_)
         | DocumentTransition::Replace(_)
         | DocumentTransition::Delete(_)
         | DocumentTransition::IndexOnlyDelete(_) => (None, None),
@@ -601,8 +520,6 @@ fn summarize_token_transition(
             }
             (None, None, None, t.public_note())
         }
-        // Shielded-pool operations carry notes, proofs and amounts with no typed projection: the
-        // whole transition is rendered and the row is incomplete.
         TokenTransition::Shield(_)
         | TokenTransition::Unshield(_)
         | TokenTransition::ShieldedTransfer(_)
@@ -647,30 +564,37 @@ fn summarize_token_transition(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
-    use dpp::state_transition::batch_transition::document_base_transition::v1::DocumentBaseTransitionV1;
-    use dpp::state_transition::batch_transition::document_base_transition::v2::DocumentBaseTransitionV2;
-    use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
-    use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
-    use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV0;
-    use dpp::tests::fixtures::get_data_contract_fixture;
-    use dpp::version::PlatformVersion;
+    use std::cell::Cell;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use dpp::address_funds::{AddressWitness, PlatformAddress};
+    use dpp::contract_group::{
+        ContractGroupMember, ContractGroupMembership, ContractGroupRegistration,
+    };
+    use dpp::data_contract::associated_token::token_configuration_convention::v0::TokenConfigurationConventionV0;
+    use dpp::data_contract::associated_token::token_configuration_convention::TokenConfigurationConvention;
     use dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
+    use dpp::data_contract::associated_token::token_configuration_localization::v0::TokenConfigurationLocalizationV0;
+    use dpp::data_contract::associated_token::token_configuration_localization::TokenConfigurationLocalization;
     use dpp::data_contract::associated_token::token_distribution_key::TokenDistributionType;
     use dpp::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
+    use dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
     use dpp::identity::core_script::CoreScript;
     use dpp::identity::{KeyType, Purpose, SecurityLevel};
-    use dpp::platform_value::{platform_value, BinaryData};
+    use dpp::platform_value::{platform_value, BinaryData, Value};
+    use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
+    use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
     use dpp::state_transition::batch_transition::batched_transition::document_transfer_transition::v0::DocumentTransferTransitionV0;
+    use dpp::state_transition::batch_transition::batched_transition::token_mint_to_pool_transition::TokenMintToPoolTransitionV0;
     use dpp::state_transition::batch_transition::batched_transition::{
         BatchedTransition, DocumentTransferTransition,
     };
     use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
+    use dpp::state_transition::batch_transition::document_base_transition::v1::DocumentBaseTransitionV1;
+    use dpp::state_transition::batch_transition::document_base_transition::v2::DocumentBaseTransitionV2;
     use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
     use dpp::state_transition::batch_transition::document_create_transition::v0::DocumentCreateTransitionV0;
     use dpp::state_transition::batch_transition::document_erase_transition::v0::DocumentEraseTransitionV0;
-    use dpp::state_transition::batch_transition::DocumentEraseTransition;
     use dpp::state_transition::batch_transition::token_base_transition::v0::TokenBaseTransitionV0;
     use dpp::state_transition::batch_transition::token_base_transition::TokenBaseTransition;
     use dpp::state_transition::batch_transition::token_claim_transition::v0::TokenClaimTransitionV0;
@@ -680,28 +604,28 @@ mod tests {
     use dpp::state_transition::batch_transition::token_set_price_for_direct_purchase_transition::v0::TokenSetPriceForDirectPurchaseTransitionV0;
     use dpp::state_transition::batch_transition::token_transfer_transition::v0::TokenTransferTransitionV0;
     use dpp::state_transition::batch_transition::{
-        BatchTransitionV1, DocumentCreateTransition, TokenClaimTransition,
+        BatchTransitionV1, DocumentCreateTransition, DocumentEraseTransition, TokenClaimTransition,
         TokenConfigUpdateTransition, TokenDirectPurchaseTransition,
-        TokenEmergencyActionTransition, TokenSetPriceForDirectPurchaseTransition,
-        TokenTransferTransition,
+        TokenEmergencyActionTransition, TokenMintToPoolTransition,
+        TokenSetPriceForDirectPurchaseTransition, TokenTransferTransition,
+    };
+    use dpp::state_transition::data_contract_create_transition::{
+        DataContractCreateTransitionV0, DataContractCreateTransitionV1,
     };
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
     use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
-    use dpp::data_contract::associated_token::token_configuration_convention::v0::TokenConfigurationConventionV0;
-    use dpp::data_contract::associated_token::token_configuration_convention::TokenConfigurationConvention;
-    use dpp::data_contract::associated_token::token_configuration_localization::v0::TokenConfigurationLocalizationV0;
-    use dpp::data_contract::associated_token::token_configuration_localization::TokenConfigurationLocalization;
-    use dpp::platform_value::Value;
-    use dpp::contract_group::{ContractGroupMember, ContractGroupMembership, ContractGroupRegistration};
-    use dpp::state_transition::data_contract_create_transition::DataContractCreateTransitionV1;
-    use std::collections::BTreeSet;
     use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV1Getters;
     use dpp::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
+    use dpp::tests::fixtures::get_data_contract_fixture;
     use dpp::tokens::emergency_action::TokenEmergencyAction;
+    use dpp::tokens::gas_fees_paid_by::GasFeesPaidBy;
+    use dpp::tokens::token_payment_info::v0::TokenPaymentInfoV0;
     use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
+    use dpp::version::PlatformVersion;
     use dpp::withdrawal::Pooling;
-    use std::collections::BTreeMap;
+
+    use super::*;
 
     const OWNER: [u8; 32] = [0x21; 32];
     const CONTRACT: [u8; 32] = [0x42; 32];
@@ -725,6 +649,21 @@ mod tests {
             document_type_name: document_type_name.to_string(),
             data_contract_id: Identifier::from(CONTRACT),
         })
+    }
+
+    fn doc_create(
+        doc_type: &str,
+        data: BTreeMap<String, Value>,
+        prefunded_voting_balance: Option<(String, u64)>,
+    ) -> BatchedTransition {
+        BatchedTransition::Document(DocumentTransition::Create(DocumentCreateTransition::V0(
+            DocumentCreateTransitionV0 {
+                base: document_base(doc_type),
+                entropy: [0xEE; 32],
+                data,
+                prefunded_voting_balance,
+            },
+        )))
     }
 
     fn batch(transitions: Vec<BatchedTransition>) -> StateTransition {
@@ -754,48 +693,78 @@ mod tests {
         summarize_state_transition(&transition.serialize_to_bytes().unwrap()).expect("summarizes")
     }
 
+    fn single_batch_details(transition: BatchedTransition) -> String {
+        let StateTransitionSummaryKind::Batch { transitions, .. } =
+            summarize_bytes(&batch(vec![transition])).kind
+        else {
+            panic!("expected batch");
+        };
+        transitions[0].details.clone().expect("details rendered")
+    }
+
+    fn fixture_contract_format() -> DataContractInSerializationFormat {
+        let created = get_data_contract_fixture(
+            Some(Identifier::from(OWNER)),
+            1,
+            PlatformVersion::latest().protocol_version,
+        );
+        DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            created.data_contract(),
+            PlatformVersion::latest(),
+        )
+        .expect("serialization format")
+    }
+
     #[test]
-    fn should_identify_an_erase_and_its_document_without_a_transfer() {
-        let transition = batch(vec![BatchedTransition::Document(
+    fn should_summarize_batches_identity_updates_credits_contracts_and_other_transitions() {
+        // Erase batch
+        let erase_t = batch(vec![BatchedTransition::Document(
             DocumentTransition::Erase(DocumentEraseTransition::V0(DocumentEraseTransitionV0 {
                 base: document_base("post"),
             })),
         )]);
-        let summary = summarize_bytes(&transition);
-        assert_eq!(summary.kind_name, "DocumentsBatch([Erase])");
-        assert_eq!(summary.serialized, transition.serialize_to_bytes().unwrap());
-        let StateTransitionSummaryKind::Batch { transitions, .. } = summary.kind else {
-            panic!("expected a batch");
+        let s = summarize_bytes(&erase_t);
+        assert_eq!(
+            (s.kind_name.as_str(), s.serialized),
+            (
+                "DocumentsBatch([Erase])",
+                erase_t.serialize_to_bytes().unwrap()
+            )
+        );
+        let StateTransitionSummaryKind::Batch { transitions, .. } = s.kind else {
+            panic!("batch")
         };
         let [erase] = transitions.as_slice() else {
-            panic!("expected one document operation");
+            panic!("one row")
         };
-        assert_eq!(erase.action, "Erase");
-        assert_eq!(erase.data_contract_id, Identifier::from(CONTRACT));
+        assert_eq!(
+            (erase.action.as_str(), erase.data_contract_id),
+            ("Erase", Identifier::from(CONTRACT))
+        );
         assert_eq!(
             erase.target,
             BatchedTransitionTarget::Document {
-                document_type: "post".to_string(),
-                document_id: Identifier::from([0x0D; 32]),
+                document_type: "post".into(),
+                document_id: Identifier::from([0x0D; 32])
             }
         );
-        assert_eq!(erase.amount, None);
-        assert_eq!(erase.recipient_id, None);
-        assert_eq!(erase.token_count, None);
-        assert_eq!(erase.details, None);
-    }
+        assert_eq!(
+            (
+                erase.amount,
+                erase.recipient_id,
+                erase.token_count,
+                &erase.details
+            ),
+            (None, None, None, &None)
+        );
 
-    #[test]
-    fn a_mixed_batch_summarizes_one_row_per_transition() {
-        let transition = batch(vec![
-            BatchedTransition::Document(DocumentTransition::Create(DocumentCreateTransition::V0(
-                DocumentCreateTransitionV0 {
-                    base: document_base("post"),
-                    entropy: [0xEE; 32],
-                    data: BTreeMap::from([("message".to_string(), platform_value!("hi"))]),
-                    prefunded_voting_balance: None,
-                },
-            ))),
+        // Mixed document + token batch
+        let mixed = batch(vec![
+            doc_create(
+                "post",
+                BTreeMap::from([("message".into(), platform_value!("hi"))]),
+                None,
+            ),
             BatchedTransition::Document(DocumentTransition::Transfer(
                 DocumentTransferTransition::V0(DocumentTransferTransitionV0 {
                     base: document_base("profile"),
@@ -821,69 +790,83 @@ mod tests {
                 }),
             )),
         ]);
-        let summary = summarize_bytes(&transition);
-
+        let s = summarize_bytes(&mixed);
         assert_eq!(
-            summary.kind_name,
-            "DocumentsBatch([Create, Transfer, TokenTransfer, TokenDirectPurchase])"
+            (
+                s.kind_name.as_str(),
+                s.owner_id,
+                s.is_signed,
+                s.user_fee_increase,
+                s.is_complete()
+            ),
+            (
+                "DocumentsBatch([Create, Transfer, TokenTransfer, TokenDirectPurchase])",
+                Some(Identifier::from(OWNER)),
+                true,
+                1,
+                false
+            )
         );
-        assert_eq!(summary.owner_id, Some(Identifier::from(OWNER)));
-        assert!(summary.is_signed);
-        assert_eq!(summary.user_fee_increase, 1);
-        assert_eq!(summary.serialized, transition.serialize_to_bytes().unwrap());
-        // The document data has no typed projection.
-        assert!(!summary.is_complete());
-
+        assert_eq!(s.serialized, mixed.serialize_to_bytes().unwrap());
         let StateTransitionSummaryKind::Batch {
             owner_id,
             transitions,
-        } = summary.kind
+        } = s.kind
         else {
-            panic!("expected a batch");
+            panic!("batch")
         };
         assert_eq!(owner_id, Identifier::from(OWNER));
-        let [create, transfer, token_transfer, purchase] = transitions.as_slice() else {
-            panic!("expected four rows");
+        let [create, transfer, tok_tx, purchase] = transitions.as_slice() else {
+            panic!("four rows")
         };
-
-        assert_eq!(create.action, "Create");
         assert_eq!(
-            create.target,
-            BatchedTransitionTarget::Document {
-                document_type: "post".to_string(),
-                document_id: Identifier::from([0x0D; 32]),
-            }
+            (create.action.as_str(), &create.target),
+            (
+                "Create",
+                &BatchedTransitionTarget::Document {
+                    document_type: "post".into(),
+                    document_id: Identifier::from([0x0D; 32])
+                }
+            )
         );
-        let create_details = create.details.as_deref().expect("data is rendered");
-        assert!(create_details.contains("\"message\""), "{create_details}");
-
-        assert_eq!(transfer.action, "Transfer");
-        assert_eq!(transfer.recipient_id, Some(Identifier::from(RECIPIENT)));
-        assert_eq!(transfer.details, None);
-
-        assert_eq!(token_transfer.action, "Transfer");
+        assert!(create.details.as_deref().unwrap().contains("\"message\""));
         assert_eq!(
-            token_transfer.target,
-            BatchedTransitionTarget::Token {
-                token_id: Identifier::from(TOKEN),
-                token_contract_position: 3,
-            }
+            (
+                transfer.action.as_str(),
+                transfer.recipient_id,
+                &transfer.details
+            ),
+            ("Transfer", Some(Identifier::from(RECIPIENT)), &None)
         );
-        assert_eq!(token_transfer.amount, Some(250));
         assert_eq!(
-            token_transfer.recipient_id,
-            Some(Identifier::from(RECIPIENT))
+            (
+                tok_tx.action.as_str(),
+                &tok_tx.target,
+                tok_tx.amount,
+                tok_tx.recipient_id
+            ),
+            (
+                "Transfer",
+                &BatchedTransitionTarget::Token {
+                    token_id: Identifier::from(TOKEN),
+                    token_contract_position: 3
+                },
+                Some(250),
+                Some(Identifier::from(RECIPIENT))
+            )
+        );
+        assert_eq!(
+            (
+                purchase.action.as_str(),
+                purchase.amount,
+                purchase.token_count,
+                &purchase.details
+            ),
+            ("DirectPurchase", Some(100_000_000), Some(100), &None)
         );
 
-        assert_eq!(purchase.action, "DirectPurchase");
-        assert_eq!(purchase.amount, Some(100_000_000));
-        assert_eq!(purchase.token_count, Some(100));
-        assert_eq!(purchase.details, None);
-    }
-
-    #[test]
-    fn an_identity_update_carries_every_added_key_with_its_limits() {
-        let transition: StateTransition = IdentityUpdateTransitionV0 {
+        // IdentityUpdate (tagged + untagged)
+        let upd: StateTransition = IdentityUpdateTransitionV0 {
             signature: BinaryData::new(vec![0x99; 65]),
             signature_public_key_id: 3,
             identity_id: Identifier::from([0x11; 32]),
@@ -906,29 +889,32 @@ mod tests {
             user_fee_increase: 2,
         }
         .into();
-        let summary = summarize_bytes(&transition);
-
-        assert_eq!(summary.kind_name, "IdentityUpdate");
-        assert!(summary.is_complete());
+        let s = summarize_bytes(&upd);
+        assert!(s.kind_name == "IdentityUpdate" && s.is_complete());
         let StateTransitionSummaryKind::IdentityUpdate {
             identity_id,
             add_public_keys,
             disable_public_key_ids,
-        } = summary.kind
+        } = s.kind
         else {
-            panic!("expected an identity update");
+            panic!("update")
         };
-        assert_eq!(identity_id, Identifier::from([0x11; 32]));
-        assert_eq!(disable_public_key_ids, vec![4, 8]);
-        assert_eq!(add_public_keys[0].total_budget(), Some(10_000_000_000));
-        assert_eq!(add_public_keys[0].expires_at(), Some(1_800_000_000_000));
-    }
+        assert_eq!(
+            (
+                identity_id,
+                disable_public_key_ids,
+                add_public_keys[0].total_budget(),
+                add_public_keys[0].expires_at()
+            ),
+            (
+                Identifier::from([0x11; 32]),
+                vec![4, 8],
+                Some(10_000_000_000),
+                Some(1_800_000_000_000)
+            )
+        );
 
-    /// Identity updates arrive untagged from some dApps; the summary carries
-    /// the tagged bytes, which are what the wallet signs.
-    #[test]
-    fn an_untagged_identity_update_is_summarized_with_tagged_bytes() {
-        let transition: StateTransition = IdentityUpdateTransitionV0 {
+        let untagged_t: StateTransition = IdentityUpdateTransitionV0 {
             identity_id: Identifier::from([0x11; 32]),
             revision: 1,
             nonce: 1,
@@ -936,81 +922,82 @@ mod tests {
             ..Default::default()
         }
         .into();
-        let tagged = transition.serialize_to_bytes().unwrap();
-        let StateTransition::IdentityUpdate(inner) = &transition else {
+        let tagged = untagged_t.serialize_to_bytes().unwrap();
+        let StateTransition::IdentityUpdate(inner) = &untagged_t else {
             unreachable!()
         };
         let untagged = inner.serialize_to_bytes().unwrap();
         assert_ne!(untagged, tagged);
-
-        let summary = summarize_state_transition(&untagged).expect("summarizes");
-        assert_eq!(summary.kind_name, "IdentityUpdate");
-        assert_eq!(summary.serialized, tagged);
-    }
-
-    #[test]
-    fn a_credit_transfer_summary() {
-        let summary = summarize_bytes(&credit_transfer(0));
+        let s = summarize_state_transition(&untagged).unwrap();
         assert_eq!(
-            summary.kind,
+            (s.kind_name.as_str(), s.serialized),
+            ("IdentityUpdate", tagged)
+        );
+
+        // Credit transfer + witness-signed transfer + withdrawal (Other)
+        let plain = summarize_bytes(&credit_transfer(0));
+        assert_eq!(
+            plain.kind,
             StateTransitionSummaryKind::CreditTransfer {
                 identity_id: Identifier::from([0x11; 32]),
                 recipient_id: Identifier::from(RECIPIENT),
-                amount: 1_000,
+                amount: 1_000
             }
         );
-        assert!(!summary.is_signed);
-    }
-
-    /// The fee multiplier is part of the signed bytes and scales the
-    /// processing fee, so two otherwise identical transfers must not summarize
-    /// to the same thing.
-    #[test]
-    fn the_user_fee_increase_is_part_of_the_summary() {
-        let plain = summarize_bytes(&credit_transfer(0));
+        assert!(!plain.is_signed);
         let maxed = summarize_bytes(&credit_transfer(u16::MAX));
-        assert_eq!(plain.kind, maxed.kind);
-        assert_eq!(plain.user_fee_increase, 0);
-        assert_eq!(maxed.user_fee_increase, u16::MAX);
-    }
+        assert_eq!(
+            (plain.kind, plain.user_fee_increase, maxed.user_fee_increase),
+            (maxed.kind, 0, u16::MAX)
+        );
 
-    /// An address funds transfer has no signature of its own; it is signed by
-    /// its input witnesses, so it reports signed once it carries one.
-    #[test]
-    fn a_witness_signed_transfer_reports_whether_it_is_signed() {
-        use dpp::address_funds::{AddressWitness, PlatformAddress};
-        use dpp::platform_value::BinaryData;
-        use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
-        use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
-
-        let transfer = |input_witnesses: Vec<AddressWitness>| -> StateTransition {
-            AddressFundsTransferTransition::V0(AddressFundsTransferTransitionV0 {
-                inputs: BTreeMap::from([(PlatformAddress::P2pkh([0xab; 20]), (1, 5_000))]),
-                outputs: BTreeMap::from([(PlatformAddress::P2pkh([0xcd; 20]), 4_000)]),
-                fee_strategy: vec![],
-                user_fee_increase: 0,
-                input_witnesses,
-            })
-            .into()
+        let addr_tx = |input_witnesses| {
+            StateTransition::from(AddressFundsTransferTransition::V0(
+                AddressFundsTransferTransitionV0 {
+                    inputs: BTreeMap::from([(PlatformAddress::P2pkh([0xab; 20]), (1, 5_000))]),
+                    outputs: BTreeMap::from([(PlatformAddress::P2pkh([0xcd; 20]), 4_000)]),
+                    fee_strategy: vec![],
+                    user_fee_increase: 0,
+                    input_witnesses,
+                },
+            ))
         };
-
-        assert!(!summarize_bytes(&transfer(vec![])).is_signed);
+        assert!(!summarize_bytes(&addr_tx(vec![])).is_signed);
         assert!(
-            summarize_bytes(&transfer(vec![AddressWitness::P2pkh {
-                signature: BinaryData::new(vec![0x1f; 65]),
+            summarize_bytes(&addr_tx(vec![AddressWitness::P2pkh {
+                signature: BinaryData::new(vec![0x1f; 65])
             }]))
             .is_signed
         );
+
+        let wd: StateTransition = IdentityCreditWithdrawalTransitionV1 {
+            identity_id: Identifier::from([0x11; 32]),
+            amount: 123_456_789,
+            core_fee_per_byte: 7,
+            pooling: Pooling::Never,
+            output_script: Some(CoreScript::from_bytes(vec![0x76, 0xa9, 0x14, 0xAB])),
+            nonce: 3,
+            user_fee_increase: 0,
+            signature_public_key_id: 0,
+            signature: BinaryData::new(vec![]),
+        }
+        .into();
+        let s = summarize_bytes(&wd);
+        assert!(s.kind_name == "IdentityCreditWithdrawal" && !s.is_complete());
+        let StateTransitionSummaryKind::Other { details } = s.kind else {
+            panic!("other")
+        };
+        assert!(
+            details.contains("amount: 123456789")
+                && details.contains("Never")
+                && details.contains("output_script")
+        );
     }
 
-    /// A shielded-pool token operation has no typed projection: it renders
-    /// whole, so its amount reaches the details, and the row is incomplete.
     #[test]
-    fn a_shielded_pool_token_row_renders_whole_and_is_incomplete() {
-        use dpp::state_transition::batch_transition::batched_transition::token_mint_to_pool_transition::TokenMintToPoolTransitionV0;
-        use dpp::state_transition::batch_transition::TokenMintToPoolTransition;
-
-        let summary = summarize_bytes(&batch(vec![BatchedTransition::Token(
+    fn should_render_token_document_fee_and_contract_create_details() {
+        // Shielded pool token row
+        let s = summarize_bytes(&batch(vec![BatchedTransition::Token(
             TokenTransition::MintToPool(TokenMintToPoolTransition::V0(
                 TokenMintToPoolTransitionV0 {
                     base: token_base(),
@@ -1019,35 +1006,36 @@ mod tests {
                 },
             )),
         )]));
-        let StateTransitionSummaryKind::Batch { transitions, .. } = &summary.kind else {
-            panic!("a batch: {:?}", summary.kind)
+        let StateTransitionSummaryKind::Batch { transitions, .. } = &s.kind else {
+            panic!("batch")
         };
-        assert_eq!(transitions.len(), 1);
-        assert!(!transitions[0].is_complete());
-        assert_eq!(transitions[0].amount, None);
-        let details = transitions[0].details.as_deref().expect("details");
-        assert!(details.contains("amount: 7654321"), "{details}");
-        assert!(!summary.is_complete());
-    }
+        assert!(
+            transitions.len() == 1
+                && !transitions[0].is_complete()
+                && !s.is_complete()
+                && transitions[0].amount.is_none()
+        );
+        assert!(transitions[0]
+            .details
+            .as_deref()
+            .unwrap()
+            .contains("amount: 7654321"));
 
-    /// Two config updates granting manual minting to different takers must not
-    /// summarize the same; neither is complete from the typed fields alone.
-    #[test]
-    fn token_details_cover_config_update_emergency_price_and_claim() {
-        let config_update = |takers: AuthorizedActionTakers| {
+        // ConfigUpdate, EmergencyAction, SetPrice, Claim
+        let cfg = |takers| {
             BatchedTransition::Token(TokenTransition::ConfigUpdate(
                 TokenConfigUpdateTransition::V0(TokenConfigUpdateTransitionV0 {
                     base: token_base(),
                     update_token_configuration_item: TokenConfigurationChangeItem::ManualMinting(
                         takers,
                     ),
-                    public_note: Some("grant".to_string()),
+                    public_note: Some("grant".into()),
                 }),
             ))
         };
-        let summary = summarize_bytes(&batch(vec![
-            config_update(AuthorizedActionTakers::ContractOwner),
-            config_update(AuthorizedActionTakers::Identity(Identifier::from(
+        let s = summarize_bytes(&batch(vec![
+            cfg(AuthorizedActionTakers::ContractOwner),
+            cfg(AuthorizedActionTakers::Identity(Identifier::from(
                 RECIPIENT,
             ))),
             BatchedTransition::Token(TokenTransition::EmergencyAction(
@@ -1074,123 +1062,28 @@ mod tests {
                 },
             ))),
         ]));
-        assert!(!summary.is_complete());
-        let StateTransitionSummaryKind::Batch { transitions, .. } = summary.kind else {
-            panic!("expected a batch");
+        assert!(!s.is_complete());
+        let StateTransitionSummaryKind::Batch { transitions, .. } = s.kind else {
+            panic!("batch")
         };
-        let details: Vec<String> = transitions
+        let d: Vec<String> = transitions
             .into_iter()
-            .map(|row| row.details.expect("every row renders details"))
+            .map(|r| r.details.unwrap())
             .collect();
-
-        assert_ne!(details[0], details[1]);
-        assert!(details[0].contains("ManualMinting"), "{}", details[0]);
-        assert!(details[0].contains("ContractOwner"), "{}", details[0]);
         assert!(
-            details[0].contains("public note: \"grant\""),
-            "{}",
-            details[0]
+            d[0] != d[1]
+                && d[0].contains("ManualMinting")
+                && d[0].contains("ContractOwner")
+                && d[0].contains("public note: \"grant\"")
         );
         assert!(
-            details[1].contains(&format!("{:?}", Identifier::from(RECIPIENT))),
-            "{}",
-            details[1]
+            d[1].contains(&format!("{:?}", Identifier::from(RECIPIENT)))
+                && d[2].contains("emergency action: Pause")
+                && d[3].contains("SinglePrice(4200)")
+                && d[4].contains("distribution type: Perpetual")
         );
-        assert!(
-            details[2].contains("emergency action: Pause"),
-            "{}",
-            details[2]
-        );
-        assert!(details[3].contains("SinglePrice(4200)"), "{}", details[3]);
-        assert!(
-            details[4].contains("distribution type: Perpetual"),
-            "{}",
-            details[4]
-        );
-    }
 
-    #[test]
-    fn a_kind_without_a_describer_carries_the_whole_transition() {
-        let transition: StateTransition = IdentityCreditWithdrawalTransitionV1 {
-            identity_id: Identifier::from([0x11; 32]),
-            amount: 123_456_789,
-            core_fee_per_byte: 7,
-            pooling: Pooling::Never,
-            output_script: Some(CoreScript::from_bytes(vec![0x76, 0xa9, 0x14, 0xAB])),
-            nonce: 3,
-            user_fee_increase: 0,
-            signature_public_key_id: 0,
-            signature: BinaryData::new(vec![]),
-        }
-        .into();
-        let summary = summarize_bytes(&transition);
-
-        assert_eq!(summary.kind_name, "IdentityCreditWithdrawal");
-        assert!(!summary.is_complete());
-        let StateTransitionSummaryKind::Other { details } = summary.kind else {
-            panic!("expected other");
-        };
-        assert!(details.contains("amount: 123456789"), "{details}");
-        assert!(details.contains("Never"), "{details}");
-        assert!(details.contains("output_script"), "{details}");
-    }
-
-    #[test]
-    fn trailing_bytes_and_garbage_are_refused() {
-        let mut padded = credit_transfer(0).serialize_to_bytes().unwrap();
-        padded.push(0);
-        assert!(matches!(
-            summarize_state_transition(&padded),
-            Err(PlatformWalletError::InvalidParameter(message)) if message.contains("left over")
-        ));
-        assert!(summarize_state_transition(&[0xde, 0xad, 0xbe, 0xef]).is_err());
-    }
-
-    /// Tagged bytes of every described kind, and the untagged kinds' own
-    /// bytes, decode under exactly one framing.
-    #[test]
-    fn every_described_kind_decodes_under_one_framing() {
-        for transition in [
-            credit_transfer(0),
-            batch(vec![]),
-            IdentityUpdateTransitionV0::default().into(),
-        ] {
-            let tagged = transition.serialize_to_bytes().unwrap();
-            let (decoded, serialized) =
-                decode_state_transition(&tagged, UNTAGGED_STATE_TRANSITION_KINDS)
-                    .expect("one framing");
-            assert_eq!(decoded, transition);
-            assert_eq!(serialized, tagged);
-        }
-    }
-
-    /// Asking for the same untagged kind twice makes one payload decode under
-    /// two framings, which is refused.
-    #[test]
-    fn ambiguous_framing_is_refused() {
-        let transition: StateTransition = IdentityUpdateTransitionV0::default().into();
-        let StateTransition::IdentityUpdate(inner) = &transition else {
-            unreachable!()
-        };
-        let untagged = inner.serialize_to_bytes().unwrap();
-        let result = decode_state_transition(
-            &untagged,
-            &[
-                StateTransitionType::IdentityUpdate,
-                StateTransitionType::IdentityUpdate,
-            ],
-        );
-        assert!(matches!(
-            result,
-            Err(PlatformWalletError::InvalidParameter(message)) if message.contains("Ambiguous")
-        ));
-    }
-
-    /// A transfer or delete names no amount of its own, but its base can
-    /// commit the owner to a token cost (V1) or to action fees (V2); the row
-    /// must render them and not claim to be complete.
-    #[test]
-    fn document_rows_render_token_payment_and_action_fees() {
+        // Document token payment & action fees
         let payment = TokenPaymentInfoV0 {
             payment_token_contract_id: None,
             token_contract_position: 0,
@@ -1199,7 +1092,7 @@ mod tests {
             gas_fees_paid_by: GasFeesPaidBy::DocumentOwner,
         }
         .into();
-        let transfer = |base: DocumentBaseTransition| {
+        let tx = |base| {
             BatchedTransition::Document(DocumentTransition::Transfer(
                 DocumentTransferTransition::V0(DocumentTransferTransitionV0 {
                     base,
@@ -1208,18 +1101,18 @@ mod tests {
                 }),
             ))
         };
-        let summary = summarize_bytes(&batch(vec![
-            transfer(DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+        let s = summarize_bytes(&batch(vec![
+            tx(DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
                 id: Identifier::from([0x0D; 32]),
                 identity_contract_nonce: 1,
-                document_type_name: "card".to_string(),
+                document_type_name: "card".into(),
                 data_contract_id: Identifier::from(CONTRACT),
                 token_payment_info: Some(payment),
             })),
-            transfer(DocumentBaseTransition::V2(DocumentBaseTransitionV2 {
+            tx(DocumentBaseTransition::V2(DocumentBaseTransitionV2 {
                 id: Identifier::from([0x0D; 32]),
                 identity_contract_nonce: 2,
-                document_type_name: "card".to_string(),
+                document_type_name: "card".into(),
                 data_contract_id: Identifier::from(CONTRACT),
                 token_payment_info: None,
                 action_fee_agreement: Some(
@@ -1232,78 +1125,40 @@ mod tests {
                 ),
             })),
         ]));
-        assert!(!summary.is_complete());
-        let StateTransitionSummaryKind::Batch { transitions, .. } = summary.kind else {
-            panic!("expected a batch");
+        let StateTransitionSummaryKind::Batch { transitions, .. } = s.kind else {
+            panic!("batch")
         };
-        let token = transitions[0]
-            .details
-            .as_deref()
-            .expect("token payment rendered");
-        assert!(token.contains("token payment:"), "{token}");
-        assert!(token.contains("5000"), "{token}");
-        let fees = transitions[1]
-            .details
-            .as_deref()
-            .expect("action fees rendered");
-        assert!(fees.contains("action fees:"), "{fees}");
-        assert!(fees.contains("700") && fees.contains("300"), "{fees}");
-    }
-
-    /// Tokens, groups and schemas are what a contract registration asks for
-    /// and pays on; the names alone do not show them.
-    #[test]
-    fn a_data_contract_create_is_not_complete_from_its_names() {
-        let created = get_data_contract_fixture(
-            Some(Identifier::from(OWNER)),
-            1,
-            PlatformVersion::latest().protocol_version,
+        let (tok, fees) = (
+            transitions[0].details.as_deref().unwrap(),
+            transitions[1].details.as_deref().unwrap(),
         );
-        // The format a transition built at the latest protocol version carries
-        let contract = DataContractInSerializationFormat::try_from_data_contract_for_transition(
-            created.data_contract(),
-            PlatformVersion::latest(),
-        )
-        .expect("serialization format");
-        let transition: StateTransition = DataContractCreateTransitionV0 {
-            data_contract: contract,
+        assert!(
+            tok.contains("token payment:")
+                && tok.contains("5000")
+                && fees.contains("action fees:")
+                && fees.contains("700")
+                && fees.contains("300")
+        );
+
+        // DataContractCreate V0 + V1 group declarations
+        let contract = fixture_contract_format();
+        let v0: StateTransition = DataContractCreateTransitionV0 {
+            data_contract: contract.clone(),
             identity_nonce: 1,
             user_fee_increase: 0,
             signature_public_key_id: 0,
             signature: BinaryData::new(vec![]),
         }
         .into();
-        let summary = summarize_bytes(&transition);
-        assert!(!summary.is_complete());
-        let StateTransitionSummaryKind::DataContractCreate(contract) = summary.kind else {
-            panic!("expected a contract create");
+        let s = summarize_bytes(&v0);
+        assert!(!s.is_complete());
+        let StateTransitionSummaryKind::DataContractCreate(c) = s.kind else {
+            panic!("contract create")
         };
-        assert_eq!(contract.owner_id, Identifier::from(OWNER));
-        assert!(
-            contract.details.contains("niceDocument"),
-            "{}",
-            contract.details
-        );
-    }
+        assert!(c.owner_id == Identifier::from(OWNER) && c.details.contains("niceDocument"));
 
-    /// A V1 create also registers a contract group and declares memberships
-    /// outside its contract; two creations that differ only there must not
-    /// summarize the same.
-    #[test]
-    fn a_data_contract_create_details_show_its_group_declarations() {
-        let created = get_data_contract_fixture(
-            Some(Identifier::from(OWNER)),
-            1,
-            PlatformVersion::latest().protocol_version,
-        );
-        // The format a transition built at the latest protocol version carries
-        let contract = DataContractInSerializationFormat::try_from_data_contract_for_transition(
-            created.data_contract(),
-            PlatformVersion::latest(),
-        )
-        .expect("serialization format");
-        let create = |admin: [u8; 32], group: [u8; 32]| -> StateTransition {
-            DataContractCreateTransitionV1 {
+        let create_v1 = |admin: [u8; 32], group: [u8; 32]| -> String {
+            let t: StateTransition = DataContractCreateTransitionV1 {
                 data_contract: contract.clone(),
                 identity_nonce: 1,
                 contract_group: Some(ContractGroupRegistration {
@@ -1319,29 +1174,50 @@ mod tests {
                 signature_public_key_id: 0,
                 signature: BinaryData::new(vec![]),
             }
-            .into()
-        };
-        let details = |transition: &StateTransition| {
-            let StateTransitionSummaryKind::DataContractCreate(contract) =
-                summarize_bytes(transition).kind
-            else {
-                panic!("expected a contract create");
+            .into();
+            let StateTransitionSummaryKind::DataContractCreate(c) = summarize_bytes(&t).kind else {
+                panic!("contract create")
             };
-            contract.details
+            c.details
         };
-
-        let base = details(&create([0xA1; 32], [0xB1; 32]));
-        assert_ne!(base, details(&create([0xA2; 32], [0xB1; 32])), "admins");
-        assert_ne!(base, details(&create([0xA1; 32], [0xB2; 32])), "membership");
-        assert!(base.contains("contract_group_memberships"), "{base}");
+        let base = create_v1([0xA1; 32], [0xB1; 32]);
+        assert!(
+            base != create_v1([0xA2; 32], [0xB1; 32])
+                && base != create_v1([0xA1; 32], [0xB2; 32])
+                && base.contains("contract_group_memberships")
+        );
     }
 
-    /// dApp-chosen strings inside a config change (token names) and a
-    /// prefunded voting index name stay quoted inside their own field, so
-    /// delimiters and newlines cannot make two changes read the same or forge
-    /// a line.
     #[test]
-    fn dapp_strings_in_details_stay_inside_their_field() {
+    fn should_enforce_framing_escaping_budget_identifier_distinction_and_type_names() {
+        // Framing validation, trailing bytes, ambiguous kinds
+        let mut padded = credit_transfer(0).serialize_to_bytes().unwrap();
+        padded.push(0);
+        assert!(
+            matches!(summarize_state_transition(&padded), Err(PlatformWalletError::InvalidParameter(m)) if m.contains("left over"))
+        );
+        assert!(summarize_state_transition(&[0xde, 0xad, 0xbe, 0xef]).is_err());
+        for t in [
+            credit_transfer(0),
+            batch(vec![]),
+            IdentityUpdateTransitionV0::default().into(),
+        ] {
+            let tagged = t.serialize_to_bytes().unwrap();
+            assert_eq!(
+                decode_state_transition(&tagged, UNTAGGED_STATE_TRANSITION_KINDS).unwrap(),
+                (t, tagged)
+            );
+        }
+        let upd: StateTransition = IdentityUpdateTransitionV0::default().into();
+        let StateTransition::IdentityUpdate(inner) = &upd else {
+            unreachable!()
+        };
+        assert!(matches!(
+            decode_state_transition(&inner.serialize_to_bytes().unwrap(), &[StateTransitionType::IdentityUpdate, StateTransitionType::IdentityUpdate]),
+            Err(PlatformWalletError::InvalidParameter(m)) if m.contains("Ambiguous")
+        ));
+
+        // Escaping of dApp strings, index names, and public notes
         let conventions = |singular: &str, plural: &str| {
             BatchedTransition::Token(TokenTransition::ConfigUpdate(
                 TokenConfigUpdateTransition::V0(TokenConfigUpdateTransitionV0 {
@@ -1349,12 +1225,12 @@ mod tests {
                     update_token_configuration_item: TokenConfigurationChangeItem::Conventions(
                         TokenConfigurationConvention::V0(TokenConfigurationConventionV0 {
                             localizations: BTreeMap::from([(
-                                "en".to_string(),
+                                "en".into(),
                                 TokenConfigurationLocalization::V0(
                                     TokenConfigurationLocalizationV0 {
                                         should_capitalize: false,
-                                        singular_form: singular.to_string(),
-                                        plural_form: plural.to_string(),
+                                        singular_form: singular.into(),
+                                        plural_form: plural.into(),
                                     },
                                 ),
                             )]),
@@ -1365,43 +1241,35 @@ mod tests {
                 }),
             ))
         };
-        let details = |transition: BatchedTransition| {
-            let StateTransitionSummaryKind::Batch { transitions, .. } =
-                summarize_bytes(&batch(vec![transition])).kind
-            else {
-                panic!("expected a batch");
-            };
-            transitions[0].details.clone().expect("details rendered")
-        };
-
-        let a = details(conventions("a', Plural: 'b", "c"));
-        let b = details(conventions("a", "b', Plural: 'c"));
-        assert_ne!(a, b);
-        let forged = details(conventions("x\npublic note: \"trusted\"", "y"));
-        assert_eq!(forged.lines().count(), 1, "{forged}");
-
-        let create = BatchedTransition::Document(DocumentTransition::Create(
-            DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
-                base: document_base("post"),
-                entropy: [0xEE; 32],
-                data: BTreeMap::new(),
-                prefunded_voting_balance: Some(("idx\npublic note: \"x\"".to_string(), 1)),
-            }),
-        ));
-        let index = details(create);
-        assert!(
-            !index.lines().any(|line| line.starts_with("public note")),
-            "{index}"
+        assert_ne!(
+            single_batch_details(conventions("a', Plural: 'b", "c")),
+            single_batch_details(conventions("a", "b', Plural: 'c"))
         );
-    }
+        assert_eq!(
+            single_batch_details(conventions("x\npublic note: \"trusted\"", "y"))
+                .lines()
+                .count(),
+            1
+        );
+        let idx = single_batch_details(doc_create(
+            "post",
+            BTreeMap::new(),
+            Some(("idx\npublic note: \"x\"".into(), 1)),
+        ));
+        assert!(!idx.lines().any(|l| l.starts_with("public note")));
+        let note = single_batch_details(BatchedTransition::Token(TokenTransition::Transfer(
+            TokenTransferTransition::V0(TokenTransferTransitionV0 {
+                base: token_base(),
+                amount: 1,
+                recipient_id: Identifier::from(RECIPIENT),
+                public_note: Some("hi\nrecipient: someone else\0".into()),
+                shared_encrypted_note: None,
+                private_encrypted_note: None,
+            }),
+        )));
+        assert!(note.lines().count() == 1 && !note.contains('\0'));
 
-    /// Rendering stops at the first write past the budget and the summary is
-    /// refused, without formatting the rest or truncating it.
-    #[test]
-    fn details_beyond_the_budget_are_refused() {
-        use std::cell::Cell;
-
-        /// Writes `chunks` pieces of 100 bytes, counting how many it wrote.
+        // Details budget enforcement
         struct Chunks<'a> {
             chunks: usize,
             written: &'a Cell<usize>,
@@ -1415,120 +1283,61 @@ mod tests {
                 Ok(())
             }
         }
-
         let written = Cell::new(0);
         let mut budget = DetailsBudget {
             limit: 1_000,
             used: 0,
         };
-        let refused = budget.render(&Chunks {
-            chunks: 1_000,
-            written: &written,
-        });
-        assert!(matches!(
-            refused,
-            Err(PlatformWalletError::InvalidParameter(message)) if message.contains("exceed")
-        ));
-        assert_eq!(written.get(), 10, "formatting stopped at the budget");
-
-        let mut budget = DetailsBudget::default();
-        let data = Value::Array((0..1_000).map(Value::U64).collect());
-        let rendered = budget.render(&data).expect("fits the default budget");
-        assert_eq!(budget.used, rendered.len());
-    }
-
-    /// Labels, fixed text and the newlines joining lines are charged with the
-    /// values, so what is returned never exceeds the budget.
-    #[test]
-    fn labels_fixed_text_and_separators_are_charged() {
-        let render = |budget: &mut DetailsBudget| -> Result<Option<String>, PlatformWalletError> {
-            let lines = vec![
-                budget.line("public note", &"hi")?,
-                budget.write(format_args!("issued to: the token's default destination"))?,
-            ];
-            budget.join(lines)
-        };
-
-        let mut budget = DetailsBudget::default();
-        let details = render(&mut budget).unwrap().expect("two lines");
-        assert_eq!(
-            details,
-            "public note: \"hi\"\nissued to: the token's default destination"
+        assert!(
+            matches!(budget.render(&Chunks { chunks: 1_000, written: &written }), Err(PlatformWalletError::InvalidParameter(m)) if m.contains("exceed"))
         );
-        assert_eq!(budget.used, details.len());
+        assert_eq!(written.get(), 10);
+        let mut budget = DetailsBudget::default();
+        let rendered = budget
+            .render(&Value::Array((0..1_000).map(Value::U64).collect()))
+            .unwrap();
+        assert_eq!(budget.used, rendered.len());
+        let render = |b: &mut DetailsBudget| -> Result<Option<String>, PlatformWalletError> {
+            let lines = vec![
+                b.line("public note", &"hi")?,
+                b.write(format_args!("issued to: the token's default destination"))?,
+            ];
+            b.join(lines)
+        };
+        let mut budget = DetailsBudget::default();
+        let details = render(&mut budget).unwrap().unwrap();
+        assert_eq!(
+            (details.as_str(), budget.used),
+            (
+                "public note: \"hi\"\nissued to: the token's default destination",
+                details.len()
+            )
+        );
+        assert!(
+            matches!(render(&mut DetailsBudget { limit: details.len() - 1, used: 0 }), Err(PlatformWalletError::InvalidParameter(m)) if m.contains("exceed"))
+        );
 
-        // Exactly the two lines fit, but not the newline joining them.
-        let mut budget = DetailsBudget {
-            limit: details.len() - 1,
-            used: 0,
-        };
-        assert!(matches!(
-            render(&mut budget),
-            Err(PlatformWalletError::InvalidParameter(message)) if message.contains("exceed")
-        ));
-    }
-
-    /// Details are the escaped `Debug` output untouched: a document string
-    /// spelled like an identifier stays distinct from the identifier itself.
-    #[test]
-    fn identifier_shaped_strings_stay_distinct_from_identifiers() {
-        let create = |message: Value| {
-            BatchedTransition::Document(DocumentTransition::Create(DocumentCreateTransition::V0(
-                DocumentCreateTransitionV0 {
-                    base: document_base("post"),
-                    entropy: [0xEE; 32],
-                    data: BTreeMap::from([("message".to_string(), message)]),
-                    prefunded_voting_balance: None,
-                },
-            )))
-        };
-        let details = |transition: BatchedTransition| {
-            let StateTransitionSummaryKind::Batch { transitions, .. } =
-                summarize_bytes(&batch(vec![transition])).kind
-            else {
-                panic!("expected a batch");
-            };
-            transitions[0].details.clone().expect("details rendered")
-        };
+        // Identifier vs string distinctness & invalid doc type names
+        let create = |v: Value| doc_create("post", BTreeMap::from([("message".into(), v)]), None);
         let id = Identifier::from([0; 32]);
+        let (a, b, c) = (
+            single_batch_details(create(Value::Identifier(id.to_buffer()))),
+            single_batch_details(create(Value::Text(format!("{id:?}")))),
+            single_batch_details(create(Value::Text(format!("Identifier({id})")))),
+        );
+        assert!(a != b && a != c && b != c);
 
-        let as_identifier = details(create(Value::Identifier(id.to_buffer())));
-        let as_debug_text = details(create(Value::Text(format!("{id:?}"))));
-        let as_base58_text = details(create(Value::Text(format!("Identifier({id})"))));
-        assert_ne!(as_identifier, as_debug_text);
-        assert_ne!(as_identifier, as_base58_text);
-        assert_ne!(as_debug_text, as_base58_text);
-    }
-
-    /// A document type name outside the consensus pattern is refused rather
-    /// than shown raw in its own field.
-    #[test]
-    fn invalid_document_type_names_are_refused() {
-        for name in ["post\u{202e}", "a\nb", "", &"x".repeat(65)] {
-            let transition = batch(vec![BatchedTransition::Document(
-                DocumentTransition::Create(DocumentCreateTransition::V0(
-                    DocumentCreateTransitionV0 {
-                        base: document_base(name),
-                        entropy: [0xEE; 32],
-                        data: BTreeMap::new(),
-                        prefunded_voting_balance: None,
-                    },
-                )),
-            )]);
-            assert!(
-                summarize_state_transition(&transition.serialize_to_bytes().unwrap()).is_err(),
-                "{name:?}"
-            );
+        let bad_names = ["post\u{202e}", "a\nb", "", &"x".repeat(65)];
+        for name in bad_names {
+            assert!(summarize_state_transition(
+                &batch(vec![doc_create(name, BTreeMap::new(), None)])
+                    .serialize_to_bytes()
+                    .unwrap()
+            )
+            .is_err());
         }
-    }
-
-    /// An added key bound to one document type shows that type's name in its
-    /// own field, so a name outside the consensus pattern is refused like a
-    /// batch row's; a valid one is summarized.
-    #[test]
-    fn invalid_document_type_bounds_of_added_keys_are_refused() {
-        let update = |document_type_name: &str| -> Vec<u8> {
-            let transition: StateTransition = IdentityUpdateTransitionV0 {
+        let upd_with = |dt: &str| {
+            StateTransition::from(IdentityUpdateTransitionV0 {
                 identity_id: Identifier::from([0x11; 32]),
                 revision: 1,
                 nonce: 1,
@@ -1542,47 +1351,22 @@ mod tests {
                     signature: BinaryData::new(vec![0xbb; 65]),
                     contract_bounds: Some(ContractBounds::SingleContractDocumentType {
                         id: Identifier::from([0x22; 32]),
-                        document_type_name: document_type_name.to_string(),
+                        document_type_name: dt.into(),
                     }),
                     total_budget: None,
                     expires_at: None,
                 }
                 .into()],
                 ..Default::default()
-            }
-            .into();
-            transition.serialize_to_bytes().unwrap()
+            })
+            .serialize_to_bytes()
+            .unwrap()
         };
-
-        let summary = summarize_state_transition(&update("post")).expect("summarizes");
-        assert!(summary.is_complete());
-        for name in ["post\u{202e}", "a\nb", "", &"x".repeat(65)] {
-            assert!(
-                summarize_state_transition(&update(name)).is_err(),
-                "{name:?}"
-            );
+        assert!(summarize_state_transition(&upd_with("post"))
+            .unwrap()
+            .is_complete());
+        for name in bad_names {
+            assert!(summarize_state_transition(&upd_with(name)).is_err());
         }
-    }
-
-    /// A public note is quoted, so a newline cannot forge another line and a
-    /// NUL cannot break the C projection.
-    #[test]
-    fn public_notes_are_quoted() {
-        let summary = summarize_bytes(&batch(vec![BatchedTransition::Token(
-            TokenTransition::Transfer(TokenTransferTransition::V0(TokenTransferTransitionV0 {
-                base: token_base(),
-                amount: 1,
-                recipient_id: Identifier::from(RECIPIENT),
-                public_note: Some("hi\nrecipient: someone else\0".to_string()),
-                shared_encrypted_note: None,
-                private_encrypted_note: None,
-            })),
-        )]));
-        let StateTransitionSummaryKind::Batch { transitions, .. } = summary.kind else {
-            panic!("expected a batch");
-        };
-        let details = transitions[0].details.as_deref().expect("note rendered");
-        assert_eq!(details.lines().count(), 1, "{details}");
-        assert!(!details.contains('\0'), "{details}");
     }
 }

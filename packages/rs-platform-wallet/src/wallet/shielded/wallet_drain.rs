@@ -1,4 +1,4 @@
-//! Read-only quote for pooled Core → Shielded drains.
+//! Read-only quote for pooled Core -> Shielded drains.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -29,11 +29,9 @@ pub enum WalletDrainPreviewStatus {
     InputLimitMayBeExceeded,
 }
 
-/// Optimistic preview: the account reservation sets are private to key-wallet,
-/// so other operations' reserved inputs may be counted. It never reserves,
-/// signs or consumes a change/funding address. A caller that passes
-/// `estimated_lock_duffs` to the drain as its minimum lock value gets a drain
-/// refused before broadcast rather than one that delivers less.
+/// Optimistic read-only preview (does not reserve, sign, or consume addresses;
+/// may count inputs held by other operations). Passing `estimated_lock_duffs`
+/// as the drain's minimum lock value rejects any drain delivering less before broadcast.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalletDrainPreview {
     pub status: WalletDrainPreviewStatus,
@@ -42,8 +40,7 @@ pub struct WalletDrainPreview {
     pub pool_fee_credits: u64,
     pub estimated_l1_fee_duffs: Option<u64>,
     pub estimated_recipient_credits: Option<u64>,
-    /// The asset-lock value the drain would carry: the candidate balance less
-    /// the estimated L1 fee. `None` when the fee could not be sized.
+    /// Candidate balance minus estimated L1 fee; `None` if fee sizing failed.
     pub estimated_lock_duffs: Option<u64>,
 }
 
@@ -56,8 +53,7 @@ impl PlatformWallet {
         self.asset_locks.register_wallet_drain_operation(operation)
     }
 
-    /// Durable row, live row and active context only. Never touches the
-    /// network and never waits on the shield guard.
+    /// Inspect durable/live/active status only; never touches network or shield guard.
     pub async fn shielded_wallet_drain_operation_status(
         &self,
         operation_id: [u8; 16],
@@ -96,18 +92,16 @@ impl PlatformWallet {
             let mut seen = HashSet::new();
             let candidates = funding
                 .iter()
-                .filter_map(|account| accounts.funds_account(account))
-                .flat_map(|account| account.utxos.values())
-                .filter(|utxo| {
-                    (utxo.is_confirmed || utxo.is_instantlocked) && utxo.is_spendable(height)
-                })
-                .filter(|utxo| seen.insert(utxo.outpoint))
+                .filter_map(|a| accounts.funds_account(a))
+                .flat_map(|a| a.utxos.values())
+                .filter(|u| (u.is_confirmed || u.is_instantlocked) && u.is_spendable(height))
+                .filter(|u| seen.insert(u.outpoint))
                 .cloned()
                 .collect::<Vec<_>>();
             (candidates, height)
         };
-        let candidate_balance_duffs = candidates.iter().try_fold(0u64, |total, input| {
-            total.checked_add(input.value()).ok_or_else(|| {
+        let candidate_balance_duffs = candidates.iter().try_fold(0u64, |acc, input| {
+            acc.checked_add(input.value()).ok_or_else(|| {
                 PlatformWalletError::AssetLockTransaction(
                     "wallet drain candidate balance overflows duffs".into(),
                 )
@@ -122,17 +116,11 @@ impl PlatformWallet {
             estimated_recipient_credits: None,
             estimated_lock_duffs: None,
         };
-        // Dash Core relays at most `max_asset_lock_transaction_inputs` (100)
-        // asset-lock inputs and Platform consensus holds an instant proof to
-        // the same bound — tighter than the builder's standard-transaction
-        // limit — so report it before sizing the payload.
+        // Core relay and Platform instant-lock consensus cap asset-lock inputs tighter than standard txs.
         if candidates.len() > max_asset_lock_inputs(self.sdk.version()) {
             preview.status = WalletDrainPreviewStatus::InputLimitMayBeExceeded;
             return Ok(preview);
         }
-        // Only a P2PKH placeholder is needed for the payload size. No wallet
-        // key or address is touched. With no add_funding calls this local
-        // builder carries no live reservation sets.
         let built = core_transaction_builder()
             .set_current_height(height)
             .set_selection_strategy(SelectionStrategy::All)
@@ -150,12 +138,11 @@ impl PlatformWallet {
                 preview.estimated_l1_fee_duffs = Some(fee);
                 let lock_duffs = candidate_balance_duffs.checked_sub(fee);
                 preview.estimated_lock_duffs = lock_duffs;
-                let recipient = lock_duffs
-                    .and_then(|duffs| duffs.checked_mul(CREDITS_PER_DUFF))
-                    .and_then(|credits| credits.checked_sub(pool_fee_credits))
-                    .filter(|credits| *credits > 0);
-                preview.estimated_recipient_credits = recipient;
-                if recipient.is_some() {
+                preview.estimated_recipient_credits = lock_duffs
+                    .and_then(|d| d.checked_mul(CREDITS_PER_DUFF))
+                    .and_then(|c| c.checked_sub(pool_fee_credits))
+                    .filter(|c| *c > 0);
+                if preview.estimated_recipient_credits.is_some() {
                     preview.status = WalletDrainPreviewStatus::Ready;
                 }
             }
@@ -169,9 +156,9 @@ impl PlatformWallet {
                     SelectionError::NoUtxosAvailable | SelectionError::InsufficientFunds { .. },
                 ),
             ) => {}
-            Err(error) => {
+            Err(e) => {
                 return Err(PlatformWalletError::AssetLockTransaction(format!(
-                    "wallet drain preview failed: {error}"
+                    "wallet drain preview failed: {e}"
                 )))
             }
         }
@@ -181,207 +168,148 @@ impl PlatformWallet {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::broadcaster::SpvBroadcaster;
-    use crate::events::PlatformEventManager;
-    use crate::spv::SpvRuntime;
+    use std::sync::Arc;
+
+    use key_wallet::account::StandardAccountType;
+    use key_wallet::bip32::ChildIndex;
+
+    use super::super::test_kit::mock_testnet_sdk;
+    use super::super::viewing_key_bind_tests::wallet_from_mgr;
+    use super::{WalletDrainPreviewStatus as S, *};
     use crate::test_support::{
         funded_wallet_manager_with_contact, funded_wallet_manager_with_outputs,
     };
     use crate::wallet::persister::NoPlatformPersistence;
-    use key_wallet::account::StandardAccountType;
-    use key_wallet::bip32::ChildIndex;
-    use std::sync::Arc;
-    use tokio::sync::Notify;
 
-    async fn wallet_with_outputs(outputs: &[u64]) -> PlatformWallet {
-        let (manager, id, generation, _) =
+    async fn with_outputs(outputs: &[u64]) -> PlatformWallet {
+        let (mgr, id, gen, _) =
             funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, outputs).await;
-        let spv = Arc::new(SpvRuntime::new(
-            manager.clone(),
-            Arc::new(PlatformEventManager::new(Vec::new())),
-        ));
-        PlatformWallet::new(
-            Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        wallet_from_mgr(
+            Arc::new(mock_testnet_sdk()),
+            mgr,
             id,
-            manager,
-            generation,
-            Arc::new(Notify::new()),
+            gen,
             Arc::new(NoPlatformPersistence),
-            Arc::new(SpvBroadcaster::new(spv)),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            crate::changeset::DurableCursors::default(),
         )
     }
 
     #[tokio::test]
-    async fn should_wallet_drain_preview_report_fees_and_leave_wallet_unchanged() {
-        let wallet = wallet_with_outputs(&[100_000, 200_000]).await;
-        let before = {
-            let manager = wallet.wallet_manager.read().await;
+    async fn should_quote_fees_limits_and_filter_nonfinal_or_locked_inputs() {
+        let w = with_outputs(&[100_000, 200_000]).await;
+        let snap_core = || async {
             format!(
                 "{:?}",
-                manager
-                    .get_wallet_info(&wallet.wallet_id())
+                w.wallet_manager
+                    .read()
+                    .await
+                    .get_wallet_info(&w.wallet_id())
                     .unwrap()
                     .core_wallet
             )
         };
-        let quote = wallet.shielded_wallet_drain_preview(0, 0).await.unwrap();
-        assert_eq!(quote.status, WalletDrainPreviewStatus::Ready);
-        assert_eq!(quote.candidate_balance_duffs, 300_000);
-        assert_eq!(quote.candidate_input_count, 2);
+        let before = snap_core().await;
+        let q = w.shielded_wallet_drain_preview(0, 0).await.unwrap();
+        let fee = q.estimated_l1_fee_duffs.unwrap();
         assert_eq!(
-            quote.estimated_lock_duffs,
-            Some(300_000 - quote.estimated_l1_fee_duffs.unwrap())
+            (q.status, q.candidate_balance_duffs, q.candidate_input_count),
+            (S::Ready, 300_000, 2)
         );
+        assert_eq!(q.estimated_lock_duffs, Some(300_000 - fee));
         assert_eq!(
-            quote.estimated_recipient_credits,
-            Some(
-                (300_000 - quote.estimated_l1_fee_duffs.unwrap()) * CREDITS_PER_DUFF
-                    - quote.pool_fee_credits
-            )
+            q.estimated_recipient_credits,
+            Some((300_000 - fee) * CREDITS_PER_DUFF - q.pool_fee_credits)
         );
-        assert_eq!(
-            wallet.shielded_wallet_drain_preview(0, 0).await.unwrap(),
-            quote
-        );
-        let after = {
-            let manager = wallet.wallet_manager.read().await;
-            format!(
-                "{:?}",
-                manager
-                    .get_wallet_info(&wallet.wallet_id())
-                    .unwrap()
-                    .core_wallet
-            )
-        };
-        assert_eq!(
-            before, after,
-            "preview must not consume addresses, reserve coins or mutate state"
-        );
-    }
+        assert_eq!(w.shielded_wallet_drain_preview(0, 0).await.unwrap(), q);
+        assert_eq!(before, snap_core().await, "preview must not mutate state");
 
-    #[tokio::test]
-    async fn should_wallet_drain_preview_distinguish_limit_and_insufficient_funds() {
-        let tiny = wallet_with_outputs(&[1]).await;
+        let tiny = with_outputs(&[1])
+            .await
+            .shielded_wallet_drain_preview(0, 0)
+            .await
+            .unwrap();
+        assert_eq!(tiny.status, S::InsufficientFunds);
+        let big = with_outputs(&vec![10_000; 101])
+            .await
+            .shielded_wallet_drain_preview(0, 0)
+            .await
+            .unwrap();
         assert_eq!(
-            tiny.shielded_wallet_drain_preview(0, 0)
-                .await
-                .unwrap()
-                .status,
-            WalletDrainPreviewStatus::InsufficientFunds
+            (big.status, big.candidate_input_count),
+            (S::InputLimitMayBeExceeded, 101)
         );
-        let large = wallet_with_outputs(&vec![10_000; 101]).await;
-        let quote = large.shielded_wallet_drain_preview(0, 0).await.unwrap();
-        assert_eq!(
-            quote.status,
-            WalletDrainPreviewStatus::InputLimitMayBeExceeded
-        );
-        assert_eq!(quote.candidate_input_count, 101);
-        assert_eq!(quote.estimated_l1_fee_duffs, None);
-        assert_eq!(quote.estimated_recipient_credits, None);
-        assert_eq!(quote.estimated_lock_duffs, None);
-    }
+        assert!(big.estimated_l1_fee_duffs.is_none() && big.estimated_recipient_credits.is_none());
+        assert_eq!(big.estimated_lock_duffs, None);
 
-    #[tokio::test]
-    async fn should_wallet_drain_preview_exclude_nonfinal_and_locked_inputs() {
-        let wallet = wallet_with_outputs(&[100_000, 200_000, 300_000]).await;
+        let w = with_outputs(&[100_000, 200_000, 300_000]).await;
         {
-            let mut manager = wallet.wallet_manager.write().await;
-            let info = manager.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
-            let account = info
+            let mut mgr = w.wallet_manager.write().await;
+            let accts = &mut mgr
+                .get_wallet_info_mut(&w.wallet_id())
+                .unwrap()
                 .core_wallet
-                .accounts
+                .accounts;
+            for u in accts
                 .standard_bip44_accounts
                 .get_mut(&ChildIndex::ZERO)
-                .unwrap();
-            for utxo in account.utxos.values_mut() {
-                if utxo.value() == 200_000 {
-                    utxo.is_confirmed = false;
-                    utxo.is_instantlocked = false;
+                .unwrap()
+                .utxos
+                .values_mut()
+            {
+                if u.value() == 200_000 {
+                    (u.is_confirmed, u.is_instantlocked) = (false, false);
                 }
-                if utxo.value() == 300_000 {
-                    utxo.is_locked = true;
+                if u.value() == 300_000 {
+                    u.is_locked = true;
                 }
             }
         }
-        let quote = wallet.shielded_wallet_drain_preview(0, 0).await.unwrap();
-        assert_eq!(quote.candidate_input_count, 1);
-        assert_eq!(quote.candidate_balance_duffs, 100_000);
+        let q = w.shielded_wallet_drain_preview(0, 0).await.unwrap();
+        assert_eq!(
+            (q.candidate_input_count, q.candidate_balance_duffs),
+            (1, 100_000)
+        );
     }
 
     #[tokio::test]
     async fn should_wallet_drain_preview_include_dashpay_and_newly_final_funds() {
-        let (manager, id, generation, _, _) =
-            funded_wallet_manager_with_contact(&[100_000], &[200_000]).await;
-        let spv = Arc::new(SpvRuntime::new(
-            manager.clone(),
-            Arc::new(PlatformEventManager::new(Vec::new())),
-        ));
-        let wallet = PlatformWallet::new(
-            Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        let (mgr, id, gen, _, _) = funded_wallet_manager_with_contact(&[100_000], &[200_000]).await;
+        let w = wallet_from_mgr(
+            Arc::new(mock_testnet_sdk()),
+            mgr.clone(),
             id,
-            manager.clone(),
-            generation,
-            Arc::new(Notify::new()),
+            gen,
             Arc::new(NoPlatformPersistence),
-            Arc::new(SpvBroadcaster::new(spv)),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            crate::changeset::DurableCursors::default(),
         );
         assert_eq!(
-            wallet
-                .shielded_wallet_drain_preview(0, 0)
+            w.shielded_wallet_drain_preview(0, 0)
                 .await
                 .unwrap()
                 .candidate_balance_duffs,
             300_000
         );
-        {
-            let mut manager = manager.write().await;
-            let info = manager.get_wallet_info_mut(&id).unwrap();
-            for account in info
-                .core_wallet
-                .accounts
-                .dashpay_receival_accounts
-                .values_mut()
+        for (conf, ilock, exp) in [(false, false, 100_000), (false, true, 300_000)] {
             {
-                for utxo in account.utxos.values_mut() {
-                    utxo.is_confirmed = false;
-                    utxo.is_instantlocked = false;
+                let mut m = mgr.write().await;
+                for acc in m
+                    .get_wallet_info_mut(&id)
+                    .unwrap()
+                    .core_wallet
+                    .accounts
+                    .dashpay_receival_accounts
+                    .values_mut()
+                {
+                    for u in acc.utxos.values_mut() {
+                        (u.is_confirmed, u.is_instantlocked) = (conf, ilock);
+                    }
                 }
             }
+            assert_eq!(
+                w.shielded_wallet_drain_preview(0, 0)
+                    .await
+                    .unwrap()
+                    .candidate_balance_duffs,
+                exp
+            );
         }
-        assert_eq!(
-            wallet
-                .shielded_wallet_drain_preview(0, 0)
-                .await
-                .unwrap()
-                .candidate_balance_duffs,
-            100_000
-        );
-        {
-            let mut manager = manager.write().await;
-            let info = manager.get_wallet_info_mut(&id).unwrap();
-            for account in info
-                .core_wallet
-                .accounts
-                .dashpay_receival_accounts
-                .values_mut()
-            {
-                for utxo in account.utxos.values_mut() {
-                    utxo.is_instantlocked = true;
-                }
-            }
-        }
-        assert_eq!(
-            wallet
-                .shielded_wallet_drain_preview(0, 0)
-                .await
-                .unwrap()
-                .candidate_balance_duffs,
-            300_000
-        );
     }
 }

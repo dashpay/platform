@@ -13,7 +13,6 @@
 
 mod group_queries;
 mod history;
-
 pub use group_queries::{
     group_action_signers_external, pending_group_actions_external, GroupActionEntry,
     GroupActionParams, GroupActionSignerEntry,

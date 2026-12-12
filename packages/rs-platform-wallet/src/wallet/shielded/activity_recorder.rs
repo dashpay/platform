@@ -1,47 +1,35 @@
-//! Live activity recording for the six shielded operation paths.
+//! Live activity recording and scan-time activity reconciliation.
 //!
-//! At execution time each operation knows everything about itself — the
-//! type, amounts, fee, recipient, memo, spent notes, and (for Type 20)
-//! the created identity id. This module turns that knowledge into a
-//! [`ShieldedActivityEntry`] and ships it through the
-//! [`ShieldedChangeSet`] so it rides the existing persister flush.
-//!
-//! # Why recover cmxs from the built bundle
-//!
-//! The dedupe contract (see [`super::activity`]) keys an entry by
-//! `sha256(sorted visible output cmxs)`, where "visible" = the outputs
-//! the wallet's own IVK / OVK can recognize (own change notes + the
-//! recovered send), excluding dummy fillers and spend actions. The scan
-//! deriver computes that set from persisted notes / outgoing notes; for
-//! the live entry to dedupe against a later rescan it must compute the
-//! SAME set. So rather than guess which serialized action is an output,
-//! we run the wallet's own IVK decrypt + OVK recovery over the built
-//! bundle's actions — exactly what the scan does — and take the cmxs
-//! that recover. This guarantees `live id == scan id` by construction.
+//! Live operation paths build a [`ShieldedActivityEntry`] keyed by
+//! `sha256(sorted visible output cmxs)` recovered via the wallet's own IVK/OVK,
+//! guaranteeing `live id == scan id`. Scan reconciliation
+//! ([`derive_activity_into_changeset`]) backfills history, confirms pending live
+//! rows, and retires reconciled redrive guards without clobbering live entries.
+
+use std::collections::{BTreeMap, HashSet};
 
 use dash_sdk::platform::shielded::{try_decrypt_note, try_recover_outgoing_note};
-// `ShieldedEncryptedNote` is the wire form the scan re-parses each
-// on-chain note into. `drive-proof-verifier` is only a dev-dependency
-// of this crate, so reach the type through `dash-sdk`'s public
-// re-export (`pub use drive_proof_verifier::types as query_types`)
-// rather than depending on it directly.
 use dash_sdk::query_types::ShieldedEncryptedNote;
-use grovedb_commitment_tree::{ExtractedNoteCommitment, PaymentAddress};
-
-use super::activity::{
-    compute_activity_id, ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus,
-    ShieldedDirection,
-};
-use super::keys::AccountViewingKeys;
-use super::store::{PendingRedrive, ShieldedNote, SubwalletId};
-use crate::changeset::ShieldedChangeSet;
-
 use dpp::serialization::PlatformDeserializableTrusted;
 use dpp::shielded::SerializedAction;
 use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
+use grovedb_commitment_tree::{ExtractedNoteCommitment, PaymentAddress};
+use tokio::sync::RwLock;
 
-/// Why a durable debit could not be matched to proposed viewing keys.
+use super::activity::{
+    compute_activity_id, derive_activity_from_scan_data, non_zero_memo as slice_non_zero_memo,
+    ScanDeriveInput, ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus,
+    ShieldedDirection,
+};
+use super::file_store::FileBackedShieldedStore;
+use super::keys::AccountViewingKeys;
+use super::store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId};
+use crate::changeset::ShieldedChangeSet;
+use crate::error::PlatformWalletError;
+use crate::wallet::platform_wallet::WalletId;
+
+/// Why a durable identity debit could not be matched to proposed viewing keys.
 #[derive(Debug)]
 pub(super) enum IdentityRecoveryError {
     Malformed(String),
@@ -49,8 +37,7 @@ pub(super) enum IdentityRecoveryError {
     OutputsUnrecoverable,
 }
 
-/// Recover the exact outputs identifying a durable debit. Malformed signed
-/// bytes are distinguished from keys that cannot recover the original output set.
+/// Recover the exact visible output commitments identifying a durable identity debit.
 pub(super) fn identity_redrive_output_cmxs(
     redrive: &PendingRedrive,
     keys: &AccountViewingKeys,
@@ -74,20 +61,8 @@ pub(super) fn identity_redrive_output_cmxs(
     Ok(cmxs)
 }
 
-/// Reconstruct the wallet-visible output cmxs from a built bundle's
-/// serialized actions, using the wallet's own viewing keys — the same
-/// IVK-decrypt + OVK-recover the scan runs, so the resulting id matches.
-///
-/// An action's cmx is included iff:
-/// - it IVK-decrypts under `keys.incoming_viewing_key` (an own output —
-///   a change note or a self-send), OR
-/// - it OVK-recovers under `keys.outgoing_viewing_key` (a send the
-///   wallet authored, encrypted to its own OVK at build time).
-///
-/// Dummy fillers (random OVK, not own IVK) and spend actions (no
-/// recoverable output plaintext for this wallet) contribute nothing —
-/// exactly the outputs the scan can't see either. Order-independent: the
-/// caller hashes via [`compute_activity_id`], which sorts + dedups.
+/// Reconstruct wallet-visible output cmxs (own IVK decryptions + OVK recoveries)
+/// from a bundle's serialized actions so the live id matches the scan deriver.
 pub fn visible_output_cmxs(
     actions: &[SerializedAction],
     keys: &AccountViewingKeys,
@@ -98,19 +73,14 @@ pub fn visible_output_cmxs(
         .collect()
 }
 
-/// One wallet-visible output of a built bundle
-/// ([`visible_outputs`]).
+/// One wallet-visible output of a built bundle ([`visible_outputs`]).
 pub(super) struct VisibleOutput {
-    /// The output note's commitment.
     pub(super) cmx: [u8; 32],
-    /// The address an authored send pays, as its outgoing ciphertext
-    /// records it. `None` for an own output the incoming key decrypts (a
-    /// change note or a self-send), whose recipient is this account.
+    /// Recipient address for OVK-recovered authored sends; `None` for own IVK outputs.
     pub(super) sent_to: Option<PaymentAddress>,
 }
 
-/// The wallet-visible outputs behind [`visible_output_cmxs`], each with the
-/// address an authored send pays, read in the one pass that finds it.
+/// Wallet-visible outputs of `actions` with recipient addresses for authored sends.
 pub(super) fn visible_outputs(
     actions: &[SerializedAction],
     keys: &AccountViewingKeys,
@@ -123,7 +93,6 @@ pub(super) fn visible_outputs(
             cv_net: a.cv_net.to_vec(),
             encrypted_note: a.encrypted_note.clone(),
         };
-        // Own output (change / self-send) via IVK.
         if let Some((note, _addr)) = try_decrypt_note(&keys.prepared_ivk, &wire) {
             outputs.push(VisibleOutput {
                 cmx: ExtractedNoteCommitment::from(note.commitment()).to_bytes(),
@@ -131,7 +100,6 @@ pub(super) fn visible_outputs(
             });
             continue;
         }
-        // Authored send via OVK (encrypted to the wallet's own OVK).
         if let Some((note, recipient, _memo)) =
             try_recover_outgoing_note(&keys.outgoing_viewing_key, &wire)
         {
@@ -144,36 +112,20 @@ pub(super) fn visible_outputs(
     outputs
 }
 
-/// Inputs the recorder needs that aren't carried by the kind itself.
+/// Parameters for building a live `Pending` [`ShieldedActivityEntry`].
 pub struct LiveEntryParams<'a> {
-    /// The classified kind (rich — the live path knows it exactly).
     pub kind: ShieldedActivityKind,
-    /// Net direction relative to the wallet.
     pub direction: ShieldedDirection,
-    /// Display amount in credits (principal — excludes self-change and
-    /// zero-value fillers).
     pub amount: u64,
-    /// Exact fee in credits when derivable. The live path derives it as
-    /// `spent − outputs − change`; pass `None` only when genuinely
-    /// unknown.
     pub fee: Option<u64>,
-    /// Counterparty bytes (43B Orchard / 21B PlatformAddress / Core
-    /// script) or `None`.
     pub counterparty: Option<Vec<u8>>,
-    /// 36-byte memo when present and non-zero.
     pub memo: Option<Vec<u8>>,
-    /// The bundle's serialized actions, for cmx extraction + nullifier
-    /// linkage.
     pub actions: &'a [SerializedAction],
-    /// The notes this operation spent (for `spent_nullifiers` linkage).
-    /// Empty for output-only kinds (Shield / ShieldFromAssetLock).
     pub spent_notes: &'a [ShieldedNote],
 }
 
-/// Build a `Pending` [`ShieldedActivityEntry`] from the live operation's
-/// full knowledge. Returns `None` when the bundle exposes no
-/// wallet-visible output cmx (a degenerate all-dummy bundle), so the
-/// caller skips recording rather than persisting a degenerate id.
+/// Build a `Pending` [`ShieldedActivityEntry`] from live operation data, or
+/// `None` if the bundle has no wallet-visible output cmxs.
 pub fn build_pending_entry(
     keys: &AccountViewingKeys,
     params: LiveEntryParams<'_>,
@@ -182,10 +134,8 @@ pub fn build_pending_entry(
     if note_cmxs.is_empty() {
         return None;
     }
-    let id = compute_activity_id(&note_cmxs);
-    let spent_nullifiers: Vec<[u8; 32]> = params.spent_notes.iter().map(|n| n.nullifier).collect();
     Some(ShieldedActivityEntry {
-        id,
+        id: compute_activity_id(&note_cmxs),
         kind: params.kind,
         direction: params.direction,
         amount: params.amount,
@@ -195,18 +145,13 @@ pub fn build_pending_entry(
         block_height: None,
         status: ShieldedActivityStatus::Pending,
         created_at_ms: ShieldedActivityEntry::now_ms(),
-        // Live entries order by their real record time; the chain-order
-        // key is the scan deriver's (positions aren't known at record
-        // time — the notes are discovered by a later scan).
         min_note_position: None,
         note_cmxs,
-        spent_nullifiers,
+        spent_nullifiers: params.spent_notes.iter().map(|n| n.nullifier).collect(),
     })
 }
 
-/// Return a copy of `entry` with its status set to `status` and (when
-/// confirming) `block_height` filled if known. Re-emitting this through
-/// the changeset upserts the existing row by `entry.id`.
+/// Return a copy of `entry` with `status` updated and `block_height` filled if `Some`.
 pub fn with_status(
     entry: &ShieldedActivityEntry,
     status: ShieldedActivityStatus,
@@ -220,54 +165,182 @@ pub fn with_status(
     next
 }
 
-/// Convert a fixed 36-byte memo into `Some(memo)` when it carries
-/// content, or `None` when it's the all-zero "no memo" sentinel. Thin
-/// fixed-array adapter over the scan deriver's slice-keyed helper so
-/// the sentinel logic exists exactly once and the live and scan paths
-/// can never drift.
+/// Convert a 36-byte memo into `Some(memo)` when non-zero, else `None`.
 pub fn non_zero_memo(memo: &[u8; 36]) -> Option<Vec<u8>> {
-    super::activity::non_zero_memo(&memo[..])
+    slice_non_zero_memo(&memo[..])
 }
 
-/// Ship one entry to the host persister through a fresh
-/// [`ShieldedChangeSet`]. Convenience for the operation paths, which
-/// already hold a `(persister, wallet_id, SubwalletId)` and a queue
-/// helper (`queue_shielded_changeset`) — they call that with the
-/// changeset this returns.
+/// Wrap a single activity entry in a [`ShieldedChangeSet`] for persister delivery.
 pub fn changeset_for_entry(id: SubwalletId, entry: ShieldedActivityEntry) -> ShieldedChangeSet {
     let mut cs = ShieldedChangeSet::default();
     cs.record_activity_entry(id, entry);
     cs
 }
 
+fn activity_cmx_map(
+    store: &FileBackedShieldedStore,
+    id: SubwalletId,
+) -> Result<BTreeMap<[u8; 32], [u8; 32]>, PlatformWalletError> {
+    Ok(store
+        .get_activity(id, 0, usize::MAX)?
+        .into_iter()
+        .flat_map(|entry| entry.note_cmxs.into_iter().map(move |c| (c, entry.id)))
+        .collect())
+}
+
+fn clear_note_spend_redrives(
+    store: &mut FileBackedShieldedStore,
+    wallet_id: WalletId,
+    entry_id: &[u8; 32],
+) -> Result<(), PlatformWalletError> {
+    let owners: Vec<SubwalletId> = store
+        .pending_redrives_for_wallet(wallet_id)?
+        .into_iter()
+        .filter_map(|(owner, redrive)| {
+            (!redrive.nullifiers.is_empty() && redrive.activity_id == *entry_id).then_some(owner)
+        })
+        .collect();
+    for owner in owners {
+        store.clear_redrive(owner, entry_id)?;
+    }
+    Ok(())
+}
+
+/// Derive restore-path activity entries, confirm pending live rows on chain
+/// sightings, and retire reconciled redrive guards into `changeset`.
+///
+/// Runs classification lock-free between a read snapshot and a write commit,
+/// re-checking cmx overlap under the write guard so concurrent live rows are
+/// never clobbered.
+pub(super) async fn derive_activity_into_changeset(
+    store: &RwLock<FileBackedShieldedStore>,
+    subwallets: &[(SubwalletId, AccountViewingKeys)],
+    changeset: &mut ShieldedChangeSet,
+) -> Result<(), PlatformWalletError> {
+    for (id, views) in subwallets {
+        // Reconcile durable user-abandoned identity debits to `Unknown` unless confirmed.
+        {
+            let mut guard = store.write().await;
+            for record in guard.pending_redrives(*id)? {
+                if !record.identity_user_abandoned {
+                    continue;
+                }
+                if let Some(mut entry) = guard.get_activity_by_entry_id(*id, &record.activity_id)? {
+                    if entry.status != ShieldedActivityStatus::Confirmed {
+                        entry.status = ShieldedActivityStatus::Unknown;
+                        guard.save_activity(*id, &entry)?;
+                        changeset.record_activity_entry(*id, entry);
+                    }
+                }
+            }
+        }
+
+        let (input, existing_cmxs, redrives) = {
+            let guard = store.read().await;
+            let notes = guard.get_all_notes(*id)?;
+            let outgoing = guard.get_outgoing_notes(*id)?;
+            if notes.is_empty() && outgoing.is_empty() {
+                continue;
+            }
+            let own_addresses: Vec<Vec<u8>> = outgoing
+                .iter()
+                .filter(|o| views.is_own_recipient(&o.recipient))
+                .map(|o| o.recipient.clone())
+                .collect();
+            let existing_cmxs = activity_cmx_map(&guard, *id)?;
+            let redrives = guard.pending_redrives(*id)?;
+            (
+                ScanDeriveInput {
+                    notes,
+                    outgoing,
+                    own_addresses,
+                },
+                existing_cmxs,
+                redrives,
+            )
+        };
+
+        let derived = derive_activity_from_scan_data(&input, &existing_cmxs);
+        let observed_cmxs: HashSet<[u8; 32]> = input
+            .notes
+            .iter()
+            .map(|note| note.cmx)
+            .chain(input.outgoing.iter().map(|note| note.cmx))
+            .collect();
+        let confirmed_identity_debits: Vec<[u8; 32]> = redrives
+            .iter()
+            .filter_map(|redrive| {
+                let cmxs = identity_redrive_output_cmxs(redrive, views).ok()?;
+                cmxs.iter()
+                    .all(|cmx| observed_cmxs.contains(cmx))
+                    .then_some(redrive.activity_id)
+            })
+            .collect();
+        if derived.new_entries.is_empty()
+            && derived.confirmations.is_empty()
+            && confirmed_identity_debits.is_empty()
+        {
+            continue;
+        }
+
+        let mut guard = store.write().await;
+        // Clear reconciled identity-debit guards before activity upserts.
+        for activity_id in confirmed_identity_debits {
+            guard.clear_redrive(*id, &activity_id)?;
+        }
+        let current_cmxs = activity_cmx_map(&guard, *id)?;
+        for entry in derived.new_entries {
+            if entry.note_cmxs.iter().any(|c| current_cmxs.contains_key(c)) {
+                continue;
+            }
+            clear_note_spend_redrives(&mut guard, id.wallet_id, &entry.id)?;
+            guard.save_activity(*id, &entry)?;
+            changeset.record_activity_entry(*id, entry);
+        }
+        // Upgrade live Pending or height-less rows on chain sightings; scan-derived
+        // rows (`created_at_ms == 0`) remain permanently height-less.
+        for (entry_id, height) in derived.confirmations {
+            let Some(stored) = guard.get_activity_by_entry_id(*id, &entry_id)? else {
+                continue;
+            };
+            let is_scan_derived = stored.created_at_ms == 0;
+            let needs_upgrade = stored.status == ShieldedActivityStatus::Pending
+                || (stored.block_height.is_none() && !is_scan_derived);
+            if !needs_upgrade {
+                continue;
+            }
+            let upgraded = with_status(&stored, ShieldedActivityStatus::Confirmed, Some(height));
+            clear_note_spend_redrives(&mut guard, id.wallet_id, &entry_id)?;
+            guard.save_activity(*id, &upgraded)?;
+            changeset.record_activity_entry(*id, upgraded);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wallet::shielded::test_kit::activity;
 
-    /// `with_status` flips status + fills height without disturbing the
-    /// rest of the entry (the upsert-by-id contract).
     #[test]
     fn with_status_flips_and_fills_height_only() {
-        let base = ShieldedActivityEntry {
-            id: [9u8; 32],
-            kind: ShieldedActivityKind::Sent,
-            direction: ShieldedDirection::Out,
-            amount: 500,
-            fee: Some(10),
-            counterparty: Some(vec![1u8; 43]),
-            memo: None,
-            block_height: None,
-            status: ShieldedActivityStatus::Pending,
-            created_at_ms: 123,
-            min_note_position: None,
-            note_cmxs: vec![[7u8; 32]],
-            spent_nullifiers: vec![[3u8; 32]],
-        };
+        let mut base = activity(
+            [9u8; 32],
+            ShieldedDirection::Out,
+            ShieldedActivityKind::Sent,
+            500,
+            ShieldedActivityStatus::Pending,
+        );
+        base.fee = Some(10);
+        base.counterparty = Some(vec![1u8; 43]);
+        base.created_at_ms = 123;
+        base.note_cmxs = vec![[7u8; 32]];
+        base.spent_nullifiers = vec![[3u8; 32]];
 
         let confirmed = with_status(&base, ShieldedActivityStatus::Confirmed, Some(4242));
         assert_eq!(confirmed.status, ShieldedActivityStatus::Confirmed);
         assert_eq!(confirmed.block_height, Some(4242));
-        // Everything else is preserved so the upsert only refines.
         assert_eq!(confirmed.id, base.id);
         assert_eq!(confirmed.amount, base.amount);
         assert_eq!(confirmed.fee, base.fee);
@@ -275,33 +348,24 @@ mod tests {
         assert_eq!(confirmed.note_cmxs, base.note_cmxs);
         assert_eq!(confirmed.spent_nullifiers, base.spent_nullifiers);
 
-        // Failing without a height leaves block_height untouched (None).
         let failed = with_status(&base, ShieldedActivityStatus::Failed, None);
         assert_eq!(failed.status, ShieldedActivityStatus::Failed);
         assert_eq!(failed.block_height, None);
     }
 
-    /// `changeset_for_entry` carries exactly one entry under the given id.
     #[test]
     fn changeset_for_entry_carries_one_entry() {
         let id = SubwalletId::new([0xAA; 32], 0);
-        let entry = ShieldedActivityEntry {
-            id: [1u8; 32],
-            kind: ShieldedActivityKind::Shield,
-            direction: ShieldedDirection::In,
-            amount: 1,
-            fee: None,
-            counterparty: None,
-            memo: None,
-            block_height: None,
-            status: ShieldedActivityStatus::Pending,
-            created_at_ms: 0,
-            min_note_position: None,
-            note_cmxs: vec![[1u8; 32]],
-            spent_nullifiers: vec![],
-        };
+        let mut entry = activity(
+            [1u8; 32],
+            ShieldedDirection::In,
+            ShieldedActivityKind::Shield,
+            1,
+            ShieldedActivityStatus::Pending,
+        );
+        entry.note_cmxs = vec![[1u8; 32]];
         let cs = changeset_for_entry(id, entry);
-        assert_eq!(cs.activity_entries.get(&id).map(|v| v.len()), Some(1));
+        assert_eq!(cs.activity_entries.get(&id).map(Vec::len), Some(1));
         assert!(!cs.is_empty());
     }
 }

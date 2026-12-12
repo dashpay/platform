@@ -108,19 +108,6 @@ impl TransactionBroadcaster for RejectFirstBroadcaster {
     }
 }
 
-/// Broadcaster that always succeeds, for flows that must run past the
-/// broadcast step (e.g. the broadcast half of the funded asset-lock flow).
-#[cfg(test)]
-pub(crate) struct AlwaysOkBroadcaster;
-
-#[cfg(test)]
-#[async_trait]
-impl TransactionBroadcaster for AlwaysOkBroadcaster {
-    async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
-        Ok(transaction.txid())
-    }
-}
-
 /// Broadcaster that always fails with a definitive pre-send rejection.
 #[cfg(test)]
 pub(crate) struct AlwaysRejectedBroadcaster;
@@ -131,22 +118,6 @@ impl TransactionBroadcaster for AlwaysRejectedBroadcaster {
     async fn broadcast(&self, _transaction: &Transaction) -> Result<Txid, BroadcastError> {
         Err(BroadcastError::Rejected {
             reason: "simulated pre-send rejection".to_string(),
-        })
-    }
-}
-
-/// Broadcaster that always fails with an *ambiguous* result — the network
-/// may already have accepted the transaction — so its inputs must NOT be
-/// released on failure.
-#[cfg(test)]
-pub(crate) struct AlwaysMaybeSentBroadcaster;
-
-#[cfg(test)]
-#[async_trait]
-impl TransactionBroadcaster for AlwaysMaybeSentBroadcaster {
-    async fn broadcast(&self, _transaction: &Transaction) -> Result<Txid, BroadcastError> {
-        Err(BroadcastError::MaybeSent {
-            reason: "simulated ambiguous broadcast".to_string(),
         })
     }
 }
@@ -1004,6 +975,8 @@ where
     target
 }
 
+#[cfg(test)]
+pub(crate) mod doubles;
 pub mod persistence_conformance;
 pub mod persisters;
 

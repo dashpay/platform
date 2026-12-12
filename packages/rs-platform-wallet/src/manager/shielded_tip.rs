@@ -1,48 +1,32 @@
-//! Sending a shielded tip from one of the manager's wallets, and the
-//! shielded sync requested once the tip may have reached the network.
-
-use std::sync::Arc;
+//! Sending a shielded tip from one of the manager's wallets, and requesting
+//! a shielded sync once the tip may have reached the network.
 
 use dpp::prelude::Identifier;
 use dpp::shielded::builder::OrchardProver;
-use tracing::debug;
 
 use crate::changeset::PlatformWalletPersistence;
 use crate::error::PlatformWalletError;
-use crate::manager::shielded_sync::ShieldedSyncManager;
+use crate::manager::shielded_sync::ShieldedOpContext;
 use crate::manager::PlatformWalletManager;
-use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
-use crate::wallet::shielded::{
-    NetworkShieldedCoordinator, ShieldedTipAdmission, ShieldedTipRecipient, ShieldedTipSource,
-};
+use crate::wallet::platform_wallet::WalletId;
+use crate::wallet::shielded::{ShieldedTipAdmission, ShieldedTipRecipient, ShieldedTipSource};
 
-/// What a shielded tip from one wallet needs from the manager: the wallet,
-/// the shielded coordinator whose store holds its notes, and the shielded
-/// sync that resolves a tip whose outcome is not known. Taken from the
-/// manager in one call ([`PlatformWalletManager::shielded_tip_sender`]) and
-/// owned, so a host runs the send, which proves for up to a minute, without
-/// holding the manager.
+const LABEL: &str = "shielded tip";
+
+/// Owned handle holding what a shielded tip needs from the manager so proving
+/// runs without holding the manager.
 pub struct ShieldedTipSender {
-    wallet: Arc<PlatformWallet>,
-    coordinator: Arc<NetworkShieldedCoordinator>,
-    sync: Arc<ShieldedSyncManager>,
+    ctx: ShieldedOpContext,
 }
 
 impl ShieldedTipSender {
-    /// Admit one tip from the wallet
-    /// ([`PlatformWallet::admit_shielded_tip`]): taken before the seed is
-    /// resolved, and passed to [`Self::send`].
+    /// Admit one tip from the wallet before resolving the seed.
     pub fn admit(&self) -> Result<ShieldedTipAdmission, PlatformWalletError> {
-        self.wallet.admit_shielded_tip()
+        self.ctx.wallet.admit_shielded_tip()
     }
 
-    /// Send the tip ([`PlatformWallet::send_shielded_tip`]), then request a
-    /// shielded sync when it may have left the wallet without being
-    /// confirmed ([`PlatformWalletError::ShieldedSpendUnconfirmed`]): a sync
-    /// sees it executed, sends its saved transition again, or proves it can
-    /// no longer execute, which is what lets the recipient be tipped again.
-    /// The sync is requested, not awaited: a pass already in flight takes
-    /// its place.
+    /// Send the tip and request a background shielded sync if the send may have
+    /// reached the network unconfirmed.
     #[allow(clippy::too_many_arguments)]
     pub async fn send<P: OrchardProver>(
         &self,
@@ -56,79 +40,44 @@ impl ShieldedTipSender {
         memo: [u8; 36],
         prover: P,
     ) -> Result<(), PlatformWalletError> {
-        let result = self
-            .wallet
-            .send_shielded_tip(
-                admission,
-                &self.coordinator,
-                seed,
-                source,
-                username,
-                expected_recipient,
-                expected_identity,
-                amount,
-                memo,
-                prover,
+        self.ctx
+            .run_and_sync_if(
+                LABEL,
+                self.ctx.wallet.send_shielded_tip(
+                    admission,
+                    &self.ctx.coordinator,
+                    seed,
+                    source,
+                    username,
+                    expected_recipient,
+                    expected_identity,
+                    amount,
+                    memo,
+                    prover,
+                ),
+                tip_needs_shielded_sync,
             )
-            .await;
-        if tip_needs_shielded_sync(&result) {
-            request_shielded_sync(&self.sync);
-        }
-        result
+            .await
     }
 }
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
-    /// What a shielded tip from `wallet_id` needs ([`ShieldedTipSender`]).
-    /// Fails when the wallet is not registered
-    /// ([`PlatformWalletError::WalletNotFound`]) or shielded support is not
-    /// configured ([`PlatformWalletError::ShieldedNotBound`]).
+    /// Build a [`ShieldedTipSender`] for `wallet_id`.
     pub async fn shielded_tip_sender(
         &self,
         wallet_id: &WalletId,
     ) -> Result<ShieldedTipSender, PlatformWalletError> {
-        let wallet = self
-            .get_wallet(wallet_id)
-            .await
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(wallet_id)))?;
-        let coordinator = self
-            .shielded_coordinator()
-            .await
-            .ok_or(PlatformWalletError::ShieldedNotBound)?;
         Ok(ShieldedTipSender {
-            wallet,
-            coordinator,
-            sync: self.shielded_sync_arc(),
+            ctx: self.shielded_op_context(wallet_id).await?,
         })
     }
 }
 
-/// Whether a tip that ended as `result` may be on the network without being
-/// confirmed, so a shielded sync should look for it. A refusal before
-/// anything was sent needs none.
 fn tip_needs_shielded_sync(result: &Result<(), PlatformWalletError>) -> bool {
     matches!(
         result,
         Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. })
     )
-}
-
-/// Start one shielded sync pass on `sync` without waiting for it. A pass
-/// already in flight takes its place, and outside a runtime nothing starts:
-/// a later scheduled pass looks for the tip.
-fn request_shielded_sync(sync: &Arc<ShieldedSyncManager>) {
-    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        debug!("shielded tip: no runtime to start a sync on; a later pass looks for it");
-        return;
-    };
-    let sync = Arc::clone(sync);
-    runtime.spawn(async move {
-        let summary = sync.sync_now(true).await;
-        debug!(
-            ran = summary.sync_unix_seconds != 0,
-            "shielded tip: sync requested after an unconfirmed send"
-        );
-    });
 }
 
 #[cfg(test)]

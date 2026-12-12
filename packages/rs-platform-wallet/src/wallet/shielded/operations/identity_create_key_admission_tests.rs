@@ -1,22 +1,27 @@
-//! The key check of an identity create from the shielded pool: the keys are checked at the
-//! protocol version the network proves now, after the notes are reserved and before anything is
-//! proved, saved or sent, and a refusal gives the notes back.
+//! Key-admission checks for `identity_create_from_shielded_pool`: verified at the
+//! network's proved protocol version before anything is proved, saved, or dispatched.
 
-use super::*;
-use crate::wallet::shielded::store::InMemoryShieldedStore;
-use crate::PaymentDelivery;
-use dash_sdk::platform::types::epoch::EpochQuery;
-use dash_sdk::platform::LimitQuery;
-use dash_sdk::query_types::ExtendedEpochInfos;
-use dash_sdk::SdkBuilder;
-use dpp::block::extended_epoch_info::v0::ExtendedEpochInfoV0;
-use dpp::block::extended_epoch_info::ExtendedEpochInfo;
+use std::sync::Arc;
+
+use dash_sdk::Sdk;
+use dpp::address_funds::PlatformAddress;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::prelude::Identifier;
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::util::ml_dsa_65;
-use dpp::version::LATEST_VERSION;
-use grovedb_commitment_tree::ProvingKey;
+use dpp::version::{PlatformVersion, LATEST_VERSION};
 use simple_signer::signer::SimpleSigner;
+use tokio::sync::RwLock;
+
+use super::identity_create_from_shielded_pool;
+use super::test_helpers::{mem_store_with, mock_epoch_latest, sdk_at, unspent_len};
+use crate::error::PlatformWalletError as E;
+use crate::wallet::platform_wallet::WalletId;
+use crate::wallet::shielded::anchor_cache::RecordedAnchorCache;
+use crate::wallet::shielded::store::{InMemoryShieldedStore, SubwalletId};
+use crate::wallet::shielded::test_kit::{real_note, test_keys, UnreachableProver};
+use crate::PaymentDelivery;
 
 type Store = Arc<RwLock<InMemoryShieldedStore>>;
 
@@ -26,59 +31,7 @@ const ID: SubwalletId = SubwalletId {
     account_index: 0,
 };
 
-/// A prover the creates here never reach: a refused one stops before the proof, and an
-/// admitted one stops at the anchors the mock SDK does not answer.
-struct UnreachableProver;
-impl OrchardProver for UnreachableProver {
-    fn proving_key(&self) -> &ProvingKey {
-        panic!("nothing is proved")
-    }
-}
-
-/// A mock SDK on a network at the latest protocol version, answering the proved current-epoch
-/// queries the key check sends.
-async fn sdk_at_the_latest_protocol_version() -> Arc<dash_sdk::Sdk> {
-    let mut sdk = SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .expect("a mock SDK");
-    let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
-        index: 0,
-        first_block_time: 0,
-        first_block_height: 0,
-        first_core_block_height: 0,
-        fee_multiplier_permille: 0,
-        protocol_version: LATEST_VERSION,
-    });
-    sdk.mock()
-        .expect_fetch::<ExtendedEpochInfo, _>(
-            LimitQuery {
-                query: EpochQuery::genesis(),
-                limit: Some(1),
-                start_info: None,
-            },
-            Some(epoch.clone()),
-        )
-        .await
-        .expect("epoch probe expectation");
-    sdk.mock()
-        .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
-            LimitQuery {
-                query: EpochQuery::ascending_from(0),
-                limit: Some(2),
-                start_info: None,
-            },
-            Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
-        )
-        .await
-        .expect("epoch confirmation expectation");
-    sdk.mock_verified_protocol_version(LATEST_VERSION)
-        .expect("a mock SDK");
-    Arc::new(sdk)
-}
-
-/// The smallest denomination an identity create may take at the latest protocol version.
-fn denomination() -> u64 {
+fn denom() -> u64 {
     *PlatformVersion::latest()
         .drive_abci
         .validation_and_processing
@@ -86,15 +39,7 @@ fn denomination() -> u64 {
         .shielded_identity_create_denominations
         .iter()
         .min()
-        .expect("a denomination")
-}
-
-/// A store holding one note worth `denomination()` for [`ID`].
-fn store_with_a_note() -> Store {
-    let mut store = InMemoryShieldedStore::new();
-    let note = super::select_recorded_spends_tests::real_note_worth(0, denomination());
-    store.save_note(ID, &note).expect("a note");
-    Arc::new(RwLock::new(store))
+        .unwrap()
 }
 
 fn master_key(key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
@@ -111,196 +56,97 @@ fn master_key(key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
     .into()
 }
 
-async fn create(
-    sdk: &Arc<dash_sdk::Sdk>,
+async fn create_pairs(
+    sdk: &Arc<Sdk>,
     store: &Store,
-    key: IdentityPublicKey,
-) -> Result<(Identifier, Identity), PlatformWalletError> {
-    let in_creation = IdentityPublicKeyInCreation::from(&key);
-    create_with_pairs(sdk, store, vec![(key, in_creation)]).await
-}
-
-async fn create_with_pairs(
-    sdk: &Arc<dash_sdk::Sdk>,
-    store: &Store,
-    public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
-) -> Result<(Identifier, Identity), PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x42; 32], dashcore::Network::Testnet, 0).expect("keys");
+    pairs: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
+) -> Result<(Identifier, Identity), E> {
+    let k = test_keys(0x42, 0);
+    let fail_addr = PlatformAddress::P2pkh([0x11; 20]);
     identity_create_from_shielded_pool(
         sdk,
         store,
         &RecordedAnchorCache::new(),
         None,
         WALLET,
-        &keys,
+        &k,
         0,
-        public_keys,
-        denomination(),
-        PlatformAddress::P2pkh([0x11; 20]),
+        pairs,
+        denom(),
+        fail_addr,
         &SimpleSigner::default(),
         &UnreachableProver,
     )
     .await
 }
 
-/// A create whose master key the network refuses at its version (a classical master key at
-/// the latest one) is refused by the key check before anything is proved or sent, as made
-/// before anything was dispatched, and its note is free to spend again.
 #[tokio::test]
-async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_is_spent() {
-    let sdk = sdk_at_the_latest_protocol_version().await;
-    let store = store_with_a_note();
+async fn identity_create_key_admission_and_validation_matrix() {
+    let mut raw = sdk_at(PlatformVersion::latest());
+    mock_epoch_latest(&mut raw).await;
+    raw.mock_verified_protocol_version(LATEST_VERSION).unwrap();
+    let sdk = Arc::new(raw);
 
-    let refused = create(
-        &sdk,
-        &store,
-        master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]),
-    )
-    .await
-    .expect_err("the network refuses a classical master key");
-
-    assert!(
-        matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
-            if message.contains("protocol version")),
-        "{refused:?}"
-    );
-    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
-    assert_eq!(
-        store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
-        1,
-        "the note is released"
-    );
-}
-
-/// A create whose keys the network takes passes the key check and goes on to the spend: here
-/// to the recorded anchors, which the mock SDK does not answer.
-#[tokio::test]
-async fn should_take_a_create_whose_keys_the_network_takes_on_to_the_spend() {
-    let sdk = sdk_at_the_latest_protocol_version().await;
-    let store = store_with_a_note();
-
-    let error = create(
-        &sdk,
-        &store,
-        master_key(
-            KeyType::ML_DSA_65,
-            ml_dsa_65::public_key_from_seed(&[3; 32]),
-        ),
-    )
-    .await
-    .expect_err("the mock SDK answers no anchors");
-
-    assert!(
-        !matches!(
-            error.dispatched_source(),
-            PlatformWalletError::InvalidIdentityData(_)
-        ),
-        "past the key check: {error:?}"
-    );
-    assert_eq!(
-        store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
-        1,
-        "the note is released"
-    );
-}
-
-/// A network whose protocol version cannot be proved takes no create: the keys cannot be
-/// checked, and nothing is spent.
-#[tokio::test]
-async fn should_refuse_a_create_when_the_networks_version_cannot_be_proved() {
-    let sdk = Arc::new(
-        SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
-            .build()
-            .expect("a mock SDK"),
-    );
-    let store = store_with_a_note();
-
-    let refused = create(
-        &sdk,
-        &store,
-        master_key(
-            KeyType::ML_DSA_65,
-            ml_dsa_65::public_key_from_seed(&[3; 32]),
-        ),
-    )
-    .await
-    .expect_err("no version was proved");
-
-    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
-    assert_eq!(
-        store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
-        1,
-        "the note is released"
-    );
-}
-
-/// The keys of a create are checked as one set at the boundary, before anything is reserved or
-/// the network asked: a key id used twice, which the map the admission check reads would hide,
-/// and a pair whose in-creation half (what the transition carries) is not the key the check
-/// judges, are refused, as made before anything was dispatched.
-#[tokio::test]
-async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is_reserved() {
-    let sdk = sdk_at_the_latest_protocol_version().await;
-    let store = store_with_a_note();
-    let master = master_key(
+    let note = real_note(&test_keys(0x42, 0), 0, denom(), 1);
+    let store = mem_store_with(ID, std::slice::from_ref(&note)).await;
+    let ml1 = master_key(
         KeyType::ML_DSA_65,
         ml_dsa_65::public_key_from_seed(&[3; 32]),
     );
-    let other = master_key(
+    let ml2 = master_key(
         KeyType::ML_DSA_65,
         ml_dsa_65::public_key_from_seed(&[4; 32]),
     );
+    let ecdsa = master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]);
+    let one = |k: &IdentityPublicKey| vec![(k.clone(), IdentityPublicKeyInCreation::from(k))];
 
-    let duplicate = create_with_pairs(
+    // Classical master key refused before spend; ML-DSA-65 proceeds past key check to anchors.
+    let r = create_pairs(&sdk, &store, one(&ecdsa)).await.unwrap_err();
+    assert!(
+        matches!(r.dispatched_source(), E::InvalidIdentityData(m) if m.contains("protocol version"))
+    );
+    assert_eq!(
+        (r.payment_delivery(), unspent_len(&store, ID).await),
+        (PaymentDelivery::NotSent, 1)
+    );
+
+    let e = create_pairs(&sdk, &store, one(&ml1)).await.unwrap_err();
+    assert!(
+        !matches!(e.dispatched_source(), E::InvalidIdentityData(_))
+            && unspent_len(&store, ID).await == 1
+    );
+
+    // Unproved network version refuses without spending.
+    let unproved = Arc::new(sdk_at(PlatformVersion::latest()));
+    let r = create_pairs(&unproved, &store, one(&ml1))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (r.payment_delivery(), unspent_len(&store, ID).await),
+        (PaymentDelivery::NotSent, 1)
+    );
+
+    // Duplicate key IDs and mismatched (key, in_creation) pairs refused before reserving.
+    let dup = create_pairs(
         &sdk,
         &store,
         vec![
-            (master.clone(), IdentityPublicKeyInCreation::from(&master)),
-            (other.clone(), IdentityPublicKeyInCreation::from(&other)),
+            (ml1.clone(), IdentityPublicKeyInCreation::from(&ml1)),
+            (ml2.clone(), IdentityPublicKeyInCreation::from(&ml2)),
         ],
     )
     .await
-    .expect_err("key id 0 is used twice");
-    let mismatched = create_with_pairs(
+    .unwrap_err();
+    let mis = create_pairs(
         &sdk,
         &store,
-        vec![(master.clone(), IdentityPublicKeyInCreation::from(&other))],
+        vec![(ml1.clone(), IdentityPublicKeyInCreation::from(&ml2))],
     )
     .await
-    .expect_err("the pair's halves differ");
-
-    for (refused, what) in [(duplicate, "used twice"), (mismatched, "differ")] {
-        assert!(
-            matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
-                if message.contains(what)),
-            "{refused:?}"
-        );
-        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    .unwrap_err();
+    for (err, needle) in [(dup, "used twice"), (mis, "differ")] {
+        assert!(matches!(err.dispatched_source(), E::InvalidIdentityData(m) if m.contains(needle)));
+        assert_eq!(err.payment_delivery(), PaymentDelivery::NotSent);
     }
-    assert_eq!(
-        store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
-        1,
-        "nothing was reserved"
-    );
+    assert_eq!(unspent_len(&store, ID).await, 1);
 }

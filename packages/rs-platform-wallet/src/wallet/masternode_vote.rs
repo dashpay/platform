@@ -1,82 +1,31 @@
-//! Cast a masternode vote signed with the wallet's own HD voting key.
-//!
-//! A masternode votes on Platform with the key its ProRegTx / ProUpRegTx
-//! registered as the voting key. When that key is one of this wallet's
-//! `ProviderVotingKeys` (`m/9'/coin'/3'/1'/index`), the wallet can sign the
-//! vote itself, so the private key never leaves Rust: the host names the
-//! masternode, the vote poll and the choice, and gets the recorded vote back.
-//!
-//! Everything that decides *which* key signs lives here, so the FFI and the
-//! apps only marshal:
-//!
-//! 1. [`PlatformWallet::masternode_voting_key`] (sync, no network, no seed)
-//!    finds the wallet's voting key whose hash160 is the masternode's
-//!    registered voting key hash, or refuses.
-//! 2. [`PlatformWallet::masternode_cast_vote`] (async) signs the vote with
-//!    that key through a [`key_wallet::signer::Signer`] (on iOS the
-//!    mnemonic-resolver-backed signer, so the seed never becomes resident),
-//!    broadcasts it and waits for the vote Platform recorded.
-//!
-//! What stays Platform's to refuse: a voter identity that does not exist or
-//! whose voting key is disabled, a poll that does not exist or is closed, a
-//! contender that is not in the contest, and a masternode that used up its
-//! vote changes.
-
-use dash_sdk::platform::transition::masternode_vote_keys::{
-    put_masternode_vote, MasternodeVoteFailure, VotingKeyProblem,
-};
-use dash_sdk::Sdk;
-use dashcore::hashes::hash160;
-use dashcore::{Network, ProTxHash};
-use dpp::voting::votes::Vote;
-use key_wallet::account::AccountType;
-use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
-use key_wallet::signer::{Signer as CoreSigner, SignerMethod};
+//! Cast a masternode vote signed with the wallet's own HD voting key (`m/9'/coin'/3'/1'/index`).
 
 use crate::error::PlatformWalletError;
 use crate::wallet::masternode_withdrawal::DerivedKeyIdentitySigner;
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::{ProviderKeyKind, PROVIDER_KEY_WINDOW};
+use dash_sdk::platform::transition::masternode_vote_keys::{
+    put_masternode_vote, MasternodeVoteFailure, VotingKeyProblem,
+};
+use dash_sdk::Sdk;
+use dashcore::ProTxHash;
+use dpp::voting::votes::Vote;
+use key_wallet::bip32::DerivationPath;
+use key_wallet::signer::{Signer as CoreSigner, SignerMethod};
 
-/// The wallet's `ProviderVotingKeys` key a masternode registered as its
-/// voting key. Produced by [`PlatformWallet::masternode_voting_key`];
-/// consumed by [`PlatformWallet::masternode_cast_vote`]. Built only by the
-/// wallet, so the index, the path and the hash always belong together.
+/// Wallet-held `ProviderVotingKeys` key resolved by [`PlatformWallet::masternode_voting_key`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MasternodeVotingKey {
-    /// Index of the key in the wallet's `ProviderVotingKeys` account.
     pub index: u32,
-    /// `m/9'/coin'/3'/1'/index`.
     pub path: DerivationPath,
-    /// hash160 of the compressed voting public key: the masternode's
-    /// registered voting key hash, and the data of the voter identity's key.
     pub key_hash160: [u8; 20],
 }
 
 impl PlatformWallet {
-    /// The wallet's voting key whose hash160 is `voting_key_hash`, the voting
-    /// key hash the masternode has on record. Seedless: the public keys are
-    /// derived from the `ProviderVotingKeys` account xpub and their hash160s
-    /// compared.
-    ///
-    /// `index_hint` is an index the caller already knows for this key (a
-    /// previous call's result, or the host's own address join). It is
-    /// VERIFIED, never trusted: the key at that index is derived and compared
-    /// first. Without a hint, or if the hint does not match or is not an
-    /// index the account can derive (a hardened one), the indices the voting
-    /// pool holds ([`Self::provider_voting_tracked_window`]) are scanned, and
-    /// never fewer than the first 20.
-    ///
-    /// Blocking (takes the wallet-manager read lock): call from a plain
-    /// thread, not from inside the async runtime.
-    ///
-    /// # Errors
-    /// - [`PlatformWalletError::InvalidParameter`]: the masternode has no
-    ///   voting key hash on record (`voting_key_hash` is `None`).
-    /// - [`PlatformWalletError::MasternodeVotingKeyNotInWallet`]: no voting
-    ///   key of this wallet has that hash, or the wallet has no
-    ///   `ProviderVotingKeys` account.
+    /// Seedless lookup of the wallet's voting key whose hash160 equals `voting_key_hash`.
+    /// Verifies `index_hint` first (skipping invalid/hardened hints), then scans the tracked
+    /// voting pool window (floored at [`PROVIDER_KEY_WINDOW`]). Blocking.
     pub fn masternode_voting_key(
         &self,
         voting_key_hash: Option<&[u8; 20]>,
@@ -87,78 +36,22 @@ impl PlatformWallet {
                 "masternode has no voting key hash on record".to_string(),
             )
         })?;
-        let not_in_wallet = || PlatformWalletError::MasternodeVotingKeyNotInWallet {
-            voting_key_hash: *target,
-        };
-        let network = self.network();
-
-        // Voting keys are non-hardened children: a hint that is not one
-        // names no key, so it is skipped like any other stale hint.
-        let hint = index_hint.filter(|hint| ChildIndex::new(*hint).is_ok());
-        // At least the provider-key floor every lookup scans: a restored wallet's
-        // voting pool may not have reached the registered key's index yet.
-        let scan = self
-            .provider_voting_tracked_window()?
-            .max(PROVIDER_KEY_WINDOW);
-        for index in hint.into_iter().chain(0..scan) {
-            match self.voting_key_matches_at(index, target)? {
-                // No provider-voting-keys account at all: nothing to match.
-                None => return Err(not_in_wallet()),
-                Some(true) => {
-                    return Ok(MasternodeVotingKey {
-                        index,
-                        path: provider_voting_key_path(network, index)?,
-                        key_hash160: *target,
-                    })
-                }
-                Some(false) => {}
-            }
-        }
-        Err(not_in_wallet())
+        let scan =
+            self.provider_key_tracked_window(ProviderKeyKind::Voting, PROVIDER_KEY_WINDOW)?;
+        let (index, path) = self
+            .find_ecdsa_provider_key(ProviderKeyKind::Voting, target, scan, index_hint)?
+            .ok_or(PlatformWalletError::MasternodeVotingKeyNotInWallet {
+                voting_key_hash: *target,
+            })?;
+        Ok(MasternodeVotingKey {
+            index,
+            path,
+            key_hash160: *target,
+        })
     }
 
-    /// `Some(matches)` for the voting key derived at `index`; `None` when the
-    /// wallet has no provider-voting-keys account to derive from.
-    fn voting_key_matches_at(
-        &self,
-        index: u32,
-        voting_key_hash: &[u8; 20],
-    ) -> Result<Option<bool>, PlatformWalletError> {
-        let derived =
-            match self.derive_provider_key_at_index(ProviderKeyKind::Voting, index, None, false) {
-                Ok(derived) => derived,
-                Err(PlatformWalletError::AddressNotFound(_)) => return Ok(None),
-                Err(e) => return Err(e),
-            };
-        let hash: [u8; 20] = hash160::Hash::hash(&derived.public_key_bytes).to_byte_array();
-        Ok(Some(&hash == voting_key_hash))
-    }
-
-    /// Sign `vote` for the masternode `pro_tx_hash` (stored WIRE order, as
-    /// the masternode list returns it) with the wallet's voting key
-    /// `voting_key`, derived through `signer`, broadcast it, and return the
-    /// vote Platform recorded, as proved.
-    ///
-    /// The signer re-checks the key it derived against
-    /// `voting_key.key_hash160` before it emits a signature, so a wrong index
-    /// or a wrong seed never signs.
-    ///
-    /// A failure after the broadcast (the SDK's unconfirmed result) leaves the
-    /// vote possibly recorded. Read the masternode's vote on the poll before
-    /// voting again: Platform refuses a repeat of the recorded choice
-    /// (`MasternodeVoteAlreadyPresentError`), and every changed choice counts
-    /// against the masternode's vote changes.
-    ///
-    /// # Errors
-    /// - [`PlatformWalletError::InvalidParameter`]: `signer` cannot sign
-    ///   digests.
-    /// - [`PlatformWalletError::InvalidIdentityData`]: Platform refused the
-    ///   voting key, and the voter identity says why (it does not exist, or
-    ///   its voting key is disabled).
-    /// - [`PlatformWalletError::Sdk`]: every other failure, as the SDK
-    ///   reported it. This includes a signer that cannot reach its key (the
-    ///   wallet is locked), which keeps its key-unavailable marker, and
-    ///   Platform's own refusals with their consensus codes.
+    /// Sign and broadcast `vote` for `pro_tx_hash` (wire order) with `voting_key` via `signer`,
+    /// returning the proved vote recorded by Platform.
     pub async fn masternode_cast_vote<S: CoreSigner + ?Sized + Sync>(
         &self,
         pro_tx_hash: [u8; 32],
@@ -169,9 +62,6 @@ impl PlatformWallet {
         execute_masternode_vote(self.sdk(), pro_tx_hash, voting_key, vote, signer).await
     }
 }
-
-/// The network half of [`PlatformWallet::masternode_cast_vote`], taking the
-/// SDK directly.
 async fn execute_masternode_vote<S: CoreSigner + ?Sized + Sync>(
     sdk: &Sdk,
     pro_tx_hash: [u8; 32],
@@ -187,18 +77,14 @@ async fn execute_masternode_vote<S: CoreSigner + ?Sized + Sync>(
             SignerMethod::Digest,
         )));
     }
-
-    // Platform names the masternode by the display-order proTxHash.
     let mut display_order = pro_tx_hash;
     display_order.reverse();
     let pro_tx_hash = ProTxHash::from_byte_array(display_order);
-
     let identity_signer = DerivedKeyIdentitySigner {
         signer,
         path: voting_key.path.clone(),
         expected_key_hash160: voting_key.key_hash160,
     };
-
     put_masternode_vote(
         sdk,
         vote,
@@ -209,43 +95,19 @@ async fn execute_masternode_vote<S: CoreSigner + ?Sized + Sync>(
     )
     .await
     .map_err(|failure| match failure {
-        MasternodeVoteFailure::VotingKey(problem) => {
-            PlatformWalletError::InvalidIdentityData(describe_voting_key_problem(&problem))
-        }
-        MasternodeVoteFailure::Broadcast(error) => PlatformWalletError::Sdk(*error),
-    })
-}
-
-fn describe_voting_key_problem(problem: &VotingKeyProblem) -> String {
-    match problem {
-        VotingKeyProblem::NoVoterIdentity {
+        MasternodeVoteFailure::VotingKey(VotingKeyProblem::NoVoterIdentity {
             pro_tx_hash,
             expected_voter_identity,
-        } => format!(
-            "Platform refused the vote: it holds no voter identity {expected_voter_identity} \
-             for masternode {pro_tx_hash} and this voting key"
-        ),
-        VotingKeyProblem::NoUsableVotingKey { voter_identity } => format!(
-            "Platform refused the vote: the voter identity {voter_identity} has no enabled \
-             voting key for this voting address"
-        ),
-    }
-}
-
-/// `m/9'/coin'/3'/1'/index`: the `ProviderVotingKeys` account base path plus
-/// the (non-hardened) key index, exactly as the account's address pool
-/// derives it.
-fn provider_voting_key_path(
-    network: Network,
-    index: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
-    let base = AccountType::ProviderVotingKeys.derivation_path(network);
-    let child = ChildIndex::new(index)
-        .map(ChildNumber::Normal)
-        .map_err(|e| {
-            PlatformWalletError::KeyDerivation(format!("voting key index {index}: {e}"))
-        })?;
-    Ok(base.child(child))
+        }) => PlatformWalletError::InvalidIdentityData(format!(
+            "Platform holds no voter identity {expected_voter_identity} for masternode {pro_tx_hash}"
+        )),
+        MasternodeVoteFailure::VotingKey(VotingKeyProblem::NoUsableVotingKey {
+            voter_identity,
+        }) => PlatformWalletError::InvalidIdentityData(format!(
+            "voter identity {voter_identity} has no enabled voting key for this voting address"
+        )),
+        MasternodeVoteFailure::Broadcast(error) => PlatformWalletError::Sdk(*error),
+    })
 }
 
 #[cfg(test)]
@@ -253,13 +115,15 @@ mod tests {
     use super::*;
     use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
     use crate::test_support::{funded_wallet_manager, platform_wallet_in, WalletSigner};
+    use crate::wallet::provider_key_at_index::provider_ecdsa_key_path;
     use async_trait::async_trait;
     use dash_sdk::platform::transition::masternode_vote_keys::{
         voter_identity_id, voter_identity_voting_key,
     };
     use dash_sdk::query_types::IdentityNonceFetcher;
     use dashcore::crypto::ecdsa::{EcdsaPublicKey, EcdsaSignature};
-    use dashcore::hashes::sha256d;
+    use dashcore::hashes::{hash160, sha256d};
+    use dashcore::Network;
     use dpp::identity::signer::Signer as IdentitySigner;
     use dpp::platform_value::{Identifier, Value};
     use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
@@ -270,24 +134,17 @@ mod tests {
     use key_wallet::account::StandardAccountType;
     use tokio::task::block_in_place;
 
-    /// A masternode's proTxHash in wire order.
     const PRO_TX_HASH: [u8; 32] = [0x21; 32];
-
-    /// A seed-bearing test wallet and a signer over its seed.
     async fn wallet_and_signer() -> (PlatformWallet, WalletSigner) {
-        let (wallet_manager, wallet_id, _, signer) =
-            funded_wallet_manager(StandardAccountType::BIP44Account).await;
-        (platform_wallet_in(wallet_manager, wallet_id).await, signer)
+        let (wm, wid, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
+        (platform_wallet_in(wm, wid).await, signer)
     }
-
-    /// hash160 of the wallet's voting public key at `index`.
     fn voting_key_hash(wallet: &PlatformWallet, index: u32) -> [u8; 20] {
-        let derived = wallet
+        let d = wallet
             .derive_provider_key_at_index(ProviderKeyKind::Voting, index, None, false)
-            .expect("voting public key");
-        hash160::Hash::hash(&derived.public_key_bytes).to_byte_array()
+            .expect("voting pubkey");
+        hash160::Hash::hash(&d.public_key_bytes).to_byte_array()
     }
-
     fn dpns_vote() -> Vote {
         Vote::ResourceVote(ResourceVote::V0(ResourceVoteV0 {
             vote_poll: VotePoll::ContestedDocumentResourceVotePoll(
@@ -301,13 +158,10 @@ mod tests {
             resource_vote_choice: ResourceVoteChoice::Abstain,
         }))
     }
-
-    /// A mock SDK that answers the voter identity's nonce fetch and nothing
-    /// else, so a vote that gets as far as its broadcast fails there.
     async fn sdk_with_voter_nonce(voting_key_hash: &[u8; 20]) -> Sdk {
-        let mut display_order = PRO_TX_HASH;
-        display_order.reverse();
-        let voter = voter_identity_id(ProTxHash::from_byte_array(display_order), voting_key_hash);
+        let mut display = PRO_TX_HASH;
+        display.reverse();
+        let voter = voter_identity_id(ProTxHash::from_byte_array(display), voting_key_hash);
         let mut sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
         sdk.mock()
             .expect_fetch(voter, Some(IdentityNonceFetcher(0)))
@@ -315,123 +169,84 @@ mod tests {
             .expect("nonce expectation");
         sdk
     }
-
-    /// A signer whose key cannot be reached, as the mnemonic resolver
-    /// answers for a locked wallet.
     struct LockedSigner;
-
     #[async_trait]
     impl CoreSigner for LockedSigner {
         type Error = String;
-
         fn supported_methods(&self) -> &[SignerMethod] {
             &[SignerMethod::Digest]
         }
-
         async fn sign_ecdsa(
             &self,
-            _path: &DerivationPath,
-            _sighash: [u8; 32],
+            _: &DerivationPath,
+            _: [u8; 32],
         ) -> Result<(EcdsaSignature, EcdsaPublicKey), Self::Error> {
             Err(format!("{SIGNER_KEY_UNAVAILABLE_PREFIX}no mnemonic"))
         }
-
-        async fn public_key(&self, _path: &DerivationPath) -> Result<EcdsaPublicKey, Self::Error> {
+        async fn public_key(&self, _: &DerivationPath) -> Result<EcdsaPublicKey, Self::Error> {
             Err(format!("{SIGNER_KEY_UNAVAILABLE_PREFIX}no mnemonic"))
         }
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn should_find_the_voting_key_at_a_hinted_index() {
+    async fn should_resolve_voting_key_by_hint_or_scan_and_reject_missing_or_foreign() {
         let (wallet, _) = wallet_and_signer().await;
-        let network = wallet.network();
-        // Past the scan: only the hint can find it.
-        let index = 4100;
-
-        let found = block_in_place(|| {
-            let hash = voting_key_hash(&wallet, index);
-            wallet.masternode_voting_key(Some(&hash), Some(index))
-        })
-        .expect("hinted key");
-
-        assert_eq!(found.index, index);
+        let net = wallet.network();
+        let vp = |i| provider_ecdsa_key_path(ProviderKeyKind::Voting, net, i).unwrap();
         assert_eq!(
-            found.path,
-            provider_voting_key_path(network, index).unwrap()
+            provider_ecdsa_key_path(ProviderKeyKind::Voting, Network::Mainnet, 4)
+                .unwrap()
+                .to_string(),
+            "m/9'/5'/3'/1'/4"
         );
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn should_scan_the_voting_pool_when_the_hint_is_stale() {
-        let (wallet, _) = wallet_and_signer().await;
-
+        assert_eq!(
+            provider_ecdsa_key_path(ProviderKeyKind::Voting, Network::Testnet, 0)
+                .unwrap()
+                .to_string(),
+            "m/9'/1'/3'/1'/0"
+        );
         block_in_place(|| {
-            let window = wallet
+            let far_idx = 4100;
+            let far_hash = voting_key_hash(&wallet, far_idx);
+            let found = wallet
+                .masternode_voting_key(Some(&far_hash), Some(far_idx))
+                .unwrap();
+            assert_eq!((found.index, found.path), (far_idx, vp(far_idx)));
+            let win = wallet
                 .provider_voting_tracked_window()
-                .expect("voting window");
-            // The last index of the scan, whether the pool or the floor sets it.
-            let index = window.max(PROVIDER_KEY_WINDOW) - 1;
-            let hash = voting_key_hash(&wallet, index);
-
-            // A hint past the pool, and one that is a hardened index.
-            for hint in [None, Some(index + 7), Some(0x8000_0000), Some(u32::MAX)] {
-                let found = wallet
-                    .masternode_voting_key(Some(&hash), hint)
-                    .expect("scanned key");
-                assert_eq!(found.index, index, "hint {hint:?}");
-                assert_eq!(found.key_hash160, hash);
+                .unwrap()
+                .max(PROVIDER_KEY_WINDOW);
+            let scan_idx = win - 1;
+            let scan_hash = voting_key_hash(&wallet, scan_idx);
+            for hint in [None, Some(scan_idx + 7), Some(0x8000_0000), Some(u32::MAX)] {
+                let f = wallet
+                    .masternode_voting_key(Some(&scan_hash), hint)
+                    .unwrap();
+                assert_eq!((f.index, f.key_hash160), (scan_idx, scan_hash));
             }
+            let foreign = [0x99u8; 20];
+            for hint in [None, Some(0)] {
+                assert!(matches!(
+                    wallet.masternode_voting_key(Some(&foreign), hint),
+                    Err(PlatformWalletError::MasternodeVotingKeyNotInWallet { voting_key_hash })
+                        if voting_key_hash == foreign
+                ));
+            }
+            assert!(matches!(
+                wallet.masternode_voting_key(None, Some(0)),
+                Err(PlatformWalletError::InvalidParameter(_))
+            ));
         });
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn should_refuse_a_voting_key_the_wallet_does_not_hold() {
-        let (wallet, _) = wallet_and_signer().await;
-        let foreign = [0x99u8; 20];
-
-        for hint in [None, Some(0)] {
-            let refused = block_in_place(|| wallet.masternode_voting_key(Some(&foreign), hint));
-            assert!(
-                matches!(
-                    refused,
-                    Err(PlatformWalletError::MasternodeVotingKeyNotInWallet { voting_key_hash })
-                        if voting_key_hash == foreign
-                ),
-                "hint {hint:?}: {refused:?}"
-            );
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn should_refuse_a_masternode_without_a_voting_key_on_record() {
-        let (wallet, _) = wallet_and_signer().await;
-
-        let refused = block_in_place(|| wallet.masternode_voting_key(None, Some(0)));
-        assert!(
-            matches!(refused, Err(PlatformWalletError::InvalidParameter(_))),
-            "{refused:?}"
-        );
-    }
-
-    #[test]
-    fn should_derive_voting_keys_at_the_dip3_voting_path() {
-        let mainnet = provider_voting_key_path(Network::Mainnet, 4).unwrap();
-        assert_eq!(mainnet.to_string(), "m/9'/5'/3'/1'/4");
-        let testnet = provider_voting_key_path(Network::Testnet, 0).unwrap();
-        assert_eq!(testnet.to_string(), "m/9'/1'/3'/1'/0");
-    }
-
-    /// The signature the wallet's seed produces at the resolved path is the
-    /// one Platform checks against the voter identity's `ECDSA_HASH160` key.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn should_sign_a_vote_with_the_wallet_voting_key() {
+    async fn should_sign_with_matching_voting_key_and_reject_mismatch_or_locked_signer() {
         let (wallet, signer) = wallet_and_signer().await;
         let key = block_in_place(|| {
-            let hash = voting_key_hash(&wallet, 2);
-            wallet.masternode_voting_key(Some(&hash), Some(2))
+            let h = voting_key_hash(&wallet, 2);
+            wallet.masternode_voting_key(Some(&h), Some(2))
         })
-        .expect("voting key");
-
+        .unwrap();
         let adapter = DerivedKeyIdentitySigner {
             signer: &signer,
             path: key.path.clone(),
@@ -439,61 +254,32 @@ mod tests {
         };
         let voter_key = voter_identity_voting_key(&key.key_hash160);
         assert!(adapter.can_sign_with(&voter_key));
-
         let data = b"masternode vote signable bytes";
-        let signature = adapter.sign(&voter_key, data).await.expect("signs");
+        let sig = adapter.sign(&voter_key, data).await.unwrap();
         let digest = sha256d::Hash::hash(data).to_byte_array();
-        dashcore::signer::verify_hash_signature(&digest, signature.as_slice(), &key.key_hash160)
-            .expect("the signature recovers the voting key");
-    }
-
-    /// A key that is not the one at the path (a wrong index, or another
-    /// wallet's seed) is caught when it is derived: nothing is signed and
-    /// nothing is broadcast.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn should_not_sign_a_vote_when_the_derived_key_is_not_the_voting_key() {
-        let (wallet, signer) = wallet_and_signer().await;
-        let registered = block_in_place(|| voting_key_hash(&wallet, 0));
-        let wrong_index = MasternodeVotingKey {
+        dashcore::signer::verify_hash_signature(&digest, sig.as_slice(), &key.key_hash160).unwrap();
+        let reg = block_in_place(|| voting_key_hash(&wallet, 0));
+        let wrong = MasternodeVotingKey {
             index: 1,
-            path: provider_voting_key_path(wallet.network(), 1).unwrap(),
-            key_hash160: registered,
+            path: provider_ecdsa_key_path(ProviderKeyKind::Voting, wallet.network(), 1).unwrap(),
+            key_hash160: reg,
         };
-        let sdk = sdk_with_voter_nonce(&registered).await;
-
-        let refused =
-            execute_masternode_vote(&sdk, PRO_TX_HASH, &wrong_index, &dpns_vote(), &signer).await;
-
-        let Err(PlatformWalletError::Sdk(error)) = &refused else {
-            panic!("{refused:?}");
-        };
-        assert!(error.to_string().contains("does not match"), "{error}");
-    }
-
-    /// A locked wallet: the signer cannot reach its key. The failure keeps
-    /// the key-unavailable marker the FFI maps to its own result code, and
-    /// nothing is broadcast.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn should_report_the_signing_key_unavailable_when_the_wallet_is_locked() {
-        let (wallet, _) = wallet_and_signer().await;
-        let key = block_in_place(|| {
-            let hash = voting_key_hash(&wallet, 0);
-            wallet.masternode_voting_key(Some(&hash), None)
-        })
-        .expect("voting key");
-        let sdk = sdk_with_voter_nonce(&key.key_hash160).await;
-
-        let refused =
-            execute_masternode_vote(&sdk, PRO_TX_HASH, &key, &dpns_vote(), &LockedSigner).await;
-
+        let sdk = sdk_with_voter_nonce(&reg).await;
+        let err = execute_masternode_vote(&sdk, PRO_TX_HASH, &wrong, &dpns_vote(), &signer)
+            .await
+            .unwrap_err();
         assert!(
-            matches!(
-                &refused,
-                Err(PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
-                    dpp::ProtocolError::Generic(message)
-                ))) if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)
-            ),
-            "{refused:?}"
+            matches!(&err, PlatformWalletError::Sdk(e) if e.to_string().contains("does not match"))
         );
+        let key0 = block_in_place(|| wallet.masternode_voting_key(Some(&reg), None)).unwrap();
+        let sdk = sdk_with_voter_nonce(&key0.key_hash160).await;
+        let err = execute_masternode_vote(&sdk, PRO_TX_HASH, &key0, &dpns_vote(), &LockedSigner)
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            &err,
+            PlatformWalletError::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(msg)))
+                if msg.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)
+        ));
     }
 }

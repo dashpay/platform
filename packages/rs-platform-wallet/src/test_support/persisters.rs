@@ -7,7 +7,7 @@
 //! built on them sees the store, flush and failure behaviour the contract
 //! asks of a real backend, not a behaviour of its own.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -54,6 +54,8 @@ impl RecordingStore {
 
 type Buffer = BTreeMap<WalletId, Vec<PlatformWalletChangeSet>>;
 type StartStateFactory = Box<dyn Fn() -> ClientStartState + Send + Sync>;
+type StoreHook = Box<dyn Fn(WalletId, &PlatformWalletChangeSet) + Send + Sync>;
+type FlushHook = Box<dyn Fn(WalletId) + Send + Sync>;
 
 /// A persister that records every changeset and keeps the contract of a
 /// buffering backend: a store is buffered, a flush commits the wallet's
@@ -69,15 +71,21 @@ pub struct RecordingPersister {
     commits_inline: bool,
     offers_one_step: bool,
     reissuable: bool,
+    persists_durably_flag: bool,
+    stores_dashpay_backfill_flag: bool,
     capabilities: PersistenceCapabilities,
     start_state: Option<StartStateFactory>,
+    on_store_hook: Option<StoreHook>,
+    on_flush_hook: Option<FlushHook>,
     buffer: Mutex<Buffer>,
     dropped: Mutex<BTreeMap<WalletId, u64>>,
     stored: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
     flushes: AtomicUsize,
-    next_store_failure: Mutex<Option<PersistenceErrorKind>>,
-    next_write_failure: Mutex<Option<PersistenceErrorKind>>,
-    next_load_failure: Mutex<Option<PersistenceErrorKind>>,
+    next_store_failure: Mutex<VecDeque<PersistenceErrorKind>>,
+    next_write_failure: Mutex<VecDeque<PersistenceErrorKind>>,
+    next_load_failure: Mutex<VecDeque<PersistenceErrorKind>>,
+    core_tx_records: Mutex<BTreeMap<(WalletId, Txid), TransactionRecord>>,
+    dpns_name_states: Mutex<BTreeMap<(WalletId, Identifier, String), DpnsNameStateEntry>>,
 }
 
 impl Default for RecordingPersister {
@@ -99,8 +107,12 @@ impl RecordingPersister {
             commits_inline: false,
             offers_one_step: false,
             reissuable: false,
+            persists_durably_flag: true,
+            stores_dashpay_backfill_flag: false,
             capabilities: PersistenceCapabilities::NONE,
             start_state: None,
+            on_store_hook: None,
+            on_flush_hook: None,
             buffer: Mutex::default(),
             dropped: Mutex::default(),
             stored: Mutex::default(),
@@ -108,6 +120,8 @@ impl RecordingPersister {
             next_store_failure: Mutex::default(),
             next_write_failure: Mutex::default(),
             next_load_failure: Mutex::default(),
+            core_tx_records: Mutex::default(),
+            dpns_name_states: Mutex::default(),
         }
     }
 
@@ -180,18 +194,61 @@ impl RecordingPersister {
     /// Refuse the next `store` (or `store_and_commit`) with `kind`, before
     /// anything of it is buffered.
     pub fn fail_next_store(&self, kind: PersistenceErrorKind) {
-        *locked(&self.next_store_failure) = Some(kind);
+        locked(&self.next_store_failure).push_back(kind);
     }
 
     /// Fail the next commit of a buffer with `kind`: the next `flush`, or the
     /// next store of a persister that commits inline or in one step.
     pub fn fail_next_write(&self, kind: PersistenceErrorKind) {
-        *locked(&self.next_write_failure) = Some(kind);
+        locked(&self.next_write_failure).push_back(kind);
     }
 
     /// Fail the next `load` with `kind`.
     pub fn fail_next_load(&self, kind: PersistenceErrorKind) {
-        *locked(&self.next_load_failure) = Some(kind);
+        locked(&self.next_load_failure).push_back(kind);
+    }
+
+    /// Configure `persists_durably()` return value.
+    pub fn with_persists_durably(mut self, durable: bool) -> Self {
+        self.persists_durably_flag = durable;
+        self
+    }
+
+    /// Configure `stores_dashpay_backfill()` return value.
+    pub fn with_stores_dashpay_backfill(mut self, stores: bool) -> Self {
+        self.stores_dashpay_backfill_flag = stores;
+        self
+    }
+
+    /// Attach a hook called on every `store` / `store_and_commit`.
+    pub fn on_store(
+        mut self,
+        hook: impl Fn(WalletId, &PlatformWalletChangeSet) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_store_hook = Some(Box::new(hook));
+        self
+    }
+
+    /// Attach a hook called on every `flush`.
+    pub fn on_flush(mut self, hook: impl Fn(WalletId) + Send + Sync + 'static) -> Self {
+        self.on_flush_hook = Some(Box::new(hook));
+        self
+    }
+
+    /// Insert a Core transaction record returned by `get_core_tx_record` and `list_wallet_core_txids`.
+    pub fn insert_core_tx_record(&self, wallet_id: WalletId, record: TransactionRecord) {
+        locked(&self.core_tx_records).insert((wallet_id, record.txid), record);
+    }
+
+    /// Insert a DPNS name state returned by `get_dpns_name_state`.
+    pub fn insert_dpns_name_state(
+        &self,
+        wallet_id: WalletId,
+        identity_id: Identifier,
+        label: impl Into<String>,
+        entry: DpnsNameStateEntry,
+    ) {
+        locked(&self.dpns_name_states).insert((wallet_id, identity_id, label.into()), entry);
     }
 
     fn stage(
@@ -200,8 +257,11 @@ impl RecordingPersister {
         wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
+        if let Some(hook) = &self.on_store_hook {
+            hook(wallet_id, &changeset);
+        }
         locked(&self.stored).push((wallet_id, changeset.clone()));
-        if let Some(kind) = locked(&self.next_store_failure).take() {
+        if let Some(kind) = locked(&self.next_store_failure).pop_front() {
             return Err(refused(kind, "the store was refused"));
         }
         buffer.entry(wallet_id).or_default().push(changeset);
@@ -217,7 +277,7 @@ impl RecordingPersister {
         wallet_id: WalletId,
         reissued: bool,
     ) -> Result<(), PersistenceError> {
-        match locked(&self.next_write_failure).take() {
+        match locked(&self.next_write_failure).pop_front() {
             Some(PersistenceErrorKind::Transient) if reissued => {
                 // Only the changeset this store staged: an earlier one-step
                 // commit that failed transiently left its own for a flush.
@@ -273,6 +333,14 @@ impl PlatformWalletPersistence for RecordingPersister {
         self.reissuable
     }
 
+    fn stores_dashpay_backfill(&self) -> bool {
+        self.stores_dashpay_backfill_flag
+    }
+
+    fn persists_durably(&self) -> bool {
+        self.persists_durably_flag
+    }
+
     fn store(
         &self,
         wallet_id: WalletId,
@@ -290,6 +358,9 @@ impl PlatformWalletPersistence for RecordingPersister {
 
     fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
         self.flushes.fetch_add(1, Ordering::SeqCst);
+        if let Some(hook) = &self.on_flush_hook {
+            hook(wallet_id);
+        }
         self.commit(&mut locked(&self.buffer), wallet_id, false)
     }
 
@@ -325,7 +396,7 @@ impl PlatformWalletPersistence for RecordingPersister {
     }
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        if let Some(kind) = locked(&self.next_load_failure).take() {
+        if let Some(kind) = locked(&self.next_load_failure).pop_front() {
             return Err(refused(kind, "the load failed"));
         }
         Ok(self
@@ -333,6 +404,46 @@ impl PlatformWalletPersistence for RecordingPersister {
             .as_ref()
             .map(|build| build())
             .unwrap_or_default())
+    }
+
+    fn get_core_tx_record(
+        &self,
+        wallet_id: WalletId,
+        txid: &Txid,
+    ) -> Result<Option<TransactionRecord>, PersistenceError> {
+        Ok(locked(&self.core_tx_records)
+            .get(&(wallet_id, *txid))
+            .cloned())
+    }
+
+    fn list_wallet_core_txids(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Option<Vec<ListedCoreTxid>>, PersistenceError> {
+        let map = locked(&self.core_tx_records);
+        if map.is_empty() {
+            return Ok(None);
+        }
+        let rows = map
+            .iter()
+            .filter(|((wid, _), _)| *wid == wallet_id)
+            .map(|((_, txid), rec)| ListedCoreTxid {
+                txid: *txid,
+                spends_wallet_input: !rec.input_details.is_empty(),
+            })
+            .collect();
+        Ok(Some(rows))
+    }
+
+    fn get_dpns_name_state(
+        &self,
+        wallet_id: WalletId,
+        wallet_identity_id: &Identifier,
+        normalized_label: &str,
+    ) -> Result<Option<DpnsNameStateEntry>, PersistenceError> {
+        Ok(locked(&self.dpns_name_states)
+            .get(&(wallet_id, *wallet_identity_id, normalized_label.to_string()))
+            .cloned())
     }
 }
 

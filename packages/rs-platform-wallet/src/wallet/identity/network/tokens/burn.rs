@@ -1,20 +1,24 @@
-//! Token burn — destroys `amount` of `(contract, token_position)` from
-//! the actor identity's balance. Group-gateable.
+//! Token burn — destroys `amount` of `(contract, token_position)` from the
+//! actor identity's balance. Group-gateable.
 
 use std::sync::Arc;
 
+use dash_sdk::platform::tokens::builders::burn::TokenBurnTransitionBuilder;
+use dash_sdk::platform::tokens::transitions::BurnResult;
 use dpp::balances::credits::TokenAmount;
 use dpp::data_contract::{DataContract, TokenContractPosition};
+use dpp::group::GroupStateTransitionInfoStatus;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 
-use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
-use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
+
+use super::helpers::{apply_token_builder_opts, check_token_signing_key, execute_token_external};
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Burn tokens using a caller-supplied signer + key.
@@ -28,13 +32,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signing_key: &IdentityPublicKey,
         signer: &S,
         public_note: Option<String>,
-        group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
-        options: Option<
-            dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
-        >,
-    ) -> Result<dash_sdk::platform::tokens::transitions::BurnResult, dash_sdk::Error> {
-        use dash_sdk::platform::tokens::builders::burn::TokenBurnTransitionBuilder;
-
+        group_info: Option<GroupStateTransitionInfoStatus>,
+        options: Option<StateTransitionCreationOptions>,
+    ) -> Result<BurnResult, dash_sdk::Error> {
         check_token_signing_key(
             signing_key,
             signer,
@@ -42,22 +42,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             token_position,
             TokenTransitionActionType::Burn,
         )?;
-
-        let mut builder =
-            TokenBurnTransitionBuilder::new(data_contract, token_position, identity_id, amount);
-
-        if let Some(note) = public_note {
-            builder = builder.with_public_note(note);
-        }
-
-        if let Some(gi) = group_info {
-            builder = builder.with_using_group_info(gi);
-        }
-
-        if let Some(opts) = options {
-            builder = builder.with_state_transition_creation_options(opts);
-        }
-
+        let builder = apply_token_builder_opts!(
+            TokenBurnTransitionBuilder::new(data_contract, token_position, identity_id, amount),
+            note: public_note,
+            group: group_info,
+            opts: options
+        );
         self.sdk.token_burn(builder, signing_key, signer).await
     }
 
@@ -70,44 +60,22 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         token_position: TokenContractPosition,
         amount: TokenAmount,
         public_note: Option<String>,
-        group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
+        group_info: Option<GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> Result<dash_sdk::platform::tokens::transitions::BurnResult, PlatformWalletError> {
-        let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
-        // A key the signer reports unavailable when asked to sign is passed over and the
-        // next eligible key signs: nothing was sent with the first.
-        let signer = &SigningAttempts::new(signer);
-        let (data_contract, public_note, group_info) = (&data_contract, &public_note, &group_info);
-        signer
-            .sign_with_a_usable_key(
-                || {
-                    self.token_resolve_signing_key(
-                        &identity_id,
-                        token_contract_id,
-                        token_position,
-                        signer,
-                        TokenTransitionActionType::Burn,
-                    )
-                },
-                |signing_key| async move {
-                    let signer = &KeyCheckWitness::new(signer);
-                    self.token_burn_with_signer(
-                        Arc::clone(data_contract),
-                        token_position,
-                        identity_id,
-                        amount,
-                        &signing_key,
-                        signer,
-                        public_note.clone(),
-                        *group_info,
-                        None,
-                    )
-                    .await
-                    // Keeps the SDK error, so a consensus rejection reaches the FFI
-                    // boundary with its code instead of as rendered text.
-                    .map_err(|e| signer.failure("burn", e))
-                },
+    ) -> Result<BurnResult, PlatformWalletError> {
+        execute_token_external!(
+            self,
+            contract_id: token_contract_id,
+            actor_id: identity_id,
+            position: token_position,
+            action: TokenTransitionActionType::Burn,
+            op_name: "burn",
+            signer: signer,
+            refs: (public_note),
+            call: |dc, signing_key, witness| self.token_burn_with_signer(
+                dc, token_position, identity_id, amount, &signing_key, witness,
+                public_note.clone(), group_info, None,
             )
-            .await
+        )
     }
 }

@@ -1,5 +1,4 @@
-//! Consensus-decodes raw transaction bytes into the outpoints they spend and
-//! the addresses and amounts they pay.
+//! Consensus-decodes raw transaction bytes into inputs, outputs, addresses, and values.
 
 use dashcore::consensus::{deserialize, encode};
 use dashcore::{Address, Network, OutPoint, ScriptBuf, Transaction, Txid};
@@ -16,10 +15,8 @@ pub struct DecodedTransaction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedTxInput {
     pub previous_output: OutPoint,
-    /// The sender a P2PKH-shaped scriptSig claims, from
-    /// [`dashcore::TxIn::claimed_p2pkh_address`]. Nothing verifies it, so use it
-    /// for display or as a matching hint only, never for authentication. The
-    /// per-output `(address, value)` pair is the attacker-resistant primitive.
+    /// Unverified P2PKH-claimed sender from [`dashcore::TxIn::claimed_p2pkh_address`];
+    /// for display or matching hints only, never authentication.
     pub sender_address: Option<Address>,
 }
 
@@ -32,16 +29,14 @@ pub struct DecodedTxOutput {
     pub script_pubkey: ScriptBuf,
 }
 
-/// Consensus-decodes `tx_bytes`. `network` only selects how addresses render.
-///
-/// Bytes left over after a valid transaction are an error, not a silent trim.
+/// Consensus-decodes `tx_bytes` (trailing bytes are an error). `network` only
+/// selects how addresses render.
 pub fn decode_transaction(
     tx_bytes: &[u8],
     network: Network,
 ) -> Result<DecodedTransaction, encode::Error> {
     let tx: Transaction = deserialize(tx_bytes)?;
     let txid = tx.txid();
-
     let inputs = tx
         .input
         .into_iter()
@@ -50,7 +45,6 @@ pub fn decode_transaction(
             previous_output: txin.previous_output,
         })
         .collect();
-
     let outputs = tx
         .output
         .into_iter()
@@ -60,7 +54,6 @@ pub fn decode_transaction(
             script_pubkey: txout.script_pubkey,
         })
         .collect();
-
     Ok(DecodedTransaction {
         txid,
         inputs,
@@ -79,7 +72,7 @@ mod tests {
     }
 
     #[test]
-    fn should_decode_outputs_with_addresses_and_values() {
+    fn should_decode_outputs_inputs_and_reject_malformed_bytes() {
         let addr = Address::dummy(Network::Testnet, 7);
         let tx = Transaction::dummy(&addr, 1..2, &[151_072, 20_002]);
         let decoded = decode(&tx, Network::Testnet);
@@ -92,7 +85,6 @@ mod tests {
         assert_eq!(decoded.outputs[1].address, Some(addr.clone()));
         assert_eq!(decoded.outputs[1].value, 20_002);
 
-        // The same script renders as a mainnet address on mainnet.
         let mainnet = decode(&tx, Network::Mainnet).outputs[0]
             .address
             .clone()
@@ -100,32 +92,19 @@ mod tests {
         assert_ne!(mainnet, addr);
         assert!(mainnet.to_string().starts_with('X'), "{mainnet}");
 
-        let (tx, _) = p2pkh_spend_tx();
-        let op_return = &decode(&tx, Network::Testnet).outputs[1];
-        assert!(op_return.address.is_none());
-        assert!(
-            !op_return.script_pubkey.is_empty(),
-            "script bytes still present"
-        );
-    }
-
-    #[test]
-    fn should_recover_the_p2pkh_input_address_from_the_script_sig() {
-        let (tx, addr) = p2pkh_spend_tx();
-        let decoded = decode(&tx, Network::Testnet);
-
-        assert_eq!(decoded.inputs.len(), 1);
+        let (spend, sender) = p2pkh_spend_tx();
+        let decoded_spend = decode(&spend, Network::Testnet);
+        assert_eq!(decoded_spend.inputs.len(), 1);
         assert_eq!(
-            decoded.inputs[0].previous_output,
-            tx.input[0].previous_output
+            decoded_spend.inputs[0].previous_output,
+            spend.input[0].previous_output
         );
-        assert_eq!(decoded.inputs[0].sender_address, Some(addr));
-    }
+        assert_eq!(decoded_spend.inputs[0].sender_address, Some(sender));
+        let op_return = &decoded_spend.outputs[1];
+        assert!(op_return.address.is_none());
+        assert!(!op_return.script_pubkey.is_empty());
 
-    #[test]
-    fn should_reject_bytes_that_are_not_exactly_one_transaction() {
-        let (tx, _) = p2pkh_spend_tx();
-        let mut trailing = serialize(&tx);
+        let mut trailing = serialize(&spend);
         trailing.extend_from_slice(&[0xDE, 0xAD]);
         assert!(decode_transaction(&trailing, Network::Testnet).is_err());
         assert!(decode_transaction(&[0xFFu8; 16], Network::Testnet).is_err());

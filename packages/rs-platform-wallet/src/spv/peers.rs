@@ -1,15 +1,12 @@
 //! Connected-peer tracking and masternode-list classification.
 //!
-//! dash-spv does not expose the addresses of currently connected peers as
-//! a query; it pushes them through `NetworkEvent::PeersUpdated` after every
-//! connect/disconnect. [`PeerTracker`] mirrors the latest snapshot so
-//! [`SpvRuntime`](super::SpvRuntime) can answer "who are we connected to?"
-//! at any time, and classification against the masternode list turns each
-//! address into Evonode / Masternode / Normal for display.
+//! [`PeerTracker`] mirrors `NetworkEvent::PeersUpdated` snapshots so
+//! [`SpvRuntime`](super::SpvRuntime) can answer peer queries and classify each
+//! peer against the masternode list.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use dash_spv::network::NetworkEvent;
 use dash_spv::EventHandler;
@@ -17,19 +14,18 @@ use dashcore::sml::masternode_list::MasternodeList;
 use dashcore::sml::masternode_list_entry::EntryMasternodeType;
 use tokio::sync::Notify;
 
+use crate::util::lock_unpoisoned;
+
 /// Node type of a connected SPV peer, resolved against the masternode list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpvPeerNodeType {
-    /// The masternode list is not available yet, so the peer can't be
-    /// classified. Distinct from [`SpvPeerNodeType::Normal`] so callers
-    /// don't render "regular node" while the masternode phase is still
-    /// syncing.
+    /// Masternode list not yet available (distinct from [`Self::Normal`]).
     Unknown,
     /// Not present in the masternode list.
     Normal,
-    /// A regular masternode.
+    /// Regular masternode.
     Masternode,
-    /// A high-performance (evo) masternode.
+    /// High-performance (evo) masternode.
     Evonode,
 }
 
@@ -40,20 +36,15 @@ pub struct SpvPeerInfo {
     pub node_type: SpvPeerNodeType,
 }
 
-/// [`EventHandler`] that mirrors the most recent `PeersUpdated` snapshot.
-///
-/// Registered alongside the platform event manager on the SPV client's
-/// handler list; every other event uses the trait's no-op default.
+/// [`EventHandler`] mirroring the most recent `PeersUpdated` snapshot.
 #[derive(Debug, Default)]
 pub(crate) struct PeerTracker {
     connected: Mutex<Vec<SocketAddr>>,
-    /// Woken (`notify_waiters`) after every `PeersUpdated` snapshot is
-    /// stored, so a readiness wait learns about peers without polling.
+    /// Woken after every `PeersUpdated` snapshot is stored.
     updated: Arc<Notify>,
 }
 
 impl PeerTracker {
-    /// A tracker that wakes `updated`'s waiters after each new snapshot.
     pub(crate) fn new(updated: Arc<Notify>) -> Self {
         Self {
             connected: Mutex::default(),
@@ -61,46 +52,28 @@ impl PeerTracker {
         }
     }
 
-    /// Lock the snapshot, recovering from poisoning: it is only cloned,
-    /// cleared or replaced whole, so a panicking holder cannot tear it.
-    fn connected(&self) -> MutexGuard<'_, Vec<SocketAddr>> {
-        self.connected
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Addresses from the latest `PeersUpdated` event.
     pub(crate) fn snapshot(&self) -> Vec<SocketAddr> {
-        self.connected().clone()
+        lock_unpoisoned(&self.connected).clone()
     }
 
-    /// Forget all peers. Called when the SPV client stops so a stale
-    /// snapshot can't outlive the connections it describes.
     pub(crate) fn clear(&self) {
-        self.connected().clear();
+        lock_unpoisoned(&self.connected).clear();
     }
 }
 
 impl EventHandler for PeerTracker {
     fn on_network_event(&self, event: &NetworkEvent) {
         if let NetworkEvent::PeersUpdated { addresses, .. } = event {
-            *self.connected() = addresses.clone();
-            // After the store (guard dropped above): a woken waiter must see
-            // the new snapshot.
+            *lock_unpoisoned(&self.connected) = addresses.clone();
+            // Notify after releasing the lock so woken waiters see the new snapshot.
             self.updated.notify_waiters();
         }
     }
 }
 
-/// Classify peer addresses against a masternode list.
-///
-/// A peer is matched by exact `ip:port` only — the list advertises the
-/// P2P endpoint we dial, so a listed masternode we're connected to
-/// matches exactly. A bare-IP fallback would misclassify setups where
-/// one host runs both a masternode and an unrelated peer on another
-/// port (localhost regtest/devnet stacks in particular). `None`
-/// (masternode list not yet synced) classifies every peer
-/// [`SpvPeerNodeType::Unknown`].
+/// Classify peer addresses against a masternode list by exact `ip:port`
+/// (avoiding bare-IP collisions on multi-service hosts). Returns `Unknown`
+/// when `list` is `None`.
 pub(crate) fn classify_peers(
     addresses: &[SocketAddr],
     list: Option<&MasternodeList>,
@@ -115,18 +88,19 @@ pub(crate) fn classify_peers(
             .collect();
     };
 
-    let mut by_socket: HashMap<SocketAddr, SpvPeerNodeType> = HashMap::new();
-    for qualified in list.masternodes.values() {
-        let entry = &qualified.masternode_list_entry;
-        let Some(service) = entry.service_address.primary_service_address() else {
-            continue;
-        };
-        let node_type = match entry.mn_type {
-            EntryMasternodeType::Regular => SpvPeerNodeType::Masternode,
-            EntryMasternodeType::HighPerformance { .. } => SpvPeerNodeType::Evonode,
-        };
-        by_socket.insert(service, node_type);
-    }
+    let by_socket: HashMap<SocketAddr, SpvPeerNodeType> = list
+        .masternodes
+        .values()
+        .filter_map(|qualified| {
+            let entry = &qualified.masternode_list_entry;
+            let service = entry.service_address.primary_service_address()?;
+            let node_type = match entry.mn_type {
+                EntryMasternodeType::Regular => SpvPeerNodeType::Masternode,
+                EntryMasternodeType::HighPerformance { .. } => SpvPeerNodeType::Evonode,
+            };
+            Some((service, node_type))
+        })
+        .collect();
 
     addresses
         .iter()
@@ -142,9 +116,11 @@ pub(crate) fn classify_peers(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::net::{Ipv4Addr, SocketAddrV4};
 
     use dashcore::bls_sig_utils::BLSPublicKey;
+    use dashcore::sml::masternode_list::MasternodeMap;
     use dashcore::sml::masternode_list_entry::{MasternodeListEntry, MasternodeNetInfo};
     use dashcore::{BlockHash, PlatformNodeId, ProTxHash, PubkeyHash};
 
@@ -155,7 +131,7 @@ mod tests {
     }
 
     fn masternode_list(entries: Vec<(SocketAddr, EntryMasternodeType)>) -> MasternodeList {
-        let masternodes: dashcore::sml::masternode_list::MasternodeMap = entries
+        let masternodes: MasternodeMap = entries
             .into_iter()
             .enumerate()
             .map(|(i, (service, mn_type))| {
@@ -172,12 +148,12 @@ mod tests {
                     is_valid: true,
                     mn_type,
                 };
-                (pro_tx_hash, std::sync::Arc::new(entry.into()))
+                (pro_tx_hash, Arc::new(entry.into()))
             })
             .collect();
         MasternodeList::build(
             masternodes,
-            std::collections::BTreeMap::new(),
+            BTreeMap::new(),
             BlockHash::from_byte_array([0u8; 32]),
             0,
         )
@@ -214,9 +190,6 @@ mod tests {
         assert_eq!(infos[2].node_type, SpvPeerNodeType::Normal);
     }
 
-    /// A shared host (localhost regtest/devnet stacks) can run a
-    /// masternode and an unrelated peer on different ports; only the
-    /// exact `ip:port` may classify as the masternode.
     #[test]
     fn same_ip_different_port_classifies_normal() {
         let listed = socket([127, 0, 0, 1], 19999);
@@ -247,12 +220,10 @@ mod tests {
         assert!(tracker.snapshot().is_empty());
     }
 
-    /// The tracker runs inside dash-spv's event dispatch, so a poisoned
-    /// mutex must not turn every later peer event into a panic there.
     #[test]
     fn should_keep_tracking_peers_after_the_mutex_is_poisoned() {
-        let tracker = std::sync::Arc::new(PeerTracker::default());
-        let poisoner = std::sync::Arc::clone(&tracker);
+        let tracker = Arc::new(PeerTracker::default());
+        let poisoner = Arc::clone(&tracker);
         let _ = std::thread::spawn(move || {
             let _guard = poisoner.connected.lock().unwrap();
             panic!("mock panic while holding the peer tracker mutex");

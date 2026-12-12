@@ -19,7 +19,15 @@
 //! broadcaster used by DashPay `send_payment`; it defaults to
 //! `SpvBroadcaster` so most call sites don't need to name it.
 
+use std::sync::{Arc, OnceLock};
+
 use dash_sdk::drive::config::DEFAULT_MAX_QUERY_LIMIT;
+use dpp::data_contracts::SystemDataContract;
+use dpp::prelude::DataContract;
+use dpp::system_data_contracts::load_system_data_contract;
+use dpp::version::PlatformVersion;
+
+use crate::error::PlatformWalletError;
 
 /// Page size for the per-identity DPNS username query: Platform's maximum
 /// query limit.
@@ -86,6 +94,7 @@ mod top_up_from_addresses;
 pub(crate) use top_up_from_addresses::TopUpScope;
 mod transfer;
 mod transfer_to_addresses;
+mod tx_pipeline;
 mod update;
 /// Reads a consensus signature refusal out of an SDK error, for tests outside this module.
 #[cfg(test)]
@@ -117,10 +126,6 @@ pub use invitation::{
 };
 mod payment_handler;
 pub(crate) use payment_handler::DashPayPaymentHandler;
-// Re-exported for the payments unit tests, which drive the hooks
-// directly; the handler itself calls it module-locally.
-#[cfg(test)]
-pub(crate) use payment_handler::run_dashpay_payment_hooks;
 mod payments;
 pub(crate) use payments::{record_incoming_dashpay_payments, sent_payment_status_for_record};
 mod prepared_payment;
@@ -205,27 +210,21 @@ pub use state_transition_summary::{
 /// version, so one parse serves every operation — the previous
 /// per-call `load_system_data_contract` re-deserialized the contract
 /// on every profile / contactInfo op.
-pub(crate) fn dashpay_contract(
-) -> Result<std::sync::Arc<dpp::prelude::DataContract>, crate::error::PlatformWalletError> {
-    static CONTRACT: std::sync::OnceLock<std::sync::Arc<dpp::prelude::DataContract>> =
-        std::sync::OnceLock::new();
+pub(crate) fn dashpay_contract() -> Result<Arc<DataContract>, PlatformWalletError> {
+    static CONTRACT: OnceLock<Arc<DataContract>> = OnceLock::new();
     if let Some(contract) = CONTRACT.get() {
-        return Ok(std::sync::Arc::clone(contract));
+        return Ok(Arc::clone(contract));
     }
-    let contract = dpp::system_data_contracts::load_system_data_contract(
-        dpp::data_contracts::SystemDataContract::Dashpay,
-        dpp::version::PlatformVersion::latest(),
+    let contract = load_system_data_contract(
+        SystemDataContract::Dashpay,
+        PlatformVersion::latest(),
     )
     .map_err(|e| {
-        crate::error::PlatformWalletError::InvalidIdentityData(format!(
-            "Failed to load DashPay contract: {e}"
-        ))
+        PlatformWalletError::InvalidIdentityData(format!("Failed to load DashPay contract: {e}"))
     })?;
-    let arc = std::sync::Arc::new(contract);
-    // A concurrent first call may have won the race — return whichever
-    // Arc actually landed in the cell.
-    let _ = CONTRACT.set(std::sync::Arc::clone(&arc));
-    Ok(CONTRACT.get().map(std::sync::Arc::clone).unwrap_or(arc))
+    let arc = Arc::new(contract);
+    let _ = CONTRACT.set(Arc::clone(&arc));
+    Ok(CONTRACT.get().map(Arc::clone).unwrap_or(arc))
 }
 
 #[cfg(test)]

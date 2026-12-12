@@ -1,19 +1,23 @@
-//! Token freeze — freezes a target identity's full balance for a
-//! given `(contract, token_position)`. Group-gateable.
+//! Token freeze — freezes a target identity's full balance for
+//! `(contract, token_position)`. Group-gateable.
 
 use std::sync::Arc;
 
+use dash_sdk::platform::tokens::builders::freeze::TokenFreezeTransitionBuilder;
+use dash_sdk::platform::tokens::transitions::FreezeResult;
 use dpp::data_contract::{DataContract, TokenContractPosition};
+use dpp::group::GroupStateTransitionInfoStatus;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 
-use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
-use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
+
+use super::helpers::{apply_token_builder_opts, check_token_signing_key, execute_token_external};
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Freeze with a caller-supplied signer + key.
@@ -27,13 +31,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signing_key: &IdentityPublicKey,
         signer: &S,
         public_note: Option<String>,
-        group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
-        options: Option<
-            dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
-        >,
-    ) -> Result<dash_sdk::platform::tokens::transitions::FreezeResult, dash_sdk::Error> {
-        use dash_sdk::platform::tokens::builders::freeze::TokenFreezeTransitionBuilder;
-
+        group_info: Option<GroupStateTransitionInfoStatus>,
+        options: Option<StateTransitionCreationOptions>,
+    ) -> Result<FreezeResult, dash_sdk::Error> {
         check_token_signing_key(
             signing_key,
             signer,
@@ -41,26 +41,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             token_position,
             TokenTransitionActionType::Freeze,
         )?;
-
-        let mut builder = TokenFreezeTransitionBuilder::new(
-            data_contract,
-            token_position,
-            identity_id,
-            target_identity_id,
+        let builder = apply_token_builder_opts!(
+            TokenFreezeTransitionBuilder::new(
+                data_contract,
+                token_position,
+                identity_id,
+                target_identity_id,
+            ),
+            note: public_note,
+            group: group_info,
+            opts: options
         );
-
-        if let Some(note) = public_note {
-            builder = builder.with_public_note(note);
-        }
-
-        if let Some(gi) = group_info {
-            builder = builder.with_using_group_info(gi);
-        }
-
-        if let Some(opts) = options {
-            builder = builder.with_state_transition_creation_options(opts);
-        }
-
         self.sdk.token_freeze(builder, signing_key, signer).await
     }
 
@@ -73,44 +64,22 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         token_position: TokenContractPosition,
         frozen_identity_id: Identifier,
         public_note: Option<String>,
-        group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
+        group_info: Option<GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> Result<dash_sdk::platform::tokens::transitions::FreezeResult, PlatformWalletError> {
-        let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
-        // A key the signer reports unavailable when asked to sign is passed over and the
-        // next eligible key signs: nothing was sent with the first.
-        let signer = &SigningAttempts::new(signer);
-        let (data_contract, public_note, group_info) = (&data_contract, &public_note, &group_info);
-        signer
-            .sign_with_a_usable_key(
-                || {
-                    self.token_resolve_signing_key(
-                        &identity_id,
-                        token_contract_id,
-                        token_position,
-                        signer,
-                        TokenTransitionActionType::Freeze,
-                    )
-                },
-                |signing_key| async move {
-                    let signer = &KeyCheckWitness::new(signer);
-                    self.token_freeze_with_signer(
-                        Arc::clone(data_contract),
-                        token_position,
-                        identity_id,
-                        frozen_identity_id,
-                        &signing_key,
-                        signer,
-                        public_note.clone(),
-                        *group_info,
-                        None,
-                    )
-                    .await
-                    // Keeps the SDK error, so a consensus rejection reaches the FFI
-                    // boundary with its code instead of as rendered text.
-                    .map_err(|e| signer.failure("freeze", e))
-                },
+    ) -> Result<FreezeResult, PlatformWalletError> {
+        execute_token_external!(
+            self,
+            contract_id: token_contract_id,
+            actor_id: identity_id,
+            position: token_position,
+            action: TokenTransitionActionType::Freeze,
+            op_name: "freeze",
+            signer: signer,
+            refs: (public_note),
+            call: |dc, signing_key, witness| self.token_freeze_with_signer(
+                dc, token_position, identity_id, frozen_identity_id, &signing_key, witness,
+                public_note.clone(), group_info, None,
             )
-            .await
+        )
     }
 }

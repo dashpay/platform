@@ -1,15 +1,8 @@
-//! Lock-free wallet balance using atomics.
-//!
-//! Updated from `ManagedWalletInfo` on every SPV block/mempool processing
-//! and RPC refresh. Readable from any context without locking.
+//! Lock-free wallet balance using atomics, readable without locking `ManagedWalletInfo`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Lock-free wallet balance — readable from any context (sync UI, async
-/// backend) without acquiring a lock on `ManagedWalletInfo`.
-///
-/// Updated automatically after SPV block processing, mempool transaction
-/// detection, and RPC balance refresh via [`CoreWallet::refresh_balance`].
+/// Lock-free wallet balance updated on SPV block/mempool events and RPC refreshes.
 #[derive(Debug)]
 pub struct WalletBalance {
     confirmed: AtomicU64,
@@ -21,10 +14,10 @@ pub struct WalletBalance {
 impl Clone for WalletBalance {
     fn clone(&self) -> Self {
         Self {
-            confirmed: AtomicU64::new(self.confirmed.load(Ordering::Relaxed)),
-            unconfirmed: AtomicU64::new(self.unconfirmed.load(Ordering::Relaxed)),
-            immature: AtomicU64::new(self.immature.load(Ordering::Relaxed)),
-            locked: AtomicU64::new(self.locked.load(Ordering::Relaxed)),
+            confirmed: AtomicU64::new(self.confirmed()),
+            unconfirmed: AtomicU64::new(self.unconfirmed()),
+            immature: AtomicU64::new(self.immature()),
+            locked: AtomicU64::new(self.locked()),
         }
     }
 }

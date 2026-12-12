@@ -1,25 +1,26 @@
-//! Token transfer — moves `amount` of `(contract, token_position)`
-//! from one identity to another. Not group-gated.
+//! Token transfer — moves `amount` of `(contract, token_position)` from one
+//! identity to another. Not group-gated.
 
 use std::sync::Arc;
 
+use dash_sdk::platform::tokens::builders::transfer::TokenTransferTransitionBuilder;
+use dash_sdk::platform::tokens::transitions::TransferResult;
 use dpp::balances::credits::TokenAmount;
 use dpp::data_contract::{DataContract, TokenContractPosition};
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
+use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 
-use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
-use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
 
+use super::helpers::{apply_token_builder_opts, check_token_signing_key, execute_token_external};
+
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Transfer tokens using a caller-supplied signer + key. Returns
-    /// the SDK's `TransferResult` so the caller can inspect the
-    /// proof-verified outcome.
+    /// Transfer tokens using a caller-supplied signer + key.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_transfer_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -31,12 +32,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signing_key: &IdentityPublicKey,
         signer: &S,
         public_note: Option<String>,
-        options: Option<
-            dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions,
-        >,
-    ) -> Result<dash_sdk::platform::tokens::transitions::TransferResult, dash_sdk::Error> {
-        use dash_sdk::platform::tokens::builders::transfer::TokenTransferTransitionBuilder;
-
+        options: Option<StateTransitionCreationOptions>,
+    ) -> Result<TransferResult, dash_sdk::Error> {
         check_token_signing_key(
             signing_key,
             signer,
@@ -44,29 +41,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             token_position,
             TokenTransitionActionType::Transfer,
         )?;
-
-        let mut builder = TokenTransferTransitionBuilder::new(
-            data_contract,
-            token_position,
-            from_identity_id,
-            to_identity_id,
-            amount,
+        let builder = apply_token_builder_opts!(
+            TokenTransferTransitionBuilder::new(
+                data_contract,
+                token_position,
+                from_identity_id,
+                to_identity_id,
+                amount,
+            ),
+            note: public_note,
+            opts: options
         );
-
-        if let Some(note) = public_note {
-            builder = builder.with_public_note(note);
-        }
-
-        if let Some(opts) = options {
-            builder = builder.with_state_transition_creation_options(opts);
-        }
-
         self.sdk.token_transfer(builder, signing_key, signer).await
     }
 
-    /// Transfer tokens using an external signer. The contract is
-    /// fetched internally and the signing key is selected via the
-    /// shared `token_resolve_signing_key` helper.
+    /// Transfer tokens using an external signer. Contract fetched internally.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_transfer_with_external_signer<S: Signer<IdentityPublicKey>>(
         &self,
@@ -77,42 +66,20 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         amount: TokenAmount,
         public_note: Option<String>,
         signer: &S,
-    ) -> Result<dash_sdk::platform::tokens::transitions::TransferResult, PlatformWalletError> {
-        let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
-        // A key the signer reports unavailable when asked to sign is passed over and the
-        // next eligible key signs: nothing was sent with the first.
-        let signer = &SigningAttempts::new(signer);
-        let (data_contract, public_note) = (&data_contract, &public_note);
-        signer
-            .sign_with_a_usable_key(
-                || {
-                    self.token_resolve_signing_key(
-                        &from_identity_id,
-                        token_contract_id,
-                        token_position,
-                        signer,
-                        TokenTransitionActionType::Transfer,
-                    )
-                },
-                |signing_key| async move {
-                    let signer = &KeyCheckWitness::new(signer);
-                    self.token_transfer_with_signer(
-                        Arc::clone(data_contract),
-                        token_position,
-                        from_identity_id,
-                        to_identity_id,
-                        amount,
-                        &signing_key,
-                        signer,
-                        public_note.clone(),
-                        None,
-                    )
-                    .await
-                    // Keeps the SDK error, so a consensus rejection reaches the FFI
-                    // boundary with its code instead of as rendered text.
-                    .map_err(|e| signer.failure("transfer", e))
-                },
+    ) -> Result<TransferResult, PlatformWalletError> {
+        execute_token_external!(
+            self,
+            contract_id: token_contract_id,
+            actor_id: from_identity_id,
+            position: token_position,
+            action: TokenTransitionActionType::Transfer,
+            op_name: "transfer",
+            signer: signer,
+            refs: (public_note),
+            call: |dc, signing_key, witness| self.token_transfer_with_signer(
+                dc, token_position, from_identity_id, to_identity_id, amount,
+                &signing_key, witness, public_note.clone(), None,
             )
-            .await
+        )
     }
 }

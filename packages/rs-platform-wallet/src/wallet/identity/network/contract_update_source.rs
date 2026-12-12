@@ -1,17 +1,12 @@
-//! Splitting pasted or imported contract JSON into the sections a data
-//! contract update takes (`IdentityWallet::preview_data_contract_update` and
-//! `update_data_contract_with_signer`).
+//! Splits pasted or imported contract JSON into the sections a data contract
+//! update takes (`preview_data_contract_update` and `update_data_contract_with_signer`).
 //!
-//! Each section is returned as JSON text in source order. The order of an
-//! object's members is part of a document type's schema (protocol version 15
-//! refuses a reordering of a stored object's members), so a host must not
-//! re-serialize a section through a JSON reader that sorts or loses keys.
-//! This crate's `serde_json` keeps member order (`preserve_order`).
+//! Each section stays as JSON text in source member order (`serde_json`'s
+//! `preserve_order`), because protocol version 15 rejects reordered object keys.
 
 use crate::error::PlatformWalletError;
 
-/// The sections of a contract update a piece of JSON supplies. A section
-/// the source does not supply is `None`: the update keeps the live one.
+/// Sections of a contract update extracted from JSON; `None` keeps the live section.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContractUpdateSource {
     /// Document schemas keyed by type name, as JSON text.
@@ -22,17 +17,14 @@ pub struct ContractUpdateSource {
     pub groups: Option<String>,
     /// Keywords, as a JSON array.
     pub keywords: Option<String>,
-    /// The description text (not JSON).
+    /// Description text (not JSON).
     pub description: Option<String>,
-    /// The contract configuration, as JSON text.
+    /// Contract configuration, as JSON text.
     pub config: Option<String>,
-    /// The source has a non-empty `schemaDefs` or `$defs` object. An update
-    /// does not send shared definitions: Platform keeps the live ones.
+    /// Whether the source has a non-empty `schemaDefs` or `$defs` object (not sent on update).
     pub carries_shared_definitions: bool,
 }
 
-/// The section names an object is read for, in the order the error lists
-/// them.
 const SECTION_NAMES: [&str; 8] = [
     "documents",
     "documentSchemas",
@@ -44,27 +36,17 @@ const SECTION_NAMES: [&str; 8] = [
     "config",
 ];
 
-/// Split `text` into the sections of a contract update.
+/// Split JSON object `text` into contract update sections in source key order.
 ///
-/// `text` must be a JSON object. Read are `documents` or `documentSchemas`,
-/// `tokens` or `tokenSchemas`, `groups`, `keywords`, `description` and
-/// `config`. Every other member (`id`, `ownerId`, `version`,
-/// `$formatVersion`, `schemaDefs`, ...) is ignored, so an exported contract
-/// splits as is. A `null` description or config is the same as none.
-///
-/// An object whose members all look like document type schemas (an object
-/// with `properties`, or with `type` equal to `object`) is read as a bare
-/// document schemas map first: a document type may be named `documents`,
-/// `description` or `groups`, and reading such a name as a section would
-/// unwrap or refuse it.
-///
-/// Every supplied section is returned as given, whatever it holds: a
-/// malformed section reaches the update and is refused there, never dropped
-/// here.
+/// Bare document schema maps (every value looks like a document type schema)
+/// are detected first so document types named `documents`/`description`/`groups`
+/// are not misinterpreted as top-level sections. Unknown keys are ignored; a
+/// `null` description or config is treated as `None`; malformed section values
+/// pass through for validation by the update step.
 pub fn split_contract_update_source(
     text: &str,
 ) -> Result<ContractUpdateSource, PlatformWalletError> {
-    let invalid = |message: String| PlatformWalletError::InvalidParameter(message);
+    let invalid = PlatformWalletError::InvalidParameter;
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|_| invalid("The text is not JSON.".to_string()))?;
     let serde_json::Value::Object(object) = value else {
@@ -75,11 +57,10 @@ pub fn split_contract_update_source(
         object
             .get(*key)
             .and_then(serde_json::Value::as_object)
-            .is_some_and(|definitions| !definitions.is_empty())
+            .is_some_and(|defs| !defs.is_empty())
     });
 
-    let bare_schemas = !object.is_empty() && object.values().all(looks_like_document_schema);
-    if bare_schemas {
+    if !object.is_empty() && object.values().all(looks_like_document_schema) {
         return Ok(ContractUpdateSource {
             documents: Some(serde_json::Value::Object(object).to_string()),
             carries_shared_definitions,
@@ -87,21 +68,18 @@ pub fn split_contract_update_source(
         });
     }
 
-    let section =
-        |name: &str, alias: &str| -> Result<Option<&serde_json::Value>, PlatformWalletError> {
-            match (object.get(name), object.get(alias)) {
-                (Some(_), Some(_)) => Err(invalid(format!(
-                    "The JSON has both `{name}` and `{alias}`; keep one."
-                ))),
-                (value, None) | (None, value) => Ok(value),
-            }
-        };
+    let section = |name: &str, alias: &str| match (object.get(name), object.get(alias)) {
+        (Some(_), Some(_)) => Err(invalid(format!(
+            "The JSON has both `{name}` and `{alias}`; keep one."
+        ))),
+        (value, None) | (None, value) => Ok(value),
+    };
     let documents = section("documents", "documentSchemas")?;
     let tokens = section("tokens", "tokenSchemas")?;
     let groups = object.get("groups");
     let keywords = object.get("keywords");
     let description = object.get("description");
-    let config = object.get("config").filter(|value| !value.is_null());
+    let config = object.get("config").filter(|v| !v.is_null());
 
     if documents.is_none()
         && tokens.is_none()
@@ -113,28 +91,23 @@ pub fn split_contract_update_source(
         if object.is_empty() {
             return Err(invalid("The JSON object is empty.".to_string()));
         }
-        let mut keys: Vec<&String> = object.keys().collect();
-        keys.sort();
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
         return Err(invalid(format!(
             "No contract sections found ({}). Top-level keys: {}.",
             SECTION_NAMES.join(", "),
-            keys.iter()
-                .map(|key| key.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
+            keys.join(", ")
         )));
     }
 
     let keywords = match keywords {
         None => None,
-        Some(serde_json::Value::Array(items)) => {
-            Some(serde_json::Value::Array(items.clone()).to_string())
-        }
+        Some(v @ serde_json::Value::Array(_)) => Some(v.to_string()),
         Some(_) => return Err(invalid("`keywords` must be a JSON array.".to_string())),
     };
     let description = match description {
         None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(text)) => Some(text.clone()),
+        Some(serde_json::Value::String(s)) => Some(s.clone()),
         Some(_) => return Err(invalid("`description` must be a JSON string.".to_string())),
     };
 
@@ -149,14 +122,11 @@ pub fn split_contract_update_source(
     })
 }
 
-/// Whether `value` looks like a document type schema: an object with
-/// `properties`, or with `type` equal to `object`.
 fn looks_like_document_schema(value: &serde_json::Value) -> bool {
-    let Some(schema) = value.as_object() else {
-        return false;
-    };
-    schema.contains_key("properties")
-        || schema.get("type").and_then(serde_json::Value::as_str) == Some("object")
+    value.as_object().is_some_and(|schema| {
+        schema.contains_key("properties")
+            || schema.get("type").and_then(serde_json::Value::as_str) == Some("object")
+    })
 }
 
 #[cfg(test)]
@@ -175,14 +145,9 @@ mod tests {
 
     #[test]
     fn should_keep_the_member_order_of_every_section() {
-        // `z` before `a`, as positions 0 and 1 require; a sorting reader
-        // would swap them.
         let documents = r#"{"note":{"type":"object","properties":{"z":{"type":"string","position":0},"a":{"type":"object","properties":{"y":{"type":"string","position":0},"b":{"type":"string","position":1}},"position":1}},"additionalProperties":false}}"#;
         let text = format!(r#"{{"id":"x","documentSchemas":{documents},"version":3}}"#);
-
-        let source = split(&text);
-
-        assert_eq!(source.documents.as_deref(), Some(documents));
+        assert_eq!(split(&text).documents.as_deref(), Some(documents));
     }
 
     #[test]
@@ -193,9 +158,7 @@ mod tests {
             "documentSchemas":{"note":{"type":"object","properties":{}}},
             "tokens":{"0":{"baseSupply":1000}},"groups":{"0":{"requiredPower":1}},
             "keywords":["alpha,beta","gamma"],"description":"  spaced  "}"#;
-
         let source = split(text);
-
         assert_eq!(
             source.documents.as_deref(),
             Some(r#"{"note":{"type":"object","properties":{}}}"#)
@@ -225,7 +188,6 @@ mod tests {
         let source = split(
             r#"{"documentSchemas":{"note":{"type":"object"}},"description":null,"config":null}"#,
         );
-
         assert_eq!(source.description, None);
         assert_eq!(source.config, None);
         assert!(source.documents.is_some());
@@ -254,7 +216,6 @@ mod tests {
     #[test]
     fn should_pass_a_malformed_section_through() {
         let source = split(r#"{"groups":{"0":null},"tokens":"not tokens"}"#);
-
         assert_eq!(source.groups.as_deref(), Some(r#"{"0":null}"#));
         assert_eq!(source.tokens.as_deref(), Some(r#""not tokens""#));
     }
@@ -262,9 +223,7 @@ mod tests {
     #[test]
     fn should_read_a_bare_document_schemas_map_even_with_section_names() {
         let text = r#"{"documents":{"type":"object","properties":{"title":{"type":"string","position":0}}},"description":{"type":"object","properties":{}}}"#;
-
         let source = split(text);
-
         assert_eq!(source.documents.as_deref(), Some(text));
         assert_eq!(source.description, None);
     }

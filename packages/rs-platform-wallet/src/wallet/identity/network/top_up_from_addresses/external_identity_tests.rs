@@ -1,21 +1,8 @@
-//! Address top-up of any identity, the wallet's own or someone else's, and
-//! of the deprecated routes running on it, against mock DAPI expectations.
-//!
-//! What is real and what is modelled:
-//! - The identity fetch, the address-nonce lookup, the transition build,
-//!   its signing and its broadcast are real, answered by mock expectations.
-//!   The broadcast expectation is keyed by the exact bytes of the transition
-//!   built from the identity Platform returned.
-//! - The mock SDK cannot answer the result wait with a verifiable proof, so
-//!   no scenario here reaches the success branch through the network (and
-//!   so the balance write-back and the reconciliation of the spent
-//!   addresses, which only run on success): those are driven through the
-//!   composite's seam with a confirmed result. The submitted top-up ends
-//!   `StateTransitionResultUnconfirmed`.
+//! Address top-up of any identity (own or external) and deprecated routes against mock DAPI.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use dash_sdk::dapi_client::mock::MockResult;
@@ -51,30 +38,53 @@ use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use tokio::sync::{Notify, Semaphore};
 
-use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-};
 use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler};
+use crate::test_support::doubles::NoopEventHandler;
+use crate::test_support::persisters::RecordingPersister;
 use crate::wallet::identity::network::TopUpScope;
 use crate::wallet::persister::NoPlatformPersistence;
-use crate::wallet::platform_wallet::WalletId;
-use crate::{PlatformWallet, PlatformWalletManager};
+use crate::{PaymentDelivery, PlatformWallet, PlatformWalletManager};
 
 const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
 const AMOUNT: u64 = 100_000_000;
 const BALANCE: u64 = 123_000;
-/// An identity the wallet manages, unrelated to the one topped up.
 const OWN_IDENTITY: [u8; 32] = [3; 32];
+const NEW_BALANCE: u64 = 777_000;
+const PROOF_HEIGHT: u64 = 4_242;
 
-#[derive(Debug, Default)]
-struct AddressSigner(AtomicUsize);
+#[derive(Debug)]
+struct TestAddressSigner {
+    calls: AtomicUsize,
+    sig_len: usize,
+}
+
+impl TestAddressSigner {
+    fn normal() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            sig_len: 65,
+        }
+    }
+
+    fn oversized() -> Self {
+        Self {
+            calls: AtomicUsize::new(0),
+            sig_len: PlatformVersion::latest()
+                .system_limits
+                .max_state_transition_size as usize,
+        }
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+}
 
 #[async_trait::async_trait]
-impl Signer<PlatformAddress> for AddressSigner {
+impl Signer<PlatformAddress> for TestAddressSigner {
     async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(vec![7; 65].into())
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![7; self.sig_len].into())
     }
 
     async fn sign_create_witness(
@@ -92,9 +102,47 @@ impl Signer<PlatformAddress> for AddressSigner {
     }
 }
 
-struct NoopEvents;
-impl EventHandler for NoopEvents {}
-impl PlatformEventHandler for NoopEvents {}
+#[derive(Debug)]
+struct HeldSigner {
+    entered: Notify,
+    release: Semaphore,
+}
+
+impl Default for HeldSigner {
+    fn default() -> Self {
+        Self {
+            entered: Notify::new(),
+            release: Semaphore::new(0),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Signer<PlatformAddress> for HeldSigner {
+    async fn sign(&self, key: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
+        self.entered.notify_one();
+        self.release
+            .acquire()
+            .await
+            .map_err(|e| ProtocolError::Generic(e.to_string()))?
+            .forget();
+        TestAddressSigner::normal().sign(key, data).await
+    }
+
+    async fn sign_create_witness(
+        &self,
+        key: &PlatformAddress,
+        data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        Ok(AddressWitness::P2pkh {
+            signature: self.sign(key, data).await?,
+        })
+    }
+
+    fn can_sign_with(&self, _: &PlatformAddress) -> bool {
+        true
+    }
+}
 
 fn identity(id: [u8; 32]) -> Identity {
     Identity::V0(IdentityV0 {
@@ -115,9 +163,9 @@ fn settings() -> Option<PutSettings> {
     })
 }
 
-fn save<R: TransportRequest>(directory: &tempfile::TempDir, request: &R, response: &MockResult<R>) {
-    let dump = DumpData::new(request, response);
-    dump.save(&directory.path().join(dump.filename().unwrap()))
+fn save<R: TransportRequest>(dir: &tempfile::TempDir, req: &R, resp: &MockResult<R>) {
+    let dump = DumpData::new(req, resp);
+    dump.save(&dir.path().join(dump.filename().unwrap()))
         .unwrap();
 }
 
@@ -129,8 +177,43 @@ fn response<R>(inner: R) -> ExecutionResponse<R> {
     }
 }
 
-/// A wallet managing [`OWN_IDENTITY`], with Platform knowing `on_platform`
-/// (or nothing) under `target`, and a funded [`ADDRESS`].
+async fn signed_requests(
+    sdk: &Sdk,
+    recipient: &Identity,
+    signer: &TestAddressSigner,
+) -> (
+    BroadcastStateTransitionRequest,
+    WaitForStateTransitionResultRequest,
+) {
+    let transition = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
+        recipient,
+        BTreeMap::from([(ADDRESS, (1, AMOUNT))]),
+        signer,
+        0,
+        sdk.version(),
+        None,
+    )
+    .await
+    .unwrap();
+    (
+        transition.broadcast_request_for_state_transition().unwrap(),
+        transition
+            .wait_for_state_transition_result_request()
+            .unwrap(),
+    )
+}
+
+async fn identity_manager_ids(wallet: &PlatformWallet) -> Vec<Identifier> {
+    wallet
+        .wallet_manager()
+        .read()
+        .await
+        .get_wallet_info(&wallet.wallet_id())
+        .unwrap()
+        .identity_manager
+        .identity_ids()
+}
+
 struct Fixture {
     manager: Arc<PlatformWalletManager<NoPlatformPersistence>>,
     wallet: Arc<PlatformWallet>,
@@ -138,7 +221,7 @@ struct Fixture {
     target: Identifier,
     broadcast: BroadcastStateTransitionRequest,
     wait: WaitForStateTransitionResultRequest,
-    signer: AddressSigner,
+    signer: TestAddressSigner,
 }
 
 impl Fixture {
@@ -146,9 +229,6 @@ impl Fixture {
         Self::build(Some(on_platform), AMOUNT).await
     }
 
-    /// `on_platform` `None`: Platform cannot be reached to look the
-    /// identity up, there is no expectation for the request.
-    /// `address_balance` is what Platform holds on [`ADDRESS`].
     async fn build(on_platform: Option<bool>, address_balance: u64) -> Self {
         let mut sdk = SdkBuilder::new_mock()
             .with_version(PlatformVersion::latest())
@@ -160,29 +240,15 @@ impl Fixture {
             .build()
             .unwrap();
         let target = identity([9; 32]);
-        let transition = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
-            &target,
-            BTreeMap::from([(ADDRESS, (1, AMOUNT))]),
-            &AddressSigner::default(),
-            0,
-            sdk.version(),
-            None,
-        )
-        .await
-        .unwrap();
-        let broadcast = transition.broadcast_request_for_state_transition().unwrap();
-        let wait = transition
-            .wait_for_state_transition_result_request()
-            .unwrap();
-        let directory = tempfile::tempdir().unwrap();
+        let (broadcast, wait) = signed_requests(&sdk, &target, &TestAddressSigner::normal()).await;
+        let dir = tempfile::tempdir().unwrap();
         save(
-            &directory,
+            &dir,
             &broadcast,
             &Ok(response(BroadcastStateTransitionResponse {})),
         );
-        // A proof the mock cannot verify: the submitted top-up stays unconfirmed.
         save(
-            &directory,
+            &dir,
             &wait,
             &Ok(response(WaitForStateTransitionResultResponse {
                 version: Some(WaitVersion::V0(WaitForStateTransitionResultResponseV0 {
@@ -195,7 +261,7 @@ impl Fixture {
                 })),
             })),
         );
-        sdk.mock().load_expectations_sync(directory.path()).unwrap();
+        sdk.mock().load_expectations_sync(dir.path()).unwrap();
         if let Some(on_platform) = on_platform {
             sdk.mock()
                 .expect_fetch(target.id(), on_platform.then(|| target.clone()))
@@ -219,7 +285,7 @@ impl Fixture {
         let manager = Arc::new(PlatformWalletManager::new(
             Arc::new(sdk.clone()),
             Arc::new(NoPlatformPersistence),
-            Arc::new(NoopEvents),
+            Arc::new(NoopEventHandler),
         ));
         let wallet = manager
             .create_wallet_from_seed_bytes(
@@ -251,7 +317,7 @@ impl Fixture {
             target: target.id(),
             broadcast,
             wait,
-            signer: AddressSigner::default(),
+            signer: TestAddressSigner::normal(),
         }
     }
 
@@ -259,7 +325,6 @@ impl Fixture {
         self.top_up_with(vec![(ADDRESS, AMOUNT)]).await
     }
 
-    /// The top-up of any identity, topping up `target`.
     async fn top_up_with(
         &self,
         inputs: Vec<(PlatformAddress, u64)>,
@@ -269,7 +334,6 @@ impl Fixture {
             .await
     }
 
-    /// The deprecated external route, topping up `target`.
     #[allow(deprecated)]
     async fn top_up_external_with(
         &self,
@@ -280,7 +344,6 @@ impl Fixture {
             .await
     }
 
-    /// The deprecated managed route, topping up `identity_id`.
     #[allow(deprecated)]
     async fn top_up_managed_with(
         &self,
@@ -297,7 +360,6 @@ impl Fixture {
             .await
     }
 
-    /// The deprecated managed route, topping up [`OWN_IDENTITY`].
     async fn top_up_own_with(
         &self,
         inputs: Vec<(PlatformAddress, u64)>,
@@ -305,9 +367,6 @@ impl Fixture {
         self.top_up_managed_with(OWN_IDENTITY, inputs).await
     }
 
-    /// One top-up of [`AMOUNT`] from [`ADDRESS`] on each route, named: the
-    /// top-up of any identity and the deprecated external route topping up
-    /// `target`, the deprecated managed route [`OWN_IDENTITY`].
     async fn top_up_on_every_route(&self) -> [(&'static str, Result<u64, PlatformWalletError>); 3] {
         let rows = || vec![(ADDRESS, AMOUNT)];
         [
@@ -317,7 +376,6 @@ impl Fixture {
         ]
     }
 
-    /// Platform knows [`OWN_IDENTITY`] at [`BALANCE`].
     async fn expect_own_identity_on_platform(&mut self) {
         self.sdk
             .mock()
@@ -326,619 +384,358 @@ impl Fixture {
             .unwrap();
     }
 
-    async fn managed_identity_ids(&self) -> Vec<Identifier> {
-        self.wallet
-            .wallet_manager()
-            .read()
-            .await
-            .get_wallet_info(&self.wallet.wallet_id())
-            .unwrap()
-            .identity_manager
-            .identity_ids()
-    }
-
     async fn submissions(&mut self) -> (usize, usize, usize) {
         let broadcasts = self.sdk.mock().request_count(&self.broadcast).await;
         let waits = self.sdk.mock().request_count(&self.wait).await;
-        (broadcasts, waits, self.signer.0.load(Ordering::SeqCst))
+        (broadcasts, waits, self.signer.calls())
     }
 
-    /// The broadcasts and result waits of a top-up of `recipient` signed
-    /// like [`AddressSigner`]: [`Self::submissions`] counts only the
-    /// external recipient's requests, which a managed top-up never matches.
     async fn submissions_for(&mut self, recipient: [u8; 32]) -> (usize, usize) {
-        let transition = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
+        let (broadcast, wait) = signed_requests(
+            &self.sdk,
             &identity(recipient),
-            BTreeMap::from([(ADDRESS, (1, AMOUNT))]),
-            &AddressSigner::default(),
-            0,
-            self.sdk.version(),
-            None,
+            &TestAddressSigner::normal(),
         )
-        .await
-        .unwrap();
-        let broadcast = transition.broadcast_request_for_state_transition().unwrap();
-        let wait = transition
-            .wait_for_state_transition_result_request()
-            .unwrap();
+        .await;
         let broadcasts = self.sdk.mock().request_count(&broadcast).await;
         let waits = self.sdk.mock().request_count(&wait).await;
         (broadcasts, waits)
     }
-}
 
-/// The top-up of an identity the wallet does not manage is built from the
-/// identity Platform returned, signed once and submitted, instead of being
-/// refused for not being in the identity manager, by the top-up of any
-/// identity and by the deprecated external route alike.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_submit_a_top_up_for_an_identity_the_wallet_does_not_manage() {
-    for external in [false, true] {
-        let mut fixture = Fixture::new(true).await;
-
-        let error = match external {
-            false => fixture.top_up().await,
-            true => fixture.top_up_external_with(vec![(ADDRESS, AMOUNT)]).await,
-        }
-        .expect_err("the mock cannot prove the result");
-
-        assert!(
-            matches!(
-                error,
-                PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
-            ),
-            "external route {external}: the top-up must be submitted, got {error:?}"
-        );
-        assert_eq!(fixture.submissions().await, (1, 1, 1));
-        // The per-recipient count matches the requests a send really makes.
-        assert_eq!(fixture.submissions_for([9; 32]).await, (1, 1));
+    async fn recreate_wallet(&self) -> Arc<PlatformWallet> {
+        self.manager
+            .create_wallet_from_seed_bytes(
+                key_wallet::Network::Testnet,
+                &[42; 64],
+                WalletAccountCreationOptions::None,
+                Some(0),
+            )
+            .await
+            .expect("re-created")
     }
 }
 
-/// The top-up of any identity submits a top-up of one of the wallet's own
-/// identities as well: the identity is fetched from Platform like any other,
-/// not read from the identity manager.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_submit_a_top_up_for_a_managed_identity_on_the_top_up_of_any_identity() {
-    let mut fixture = Fixture::new(true).await;
-    fixture.expect_own_identity_on_platform().await;
+fn is_unconfirmed(e: &PlatformWalletError) -> bool {
+    matches!(
+        e,
+        PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
+    )
+}
 
-    let error = fixture
+#[tokio::test(flavor = "multi_thread")]
+async fn should_submit_top_ups_for_unmanaged_and_managed_identities() {
+    // 1. Unmanaged identity via both routes leaves identity_manager untouched
+    for external in [false, true] {
+        let mut f = Fixture::new(true).await;
+        let before = identity_manager_ids(&f.wallet).await;
+        let err = if external {
+            f.top_up_external_with(vec![(ADDRESS, AMOUNT)]).await
+        } else {
+            f.top_up().await
+        }
+        .unwrap_err();
+        assert!(is_unconfirmed(&err), "external {external}: {err:?}");
+        assert_eq!(f.submissions().await, (1, 1, 1));
+        assert_eq!(f.submissions_for([9; 32]).await, (1, 1));
+        assert_eq!(identity_manager_ids(&f.wallet).await, before);
+        assert_eq!(before, vec![Identifier::from(OWN_IDENTITY)]);
+    }
+
+    // 2. Managed identity on any-identity route
+    let mut f = Fixture::new(true).await;
+    f.expect_own_identity_on_platform().await;
+    let err = f
         .wallet
         .top_up_identity_from_addresses(
             &Identifier::from(OWN_IDENTITY),
             vec![(ADDRESS, AMOUNT)],
-            &fixture.signer,
+            &f.signer,
             settings(),
         )
         .await
-        .expect_err("the mock cannot prove the result");
-
-    assert!(
-        matches!(
-            error,
-            PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
-        ),
-        "the top-up must be submitted, got {error:?}"
-    );
-    assert_eq!(fixture.submissions_for(OWN_IDENTITY).await, (1, 1));
+        .unwrap_err();
+    assert!(is_unconfirmed(&err));
+    assert_eq!(f.submissions_for(OWN_IDENTITY).await, (1, 1));
     assert_eq!(
-        fixture.managed_identity_ids().await,
+        identity_manager_ids(&f.wallet).await,
         vec![Identifier::from(OWN_IDENTITY)]
     );
 }
 
-/// Topping up someone else's identity never records it as the wallet's own,
-/// on the top-up of any identity and on the deprecated external route.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_leave_the_identity_manager_unchanged() {
-    for external in [false, true] {
-        let fixture = Fixture::new(true).await;
-        let before = fixture.managed_identity_ids().await;
-
-        let _ = match external {
-            false => fixture.top_up().await,
-            true => fixture.top_up_external_with(vec![(ADDRESS, AMOUNT)]).await,
-        };
-
-        assert_eq!(fixture.managed_identity_ids().await, before);
-        assert_eq!(before, vec![Identifier::from(OWN_IDENTITY)]);
-    }
-}
-
-/// The deprecated managed route keeps refusing an identity the identity
-/// manager does not hold, even one Platform knows, with the typed not-found
-/// error and nothing asked, signed or submitted.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_refuse_an_unmanaged_identity_on_the_deprecated_managed_route() {
-    let mut fixture = Fixture::new(true).await;
-    let target = fixture.target;
-
-    let refused = fixture
-        .top_up_managed_with(target.to_buffer(), vec![(ADDRESS, AMOUNT)])
-        .await;
-
+async fn should_refuse_invalid_unknown_and_unreadable_top_up_requests() {
+    // 3. Unmanaged refused on deprecated managed route; unknown / failed lookup refused without submitting
+    let mut f = Fixture::new(true).await;
+    let t = f.target;
     assert!(
-        matches!(&refused, Err(PlatformWalletError::IdentityNotFound(id)) if *id == target),
-        "got {refused:?}"
+        matches!(f.top_up_managed_with(t.to_buffer(), vec![(ADDRESS, AMOUNT)]).await, Err(PlatformWalletError::IdentityNotFound(id)) if id == t)
     );
-    assert_eq!(fixture.submissions().await, (0, 0, 0));
-    assert_eq!(
-        fixture.managed_identity_ids().await,
-        vec![Identifier::from(OWN_IDENTITY)]
-    );
-}
+    assert_eq!(f.submissions().await, (0, 0, 0));
 
-/// An identity Platform does not know is refused with the typed not-found
-/// error before anything is signed or submitted.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_refuse_an_identity_platform_does_not_know_without_submitting() {
-    let mut fixture = Fixture::new(false).await;
-
-    let error = fixture
-        .top_up()
-        .await
-        .expect_err("an unknown identity cannot be topped up");
-
+    let mut f = Fixture::new(false).await;
     assert!(
-        matches!(error, PlatformWalletError::IdentityNotFound(id) if id == fixture.target),
-        "got {error:?}"
+        matches!(f.top_up().await, Err(PlatformWalletError::IdentityNotFound(id)) if id == f.target)
     );
-    assert_eq!(fixture.submissions().await, (0, 0, 0));
-    assert_eq!(
-        fixture.managed_identity_ids().await,
-        vec![Identifier::from(OWN_IDENTITY)]
-    );
-}
+    assert_eq!(f.submissions().await, (0, 0, 0));
 
-/// A recipient lookup that fails (here a transport error) is reported as its
-/// own not-sent error, not as a generic SDK error a host must read as "may
-/// have gone through", with nothing signed or submitted.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_report_a_failed_recipient_lookup_as_not_sent() {
-    let mut fixture = Fixture::build(None, AMOUNT).await;
-
-    let error = fixture
-        .top_up()
-        .await
-        .expect_err("the identity cannot be looked up");
-
+    let mut f = Fixture::build(None, AMOUNT).await;
     assert!(
-        matches!(&error, PlatformWalletError::IdentityLookupFailed { identity_id, .. }
-            if *identity_id == fixture.target),
-        "got {error:?}"
+        matches!(f.top_up().await, Err(PlatformWalletError::IdentityLookupFailed { identity_id, .. }) if identity_id == f.target)
     );
-    assert_eq!(fixture.submissions().await, (0, 0, 0));
-}
+    assert_eq!(f.submissions().await, (0, 0, 0));
 
-/// An empty funding map is the caller's mistake on every route, refused as
-/// `InvalidParameter` before any network I/O, with nothing signed or
-/// submitted: whether Platform knows the identity, does not know it, or
-/// cannot be asked, the lookup never decides the error.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_report_empty_inputs_as_an_invalid_parameter_on_every_route() {
+    // 4. Empty inputs invalid on every route
     for on_platform in [Some(false), None, Some(true)] {
-        let mut fixture = Fixture::build(on_platform, AMOUNT).await;
-
-        let any = fixture.top_up_with(Vec::new()).await;
-        let external = fixture.top_up_external_with(Vec::new()).await;
-        let managed = fixture.top_up_own_with(Vec::new()).await;
-        let managed_unknown = fixture
-            .top_up_managed_with(fixture.target.to_buffer(), Vec::new())
-            .await;
-
-        for result in [any, external, managed, managed_unknown] {
+        let mut f = Fixture::build(on_platform, AMOUNT).await;
+        for res in [
+            f.top_up_with(vec![]).await,
+            f.top_up_external_with(vec![]).await,
+            f.top_up_own_with(vec![]).await,
+            f.top_up_managed_with(f.target.to_buffer(), vec![]).await,
+        ] {
             assert!(
-                matches!(&result, Err(PlatformWalletError::InvalidParameter(reason))
-                    if reason == "no funding rows were provided"),
-                "{on_platform:?}: got {result:?}"
+                matches!(&res, Err(PlatformWalletError::InvalidParameter(r)) if r == "no funding rows were provided")
             );
         }
-        assert_eq!(fixture.submissions().await, (0, 0, 0));
+        assert_eq!(f.submissions().await, (0, 0, 0));
     }
-}
 
-/// The deprecated managed route reads the identity, and so the balance its
-/// growth is measured against, from Platform before signing, as the top-up
-/// of any identity does: a read that fails (here no answer to the request)
-/// is the not-sent lookup failure, and Platform returning no identity for
-/// the wallet's own is balance-unavailable (retryable), not not-found, both
-/// with nothing signed or submitted.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_read_the_managed_identitys_balance_from_platform_before_signing() {
+    // 5. Managed route reads balance from Platform before signing
     let own = Identifier::from(OWN_IDENTITY);
-    let mut fixture = Fixture::new(true).await;
-
-    let unreachable = fixture.top_up_own_with(vec![(ADDRESS, AMOUNT)]).await;
+    let mut f = Fixture::new(true).await;
     assert!(
-        matches!(&unreachable, Err(PlatformWalletError::IdentityLookupFailed { identity_id, .. })
-            if *identity_id == own),
-        "got {unreachable:?}"
+        matches!(f.top_up_own_with(vec![(ADDRESS, AMOUNT)]).await, Err(PlatformWalletError::IdentityLookupFailed { identity_id, .. }) if identity_id == own)
     );
-
-    fixture
-        .sdk
+    f.sdk
         .mock()
         .expect_fetch::<Identity, Identifier>(own, None)
         .await
         .unwrap();
-    let no_balance = fixture.top_up_own_with(vec![(ADDRESS, AMOUNT)]).await;
     assert!(
-        matches!(&no_balance, Err(PlatformWalletError::IdentityBalanceUnavailable(id)) if *id == own),
-        "got {no_balance:?}"
+        matches!(f.top_up_own_with(vec![(ADDRESS, AMOUNT)]).await, Err(PlatformWalletError::IdentityBalanceUnavailable(id)) if id == own)
     );
-    assert_eq!(fixture.submissions().await, (0, 0, 0));
+    assert_eq!(f.submissions().await, (0, 0, 0));
 }
 
-/// A handle to a wallet removed, or re-created under the same id, since it
-/// was taken tops up nothing, on the top-up of any identity and on both
-/// deprecated routes: refused before the identity is fetched, anything is
-/// signed or submitted.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_refuse_a_top_up_from_a_wallet_no_longer_current_on_every_route() {
-    let mut fixture = Fixture::new(true).await;
-    let wallet_id = fixture.wallet.wallet_id();
-    fixture
-        .manager
-        .remove_wallet(&wallet_id)
-        .await
-        .expect("removed");
+async fn should_sum_rows_refuse_overflow_insufficient_funds_and_oversized_top_ups() {
+    let own = Identifier::from(OWN_IDENTITY);
 
-    for (route, removed) in fixture.top_up_on_every_route().await {
-        assert!(
-            matches!(&removed, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
-                if *id == hex::encode(wallet_id)),
-            "{route} route: {removed:?}"
-        );
-    }
+    // 6. Sum repeated rows; refuse overflowing sum; keep unpromoted SDK error typed; refuse oversized top-up
+    let mut f = Fixture::new(true).await;
+    assert!(is_unconfirmed(
+        &f.top_up_with(vec![(ADDRESS, AMOUNT - 1), (ADDRESS, 1)])
+            .await
+            .unwrap_err()
+    ));
+    assert_eq!(f.submissions().await, (1, 1, 1));
 
-    let recreated = fixture
-        .manager
-        .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
-            &[42; 64],
-            WalletAccountCreationOptions::None,
-            Some(0),
-        )
-        .await
-        .expect("re-created");
-    assert_eq!(recreated.wallet_id(), wallet_id);
-    for (route, superseded) in fixture.top_up_on_every_route().await {
-        assert!(
-            matches!(
-                superseded,
-                Err(PlatformWalletError::WalletRemovedBeforeSend(_))
-            ),
-            "{route} route: {superseded:?}"
-        );
+    let mut f = Fixture::new(true).await;
+    let overflow = vec![(ADDRESS, u64::MAX), (ADDRESS, 1)];
+    for res in [
+        f.top_up_with(overflow.clone()).await,
+        f.top_up_external_with(overflow.clone()).await,
+        f.top_up_own_with(overflow).await,
+    ] {
+        assert!(matches!(res, Err(PlatformWalletError::InvalidParameter(_))));
     }
-    assert_eq!(fixture.submissions().await, (0, 0, 0));
+    assert_eq!(f.submissions().await, (0, 0, 0));
+
+    let mut f = Fixture::build(Some(true), AMOUNT - 1).await;
+    let err = f.top_up().await.unwrap_err();
+    assert_eq!(err.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(
+        matches!(err.dispatched_source(), PlatformWalletError::Sdk(e) if matches!(e.consensus_error(), Some(ConsensusError::StateError(StateError::AddressNotEnoughFundsError(_)))))
+    );
+    assert_eq!(f.submissions().await, (0, 0, 0));
+
+    #[allow(deprecated)]
+    for managed in [false, true] {
+        let mut f = Fixture::new(true).await;
+        f.expect_own_identity_on_platform().await;
+        let signer = TestAddressSigner::oversized();
+        let inputs = vec![(ADDRESS, AMOUNT)];
+        let err = if managed {
+            f.wallet
+                .top_up_from_addresses(&own, inputs, &signer, settings())
+                .await
+        } else {
+            f.wallet
+                .top_up_identity_from_addresses(&f.target, inputs, &signer, settings())
+                .await
+        }
+        .unwrap_err();
+        assert_eq!(err.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(
+            matches!(err.dispatched_source(), PlatformWalletError::Sdk(e) if as_state_transition_max_size_exceeded(e).is_some())
+        );
+        assert_eq!(signer.calls(), 1);
+        let recipient = if managed {
+            identity(OWN_IDENTITY)
+        } else {
+            identity([9; 32])
+        };
+        let (b, w) = signed_requests(&f.sdk, &recipient, &TestAddressSigner::oversized()).await;
+        let broadcasts = f.sdk.mock().request_count(&b).await;
+        let waits = f.sdk.mock().request_count(&w).await;
+        assert_eq!((broadcasts, waits), (0, 0));
+    }
 }
 
-/// The managed sign step reads the wallet manager outside the lifecycle
-/// gate, so a wallet re-created after the gate's liveness check must still
-/// be refused there as not sent: never read as the replacement's state
-/// (which lacks the identity and would say `IdentityNotFound`), never signed.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_refuse_the_managed_sign_step_of_a_re_created_wallet_as_not_sent() {
-    let mut fixture = Fixture::new(true).await;
-    let wallet_id = fixture.wallet.wallet_id();
-    fixture
-        .manager
-        .remove_wallet(&wallet_id)
-        .await
-        .expect("removed");
-    fixture
-        .manager
-        .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
-            &[42; 64],
-            WalletAccountCreationOptions::None,
-            Some(0),
-        )
-        .await
-        .expect("re-created");
-
-    let signed = fixture
+async fn should_fence_removed_and_replaced_wallets_across_sign_and_send() {
+    // 1. Removed & recreated wallet refused on every route and direct sign step
+    let mut f = Fixture::new(true).await;
+    let wid = f.wallet.wallet_id();
+    f.manager.remove_wallet(&wid).await.unwrap();
+    for (_, res) in f.top_up_on_every_route().await {
+        assert!(
+            matches!(&res, Err(PlatformWalletError::WalletRemovedBeforeSend(id)) if *id == hex::encode(wid))
+        );
+    }
+    let sign_removed = f
         .wallet
         .identity()
         .sign_top_up_from_addresses(
-            &Identifier::from(OWN_IDENTITY),
+            &f.target,
             vec![(ADDRESS, AMOUNT)],
-            &fixture.signer,
-            settings(),
-            TopUpScope::ManagedOnly,
-        )
-        .await
-        .err();
-    assert!(
-        matches!(&signed, Some(PlatformWalletError::WalletRemovedBeforeSend(id))
-            if *id == hex::encode(wallet_id)),
-        "{signed:?}"
-    );
-    assert_eq!(fixture.submissions().await, (0, 0, 0));
-}
-
-/// A wallet removed after the entry check, while the identity and the
-/// address nonces are read, asks the host for no signature: the sign step
-/// is refused before signing, with nothing submitted. The sign step past
-/// the composite's entry check is driven directly, on the wallet already
-/// removed.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_not_ask_the_host_to_sign_for_a_wallet_removed_during_the_reads() {
-    let mut fixture = Fixture::new(true).await;
-    let wallet_id = fixture.wallet.wallet_id();
-    fixture
-        .manager
-        .remove_wallet(&wallet_id)
-        .await
-        .expect("removed");
-
-    let refused = fixture
-        .wallet
-        .identity()
-        .sign_top_up_from_addresses(
-            &fixture.target,
-            vec![(ADDRESS, AMOUNT)],
-            &fixture.signer,
+            &f.signer,
             settings(),
             TopUpScope::AnyIdentity,
         )
         .await
         .err();
     assert!(
-        matches!(&refused, Some(PlatformWalletError::WalletRemovedBeforeSend(id))
-            if *id == hex::encode(wallet_id)),
-        "{refused:?}"
+        matches!(&sign_removed, Some(PlatformWalletError::WalletRemovedBeforeSend(id)) if *id == hex::encode(wid))
     );
-    assert_eq!(fixture.submissions().await, (0, 0, 0), "nothing is signed");
-}
 
-/// Signs like [`AddressSigner`], but only once released: holds a top-up in
-/// its signing step.
-#[derive(Debug)]
-struct HeldSigner {
-    entered: Notify,
-    release: Semaphore,
-}
-
-impl Default for HeldSigner {
-    fn default() -> Self {
-        Self {
-            entered: Notify::new(),
-            release: Semaphore::new(0),
-        }
+    let recreated = f.recreate_wallet().await;
+    assert_eq!(recreated.wallet_id(), wid);
+    for (_, res) in f.top_up_on_every_route().await {
+        assert!(matches!(
+            res,
+            Err(PlatformWalletError::WalletRemovedBeforeSend(_))
+        ));
     }
-}
-
-#[async_trait::async_trait]
-impl Signer<PlatformAddress> for HeldSigner {
-    async fn sign(&self, key: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.entered.notify_one();
-        self.release
-            .acquire()
-            .await
-            .map_err(|e| ProtocolError::Generic(e.to_string()))?
-            .forget();
-        AddressSigner::default().sign(key, data).await
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &PlatformAddress,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        Ok(AddressWitness::P2pkh {
-            signature: self.sign(key, data).await?,
-        })
-    }
-
-    fn can_sign_with(&self, _: &PlatformAddress) -> bool {
-        true
-    }
-}
-
-/// A removal never waits for a top-up whose host signer is still pending
-/// (an open signing prompt, or a signer that itself awaits the removal): the
-/// signing runs outside the lifecycle gate. A signature returned after the
-/// removal sends nothing: the top-up is refused as removed, for a managed
-/// identity and for any other.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_complete_a_removal_while_the_top_up_signer_is_pending() {
-    for managed in [false, true] {
-        let mut fixture = Fixture::new(true).await;
-        let own = Identifier::from(OWN_IDENTITY);
-        fixture.expect_own_identity_on_platform().await;
-        let wallet_id = fixture.wallet.wallet_id();
-        let signer = Arc::new(HeldSigner::default());
-        let top_up = {
-            let wallet = Arc::clone(&fixture.wallet);
-            let signer = Arc::clone(&signer);
-            let target = fixture.target;
-            tokio::spawn(async move {
-                let inputs = BTreeMap::from([(ADDRESS, AMOUNT)]);
-                let identity_id = if managed { own } else { target };
-                wallet
-                    .top_up_identity_from_addresses(&identity_id, inputs, &*signer, settings())
-                    .await
-            })
-        };
-        // Bounded: a route that fails before signing never notifies.
-        tokio::time::timeout(Duration::from_secs(5), signer.entered.notified())
-            .await
-            .unwrap_or_else(|_| panic!("managed {managed}: the top-up never reached the signer"));
-
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            fixture.manager.remove_wallet(&wallet_id),
+    let sign_recreated = f
+        .wallet
+        .identity()
+        .sign_top_up_from_addresses(
+            &Identifier::from(OWN_IDENTITY),
+            vec![(ADDRESS, AMOUNT)],
+            &f.signer,
+            settings(),
+            TopUpScope::ManagedOnly,
         )
         .await
-        .unwrap_or_else(|_| panic!("managed {managed}: the removal waited for the host signer"))
-        .expect("removed");
-        assert!(!fixture.wallet.core().is_current_generation().await);
+        .err();
+    assert!(
+        matches!(&sign_recreated, Some(PlatformWalletError::WalletRemovedBeforeSend(id)) if *id == hex::encode(wid))
+    );
+    assert_eq!(f.submissions().await, (0, 0, 0));
 
-        signer.release.add_permits(1);
-        let topped_up = top_up.await.expect("top-up task");
-        assert!(
-            matches!(&topped_up, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
-                if *id == hex::encode(wallet_id)),
-            "managed {managed}: {topped_up:?}"
+    // 2. Removal completes while signer is pending (both managed & external, and with replacement)
+    for (managed, recreate) in [(false, false), (true, false), (false, true)] {
+        let mut f = Fixture::new(true).await;
+        f.expect_own_identity_on_platform().await;
+        let wid = f.wallet.wallet_id();
+        let signer = Arc::new(HeldSigner::default());
+        let (w, s, target) = (
+            Arc::clone(&f.wallet),
+            Arc::clone(&signer),
+            if managed {
+                Identifier::from(OWN_IDENTITY)
+            } else {
+                f.target
+            },
         );
-        let recipient = if managed { OWN_IDENTITY } else { [9; 32] };
+        let top_up = tokio::spawn(async move {
+            w.top_up_identity_from_addresses(
+                &target,
+                BTreeMap::from([(ADDRESS, AMOUNT)]),
+                &*s,
+                settings(),
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), signer.entered.notified())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), f.manager.remove_wallet(&wid))
+            .await
+            .unwrap()
+            .unwrap();
+        if recreate {
+            f.recreate_wallet().await;
+        } else {
+            assert!(!f.wallet.core().is_current_generation().await);
+        }
+        signer.release.add_permits(1);
+        let res = top_up.await.unwrap();
+        assert!(
+            matches!(&res, Err(PlatformWalletError::WalletRemovedBeforeSend(id)) if *id == hex::encode(wid))
+        );
         assert_eq!(
-            fixture.submissions_for(recipient).await,
-            (0, 0),
-            "managed {managed}"
+            f.submissions_for(if managed { OWN_IDENTITY } else { [9; 32] })
+                .await,
+            (0, 0)
         );
     }
-}
 
-/// A removal waits for a top-up that entered its gated section, here held
-/// in its send step (the broadcast and result wait), and completes once the
-/// top-up returns.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_hold_a_wallets_removal_until_its_top_up_is_sent() {
-    let fixture = Fixture::new(true).await;
-    let wallet_id = fixture.wallet.wallet_id();
+    // 3. Removal waits while send step holds generation guard
+    let f = Fixture::new(true).await;
+    let wid = f.wallet.wallet_id();
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Semaphore::new(0));
-    let top_up = {
-        let wallet = Arc::clone(&fixture.wallet);
-        let entered = Arc::clone(&entered);
-        let release = Arc::clone(&release);
-        tokio::spawn(async move {
-            wallet
-                .top_up_identity_with(
-                    &Identifier::from([9; 32]),
-                    async { Ok(()) },
-                    |()| async move {
-                        entered.notify_one();
-                        release.acquire().await.expect("open").forget();
-                        Ok((
-                            AddressInfos::default(),
-                            BALANCE,
-                            ResponseMetadata::default(),
-                        ))
-                    },
-                )
-                .await
-        })
-    };
+    let (w, e, r) = (
+        Arc::clone(&f.wallet),
+        Arc::clone(&entered),
+        Arc::clone(&release),
+    );
+    let top_up = tokio::spawn(async move {
+        w.top_up_identity_with(
+            &Identifier::from([9; 32]),
+            async { Ok(()) },
+            |()| async move {
+                e.notify_one();
+                r.acquire().await.unwrap().forget();
+                Ok((
+                    AddressInfos::default(),
+                    BALANCE,
+                    ResponseMetadata::default(),
+                ))
+            },
+        )
+        .await
+    });
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
-        .expect("the top-up reaches its send step");
-
-    let mut removal = {
-        let manager = Arc::clone(&fixture.manager);
-        tokio::spawn(async move { manager.remove_wallet(&wallet_id).await.map(|_| ()) })
-    };
+        .unwrap();
+    let mgr = Arc::clone(&f.manager);
+    let mut removal = tokio::spawn(async move { mgr.remove_wallet(&wid).await.map(drop) });
     assert!(
         tokio::time::timeout(Duration::from_millis(200), &mut removal)
             .await
-            .is_err(),
-        "the removal waits for the top-up being sent"
+            .is_err()
     );
-    assert!(fixture.wallet.core().is_current_generation().await);
-
+    assert!(f.wallet.core().is_current_generation().await);
     release.add_permits(1);
-    let topped_up = tokio::time::timeout(Duration::from_secs(5), top_up)
-        .await
-        .expect("the top-up finishes once released")
-        .expect("top-up task");
-    assert_eq!(topped_up.expect("sent while current"), BALANCE);
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), top_up)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        BALANCE
+    );
     tokio::time::timeout(Duration::from_secs(5), removal)
         .await
-        .expect("the removal finishes once the send is done")
-        .expect("removal task")
-        .expect("the removal completes");
-    assert!(!fixture.wallet.core().is_current_generation().await);
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(!f.wallet.core().is_current_generation().await);
 }
 
-/// A wallet re-created under its id while the host signed: the late
-/// signature meets a generation that is not the handle's at the gated
-/// liveness check, so the top-up is refused as removed and nothing is
-/// broadcast on the replacement.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_abandon_a_top_up_signed_while_its_wallet_was_replaced() {
-    let mut fixture = Fixture::new(true).await;
-    let wallet_id = fixture.wallet.wallet_id();
-    let signer = Arc::new(HeldSigner::default());
-    let top_up = {
-        let wallet = Arc::clone(&fixture.wallet);
-        let signer = Arc::clone(&signer);
-        let target = fixture.target;
-        tokio::spawn(async move {
-            wallet
-                .top_up_identity_from_addresses(
-                    &target,
-                    BTreeMap::from([(ADDRESS, AMOUNT)]),
-                    &*signer,
-                    settings(),
-                )
-                .await
-        })
-    };
-    tokio::time::timeout(Duration::from_secs(5), signer.entered.notified())
-        .await
-        .expect("the top-up reaches the signer");
-
-    fixture
-        .manager
-        .remove_wallet(&wallet_id)
-        .await
-        .expect("removed");
-    fixture
-        .manager
-        .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
-            &[42; 64],
-            WalletAccountCreationOptions::None,
-            Some(0),
-        )
-        .await
-        .expect("re-created");
-
-    signer.release.add_permits(1);
-    let topped_up = top_up.await.expect("top-up task");
-    assert!(
-        matches!(
-            topped_up,
-            Err(PlatformWalletError::WalletRemovedBeforeSend(_))
-        ),
-        "{topped_up:?}"
-    );
-    assert_eq!(fixture.submissions_for([9; 32]).await, (0, 0));
-}
-
-/// Records every store round.
-#[derive(Default)]
-struct RecordingPersister(Mutex<Vec<PlatformWalletChangeSet>>);
-
-impl PlatformWalletPersistence for RecordingPersister {
-    fn store(
-        &self,
-        _: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.0.lock().unwrap().push(changeset);
-        Ok(())
-    }
-
-    fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-}
-
-const NEW_BALANCE: u64 = 777_000;
-const PROOF_HEIGHT: u64 = 4_242;
-
-/// A wallet whose persister records every store round, one of its own
-/// platform addresses, and (with `managed`) [`OWN_IDENTITY`] in its identity
-/// manager at [`BALANCE`]; the recorded rounds start empty.
 async fn confirmed_top_up_wallet(
     managed: bool,
 ) -> (
@@ -946,12 +743,13 @@ async fn confirmed_top_up_wallet(
     Arc<PlatformWallet>,
     Arc<RecordingPersister>,
     PlatformAddress,
+    usize,
 ) {
-    let persister = Arc::new(RecordingPersister::default());
+    let persister = Arc::new(RecordingPersister::new());
     let manager = PlatformWalletManager::new(
-        Arc::new(dash_sdk::Sdk::new_mock()),
+        Arc::new(Sdk::new_mock()),
         Arc::clone(&persister),
-        Arc::new(NoopEvents),
+        Arc::new(NoopEventHandler),
     );
     let wallet = manager
         .create_wallet_from_seed_bytes(
@@ -961,7 +759,7 @@ async fn confirmed_top_up_wallet(
             Some(0),
         )
         .await
-        .expect("a wallet");
+        .unwrap();
     let spent = wallet
         .platform()
         .next_unused_receive_address(PlatformPaymentAccountKey {
@@ -969,7 +767,7 @@ async fn confirmed_top_up_wallet(
             key_class: ChildIndex::ZERO,
         })
         .await
-        .expect("a wallet address");
+        .unwrap();
     if managed {
         wallet
             .wallet_manager()
@@ -986,14 +784,10 @@ async fn confirmed_top_up_wallet(
             )
             .unwrap();
     }
-    persister.0.lock().unwrap().clear();
-    (manager, wallet, persister, spent)
+    let baseline = persister.stored().len();
+    (manager, wallet, persister, spent, baseline)
 }
 
-/// Runs the composite's seam with a proof-attested result in place of the
-/// network: `spent` at nonce 4 and balance 5, the identity `identity_id` at
-/// [`NEW_BALANCE`], proved at [`PROOF_HEIGHT`]. Returns the balance the
-/// top-up reports.
 async fn confirm_top_up(
     wallet: &PlatformWallet,
     identity_id: Identifier,
@@ -1017,14 +811,13 @@ async fn confirm_top_up(
             Ok((confirmed, NEW_BALANCE, metadata))
         })
         .await
-        .expect("a confirmed top-up")
+        .unwrap()
 }
 
-/// The spent address is reconciled and persisted pinned at the proof's
-/// height.
 async fn assert_spent_address_reconciled(
     wallet: &PlatformWallet,
     persister: &RecordingPersister,
+    baseline: usize,
     spent: PlatformAddress,
 ) {
     assert!(wallet
@@ -1032,13 +825,13 @@ async fn assert_spent_address_reconciled(
         .addresses_with_balances()
         .await
         .contains(&(spent, 5)));
-    let stored = persister.0.lock().unwrap();
-    let entry = stored
+    let stored = persister.stored();
+    let entry = stored[baseline..]
         .iter()
-        .filter_map(|changeset| changeset.platform_addresses.as_ref())
-        .flat_map(|addresses| addresses.addresses.iter())
-        .find(|entry| PlatformAddress::P2pkh(entry.address.to_bytes()) == spent)
-        .expect("the spent address persisted");
+        .filter_map(|(_, cs)| cs.platform_addresses.as_ref())
+        .flat_map(|a| a.addresses.iter())
+        .find(|e| PlatformAddress::P2pkh(e.address.to_bytes()) == spent)
+        .expect("spent address persisted");
     assert_eq!(
         (
             entry.funds.balance,
@@ -1049,228 +842,38 @@ async fn assert_spent_address_reconciled(
     );
 }
 
-async fn identity_manager_ids(wallet: &PlatformWallet) -> Vec<Identifier> {
-    wallet
-        .wallet_manager()
-        .read()
-        .await
-        .get_wallet_info(&wallet.wallet_id())
-        .unwrap()
-        .identity_manager
-        .identity_ids()
-}
-
-/// A confirmed top-up of an identity the wallet does not manage, through the
-/// composite's seam with a proof-attested result in place of the network:
-/// the identity's new balance is returned, the spent wallet address is
-/// reconciled and persisted pinned at the proof's height, and the identity
-/// manager is still unchanged, nothing about the identity stored.
 #[tokio::test(flavor = "multi_thread")]
-async fn should_reconcile_the_spent_addresses_of_a_confirmed_top_up() {
-    let (_manager, wallet, persister, spent) = confirmed_top_up_wallet(false).await;
-    let identities_before = identity_manager_ids(&wallet).await;
-
-    let new_balance = confirm_top_up(&wallet, Identifier::from([9; 32]), spent).await;
-
-    assert_eq!(new_balance, NEW_BALANCE);
-    assert_spent_address_reconciled(&wallet, &persister, spent).await;
-    assert!(persister
-        .0
-        .lock()
-        .unwrap()
+async fn should_reconcile_spent_addresses_and_update_only_managed_identity_balance() {
+    let (_m, w, p, spent, base) = confirmed_top_up_wallet(false).await;
+    let before = identity_manager_ids(&w).await;
+    assert_eq!(
+        confirm_top_up(&w, Identifier::from([9; 32]), spent).await,
+        NEW_BALANCE
+    );
+    assert_spent_address_reconciled(&w, &p, base, spent).await;
+    assert!(p.stored()[base..]
         .iter()
-        .all(|changeset| changeset.identities.is_none()));
-    assert_eq!(identity_manager_ids(&wallet).await, identities_before);
-}
+        .all(|(_, cs)| cs.identities.is_none()));
+    assert_eq!(identity_manager_ids(&w).await, before);
 
-/// A confirmed top-up of one of the wallet's own identities writes the
-/// proved balance back to the identity manager, and stores it, so the
-/// cached balance is current without waiting for a sync; the spent address
-/// is reconciled as for any identity and the manager holds the same
-/// identities.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_write_a_managed_identitys_balance_back_from_a_confirmed_top_up() {
-    let (_manager, wallet, persister, spent) = confirmed_top_up_wallet(true).await;
+    let (_m, w, p, spent, base) = confirmed_top_up_wallet(true).await;
     let own = Identifier::from(OWN_IDENTITY);
-
-    let new_balance = confirm_top_up(&wallet, own, spent).await;
-
-    assert_eq!(new_balance, NEW_BALANCE);
-    let cached = wallet
+    assert_eq!(confirm_top_up(&w, own, spent).await, NEW_BALANCE);
+    let cached = w
         .wallet_manager()
         .read()
         .await
-        .get_wallet_info(&wallet.wallet_id())
+        .get_wallet_info(&w.wallet_id())
         .unwrap()
         .identity_manager
         .identity(&own)
-        .expect("still managed")
+        .unwrap()
         .identity
         .balance();
     assert_eq!(cached, NEW_BALANCE);
-    assert!(persister
-        .0
-        .lock()
-        .unwrap()
+    assert!(p.stored()[base..]
         .iter()
-        .any(|changeset| changeset.identities.is_some()));
-    assert_spent_address_reconciled(&wallet, &persister, spent).await;
-    assert_eq!(identity_manager_ids(&wallet).await, vec![own]);
-}
-
-/// Funding rows naming the same address are one input of their sum: the
-/// submitted transition is the one built from the single summed input.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_sum_repeated_funding_rows_into_one_input() {
-    let mut fixture = Fixture::new(true).await;
-
-    let error = fixture
-        .top_up_with(vec![(ADDRESS, AMOUNT - 1), (ADDRESS, 1)])
-        .await
-        .expect_err("the mock cannot prove the result");
-
-    assert!(
-        matches!(
-            error,
-            PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_))
-        ),
-        "the summed top-up must be submitted, got {error:?}"
-    );
-    assert_eq!(fixture.submissions().await, (1, 1, 1));
-}
-
-/// Rows whose sum for one address overflows are refused as the caller's
-/// mistake on every route, never saturated, with nothing signed or
-/// submitted.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_refuse_an_overflowing_funding_sum_on_every_route() {
-    let mut fixture = Fixture::new(true).await;
-    let rows = vec![(ADDRESS, u64::MAX), (ADDRESS, 1)];
-
-    let any = fixture.top_up_with(rows.clone()).await;
-    let external = fixture.top_up_external_with(rows.clone()).await;
-    let managed = fixture.top_up_own_with(rows).await;
-
-    for result in [any, external, managed] {
-        assert!(
-            matches!(result, Err(PlatformWalletError::InvalidParameter(_))),
-            "got {result:?}"
-        );
-    }
-    assert_eq!(fixture.submissions().await, (0, 0, 0));
-}
-
-/// An SDK error the top-up does not promote keeps its typed variant, here
-/// the SDK's own refusal of an address short of the amount, with nothing
-/// signed or submitted.
-#[tokio::test(flavor = "multi_thread")]
-async fn should_keep_an_unpromoted_sdk_error_typed() {
-    let mut fixture = Fixture::build(Some(true), AMOUNT - 1).await;
-
-    let error = fixture.top_up().await.expect_err("the address is short");
-
-    // Refused while signing, before any dispatch: `NotSent`, the diagnostic
-    // kept.
-    assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
-    assert!(
-        matches!(error.dispatched_source(), PlatformWalletError::Sdk(e) if matches!(
-            e.consensus_error(),
-            Some(ConsensusError::StateError(StateError::AddressNotEnoughFundsError(_)))
-        )),
-        "got {error:?}"
-    );
-    assert_eq!(fixture.submissions().await, (0, 0, 0));
-}
-
-/// Signs with a witness as large as a whole state transition may be, so the
-/// signed top-up is over `max_state_transition_size`.
-#[derive(Debug, Default)]
-struct OversizedSigner(AtomicUsize);
-
-#[async_trait::async_trait]
-impl Signer<PlatformAddress> for OversizedSigner {
-    async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        let max = PlatformVersion::latest()
-            .system_limits
-            .max_state_transition_size as usize;
-        Ok(vec![7; max].into())
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &PlatformAddress,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        Ok(AddressWitness::P2pkh {
-            signature: self.sign(key, data).await?,
-        })
-    }
-
-    fn can_sign_with(&self, _: &PlatformAddress) -> bool {
-        true
-    }
-}
-
-/// A signed top-up over the SDK's size limit never leaves the wallet: the
-/// SDK refuses it before dispatch, so it is reported as the typed size
-/// refusal (not sent), not as the unconfirmed outcome, on the top-up of any
-/// identity and on the deprecated managed route, with no broadcast and no
-/// result wait.
-#[tokio::test(flavor = "multi_thread")]
-#[allow(deprecated)]
-async fn should_refuse_an_oversized_top_up_as_not_sent_on_every_route() {
-    for managed in [false, true] {
-        let mut fixture = Fixture::new(true).await;
-        let own = Identifier::from(OWN_IDENTITY);
-        fixture.expect_own_identity_on_platform().await;
-        let signer = OversizedSigner::default();
-        let inputs = vec![(ADDRESS, AMOUNT)];
-        let result = if managed {
-            fixture
-                .wallet
-                .top_up_from_addresses(&own, inputs, &signer, settings())
-                .await
-        } else {
-            fixture
-                .wallet
-                .top_up_identity_from_addresses(&fixture.target, inputs, &signer, settings())
-                .await
-        };
-
-        let error = result.expect_err("the signed top-up is oversized");
-        assert_eq!(
-            error.payment_delivery(),
-            crate::PaymentDelivery::NotSent,
-            "managed {managed}"
-        );
-        assert!(
-            matches!(error.dispatched_source(), PlatformWalletError::Sdk(e)
-                if as_state_transition_max_size_exceeded(e).is_some()),
-            "managed {managed}: got {error:?}"
-        );
-        assert_eq!(signer.0.load(Ordering::SeqCst), 1, "managed {managed}");
-        let recipient = if managed {
-            identity(OWN_IDENTITY)
-        } else {
-            identity([9; 32])
-        };
-        let transition = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
-            &recipient,
-            BTreeMap::from([(ADDRESS, (1, AMOUNT))]),
-            &OversizedSigner::default(),
-            0,
-            fixture.sdk.version(),
-            None,
-        )
-        .await
-        .unwrap();
-        let broadcast = transition.broadcast_request_for_state_transition().unwrap();
-        let wait = transition
-            .wait_for_state_transition_result_request()
-            .unwrap();
-        let broadcasts = fixture.sdk.mock().request_count(&broadcast).await;
-        let waits = fixture.sdk.mock().request_count(&wait).await;
-        assert_eq!((broadcasts, waits), (0, 0), "managed {managed}");
-    }
+        .any(|(_, cs)| cs.identities.is_some()));
+    assert_spent_address_reconciled(&w, &p, base, spent).await;
+    assert_eq!(identity_manager_ids(&w).await, vec![own]);
 }

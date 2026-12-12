@@ -1,18 +1,11 @@
-//! The recipient a wallet last confirmed for each DPNS name it tipped: the
-//! identity the name resolved to and the shielded address its profile
-//! published. A tip review compares a fresh resolution against it, so a name
-//! that now resolves to another identity or address is shown as changed
-//! before the user pays it.
-//!
-//! One row per wallet and normalized DPNS label, in the shielded store's
-//! recovery connection. A shielded Clear keeps the rows (they describe what
-//! the user confirmed, not scanned state); removing the wallet drops them.
+//! Last-confirmed tip recipients per `(wallet_id, normalized DPNS label)`.
+//! Persisted in the shielded store's recovery connection; survives Clear, dropped on wallet removal.
 
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::wallet::platform_wallet::WalletId;
 
-/// The identity id and raw Orchard address of a confirmed recipient.
+/// `(identity_id, raw_orchard_address)` of a confirmed tip recipient.
 pub(super) type ConfirmedTipRecipient = ([u8; 32], [u8; 43]);
 
 pub(super) fn create_table(conn: &Connection) -> rusqlite::Result<()> {
@@ -29,8 +22,7 @@ pub(super) fn create_table(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// The stored identity id and address last confirmed for `label` from
-/// `wallet_id`, as the row holds them: the caller checks their widths.
+/// Raw stored `(identity_id, address)` for `(wallet_id, label)`; caller validates widths.
 pub(super) fn confirmed(
     conn: &Connection,
     wallet_id: WalletId,
@@ -45,8 +37,7 @@ pub(super) fn confirmed(
     .optional()
 }
 
-/// Keep `recipient` as the one confirmed for `label` from `wallet_id`,
-/// replacing an earlier one.
+/// Upsert the confirmed recipient for `(wallet_id, label)`.
 pub(super) fn confirm(
     conn: &Connection,
     wallet_id: WalletId,
@@ -66,7 +57,7 @@ pub(super) fn confirm(
     Ok(())
 }
 
-/// Drop every recipient `wallet_id` confirmed, as the wallet is removed.
+/// Drop every confirmed tip recipient for `wallet_id`.
 pub(super) fn purge_wallet(conn: &Connection, wallet_id: WalletId) -> rusqlite::Result<()> {
     conn.execute(
         "DELETE FROM shielded_tip_recipients WHERE wallet_id = ?1",

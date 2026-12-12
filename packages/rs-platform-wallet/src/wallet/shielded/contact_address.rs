@@ -1,37 +1,28 @@
-//! The viewing keys a DashPay contact request's shielded address is derived from.
-//!
-//! The identity wallet sends contact requests and holds no shielded keys. The keys live
-//! with the platform wallet. [`ContactShieldedAddresses`] is the view of them that the
-//! two share, so the identity wallet can derive the address a request carries without
-//! the platform wallet handing it one.
+//! Shared read view of a wallet's bound Orchard viewing keys for DashPay contact-request addresses.
 
-use super::AccountViewingKeys;
-use grovedb_commitment_tree::PaymentAddress;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+use grovedb_commitment_tree::PaymentAddress;
 use tokio::sync::{RwLock, RwLockReadGuard};
 
-/// The bound shielded viewing keys of a wallet. Cloning shares them; the default holds
-/// no keys.
+use super::AccountViewingKeys;
+
+/// Shared handle to a wallet's bound viewing keys; default holds none.
 #[derive(Clone, Default)]
 pub(crate) struct ContactShieldedAddresses {
     viewing_keys: Arc<RwLock<Option<BTreeMap<u32, AccountViewingKeys>>>>,
 }
 
 impl ContactShieldedAddresses {
-    /// A view of the platform wallet's own key map.
+    /// Wrap the platform wallet's viewing-key map.
     pub(crate) fn new(
         viewing_keys: Arc<RwLock<Option<BTreeMap<u32, AccountViewingKeys>>>>,
     ) -> Self {
         Self { viewing_keys }
     }
 
-    /// The viewing keys of `account`, or `None` when the wallet is not bound or the
-    /// account is not among the bound ones. The keys are read under the guard returned,
-    /// so no bind replaces them while it lives: a bind takes the key map for writing.
-    ///
-    /// Having the keys of an account proves nothing about which identity it belongs to:
-    /// the caller proves that before it gives away an address derived from them.
+    /// Borrow `account`'s viewing keys under a read guard, or `None` if unbound/absent.
     pub(crate) async fn account_keys(
         &self,
         account: u32,
@@ -42,10 +33,7 @@ impl ContactShieldedAddresses {
         .ok()
     }
 
-    /// Whether the raw 43-byte `address` belongs to one of the bound accounts, at any
-    /// diversifier index and in either scope (an account's internal addresses are its
-    /// own too). `false` while the wallet is not bound: with no viewing key there is
-    /// nothing to compare with. `false` for bytes that are not an Orchard address.
+    /// True if raw 43-byte `address` belongs to any bound account (external or internal scope).
     pub(crate) async fn is_own_address(&self, address: &[u8; 43]) -> bool {
         let Some(address) =
             Option::<PaymentAddress>::from(PaymentAddress::from_raw_address_bytes(address))
@@ -65,33 +53,34 @@ mod tests {
     use grovedb_commitment_tree::{FullViewingKey, Scope, SpendingKey};
 
     fn viewing_key(seed: u8) -> FullViewingKey {
-        let spending_key = SpendingKey::from_bytes([seed; 32]).expect("a valid spending key");
-        FullViewingKey::from(&spending_key)
+        FullViewingKey::from(&SpendingKey::from_bytes([seed; 32]).expect("valid spending key"))
     }
 
     #[tokio::test]
     async fn should_tell_an_address_of_a_bound_account_from_another_wallets() {
-        let ours = viewing_key(7);
-        let theirs = viewing_key(8);
-        let own_address = ours
+        let (ours, theirs) = (viewing_key(7), viewing_key(8));
+        let own_ext = ours
             .address_at(5u32, Scope::External)
             .to_raw_address_bytes();
-        let own_internal_address = ours
+        let own_int = ours
             .address_at(5u32, Scope::Internal)
             .to_raw_address_bytes();
-        let other_address = theirs
+        let other = theirs
             .address_at(5u32, Scope::External)
             .to_raw_address_bytes();
 
-        let unbound = ContactShieldedAddresses::default();
-        assert!(!unbound.is_own_address(&own_address).await);
+        assert!(
+            !ContactShieldedAddresses::default()
+                .is_own_address(&own_ext)
+                .await
+        );
 
         let bound = ContactShieldedAddresses::new(Arc::new(RwLock::new(Some(BTreeMap::from([(
             0,
             AccountViewingKeys::from_full_viewing_key(ours),
         )])))));
-        assert!(bound.is_own_address(&own_address).await);
-        assert!(bound.is_own_address(&own_internal_address).await);
-        assert!(!bound.is_own_address(&other_address).await);
+        assert!(bound.is_own_address(&own_ext).await);
+        assert!(bound.is_own_address(&own_int).await);
+        assert!(!bound.is_own_address(&other).await);
     }
 }

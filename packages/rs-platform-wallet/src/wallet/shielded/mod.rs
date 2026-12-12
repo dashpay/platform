@@ -42,6 +42,7 @@ pub(crate) mod balance_emitter;
 mod balance_emitter_tests;
 #[cfg(test)]
 mod balance_tests;
+pub(crate) mod bind;
 #[cfg(test)]
 mod cancelled_scan_tests;
 pub(crate) mod contact_address;
@@ -55,10 +56,16 @@ pub mod fund_from_asset_lock;
 pub mod keys;
 pub mod note_selection;
 pub mod operations;
+pub(crate) mod private_payment_restore;
 pub mod prover;
 pub mod seed_pool;
+pub(crate) mod shield_input_plan;
+pub(crate) mod sql_helpers;
 pub mod store;
+pub(crate) mod stranded_release;
 pub mod sync;
+#[cfg(test)]
+pub(crate) mod test_kit;
 pub mod tip_payment;
 #[cfg(test)]
 mod tip_payment_tests;
@@ -68,6 +75,7 @@ pub mod token_pool;
 pub(crate) mod token_pool_identity;
 pub(crate) mod token_pool_identity_spend;
 pub mod wallet_drain_recovery;
+pub(crate) mod wallet_ops;
 pub use tip_payment::{
     parse_shielded_tip_amount, ShieldedIdentityBalance, ShieldedTipAdmission, ShieldedTipRecipient,
     ShieldedTipRecipientChange, ShieldedTipReview, ShieldedTipSource,

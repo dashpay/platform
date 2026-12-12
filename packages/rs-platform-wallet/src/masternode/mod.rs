@@ -1,21 +1,19 @@
 //! Masternodes / evonodes as the wallet layer sees them.
-//!
-//! * [`record`] — the pure aggregation model ([`MasternodeRecord`]) and the
-//!   DML-membership → status mapping.
-//! * [`PlatformWalletManager::wallet_masternodes_blocking`] — the one
-//!   library entry point that lists a wallet's masternodes: aggregation,
-//!   status against the DML snapshot, and derive-and-compare ownership of
-//!   the operator / platform-node keys. Both FFI crates and the withdrawal
-//!   path read through it, so every host renders the same records.
 
 pub mod key_candidates;
 pub mod list;
 pub mod locator;
 pub mod record;
+mod special_tx;
+#[cfg(test)]
+pub(super) mod test_fixtures;
 pub mod tracked;
 pub mod update_registrar;
 pub mod update_service;
 
+use crate::changeset::PlatformWalletPersistence;
+use crate::manager::PlatformWalletManager;
+use crate::wallet::platform_wallet::WalletId;
 pub use key_candidates::{
     live_provider_key_candidates_blocking, provider_key_candidates, ProviderKeyCandidate,
     MAX_PROVIDER_KEY_CANDIDATES,
@@ -34,6 +32,7 @@ pub use record::{
     aggregate_masternodes, provider_payload_fields, ListMembership, MasternodeRecord,
     MasternodeSource, MasternodeStatus, ProviderPayloadFields,
 };
+use std::collections::HashMap;
 pub use tracked::{
     capabilities_for_roles, snapshot_from_json, snapshot_to_json, MasternodeCapabilities,
     PlatformKeySnapshot, RegistrationDetails, TrackedMasternode, TrackedMasternodeSnapshot,
@@ -49,17 +48,10 @@ pub use update_service::{
     UpdateServiceValues,
 };
 
-use crate::changeset::PlatformWalletPersistence;
-use crate::manager::PlatformWalletManager;
-use crate::wallet::platform_wallet::WalletId;
-
-/// A wallet's masternodes plus the network they belong to (needed to
-/// encode key hashes as base58 addresses at the host boundary).
+/// A wallet's masternodes plus the network they belong to.
 #[derive(Debug, Clone)]
 pub struct WalletMasternodes {
     pub network: dashcore::Network,
-    /// Sorted by registration order; `order_index` is each record's
-    /// position in this vec.
     pub records: Vec<MasternodeRecord>,
 }
 
@@ -73,39 +65,21 @@ impl WalletMasternodes {
 }
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
-    /// List the wallet's masternodes: aggregate its retained provider
-    /// special transactions (see
-    /// [`Self::provider_masternode_txs_blocking`]), resolve each record's
-    /// status against the current DML snapshot (`None` ⇒ `Unknown`, so a
-    /// persister keeps its prior value), and resolve operator / platform
-    /// key ownership by derive-and-compare. Owner / voting ownership is
-    /// NOT resolved here — those keys are on-chain addresses and hosts
-    /// join them against their persisted address rows.
-    ///
-    /// Returns `None` when the wallet isn't loaded. Blocking (reads the
-    /// wallet-manager, SPV client and engine locks via `blocking_read`) —
-    /// call from a blocking thread, never from the async runtime.
+    /// List a wallet's masternodes with DML status and derive-and-compare operator /
+    /// platform-node key ownership. Blocking.
     pub fn wallet_masternodes_blocking(&self, wallet_id: &WalletId) -> Option<WalletMasternodes> {
         let (network, txs, dml, operator_index, platform_index) =
             self.provider_masternode_txs_blocking(wallet_id)?;
-
-        let membership = |pro_tx_hash: &[u8; 32]| -> ListMembership {
-            match &dml {
-                None => ListMembership::ListUnavailable,
-                Some(map) => match map.get(pro_tx_hash) {
-                    Some(true) => ListMembership::ValidEntry,
-                    Some(false) => ListMembership::InvalidEntry,
-                    None => ListMembership::Absent,
-                },
-            }
+        let membership = |pro_tx_hash: &[u8; 32]| match &dml {
+            None => ListMembership::ListUnavailable,
+            Some(map) => match map.get(pro_tx_hash) {
+                Some(true) => ListMembership::ValidEntry,
+                Some(false) => ListMembership::InvalidEntry,
+                None => ListMembership::Absent,
+            },
         };
-
         let mut records =
             aggregate_masternodes(txs.iter().map(|(h, p, tx)| (*h, *p, tx)), membership);
-        // The check was possible iff the wallet's derived platform-node index
-        // had entries to compare against. Empty index ⇒ no platform pool / not
-        // yet rehydrated ⇒ ownership is "unchecked", and a persister must
-        // retain any prior value rather than clobber it.
         let platform_ownership_checked = !platform_index.is_empty();
         for (idx, mn) in records.iter_mut().enumerate() {
             mn.order_index = idx as u32;
@@ -118,17 +92,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 .and_then(|id| platform_index.get(&id).copied());
             mn.platform_ownership_checked = platform_ownership_checked;
         }
-
         Some(WalletMasternodes { network, records })
     }
 
-    /// proTxHash (wire) ⇒ wallet id for every loaded wallet's masternodes —
-    /// the "already in wallet" index the locator marks matches with.
-    /// Blocking (see [`Self::wallet_masternodes_blocking`]).
-    pub fn wallet_masternode_index_blocking(
-        &self,
-    ) -> std::collections::HashMap<[u8; 32], WalletId> {
-        let mut index = std::collections::HashMap::new();
+    /// Map of wire-order proTxHash -> `WalletId` across every loaded wallet. Blocking.
+    pub fn wallet_masternode_index_blocking(&self) -> HashMap<[u8; 32], WalletId> {
+        let mut index = HashMap::new();
         for wallet_id in self.list_wallet_ids_blocking() {
             if let Some(masternodes) = self.wallet_masternodes_blocking(&wallet_id) {
                 for record in masternodes.records {
@@ -139,9 +108,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         index
     }
 
-    /// Snapshot everything a locate needs (SPV, SDK, network, the wallets'
-    /// own masternodes) into a `Send + Sync` [`MasternodeLocator`] that can
-    /// run on a worker without holding the manager. Blocking.
+    /// Snapshot SPV, SDK, network, wallet index, and tracked set into a `Send + Sync` locator.
     pub fn masternode_locator_blocking(&self) -> MasternodeLocator {
         MasternodeLocator {
             spv: self.spv_arc(),
@@ -152,12 +119,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
     }
 
-    /// The key references known for `pro_tx_hash` (wire order): the DML
-    /// summary (voting / operator / platform node) merged with the owning
-    /// wallet's record (owner / payout) when it is one of a loaded wallet's
-    /// masternodes, and with the tracked-registry snapshot (owner / payout
-    /// from Platform, registration keys) when it is tracked. `None` when
-    /// nobody knows it. Blocking.
+    /// Merged key references for `pro_tx_hash` (wire order) from DML, wallets, and tracked rows.
     pub fn masternode_key_reference_blocking(
         &self,
         pro_tx_hash: &[u8; 32],
