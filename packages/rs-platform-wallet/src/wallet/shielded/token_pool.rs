@@ -47,9 +47,8 @@ pub struct ShieldedTokenPoolBalance {
     pub watch: ShieldedTokenPoolWatch,
     /// The Orchard account the notes belong to.
     pub account_index: u32,
-    /// The value of the account's notes whose nullifiers the scan has not
-    /// seen and that no spend in flight holds, in the token's smallest unit:
-    /// what a token pool spend can use now.
+    /// The value of the account's notes whose nullifiers the scan has not seen and that no spend in
+    /// flight holds, in the token's smallest unit: what a token pool spend can use now.
     pub balance: u64,
     /// How many notes make up [`Self::balance`].
     pub unspent_note_count: u32,
@@ -60,14 +59,12 @@ pub struct ShieldedTokenPoolBalance {
     /// How many of the pool's notes, from the first without a gap, were
     /// checked for this account; `None` before the first scan reached it.
     pub scanned_note_count: Option<u64>,
-    /// The highest note count a page of the pool's scans has proved, `None`
-    /// before any. A page answered by a lagging node never lowers it, and it
-    /// does not mean a scan covered it: `scanned_note_count` is what was
-    /// checked for this account.
+    /// The highest note count a page of the pool's scans has proved, `None` before any. A page
+    /// answered by a lagging node never lowers it, and it does not mean a scan covered it:
+    /// `scanned_note_count` is what was checked for this account.
     pub pool_note_count: Option<u64>,
-    /// The highest height a page of the pool's scans was proven at, `None`
-    /// before any. It does not by itself certify that a scan reached the
-    /// pool's end.
+    /// The highest height a page of the pool's scans was proven at, `None` before any. It does not
+    /// by itself certify that a scan reached the pool's end.
     pub scanned_height: Option<u64>,
     /// Why the last scan of the pool stopped early, if it did. Cleared by the
     /// next chunk read.
@@ -500,9 +497,8 @@ pub(crate) fn notes(
     notes_where(conn, id, token_id, "")
 }
 
-/// The notes `id` holds in `token_id`'s pool that a spend can take: unspent
-/// and held by no spend in flight, by position. Filtered in the query, so a
-/// long history of spent notes is never read.
+/// The notes `id` holds in `token_id`'s pool that a spend can take: unspent and held by no spend in
+/// flight, by position. Filtered in the query, so a long history of spent notes is never read.
 fn spendable_notes(
     conn: &Connection,
     id: SubwalletId,
@@ -706,12 +702,10 @@ pub(super) fn balances(
     Ok(out)
 }
 
-/// The markers of the token note reservations this process holds now: a
-/// reservation marker from [`reserve_token_notes`] until the spend's activity
-/// id replaces it, then that id until the spend has settled. Read with the
-/// reservations under the connection's lock, so the sweep
-/// ([`release_orphaned_reservations`]) never releases a spend still being
-/// built or settled.
+/// The markers of the token note reservations this process holds now: a reservation marker from
+/// [`reserve_token_notes`] until the spend's activity id replaces it, then that id until the spend
+/// has settled. Read with the reservations under the connection's lock, so the sweep
+/// ([`release_orphaned_reservations`]) never releases a spend still being built or settled.
 static IN_FLIGHT: std::sync::Mutex<BTreeSet<[u8; 32]>> = std::sync::Mutex::new(BTreeSet::new());
 
 fn in_flight() -> std::sync::MutexGuard<'static, BTreeSet<[u8; 32]>> {
@@ -727,10 +721,9 @@ pub(crate) struct TokenNoteReservation {
 }
 
 impl TokenNoteReservation {
-    /// Hold the notes under `activity_id`, the id of the spend's saved
-    /// record, from now on, noting whether the spend was signed at a protocol
-    /// version that binds its token bundle to its fee bundle (`signed_bound`):
-    /// one that does not can land with another fee bundle, so its fee side
+    /// Hold the notes under `activity_id`, the id of the spend's saved record, from now on, noting
+    /// whether the spend was signed at a protocol version that binds its token bundle to its fee
+    /// bundle (`signed_bound`): one that does not can land with another fee bundle, so its fee side
     /// alone never settles it.
     pub(crate) fn rekey<S: TokenPoolConnection>(
         &mut self,
@@ -889,16 +882,14 @@ pub(crate) struct OrphanedReservation {
     /// The marker it holds them under: the spend's activity id once moved to
     /// its saved record.
     pub marker: [u8; 32],
-    /// Whether the spend's saved record was dropped because the credit pool
-    /// pruned its fee bundle's anchor ([`mark_fee_anchor_pruned`]), so the
-    /// spend may have been sent.
+    /// Whether the spend's saved record was dropped because the credit pool pruned its fee bundle's
+    /// anchor ([`mark_fee_anchor_pruned`]), so the spend may have been sent.
     pub fee_anchor_pruned: bool,
     /// Whether the spend's record was ever saved: set in the transaction
     /// that saves it, so a hold without it belongs to a spend never sent.
     pub record_saved: bool,
-    /// Whether the spend was signed at a protocol version that binds its
-    /// token bundle to its fee bundle, so it cannot land without that fee
-    /// bundle.
+    /// Whether the spend was signed at a protocol version that binds its token bundle to its fee
+    /// bundle, so it cannot land without that fee bundle.
     pub signed_bound: bool,
     /// Whether any note it holds is spent, as the token pool's scan, which
     /// reached the credit scan's height, has seen.
@@ -930,18 +921,15 @@ pub(crate) fn raise_sweep_height(conn: &Connection, credit_height: u64) -> Walle
     })
 }
 
-/// The reservations of `owners` in the pools of `scanned` (the pools this
-/// pass scanned to their end) that neither a spend in flight here nor a saved
-/// record in `live_records` holds, whether or not the scan has seen their
-/// notes spent: their spend is not being built or settled in this process
-/// and has no record left, so its fee bundle can no longer land or it never
-/// left the wallet. Only a pool whose scan reached `scanned_from` counts, the
-/// height [`raise_sweep_height`] returns: a credit pool scan that dropped a
-/// landed spend's record read up to at most that height, so a token pool
-/// scan answered from below it may not show that spend's token notes spent
-/// yet. Only the reservations of `owners`, the
-/// accounts whose saved records `live_records` holds, are judged: an account
-/// not registered now has records nobody read.
+/// The reservations of `owners` in the pools of `scanned` (the pools this pass scanned to their
+/// end) that neither a spend in flight here nor a saved record in `live_records` holds, whether or
+/// not the scan has seen their notes spent: their spend is not being built or settled in this
+/// process and has no record left, so its fee bundle can no longer land or it never left the
+/// wallet. Only a pool whose scan reached `scanned_from` counts, the height [`raise_sweep_height`]
+/// returns: a credit pool scan that dropped a landed spend's record read up to at most that height,
+/// so a token pool scan answered from below it may not show that spend's token notes spent yet.
+/// Only the reservations of `owners`, the accounts whose saved records `live_records` holds, are
+/// judged: an account not registered now has records nobody read.
 pub(crate) fn orphaned_reservations(
     conn: &Connection,
     owners: &BTreeSet<SubwalletId>,
@@ -1021,12 +1009,10 @@ pub(crate) fn orphaned_reservations(
     Ok(orphaned)
 }
 
-/// Note that the credit pool pruned the anchor of the fee bundle of `id`'s
-/// spend saved as `activity_id`, before its saved record is dropped for it:
-/// a spend signed at a binding version can then never execute, even if a
-/// note it holds was spent by another spend, which tells the sweep it failed
-/// ([`orphaned_reservations`]). Changes nothing for a spend holding no token
-/// notes.
+/// Note that the credit pool pruned the anchor of the fee bundle of `id`'s spend saved as
+/// `activity_id`, before its saved record is dropped for it: a spend signed at a binding version
+/// can then never execute, even if a note it holds was spent by another spend, which tells the
+/// sweep it failed ([`orphaned_reservations`]). Changes nothing for a spend holding no token notes.
 pub(crate) fn mark_fee_anchor_pruned(
     conn: &Connection,
     id: SubwalletId,
@@ -1173,9 +1159,8 @@ pub(crate) fn insert_note_for_test(
     Ok(())
 }
 
-/// The accounts that scan one pool and the viewing keys they decrypt with,
-/// each with its watermark row there as this scan last read or wrote it
-/// (`None`: no row).
+/// The accounts that scan one pool and the viewing keys they decrypt with, each with its watermark
+/// row there as this scan last read or wrote it (`None`: no row).
 struct PoolScanner<'a> {
     token_id: Identifier,
     accounts: Vec<(SubwalletId, &'a AccountViewingKeys, Option<u64>)>,
@@ -1392,10 +1377,9 @@ where
     }
 }
 
-/// Scan every watched pool for the registered `accounts` of the wallets that
-/// watch it. A pool whose scan fails keeps its error for the balances to
-/// show, and the others are still scanned. The store lock is taken once per
-/// chunk, never across a network read.
+/// Scan every watched pool for the registered `accounts` of the wallets that watch it. A pool whose
+/// scan fails keeps its error for the balances to show, and the others are still scanned. The store
+/// lock is taken once per chunk, never across a network read.
 pub(crate) async fn sync_token_pools<F, S>(
     source: &F,
     store: &RwLock<S>,

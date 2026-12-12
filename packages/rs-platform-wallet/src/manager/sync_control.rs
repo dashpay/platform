@@ -142,10 +142,9 @@ impl SyncControl {
     }
 }
 
-/// RAII holder for a coordinator's `is_syncing` slot: clears the flag on
-/// drop, **including panic unwind out of a pass body**. Every pass must
-/// hold one of these instead of storing `false` manually — a panicking
-/// pass that leaves `is_syncing` latched would wedge `quiesce()`'s drain
+/// RAII holder for a coordinator's `is_syncing` slot: clears the flag on drop, **including panic
+/// unwind out of a pass body**. Every pass must hold one of these instead of storing `false`
+/// manually — a panicking pass that leaves `is_syncing` latched would wedge `quiesce()`'s drain
 /// until its budget lapses on every subsequent teardown.
 pub(super) struct SyncSlotGuard<'a>(pub(super) &'a AtomicBool);
 
@@ -246,22 +245,27 @@ pub(super) async fn drain_pass<'a>(
 
 macro_rules! sync_api {
     ($($arg:expr),*) => {
+        /// Set the delay between passes, clamped to at least one second. Takes effect at the next sleep.
         pub fn set_interval(&self, interval: Duration) {
             self.control.set_interval(interval);
         }
 
+        /// Current polling interval.
         pub fn interval(&self) -> Duration {
             self.control.interval()
         }
 
+        /// Whether the periodic worker is running.
         pub fn is_running(&self) -> bool {
             self.control.is_running()
         }
 
+        /// Whether a periodic or manual pass holds the sync slot.
         pub fn is_syncing(&self) -> bool {
             self.control.is_syncing()
         }
 
+        /// Unix seconds of the last completed pass, or `None` before the first completion.
         pub fn last_sync_unix_seconds(&self) -> Option<u64> {
             self.control.last_sync()
         }
@@ -275,6 +279,10 @@ macro_rules! sync_api {
             });
         }
 
+        /// Stop the worker and wait for the active pass, including persistence callbacks.
+        /// A timeout returns `false`: do not tear down host state, even if the loop has stopped.
+        /// Once the old pass finishes, a later start or manual pass can resume syncing.
+        /// This is a drain, not a permanent shutdown or a guard against subsequent callers.
         #[must_use = "a false return means the pass did NOT drain; the caller must fail closed"]
         pub async fn quiesce(&self) -> bool {
             self.quiesce_within(COORDINATOR_DRAIN_BUDGET).await

@@ -140,10 +140,7 @@ async fn plan_withdrawal_sizes_inputs_from_chain_not_doubled_cache() {
     let wallet = platform_address_wallet_in(sdk, wallet_manager, wallet_id);
 
     let pv = PlatformVersion::latest();
-    let plan = wallet
-        .plan_withdrawal(ACCOUNT, 1, pv)
-        .await
-        .expect("plan must succeed against the on-chain balances");
+    let plan = wallet.plan_withdrawal(ACCOUNT, 1, pv).await.unwrap();
 
     assert_eq!(
         plan.inputs.get(&platform_addr(recipient_byte)).copied(),
@@ -233,15 +230,12 @@ async fn plan_withdrawal_finds_candidates_from_balance_map_when_pool_empty() {
     let wallet = platform_address_wallet_in(sdk, wallet_manager, wallet_id);
 
     let pv = PlatformVersion::latest();
-    let plan = wallet
-        .plan_withdrawal(ACCOUNT, 1, pv)
-        .await
-        .expect("plan must succeed from the hydrated balance map even with an empty pool");
+    let plan = wallet.plan_withdrawal(ACCOUNT, 1, pv).await.unwrap();
 
     let planned = plan
         .inputs
         .get(&platform_addr(funded_byte))
         .copied()
-        .expect("the balance-map-only address must be selected as an input");
+        .unwrap();
     assert_eq!(planned, funded_balance - plan.estimated_fee);
 }

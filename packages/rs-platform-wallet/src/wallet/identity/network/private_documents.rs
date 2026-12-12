@@ -44,9 +44,8 @@ pub struct PrivateDocumentKeyPaths {
 }
 
 impl PrivateDocumentKeyPaths {
-    /// The scan keys these paths derive to, `derive` deriving the secret key at
-    /// a path: for a provider implementation to build inside the signer and
-    /// drop there.
+    /// The scan keys these paths derive to, `derive` deriving the secret key at a path: for a
+    /// provider implementation to build inside the signer and drop there.
     pub fn scan_keys<E>(
         &self,
         derive: impl FnMut(&DerivationPath) -> Result<SecretKey, E>,
@@ -189,17 +188,15 @@ pub struct OpenedPrivateDocument {
     pub claimed_sender: Option<(Identifier, KeyID)>,
     /// The entry's commitment: two entries with the same one are copies.
     pub commitment: [u8; 32],
-    /// The properties its payload holds, decoded and checked against the
-    /// type's schema, or why they are refused. The contract is fetched once a
-    /// read, before its first page: a refusal of an entry appended after that
-    /// fetch may come from a newer version of the type, which a later read
-    /// from the store's start reads under the newer contract.
+    /// The properties its payload holds, decoded and checked against the type's schema, or why they
+    /// are refused. The contract is fetched once a read, before its first page: a refusal of an
+    /// entry appended after that fetch may come from a newer version of the type, which a later
+    /// read from the store's start reads under the newer contract.
     pub properties: Result<BTreeMap<String, Value>, String>,
 }
 
-/// Where reading a private document type's store goes on from: the caller
-/// keeps it between reads ([`IdentityWallet::read_private_document_entries`])
-/// and hands it back as it got it.
+/// Where reading a private document type's store goes on from: the caller keeps it between reads
+/// ([`IdentityWallet::read_private_document_entries`]) and hands it back as it got it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrivateDocumentCursor {
     /// The position the next read starts at.
@@ -210,9 +207,8 @@ pub struct PrivateDocumentCursor {
     /// The fingerprint of the keys those reads scanned with
     /// ([`PrivateDocumentKeyPaths::fingerprint`]).
     pub key_set: [u8; 32],
-    /// The store those reads read, on its network
-    /// ([`private_document_store_fingerprint`]): a cursor is refused by a
-    /// read of another store, whose position and size it does not describe.
+    /// The store those reads read, on its network ([`private_document_store_fingerprint`]): a
+    /// cursor is refused by a read of another store, whose position and size it does not describe.
     pub store: [u8; 32],
 }
 
@@ -246,18 +242,16 @@ pub struct PrivateDocumentRead {
     pub entries: Vec<OpenedPrivateDocument>,
     /// Entries that decrypted under one of the wallet's keys but are refused.
     pub rejected: Vec<RejectedPrivateDocumentEntry>,
-    /// Keys of the wallet's identities an entry could be sealed to that the
-    /// wallet does not derive at their identity key slot, such as a DashPay
-    /// Connect application key: the read did not scan with them, so no entry
-    /// sealed to them is in it, whether or not the read is complete.
+    /// Keys of the wallet's identities an entry could be sealed to that the wallet does not derive
+    /// at their identity key slot, such as a DashPay Connect application key: the read did not scan
+    /// with them, so no entry sealed to them is in it, whether or not the read is complete.
     pub unscanned_keys: Vec<(Identifier, KeyID)>,
     /// The store pages read.
     pub pages_read: usize,
     /// Where to read on from: hand it to the next read.
     pub cursor: PrivateDocumentCursor,
-    /// The wallet's keys changed since the cursor the read was given, so it
-    /// read from the store's start: its entries replace those of the earlier
-    /// reads rather than follow them.
+    /// The wallet's keys changed since the cursor the read was given, so it read from the store's
+    /// start: its entries replace those of the earlier reads rather than follow them.
     pub restarted: bool,
     /// Whether the read reached the store's last entry, as large a store as
     /// any page proved, with every key but [`Self::unscanned_keys`].
@@ -435,17 +429,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(Some(fetched))
     }
 
-    /// Read the store of the private document type `document_type_name` of
-    /// `data_contract_id` for the wallet's identities, at most `max_pages`
-    /// proved pages from `from` (the store's start when `None`): the entries
-    /// sealed to them, opened, and the entries they sealed, recovered from the
-    /// store alone, each with its payload read against the type's schema.
+    /// Read the store of the private document type `document_type_name` of `data_contract_id` for
+    /// the wallet's identities, at most `max_pages` proved pages from `from` (the store's start
+    /// when `None`): the entries sealed to them, opened, and the entries they sealed, recovered
+    /// from the store alone, each with its payload read against the type's schema.
     ///
-    /// Every read that reads a page fetches the contract once, before the
-    /// first page, and reads every payload under the newer of it and the one
-    /// held: the type may have gained properties since. It is fetched on every
-    /// such read, whatever the pages hold for the wallet, so the requests a
-    /// node sees do not show whether an entry opened.
+    /// Every read that reads a page fetches the contract once, before the first page, and reads
+    /// every payload under the newer of it and the one held: the type may have gained properties
+    /// since. It is fetched on every such read, whatever the pages hold for the wallet, so the
+    /// requests a node sees do not show whether an entry opened.
     pub async fn read_private_document_entries<C>(
         &self,
         crypto: &C,

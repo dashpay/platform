@@ -23,25 +23,21 @@ use dash_sdk::query_types::AddressInfo;
 /// [`PlatformAddressWallet::plan_withdrawal`] without any signing, broadcast,
 /// or Core-address consumption.
 ///
-/// A `WithdrawalPlan` is the single source of truth for *can this account
-/// withdraw, and for how much*: it carries the dust-filtered, fee-reserved
-/// input map and matching fee strategy that the real `withdraw(...)` path
-/// signs and submits, alongside the two figures a UI preflight needs
-/// (`net_withdrawable`, `estimated_fee`). Building the plan and executing it
-/// from the **same** function guarantees the preflight gate and the spend
-/// path can never drift — there is no second, parallel fee/min computation to
-/// fall out of sync with the protocol version.
+/// A `WithdrawalPlan` is the single source of truth for *can this account withdraw, and for how
+/// much*: it carries the dust-filtered, fee-reserved input map and matching fee strategy that the
+/// real `withdraw(...)` path signs and submits, alongside the two figures a UI preflight needs
+/// (`net_withdrawable`, `estimated_fee`). Building the plan and executing it from the **same**
+/// function guarantees the preflight gate and the spend path can never drift — there is no second,
+/// parallel fee/min computation to fall out of sync with the protocol version.
 ///
-/// Every per-input amount in [`inputs`](Self::inputs) is sized from the
-/// address's **authoritative on-chain balance** — the value
-/// [`plan_withdrawal`](PlatformAddressWallet::plan_withdrawal) fetches with
-/// `AddressInfo::fetch_many`, which is the SAME balance the spend path
-/// re-fetches and hard-checks in `fetch_inputs_with_nonce` before signing.
-/// The plan is therefore never built from the wallet's cached
-/// `address_credit_balance` (which a stale or racing sync could double or lag
-/// behind chain), so a preflight can never approve — nor the AUTO spend
-/// select — an input amount that exceeds what the address actually holds,
-/// which would otherwise fail with `AddressNotEnoughFundsError`.
+/// Every per-input amount in [`inputs`](Self::inputs) is sized from the address's **authoritative
+/// on-chain balance** — the value [`plan_withdrawal`](PlatformAddressWallet::plan_withdrawal)
+/// fetches with `AddressInfo::fetch_many`, which is the SAME balance the spend path re-fetches and
+/// hard-checks in `fetch_inputs_with_nonce` before signing. The plan is therefore never built from
+/// the wallet's cached `address_credit_balance` (which a stale or racing sync could double or lag
+/// behind chain), so a preflight can never approve — nor the AUTO spend select — an input amount
+/// that exceeds what the address actually holds, which would otherwise fail with
+/// `AddressNotEnoughFundsError`.
 #[derive(Debug, Clone)]
 pub struct WithdrawalPlan {
     /// The adjusted **withdraw-amount** map: each chosen input address mapped
@@ -51,11 +47,9 @@ pub struct WithdrawalPlan {
     /// The fee strategy targeting the fee-source (largest-balance) input by
     /// its BTreeMap index.
     pub fee_strategy: AddressFundsFeeStrategy,
-    /// The net credits that will actually be withdrawn:
-    /// `Σ inputs − estimated_fee`. This is the figure a UI should show as
-    /// "amount to withdraw" and the figure that must clear the protocol's
-    /// minimum withdrawal at the chosen Core fee rate (see
-    /// `min_withdrawal_amount_for`).
+    /// The net credits that will actually be withdrawn: `Σ inputs − estimated_fee`. This is the
+    /// figure a UI should show as "amount to withdraw" and the figure that must clear the
+    /// protocol's minimum withdrawal at the chosen Core fee rate (see `min_withdrawal_amount_for`).
     pub net_withdrawable: Credits,
     /// The estimated address-credit-withdrawal transition fee reserved on the
     /// fee-source input, sized from the selected input count (no change
@@ -66,11 +60,10 @@ pub struct WithdrawalPlan {
 impl PlatformAddressWallet {
     /// Withdraw platform credits to a Core L1 address.
     ///
-    /// If `platform_version` is `None`, the wallet's SDK version
-    /// (`self.sdk.version()`) is used for fee estimation and every
-    /// version-keyed limit during auto-selection — the same source the UI
-    /// preflight reads, so the gate and the spend path never diverge on a
-    /// non-latest-pinned SDK. An explicit `Some(v)` is honored as given.
+    /// If `platform_version` is `None`, the wallet's SDK version (`self.sdk.version()`) is used for
+    /// fee estimation and every version-keyed limit during auto-selection — the same source the UI
+    /// preflight reads, so the gate and the spend path never diverge on a non-latest-pinned SDK. An
+    /// explicit `Some(v)` is honored as given.
     #[allow(clippy::too_many_arguments)]
     pub async fn withdraw<S: Signer<PlatformAddress> + Send + Sync>(
         &self,

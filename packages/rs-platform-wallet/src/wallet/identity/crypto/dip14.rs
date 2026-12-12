@@ -22,13 +22,11 @@ pub struct ContactXpubData {
 impl ContactXpubData {
     /// Assemble the DIP-15 compact extended-public-key plaintext (69 bytes).
     ///
-    /// This is the plaintext that must be encrypted into `encryptedPublicKey`
-    /// per DIP-15 — **not** [`ExtendedPubKey::encode()`], which for the DashPay
-    /// receiving path emits the 107-byte DIP-14 serialization (extra
-    /// version/depth/child-number metadata) and encrypts to 128 bytes, failing
-    /// the contract's `maxItems: 96`. Both reference clients (iOS
-    /// dash-shared-core, Android dashj `serializeContactPub`) emit exactly this
-    /// 69-byte form.
+    /// This is the plaintext that must be encrypted into `encryptedPublicKey` per DIP-15 — **not**
+    /// [`ExtendedPubKey::encode()`], which for the DashPay receiving path emits the 107-byte DIP-14
+    /// serialization (extra version/depth/child-number metadata) and encrypts to 128 bytes, failing
+    /// the contract's `maxItems: 96`. Both reference clients (iOS dash-shared-core, Android dashj
+    /// `serializeContactPub`) emit exactly this 69-byte form.
     pub fn compact_xpub(&self) -> [u8; platform_encryption::COMPACT_XPUB_LEN] {
         self.compact.to_bytes()
     }
@@ -38,9 +36,8 @@ impl ContactXpubData {
 ///
 /// Path: `m/9'/coin'/15'/account'/(sender_id)/(recipient_id)`
 ///
-/// The first four segments use standard BIP32 hardened derivation.
-/// The last two segments use DIP-14 256-bit non-hardened derivation,
-/// where the child index is the 32-byte identity identifier.
+/// The first four segments use standard BIP32 hardened derivation. The last two segments use DIP-14
+/// 256-bit non-hardened derivation, where the child index is the 32-byte identity identifier.
 ///
 /// This leverages [`key_wallet`]'s built-in support for
 /// [`ChildNumber::Normal256`] in its `derive_priv` / `ckd_priv` methods.
@@ -94,13 +91,12 @@ pub fn derive_contact_xpub(
 
 /// Reconstruct a contact's [`ExtendedPubKey`] from the DIP-15 compact form.
 ///
-/// The wire format (`encryptedPublicKey`) carries only
-/// `parent_fingerprint ‖ chain_code ‖ public_key` — it deliberately omits the
-/// BIP32/DIP-14 version/depth/child-number metadata. To rebuild an
-/// `ExtendedPubKey` we synthesize that metadata from the known derivation-path
-/// context: both parties know this key sits at the leaf of the friendship path
-/// `m/9'/coin'/15'/0'/<sender256>/<recipient256>`, i.e. **depth 6** with a
-/// non-hardened 256-bit child.
+/// The wire format (`encryptedPublicKey`) carries only `parent_fingerprint ‖ chain_code ‖
+/// public_key` — it deliberately omits the BIP32/DIP-14 version/depth/child-number metadata. To
+/// rebuild an `ExtendedPubKey` we synthesize that metadata from the known derivation-path context:
+/// both parties know this key sits at the leaf of the friendship path
+/// `m/9'/coin'/15'/0'/<sender256>/<recipient256>`, i.e. **depth 6** with a non-hardened 256-bit
+/// child.
 ///
 /// **Correctness:** only `chain_code` + `public_key` feed non-hardened
 /// `ckd_pub` ([`derive_contact_payment_address`]), so the synthesized
@@ -143,9 +139,8 @@ pub use platform_encryption::{calculate_account_reference, unmask_account_refere
 
 /// Derive a payment receiving address for a contact at a given index.
 ///
-/// This performs standard BIP32 non-hardened derivation from the contact xpub:
-/// `contact_xpub / index` and converts the resulting public key to a P2PKH
-/// address.
+/// This performs standard BIP32 non-hardened derivation from the contact xpub: `contact_xpub /
+/// index` and converts the resulting public key to a P2PKH address.
 ///
 /// # Arguments
 ///
@@ -187,11 +182,10 @@ pub fn derive_contact_payment_addresses(
 
 /// Default gap limit for contact payment addresses as recommended by DIP-15.
 ///
-/// The wallet does not use this value for contact pools. key-wallet builds
-/// the `DashpayReceivingFunds` and `DashpayExternalAccount` address pools
-/// with a gap of 20, a deliberate, more conservative choice. Do not shrink
-/// those pools to 10 to match the DIP: that narrows the scan window for
-/// payments past a run of unused addresses.
+/// The wallet does not use this value for contact pools. key-wallet builds the
+/// `DashpayReceivingFunds` and `DashpayExternalAccount` address pools with a gap of 20, a
+/// deliberate, more conservative choice. Do not shrink those pools to 10 to match the DIP: that
+/// narrows the scan window for payments past a run of unused addresses.
 pub const DEFAULT_CONTACT_GAP_LIMIT: u32 = 10;
 
 #[cfg(test)]

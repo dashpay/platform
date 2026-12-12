@@ -335,7 +335,7 @@ async fn should_hold_a_wallets_removal_until_a_transfer_held_at_the_store_return
     admitted(&coordinator, "transfer").await;
     let keys = tokio::time::timeout(REACHED, wallet.shielded().keys.write())
         .await
-        .expect("the transfer released the key slot");
+        .unwrap();
     drop(keys);
     let removal = {
         let manager = Arc::clone(&manager);
@@ -428,7 +428,7 @@ async fn should_refuse_a_queued_shield_class_spend_whose_wallet_was_removed_mean
         assert!(!queued.is_finished(), "{spend:?}: waits its turn");
         tokio::time::timeout(REACHED, manager.remove_wallet(&wallet_id))
             .await
-            .expect("the removal does not wait for the queued spend")
+            .unwrap()
             .unwrap();
 
         drop(in_flight);
@@ -529,7 +529,7 @@ async fn should_run_every_shield_class_spend_that_waited_for_another() {
     drop(in_flight);
     let returned = tokio::time::timeout(REACHED, futures::future::join_all(queued))
         .await
-        .expect("every queued spend takes its turn");
+        .unwrap();
     for (index, returned) in returned.into_iter().enumerate() {
         assert!(
             !matches!(
@@ -561,7 +561,7 @@ async fn should_refuse_a_clear_while_a_credit_pool_spend_runs() {
     admitted(&coordinator, "transfer").await;
     let refused = tokio::time::timeout(REACHED, coordinator.clear())
         .await
-        .expect("a Clear does not wait for the spend");
+        .unwrap();
     assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress)
@@ -571,16 +571,13 @@ async fn should_refuse_a_clear_while_a_credit_pool_spend_runs() {
     drop(store);
     let returned = tokio::time::timeout(REACHED, transfer)
         .await
-        .expect("the refused Clear does not hold the spend up")
+        .unwrap()
         .unwrap();
     assert!(
         !matches!(returned, Err(PlatformWalletError::ShieldedNotBound)),
         "the refused Clear changed nothing: {returned:?}"
     );
-    coordinator
-        .clear()
-        .await
-        .expect("a Clear goes through once the spend has returned");
+    coordinator.clear().await.unwrap();
 }
 
 #[tokio::test]
@@ -597,17 +594,14 @@ async fn should_tell_a_spend_queued_after_a_clear_that_the_wallet_is_not_bound()
         &coordinator,
     ));
     assert!(futures::poll!(waiting.as_mut()).is_pending());
-    coordinator
-        .clear()
-        .await
-        .expect("a Clear is not refused for a spend that has not started");
+    coordinator.clear().await.unwrap();
 
     let late = tokio::time::timeout(
         REACHED,
         spend_from_credit_pool(CreditPoolSpend::IdentityTopUp, &wallet, &coordinator),
     )
     .await
-    .expect("a spend queued after the Clear does not wait for its turn");
+    .unwrap();
     assert_matches!(late, Err(PlatformWalletError::ShieldedNotBound));
 
     drop(in_flight);

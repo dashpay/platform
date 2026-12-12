@@ -18,9 +18,8 @@ pub(crate) fn provider_hash_to_20(bytes: &[u8]) -> [u8; 20] {
     out
 }
 
-/// Render a ProUpServTx service address as `"ip:port"`, collapsing an
-/// IPv4-mapped IPv6 address to V4 so a normal masternode renders as
-/// `"1.2.3.4:port"`.
+/// Render a ProUpServTx service address as `"ip:port"`, collapsing an IPv4-mapped IPv6 address to
+/// V4 so a normal masternode renders as `"1.2.3.4:port"`.
 pub fn provider_ip_port(address: std::net::SocketAddr) -> String {
     std::net::SocketAddr::new(address.ip().to_canonical(), address.port()).to_string()
 }
@@ -87,12 +86,11 @@ pub struct ProviderPayloadFields {
     pub voting_key_hash: Option<[u8; 20]>,
 }
 
-/// Extract provider-registration (ProRegTx) / provider-update-service
-/// (ProUpServTx) payload fields from a transaction for display. Returns
-/// all-`None` for any other transaction. Pure; the only allocation is
-/// the returned service-address `String`. A version-3 payload's service
-/// address is the primary routable IPv4/IPv6 entry of its extended address
-/// map, `None` when it advertises none.
+/// Extract provider-registration (ProRegTx) / provider-update-service (ProUpServTx) payload fields
+/// from a transaction for display. Returns all-`None` for any other transaction. Pure; the only
+/// allocation is the returned service-address `String`. A version-3 payload's service address is
+/// the primary routable IPv4/IPv6 entry of its extended address map, `None` when it advertises
+/// none.
 pub fn provider_payload_fields(tx: &dashcore::Transaction) -> ProviderPayloadFields {
     use dashcore::transaction::TransactionPayload;
 
@@ -167,9 +165,8 @@ impl MasternodeStatus {
     }
 }
 
-/// One masternode as the wallet layer knows it: the aggregate of a
-/// wallet's provider special transactions grouped by proTxHash
-/// (`source == Wallet`).
+/// One masternode as the wallet layer knows it: the aggregate of a wallet's provider special
+/// transactions grouped by proTxHash (`source == Wallet`).
 #[derive(Default, Debug, Clone)]
 pub struct MasternodeRecord {
     /// proTxHash (32 wire bytes). For a ProRegTx this is its own txid;
@@ -204,9 +201,8 @@ pub struct MasternodeRecord {
     /// latest ProRegTx / ProUpServ.
     pub platform_node_id: Option<[u8; 20]>,
     pub(crate) platform_node_height: u32,
-    /// Payout script (raw bytes) — follows the latest ProRegTx / ProUpReg
-    /// (owner payout); `None` while the latest one names no single payout
-    /// script (see `owner_payout_script`).
+    /// Payout script (raw bytes) — follows the latest ProRegTx / ProUpReg (owner payout); `None`
+    /// while the latest one names no single payout script (see `owner_payout_script`).
     pub payout_script: Option<Vec<u8>>,
     pub(crate) payout_height: u32,
     /// Collateral outpoint (`txid` wire bytes, `vout`) from the ProRegTx.
@@ -217,36 +213,30 @@ pub struct MasternodeRecord {
     pub revocation_reason: u16,
     /// Count of provider txs seen for this proTxHash.
     pub tx_count: u32,
-    /// 1-based index WITHIN this masternode's type, in registration order —
-    /// evonodes and regular masternodes each get their own sequence
-    /// ("Evonode 1, 2, …" / "Masternode 1, 2, …").
+    /// 1-based index WITHIN this masternode's type, in registration order — evonodes and regular
+    /// masternodes each get their own sequence ("Evonode 1, 2, …" / "Masternode 1, 2, …").
     pub type_index: u32,
     /// Status against the current DML (authoritative).
     pub status: MasternodeStatus,
     /// Where this record came from — see [`MasternodeSource`].
     pub source: MasternodeSource,
-    /// Stable cross-type position in the caller's sorted record list
-    /// (the "Masternode N" ordering key); assigned by the lister, 0 from
-    /// [`aggregate_masternodes`] alone.
+    /// Stable cross-type position in the caller's sorted record list (the "Masternode N" ordering
+    /// key); assigned by the lister, 0 from [`aggregate_masternodes`] alone.
     pub order_index: u32,
-    /// Derive-and-compare ownership of the operator BLS key: the wallet's
-    /// `ProviderOperatorKeys` index whose public key (modern or legacy
-    /// serialization) equals `operator_public_key`.
+    /// Derive-and-compare ownership of the operator BLS key: the wallet's `ProviderOperatorKeys`
+    /// index whose public key (modern or legacy serialization) equals `operator_public_key`.
     pub operator_key_index: Option<u32>,
-    /// Derive-and-compare ownership of the platform node key: the wallet's
-    /// `ProviderPlatformKeys` index whose Tenderdash node id equals
-    /// `platform_node_id`.
+    /// Derive-and-compare ownership of the platform node key: the wallet's `ProviderPlatformKeys`
+    /// index whose Tenderdash node id equals `platform_node_id`.
     pub platform_key_index: Option<u32>,
     /// Host-facing display label. Only tracked records carry one; wallet
     /// aggregation always leaves it `None`.
     pub label: Option<String>,
-    /// Whether the platform-node ownership check was actually *possible*:
-    /// `true` when the wallet's derived platform-node index had entries to
-    /// compare against, `false` when it was empty / unavailable (no platform
-    /// pool, or a seedless restore before the persisted key batch rehydrated
-    /// it). Lets a persister distinguish a definitive
-    /// `platform_key_index == None` (checked, not ours) from "couldn't check
-    /// yet", so it never clobbers stale ownership.
+    /// Whether the platform-node ownership check was actually *possible*: `true` when the wallet's
+    /// derived platform-node index had entries to compare against, `false` when it was empty /
+    /// unavailable (no platform pool, or a seedless restore before the persisted key batch
+    /// rehydrated it). Lets a persister distinguish a definitive `platform_key_index == None`
+    /// (checked, not ours) from "couldn't check yet", so it never clobbers stale ownership.
     pub platform_ownership_checked: bool,
 }
 
@@ -272,11 +262,10 @@ impl MasternodeSource {
     }
 }
 
-/// Aggregate a wallet's provider special transactions into masternode
-/// entities, grouped by proTxHash. Each input is `(core_height, tx)`;
-/// height drives latest-wins for the mutable fields (service address,
-/// voting key), so callers may feed records in any order. Non-provider
-/// txs are ignored.
+/// Aggregate a wallet's provider special transactions into masternode entities, grouped by
+/// proTxHash. Each input is `(core_height, tx)`; height drives latest-wins for the mutable fields
+/// (service address, voting key), so callers may feed records in any order. Non-provider txs are
+/// ignored.
 pub fn aggregate_masternodes<'a, F>(
     txs: impl Iterator<Item = (u32, u32, &'a dashcore::Transaction)>,
     list_lookup: F,

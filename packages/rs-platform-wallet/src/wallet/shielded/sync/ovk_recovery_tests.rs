@@ -98,8 +98,7 @@ fn sent_note_round_trips_through_ovk_recovery() {
     );
 
     let (note, recovered_recipient, recovered_memo) =
-        try_recover_outgoing_note(&sender.outgoing_viewing_key, &wire)
-            .expect("the wallet's own OVK must recover the note it sent");
+        try_recover_outgoing_note(&sender.outgoing_viewing_key, &wire).unwrap();
     assert_eq!(note.value().inner(), value);
     assert_eq!(
         recovered_recipient.to_raw_address_bytes(),

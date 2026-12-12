@@ -11,9 +11,8 @@ use std::collections::BTreeMap;
 pub struct ShieldedSubwalletStartState {
     /// All known notes for this subwallet, including spent ones.
     pub notes: Vec<ShieldedNote>,
-    /// Outgoing (sent) notes recovered via OVK on prior scans, so the
-    /// in-memory store's send history survives a cold start without
-    /// re-recovering every note.
+    /// Outgoing (sent) notes recovered via OVK on prior scans, so the in-memory store's send
+    /// history survives a cold start without re-recovering every note.
     pub outgoing_notes: Vec<ShieldedOutgoingNote>,
     /// Derived activity-log entries persisted on prior sessions (live
     /// recordings + scan derivations).
@@ -29,9 +28,8 @@ pub struct ShieldedSubwalletStartState {
 #[derive(Debug, Default)]
 pub struct ShieldedSyncStartState {
     pub per_subwallet: BTreeMap<SubwalletId, ShieldedSubwalletStartState>,
-    /// Persisted per-subwallet Orchard viewing keys, as the raw
-    /// 96-byte FVK encoding (`Vec<u8>` for symmetry with the
-    /// changeset field).
+    /// Persisted per-subwallet Orchard viewing keys, as the raw 96-byte FVK encoding (`Vec<u8>` for
+    /// symmetry with the changeset field).
     pub viewing_keys: BTreeMap<SubwalletId, Vec<u8>>,
 }
 

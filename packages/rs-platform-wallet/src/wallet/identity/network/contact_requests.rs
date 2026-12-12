@@ -57,14 +57,13 @@ use dpp::state_transition::StateTransition;
 use key_wallet::bip32::ExtendedPubKey;
 use std::collections::BTreeMap;
 
-/// Supplies the wallet-HD key material the seedless contact-crypto paths need
-/// (the deferred-crypto drain AND the live send/accept flow), without
-/// platform-wallet naming the concrete Keychain signer (`MnemonicResolverCoreSigner`
-/// lives in `rs-sdk-ffi`, which platform-wallet does not depend on). The glue
-/// crate implements this over the resolver-backed signer; tests implement it
-/// with canned values. All methods take a **Rust-built** derivation path —
-/// path provenance stays in Rust (the host derives at exactly the path it is
-/// handed), and no private scalar ever crosses back into platform-wallet.
+/// Supplies the wallet-HD key material the seedless contact-crypto paths need (the deferred-crypto
+/// drain AND the live send/accept flow), without platform-wallet naming the concrete Keychain
+/// signer (`MnemonicResolverCoreSigner` lives in `rs-sdk-ffi`, which platform-wallet does not
+/// depend on). The glue crate implements this over the resolver-backed signer; tests implement it
+/// with canned values. All methods take a **Rust-built** derivation path — path provenance stays in
+/// Rust (the host derives at exactly the path it is handed), and no private scalar ever crosses
+/// back into platform-wallet.
 #[async_trait::async_trait]
 pub trait ContactCryptoProvider {
     /// Extended public key at `path` (a generic derive-at-path): the DashPay
@@ -99,35 +98,32 @@ pub trait ContactCryptoProvider {
         peer: &dpp::secp256k1::PublicKey,
     ) -> WalletResult<zeroize::Zeroizing<[u8; 32]>>;
 
-    /// Export the raw **auto-accept private key** at `path` (DIP-15 QR
-    /// auto-accept) — the **one deliberate exception** to "the signer never
-    /// returns a raw scalar." The auto-accept key is a shareable, expiry-bounded
-    /// bearer credential the owner embeds in a QR (`dapk`), so it must leave the
-    /// signer. `path` MUST be an auto-accept path (`m/9'/coin'/16'/expiry'`); the
-    /// only caller is [`IdentityWallet::build_auto_accept_qr`], which builds it
-    /// via `auto_accept_derivation_path`. The key authorizes only contact
-    /// auto-acceptance — never payments or identity control.
+    /// Export the raw **auto-accept private key** at `path` (DIP-15 QR auto-accept) — the **one
+    /// deliberate exception** to "the signer never returns a raw scalar." The auto-accept key is a
+    /// shareable, expiry-bounded bearer credential the owner embeds in a QR (`dapk`), so it must
+    /// leave the signer. `path` MUST be an auto-accept path (`m/9'/coin'/16'/expiry'`); the only
+    /// caller is [`IdentityWallet::build_auto_accept_qr`], which builds it via
+    /// `auto_accept_derivation_path`. The key authorizes only contact auto-acceptance — never
+    /// payments or identity control.
     async fn export_auto_accept_private_key(
         &self,
         path: &key_wallet::bip32::DerivationPath,
     ) -> WalletResult<dpp::secp256k1::SecretKey>;
 
-    /// Export the raw **invitation-funding private key** at `path` (DIP-13
-    /// sub-feature `3'`) — the second deliberate raw-key export (alongside
-    /// [`Self::export_auto_accept_private_key`]). The invitation hands this
-    /// one-time voucher key to the invitee so they can register their own
-    /// identity from the funded asset lock, so it must leave the signer. `path`
-    /// MUST be an invitation path (`m/9'/coin'/5'/3'/funding_index'`); the signer
-    /// gates on the full shape (feature `5'` is shared with the user's own
-    /// identity keys — see `export_invitation_private_key` on the resolver
-    /// signer). The only caller is [`IdentityWallet::create_invitation`].
+    /// Export the raw **invitation-funding private key** at `path` (DIP-13 sub-feature `3'`) — the
+    /// second deliberate raw-key export (alongside [`Self::export_auto_accept_private_key`]). The
+    /// invitation hands this one-time voucher key to the invitee so they can register their own
+    /// identity from the funded asset lock, so it must leave the signer. `path` MUST be an
+    /// invitation path (`m/9'/coin'/5'/3'/funding_index'`); the signer gates on the full shape
+    /// (feature `5'` is shared with the user's own identity keys — see
+    /// `export_invitation_private_key` on the resolver signer). The only caller is
+    /// [`IdentityWallet::create_invitation`].
     ///
-    /// Defaulted to an "unsupported" error so adding this method is not a
-    /// source-breaking change for existing provider implementations:
-    /// providers that never create invitations need no override, and a
-    /// create attempted through one fails loudly (the invitation cannot be
-    /// packaged without the exported key) rather than at compile time.
-    /// Invitation-capable providers override with the path-gated export.
+    /// Defaulted to an "unsupported" error so adding this method is not a source-breaking change
+    /// for existing provider implementations: providers that never create invitations need no
+    /// override, and a create attempted through one fails loudly (the invitation cannot be packaged
+    /// without the exported key) rather than at compile time. Invitation-capable providers override
+    /// with the path-gated export.
     async fn export_invitation_private_key(
         &self,
         _path: &key_wallet::bip32::DerivationPath,
@@ -158,16 +154,14 @@ pub trait ContactCryptoProvider {
         account_reference: u32,
     ) -> WalletResult<(u32, u32)>;
 
-    /// DIP-15 contactInfo **seal** — encrypt the contact id (`encToUserId`,
-    /// AES-256-ECB) and the private-data plaintext (`privateData`, AES-256-CBC
-    /// with `private_data_iv`) under the two hardened-child keys derived from
-    /// `root_path` (the identity-auth path; the signer extends it internally with
-    /// the DIP-15 `65536'`/`65537'` feature children + `derivation_index'`). The
+    /// DIP-15 contactInfo **seal** — encrypt the contact id (`encToUserId`, AES-256-ECB) and the
+    /// private-data plaintext (`privateData`, AES-256-CBC with `private_data_iv`) under the two
+    /// hardened-child keys derived from `root_path` (the identity-auth path; the signer extends it
+    /// internally with the DIP-15 `65536'`/`65537'` feature children + `derivation_index'`). The
     /// AES keys + scalars stay in the signer; only ciphertext returns.
     ///
-    /// `root_path` MUST be built in Rust via `identity_auth_derivation_path_for_type`
-    /// (never assembled by the host) — a wrong root silently produces contactInfo
-    /// no client can decrypt.
+    /// `root_path` MUST be built in Rust via `identity_auth_derivation_path_for_type` (never
+    /// assembled by the host) — a wrong root silently produces contactInfo no client can decrypt.
     async fn contact_info_seal(
         &self,
         root_path: &key_wallet::bip32::DerivationPath,
@@ -177,9 +171,8 @@ pub trait ContactCryptoProvider {
         private_data_iv: &[u8; 16],
     ) -> WalletResult<ContactInfoSealed>;
 
-    /// Inverse of [`Self::contact_info_seal`] — recover the contact id +
-    /// private-data plaintext from the on-chain ciphertexts at `root_path` /
-    /// `derivation_index`.
+    /// Inverse of [`Self::contact_info_seal`] — recover the contact id + private-data plaintext
+    /// from the on-chain ciphertexts at `root_path` / `derivation_index`.
     async fn contact_info_open(
         &self,
         root_path: &key_wallet::bip32::DerivationPath,
@@ -311,7 +304,9 @@ pub enum AutoAcceptProofSource {
     /// Sign the proof in-send with the auto-accept key decoded from a scanned
     /// QR (`dapk`), binding it to the accountReference this send computes.
     SignWithKey {
+        /// The auto-accept private key handed out in the QR.
         secret_key: dpp::secp256k1::SecretKey,
+        /// The proof's expiry (the key blob's timestamp / derivation index).
         expiry: u32,
     },
 }
@@ -396,9 +391,8 @@ fn private_pair_refusal(
     Ok(())
 }
 
-/// What a contact request to send is built from, whether it is published as a
-/// `contactRequest` document or sealed privately: see
-/// `DashPayView::prepare_contact_request`.
+/// What a contact request to send is built from, whether it is published as a `contactRequest`
+/// document or sealed privately: see `DashPayView::prepare_contact_request`.
 pub(super) struct PreparedContactRequest {
     pub(super) sender_identity: Identity,
     pub(super) sender_key_index: u32,
@@ -424,59 +418,22 @@ impl AutoAcceptProofSource {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
-    /// Send a contact request to another identity using an
-    /// externally-supplied signer for the document state-transition.
+    /// Send a public contact request or adopt an equivalent request already proved on Platform.
+    /// `signer` signs the document transition. `crypto` provides the friendship xpub, ECDH secret
+    /// and masked DIP-15 account reference without exporting a private scalar. The wallet resolves
+    /// the sender's index and encryption key and the recipient's decryption key (falling back to
+    /// encryption) for account zero.
     ///
-    /// All parameters that can be resolved internally are resolved
-    /// automatically:
-    /// - **identity_index**: looked up from the local `ManagedIdentity`
-    /// - **sender_key_index**: first `ECDSA_SECP256K1` `Purpose::ENCRYPTION`
-    ///   key on the sender
-    /// - **recipient_key_index**: first `ECDSA_SECP256K1` `Purpose::DECRYPTION`
-    ///   key on the recipient, falling back to the first ENCRYPTION key when
-    ///   the recipient has no DECRYPTION key (mobile cohort) — see
-    ///   [`select_recipient_key_index`]
-    /// - **account_index**: defaults to `0`
-    /// - **ECDH**: performed SDK-side using the sender's derived
-    ///   encryption private key.
+    /// Only one public request may be in flight per pair. Ambiguous delivery reports
+    /// `StateTransitionResultUnconfirmed` and retains the signed transition. Further sends return
+    /// [`PlatformWalletError::PublicContactRequestUnconfirmed`] until a proved read settles it.
+    /// Finding it on Platform returns the original request without signing again.
     ///
-    /// Document signing is routed through `signer` — the
-    /// architecturally correct path per `swift-sdk/CLAUDE.md`.
-    ///
-    /// All wallet-HD key material — the friendship receiving xpub, the ECDH
-    /// shared secret, and the DIP-15 `accountReference` — is sourced through
-    /// `crypto` (a [`ContactCryptoProvider`], the Keychain signer in production,
-    /// canned values in tests). No resident seed is touched, so this path works
-    /// for seedless / external-signable wallets: the raw ECDH scalar stays in
-    /// the signer and only the (public) xpub, the shared secret, and the masked
-    /// reference cross back.
-    ///
-    /// A broadcast that may have been delivered and is not confirmed reports
-    /// the SDK's unconfirmed outcome (`StateTransitionResultUnconfirmed`) and
-    /// leaves the pair held as an unconfirmed public request, its signed
-    /// transition kept, until a proved read settles it
-    /// (`DashPayView::settle_unconfirmed_public_request`): until then a request
-    /// to the recipient is refused
-    /// ([`PlatformWalletError::PublicContactRequestUnconfirmed`]), as is a
-    /// second one while a public request to the recipient is being sent. A
-    /// request already on Platform that this one would repeat is adopted as
-    /// sent, with nothing signed; so is the unconfirmed one, when this send
-    /// finds it on Platform: it comes back as the request sent.
-    ///
-    /// A recipient whose requests with this identity came or went privately is
-    /// refused ([`PlatformWalletError::PrivateContactRequestNeedsPrivateReply`]).
-    /// So is one a private request is pending to
-    /// ([`PlatformWalletError::PrivateContactRequestPending`]), until its
-    /// payment fails for good or a private sync reads it back: it may already
-    /// be on chain. Before the pair is claimed, DashPay's private store is
-    /// read to its end when it was not since load, so a request sent
-    /// privately in an earlier process or on another device is tracked first;
-    /// while that read cannot finish the send is refused with
-    /// [`PlatformWalletError::PrivateContactRequestPending`], and on a network
-    /// that serves no private documents yet nothing is read. A request whose
-    /// payment is unconfirmed since before a restart holds the pair from the
-    /// moment the wallet binds to its shielded coordinator
-    /// (`PlatformWallet::restore_private_contact_payments`).
+    /// Private relationships require a private reply. On networks with private documents the wallet
+    /// must finish reading the private store before claiming an unchecked pair. An incomplete read
+    /// or unresolved private payment blocks public submission. Binding to the shielded coordinator
+    /// restores outstanding payment holds after restart. A pending payment remains held until
+    /// definitive failure or read-back.
     #[allow(clippy::type_complexity)]
     pub async fn send_contact_request_with_external_signer<S, C>(
         &self,
@@ -569,23 +526,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         sent.map(Some)
     }
 
-    /// Claim the pair `sender`, `recipient` for a public request: refused,
-    /// in the same lock, while a private request to the recipient is
-    /// reserved, or a private payment the shielded store's journal keeps
-    /// unresolved holds the pair, whether or not the sender identity was
-    /// removed and added again since
-    /// (`WalletPersister::private_pair_journaled`), or once their requests
-    /// came or went privately, as a `contactRequest` document would publish
-    /// the relationship (replies and rotations go privately instead)
-    /// ([`private_pair_refusal`]). Refused too while a public request to the
-    /// recipient is unconfirmed, or another is being sent
-    /// ([`PlatformWalletError::PublicContactRequestUnconfirmed`]): one public
-    /// send holds the pair at a time. The
-    /// refusal reads what the wallet tracks, which the store read before the
-    /// send brought up to date (`DashPayView::read_private_store_before_deciding`).
-    /// When that read applied (`store_read`), the sender's read must still be
-    /// to the store's end here, in the same lock: a rewind since (keys that
-    /// changed, a sender unignored) refuses with
+    /// Claim the pair `sender`, `recipient` for a public request: refused, in the same lock, while
+    /// a private request to the recipient is reserved, or a private payment the shielded store's
+    /// journal keeps unresolved holds the pair, whether or not the sender identity was removed and
+    /// added again since (`WalletPersister::private_pair_journaled`), or once their requests came
+    /// or went privately, as a `contactRequest` document would publish the relationship (replies
+    /// and rotations go privately instead) ([`private_pair_refusal`]). Refused too while a public
+    /// request to the recipient is unconfirmed, or another is being sent
+    /// ([`PlatformWalletError::PublicContactRequestUnconfirmed`]): one public send holds the pair
+    /// at a time. The refusal reads what the wallet tracks, which the store read before the send
+    /// brought up to date (`DashPayView::read_private_store_before_deciding`). When that read
+    /// applied (`store_read`), the sender's read must still be to the store's end here, in the same
+    /// lock: a rewind since (keys that changed, a sender unignored) refuses with
     /// [`PlatformWalletError::PrivateContactStoreNotRead`].
     pub(super) async fn claim_public_pair(
         &self,
@@ -986,16 +938,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok((request, metadata.height))
     }
 
-    /// Whether a public contact request from `sender` to `recipient` was
-    /// broadcast and may have been delivered, with no proof settling its
-    /// outcome yet: until one does, no other contact request to the recipient
-    /// is sent, public or private
-    /// ([`PlatformWalletError::PublicContactRequestUnconfirmed`]). A public
-    /// contact request sync settles it. The per-contact read a host shows next
-    /// to `DashPayView::private_pair_held`, so it tells a public request
-    /// awaiting its outcome from a private one pending. A public request
-    /// still being sent is not reported, though a second public send is
-    /// refused with the same error while it is.
+    /// Whether a public contact request from `sender` to `recipient` was broadcast and may have
+    /// been delivered, with no proof settling its outcome yet: until one does, no other contact
+    /// request to the recipient is sent, public or private
+    /// ([`PlatformWalletError::PublicContactRequestUnconfirmed`]). A public contact request sync
+    /// settles it. The per-contact read a host shows next to `DashPayView::private_pair_held`, so
+    /// it tells a public request awaiting its outcome from a private one pending. A public request
+    /// still being sent is not reported, though a second public send is refused with the same error
+    /// while it is.
     pub async fn public_contact_request_unconfirmed(
         &self,
         sender: &Identifier,
@@ -1012,9 +962,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .public_contact_request_unconfirmed(recipient))
     }
 
-    /// Settle the unconfirmed public request from `sender` to `recipient`,
-    /// if this handle's wallet generation holds one, as far as proved reads
-    /// allow:
+    /// Settle the unconfirmed public request from `sender` to `recipient`, if this handle's wallet
+    /// generation holds one, as far as proved reads allow:
     ///
     /// - its document found by a proved read (the sender, the recipient and
     ///   its account reference, DashPay's unique index): recorded as sent, as
@@ -1033,10 +982,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///
     /// Returns the request when this call recorded it as sent.
     ///
-    /// `broadcast_again` is the caller's: a public send passes whether the
-    /// store read it just made succeeded, the public sync passes `true`, and
-    /// a private send passes `false`, as it is about to take the pair
-    /// privately.
+    /// `broadcast_again` is the caller's: a public send passes whether the store read it just made
+    /// succeeded, the public sync passes `true`, and a private send passes `false`, as it is about
+    /// to take the pair privately.
     ///
     /// The nonce is read before the document: a nonce used at height `h`
     /// proves the transition cannot execute after `h`, so only a document
@@ -1462,14 +1410,12 @@ pub(crate) fn budget_spent(deadline: Option<std::time::Instant>) -> bool {
     deadline.is_some_and(|d| std::time::Instant::now() >= d)
 }
 
-/// Tears down the external (sending) accounts of `identity_id`'s contacts that
-/// must be rebuilt: those `rotated` this pass, re-keyed by a rotation request,
-/// and any registered account not built from its contact's current incoming
-/// request. Removes both the immutable `Account` (old xpub, `send_payment`'s
-/// derivation source) and the managed wrapper (old address pool); the account
-/// build sweep then re-queues them and re-registers from the current xpub, and
-/// the persisted account row is upserted (same unique key) when that round
-/// lands.
+/// Tears down the external (sending) accounts of `identity_id`'s contacts that must be rebuilt:
+/// those `rotated` this pass, re-keyed by a rotation request, and any registered account not built
+/// from its contact's current incoming request. Removes both the immutable `Account` (old xpub,
+/// `send_payment`'s derivation source) and the managed wrapper (old address pool); the account
+/// build sweep then re-queues them and re-registers from the current xpub, and the persisted
+/// account row is upserted (same unique key) when that round lands.
 pub(super) fn tear_down_stale_external_accounts(
     wallet: &mut key_wallet::wallet::Wallet,
     info: &mut PlatformWalletInfo,
@@ -1506,9 +1452,8 @@ pub(super) fn tear_down_stale_external_accounts(
     }
 }
 
-/// Whether a registered outbound `DashpayExternalAccount` for `contact`
-/// must be torn down + rebuilt because it was NOT built from the contact's
-/// current `incoming_request.account_reference`.
+/// Whether a registered outbound `DashpayExternalAccount` for `contact` must be torn down + rebuilt
+/// because it was NOT built from the contact's current `incoming_request.account_reference`.
 pub(super) fn external_account_needs_rebuild(
     contact: &EstablishedContact,
     has_external: bool,
@@ -1583,13 +1528,11 @@ fn count_account_build_ops(queue: &[crate::changeset::PendingContactCrypto]) -> 
 /// What one contact-request pass actually reached, as opposed to what it
 /// returned.
 ///
-/// The sweep is deliberately log-and-continue per identity: one identity's
-/// transient DAPI error must not stall DashPay sync for every other identity
-/// on the wallet. That is right for a recurring background sweep and wrong for
-/// anything that treats the pass as a precondition, because the two endings it
-/// collapses are opposites — "Platform answered, and there is nothing new" and
-/// "Platform answered nobody, so we do not know". Both arrive as
-/// `Ok(vec![])`.
+/// The sweep is deliberately log-and-continue per identity: one identity's transient DAPI error
+/// must not stall DashPay sync for every other identity on the wallet. That is right for a
+/// recurring background sweep and wrong for anything that treats the pass as a precondition,
+/// because the two endings it collapses are opposites — "Platform answered, and there is nothing
+/// new" and "Platform answered nobody, so we do not know". Both arrive as `Ok(vec![])`.
 #[derive(Debug, Default, Clone)]
 pub struct ContactSyncReport {
     /// Newly discovered incoming contact requests. Real whatever else failed:
@@ -1602,19 +1545,16 @@ pub struct ContactSyncReport {
     /// Identities whose received side ingested but whose **sent**-side fetch
     /// failed.
     pub degraded_identities: Vec<Identifier>,
-    /// Identities whose fetches were answered but whose **local ingest** did
-    /// not land: a persister `store()` failure part-way through either
-    /// direction, or the wallet / managed identity being gone by the time the
-    /// write guard was taken.
+    /// Identities whose fetches were answered but whose **local ingest** did not land: a persister
+    /// `store()` failure part-way through either direction, or the wallet / managed identity being
+    /// gone by the time the write guard was taken.
     ///
-    /// Kept apart from the two remote lists on purpose. The failure is real
-    /// and definitionally leaves the pass incomplete — the ingest loop
-    /// `break`s, abandoning every remaining fetched request of that direction,
-    /// and holds that direction's cursor back for retry — so it must stop the
-    /// pass being recorded as a completed sync. But it says nothing about
-    /// Platform's reachability, so it must not be able to turn a pass that
-    /// reached everybody into [`Self::is_fully_degraded`] and, through
-    /// [`DashPayView::sync_contact_requests`], a
+    /// Kept apart from the two remote lists on purpose. The failure is real and definitionally
+    /// leaves the pass incomplete — the ingest loop `break`s, abandoning every remaining fetched
+    /// request of that direction, and holds that direction's cursor back for retry — so it must
+    /// stop the pass being recorded as a completed sync. But it says nothing about Platform's
+    /// reachability, so it must not be able to turn a pass that reached everybody into
+    /// [`Self::is_fully_degraded`] and, through [`DashPayView::sync_contact_requests`], a
     /// [`PlatformWalletError::ContactSyncUnreachable`].
     pub unpersisted_identities: Vec<Identifier>,
 }
@@ -1630,13 +1570,11 @@ impl ContactSyncReport {
 
     /// Not one identity's contact documents could be **read from Platform**.
     ///
-    /// The signature of an unreachable Platform rather than of an empty
-    /// wallet, and the ending that must never be mistaken for a clean pass. A
-    /// wallet with no identities is NOT fully degraded: nothing was attempted,
-    /// so nothing failed. Neither is a wallet whose fetches all succeeded and
-    /// whose local writes all failed — that is a local fault, and reporting it
-    /// as an outage would send a host retrying the network for a disk it
-    /// cannot write.
+    /// The signature of an unreachable Platform rather than of an empty wallet, and the ending that
+    /// must never be mistaken for a clean pass. A wallet with no identities is NOT fully degraded:
+    /// nothing was attempted, so nothing failed. Neither is a wallet whose fetches all succeeded
+    /// and whose local writes all failed — that is a local fault, and reporting it as an outage
+    /// would send a host retrying the network for a disk it cannot write.
     pub fn is_fully_degraded(&self) -> bool {
         self.identities_attempted > 0 && self.failed_identities.len() == self.identities_attempted
     }
@@ -1674,14 +1612,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///
     /// # Errors
     ///
-    /// [`PlatformWalletError::ContactSyncUnreachable`] when the pass had
-    /// identities to fetch for and not one of them could be read. That ending
-    /// is indistinguishable from a clean empty result in the return value
-    /// alone, and reporting it as success is what let a startup sequence
-    /// record an unreachable Platform as a completed contact pass. Callers
-    /// that need to tell a partial pass from a complete one — rather than only
-    /// a total failure from everything else — should call
-    /// [`Self::sync_contact_requests_reporting`] instead.
+    /// [`PlatformWalletError::ContactSyncUnreachable`] when the pass had identities to fetch for
+    /// and not one of them could be read. That ending is indistinguishable from a clean empty
+    /// result in the return value alone, and reporting it as success is what let a startup sequence
+    /// record an unreachable Platform as a completed contact pass. Callers that need to tell a
+    /// partial pass from a complete one — rather than only a total failure from everything else —
+    /// should call [`Self::sync_contact_requests_reporting`] instead.
     pub async fn sync_contact_requests(&self) -> WalletResult<Vec<ContactRequest>> {
         let report = self.sync_contact_requests_reporting().await?;
         if report.is_fully_degraded() {
@@ -2137,12 +2073,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         );
     }
 
-    /// Enqueue the deferred contact-crypto ops for a contact discovered by the
-    /// signerless sweep. The sweep never derives, so this is its only
-    /// account-build action; the signer-backed drain completes the ops when a
-    /// signer is available. Idempotent per `(owner, contact, kind)` —
-    /// re-enqueuing each sweep updates the entry in place. Stores only the
-    /// on-chain ciphertext + public key indices, never a secret.
+    /// Enqueue the deferred contact-crypto ops for a contact discovered by the signerless sweep.
+    /// The sweep never derives, so this is its only account-build action; the signer-backed drain
+    /// completes the ops when a signer is available. Idempotent per `(owner, contact, kind)` —
+    /// re-enqueuing each sweep updates the entry in place. Stores only the on-chain ciphertext +
+    /// public key indices, never a secret.
     async fn enqueue_deferred_contact_crypto(
         &self,
         identity_id: &Identifier,
@@ -2218,14 +2153,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .unwrap_or(0)
     }
 
-    /// Total number of queued contact-crypto entries for this wallet — every
-    /// op kind, **including** the `ContactInfoDecrypt` refreshes that
-    /// [`Self::pending_contact_crypto_count`] deliberately excludes. This is
-    /// the "does a signer-present drain have any work at all" probe: unlike
-    /// the banner count (which reports an actionable *backlog* to a user),
-    /// a scheduler should run the drain whenever anything is queued, or
-    /// ContactInfoDecrypt-only queues would never be applied. Signerless /
-    /// public read; no persistence.
+    /// Total number of queued contact-crypto entries for this wallet — every op kind, **including**
+    /// the `ContactInfoDecrypt` refreshes that [`Self::pending_contact_crypto_count`] deliberately
+    /// excludes. This is the "does a signer-present drain have any work at all" probe: unlike the
+    /// banner count (which reports an actionable *backlog* to a user), a scheduler should run the
+    /// drain whenever anything is queued, or ContactInfoDecrypt-only queues would never be applied.
+    /// Signerless / public read; no persistence.
     pub async fn drainable_contact_crypto_count(&self) -> usize {
         let wm = self.core.wallet_manager.read().await;
         wm.get_wallet_info(&self.core.wallet_id)
@@ -3130,11 +3063,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         *contact = updated;
     }
 
-    /// Decrypt the contact's incoming `encryptedAccountLabel` with the ECDH
-    /// shared key and store the printable plaintext on the established
-    /// contact's `contact_account_label`. Best-effort and cosmetic: a missing
-    /// label, a decrypt/UTF-8 failure, or non-printable garbage leaves or sets
-    /// `None` — it never breaks the payment channel or fails the caller.
+    /// Decrypt the contact's incoming `encryptedAccountLabel` with the ECDH shared key and store
+    /// the printable plaintext on the established contact's `contact_account_label`. Best-effort
+    /// and cosmetic: a missing label, a decrypt/UTF-8 failure, or non-printable garbage leaves or
+    /// sets `None` — it never breaks the payment channel or fails the caller.
     pub(crate) async fn store_contact_account_label(
         &self,
         identity_id: &Identifier,
@@ -3621,25 +3553,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Ignore a contact sender (per-sender mute, = block, reversible).
     ///
-    /// Drops the sender's pending incoming request from local state AND
-    /// records the sender in `ignored_senders` so the recurring sync ingest
-    /// path won't resurrect *any* of that sender's still-on-platform
-    /// immutable `contactRequest` documents — including rotated, bumped-
-    /// `accountReference` ones. Suppression is per-sender by design: if you
-    /// ignored the person you ignored them; [`Self::unignore_contact_sender`]
-    /// is the "changed my mind" affordance.
+    /// Drops the sender's pending incoming request from local state AND records the sender in
+    /// `ignored_senders` so the recurring sync ingest path won't resurrect *any* of that sender's
+    /// still-on-platform immutable `contactRequest` documents — including rotated, bumped-
+    /// `accountReference` ones. Suppression is per-sender by design: if you ignored the person you
+    /// ignored them; [`Self::unignore_contact_sender`] is the "changed my mind" affordance.
     ///
-    /// Ignore is **local-only** — there is no on-chain artifact (syncing it
-    /// would leak who you ignored via the public contact-request indices).
-    /// If ignore ever syncs across devices, it must be a single list the owner
-    /// encrypts to themselves, not a `contactInfo` per ignored sender: a
-    /// `contactInfo` about a non-contact exists publicly and its `$createdAt`
-    /// lines up with the incoming request, which reveals who was ignored.
-    /// Ignore also saves no fetch cost: the query has no "sender not in"
-    /// axis, so an ignored sender's requests are still fetched and verified,
-    /// then dropped here.
-    /// The ignore is persisted through the existing
-    /// changeset → apply → SQLite pipeline so it survives a relaunch.
+    /// Ignore is **local-only** — there is no on-chain artifact (syncing it would leak who you
+    /// ignored via the public contact-request indices). If ignore ever syncs across devices, it
+    /// must be a single list the owner encrypts to themselves, not a `contactInfo` per ignored
+    /// sender: a `contactInfo` about a non-contact exists publicly and its `$createdAt` lines up
+    /// with the incoming request, which reveals who was ignored. Ignore also saves no fetch cost:
+    /// the query has no "sender not in" axis, so an ignored sender's requests are still fetched and
+    /// verified, then dropped here. The ignore is persisted through the existing changeset → apply
+    /// → SQLite pipeline so it survives a relaunch.
     ///
     /// Unlike the old reject, this does NOT require a pending incoming
     /// request to exist: you can ignore a sender whose request the sweep
@@ -3678,11 +3605,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     /// Un-ignore a contact sender (reverse [`Self::ignore_contact_sender`]).
     ///
-    /// Removes the sender from `ignored_senders`, **rewinds the received
-    /// high-water cursor to `None`** (so the next sweep re-fetches the
-    /// sender's on-chain requests — otherwise the cursor has already passed
-    /// them and they'd never reappear), and persists the un-ignore through
-    /// the changeset pipeline.
+    /// Removes the sender from `ignored_senders`, **rewinds the received high-water cursor to
+    /// `None`** (so the next sweep re-fetches the sender's on-chain requests — otherwise the cursor
+    /// has already passed them and they'd never reappear), and persists the un-ignore through the
+    /// changeset pipeline.
     ///
     /// A no-op (returns `Ok(())`) when the sender wasn't ignored.
     ///

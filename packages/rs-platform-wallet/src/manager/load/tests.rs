@@ -74,10 +74,7 @@ async fn transient_load_failure_during_startup_rehydration_surfaces_immediately(
     let probe = Arc::clone(&persister);
     let manager = make_manager(persister);
 
-    let err = manager
-        .load_from_persistor()
-        .await
-        .expect_err("transient startup load failure must reach the caller");
+    let err = manager.load_from_persistor().await.unwrap_err();
 
     match err {
         PlatformWalletError::PersisterLoad(source) => assert!(source.is_transient()),
@@ -115,10 +112,7 @@ async fn manager_stays_usable_after_a_failed_load() {
         "load failure must surface as the typed PersisterLoad variant, got {err:?}"
     );
 
-    manager
-        .load_from_persistor()
-        .await
-        .expect("a load retried after a failed one must succeed");
+    manager.load_from_persistor().await.unwrap();
 
     assert!(!manager.identity_sync_manager.sync_admission_closed());
 

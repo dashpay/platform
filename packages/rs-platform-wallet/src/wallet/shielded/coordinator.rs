@@ -11,17 +11,15 @@ use tokio_util::sync::CancellationToken;
 
 use crate::changeset::merge::Merge;
 
-/// Callback fired once per chunk during a coordinator sync pass —
-/// the **"downloaded"** progress signal.
-/// Arguments: `(cumulative_scanned, latest_block_height)`. Forwarded
-/// straight from the SDK stream's per-chunk download completion.
+/// Callback fired once per chunk during a coordinator sync pass — the **"downloaded"** progress
+/// signal. Arguments: `(cumulative_scanned, latest_block_height)`. Forwarded straight from the SDK
+/// stream's per-chunk download completion.
 pub type ShieldedProgressCallback = Arc<dyn Fn(u64, u64) + Send + Sync>;
 
-/// Callback fired as commitments are committed to the coordinator's
-/// local Merkle tree — the **"checked / committed-to-tree"** progress
-/// signal, distinct from [`ShieldedProgressCallback`] (network
-/// download). Fired once per appended batch during the interleaved
-/// stream consume in [`sync_notes_across`].
+/// Callback fired as commitments are committed to the coordinator's local Merkle tree — the
+/// **"checked / committed-to-tree"** progress signal, distinct from [`ShieldedProgressCallback`]
+/// (network download). Fired once per appended batch during the interleaved stream consume in
+/// [`sync_notes_across`].
 ///
 /// [`sync_notes_across`]: super::sync::sync_notes_across
 pub type ShieldedTreeProgressCallback = Arc<dyn Fn(u64, u64) + Send + Sync>;
@@ -66,9 +64,8 @@ use futures::StreamExt;
 pub struct NetworkShieldedCoordinator {
     sdk: Arc<dash_sdk::Sdk>,
 
-    /// Network this coordinator operates on. Pinned at
-    /// construction and never mutated — networks each get their
-    /// own coordinator instance.
+    /// Network this coordinator operates on. Pinned at construction and never mutated — networks
+    /// each get their own coordinator instance.
     network: dashcore::Network,
 
     db_path: PathBuf,
@@ -89,36 +86,28 @@ pub struct NetworkShieldedCoordinator {
 
     lifecycle: tokio::sync::Mutex<()>,
 
-    /// Keeps Clear apart from operations that bind/flush viewing keys or spend
-    /// from extracted notes. An operation holds the shared side from its first
-    /// step to its result ([`operation_guard`](Self::operation_guard)); Clear
-    /// takes the exclusive side without waiting and is refused while any
-    /// operation holds it ([`try_admit_clear`](Self::try_admit_clear)). An
-    /// operation that arrives while a Clear runs waits for that Clear.
-    /// Separate from `lifecycle`, which bind takes internally.
-    /// Lock order: `operation_admission` → `lifecycle` → `store`.
+    /// Keeps Clear apart from operations that bind/flush viewing keys or spend from extracted
+    /// notes. An operation holds the shared side from its first step to its result
+    /// ([`operation_guard`](Self::operation_guard)); Clear takes the exclusive side without waiting
+    /// and is refused while any operation holds it ([`try_admit_clear`](Self::try_admit_clear)). An
+    /// operation that arrives while a Clear runs waits for that Clear. Separate from `lifecycle`,
+    /// which bind takes internally. Lock order: `operation_admission` → `lifecycle` → `store`.
     operation_admission: RwLock<()>,
 
     /// Whether a Clear holds the exclusive side of `operation_admission`
     /// ([`ShieldedClearAdmission`] sets and resets it). Read by
-    /// [`clear_in_progress`](Self::clear_in_progress), which must not take
-    /// the admission to ask: a shared permit held for an instant would
-    /// refuse a Clear requested in that instant.
+    /// [`clear_in_progress`](Self::clear_in_progress), which must not take the admission to ask: a
+    /// shared permit held for an instant would refuse a Clear requested in that instant.
     clear_admission_held: AtomicBool,
 
-    /// Wallets whose per-subwallet store state has been successfully
-    /// hydrated from the host's persisted snapshot this session
-    /// (`restore_for_wallet` completed without error after the
-    /// wallet's current registration was installed). A matching
-    /// registration alone does NOT imply hydration: the first bind
-    /// registers before restoring, and a transient persister
-    /// load/restore failure leaves the store unhydrated — without
-    /// this flag a later re-bind would see matching keys, take the
-    /// idempotent fast path, and silently skip the restore that could
-    /// now succeed, leaving notes and the watermark absent until a
-    /// full rescan or restart. Cleared on unregister / clear, and
-    /// whenever a re-bind replaces the registration with a different
-    /// account set.
+    /// Wallets whose per-subwallet store state has been successfully hydrated from the host's
+    /// persisted snapshot this session (`restore_for_wallet` completed without error after the
+    /// wallet's current registration was installed). A matching registration alone does NOT imply
+    /// hydration: the first bind registers before restoring, and a transient persister load/restore
+    /// failure leaves the store unhydrated — without this flag a later re-bind would see matching
+    /// keys, take the idempotent fast path, and silently skip the restore that could now succeed,
+    /// leaving notes and the watermark absent until a full rescan or restart. Cleared on unregister
+    /// / clear, and whenever a re-bind replaces the registration with a different account set.
     hydrated: RwLock<std::collections::BTreeSet<WalletId>>,
 
     clear_generation: std::sync::atomic::AtomicU64,
@@ -231,8 +220,7 @@ impl ShieldedClearAdmission<'_> {
     }
 }
 
-/// Exclusive handle on one wallet's shielded install transaction,
-/// returned by
+/// Exclusive handle on one wallet's shielded install transaction, returned by
 /// [`begin_install`](NetworkShieldedCoordinator::begin_install).
 pub(crate) struct ShieldedInstall<'a> {
     coordinator: &'a NetworkShieldedCoordinator,
@@ -310,13 +298,10 @@ impl ShieldedInstall<'_> {
 }
 
 impl NetworkShieldedCoordinator {
-    /// Build a new coordinator. Called by
-    /// `PlatformWalletManager::configure_shielded` (Phase 1) on
-    /// the first shielded use on this network manager. The
-    /// `db_path` is opened immediately; subsequent
-    /// `configure_shielded` calls on the same manager verify the
-    /// path matches and error otherwise (open question (a) from
-    /// the design doc).
+    /// Build a new coordinator. Called by `PlatformWalletManager::configure_shielded` (Phase 1) on
+    /// the first shielded use on this network manager. The `db_path` is opened immediately;
+    /// subsequent `configure_shielded` calls on the same manager verify the path matches and error
+    /// otherwise (open question (a) from the design doc).
     pub fn new(
         sdk: Arc<dash_sdk::Sdk>,
         network: dashcore::Network,
@@ -361,26 +346,22 @@ impl NetworkShieldedCoordinator {
             .collect()
     }
 
-    /// Snapshot of the clear counter, to be taken **before** reading the
-    /// host's persisted state and handed to
-    /// [`ShieldedInstall::snapshot_predates_clear`] inside the install
-    /// transaction.
+    /// Snapshot of the clear counter, to be taken **before** reading the host's persisted state and
+    /// handed to [`ShieldedInstall::snapshot_predates_clear`] inside the install transaction.
     pub fn clear_generation(&self) -> u64 {
         self.clear_generation
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
-    /// Network this coordinator is pinned to. Used by hosts that
-    /// need to assert their `PlatformWalletManager` and the
-    /// coordinator agree on the network.
+    /// Network this coordinator is pinned to. Used by hosts that need to assert their
+    /// `PlatformWalletManager` and the coordinator agree on the network.
     pub fn network(&self) -> dashcore::Network {
         self.network
     }
 
-    /// Refuse a wallet of another network. A bind derives the wallet's
-    /// viewing keys for the wallet's network: registered on this coordinator
-    /// they would be scanned for on another network's chain, so the bind
-    /// would succeed and the wallet would never see a note.
+    /// Refuse a wallet of another network. A bind derives the wallet's viewing keys for the
+    /// wallet's network: registered on this coordinator they would be scanned for on another
+    /// network's chain, so the bind would succeed and the wallet would never see a note.
     pub(crate) fn ensure_network(&self, wallet_network: dashcore::Network) -> WalletResult<()> {
         if self.network != wallet_network || self.sdk.network != wallet_network {
             return Err(PlatformWalletError::InvalidParameter(format!(
@@ -402,9 +383,8 @@ impl NetworkShieldedCoordinator {
         self.progress_handler.lock().ok().and_then(|g| g.clone())
     }
 
-    /// Install (or replace) the tree-progress handler — the "checked /
-    /// committed-to-tree" signal fired as commitments are appended to
-    /// the local Merkle tree during the interleaved sync.
+    /// Install (or replace) the tree-progress handler — the "checked / committed-to-tree" signal
+    /// fired as commitments are appended to the local Merkle tree during the interleaved sync.
     pub fn install_tree_progress_handler(&self, handler: Option<ShieldedTreeProgressCallback>) {
         if let Ok(mut slot) = self.tree_progress_handler.lock() {
             *slot = handler;
@@ -419,8 +399,7 @@ impl NetworkShieldedCoordinator {
     }
 
     /// The on-disk SQLite path the coordinator opened. Used by
-    /// `PlatformWalletManager::configure_shielded` to verify
-    /// subsequent calls pass the same path.
+    /// `PlatformWalletManager::configure_shielded` to verify subsequent calls pass the same path.
     pub fn db_path(&self) -> &std::path::Path {
         &self.db_path
     }
@@ -438,25 +417,19 @@ impl NetworkShieldedCoordinator {
         &self.store
     }
 
-    /// Register every account of a newly-bound shielded wallet so
-    /// future [`sync`](Self::sync) passes iterate it, and attach
-    /// the wallet's [`WalletPersister`] so the coordinator can
-    /// queue per-wallet slices of the consolidated changeset.
+    /// Register every account of a newly-bound shielded wallet so future [`sync`](Self::sync)
+    /// passes iterate it, and attach the wallet's [`WalletPersister`] so the coordinator can queue
+    /// per-wallet slices of the consolidated changeset.
     ///
-    /// Idempotent: a second call with the same `wallet_id`
-    /// replaces every previously-registered account and the
-    /// persister handle for that wallet (so a re-bind after a
-    /// clear is consistent). A re-bind never removes the persister
-    /// (it only ever replaces it), so a sync pass finishing during a
-    /// re-bind always finds a persister for its changeset. Store
-    /// state is purged ONLY for subwallets the new registration
-    /// drops or re-keys: an account that was registered before but
-    /// is absent from `account_views`, or whose full viewing key
-    /// changed (its stored notes were decrypted under — and belong
-    /// to — the old key). Accounts that remain bound with the same
-    /// key keep their in-memory notes and watermark across the
-    /// re-bind, so a registration replacement racing an in-flight
-    /// sync pass can no longer wipe the pass's results.
+    /// Idempotent: a second call with the same `wallet_id` replaces every previously-registered
+    /// account and the persister handle for that wallet (so a re-bind after a clear is consistent).
+    /// A re-bind never removes the persister (it only ever replaces it), so a sync pass finishing
+    /// during a re-bind always finds a persister for its changeset. Store state is purged ONLY for
+    /// subwallets the new registration drops or re-keys: an account that was registered before but
+    /// is absent from `account_views`, or whose full viewing key changed (its stored notes were
+    /// decrypted under — and belong to — the old key). Accounts that remain bound with the same key
+    /// keep their in-memory notes and watermark across the re-bind, so a registration replacement
+    /// racing an in-flight sync pass can no longer wipe the pass's results.
     pub async fn register_wallet(
         &self,
         wallet_id: WalletId,
@@ -505,11 +478,10 @@ impl NetworkShieldedCoordinator {
             .collect())
     }
 
-    /// Explicitly stop automatic retries and release the selected debit's guard.
-    /// This does NOT cancel the signed transaction: it may already have executed
-    /// or may execute later (including a request already in flight). The host must
-    /// obtain the user's acknowledgement before passing `true`. A separately
-    /// authorized new payment can therefore debit the identity again.
+    /// Explicitly stop automatic retries and release the selected debit's guard. This does NOT
+    /// cancel the signed transaction: it may already have executed or may execute later (including
+    /// a request already in flight). The host must obtain the user's acknowledgement before passing
+    /// `true`. A separately authorized new payment can therefore debit the identity again.
     pub async fn abandon_identity_debit(
         &self,
         wallet_id: WalletId,
@@ -571,13 +543,11 @@ impl NetworkShieldedCoordinator {
     }
 
     /// Admit a Clear, or refuse it at once with
-    /// [`PlatformWalletError::ShieldedOperationInProgress`] while a shielded
-    /// operation holds [`operation_guard`](Self::operation_guard) (or another
-    /// Clear is admitted). Never waits and changes nothing, so a caller with
-    /// work to do before the wipe (the manager stops the sync loop first) asks
-    /// here before starting it. The admission is spent by
-    /// [`ShieldedClearAdmission::clear`]; while it is held, every new
-    /// operation waits.
+    /// [`PlatformWalletError::ShieldedOperationInProgress`] while a shielded operation holds
+    /// [`operation_guard`](Self::operation_guard) (or another Clear is admitted). Never waits and
+    /// changes nothing, so a caller with work to do before the wipe (the manager stops the sync
+    /// loop first) asks here before starting it. The admission is spent by
+    /// [`ShieldedClearAdmission::clear`]; while it is held, every new operation waits.
     pub(crate) fn try_admit_clear(&self) -> WalletResult<ShieldedClearAdmission<'_>> {
         self.operation_admission
             .try_write()
@@ -748,9 +718,8 @@ impl NetworkShieldedCoordinator {
         Ok(())
     }
 
-    /// Whether `wallet_id`'s per-subwallet store state has been
-    /// successfully hydrated from the host snapshot this session
-    /// (see [`mark_hydrated`](Self::mark_hydrated)).
+    /// Whether `wallet_id`'s per-subwallet store state has been successfully hydrated from the host
+    /// snapshot this session (see [`mark_hydrated`](Self::mark_hydrated)).
     pub async fn is_hydrated(&self, wallet_id: WalletId) -> bool {
         self.begin_install(wallet_id).await.is_hydrated().await
     }
@@ -759,9 +728,8 @@ impl NetworkShieldedCoordinator {
         self.hydrated.read().await.contains(&wallet_id)
     }
 
-    /// Record whether `wallet_id`'s hydration
-    /// ([`restore_for_wallet`](Self::restore_for_wallet) after the
-    /// current registration was installed) succeeded.
+    /// Record whether `wallet_id`'s hydration ([`restore_for_wallet`](Self::restore_for_wallet)
+    /// after the current registration was installed) succeeded.
     pub async fn mark_hydrated(&self, wallet_id: WalletId, hydrated: bool) {
         self.begin_install(wallet_id)
             .await
@@ -780,24 +748,19 @@ impl NetworkShieldedCoordinator {
         self.signal_balance_change();
     }
 
-    /// Whether `wallet_id` is currently registered with exactly
-    /// `account_views` — the same account indices, each bound to the
-    /// same full viewing key (compared by the canonical 96-byte FVK
-    /// encoding; IVK / OVK / default address are pure functions of
-    /// the FVK, so FVK equality covers the whole viewing set).
+    /// Whether `wallet_id` is currently registered with exactly `account_views` — the same account
+    /// indices, each bound to the same full viewing key (compared by the canonical 96-byte FVK
+    /// encoding; IVK / OVK / default address are pure functions of the FVK, so FVK equality covers
+    /// the whole viewing set).
     ///
-    /// Used by `PlatformWallet::install_shielded_views` to detect an
-    /// idempotent re-bind (same wallet, same accounts, same keys):
-    /// together with [`is_hydrated`](Self::is_hydrated) it gates the
-    /// fast path that skips reloading and re-applying the persister
-    /// snapshot. On a matching-and-hydrated re-bind the in-memory
-    /// store is strictly fresher than any snapshot, and skipping the
-    /// restore keeps the bind free of the store lock — it must never
-    /// queue behind an in-flight sync pass (the pre-fix full-purge
-    /// re-bind did exactly that and then wiped the pass's
-    /// freshly-saved notes and watermark; observed on iOS as "note
-    /// discovered by sync is not spendable until app restart" plus a
-    /// full rescan on every subsequent pass).
+    /// Used by `PlatformWallet::install_shielded_views` to detect an idempotent re-bind (same
+    /// wallet, same accounts, same keys): together with [`is_hydrated`](Self::is_hydrated) it gates
+    /// the fast path that skips reloading and re-applying the persister snapshot. On a
+    /// matching-and-hydrated re-bind the in-memory store is strictly fresher than any snapshot, and
+    /// skipping the restore keeps the bind free of the store lock — it must never queue behind an
+    /// in-flight sync pass (the pre-fix full-purge re-bind did exactly that and then wiped the
+    /// pass's freshly-saved notes and watermark; observed on iOS as "note discovered by sync is not
+    /// spendable until app restart" plus a full rescan on every subsequent pass).
     pub async fn wallet_registration_matches(
         &self,
         wallet_id: WalletId,
@@ -826,11 +789,9 @@ impl NetworkShieldedCoordinator {
                 .all(|(account, views)| registered.get(account) == Some(&views.to_fvk_bytes()))
     }
 
-    /// Remove every account belonging to `wallet_id` from the
-    /// coordinator's registry, drop the persister handle, and
-    /// purge the wallet's per-subwallet store state (decrypted
-    /// notes, spent marks, `last_synced_note_index`, nullifier
-    /// checkpoints).
+    /// Remove every account belonging to `wallet_id` from the coordinator's registry, drop the
+    /// persister handle, and purge the wallet's per-subwallet store state (decrypted notes, spent
+    /// marks, `last_synced_note_index`, nullifier checkpoints).
     pub async fn unregister_wallet(&self, wallet_id: WalletId) {
         // Same lifecycle serialization as an install transaction —
         // without it a concurrent register could interleave between the
@@ -899,9 +860,8 @@ impl NetworkShieldedCoordinator {
         Ok(())
     }
 
-    /// Stop watching `token_id`'s pool for `wallet_id`, dropping the wallet's
-    /// notes and scan state there. Unwatching a pool not watched changes
-    /// nothing.
+    /// Stop watching `token_id`'s pool for `wallet_id`, dropping the wallet's notes and scan state
+    /// there. Unwatching a pool not watched changes nothing.
     pub async fn unwatch_token_pool(
         &self,
         wallet_id: WalletId,
@@ -1061,9 +1021,8 @@ impl NetworkShieldedCoordinator {
         }
     }
 
-    /// Currently-registered subwallet ids (snapshot, ascending
-    /// `(wallet_id, account_index)` order). Exposed for tests and
-    /// for the sync coordinator's pass enumeration.
+    /// Currently-registered subwallet ids (snapshot, ascending `(wallet_id, account_index)` order).
+    /// Exposed for tests and for the sync coordinator's pass enumeration.
     pub async fn registered_subwallets(&self) -> Vec<SubwalletId> {
         self.accounts.read().await.keys().copied().collect()
     }
@@ -1122,12 +1081,10 @@ impl NetworkShieldedCoordinator {
         }
     }
 
-    /// Rehydrate per-subwallet state from a host-persisted
-    /// snapshot for the wallet identified by `wallet_id`. Should
-    /// be called after [`register_wallet`](Self::register_wallet)
-    /// and before the first sync pass so the in-memory store
-    /// matches what the host already has on disk (notes, spent
-    /// marks, sync watermarks, nullifier checkpoints).
+    /// Rehydrate per-subwallet state from a host-persisted snapshot for the wallet identified by
+    /// `wallet_id`. Should be called after [`register_wallet`](Self::register_wallet) and before
+    /// the first sync pass so the in-memory store matches what the host already has on disk (notes,
+    /// spent marks, sync watermarks, nullifier checkpoints).
     ///
     /// Filters the supplied [`ShieldedSyncStartState`] in three
     /// ways:
@@ -1265,26 +1222,20 @@ impl NetworkShieldedCoordinator {
         Ok(())
     }
 
-    /// Drop every wallet registration, purge all per-subwallet
-    /// store state (notes, spent marks, sync watermarks,
-    /// nullifier checkpoints), empty the shared commitment tree,
-    /// and reset the cooldown stamp.
+    /// Drop every wallet registration, purge all per-subwallet store state (notes, spent marks,
+    /// sync watermarks, nullifier checkpoints), empty the shared commitment tree, and reset the
+    /// cooldown stamp.
     ///
-    /// Purging the in-memory `subwallets` store is what actually
-    /// delivers the "re-sync from index 0" contract: the sync
-    /// pass derives `already_have` from each subwallet's
-    /// `last_synced_note_index`, so leaving stale watermarks
-    /// behind would make a same-session re-bind report
-    /// caught-up and never re-emit notes to the host (it would
-    /// only work after a process restart that drops the
-    /// in-memory state). Clearing it here closes that gap.
+    /// Purging the in-memory `subwallets` store is what actually delivers the "re-sync from index
+    /// 0" contract: the sync pass derives `already_have` from each subwallet's
+    /// `last_synced_note_index`, so leaving stale watermarks behind would make a same-session
+    /// re-bind report caught-up and never re-emit notes to the host (it would only work after a
+    /// process restart that drops the in-memory state). Clearing it here closes that gap.
     ///
-    /// Returns an error if either store reset (subwallet purge or
-    /// commitment-tree reset) fails. The caller **must** surface this:
-    /// the host only wipes its own per-wallet persistence (e.g.
-    /// SwiftData rows) after `clear()` succeeds. If a reset fails
-    /// silently the host could drop its rows while the shared tree
-    /// stays populated, and the next cold resync would gate-skip every
+    /// Returns an error if either store reset (subwallet purge or commitment-tree reset) fails. The
+    /// caller **must** surface this: the host only wipes its own per-wallet persistence (e.g.
+    /// SwiftData rows) after `clear()` succeeds. If a reset fails silently the host could drop its
+    /// rows while the shared tree stays populated, and the next cold resync would gate-skip every
     /// re-downloaded position against the stale `tree_size`.
     pub async fn clear(&self) -> WalletResult<()> {
         self.try_admit_clear()?.clear().await
@@ -1402,46 +1353,36 @@ impl NetworkShieldedCoordinator {
         }
     }
 
-    /// Run one shielded sync pass for every registered wallet on
-    /// this coordinator's network. Returns a per-wallet outcome
-    /// summary suitable for emission to UI / persistence layers
-    /// via [`PlatformEventManager::on_shielded_sync_completed`].
+    /// Run one shielded sync pass for every registered wallet on this coordinator's network.
+    /// Returns a per-wallet outcome summary suitable for emission to UI / persistence layers via
+    /// [`PlatformEventManager::on_shielded_sync_completed`].
     ///
-    /// `force=false` honors the coordinator-scoped caught-up
-    /// cooldown — a sync pass that observed nothing new on any
-    /// registered subwallet suppresses subsequent background
-    /// passes for [`CAUGHT_UP_COOLDOWN`]. `force=true` (the
-    /// user-initiated "Sync Now" path) bypasses the cooldown and
-    /// always walks Platform.
+    /// `force=false` honors the coordinator-scoped caught-up cooldown — a sync pass that observed
+    /// nothing new on any registered subwallet suppresses subsequent background passes for
+    /// [`CAUGHT_UP_COOLDOWN`]. `force=true` (the user-initiated "Sync Now" path) bypasses the
+    /// cooldown and always walks Platform.
     ///
-    /// Phase-2b shape: the union of every registered subwallet's
-    /// [`AccountViewingKeys`] drives a **single** SDK fetch via
-    /// [`sync_notes_across`]; the SDK's `all_notes` is locally
-    /// trial-decrypted against every other subwallet's IVK in
-    /// the same pass. The consolidated changeset is then split
-    /// per-[`WalletId`] and queued through each registered
+    /// Phase-2b shape: the union of every registered subwallet's [`AccountViewingKeys`] drives a
+    /// **single** SDK fetch via [`sync_notes_across`]; the SDK's `all_notes` is locally
+    /// trial-decrypted against every other subwallet's IVK in the same pass. The consolidated
+    /// changeset is then split per-[`WalletId`] and queued through each registered
     /// [`WalletPersister`].
     ///
-    /// Cancellation: `cancel` is checked before every network step and
-    /// between note batches. A scan cut short keeps the commitments it
-    /// appended to the local tree and publishes nothing else (see
-    /// [`sync_notes_across`]): the pass then returns the empty summary,
-    /// so the manager reports no completion and the host sees no
-    /// partial ledger. A stop that lands after the scan completed skips
-    /// the remaining network work (spend re-drives, stranded releases,
-    /// identity-shield re-drives) but still runs the store-only steps
-    /// and flushes the completed scan to the host persisters. The
-    /// caught-up cooldown is never stamped by a cancelled pass.
+    /// Cancellation: `cancel` is checked before every network step and between note batches. A scan
+    /// cut short keeps the commitments it appended to the local tree and publishes nothing else
+    /// (see [`sync_notes_across`]): the pass then returns the empty summary, so the manager reports
+    /// no completion and the host sees no partial ledger. A stop that lands after the scan
+    /// completed skips the remaining network work (spend re-drives, stranded releases,
+    /// identity-shield re-drives) but still runs the store-only steps and flushes the completed
+    /// scan to the host persisters. The caught-up cooldown is never stamped by a cancelled pass.
     ///
-    /// A scan that stops at a gap between two fetched ranges ends the pass
-    /// the same way: its tree progress is kept, nothing else is published,
-    /// the empty summary is returned and the caught-up cooldown is cleared,
-    /// so the next pass reads the pool again at once.
+    /// A scan that stops at a gap between two fetched ranges ends the pass the same way: its tree
+    /// progress is kept, nothing else is published, the empty summary is returned and the caught-up
+    /// cooldown is cleared, so the next pass reads the pool again at once.
     ///
-    /// A pass cut short either way returns the default summary: no wallet
-    /// results and a `sync_unix_seconds` of 0, which means no pass ran.
-    /// Every pass that completed, a skipped or failed one included, sets the
-    /// timestamp.
+    /// A pass cut short either way returns the default summary: no wallet results and a
+    /// `sync_unix_seconds` of 0, which means no pass ran. Every pass that completed, a skipped or
+    /// failed one included, sets the timestamp.
     ///
     /// [`sync_notes_across`]: super::sync::sync_notes_across
     /// [`PlatformEventManager::on_shielded_sync_completed`]:
@@ -1984,16 +1925,14 @@ impl NetworkShieldedCoordinator {
         }
     }
 
-    /// Which of `candidates` DashPay's private contact request store holds,
-    /// read now from `start` through the end its first page shows, raw: an
-    /// entry starts with its commitment, and is taken as the candidate's only
-    /// when the whole entry hashes to the hash the candidate's journal record
-    /// kept (`PrivatePaymentRecord::entry_hash`), as anyone who saw the
-    /// commitment can append an entry starting with it; a record saved before
-    /// the hash was kept matches on the commitment. Only the matches are kept,
-    /// though every entry is read to show the others absent. Every page must
-    /// be proved at or above `floor`, the first page's end with it: a page
-    /// below fails the read, as the store it shows may predate the floor.
+    /// Which of `candidates` DashPay's private contact request store holds, read now from `start`
+    /// through the end its first page shows, raw: an entry starts with its commitment, and is taken
+    /// as the candidate's only when the whole entry hashes to the hash the candidate's journal
+    /// record kept (`PrivatePaymentRecord::entry_hash`), as anyone who saw the commitment can
+    /// append an entry starting with it; a record saved before the hash was kept matches on the
+    /// commitment. Only the matches are kept, though every entry is read to show the others absent.
+    /// Every page must be proved at or above `floor`, the first page's end with it: a page below
+    /// fails the read, as the store it shows may predate the floor.
     pub(crate) async fn private_contact_requests_held(
         &self,
         candidates: &BTreeMap<[u8; 32], Option<[u8; 32]>>,
@@ -2327,24 +2266,20 @@ fn build_per_wallet_summary(
     summary
 }
 
-/// The evidence a sync pass has that an anchor was pruned: Platform's recorded
-/// anchor set `recorded`, proved at `height` (H) and read before the pass's
-/// note scan, the height that scan covers (`scan_covered_height`,
-/// `MultiSyncNotesResult::covered_height`), and, for records that carry no
-/// anchor height, what bounds the trees their anchors came from
-/// (`heightless`). The one rule the note release
-/// ([`NetworkShieldedCoordinator::release_stranded_spends`]) and the private
-/// payment expiry
-/// ([`NetworkShieldedCoordinator::discharge_expired_private_payments`]) judge
-/// an anchor by.
+/// The evidence a sync pass has that an anchor was pruned: Platform's recorded anchor set
+/// `recorded`, proved at `height` (H) and read before the pass's note scan, the height that scan
+/// covers (`scan_covered_height`, `MultiSyncNotesResult::covered_height`), and, for records that
+/// carry no anchor height, what bounds the trees their anchors came from (`heightless`). The one
+/// rule the note release ([`NetworkShieldedCoordinator::release_stranded_spends`]) and the private
+/// payment expiry ([`NetworkShieldedCoordinator::discharge_expired_private_payments`]) judge an
+/// anchor by.
 #[derive(Clone, Copy)]
 pub(crate) struct PrunedAnchorEvidence<'a> {
     pub(crate) recorded: &'a HashSet<[u8; 32]>,
     pub(crate) height: u64,
     pub(crate) scan_covered_height: Option<u64>,
-    /// `None` when the pass gathered none: a record without an anchor height
-    /// is then never proven pruned, unless a set is seen holding its anchor
-    /// ([`ShieldedStore::note_anchor_recorded`]).
+    /// `None` when the pass gathered none: a record without an anchor height is then never proven
+    /// pruned, unless a set is seen holding its anchor ([`ShieldedStore::note_anchor_recorded`]).
     pub(crate) heightless: Option<&'a HeightlessAnchorEvidence>,
 }
 
@@ -2466,9 +2401,8 @@ fn heightless_anchor_floors<S: ShieldedStore>(
     floors
 }
 
-/// What a sync pass reads before its note scan, for the steps after it that
-/// may act only on evidence from before the scan
-/// ([`NetworkShieldedCoordinator::prefetch_stranded_release`]).
+/// What a sync pass reads before its note scan, for the steps after it that may act only on
+/// evidence from before the scan ([`NetworkShieldedCoordinator::prefetch_stranded_release`]).
 struct PreScanEvidence {
     stale: Vec<(SubwalletId, StalePendingSpend)>,
     journal: Vec<(WalletId, PrivatePaymentRecord)>,

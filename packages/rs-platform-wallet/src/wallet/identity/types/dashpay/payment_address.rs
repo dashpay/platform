@@ -61,11 +61,10 @@ impl ProfilePaymentAddressSupport {
 
 /// Turn the address `text` into the bytes a profile stores for `kind`.
 ///
-/// `text` must be an address of `network`: Base58Check for a Core address,
-/// bech32m for a Platform or shielded address. Surrounding whitespace is
-/// ignored. A Core or Platform address must be P2PKH or P2SH, and a shielded
-/// address must decode to a valid Orchard address; a shielded address needs a
-/// build with shielded support.
+/// `text` must be an address of `network`: Base58Check for a Core address, bech32m for a Platform
+/// or shielded address. Surrounding whitespace is ignored. A Core or Platform address must be P2PKH
+/// or P2SH, and a shielded address must decode to a valid Orchard address; a shielded address needs
+/// a build with shielded support.
 pub fn profile_payment_address_from_string(
     kind: ProfilePaymentAddressKind,
     text: &str,

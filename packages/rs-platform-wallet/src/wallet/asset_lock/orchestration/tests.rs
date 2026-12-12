@@ -114,11 +114,9 @@ use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use std::sync::Arc;
 
-/// Shared fixture: a funded wallet with ONE tracked, IS-locked asset
-/// lock whose effective proof is an Instant proof — the shape that
-/// routes `reconcile_asset_lock_submit_result` through the
-/// `upgrade_to_chain_lock_proof` promotion (a Chain proof would
-/// short-circuit past it).
+/// Shared fixture: a funded wallet with ONE tracked, IS-locked asset lock whose effective proof is
+/// an Instant proof — the shape that routes `reconcile_asset_lock_submit_result` through the
+/// `upgrade_to_chain_lock_proof` promotion (a Chain proof would short-circuit past it).
 struct InstantReconciliationContext {
     manager: AssetLockManager<AlwaysRejectedBroadcaster>,
     wallet_manager: Arc<tokio::sync::RwLock<key_wallet_manager::WalletManager<PlatformWalletInfo>>>,
@@ -280,7 +278,7 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
             .accounts
             .standard_bip44_accounts
             .get_mut(&0)
-            .expect("funded fixture has BIP44 account 0")
+            .unwrap()
             .transactions_mut()
             .insert(ctx.out_point.txid, record);
     }
@@ -289,7 +287,7 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))
         .await
-        .expect_err("no ChainLock ever arrives: the promotion must fail");
+        .unwrap_err();
     assert_matches!(
             promotion_err,
             PlatformWalletError::FinalityTimeout(actual) if actual == ctx.out_point,
@@ -306,7 +304,7 @@ async fn already_consumed_reconciliation_downgrades_non_timeout_promotion_failur
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))
         .await
-        .expect_err("record lookup failed: the promotion must fail");
+        .unwrap_err();
     assert_matches!(
         promotion_err,
         PlatformWalletError::AssetLockProofWait(_),

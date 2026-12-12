@@ -13,10 +13,9 @@ use tokio::sync::Notify;
 /// Node type of a connected SPV peer, resolved against the masternode list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpvPeerNodeType {
-    /// The masternode list is not available yet, so the peer can't be
-    /// classified. Distinct from [`SpvPeerNodeType::Normal`] so callers
-    /// don't render "regular node" while the masternode phase is still
-    /// syncing.
+    /// The masternode list is not available yet, so the peer can't be classified. Distinct from
+    /// [`SpvPeerNodeType::Normal`] so callers don't render "regular node" while the masternode
+    /// phase is still syncing.
     Unknown,
     /// Not present in the masternode list.
     Normal,

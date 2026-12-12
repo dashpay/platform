@@ -8,16 +8,14 @@ use key_wallet::managed_account::transaction_record::{OutputDetail, OutputRole};
 /// The outputs of `tx` that `account` holds as coins at restore time, with
 /// the role the live checker gives them.
 ///
-/// Only outputs present in the account's `utxos` at restore time are returned.
-/// An output already spent then is left out: a store whose row for it is gone
-/// would insert it again as an unspent coin. A coin spent after restore is the
-/// re-emit's credit verdict to settle, as for any live record. An output
-/// paying another of the wallet's accounts is left out too: it is that
-/// account's coin, not this one's. A held output on an address the match
-/// does not name as receive or change has no role to give it and is left
-/// out, with a warning naming the output, as is a held output whose script
-/// has no address. A transaction the account does not match at all gives no
-/// details, with one warning naming the held outputs.
+/// Only outputs present in the account's `utxos` at restore time are returned. An output already
+/// spent then is left out: a store whose row for it is gone would insert it again as an unspent
+/// coin. A coin spent after restore is the re-emit's credit verdict to settle, as for any live
+/// record. An output paying another of the wallet's accounts is left out too: it is that account's
+/// coin, not this one's. A held output on an address the match does not name as receive or change
+/// has no role to give it and is left out, with a warning naming the output, as is a held output
+/// whose script has no address. A transaction the account does not match at all gives no details,
+/// with one warning naming the held outputs.
 pub fn held_output_details(
     account: &ManagedCoreFundsAccount,
     tx: &Transaction,

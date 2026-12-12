@@ -36,9 +36,8 @@ use crate::wallet::shielded::ContactShieldedAddresses;
 /// Default gap limit for identity discovery scanning.
 pub const IDENTITY_GAP_LIMIT: u32 = 5;
 
-/// Identity-authentication key index that the discovery scan probes
-/// and that every identity this crate registers uses as its MASTER
-/// auth key.
+/// Identity-authentication key index that the discovery scan probes and that every identity this
+/// crate registers uses as its MASTER auth key.
 pub const MASTER_KEY_INDEX: u32 = 0;
 
 /// Build the DIP-9 identity-authentication derivation path for the
@@ -56,11 +55,10 @@ pub(crate) fn identity_auth_derivation_path(
     )
 }
 
-/// Build the DIP-9 identity-authentication derivation path for the
-/// given `(key_derivation_type, identity_index, key_index)` on
-/// `network`. Generalizes the ECDSA-hardcoded
-/// [`identity_auth_derivation_path`] so callers building keys for
-/// different key types (BLS, EdDSA) can reach the right slot.
+/// Build the DIP-9 identity-authentication derivation path for the given `(key_derivation_type,
+/// identity_index, key_index)` on `network`. Generalizes the ECDSA-hardcoded
+/// [`identity_auth_derivation_path`] so callers building keys for different key types (BLS, EdDSA)
+/// can reach the right slot.
 pub fn identity_auth_derivation_path_for_type(
     network: key_wallet::Network,
     key_derivation_type: KeyDerivationType,
@@ -105,11 +103,9 @@ pub enum ConnectKey {
         purpose: ApplicationKeyPurpose,
         rotation: u32,
     },
-    /// The pre-rotation layout
-    /// `m/9'/coin'/5'/7'/0'/identity_id'/contract_id'/purpose'`, without the
-    /// trailing `rotation'` level. Only for recognising keys registered on
-    /// testnet/devnet before DIP-13 gained that level; never derive new keys
-    /// here.
+    /// The pre-rotation layout `m/9'/coin'/5'/7'/0'/identity_id'/contract_id'/purpose'`, without
+    /// the trailing `rotation'` level. Only for recognising keys registered on testnet/devnet
+    /// before DIP-13 gained that level; never derive new keys here.
     AppEncryptionLegacy {
         identity_id: Identifier,
         contract_id: [u8; 32],
@@ -180,10 +176,9 @@ impl ConnectKey {
         })
     }
 
-    /// The key's derivation path on `network`. Fails with
-    /// [`PlatformWalletError::InvalidParameter`] when an
-    /// [`AppEncryption`](Self::AppEncryption) rotation does not fit a
-    /// hardened index (`rotation >= 2^31`).
+    /// The key's derivation path on `network`. Fails with [`PlatformWalletError::InvalidParameter`]
+    /// when an [`AppEncryption`](Self::AppEncryption) rotation does not fit a hardened index
+    /// (`rotation >= 2^31`).
     pub fn derivation_path(&self, network: key_wallet::Network) -> WalletResult<DerivationPath> {
         match *self {
             ConnectKey::SessionAuthentication {
@@ -266,12 +261,10 @@ pub fn derive_connect_keypair_from_master(
     })
 }
 
-/// One ECDSA identity-authentication keypair derived from a master
-/// xpriv at a specific `(identity_index, key_index)` slot. Wraps
-/// the secret scalar in [`Zeroizing`] so it is wiped on drop —
-/// callers that ship the bytes elsewhere (FFI, Keychain) should
-/// copy what they need and let this struct fall out of scope to
-/// reclaim the secret memory.
+/// One ECDSA identity-authentication keypair derived from a master xpriv at a specific
+/// `(identity_index, key_index)` slot. Wraps the secret scalar in [`Zeroizing`] so it is wiped on
+/// drop — callers that ship the bytes elsewhere (FFI, Keychain) should copy what they need and let
+/// this struct fall out of scope to reclaim the secret memory.
 pub struct DerivedIdentityAuthKey {
     /// Full DIP-9 path used (so callers can persist the breadcrumb).
     pub derivation_path: DerivationPath,
@@ -281,9 +274,8 @@ pub struct DerivedIdentityAuthKey {
     pub public_key: [u8; 33],
 }
 
-/// Derive a single ECDSA identity-authentication keypair from a
-/// master xpriv at `(identity_index, key_index)`. Pure function —
-/// no `Wallet` required, so this works for watch-only wallets where
+/// Derive a single ECDSA identity-authentication keypair from a master xpriv at `(identity_index,
+/// key_index)`. Pure function — no `Wallet` required, so this works for watch-only wallets where
 /// the seed is held outside the in-memory wallet manager.
 pub fn derive_ecdsa_identity_auth_keypair_from_master(
     master: &ExtendedPrivKey,
@@ -351,17 +343,15 @@ pub(crate) fn derive_identity_auth_key_hash(
     Ok(key_hash_array)
 }
 
-/// Master-xpriv sibling of [`derive_identity_auth_key_hash`]: derive the
-/// 20-byte RIPEMD160(SHA256) pubkey hash for the identity-authentication
-/// slot `(identity_index, key_index)` directly from a master
-/// `ExtendedPrivKey` instead of from an in-memory [`Wallet`].
+/// Master-xpriv sibling of [`derive_identity_auth_key_hash`]: derive the 20-byte RIPEMD160(SHA256)
+/// pubkey hash for the identity-authentication slot `(identity_index, key_index)` directly from a
+/// master `ExtendedPrivKey` instead of from an in-memory [`Wallet`].
 ///
-/// Goes through [`derive_ecdsa_identity_auth_keypair_from_master`] so the
-/// rescan scan, the registration derive path, and the in-creation key #0
-/// can never drift on the path shape / secp256k1 derive: it derives the
-/// same compressed pubkey the wallet-internal
-/// [`derive_identity_auth_key_hash`] would for a key-resident wallet at
-/// the same slot, then `ripemd160_sha256`-hashes it identically.
+/// Goes through [`derive_ecdsa_identity_auth_keypair_from_master`] so the rescan scan, the
+/// registration derive path, and the in-creation key #0 can never drift on the path shape /
+/// secp256k1 derive: it derives the same compressed pubkey the wallet-internal
+/// [`derive_identity_auth_key_hash`] would for a key-resident wallet at the same slot, then
+/// `ripemd160_sha256`-hashes it identically.
 pub fn derive_identity_auth_key_hash_from_master(
     master: &ExtendedPrivKey,
     network: key_wallet::Network,
@@ -391,11 +381,10 @@ pub struct IdentityWallet<B: TransactionBroadcaster + ?Sized = SpvBroadcaster> {
 pub(super) struct IdentityOperations {
     /// The manager's persistence-fault latch (see
     /// [`PlatformWalletManager::sync_fault_detected`](crate::PlatformWalletManager::sync_fault_detected)).
-    /// While it is set the wallet-event adapter holds the durable
-    /// `synced_height` back at the last fully persisted height, and a
-    /// direct cursor write from this side would advance it past rows that
-    /// never landed. The DashPay rescan reconcile consults it before it
-    /// stores a backfill record with a lowered cursor.
+    /// While it is set the wallet-event adapter holds the durable `synced_height` back at the last
+    /// fully persisted height, and a direct cursor write from this side would advance it past rows
+    /// that never landed. The DashPay rescan reconcile consults it before it stores a backfill
+    /// record with a lowered cursor.
     pub(crate) sync_fault: Arc<AtomicBool>,
     pub(crate) durable_cursors: DurableCursors,
     pub(crate) document_erase_gate: super::DocumentEraseGate,
@@ -448,13 +437,12 @@ impl IdentityWallet {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// This handle's wallet in `wm`, the wallet manager under its write lock,
-    /// while it is still this handle's generation: refused, as not found, once
-    /// the wallet was removed, or re-created under its id, since the handle
-    /// was taken. Work that ran without the wallet's lifecycle gate (network
-    /// reads, host key resolution) applies its results through this, so a
-    /// replacement never receives a stale handle's state: the check and the
-    /// write are under the one lock a removal takes.
+    /// This handle's wallet in `wm`, the wallet manager under its write lock, while it is still
+    /// this handle's generation: refused, as not found, once the wallet was removed, or re-created
+    /// under its id, since the handle was taken. Work that ran without the wallet's lifecycle gate
+    /// (network reads, host key resolution) applies its results through this, so a replacement
+    /// never receives a stale handle's state: the check and the write are under the one lock a
+    /// removal takes.
     pub(crate) fn current_wallet_info_mut<'w>(
         &self,
         wm: &'w mut WalletManager<PlatformWalletInfo>,

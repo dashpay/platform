@@ -19,11 +19,9 @@ impl IdentityManager {
 
     /// Add a wallet-owned identity at the given BIP-9 HD identity index.
     ///
-    /// The caller must already know which wallet owns this identity —
-    /// pass `wallet_id` explicitly so we don't have to look it up out of
-    /// some ambient state. The identity's `wallet_id` and
-    /// `identity_index` fields are denormalized from the bucket keys
-    /// onto the value at insert time.
+    /// The caller must already know which wallet owns this identity — pass `wallet_id` explicitly
+    /// so we don't have to look it up out of some ambient state. The identity's `wallet_id` and
+    /// `identity_index` fields are denormalized from the bucket keys onto the value at insert time.
     pub fn add_identity(
         &mut self,
         identity: Identity,
@@ -60,12 +58,11 @@ impl IdentityManager {
         Ok(())
     }
 
-    /// [`Self::add_identity`] in memory only: the caller stores the identity
-    /// and its keys itself, as one changeset. Load and discovery use it, so
-    /// the keys they verified against the seed reach the store with the
-    /// identity, never after a breadcrumb-less snapshot of them that could
-    /// commit on its own (a disk that fills between the two writes would
-    /// otherwise leave every key row without its breadcrumb).
+    /// [`Self::add_identity`] in memory only: the caller stores the identity and its keys itself,
+    /// as one changeset. Load and discovery use it, so the keys they verified against the seed
+    /// reach the store with the identity, never after a breadcrumb-less snapshot of them that could
+    /// commit on its own (a disk that fills between the two writes would otherwise leave every key
+    /// row without its breadcrumb).
     pub(crate) fn add_identity_unstored(
         &mut self,
         identity: Identity,
@@ -193,11 +190,10 @@ impl IdentityManager {
         Ok(removed_identity)
     }
 
-    /// The refusal [`remove_identity`](Self::remove_identity) would return for
-    /// `identity_id` because its contact request channel is held, without
-    /// removing anything. `Ok(())` for an identity this manager does not hold,
-    /// so a caller removing one identity from several managers can check all
-    /// of them before changing any.
+    /// The refusal [`remove_identity`](Self::remove_identity) would return for `identity_id`
+    /// because its contact request channel is held, without removing anything. `Ok(())` for an
+    /// identity this manager does not hold, so a caller removing one identity from several managers
+    /// can check all of them before changing any.
     pub fn check_removable(
         &self,
         identity_id: &Identifier,

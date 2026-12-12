@@ -275,10 +275,9 @@ fn account_type_standard(account_type: AccountTypePreference) -> StandardAccount
     }
 }
 
-/// A broadcaster that models the pre-submission suspension window of the
-/// production broadcasters: `broadcast` parks between two barriers, so the
-/// test can interleave catch-up and a competing build while the dispatch
-/// is provably mid-await (freshness already checked, guard already
+/// A broadcaster that models the pre-submission suspension window of the production broadcasters:
+/// `broadcast` parks between two barriers, so the test can interleave catch-up and a competing
+/// build while the dispatch is provably mid-await (freshness already checked, guard already
 /// dropped, pin held).
 struct GatedBroadcaster {
     entered: Arc<tokio::sync::Barrier>,
@@ -568,9 +567,7 @@ async fn a_wallets_map_write_in_flight_does_not_cost_a_spend_observation() {
             Arc::clone(current)
         });
     });
-    entered_rx
-        .recv()
-        .expect("the writer must reach its rcu closure");
+    entered_rx.recv().unwrap();
 
     dash_spv::EventHandler::on_wallet_event(&handler, &spend_event(&core, &sent_tx));
 

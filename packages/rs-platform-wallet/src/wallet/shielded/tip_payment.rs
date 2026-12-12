@@ -29,10 +29,9 @@ use super::NetworkShieldedCoordinator;
 use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
 use crate::PlatformWalletError;
 
-/// Whom a tip to a username pays: the identity the name resolves to and the
-/// shielded address that identity's profile publishes. A review returns it
-/// and a send takes it back, so a name or a profile that changed in between
-/// cannot redirect the payment.
+/// Whom a tip to a username pays: the identity the name resolves to and the shielded address that
+/// identity's profile publishes. A review returns it and a send takes it back, so a name or a
+/// profile that changed in between cannot redirect the payment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShieldedTipRecipient {
     /// The identity the username resolves to.
@@ -49,9 +48,8 @@ pub enum ShieldedTipSource {
     /// ([`shielded_identity_account_index`](super::shielded_identity_account_index)),
     /// at the slot the seed proves the identity holds when the tip is sent.
     Identity(Identifier),
-    /// An account named by its number: an ordinary account, or the identity
-    /// account of a slot that holds no identity (the funds of an identity
-    /// this wallet no longer holds).
+    /// An account named by its number: an ordinary account, or the identity account of a slot that
+    /// holds no identity (the funds of an identity this wallet no longer holds).
     Account(u32),
 }
 
@@ -65,7 +63,10 @@ pub enum ShieldedTipRecipientChange {
     Unchanged,
     /// The name now resolves to another identity, or its profile publishes
     /// another address.
-    Changed { previous: ShieldedTipRecipient },
+    Changed {
+        /// The recipient last confirmed for the name.
+        previous: ShieldedTipRecipient,
+    },
 }
 
 /// What the user confirms before tipping a name
@@ -76,26 +77,21 @@ pub struct ShieldedTipReview {
     pub recipient: ShieldedTipRecipient,
     /// How it compares with the recipient last confirmed for the name.
     pub change: ShieldedTipRecipientChange,
-    /// An earlier shielded transfer from this wallet's notes to the
-    /// recipient may still execute, so a send to it is refused
-    /// ([`PlatformWalletError::ShieldedTipPending`]) until a shielded sync
-    /// resolves that transfer. `false` does not promise a send is admitted:
-    /// a send is also refused while another tip from the wallet is being
-    /// sent, whoever that one pays.
+    /// An earlier shielded transfer from this wallet's notes to the recipient may still execute, so
+    /// a send to it is refused ([`PlatformWalletError::ShieldedTipPending`]) until a shielded sync
+    /// resolves that transfer. `false` does not promise a send is admitted: a send is also refused
+    /// while another tip from the wallet is being sent, whoever that one pays.
     ///
-    /// The transfers counted are those to the recipient's current address
-    /// and to the address this wallet last confirmed for the name. A
-    /// transfer to an address the profile published earlier, which this
-    /// wallet never confirmed for the name (one sent to the raw address,
-    /// not as a tip), is not counted: nothing ties that address to the
-    /// name. So `false`, and a hold that ended, say nothing about such a
-    /// payment.
+    /// The transfers counted are those to the recipient's current address and to the address this
+    /// wallet last confirmed for the name. A transfer to an address the profile published earlier,
+    /// which this wallet never confirmed for the name (one sent to the raw address, not as a tip),
+    /// is not counted: nothing ties that address to the name. So `false`, and a hold that ended,
+    /// say nothing about such a payment.
     pub unresolved: bool,
 }
 
-/// The admission of one shielded tip ([`PlatformWallet::admit_shielded_tip`]):
-/// while it lives, no other tip from the wallet is admitted. A send takes
-/// it and holds it until it returns.
+/// The admission of one shielded tip ([`PlatformWallet::admit_shielded_tip`]): while it lives, no
+/// other tip from the wallet is admitted. A send takes it and holds it until it returns.
 #[derive(Debug)]
 pub struct ShieldedTipAdmission(OwnedMutexGuard<()>);
 
@@ -108,10 +104,18 @@ pub enum ShieldedIdentityBalance {
     Unverified,
     /// The account is proved, but its ledger is not established: it is not
     /// restored or scanned yet, as after a shielded Clear.
-    Unavailable { account: u32 },
+    Unavailable {
+        /// The identity's shielded account.
+        account: u32,
+    },
     /// Spendable credits of the identity's account, without the notes that
     /// pending spends reserve.
-    Available { account: u32, credits: u64 },
+    Available {
+        /// The identity's shielded account.
+        account: u32,
+        /// Its spendable credits.
+        credits: u64,
+    },
 }
 
 /// How long [`PlatformWallet::shielded_identity_balance_now`] waits for the
@@ -298,9 +302,8 @@ pub(super) fn pays_unresolved(
 }
 
 impl PlatformWallet {
-    /// Resolve whom a tip to `username` pays: the identity the DPNS name
-    /// resolves to and the shielded address its DashPay profile publishes,
-    /// both fetched with proof.
+    /// Resolve whom a tip to `username` pays: the identity the DPNS name resolves to and the
+    /// shielded address its DashPay profile publishes, both fetched with proof.
     pub async fn resolve_shielded_tip(&self, username: &str) -> WalletResult<ShieldedTipRecipient> {
         self.resolve_tip_recipient(username, None).await
     }
@@ -331,10 +334,9 @@ impl PlatformWallet {
     }
 
     /// Resolve `username` for the user to confirm a tip: whom it pays now
-    /// ([`Self::resolve_shielded_tip`]), how that compares with the recipient
-    /// this wallet last confirmed for the name, and whether an earlier
-    /// shielded payment to that recipient is still unresolved, in which case
-    /// a send is refused.
+    /// ([`Self::resolve_shielded_tip`]), how that compares with the recipient this wallet last
+    /// confirmed for the name, and whether an earlier shielded payment to that recipient is still
+    /// unresolved, in which case a send is refused.
     pub async fn review_shielded_tip(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -370,23 +372,18 @@ impl PlatformWallet {
     /// Send a shielded tip of `amount` credits to `username`, from `source`,
     /// with `memo` on the recipient's note.
     ///
-    /// Refused with [`PlatformWalletError::ShieldedTipPending`], before
-    /// anything is selected, built or sent, while an earlier shielded
-    /// transfer to the recipient (its current address, or the address last
-    /// confirmed for the name) may still execute. A tip to an address of
-    /// the account it is paid from is refused too
-    /// ([`PlatformWalletError::InvalidParameter`]): its payment could not be
-    /// told from its change. That payment's record is saved before its
-    /// first dispatch and survives a restart, so a relaunch refuses the same
-    /// tip. A shielded sync resolves it: it is seen executed, or its anchor
-    /// is proven pruned, after which it can never execute.
+    /// Refused with [`PlatformWalletError::ShieldedTipPending`], before anything is selected, built
+    /// or sent, while an earlier shielded transfer to the recipient (its current address, or the
+    /// address last confirmed for the name) may still execute. A tip to an address of the account
+    /// it is paid from is refused too ([`PlatformWalletError::InvalidParameter`]): its payment
+    /// could not be told from its change. That payment's record is saved before its first dispatch
+    /// and survives a restart, so a relaunch refuses the same tip. A shielded sync resolves it: it
+    /// is seen executed, or its anchor is proven pruned, after which it can never execute.
     ///
-    /// A failure with [`PlatformWalletError::ShieldedSpendUnconfirmed`] means
-    /// the tip may have left the wallet and may still execute: it must not
-    /// be sent again. Every other failure means this call sent nothing.
-    /// [`PlatformWalletError::ShieldedTipPending`] among them says nothing
-    /// about the earlier payment that caused it, which may pay the
-    /// recipient: see the variant.
+    /// A failure with [`PlatformWalletError::ShieldedSpendUnconfirmed`] means the tip may have left
+    /// the wallet and may still execute: it must not be sent again. Every other failure means this
+    /// call sent nothing. [`PlatformWalletError::ShieldedTipPending`] among them says nothing about
+    /// the earlier payment that caused it, which may pay the recipient: see the variant.
     #[allow(clippy::too_many_arguments)]
     pub async fn send_shielded_tip<P: OrchardProver>(
         &self,
@@ -531,16 +528,14 @@ impl PlatformWallet {
     ///   restored nor scanned).
     /// - [`ShieldedIdentityBalance::Available`] with its spendable credits.
     ///
-    /// A host shows these states and does not add up stored notes, which
-    /// cannot tell an empty account from one whose ledger was cleared.
-    /// Reads local state only. Fails with
-    /// [`PlatformWalletError::IdentityNotFound`] for an identity this wallet
-    /// does not hold, with [`PlatformWalletError::ShieldedNotBound`] for a
-    /// `coordinator` other than the one the proved account is bound on, and
-    /// with [`PlatformWalletError::ShieldedBalanceBusy`] while a shielded
-    /// Clear is admitted and has not finished: the caller keeps the state
-    /// it last read and reads again. An identity whose account is not
-    /// proved is `Unverified` whichever coordinator is passed.
+    /// A host shows these states and does not add up stored notes, which cannot tell an empty
+    /// account from one whose ledger was cleared. Reads local state only. Fails with
+    /// [`PlatformWalletError::IdentityNotFound`] for an identity this wallet does not hold, with
+    /// [`PlatformWalletError::ShieldedNotBound`] for a `coordinator` other than the one the proved
+    /// account is bound on, and with [`PlatformWalletError::ShieldedBalanceBusy`] while a shielded
+    /// Clear is admitted and has not finished: the caller keeps the state it last read and reads
+    /// again. An identity whose account is not proved is `Unverified` whichever coordinator is
+    /// passed.
     pub async fn shielded_identity_balance(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -574,15 +569,13 @@ impl PlatformWallet {
         })
     }
 
-    /// [`Self::shielded_identity_balance`] for a caller that must not wait
-    /// (a screen refreshing a balance): the whole read is given
-    /// [`SHIELDED_IDENTITY_BALANCE_WAIT`], and fails with
-    /// [`PlatformWalletError::ShieldedBalanceBusy`] when it has not finished
-    /// by then. What it waits for is the wallet's own state and the
-    /// shielded store, which a scan or a spend can hold for minutes; the
-    /// error does not say which was held, nor whether it was a Clear in
-    /// progress instead. It is the one error of this read that means keep
-    /// the state last read and read again; every other one is a failure.
+    /// [`Self::shielded_identity_balance`] for a caller that must not wait (a screen refreshing a
+    /// balance): the whole read is given [`SHIELDED_IDENTITY_BALANCE_WAIT`], and fails with
+    /// [`PlatformWalletError::ShieldedBalanceBusy`] when it has not finished by then. What it waits
+    /// for is the wallet's own state and the shielded store, which a scan or a spend can hold for
+    /// minutes; the error does not say which was held, nor whether it was a Clear in progress
+    /// instead. It is the one error of this read that means keep the state last read and read
+    /// again; every other one is a failure.
     pub async fn shielded_identity_balance_now(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -599,12 +592,10 @@ impl PlatformWallet {
     /// Admit one shielded tip from this wallet, or refuse with
     /// [`PlatformWalletError::ShieldedTipPending`] while another is admitted.
     ///
-    /// Never waits: a second request while a tip is being sent is the same
-    /// tip sent twice, and queued behind the first it would pay again once
-    /// the first had executed. Take the admission before anything that can
-    /// take time, resolving the seed above all (a host may prompt for it),
-    /// and pass it to [`Self::send_shielded_tip`]. Dropping it unused admits
-    /// the next tip.
+    /// Never waits: a second request while a tip is being sent is the same tip sent twice, and
+    /// queued behind the first it would pay again once the first had executed. Take the admission
+    /// before anything that can take time, resolving the seed above all (a host may prompt for it),
+    /// and pass it to [`Self::send_shielded_tip`]. Dropping it unused admits the next tip.
     pub fn admit_shielded_tip(&self) -> WalletResult<ShieldedTipAdmission> {
         Arc::clone(&self.shielded().tip_send)
             .try_lock_owned()

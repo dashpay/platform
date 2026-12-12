@@ -100,16 +100,13 @@ impl IdentityWallet {
     ///   document state-transition signature — the architecturally
     ///   correct path per `swift-sdk/CLAUDE.md`.
     ///
-    /// The identity is looked up from the in-process `IdentityManager`
-    /// so we can locate the HIGH/CRITICAL authentication key the
-    /// document state transition requires; `signer.sign(...)` is
-    /// invoked through the caller-supplied trait object. Works for
-    /// watch-only wallets where the seed lives in iOS Keychain
-    /// rather than the in-process `WalletManager`.
+    /// The identity is looked up from the in-process `IdentityManager` so we can locate the
+    /// HIGH/CRITICAL authentication key the document state transition requires; `signer.sign(...)`
+    /// is invoked through the caller-supplied trait object. Works for watch-only wallets where the
+    /// seed lives in iOS Keychain rather than the in-process `WalletManager`.
     ///
-    /// On success the just-registered label is appended to
-    /// `ManagedIdentity.dpns_names` and an identity changeset is queued.
-    /// The identity's balance after the registration is kept when the
+    /// On success the just-registered label is appended to `ManagedIdentity.dpns_names` and an
+    /// identity changeset is queued. The identity's balance after the registration is kept when the
     /// domain's proof carries it (from protocol version 14).
     pub async fn register_name_with_external_signer<S>(
         &self,
@@ -249,10 +246,8 @@ impl IdentityWallet {
         Ok((names, fetch))
     }
 
-    /// Fetch the DPNS usernames owned by `identity_id` from Platform
-    /// and reconcile the local
-    /// [`ManagedIdentity.dpns_names`](crate::wallet::identity::ManagedIdentity)
-    /// cache with them.
+    /// Fetch the DPNS usernames owned by `identity_id` from Platform and reconcile the local
+    /// [`ManagedIdentity.dpns_names`](crate::wallet::identity::ManagedIdentity) cache with them.
     pub async fn sync_dpns_names(&self, identity_id: &Identifier) -> WalletResult<u32> {
         let acquired_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -281,11 +276,10 @@ impl IdentityWallet {
         Ok(added)
     }
 
-    /// Fetch the list of DPNS contests `identity_id` is currently
-    /// contending for (still in the voting period, not resolved)
-    /// and replace the local
-    /// [`ManagedIdentity.contested_dpns_names`](crate::wallet::identity::ManagedIdentity)
-    /// list wholesale with the canonical set.
+    /// Fetch the list of DPNS contests `identity_id` is currently contending for (still in the
+    /// voting period, not resolved) and replace the local
+    /// [`ManagedIdentity.contested_dpns_names`](crate::wallet::identity::ManagedIdentity) list
+    /// wholesale with the canonical set.
     pub async fn sync_contested_dpns_names(
         &self,
         identity_id: &Identifier,

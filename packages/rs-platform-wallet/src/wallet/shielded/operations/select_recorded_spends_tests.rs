@@ -80,8 +80,8 @@ fn mid_block_selects_prior_recorded_checkpoint_not_depth0() {
 
     let recorded: HashSet<[u8; 32]> = [root_block1, root_block2].into_iter().collect();
 
-    let (spends, anchor) = select_recorded_spends(&store, std::slice::from_ref(&note), &recorded)
-        .expect("a prior recorded checkpoint covers the owned note");
+    let (spends, anchor) =
+        select_recorded_spends(&store, std::slice::from_ref(&note), &recorded).unwrap();
 
     let _ = std::fs::remove_file(&path);
 

@@ -202,9 +202,7 @@ async fn interleaved_refresh_passes_keep_what_the_other_learned() {
             .await
         })
     };
-    learning_rx
-        .await
-        .expect("the learner starts its network half");
+    learning_rx.await.unwrap();
 
     let blind = {
         let (registry, persister) = (Arc::clone(&registry), Arc::clone(&persister));

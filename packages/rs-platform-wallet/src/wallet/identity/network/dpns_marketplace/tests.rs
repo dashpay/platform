@@ -126,9 +126,8 @@ use crate::wallet::platform_wallet::WalletId;
 const MIRROR_WALLET_ID: WalletId = [0x7A; 32];
 const DEPARTED_LABEL: &str = "Alice";
 
-/// Stand-in for the durable host mirror (Swift `PersistentDPNSName`,
-/// the Android Room `dpns_names` table, the SQLite
-/// `dpns_name_states` table) that survives a process restart.
+/// Stand-in for the durable host mirror (Swift `PersistentDPNSName`, the Android Room `dpns_names`
+/// table, the SQLite `dpns_name_states` table) that survives a process restart.
 struct MirrorPersister {
     rows: BTreeMap<(Identifier, String), DpnsNameStateEntry>,
     lookups: std::sync::Mutex<Vec<(WalletId, Identifier, String)>>,
@@ -485,7 +484,7 @@ fn departed_document_id_surfaces_the_error_instead_of_flattening_it_to_none() {
         DEPARTED_LABEL,
         &BTreeMap::new(),
     )
-    .expect_err("a failed read must not read as an empty mirror");
+    .unwrap_err();
     assert!(
         error.is_transient(),
         "the backend's retry classification must survive the hop: {error}"
@@ -954,10 +953,7 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
             });
     }
 
-    let summary = wallet
-        .sync_dpns_marketplace()
-        .await
-        .expect("a terminal PER-ITEM failure must not fail the pass");
+    let summary = wallet.sync_dpns_marketplace().await.unwrap();
 
     assert_eq!(
         summary.departures_failed.len(),
@@ -1520,7 +1516,7 @@ async fn purchase_dpns_name_rejects_a_zero_listed_price_before_signing() {
     match wallet
         .purchase_dpns_name(&purchaser, DEPARTED_LABEL, 5_000, &signer)
         .await
-        .expect_err("a zero-credit listing must not be purchasable")
+        .unwrap_err()
     {
         PlatformWalletError::InvalidParameter(message) => assert!(
             message.contains("0 credits"),
@@ -1535,7 +1531,7 @@ async fn purchase_dpns_name_rejects_a_zero_listed_price_before_signing() {
     match wallet
         .purchase_dpns_name(&purchaser, DEPARTED_LABEL, 0, &signer)
         .await
-        .expect_err("a zero-credit listing must not be purchasable at any price")
+        .unwrap_err()
     {
         PlatformWalletError::InvalidParameter(message) => assert!(
             message.contains("0 credits"),
@@ -1558,7 +1554,7 @@ async fn purchase_dpns_name_lets_a_matching_non_zero_price_past_the_guard() {
     let error = wallet
         .purchase_dpns_name(&purchaser, DEPARTED_LABEL, 5_000, &signer)
         .await
-        .expect_err("the buyer is not a wallet identity, so the credit check must fail");
+        .unwrap_err();
 
     assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == purchaser,
         "a matching non-zero price must pass the price pre-flight and fail at the \
@@ -1575,7 +1571,7 @@ async fn set_dpns_name_price_rejects_a_zero_price_before_any_network_work() {
     let error = wallet
         .set_dpns_name_price(&identifier(0x01), DEPARTED_LABEL, 0, &signer)
         .await
-        .expect_err("a zero-credit listing must be refused");
+        .unwrap_err();
 
     match error {
         PlatformWalletError::InvalidParameter(message) => {
@@ -1599,7 +1595,7 @@ async fn set_dpns_name_price_lets_a_non_zero_price_reach_the_network() {
     let error = wallet
         .set_dpns_name_price(&identifier(0x01), DEPARTED_LABEL, 1, &signer)
         .await
-        .expect_err("the mock SDK has no expectations, so the fetch must fail");
+        .unwrap_err();
 
     assert!(
         !matches!(error, PlatformWalletError::InvalidParameter(_)),
@@ -1645,9 +1641,8 @@ fn fetched_username_document(identity_id: Identifier, n: u32) -> (Identifier, Op
     (id, Some(document))
 }
 
-/// Serves the bundled DPNS contract (nothing else), the way a host's
-/// context provider does, so the username query resolves its contract
-/// without a network fetch or a dump directory.
+/// Serves the bundled DPNS contract (nothing else), the way a host's context provider does, so the
+/// username query resolves its contract without a network fetch or a dump directory.
 struct DpnsContractProvider(Arc<DataContract>);
 
 impl dash_sdk::platform::ContextProvider for DpnsContractProvider {
@@ -1850,10 +1845,7 @@ async fn sync_dpns_names_only_grows_a_watched_list_after_a_full_page_on_the_v0_l
     let sdk = sdk_answering_username_pages(v13, identity_id, &[limit]).await;
     let (wallet, _mirror, identity_id) = wallet_watching_identity_with(sdk, &["kept"]).await;
 
-    let added = wallet
-        .sync_dpns_names(&identity_id)
-        .await
-        .expect("only the first page is requested");
+    let added = wallet.sync_dpns_names(&identity_id).await.unwrap();
 
     let mut expected = vec!["kept".to_string()];
     expected.extend(username_labels(0..limit));

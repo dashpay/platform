@@ -17,10 +17,9 @@ use crate::changeset::changeset::AssetLockChangeSet;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
-/// Map a record's owning account to the asset-lock funding family it
-/// implies. `None` for every non-funding account (standard, CoinJoin,
-/// provider keys, DashPay, …) — those records never yield a
-/// reconstruction.
+/// Map a record's owning account to the asset-lock funding family it implies. `None` for every
+/// non-funding account (standard, CoinJoin, provider keys, DashPay, …) — those records never yield
+/// a reconstruction.
 fn funding_family(account_type: &AccountType) -> Option<(AssetLockFundingType, u32)> {
     match account_type {
         AccountType::IdentityRegistration => Some((AssetLockFundingType::IdentityRegistration, 0)),

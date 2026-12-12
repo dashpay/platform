@@ -59,9 +59,8 @@ fn is_synced_to_tip(progress: &SyncProgress) -> bool {
 pub struct SpvQuorumPublicKey {
     /// The quorum's BLS public key.
     pub public_key: [u8; 48],
-    /// dash-spv's verification status for the quorum. Never `Invalid`: the
-    /// lookup skips invalid entries. Only `Verified` makes the key fit to
-    /// verify Platform proofs.
+    /// dash-spv's verification status for the quorum. Never `Invalid`: the lookup skips invalid
+    /// entries. Only `Verified` makes the key fit to verify Platform proofs.
     pub status: LLMQEntryVerificationStatus,
 }
 
@@ -178,23 +177,19 @@ impl SpvRuntime {
     /// Start SPV sync and publish its run loop as one operation under the
     /// shutdown lock.
     ///
-    /// The owner is checked twice. First right after the lock is taken,
-    /// before the store is opened: an owner whose teardown ran ahead of this
-    /// start ([`release_owner`](Self::release_owner), then a stop that found
-    /// no client) must not have the store opened and its lock file held for
-    /// seconds on its behalf — a manager created on the same directory
-    /// meanwhile would find it locked. Then `publish` runs between
-    /// construction and publication, still under the lock, and says whether
-    /// the caller still owns the client — typically `!owner_released()`. It
-    /// must not take a lock that another caller may hold while waiting for
-    /// `shutdown` (a stop issued through a handle registry holds that
-    /// registry's read guard while it waits): with a writer queued on such a
-    /// lock, the check would wait on the writer, the writer on the stop's
-    /// guard, and the stop on this `shutdown`. `false` means the owner went
-    /// away during the start: the client just built is stopped under the same
-    /// lock and `Ok(false)` is returned, so no run loop ever runs for an
-    /// unowned client. A stop that does not complete is logged, not returned:
-    /// the caller has no owner left to retry it through.
+    /// The owner is checked twice. First right after the lock is taken, before the store is opened:
+    /// an owner whose teardown ran ahead of this start ([`release_owner`](Self::release_owner),
+    /// then a stop that found no client) must not have the store opened and its lock file held for
+    /// seconds on its behalf — a manager created on the same directory meanwhile would find it
+    /// locked. Then `publish` runs between construction and publication, still under the lock, and
+    /// says whether the caller still owns the client — typically `!owner_released()`. It must not
+    /// take a lock that another caller may hold while waiting for `shutdown` (a stop issued through
+    /// a handle registry holds that registry's read guard while it waits): with a writer queued on
+    /// such a lock, the check would wait on the writer, the writer on the stop's guard, and the
+    /// stop on this `shutdown`. `false` means the owner went away during the start: the client just
+    /// built is stopped under the same lock and `Ok(false)` is returned, so no run loop ever runs
+    /// for an unowned client. A stop that does not complete is logged, not returned: the caller has
+    /// no owner left to retry it through.
     pub async fn start_and_spawn<F>(
         self: &Arc<Self>,
         config: ClientConfig,
@@ -227,10 +222,9 @@ impl SpvRuntime {
         Ok(true)
     }
 
-    /// Record that the object owning this runtime is going away, before its
-    /// teardown stops SPV. A start whose owner check (`publish` in
-    /// [`start_and_spawn`](Self::start_and_spawn)) runs after this never
-    /// publishes a run loop: with the owner gone, nothing could stop it.
+    /// Record that the object owning this runtime is going away, before its teardown stops SPV. A
+    /// start whose owner check (`publish` in [`start_and_spawn`](Self::start_and_spawn)) runs after
+    /// this never publishes a run loop: with the owner gone, nothing could stop it.
     pub fn release_owner(&self) {
         self.owner_released.store(true, Ordering::SeqCst);
     }
@@ -283,10 +277,9 @@ impl SpvRuntime {
         Ok(())
     }
 
-    /// Identifies the current run of the client: it changes on every
-    /// successful [`start`](Self::start), so two reads that return the same
-    /// value saw no stop and restart between them, however quickly a host
-    /// cycled the client. 0 before the first start.
+    /// Identifies the current run of the client: it changes on every successful
+    /// [`start`](Self::start), so two reads that return the same value saw no stop and restart
+    /// between them, however quickly a host cycled the client. 0 before the first start.
     pub fn run_session(&self) -> u64 {
         self.run_sessions.load(Ordering::Relaxed)
     }
@@ -345,9 +338,8 @@ impl SpvRuntime {
             .is_some_and(|progress| is_synced_to_tip(&progress))
     }
 
-    /// Whether SPV sync is running or starting. `false` once background sync
-    /// has failed, although the client stays started until [`Self::stop`].
-    /// Never waits, so an event handler may call it.
+    /// Whether SPV sync is running or starting. `false` once background sync has failed, although
+    /// the client stays started until [`Self::stop`]. Never waits, so an event handler may call it.
     pub fn is_running(&self) -> bool {
         let Ok(client) = self.client.try_read() else {
             return false;
@@ -369,20 +361,17 @@ impl SpvRuntime {
     /// Resolve once a broadcast could actually reach the network, or when
     /// `timeout` elapses. Returns whether readiness was reached.
     ///
-    /// Readiness is pushed, not polled: the wait re-checks only when
-    /// `start` stores a client or a `PeersUpdated` snapshot lands. While
-    /// neither happens it stays parked — including the "peers listed but
-    /// client gone" window `stop` leaves until it clears the tracker. It
-    /// registers for the wake-up before each check, so a transition racing
-    /// the check is never missed. Cancel-safe: dropping it drops only the
-    /// registration.
+    /// Readiness is pushed, not polled: the wait re-checks only when `start` stores a client or a
+    /// `PeersUpdated` snapshot lands. While neither happens it stays parked — including the "peers
+    /// listed but client gone" window `stop` leaves until it clears the tracker. It registers for
+    /// the wake-up before each check, so a transition racing the check is never missed.
+    /// Cancel-safe: dropping it drops only the registration.
     ///
-    /// The bound is a plain `Duration` and is applied with
-    /// [`tokio::time::timeout`], which saturates an unrepresentable deadline
-    /// instead of panicking the way `Instant::now() + timeout` does. That
-    /// matters because callers reach here through `extern "C"` entry points
-    /// whose timeout arrives as an unrestricted `u64`, and a panic in an
-    /// FFI frame aborts the host process.
+    /// The bound is a plain `Duration` and is applied with [`tokio::time::timeout`], which
+    /// saturates an unrepresentable deadline instead of panicking the way `Instant::now() +
+    /// timeout` does. That matters because callers reach here through `extern "C"` entry points
+    /// whose timeout arrives as an unrestricted `u64`, and a panic in an FFI frame aborts the host
+    /// process.
     pub async fn wait_until_ready(&self, timeout: Duration) -> bool {
         tokio::time::timeout(timeout, async {
             loop {
@@ -444,11 +433,10 @@ impl SpvRuntime {
     /// Look up a quorum public key via the SPV masternode state, with
     /// dash-spv's verification status for the quorum.
     ///
-    /// Only [`LLMQEntryVerificationStatus::Verified`] means dash-spv checked the
-    /// quorum's commitment against the members it derives for the quorum. Any
-    /// other status is a key dash-spv holds but has not verified, which must
-    /// not verify Platform proofs; [`Self::get_quorum_public_key`] enforces
-    /// that.
+    /// Only [`LLMQEntryVerificationStatus::Verified`] means dash-spv checked the quorum's
+    /// commitment against the members it derives for the quorum. Any other status is a key dash-spv
+    /// holds but has not verified, which must not verify Platform proofs;
+    /// [`Self::get_quorum_public_key`] enforces that.
     pub async fn get_quorum_public_key_with_status(
         &self,
         quorum_type: u32,
@@ -579,9 +567,8 @@ impl SpvRuntime {
 
     /// Start upstream background sync on the current Tokio runtime.
     ///
-    /// Skipped with a warning while a start or stop is in progress, or while
-    /// earlier startup or teardown is still unjoined. Call [`Self::stop`] to
-    /// stop it.
+    /// Skipped with a warning while a start or stop is in progress, or while earlier startup or
+    /// teardown is still unjoined. Call [`Self::stop`] to stop it.
     pub fn spawn_run_loop(self: &Arc<Self>) {
         let Ok(shutdown) = self.shutdown.try_lock() else {
             tracing::warn!("SPV background sync not spawned: an SPV start or stop is in progress");
@@ -623,18 +610,15 @@ impl SpvRuntime {
         classify_peers(&addresses, list.as_ref())
     }
 
-    /// Snapshot of the current deterministic masternode list (DML) keyed
-    /// by proTxHash in internal/wire byte order (matching a registration
-    /// txid), mapping to each entry's `is_valid` flag — the authoritative
-    /// input for masternode status (Active / Inactive / Retired).
+    /// Snapshot of the current deterministic masternode list (DML) keyed by proTxHash in
+    /// internal/wire byte order (matching a registration txid), mapping to each entry's `is_valid`
+    /// flag — the authoritative input for masternode status (Active / Inactive / Retired).
     ///
-    /// Returns `None` when the DML isn't available (the SPV client isn't
-    /// running, its masternode-list engine isn't initialized, or the list
-    /// hasn't synced yet), so the caller renders "Unknown" and keeps any
-    /// previously persisted status. Blocking: acquires the client + engine
-    /// `tokio::RwLock`s via `blocking_read`, so it must run off the async
-    /// runtime (FFI blocking thread), mirroring the other `*_blocking`
-    /// accessors.
+    /// Returns `None` when the DML isn't available (the SPV client isn't running, its
+    /// masternode-list engine isn't initialized, or the list hasn't synced yet), so the caller
+    /// renders "Unknown" and keeps any previously persisted status. Blocking: acquires the client +
+    /// engine `tokio::RwLock`s via `blocking_read`, so it must run off the async runtime (FFI
+    /// blocking thread), mirroring the other `*_blocking` accessors.
     pub fn masternode_validity_snapshot_blocking(
         &self,
     ) -> Option<std::collections::HashMap<[u8; 32], bool>> {
@@ -653,17 +637,14 @@ impl SpvRuntime {
         Some(map)
     }
 
-    /// The proTxHashes of every masternode in the current-tip deterministic
-    /// masternode list whose voting key hash matches `voting_key_id` (the
-    /// 20-byte hash160 of a voting public key).
+    /// The proTxHashes of every masternode in the current-tip deterministic masternode list whose
+    /// voting key hash matches `voting_key_id` (the 20-byte hash160 of a voting public key).
     ///
-    /// Each proTxHash is returned in internal byte order — the same
-    /// `pro_reg_tx_hash.as_ref()` convention as
-    /// [`Self::masternode_validity_snapshot_blocking`]. Returns an empty vec
-    /// when the DML isn't available (SPV client not running, engine not
-    /// initialized, or the masternode list hasn't synced yet). Blocking:
-    /// acquires the client + engine `tokio::RwLock`s via `blocking_read`, so
-    /// it must run off the async runtime (FFI blocking thread), mirroring the
+    /// Each proTxHash is returned in internal byte order — the same `pro_reg_tx_hash.as_ref()`
+    /// convention as [`Self::masternode_validity_snapshot_blocking`]. Returns an empty vec when the
+    /// DML isn't available (SPV client not running, engine not initialized, or the masternode list
+    /// hasn't synced yet). Blocking: acquires the client + engine `tokio::RwLock`s via
+    /// `blocking_read`, so it must run off the async runtime (FFI blocking thread), mirroring the
     /// other `*_blocking` accessors.
     pub fn masternodes_by_voting_key_blocking(&self, voting_key_id: &PubkeyHash) -> Vec<[u8; 32]> {
         let list = {

@@ -82,11 +82,10 @@ impl<'a, C> ProviderBinding<'a, C> {
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Verify the signer behind `crypto` resolves the seed that owns this wallet.
     ///
-    /// Reads the wallet's persisted BIP44 account-0 xpub and the path it was
-    /// rooted at, derives the xpub at that same path through `crypto` (the host
-    /// signer, which holds the seed), and compares. The wallet itself may be
-    /// watch-only / external-signable — it only supplies its stored xpub, never
-    /// a private key.
+    /// Reads the wallet's persisted BIP44 account-0 xpub and the path it was rooted at, derives the
+    /// xpub at that same path through `crypto` (the host signer, which holds the seed), and
+    /// compares. The wallet itself may be watch-only / external-signable — it only supplies its
+    /// stored xpub, never a private key.
     pub async fn verify_seed_binds<C: ContactCryptoProvider + Sync>(
         &self,
         crypto: &C,
@@ -96,10 +95,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .map(|_| ())
     }
 
-    /// Marker-aware variant of [`Self::verify_seed_binds`]: the derivation is a
-    /// pure function of (seed, network) against a fixed persisted xpub, so its
-    /// outcome cannot change between launches *while the underlying Keychain
-    /// mnemonic item is untouched*.
+    /// Marker-aware variant of [`Self::verify_seed_binds`]: the derivation is a pure function of
+    /// (seed, network) against a fixed persisted xpub, so its outcome cannot change between
+    /// launches *while the underlying Keychain mnemonic item is untouched*.
     pub async fn verify_seed_binds_with_marker<C: ContactCryptoProvider + Sync>(
         &self,
         crypto: &C,
@@ -142,72 +140,22 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
-    /// Drain the deferred contact-crypto queue, but only through a provider
-    /// that has been shown to resolve this wallet's seed.
+    /// Verify the wallet seed binding, then drain provider-only contact work and return the
+    /// completed count. The whole-wallet wrapper also handles DIP-15 auto-accepts.
     ///
-    /// Runs the provider-only ops behind the gate — the crate-private
-    /// `drain_pending_contact_crypto_until` primitive — and returns the
-    /// completed count. `deadline` bounds the gate and the drain alike, so
-    /// neither can hold a caller past its budget; `None` is unbounded. The
-    /// bound is on async waiting only — a host resolver callback that blocks
-    /// synchronously inside one poll is not interruptible, see
-    /// `establish_provider_binding`.
+    /// An empty queue resolves no keys. Otherwise the binding check must precede even the first
+    /// write: registration deduplicates by account and identities, not xpub. Addresses derived from
+    /// a different seed would survive subsequent correct passes and silently miss payments.
     ///
-    /// This is the **innermost** gated primitive — the one every drain reaches,
-    /// whatever handle the caller is holding. The startup sequence and the FFI
-    /// drain entry point arrive via
-    /// [`PlatformWallet::drain_pending_contact_crypto_verified`], which adds
-    /// the DIP-15 auto-accept pass behind the same gate; the payment path
-    /// ([`Self::send_payment`]) calls this one directly, because a
-    /// `DashPayView` is what it has in hand.
-    ///
-    /// # Why the gate lives here
-    ///
-    /// Everything the drain derives comes from whatever seed the provider
-    /// resolves, and none of it is authenticated. A provider mapped to the
-    /// wrong wallet derives contact receiving xpubs from the wrong seed, and
-    /// `register_contact_account` keys its existence check on `(index, us,
-    /// them)` rather than on the xpub — so the wrong addresses are written
-    /// once and every later correct-seed pass no-ops. The corruption is
-    /// permanent and its only symptom is payments that never arrive.
-    ///
-    /// Putting the check in each client is what lets a client forget it: iOS
-    /// enforced it in its Swift wrapper while the FFI drain entry point had no
-    /// gate at all, so a JNI binding written against that entry point
-    /// inherited the bug rather than the rule. Review found the same shape a
-    /// third time on the payment path, which drained unverified before any
-    /// funding-input signing could fail on the wrong seed. Hosting the gate on
-    /// `DashPayView` — the handle the drain itself lives on — is what removes
-    /// the last place it could be omitted from: there is no way to reach the
-    /// drain with a provider that has not been through it.
-    ///
-    /// # Cost
-    ///
-    /// Proportional to the risk: an empty queue would derive nothing, so there
-    /// is no wrong-seed write to prevent and the check is skipped entirely —
-    /// a warm launch with nothing queued resolves no key material at all. The
-    /// auto-accept pass rides the same queue, so the outer wrapper's early-out
-    /// on an empty queue covers both.
+    /// `deadline` limits asynchronous waiting for both verification and draining. `None` has no
+    /// bound. A synchronously blocking host callback cannot be interrupted mid-poll.
     ///
     /// # Errors
     ///
-    /// Fails closed on **every** verification error, not only on
-    /// [`PlatformWalletError::SeedMismatch`]: a provider that cannot answer has
-    /// not been shown to own this wallet, and neither has one that cannot
-    /// answer inside `deadline`
-    /// ([`PlatformWalletError::SeedBindingUnanswered`]). Skipping costs nothing
-    /// that is not recoverable — the queue is untouched, so the next
-    /// signer-present drain completes exactly the work this one declined to
-    /// guess at.
+    /// Any verification error, including [`PlatformWalletError::SeedMismatch`] or
+    /// [`PlatformWalletError::SeedBindingUnanswered`], leaves the queue untouched for retry.
     ///
-    /// # Why the raw drain cannot be reached from outside this crate
-    ///
-    /// `DashPayView` is publicly re-exported, so "the gate is the only way in"
-    /// has to be a property of the type rather than a convention the callers
-    /// keep. The two unchecked primitives —
-    /// `drain_pending_contact_crypto_until` and `drain_auto_accepts_until` —
-    /// are therefore crate-private, and a downstream crate cannot name either
-    /// of them:
+    /// The unchecked drains are crate-private:
     ///
     /// ```compile_fail,E0624
     /// use platform_wallet::wallet::identity::network::DashPayView;
@@ -289,20 +237,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// [`Self::drain_pending_contact_crypto_verified`], additionally reporting
     /// whether the provider was actually put through the check.
     ///
-    /// The empty-queue early-out returns without verifying — correctly, since
-    /// there is nothing to derive — but that makes the return value ambiguous
-    /// to a caller that wants to run *more* provider work afterwards. Review
-    /// found the whole-wallet wrapper doing exactly that: it probed the queue,
-    /// saw it nonempty, delegated here, and this call re-probed and found the
-    /// queue emptied by a concurrent drain, so it returned `Ok(0)` unverified —
-    /// after which the wrapper ran the DIP-15 auto-accept pass anyway. That
-    /// pass re-snapshots the queue at its own instant, and the recurring
-    /// contact sweep can enqueue an `AutoAccept` inside that window, so a
-    /// brand-new entry could be processed through a provider nobody had
-    /// checked. With a wrong seed the re-derived auto-accept key does not match
-    /// the proof, and the mapping treats a verify failure as *permanent*: the
-    /// valid proof is marked failed and dropped, so the sweep's enqueue gate
-    /// never offers it again.
+    /// The empty-queue early-out returns without verifying — correctly, since there is nothing to
+    /// derive — but that makes the return value ambiguous to a caller that wants to run *more*
+    /// provider work afterwards. Review found the whole-wallet wrapper doing exactly that: it
+    /// probed the queue, saw it nonempty, delegated here, and this call re-probed and found the
+    /// queue emptied by a concurrent drain, so it returned `Ok(0)` unverified — after which the
+    /// wrapper ran the DIP-15 auto-accept pass anyway. That pass re-snapshots the queue at its own
+    /// instant, and the recurring contact sweep can enqueue an `AutoAccept` inside that window, so
+    /// a brand-new entry could be processed through a provider nobody had checked. With a wrong
+    /// seed the re-derived auto-accept key does not match the proof, and the mapping treats a
+    /// verify failure as *permanent*: the valid proof is marked failed and dropped, so the sweep's
+    /// enqueue gate never offers it again.
     pub async fn drain_pending_contact_crypto_verified_reporting<'c, C>(
         &self,
         crypto: &'c C,
@@ -330,35 +275,29 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Run the DIP-15 auto-accept pass behind the same gate, given whatever
     /// binding a previous pass on this cycle established.
     ///
-    /// The provider comes from `binding` rather than alongside it: a verdict
-    /// about provider A cannot authorize a pass through provider B if there is
-    /// no way to name a second provider. The check itself is still the gate —
-    /// a binding that was never established, or was established for another
-    /// wallet, is checked here before a single entry is touched. So the
-    /// auto-accept pass cannot run through an unverified provider no matter
-    /// how its caller is sequenced — which is the property the wrapper was
-    /// silently relying on the drain to provide and, on the empty-queue path,
-    /// not getting.
+    /// The provider comes from `binding` rather than alongside it: a verdict about provider A
+    /// cannot authorize a pass through provider B if there is no way to name a second provider. The
+    /// check itself is still the gate — a binding that was never established, or was established
+    /// for another wallet, is checked here before a single entry is touched. So the auto-accept
+    /// pass cannot run through an unverified provider no matter how its caller is sequenced — which
+    /// is the property the wrapper was silently relying on the drain to provide and, on the
+    /// empty-queue path, not getting.
     ///
-    /// There is deliberately **no** empty-queue early-out here. The queue this
-    /// would probe is re-snapshotted inside `drain_auto_accepts_until` anyway,
-    /// so a probe here would only re-open the same window: seeing it empty
-    /// and skipping the check would
-    /// leave the pass unverified for an entry enqueued a moment later. The
-    /// check is cheap next to the risk, and it only runs at all once the
-    /// wrapper has already seen work queued.
+    /// There is deliberately **no** empty-queue early-out here. The queue this would probe is
+    /// re-snapshotted inside `drain_auto_accepts_until` anyway, so a probe here would only re-open
+    /// the same window: seeing it empty and skipping the check would leave the pass unverified for
+    /// an entry enqueued a moment later. The check is cheap next to the risk, and it only runs at
+    /// all once the wrapper has already seen work queued.
     ///
-    /// `deadline` bounds the check it may have to run as well as the pass
-    /// itself; `None` is unbounded — with the same limit the check carries,
-    /// that a synchronously-blocking host resolver callback cannot be
-    /// interrupted (see `establish_provider_binding`).
+    /// `deadline` bounds the check it may have to run as well as the pass itself; `None` is
+    /// unbounded — with the same limit the check carries, that a synchronously-blocking host
+    /// resolver callback cannot be interrupted (see `establish_provider_binding`).
     ///
     /// # Errors
     ///
-    /// Fails closed on every verification error, exactly as the drain does —
-    /// including a check the provider did not answer inside `deadline`. The
-    /// queue is untouched, so the next signer-present pass auto-accepts
-    /// everything this one declined to guess at.
+    /// Fails closed on every verification error, exactly as the drain does — including a check the
+    /// provider did not answer inside `deadline`. The queue is untouched, so the next
+    /// signer-present pass auto-accepts everything this one declined to guess at.
     pub async fn drain_auto_accepts_verified<S, C>(
         &self,
         signer: &S,
@@ -417,9 +356,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 }
 
 impl PlatformWallet {
-    /// Verify the signer behind `crypto` resolves the seed that owns this
-    /// wallet. Wallet-level entry point for
-    /// [`IdentityWallet::verify_seed_binds`].
+    /// Verify the signer behind `crypto` resolves the seed that owns this wallet. Wallet-level
+    /// entry point for [`IdentityWallet::verify_seed_binds`].
     pub async fn verify_seed_binds<C: ContactCryptoProvider + Sync>(
         &self,
         crypto: &C,

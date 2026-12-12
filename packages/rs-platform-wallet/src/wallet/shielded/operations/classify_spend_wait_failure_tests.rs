@@ -35,8 +35,7 @@ fn causeless_broadcast_error_is_ambiguous() {
         PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: "unshield",
             ..
-        },
-        "got {err:?}"
+        }
     );
 }
 

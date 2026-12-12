@@ -511,15 +511,13 @@ async fn should_refuse_a_clear_while_a_private_contact_request_payment_holds_a_r
         if let std::task::Poll::Ready(paid) = futures::poll!(&mut payment) {
             panic!("the payment returned before its note was seen reserved: {paid:?}");
         }
-        held = tokio::time::timeout(REACHED, next)
-            .await
-            .expect("the store passes on after the payment's step");
+        held = tokio::time::timeout(REACHED, next).await.unwrap();
     }
 
     assert!(coordinator.has_admitted_operation());
     let refused = tokio::time::timeout(REACHED, coordinator.clear())
         .await
-        .expect("a Clear does not wait for the payment");
+        .unwrap();
     assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress)
@@ -543,10 +541,7 @@ async fn should_refuse_a_clear_while_a_private_contact_request_payment_holds_a_r
         vec![note.nullifier]
     );
     assert!(!coordinator.has_admitted_operation());
-    coordinator
-        .clear()
-        .await
-        .expect("a Clear goes through once the payment has returned");
+    coordinator.clear().await.unwrap();
 }
 
 async fn is_refused_after_a_clear_until_the_wallet_is_bound_again(payment: PoolPayment) {

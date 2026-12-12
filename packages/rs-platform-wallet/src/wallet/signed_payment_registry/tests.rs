@@ -28,9 +28,8 @@ fn preference(account_type: StandardAccountType) -> AccountTypePreference {
     }
 }
 
-/// Broadcaster that records the exact bytes handed to it and succeeds,
-/// so a test can assert the broadcast tx is byte-identical to the one the
-/// caller registered.
+/// Broadcaster that records the exact bytes handed to it and succeeds, so a test can assert the
+/// broadcast tx is byte-identical to the one the caller registered.
 struct RecordingBroadcaster {
     sent: Mutex<Vec<Vec<u8>>>,
 }
@@ -181,9 +180,7 @@ async fn build_then_broadcast_sends_registered_bytes() {
     let expected_bytes = dashcore::consensus::serialize(signed.transaction());
     let expected_txid = signed.transaction().txid();
 
-    let token = registry
-        .register(core.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), signed).unwrap();
     assert_eq!(registry.outstanding(), 1);
 
     let txid = registry.broadcast(token, &core.clone()).await.unwrap();
@@ -206,9 +203,7 @@ async fn build_then_release_frees_the_reservation() {
         let signed = build_signed_tx(&core, account_type, 0, &outputs, &signer)
             .await
             .unwrap();
-        let token = registry
-            .register(core.clone(), signed)
-            .expect("test registers with the finalizing generation");
+        let token = registry.register(core.clone(), signed).unwrap();
 
         let blocked = build_signed_tx(&core, account_type, 0, &outputs, &signer).await;
         assert_matches!(
@@ -249,11 +244,9 @@ async fn coinjoin_funded_release_frees_the_reservation_immediately() {
             &signer,
         )
         .await
-        .expect("coinjoin finalize should succeed");
+        .unwrap();
 
-    let token = registry
-        .register(core.clone(), finalized)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), finalized).unwrap();
 
     let blocked = core
         .finalize_transaction(
@@ -295,9 +288,7 @@ async fn double_broadcast_is_a_stale_token_error() {
     let registry = SignedPaymentRegistry::new();
 
     let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
-    let token = registry
-        .register(core.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), signed).unwrap();
 
     registry.broadcast(token, &core).await.unwrap();
     let second = registry.broadcast(token, &core).await;
@@ -314,9 +305,7 @@ async fn double_release_is_idempotent() {
     let registry = SignedPaymentRegistry::new();
 
     let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
-    let token = registry
-        .register(core.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), signed).unwrap();
 
     registry.release(token).await;
     registry.release(token).await;
@@ -331,9 +320,7 @@ async fn broadcast_after_release_is_stale() {
     let registry = SignedPaymentRegistry::new();
 
     let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
-    let token = registry
-        .register(core.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), signed).unwrap();
 
     registry.release(token).await;
     let sent = registry.broadcast(token, &core).await;
@@ -372,9 +359,7 @@ async fn broadcast_rejects_a_different_wallet_instance() {
     let registry = SignedPaymentRegistry::new();
 
     let signed = sign_bip44(&core_a, &outputs_a, &signer_a).await.unwrap();
-    let token = registry
-        .register(core_a.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core_a.clone(), signed).unwrap();
 
     let sent = registry.broadcast(token, &core_b).await;
     assert_matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
@@ -407,9 +392,7 @@ async fn register_rejects_a_different_wallet_generation() {
     };
     assert_eq!(registry.outstanding(), baseline);
 
-    let token = registry
-        .register(core_a.clone(), signed)
-        .expect("registering through the finalizing generation must be accepted");
+    let token = registry.register(core_a.clone(), signed).unwrap();
     assert_eq!(registry.outstanding(), baseline + 1);
 
     registry.release(token).await;
@@ -429,9 +412,7 @@ async fn ambiguous_broadcast_keeps_reservation_and_consumes_token() {
     let registry = SignedPaymentRegistry::new();
 
     let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
-    let token = registry
-        .register(core.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), signed).unwrap();
 
     let sent = registry.broadcast(token, &core).await;
     assert_matches!(
@@ -459,9 +440,7 @@ async fn concurrent_broadcasts_serialize_to_one_send() {
     let registry = Arc::new(SignedPaymentRegistry::new());
 
     let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
-    let token = registry
-        .register(core.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), signed).unwrap();
 
     let mut handles = Vec::new();
     for _ in 0..8 {
@@ -500,9 +479,7 @@ async fn expired_token_broadcast_is_stale_and_releases_owner_guarded() {
 
     let registered_height = core.last_processed_height().await.unwrap();
     let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
-    let token = registry
-        .register(core.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), signed).unwrap();
 
     advance_processed_height(&core, registered_height + RESERVATION_MAX_AGE_BLOCKS + 2).await;
 
@@ -528,9 +505,7 @@ async fn expired_token_release_frees_reservation_owner_guarded() {
 
     let registered_height = core.last_processed_height().await.unwrap();
     let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
-    let token = registry
-        .register(core.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), signed).unwrap();
 
     advance_processed_height(&core, registered_height + RESERVATION_MAX_AGE_BLOCKS + 2).await;
 
@@ -552,9 +527,7 @@ async fn broadcast_rejects_same_manager_different_wallet_id() {
     let registry = SignedPaymentRegistry::new();
 
     let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
-    let token = registry
-        .register(core.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), signed).unwrap();
 
     let mut sibling = core.clone();
     sibling.wallet_id[0] ^= 0xFF;
@@ -582,13 +555,9 @@ async fn remove_entries_for_wallet_drops_only_that_wallets_tokens() {
     let registry = SignedPaymentRegistry::new();
 
     let signed_a = sign_bip44(&core_a, &outputs_a, &signer_a).await.unwrap();
-    let token_a = registry
-        .register(core_a.clone(), signed_a)
-        .expect("test registers with the finalizing generation");
+    let token_a = registry.register(core_a.clone(), signed_a).unwrap();
     let signed_b = sign_bip44(&core_b, &outputs_b, &signer_b).await.unwrap();
-    let _token_b = registry
-        .register(core_b.clone(), signed_b)
-        .expect("test registers with the finalizing generation");
+    let _token_b = registry.register(core_b.clone(), signed_b).unwrap();
     assert_eq!(registry.outstanding(), 2);
 
     let removed = registry.remove_entries_for_wallet(&core_a);
@@ -628,9 +597,7 @@ async fn wrong_wallet_broadcast_preserves_the_owners_token() {
     let registry = SignedPaymentRegistry::new();
 
     let signed = sign_bip44(&core_a, &outputs_a, &signer_a).await.unwrap();
-    let token = registry
-        .register(core_a.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core_a.clone(), signed).unwrap();
 
     let mismatched = registry.broadcast(token, &core_b).await;
     assert_matches!(mismatched, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
@@ -638,10 +605,7 @@ async fn wrong_wallet_broadcast_preserves_the_owners_token() {
     assert_eq!(registry.outstanding(), 1);
     assert_eq!(broadcaster_a.count.load(Ordering::SeqCst), 0);
 
-    registry
-        .broadcast(token, &core_a)
-        .await
-        .expect("the owner's broadcast should still succeed");
+    registry.broadcast(token, &core_a).await.unwrap();
     assert_eq!(broadcaster_a.count.load(Ordering::SeqCst), 1);
     assert_eq!(registry.outstanding(), 0);
 }
@@ -659,9 +623,7 @@ async fn register_baselines_on_reservation_height_not_a_post_signing_sample() {
 
     advance_processed_height(&core, reservation_height + RESERVATION_MAX_AGE_BLOCKS - 1).await;
 
-    let token = registry
-        .register(core.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), signed).unwrap();
 
     advance_processed_height(&core, reservation_height + RESERVATION_MAX_AGE_BLOCKS).await;
 
@@ -686,9 +648,7 @@ async fn recreation_between_validation_and_cleanup_cannot_release_new_generation
     let registry = SignedPaymentRegistry::new();
 
     let signed = sign_bip44(&core, &outputs, &signer).await.unwrap();
-    let token = registry
-        .register(core.clone(), signed)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), signed).unwrap();
 
     let blocked = sign_bip44(&core, &outputs, &signer).await;
     assert_matches!(
@@ -753,9 +713,7 @@ async fn rejected_broadcast_releases_only_its_own_reservation_not_one_retaken_af
         .await
         .unwrap();
     let finalized_tx = finalized.transaction().clone();
-    let token = registry
-        .register(core.clone(), finalized)
-        .expect("test registers with the finalizing generation");
+    let token = registry.register(core.clone(), finalized).unwrap();
 
     force_release_reservation(&core, &finalized_tx).await;
 
@@ -767,7 +725,7 @@ async fn rejected_broadcast_releases_only_its_own_reservation_not_one_retaken_af
             &signer,
         )
         .await
-        .expect("re-reserving finalize should succeed after the sweep");
+        .unwrap();
 
     // Build 1's deferred broadcast is definitively rejected. Its release is
     // owner-guarded by T1, so it must NOT free T2's reservation.

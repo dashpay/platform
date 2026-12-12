@@ -451,7 +451,7 @@ async fn should_ask_again_at_the_same_cursor_for_a_page_below_the_floor() {
         |height: u64| vec![height],
     )
     .await
-    .expect("the second answer is at the floor");
+    .unwrap();
 
     assert_eq!(zone.rows, vec![3]);
     assert_eq!(*requested.borrow(), vec![0, 0]);
@@ -666,7 +666,7 @@ async fn should_restore_a_top_up_from_a_compacted_page_asked_for_again_at_the_fl
         },
     )
     .await
-    .expect("the second compacted answer is at the floor");
+    .unwrap();
 
     assert!(recent.is_empty());
     assert_eq!(
@@ -870,7 +870,7 @@ async fn should_check_the_height_of_an_empty_continuation_after_a_full_page() {
         },
     )
     .await
-    .expect("the continuation asked again is at the floor");
+    .unwrap();
 
     assert_eq!(
         compacted,
@@ -976,10 +976,7 @@ async fn should_read_both_zones_through_the_sdk_with_their_proved_heights() {
     let sdk = mock_sdk_with_both_zones(byte, 12, 13).await;
     let wallet = address_wallet_with_address(sdk, byte);
 
-    let history = wallet
-        .balance_history(true, 0)
-        .await
-        .expect("the compacted page is proved above the recent one");
+    let history = wallet.balance_history(true, 0).await.unwrap();
 
     assert_eq!(history.proved_height, 13);
 
@@ -1171,10 +1168,7 @@ async fn should_return_empty_history_without_fetching_when_the_wallet_has_no_pla
     let wallet = address_wallet_without_network(wm, wallet_id);
 
     for include_compacted in [false, true] {
-        let history = wallet
-            .balance_history(include_compacted, 0)
-            .await
-            .expect("no fetch is made for a wallet without addresses");
+        let history = wallet.balance_history(include_compacted, 0).await.unwrap();
 
         assert_eq!(history.network, wallet.network());
         assert!(history.recent.is_empty());

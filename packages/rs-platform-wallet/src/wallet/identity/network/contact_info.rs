@@ -24,10 +24,9 @@ struct DecryptedContactInfo {
     data: ContactInfoPrivateData,
 }
 
-/// A `contactInfo` document's public, key-free fields — the result of the
-/// paginated owner-scoped scan. Shared by the resident sweep decrypt and the
-/// seedless publish/drain (which decrypt via the signer), so the document fetch
-/// is single-sourced and no key material is needed to produce it.
+/// A `contactInfo` document's public, key-free fields — the result of the paginated owner-scoped
+/// scan. Shared by the resident sweep decrypt and the seedless publish/drain (which decrypt via the
+/// signer), so the document fetch is single-sourced and no key material is needed to produce it.
 pub(super) struct RawContactInfoDoc {
     doc_id: Identifier,
     revision: u64,
@@ -42,14 +41,12 @@ pub(super) struct RawContactInfoDoc {
 pub enum ContactInfoPublishOutcome {
     /// The document was created/updated on Platform — synced cross-device.
     Published,
-    /// Local state updated, but the document publish was DEFERRED by the
-    /// DIP-15 privacy rule (the identity has fewer than two established
-    /// contacts). A later edit, once a second contact is established,
-    /// publishes everything.
+    /// Local state updated, but the document publish was DEFERRED by the DIP-15 privacy rule (the
+    /// identity has fewer than two established contacts). A later edit, once a second contact is
+    /// established, publishes everything.
     DeferredUntilTwoContacts,
-    /// Local state updated, but publish is not possible for a watch-only /
-    /// seedless identity (no HD slot to derive the self-encryption keys;
-    /// the host-side signing hook lands this later).
+    /// Local state updated, but publish is not possible for a watch-only / seedless identity (no HD
+    /// slot to derive the self-encryption keys; the host-side signing hook lands this later).
     SkippedWatchOnly,
 }
 
@@ -158,12 +155,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok((out, high_water))
     }
 
-    /// Fetch + decrypt every `contactInfo` document owned by `identity_id` using
-    /// the RESIDENT wallet — the signerless sweep's path. Built on the
-    /// single-sourced [`Self::fetch_contact_info_docs`]; docs whose keys we can't
-    /// derive or whose payload doesn't decrypt are skipped with a warning (a
-    /// malformed doc must not abort the sync). Returns the decrypted docs + the
-    /// same high-water map.
+    /// Fetch + decrypt every `contactInfo` document owned by `identity_id` using the RESIDENT
+    /// wallet — the signerless sweep's path. Built on the single-sourced
+    /// [`Self::fetch_contact_info_docs`]; docs whose keys we can't derive or whose payload doesn't
+    /// decrypt are skipped with a warning (a malformed doc must not abort the sync). Returns the
+    /// decrypted docs + the same high-water map.
     async fn fetch_decrypted_contact_infos(
         &self,
         identity_id: &Identifier,
@@ -230,9 +226,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok((out, high_water))
     }
 
-    /// Sync `contactInfo` documents for every wallet-owned identity:
-    /// fetch, decrypt, and apply alias/note/hidden onto the matching
-    /// established contacts.
+    /// Sync `contactInfo` documents for every wallet-owned identity: fetch, decrypt, and apply
+    /// alias/note/hidden onto the matching established contacts.
     pub async fn sync_contact_infos(&self) -> WalletResult<u32> {
         let (identity_ids, has_resident_keys): (Vec<Identifier>, bool) = {
             let wm = self.core.wallet_manager.read().await;
@@ -293,12 +288,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(applied)
     }
 
-    /// Enqueue a per-owner `ContactInfoDecrypt` op for the signerless sweep to
-    /// defer to the drain. Idempotent per owner — the dedup key uses
-    /// `(owner, owner, ContactInfoDecrypt)` (contactInfo is owner-scoped, so the
-    /// `contact_id` slot carries the owner as a sentinel; the op itself carries
-    /// no payload — the drain re-fetches the latest published docs). Stores only
-    /// the queue delta (no secret).
+    /// Enqueue a per-owner `ContactInfoDecrypt` op for the signerless sweep to defer to the drain.
+    /// Idempotent per owner — the dedup key uses `(owner, owner, ContactInfoDecrypt)` (contactInfo
+    /// is owner-scoped, so the `contact_id` slot carries the owner as a sentinel; the op itself
+    /// carries no payload — the drain re-fetches the latest published docs). Stores only the queue
+    /// delta (no secret).
     async fn enqueue_contact_info_decrypt(&self, owner_id: &Identifier) {
         use crate::changeset::{
             upsert_pending_contact_crypto, PendingContactCrypto, PendingContactCryptoOp,
@@ -398,15 +392,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(applied)
     }
 
-    /// Set alias / note / hidden for an established contact, persist
-    /// locally, and publish (create or update) the corresponding
-    /// `contactInfo` document on Platform.
+    /// Set alias / note / hidden for an established contact, persist locally, and publish (create
+    /// or update) the corresponding `contactInfo` document on Platform.
     ///
-    /// DIP-15 privacy rule: with fewer than two established contacts
-    /// the document write is skipped (a single contactInfo would be
-    /// trivially linkable to the pair's contactRequest); the local
-    /// state still updates and the next edit after the second contact
-    /// is established publishes normally.
+    /// DIP-15 privacy rule: with fewer than two established contacts the document write is skipped
+    /// (a single contactInfo would be trivially linkable to the pair's contactRequest); the local
+    /// state still updates and the next edit after the second contact is established publishes
+    /// normally.
     // External-signer entry point: the contact key, the three metadata fields
     // (alias / note / hidden), and the two signer/crypto handles are all
     // distinct caller inputs the FFI passes through verbatim — bundling them

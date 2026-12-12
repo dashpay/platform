@@ -120,7 +120,7 @@ fn pre_fix_buggy_selector_output_is_rejected_by_protocol_fee_deduction() {
         fee,
         pv,
     )
-    .expect("deduction call must succeed (rejection is via fee_fully_covered)");
+    .unwrap();
 
     assert!(!result.fee_fully_covered);
     assert!(addr_b_balance - 10_000_000 >= fee);
@@ -218,7 +218,7 @@ fn fee_recompute_after_residue_fold_succeeds() {
 
     let selected =
         select_inputs_deduct_from_input(candidates, &outputs, total_output, &fee_strategy, pv)
-            .expect("post-Phase-4 fee recompute must accept the selection");
+            .unwrap();
 
     assert_eq!(selected.len(), 2);
     assert!(!selected.contains_key(&addr_y));
@@ -255,7 +255,7 @@ fn no_candidates_errors() {
     let pv = LATEST_PLATFORM_VERSION;
 
     let err = select_inputs_deduct_from_input(Vec::new(), &outputs, 1_000_000, &fee_strategy, pv)
-        .expect_err("expected error for empty candidates");
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
@@ -270,8 +270,7 @@ fn auto_select_more_than_max_inputs_cant_fund() {
     }
     assert_eq!(selected.len(), max_inputs + 1);
 
-    let err = enforce_max_address_inputs(&selected, pv)
-        .expect_err("more than max_address_inputs selected inputs must not be fundable");
+    let err = enforce_max_address_inputs(&selected, pv).unwrap_err();
     match err {
         PlatformWalletError::AddressOperation(msg) => assert!(
             msg.contains("at most") && msg.contains("inputs"),
@@ -285,8 +284,7 @@ fn auto_select_more_than_max_inputs_cant_fund() {
         at_cap.insert(p2pkh(i as u8), 1_000_000u64);
     }
     assert_eq!(at_cap.len(), max_inputs);
-    enforce_max_address_inputs(&at_cap, pv)
-        .expect("an input set exactly at the cap must be allowed");
+    enforce_max_address_inputs(&at_cap, pv).unwrap();
 }
 
 #[test]
@@ -453,8 +451,7 @@ fn augment_outputs_with_change_rejects_sub_minimum_residual() {
     let user_outputs = outputs_for(target, user_output_amount);
     let input_sum = user_output_amount + residual;
 
-    let err = augment_outputs_with_change(user_outputs, change_addr, input_sum, pv)
-        .expect_err("sub-min residual must be rejected pre-broadcast");
+    let err = augment_outputs_with_change(user_outputs, change_addr, input_sum, pv).unwrap_err();
     match err {
         PlatformWalletError::ChangeBelowMinimumOutput {
             change_amount,
@@ -538,7 +535,7 @@ fn reduce_output_phase3_redistribution_fails_when_no_donor() {
     let fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
 
     let err = select_inputs_reduce_output(candidates, &outputs, total_output, &fee_strategy, pv)
-        .expect_err("no donor with headroom — must error");
+        .unwrap_err();
     match err {
         PlatformWalletError::AddressOperation(msg) => {
             assert!(
@@ -564,7 +561,7 @@ fn reduce_output_phase1_insufficient_aggregate_balance() {
     let fee_strategy = vec![AddressFundsFeeStrategyStep::ReduceOutput(0)];
 
     let err = select_inputs_reduce_output(candidates, &outputs, total_output, &fee_strategy, pv)
-        .expect_err("aggregate balance below total_output — must error");
+        .unwrap_err();
     match err {
         PlatformWalletError::AddressOperation(msg) => {
             assert!(
@@ -837,7 +834,7 @@ fn reduce_output_targeting_lex_smallest_change_address_is_allowed() {
 
     let indexed = FeeStrategyByAddress::reduce_output(change)
         .to_indexed(&inputs, &final_outputs)
-        .expect("resolve must succeed; old heuristic is gone");
+        .unwrap();
     assert_eq!(indexed, vec![AddressFundsFeeStrategyStep::ReduceOutput(0)]);
 }
 
@@ -863,7 +860,7 @@ async fn transfer_with_change_address_rejects_sub_fee_reduce_output_target() {
             &signer,
         )
         .await
-        .expect_err("sub-fee ReduceOutput target must be rejected");
+        .unwrap_err();
     match err {
         PlatformWalletError::AddressOperation(msg) => {
             assert!(

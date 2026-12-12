@@ -20,10 +20,9 @@ const LOCATE_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
 const LOCATE_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
-/// Longest a single mined-height lookup may hold the ChainLock-proof wait.
-/// The wait cannot see lock events or its deadline while a lookup is
-/// in flight, so a stalled DAPI node must not be able to stretch that window.
-/// One attempt makes two requests (the placement, then the block).
+/// Longest a single mined-height lookup may hold the ChainLock-proof wait. The wait cannot see lock
+/// events or its deadline while a lookup is in flight, so a stalled DAPI node must not be able to
+/// stretch that window. One attempt makes two requests (the placement, then the block).
 const LOCATE_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Longest a single SPV header read may hold the ChainLock-proof wait. Its own

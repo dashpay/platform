@@ -185,14 +185,11 @@ async fn should_refuse_a_token_purchase_its_notes_cannot_pay_without_reserving_t
     let short = note(price + fee - 1, 0);
     let store = store_with(std::slice::from_ref(&short)).await;
 
-    let err = purchase(&sdk, &store, price)
-        .await
-        .expect_err("the notes cannot pay price plus fee");
+    let err = purchase(&sdk, &store, price).await.unwrap_err();
     assert_matches!(
             err,
             PlatformWalletError::ShieldedInsufficientBalance { available, required }
-                if available == price + fee - 1 && required == price + fee,
-        "got {err:?}");
+                if available == price + fee - 1 && required == price + fee);
     assert_nothing_held(&store, &[short]).await;
 }
 
@@ -202,9 +199,7 @@ async fn should_release_the_notes_of_a_token_purchase_that_fails_before_its_broa
     let funded = note(1_000_000_000_000, 0);
     let store = store_with(std::slice::from_ref(&funded)).await;
 
-    purchase(&sdk, &store, 1_000_000)
-        .await
-        .expect_err("the in-memory store holds no witnesses");
+    purchase(&sdk, &store, 1_000_000).await.unwrap_err();
     assert_nothing_held(&store, &[funded]).await;
 }
 
@@ -214,9 +209,7 @@ async fn should_take_a_zero_price_token_purchase_to_its_build() {
     let funded = note(1_000_000_000_000, 0);
     let store = store_with(std::slice::from_ref(&funded)).await;
 
-    let err = purchase(&sdk, &store, 0)
-        .await
-        .expect_err("the in-memory store holds no witnesses");
+    let err = purchase(&sdk, &store, 0).await.unwrap_err();
     assert!(
         !matches!(err, PlatformWalletError::InvalidParameter(_)),
         "a zero price is allowed: {err:?}"
@@ -251,7 +244,7 @@ async fn should_take_the_largest_token_purchase_count_past_the_local_check() {
 
     let err = purchase_count(&sdk, &store, MAX_DISTRIBUTION_PARAM, 1_000)
         .await
-        .expect_err("the in-memory store holds no witnesses");
+        .unwrap_err();
     assert!(
         !matches!(err, PlatformWalletError::InvalidParameter(_)),
         "the largest count is allowed: {err:?}"
@@ -268,9 +261,7 @@ async fn should_refuse_a_token_purchase_needing_more_notes_than_fit() {
     // Three notes of `value` pay twice `value` plus the fee, two do not.
     let three: Vec<ShieldedNote> = (0..3).map(|i| note(value, i)).collect();
     let store = store_with(&three).await;
-    let err = purchase(&sdk, &store, 2 * value)
-        .await
-        .expect_err("the in-memory store holds no witnesses");
+    let err = purchase(&sdk, &store, 2 * value).await.unwrap_err();
     assert!(
         !matches!(err, PlatformWalletError::ShieldedTooManyNotes { .. }),
         "three notes fit: {err:?}"
@@ -287,8 +278,7 @@ async fn should_refuse_a_token_purchase_needing_more_notes_than_fit() {
         PlatformWalletError::ShieldedTooManyNotes {
             required_notes: 4,
             max_notes: 3
-        },
-        "got {err:?}"
+        }
     );
     assert_nothing_held(&store, &four).await;
 }
@@ -303,8 +293,7 @@ async fn should_refuse_a_token_purchase_before_its_activation_without_reserving(
     let err = purchase(&sdk, &store, 1_000).await.unwrap_err();
     assert_matches!(
         err,
-        PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { required: 14, .. }),
-        "got {err:?}"
+        PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { required: 14, .. })
     );
     assert_nothing_held(&store, &[funded]).await;
 }
@@ -348,16 +337,13 @@ async fn should_check_the_signing_version_after_every_network_read() {
 
     let read = sdk_with(v14, Some(token_contract(true)), Some(15)).await;
     let store = store_with(std::slice::from_ref(&funded)).await;
-    let err = purchase(&read, &store, 1_000)
-        .await
-        .expect_err("the versions differ after the reads");
+    let err = purchase(&read, &store, 1_000).await.unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::ShieldedProtocolVersionMismatch {
             sdk_version: 14,
             network_version: 15,
-        },
-        "got {err:?}"
+        }
     );
     assert_nothing_held(&store, &[funded]).await;
 }
@@ -389,15 +375,13 @@ async fn should_refuse_a_token_purchase_for_a_token_without_a_shielded_pool() {
     let no_pool = sdk_with(PlatformVersion::latest(), Some(token_contract(false)), None).await;
     let store = store_with(std::slice::from_ref(&funded)).await;
     let err = purchase(&no_pool, &store, 1_000).await.unwrap_err();
-    assert_matches!(err, PlatformWalletError::TokenShieldedPoolDisabled { token_id: t } if t == token_id(),
-        "got {err:?}");
+    assert_matches!(err, PlatformWalletError::TokenShieldedPoolDisabled { token_id: t } if t == token_id());
     assert_nothing_held(&store, std::slice::from_ref(&funded)).await;
 
     let unreadable = sdk_with(PlatformVersion::latest(), None, None).await;
     let store = store_with(std::slice::from_ref(&funded)).await;
     let err = purchase(&unreadable, &store, 1_000).await.unwrap_err();
-    assert_matches!(err, PlatformWalletError::TokenConfigurationUnavailable { token_id: t, .. } if t == token_id(),
-        "got {err:?}");
+    assert_matches!(err, PlatformWalletError::TokenConfigurationUnavailable { token_id: t, .. } if t == token_id());
     assert_nothing_held(&store, &[funded]).await;
 }
 
@@ -527,11 +511,7 @@ async fn should_keep_an_unconfirmed_purchase_pending_and_report_it() {
     )
     .await
     .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::ShieldedSpendUnconfirmed { .. },
-        "got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. });
     let store = store.read().await;
     assert_eq!(
         store

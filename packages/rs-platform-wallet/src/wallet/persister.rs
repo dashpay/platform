@@ -81,29 +81,26 @@ pub(crate) type PrivatePaymentRestoreRetry = Arc<
         + Sync,
 >;
 
-/// The commitments [`WalletPersister::note_discharged_private_entries`] noted,
-/// and the pairs the journal's unresolved payments hold, all updated under one
-/// lock.
+/// The commitments [`WalletPersister::note_discharged_private_entries`] noted, and the pairs the
+/// journal's unresolved payments hold, all updated under one lock.
 #[derive(Default)]
 struct DischargedPrivateEntries {
     unreleased: BTreeSet<[u8; 32]>,
     session: BTreeSet<[u8; 32]>,
-    /// The (sender, recipient) pair of each private contact request payment
-    /// the shielded store's journal keeps, by its entry's commitment
-    /// ([`WalletPersister::note_journaled_private_payments`]): the wallet's
-    /// hold on the pair, which no identity's removal drops. A commitment in
-    /// `session` is never added, and one noted there is removed, so a
-    /// discharged payment holds nothing. Only a shielded build journals:
-    /// empty otherwise.
+    /// The (sender, recipient) pair of each private contact request payment the shielded store's
+    /// journal keeps, by its entry's commitment
+    /// ([`WalletPersister::note_journaled_private_payments`]): the wallet's hold on the pair, which
+    /// no identity's removal drops. A commitment in `session` is never added, and one noted there
+    /// is removed, so a discharged payment holds nothing. Only a shielded build journals: empty
+    /// otherwise.
     journaled: BTreeMap<[u8; 32], (Identifier, Identifier)>,
 }
 
 /// The marker each identity's position record was last stored with
-/// ([`WalletPersister::note_private_marker_stored`]), with how many flushes of
-/// the wallet id's records had failed for good when they were noted. One more
-/// since dropped what the backend had buffered, whoever made that flush, and
-/// a store noted here may still have been in it: so none is known stored any
-/// longer, and all are forgotten ([`WalletPersister::stored_markers`]).
+/// ([`WalletPersister::note_private_marker_stored`]), with how many flushes of the wallet id's
+/// records had failed for good when they were noted. One more since dropped what the backend had
+/// buffered, whoever made that flush, and a store noted here may still have been in it: so none is
+/// known stored any longer, and all are forgotten ([`WalletPersister::stored_markers`]).
 #[derive(Default)]
 struct StoredPrivateMarkers {
     markers: BTreeMap<Identifier, bool>,
@@ -114,26 +111,22 @@ struct StoredPrivateMarkers {
 /// ([`WalletPersister::store_durably`], [`WalletPersister::flush_durably`]).
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NotDurable {
-    /// A flush of the wallet id's records failed for good, the backend
-    /// dropping what it buffered: since before the store, for a store made
-    /// durable, and since the handle was made otherwise
+    /// A flush of the wallet id's records failed for good, the backend dropping what it buffered:
+    /// since before the store, for a store made durable, and since the handle was made otherwise
     /// (`WalletPersister::buffered_writes_lost`).
     #[error(
         "a flush of the wallet's records failed for good, and the backend dropped what it \
          had buffered"
     )]
     Lost,
-    /// The store this call made failed, so nothing was flushed. From a
-    /// backend that commits a store in one step
-    /// ([`PlatformWalletPersistence::store_and_commit`]) it says more: the
-    /// changeset was refused before it was staged, so none of it is buffered
-    /// and none of it is on disk, and after a transient failure it may be
-    /// issued again.
+    /// The store this call made failed, so nothing was flushed. From a backend that commits a store
+    /// in one step ([`PlatformWalletPersistence::store_and_commit`]) it says more: the changeset
+    /// was refused before it was staged, so none of it is buffered and none of it is on disk, and
+    /// after a transient failure it may be issued again.
     #[error("{0}")]
     Store(PersistenceError),
-    /// The flush this call made failed, or the commit of a store made in one
-    /// step: a transient failure keeps what the backend buffered, any other
-    /// drops it.
+    /// The flush this call made failed, or the commit of a store made in one step: a transient
+    /// failure keeps what the backend buffered, any other drops it.
     #[error("{0}")]
     Flush(PersistenceError),
     /// Another flush of the wallet id's records has not returned, or
@@ -430,14 +423,13 @@ impl WalletPersister {
             .await;
     }
 
-    /// [`Self::hold_until_private_payments_restored`], for a caller whose
-    /// reason to hold may be overtaken while the raise waits its turn: once
-    /// the raise may go ahead, `still_unrestored` answers with the caller's
-    /// lock on what could overtake it, kept until the hold is raised, or
-    /// with `None` when it was overtaken and nothing is raised. Whoever
-    /// releases the hold ([`Self::private_payments_restored`]) for that
-    /// reason does so under the same lock, so a raise and a release never
-    /// cross: the raise either sees the release or comes wholly before it.
+    /// [`Self::hold_until_private_payments_restored`], for a caller whose reason to hold may be
+    /// overtaken while the raise waits its turn: once the raise may go ahead, `still_unrestored`
+    /// answers with the caller's lock on what could overtake it, kept until the hold is raised, or
+    /// with `None` when it was overtaken and nothing is raised. Whoever releases the hold
+    /// ([`Self::private_payments_restored`]) for that reason does so under the same lock, so a
+    /// raise and a release never cross: the raise either sees the release or comes wholly before
+    /// it.
     #[cfg(feature = "shielded")]
     pub(crate) async fn hold_until_private_payments_restored_while<G>(
         &self,
@@ -561,10 +553,9 @@ impl WalletPersister {
         self.flush_what_was_stored(before)
     }
 
-    /// How many times what was buffered under this wallet's id was dropped:
-    /// by a flush counted in the ledger that failed for good, or by a drain
-    /// of the backend the ledger does not see, which the backend reports
-    /// ([`PlatformWalletPersistence::buffered_writes_dropped`]). Compared,
+    /// How many times what was buffered under this wallet's id was dropped: by a flush counted in
+    /// the ledger that failed for good, or by a drain of the backend the ledger does not see, which
+    /// the backend reports ([`PlatformWalletPersistence::buffered_writes_dropped`]). Compared,
     /// never read as a number: a flush the wallet made is in both counts.
     fn losses(&self) -> u64 {
         losses_of(&self.flush_ledger, self.inner.as_ref(), self.wallet_id)
@@ -649,11 +640,10 @@ impl WalletPersister {
         }
     }
 
-    /// Make every record stored for this wallet before the call durable, and
-    /// answer `Ok` only once it is: at once for a backend that keeps no
-    /// buffer ([`keeps_a_buffer`]), after a flush that succeeds otherwise,
-    /// and never once a flush of the wallet id's records failed for good
-    /// since this handle was made ([`Self::buffered_writes_lost`]).
+    /// Make every record stored for this wallet before the call durable, and answer `Ok` only once
+    /// it is: at once for a backend that keeps no buffer ([`keeps_a_buffer`]), after a flush that
+    /// succeeds otherwise, and never once a flush of the wallet id's records failed for good since
+    /// this handle was made ([`Self::buffered_writes_lost`]).
     #[cfg(feature = "shielded")]
     pub(crate) fn flush_durably(&self) -> Result<(), NotDurable> {
         if !keeps_a_buffer(self.inner.as_ref()) {
@@ -744,11 +734,10 @@ impl WalletPersister {
         }
     }
 
-    /// Enumerate the persisted Core transaction ids scoped to this
-    /// wallet, tagged with the host's wallet-funded verdict. Used by
-    /// DashPay sent-payment reconstruction to fetch the full records
-    /// via [`Self::get_core_tx_record`]. `None` means the backend does
-    /// not support wallet-scoped enumeration (never "empty table").
+    /// Enumerate the persisted Core transaction ids scoped to this wallet, tagged with the host's
+    /// wallet-funded verdict. Used by DashPay sent-payment reconstruction to fetch the full records
+    /// via [`Self::get_core_tx_record`]. `None` means the backend does not support wallet-scoped
+    /// enumeration (never "empty table").
     pub(crate) fn list_wallet_core_txids(
         &self,
     ) -> Result<Option<Vec<crate::changeset::traits::ListedCoreTxid>>, PersistenceError> {
@@ -769,6 +758,8 @@ impl WalletPersister {
 pub struct NoPlatformPersistence;
 
 impl PlatformWalletPersistence for NoPlatformPersistence {
+    /// Nothing is ever written, so nothing survives a restart. (Redundant
+    /// with the trait's fail-closed default — kept explicit as documentation.)
     fn persists_durably(&self) -> bool {
         false
     }

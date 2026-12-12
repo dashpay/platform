@@ -25,9 +25,8 @@ use dpp::prelude::Identifier;
 const SENDER: [u8; 32] = [0xB1; 32];
 const RECIPIENT: [u8; 32] = [0xA1; 32];
 
-/// Two wallets, of which only `bound` has a persisted shielded viewing
-/// key: it bound a shielded account in an earlier process, and manages
-/// [`SENDER`].
+/// Two wallets, of which only `bound` has a persisted shielded viewing key: it bound a shielded
+/// account in an earlier process, and manages [`SENDER`].
 struct ShieldedTracePersister {
     wallets: Vec<(Wallet, ManagedWalletInfo)>,
     bound: WalletId,

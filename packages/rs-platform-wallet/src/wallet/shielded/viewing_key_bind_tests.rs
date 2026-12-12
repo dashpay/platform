@@ -377,7 +377,7 @@ async fn should_refuse_a_bind_with_a_seed_that_is_not_the_wallets() {
     let err = wallet
         .bind_shielded(&[0x99u8; 64], &[0], &coordinator)
         .await
-        .expect_err("a seed of another wallet is refused");
+        .unwrap_err();
     assert_matches!(&err, crate::PlatformWalletError::ShieldedKeyDerivation(message)
             if message.contains("does not belong to this wallet"),
         "{err}");
@@ -406,17 +406,14 @@ async fn should_refuse_an_account_add_with_a_seed_that_is_not_the_wallets() {
     let err = wallet
         .shielded_add_account(&[0x99u8; 64], 1)
         .await
-        .expect_err("a seed of another wallet is refused");
+        .unwrap_err();
     assert_matches!(&err, crate::PlatformWalletError::ShieldedKeyDerivation(message)
             if message.contains("does not belong to this wallet"),
         "{err}");
     assert_eq!(persister.stored_count(), stored_before);
     assert!(!wallet.shielded_account_indices().await.contains(&1));
 
-    wallet
-        .shielded_add_account(&BIND_SEED, 1)
-        .await
-        .expect("the wallet's own seed adds the account");
+    wallet.shielded_add_account(&BIND_SEED, 1).await.unwrap();
     assert!(wallet.shielded_account_indices().await.contains(&1));
 }
 
@@ -429,7 +426,7 @@ async fn bind_fails_closed_without_fvk_restart_capabilities() {
     let err = wallet
         .bind_shielded(&[0x42u8; 64], &[0], &coordinator)
         .await
-        .expect_err("missing FVK callbacks must fail closed");
+        .unwrap_err();
     assert!(
         format!("{err}").contains("shielded_viewing_keys"),
         "error must name the missing feature capability: {err}"
@@ -446,7 +443,7 @@ async fn local_balance_bind_load_error_surfaces_and_retry_hydrates() {
     let error = wallet
         .bind_shielded(&BIND_SEED, &[0], &coordinator)
         .await
-        .expect_err("local storage failure must fail binding");
+        .unwrap_err();
     assert!(error
         .to_string()
         .contains("injected local restore load failure"));
@@ -497,7 +494,7 @@ async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
     for &account in &accounts {
         let row = captured
             .get(&SubwalletId::new(wallet1.wallet_id(), account))
-            .expect("viewing key persisted for account");
+            .unwrap();
         assert_eq!(row.len(), 96);
     }
 
@@ -567,10 +564,7 @@ async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
         );
     }
 
-    let balances = wallet2
-        .shielded_balances(&coordinator2)
-        .await
-        .expect("balance read over rebound viewing keys");
+    let balances = wallet2.shielded_balances(&coordinator2).await.unwrap();
     assert_eq!(balances.get(&0), Some(&100));
     assert_eq!(balances.get(&1), Some(&0));
     let ShieldedLocalBalanceState::Ready(local) = coordinator2
@@ -613,7 +607,7 @@ async fn bind_rejects_a_viewing_key_change_for_an_already_persisted_account() {
     let err = wallet
         .bind_shielded(&[0x42u8; 64], &[0], &coordinator)
         .await
-        .expect_err("a re-keyed account must not bind over the old key's state");
+        .unwrap_err();
     assert!(
         format!("{err}").contains("differs"),
         "error must name the key conflict: {err}"
@@ -643,7 +637,7 @@ async fn bind_after_wallet_removal_is_refused() {
     let err = wallet
         .bind_shielded(&[0x42u8; 64], &[0], &coordinator)
         .await
-        .expect_err("a removed wallet must not re-register itself");
+        .unwrap_err();
     assert!(
         format!("{err}").contains("removed from the manager"),
         "error must name the removal: {err}"
@@ -697,9 +691,7 @@ async fn should_store_no_viewing_key_for_an_account_added_behind_a_removal() {
     assert!(futures::poll!(add.as_mut()).is_pending());
     finish_removal(&wallet, &coordinator, teardown).await;
 
-    let err = add
-        .await
-        .expect_err("a removed wallet must not add accounts");
+    let err = add.await.unwrap_err();
     assert_matches!(err, crate::PlatformWalletError::WalletNotFound(_));
     assert_eq!(persister.stored_count(), stored_before);
     assert_eq!(wallet.shielded_account_indices().await, vec![0]);
@@ -723,10 +715,7 @@ async fn should_hold_a_removal_until_a_bind_in_flight_returns() {
     assert!(futures::poll!(removal.as_mut()).is_pending());
 
     release.send(()).unwrap();
-    binder
-        .await
-        .unwrap()
-        .expect("a bind admitted before the removal completes");
+    binder.await.unwrap().unwrap();
     let stored = persister.stored_count();
     assert!(persister
         .captured_viewing_keys()
@@ -765,13 +754,10 @@ async fn add_account_rejects_a_viewing_key_change_for_a_persisted_account() {
     wallet
         .bind_shielded(&seed, &[0], &coordinator)
         .await
-        .expect("bind of the matching account succeeds");
+        .unwrap();
     let persisted_before = persister.stored_count();
 
-    let err = wallet
-        .shielded_add_account(&seed, 1)
-        .await
-        .expect_err("adding an account whose persisted key differs must fail closed");
+    let err = wallet.shielded_add_account(&seed, 1).await.unwrap_err();
     assert!(
         format!("{err}").contains("differs"),
         "error must name the key conflict: {err}"
@@ -953,10 +939,7 @@ async fn should_refuse_an_account_add_after_a_clear_until_the_wallet_is_bound_ag
         .bind_shielded(&seed, &[0], &coordinator)
         .await
         .unwrap();
-    wallet
-        .shielded_add_account(&seed, 1)
-        .await
-        .expect("an account is added to the wallet bound again");
+    wallet.shielded_add_account(&seed, 1).await.unwrap();
     assert_eq!(wallet.shielded_account_indices().await, vec![0, 1]);
 }
 
@@ -1061,10 +1044,7 @@ async fn should_refuse_a_bind_on_a_second_coordinator_while_the_first_exists() {
     assert_eq!(persister.stored_count(), stored);
     assert_eq!(persister.load_calls(), loads);
 
-    wallet
-        .bind_shielded(&seed, &[0], &first)
-        .await
-        .expect("bound again on the first coordinator");
+    wallet.bind_shielded(&seed, &[0], &first).await.unwrap();
 }
 
 #[tokio::test]
@@ -1091,10 +1071,7 @@ async fn should_refuse_a_second_coordinator_after_a_bind_dropped_once_it_registe
         Err(crate::PlatformWalletError::InvalidParameter(_))
     );
     assert!(second.registered_subwallets().await.is_empty());
-    wallet
-        .bind_shielded(&seed, &[0], &first)
-        .await
-        .expect("the bind completes on the first coordinator");
+    wallet.bind_shielded(&seed, &[0], &first).await.unwrap();
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -1263,7 +1240,7 @@ async fn should_keep_wallet_and_coordinator_keys_when_guarded_registration_is_re
     wallet
         .bind_shielded(&[0x42; 64], &[1], &coordinator)
         .await
-        .expect_err("cannot remove the unresolved debit's owner");
+        .unwrap_err();
     assert_eq!(wallet.shielded_account_indices().await, vec![0]);
     assert_eq!(coordinator.registered_subwallets().await, vec![id]);
     assert_eq!(
@@ -1292,11 +1269,7 @@ async fn fresh_address_and_own_check_follow_the_bound_account() {
         .unwrap();
 
     let default = wallet.shielded_default_address(0).await.unwrap();
-    let fresh = wallet
-        .shielded_fresh_address(0)
-        .await
-        .unwrap()
-        .expect("bound account has a fresh address");
+    let fresh = wallet.shielded_fresh_address(0).await.unwrap().unwrap();
     assert_ne!(fresh, default);
     assert_eq!(wallet.shielded_fresh_address(1).await.unwrap(), None);
 
@@ -1919,7 +1892,7 @@ async fn should_refuse_an_identity_account_number_among_ordinary_accounts() {
     wallet
         .shielded_add_account(&seed, SHIELDED_IDENTITY_ACCOUNT_BASE - 1)
         .await
-        .expect("the last ordinary account is added");
+        .unwrap();
 }
 
 #[tokio::test]
@@ -2189,9 +2162,7 @@ async fn should_refuse_a_clear_while_a_profile_write_publishes_a_prepared_addres
                 .await
         })
     };
-    reached
-        .await
-        .expect("the write passed its publication check");
+    reached.await.unwrap();
 
     let refused = match futures::poll!(std::pin::pin!(coordinator.clear())) {
         std::task::Poll::Ready(refused) => refused,
@@ -2218,10 +2189,7 @@ async fn should_refuse_a_clear_while_a_profile_write_publishes_a_prepared_addres
         ),
         "the publication check passed with no Clear before it: {written:?}"
     );
-    coordinator
-        .clear()
-        .await
-        .expect("clear succeeds once the write has returned");
+    coordinator.clear().await.unwrap();
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 }
 
@@ -2270,9 +2238,7 @@ async fn should_refuse_a_profile_write_that_raced_the_first_preparation_of_its_a
 
     let (reached, resume) = super::tips::test_hooks::pause_after_publication_check(&wallet);
     let writing = tokio::spawn(write(wallet.clone()));
-    reached
-        .await
-        .expect("the write passed its publication check");
+    reached.await.unwrap();
     let refused = match futures::poll!(std::pin::pin!(coordinator.clear())) {
         std::task::Poll::Ready(refused) => refused,
         std::task::Poll::Pending => {
@@ -2286,10 +2252,7 @@ async fn should_refuse_a_profile_write_that_raced_the_first_preparation_of_its_a
     );
     resume.send(()).unwrap();
     writing.await.unwrap().unwrap_err();
-    coordinator
-        .clear()
-        .await
-        .expect("clear succeeds once the write has returned");
+    coordinator.clear().await.unwrap();
 }
 
 #[tokio::test]
@@ -2356,7 +2319,7 @@ async fn should_refuse_a_tip_preparation_whose_identity_moved_while_it_bound() {
                 .await
         })
     };
-    reached.await.expect("preparation reached its snapshot");
+    reached.await.unwrap();
     move_identity_to_slot_three(&wallet, &seed, &id).await;
     resume.send(()).unwrap();
 
@@ -2441,7 +2404,7 @@ async fn should_refuse_a_tip_preparation_after_a_clear_until_the_wallet_is_bound
     wallet
         .prepare_shielded_identity_address(&seed, &id, &coordinator)
         .await
-        .expect("prepared once the wallet is bound again");
+        .unwrap();
 }
 
 async fn add_identity_back_at_slot_two(

@@ -138,9 +138,8 @@ impl Emitter {
     }
 }
 
-/// Holds the thread that reaches it, once armed, until released: stands in
-/// for a scan paused inside its download or a host callback that does not
-/// return.
+/// Holds the thread that reaches it, once armed, until released: stands in for a scan paused inside
+/// its download or a host callback that does not return.
 #[derive(Default)]
 struct Pause {
     state: Mutex<PauseState>,

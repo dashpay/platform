@@ -9,10 +9,9 @@ use tokio::sync::RwLock;
 use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
-/// Maximum age, in `last_processed_height` blocks, of a held funding
-/// reservation before an operation that would *consume* it (broadcast) is
-/// refused. Shared by the two deferred/split core-send surfaces so they bound a
-/// reservation's lifetime against the same TTL with one number:
+/// Maximum age, in `last_processed_height` blocks, of a held funding reservation before an
+/// operation that would *consume* it (broadcast) is refused. Shared by the two deferred/split
+/// core-send surfaces so they bound a reservation's lifetime against the same TTL with one number:
 ///
 /// * the deferred build → broadcast/release registry
 ///   ([`SignedPaymentRegistry`](crate::SignedPaymentRegistry)), and

@@ -103,16 +103,14 @@ impl std::fmt::Display for BatchDiagnostics {
 
 /// Spawn the wallet-event persistence task.
 ///
-/// The `receiver` is the manager's lossless persistence receiver, taken once
-/// via `take_persistence_receiver()` before the manager is published to
-/// producers, and handed to this function. Exits when `cancel` fires or the
-/// persistence channel's sender (the manager) is dropped, in both cases after
-/// committing what the exiting drain had consumed — never mid-batch.
+/// The `receiver` is the manager's lossless persistence receiver, taken once via
+/// `take_persistence_receiver()` before the manager is published to producers, and handed to this
+/// function. Exits when `cancel` fires or the persistence channel's sender (the manager) is
+/// dropped, in both cases after committing what the exiting drain had consumed — never mid-batch.
 ///
-/// `sync_fault` is the host-visible hard-fault latch: the task sets it
-/// (and never clears it) the first time it freezes a durable watermark, so
-/// an integrator can surface "verification failed / rescan pending" rather
-/// than silently re-freezing on the next launch.
+/// `sync_fault` is the host-visible hard-fault latch: the task sets it (and never clears it) the
+/// first time it freezes a durable watermark, so an integrator can surface "verification failed /
+/// rescan pending" rather than silently re-freezing on the next launch.
 pub fn spawn_wallet_event_adapter<P>(
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     persister: Weak<P>,
@@ -136,18 +134,15 @@ where
 /// The durable `synced_height` each wallet's host last accepted, shared by
 /// every writer of that cursor and doubling as the lock that orders them.
 ///
-/// Two writers exist: the wallet-event adapter (advances, one per committed
-/// batch) and the DashPay rescan reconcile (a deliberate rewind stored with
-/// the backfill record that vouches for it). Without one lock across
-/// "decide the height" and "store it", an advance the adapter had already
-/// projected could be stored after the rewind and put the durable cursor back
-/// above the range still to be re-matched, and a rewind could advance the
-/// durable cursor past rows the adapter had not yet persisted
-/// (dashpay/platform#4302 review). Both take this lock before they read the
-/// wallet's in-memory cursor and hold it until their `store()` returns; the
-/// adapter strips, at commit time, an advance a rewind has overtaken (see
-/// [`RewindBarrier`]) or one above the in-memory cursor, and the reconcile
-/// never writes a cursor at or above the recorded durable one.
+/// Two writers exist: the wallet-event adapter (advances, one per committed batch) and the DashPay
+/// rescan reconcile (a deliberate rewind stored with the backfill record that vouches for it).
+/// Without one lock across "decide the height" and "store it", an advance the adapter had already
+/// projected could be stored after the rewind and put the durable cursor back above the range still
+/// to be re-matched, and a rewind could advance the durable cursor past rows the adapter had not
+/// yet persisted (dashpay/platform#4302 review). Both take this lock before they read the wallet's
+/// in-memory cursor and hold it until their `store()` returns; the adapter strips, at commit time,
+/// an advance a rewind has overtaken (see [`RewindBarrier`]) or one above the in-memory cursor, and
+/// the reconcile never writes a cursor at or above the recorded durable one.
 ///
 /// Lock order is this mutex, then the wallet manager — never the reverse.
 /// Seeded with the cursor each wallet was loaded or created with.
@@ -187,10 +182,9 @@ pub struct RetiredBarrier {
     pub in_flight: u64,
     /// The removed wallet's rewind epoch.
     pub epoch: u64,
-    /// The removed wallet's final `account_generation`. The successor's
-    /// starts above it, so a filter batch whose scripts were reconciled
-    /// against the predecessor's account set never matches the successor's
-    /// generation and is not certified for it.
+    /// The removed wallet's final `account_generation`. The successor's starts above it, so a
+    /// filter batch whose scripts were reconciled against the predecessor's account set never
+    /// matches the successor's generation and is not certified for it.
     pub account_generation: u64,
 }
 
@@ -199,9 +193,8 @@ pub struct RetiredBarrier {
 pub struct DurableCursor {
     /// The `synced_height` the host last accepted.
     pub height: u32,
-    /// The [`RewindBarrier`] epoch of the scan advance that put `height`
-    /// there, when it was one; `None` for a cursor seeded at load or
-    /// creation, or written by a backfill round as a rewind.
+    /// The [`RewindBarrier`] epoch of the scan advance that put `height` there, when it was one;
+    /// `None` for a cursor seeded at load or creation, or written by a backfill round as a rewind.
     pub advance_epoch: Option<u64>,
 }
 
@@ -215,9 +208,8 @@ impl DurableCursor {
     }
 }
 
-/// Orders one wallet's `SyncHeightAdvanced` events against in-memory rewinds
-/// of its scan cursor, so an advance the engine emitted *before* a rewind is
-/// never persisted after it.
+/// Orders one wallet's `SyncHeightAdvanced` events against in-memory rewinds of its scan cursor, so
+/// an advance the engine emitted *before* a rewind is never persisted after it.
 #[derive(Debug, Default)]
 pub struct RewindBarrier {
     in_flight: u64,
@@ -852,14 +844,12 @@ fn commit_wallet<P>(
     }
 }
 
-/// How a round's proposed `synced_height` was withheld, for
-/// [`BatchDiagnostics`]. The two are different answers to "where is the
-/// watermark?": a REJECTED height was offered to the store and the store
-/// said no, so the operator looks at the persister; a FROZEN height was
-/// stripped by the adapter before the store ever saw it — the sweep guard
-/// does this when the backend never attested `CORE_SWEEP_REMOVAL` — so the
-/// operator looks at the host's missing capability, not at a store that
-/// in fact returned `Ok`.
+/// How a round's proposed `synced_height` was withheld, for [`BatchDiagnostics`]. The two are
+/// different answers to "where is the watermark?": a REJECTED height was offered to the store and
+/// the store said no, so the operator looks at the persister; a FROZEN height was stripped by the
+/// adapter before the store ever saw it — the sweep guard does this when the backend never attested
+/// `CORE_SWEEP_REMOVAL` — so the operator looks at the host's missing capability, not at a store
+/// that in fact returned `Ok`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WithheldHeight {
     /// Stripped by the adapter; never offered to the store.
@@ -868,15 +858,13 @@ enum WithheldHeight {
     Rejected(Option<u32>),
 }
 
-/// The bookkeeping shared by the two ways a round fails to be durably
-/// applied — a rejected `store()`, and a nominal success from a backend
-/// that cannot have applied the round's sweeps. Records the withheld
-/// advance under the field that says which of the two it was, faults the wallet (counting it once per drain: a wallet that
-/// entered already faulted was counted at the top of the loop, and a
-/// repeat failure must not count it again), and returns whether this is
-/// the drain's first freeze — the caller owns the one-shot `log`-facade
-/// line, whose wording differs per cause (android_logger forwards `log`
-/// to logcat; `tracing` may not).
+/// The bookkeeping shared by the two ways a round fails to be durably applied — a rejected
+/// `store()`, and a nominal success from a backend that cannot have applied the round's sweeps.
+/// Records the withheld advance under the field that says which of the two it was, faults the
+/// wallet (counting it once per drain: a wallet that entered already faulted was counted at the top
+/// of the loop, and a repeat failure must not count it again), and returns whether this is the
+/// drain's first freeze — the caller owns the one-shot `log`-facade line, whose wording differs per
+/// cause (android_logger forwards `log` to logcat; `tracing` may not).
 fn fault_and_freeze(
     diag: &mut BatchDiagnostics,
     withheld: WithheldHeight,
@@ -1251,9 +1239,8 @@ async fn build_core_changeset(
 /// `Sent` DashPay payment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SentPaymentEvidence {
-    /// The transaction lost a double-spend: a final rival claimed one of its
-    /// inputs, so it can never confirm and the wallet has already dropped its
-    /// record.
+    /// The transaction lost a double-spend: a final rival claimed one of its inputs, so it can
+    /// never confirm and the wallet has already dropped its record.
     Swept,
     /// The transaction reached a context that is final for DashPay display —
     /// mined, or InstantSend-locked.
@@ -1381,10 +1368,9 @@ pub(crate) async fn sent_payment_verdicts(
     overlay
 }
 
-/// The status `entry` moves to under `evidence`, or `None` if it does not
-/// move. Received entries never move: their status is settled at the moment
-/// they are recorded from an on-chain sighting, and a sweep of an unrelated
-/// spend must not touch one.
+/// The status `entry` moves to under `evidence`, or `None` if it does not move. Received entries
+/// never move: their status is settled at the moment they are recorded from an on-chain sighting,
+/// and a sweep of an unrelated spend must not touch one.
 fn verdict_for(
     entry: &crate::wallet::identity::PaymentEntry,
     evidence: SentPaymentEvidence,

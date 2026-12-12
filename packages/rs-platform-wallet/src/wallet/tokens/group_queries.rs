@@ -64,10 +64,9 @@ pub enum GroupActionParams {
         amount: TokenAmount,
         total_cost: Credits,
     },
-    /// Variants the co-sign UI doesn't replay yet — the `name` field
-    /// is the `TokenEvent::associated_document_type_name()` so the
-    /// Swift side can still display "Claim" / "Transfer" /
-    /// "ConfigUpdate" / etc.
+    /// Variants the co-sign UI doesn't replay yet — the `name` field is the
+    /// `TokenEvent::associated_document_type_name()` so the Swift side can still display "Claim" /
+    /// "Transfer" / "ConfigUpdate" / etc.
     Other { name: String },
 }
 
@@ -79,10 +78,9 @@ pub struct GroupActionSignerEntry {
     pub power: u32,
 }
 
-/// Fetch group-action proposals on `(contract_id, group_position)`
-/// filtered by `status`. Returns flat [`GroupActionEntry`] rows
-/// rather than rs-sdk's nested `IndexMap<Identifier, Option<GroupAction>>`
-/// so the FFI shim doesn't need to special-case the `None`
+/// Fetch group-action proposals on `(contract_id, group_position)` filtered by `status`. Returns
+/// flat [`GroupActionEntry`] rows rather than rs-sdk's nested `IndexMap<Identifier,
+/// Option<GroupAction>>` so the FFI shim doesn't need to special-case the `None`
 /// (proof-says-it-existed-but-deleted) case for every field.
 pub async fn pending_group_actions_external(
     sdk: &dash_sdk::Sdk,

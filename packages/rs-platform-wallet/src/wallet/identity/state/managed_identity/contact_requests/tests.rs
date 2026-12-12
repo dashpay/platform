@@ -267,7 +267,7 @@ fn rotation_resets_contact_account_label() {
         .dashpay
         .established_contacts
         .get(&contact_id)
-        .expect("still established after rotation");
+        .unwrap();
     assert_eq!(contact.contact_account_label, None);
     assert!(!contact.payment_channel_broken);
 }
@@ -665,9 +665,7 @@ fn add_sent_contact_request_rotation_supersedes_outgoing_reference() {
     managed.dashpay.rescan_triggered.insert(contact_id);
     let mut resend_same = create_contact_request(our_id, contact_id, 5);
     resend_same.account_reference = 102;
-    managed
-        .add_sent_contact_request(resend_same, &p)
-        .expect("same-reference re-ingest is a no-op");
+    managed.add_sent_contact_request(resend_same, &p).unwrap();
     let est = managed
         .dashpay
         .established_contacts
@@ -762,9 +760,7 @@ fn add_sent_contact_request_rotation_supersedes_pending_reference() {
 
     let mut resend_same = create_contact_request(our_id, contact_id, 3);
     resend_same.account_reference = 101;
-    managed
-        .add_sent_contact_request(resend_same, &p)
-        .expect("same-reference re-ingest is a no-op");
+    managed.add_sent_contact_request(resend_same, &p).unwrap();
     assert_eq!(managed.prior_sent_account_reference(&contact_id), Some(101));
 
     managed

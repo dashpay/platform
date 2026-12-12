@@ -176,21 +176,18 @@ pub(in super::super) fn ingest_sent_requests(
     true
 }
 
-/// Snapshot-aware removal of drained queue entries. Removes from `queue`
-/// only those entries still **value-equal** to a snapshot in `drained` —
-/// the full entries snapshotted before the lock-free drain. An entry a
-/// concurrent `upsert_pending_contact_crypto` refreshed mid-drain is LEFT
-/// queued (its live value no longer equals the stale snapshot's), so a
-/// payload changed under the drain survives to the next drain instead of
-/// being clobbered by a key-only removal. Whole-value equality rather than
-/// an `enqueued_at_ms` freshness token: the timestamp is wall-clock
-/// milliseconds (documented as observability/ordering only), so a same-ms
-/// upsert or a clock rollback could alias a token that a changed payload
-/// can never alias. A refresh that reproduces the identical payload
-/// compares equal and is removed — fine, since the drain just processed
-/// exactly those bytes. Returns the keys actually removed, so the caller
-/// emits exactly those to the persisted `pending_contact_crypto_cleared`
-/// delta (never a key whose fresher entry is still queued).
+/// Snapshot-aware removal of drained queue entries. Removes from `queue` only those entries still
+/// **value-equal** to a snapshot in `drained` — the full entries snapshotted before the lock-free
+/// drain. An entry a concurrent `upsert_pending_contact_crypto` refreshed mid-drain is LEFT queued
+/// (its live value no longer equals the stale snapshot's), so a payload changed under the drain
+/// survives to the next drain instead of being clobbered by a key-only removal. Whole-value
+/// equality rather than an `enqueued_at_ms` freshness token: the timestamp is wall-clock
+/// milliseconds (documented as observability/ordering only), so a same-ms upsert or a clock
+/// rollback could alias a token that a changed payload can never alias. A refresh that reproduces
+/// the identical payload compares equal and is removed — fine, since the drain just processed
+/// exactly those bytes. Returns the keys actually removed, so the caller emits exactly those to the
+/// persisted `pending_contact_crypto_cleared` delta (never a key whose fresher entry is still
+/// queued).
 pub(super) fn retain_drained_by_snapshot(
     queue: &mut Vec<crate::changeset::PendingContactCrypto>,
     drained: &[crate::changeset::PendingContactCrypto],

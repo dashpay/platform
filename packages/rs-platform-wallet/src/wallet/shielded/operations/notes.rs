@@ -180,12 +180,11 @@ pub(super) async fn reserve_unspent_notes<S: ShieldedStore>(
     reserve_notes_covering(sdk, store, id, amount, outputs, fee_kind).await
 }
 
-/// Select and reserve, in one write-locked critical section, notes covering
-/// `amount` plus the fee of `fee_kind`, which [`reserve_unspent_notes`] does
-/// for a positive amount. A spend paying only its fee (an
-/// `PrivateDocumentCreateFromShieldedPool`) reserves with an `amount` of 0.
-/// Callers must pair this with [`finalize_pending`] / [`NoteReservation::cancel`], and
-/// hand the guard over once they own the reservation.
+/// Select and reserve, in one write-locked critical section, notes covering `amount` plus the fee
+/// of `fee_kind`, which [`reserve_unspent_notes`] does for a positive amount. A spend paying only
+/// its fee (an `PrivateDocumentCreateFromShieldedPool`) reserves with an `amount` of 0. Callers
+/// must pair this with [`finalize_pending`] / [`NoteReservation::cancel`], and hand the guard over
+/// once they own the reservation.
 pub(super) async fn reserve_notes_covering<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -260,23 +259,20 @@ fn next_note_reservation() -> u64 {
     NEXT.fetch_add(1, AtomicOrdering::Relaxed)
 }
 
-/// Notes one spend reserved ([`ShieldedStore::mark_pending`]), released when
-/// dropped before the spend hands them over ([`Self::hand_over`]): a spend
-/// future dropped before its notes have an owner that frees them (an anchor
-/// on each reservation, which a pruned anchor releases, or the outcome
-/// handling that finalizes or cancels them) leaves them spendable again, as
-/// [`NoteReservation::cancel`] would, rather than excluded for the rest of the
-/// session. The release takes the store lock when it is free, and otherwise
-/// runs on a spawned task once it frees; outside a runtime the notes stay
-/// reserved until restart.
+/// Notes one spend reserved ([`ShieldedStore::mark_pending`]), released when dropped before the
+/// spend hands them over ([`Self::hand_over`]): a spend future dropped before its notes have an
+/// owner that frees them (an anchor on each reservation, which a pruned anchor releases, or the
+/// outcome handling that finalizes or cancels them) leaves them spendable again, as
+/// [`NoteReservation::cancel`] would, rather than excluded for the rest of the session. The release
+/// takes the store lock when it is free, and otherwise runs on a spawned task once it frees;
+/// outside a runtime the notes stay reserved until restart.
 pub(in crate::wallet::shielded) struct NoteReservation<S: ShieldedStore> {
     store: Arc<RwLock<S>>,
     id: SubwalletId,
     nullifiers: Vec<[u8; 32]>,
-    /// The attempt that owns the reservations: a release clears a note
-    /// only while it still holds it, so a cleanup that runs after a purge,
-    /// a rebind or a wallet's replacement never releases a newer attempt's
-    /// notes or deletes its records.
+    /// The attempt that owns the reservations: a release clears a note only while it still holds
+    /// it, so a cleanup that runs after a purge, a rebind or a wallet's replacement never releases
+    /// a newer attempt's notes or deletes its records.
     reservation: u64,
     handed_over: bool,
 }
@@ -294,11 +290,10 @@ impl<S: ShieldedStore> NoteReservation<S> {
         self.handed_over = false;
     }
 
-    /// For a spend whose transition never left the wallet: retire its saved
-    /// record `activity_id` with the journal records of `commitments` in one
-    /// durable write ([`ShieldedStore::retire_undelivered_spend`]), and
-    /// release the notes under the same store guard. Returns whether it was
-    /// retired.
+    /// For a spend whose transition never left the wallet: retire its saved record `activity_id`
+    /// with the journal records of `commitments` in one durable write
+    /// ([`ShieldedStore::retire_undelivered_spend`]), and release the notes under the same store
+    /// guard. Returns whether it was retired.
     pub(in crate::wallet::shielded) async fn retire_undelivered(
         mut self,
         activity_id: &[u8; 32],

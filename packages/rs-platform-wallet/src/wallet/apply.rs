@@ -15,23 +15,19 @@ pub enum ApplyError {
     #[error("core wallet apply failed: {0}")]
     CoreApply(String),
 
-    /// The target wallet has been removed from the `WalletManager`
-    /// between the caller obtaining the `Arc<PlatformWallet>` handle
-    /// and calling `apply`. Returned by the `PlatformWallet::apply`
-    /// async wrapper, never by `PlatformWalletInfo::apply_changeset`
-    /// itself.
+    /// The target wallet has been removed from the `WalletManager` between the caller obtaining the
+    /// `Arc<PlatformWallet>` handle and calling `apply`. Returned by the `PlatformWallet::apply`
+    /// async wrapper, never by `PlatformWalletInfo::apply_changeset` itself.
     #[error("wallet not found in manager: {0:?}")]
     WalletNotFound([u8; 32]),
 }
 
 impl PlatformWalletInfo {
-    /// Apply a [`PlatformWalletChangeSet`] onto this `PlatformWalletInfo`,
-    /// using `wallet` as the source of HD key material for any account
-    /// types that need to be re-derived.
+    /// Apply a [`PlatformWalletChangeSet`] onto this `PlatformWalletInfo`, using `wallet` as the
+    /// source of HD key material for any account types that need to be re-derived.
     ///
-    /// Consumes the changeset by value; tests that replay must
-    /// `.clone()` at the call site. See the module docs for
-    /// invariants and ordering.
+    /// Consumes the changeset by value; tests that replay must `.clone()` at the call site. See the
+    /// module docs for invariants and ordering.
     pub fn apply_changeset(
         &mut self,
         wallet: &mut Wallet,

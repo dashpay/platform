@@ -31,9 +31,8 @@ const CONFIG_UPDATE_REFRESH_DELAY: Duration = Duration::from_secs(2);
 pub enum TokenConfigUpdateOutcome {
     /// A group action still waiting for signatures: the contract is unchanged.
     Pending,
-    /// The update was applied; `contract` (with its platform serialization)
-    /// is a proof-verified fetch answered at the update's confirmation height
-    /// or later.
+    /// The update was applied; `contract` (with its platform serialization) is a proof-verified
+    /// fetch answered at the update's confirmation height or later.
     Applied {
         contract: DataContract,
         serialization: Vec<u8>,
@@ -56,9 +55,8 @@ fn config_update_applied(result: &ConfigUpdateResult) -> bool {
 /// Why a contract fetch after an applied update did not return the update.
 #[derive(Debug)]
 enum RefetchFailure {
-    /// The node answered from a block before the update's, or returned no
-    /// contract or an older version: it may not have the update's block yet,
-    /// so another fetch can succeed.
+    /// The node answered from a block before the update's, or returned no contract or an older
+    /// version: it may not have the update's block yet, so another fetch can succeed.
     Lagging(String),
     /// A failure another fetch will not fix (a closed SDK, a malformed reply).
     Terminal(String),

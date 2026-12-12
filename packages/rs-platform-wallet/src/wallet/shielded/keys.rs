@@ -19,12 +19,11 @@ const DASH_COIN_TYPE_TESTNET: u32 = 1;
 
 /// ZIP-32 derived Orchard key hierarchy.
 ///
-/// Contains the key material needed for shielded sync and address
-/// generation. The master `SpendingKey` is intentionally not retained:
-/// it is derived inside [`Self::from_seed`] only long enough to extract
-/// the FVK / ASK / IVK / OVK and is dropped before this struct is
-/// returned. Spend authorization for an actual transaction re-derives
-/// the SK transiently from the wallet seed via the host signer.
+/// Contains the key material needed for shielded sync and address generation. The master
+/// `SpendingKey` is intentionally not retained: it is derived inside [`Self::from_seed`] only long
+/// enough to extract the FVK / ASK / IVK / OVK and is dropped before this struct is returned. Spend
+/// authorization for an actual transaction re-derives the SK transiently from the wallet seed via
+/// the host signer.
 ///
 /// - `full_viewing_key` — derived from SK, can view all transactions
 /// - `spend_auth_key` — signs individual spend authorizations
@@ -46,16 +45,14 @@ pub struct OrchardKeySet {
 impl OrchardKeySet {
     /// Derive the full Orchard key set from a wallet seed.
     ///
-    /// The `seed` should be the BIP-39 seed bytes (typically 64 bytes).
-    /// ZIP-32 requires master seeds of 32-252 bytes; the underlying
-    /// `SpendingKey::from_zip32_seed` does not enforce that bound
-    /// itself, so it is checked here.
+    /// The `seed` should be the BIP-39 seed bytes (typically 64 bytes). ZIP-32 requires master
+    /// seeds of 32-252 bytes; the underlying `SpendingKey::from_zip32_seed` does not enforce that
+    /// bound itself, so it is checked here.
     ///
     /// # Errors
     ///
-    /// Returns an error if the seed length is out of range or the
-    /// ZIP-32 derivation fails (e.g. the derived key is the zero
-    /// scalar).
+    /// Returns an error if the seed length is out of range or the ZIP-32 derivation fails (e.g. the
+    /// derived key is the zero scalar).
     pub fn from_seed(seed: &[u8], network: Network, account: u32) -> WalletResult<Self> {
         if seed.len() < 32 || seed.len() > 252 {
             return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
@@ -105,15 +102,12 @@ impl OrchardKeySet {
         PreparedIncomingViewingKey::new(&self.incoming_viewing_key)
     }
 
-    /// Strip the spend-authorizing key and return only the
-    /// viewing-grade material. Used to populate the
-    /// network-scoped shielded coordinator's account registry —
-    /// the coordinator runs sync (trial-decrypt + tree append +
-    /// nullifier scan), none of which needs spend authority, so
-    /// keeping the ASK on the per-wallet side preserves the
-    /// privilege separation. Spend operations re-attach the ASK
-    /// by passing the full [`OrchardKeySet`] back into the
-    /// coordinator's spend methods at call time.
+    /// Strip the spend-authorizing key and return only the viewing-grade material. Used to populate
+    /// the network-scoped shielded coordinator's account registry — the coordinator runs sync
+    /// (trial-decrypt + tree append + nullifier scan), none of which needs spend authority, so
+    /// keeping the ASK on the per-wallet side preserves the privilege separation. Spend operations
+    /// re-attach the ASK by passing the full [`OrchardKeySet`] back into the coordinator's spend
+    /// methods at call time.
     pub fn viewing_keys(&self) -> AccountViewingKeys {
         AccountViewingKeys {
             full_viewing_key: self.full_viewing_key.clone(),
@@ -125,15 +119,12 @@ impl OrchardKeySet {
     }
 }
 
-/// Viewing-grade subset of an [`OrchardKeySet`] — the material
-/// needed to detect, decrypt, and recover Orchard notes, with no
-/// ability to authorize a spend.
+/// Viewing-grade subset of an [`OrchardKeySet`] — the material needed to detect, decrypt, and
+/// recover Orchard notes, with no ability to authorize a spend.
 ///
-/// The network-scoped shielded coordinator holds these for every
-/// bound `(walletId, accountIndex)`; it never sees a
-/// `SpendAuthorizingKey`. Spend operations re-derive the full
-/// [`OrchardKeySet`] (ASK included) from the wallet seed for the
-/// duration of that call only.
+/// The network-scoped shielded coordinator holds these for every bound `(walletId, accountIndex)`;
+/// it never sees a `SpendAuthorizingKey`. Spend operations re-derive the full [`OrchardKeySet`]
+/// (ASK included) from the wallet seed for the duration of that call only.
 #[derive(Clone)]
 pub struct AccountViewingKeys {
     pub full_viewing_key: FullViewingKey,
@@ -183,14 +174,12 @@ impl AccountViewingKeys {
         Ok(Self::from_full_viewing_key(fvk))
     }
 
-    /// An external-scope payment address at a uniformly random diversifier
-    /// index below 2^87, drawn from the OS CSPRNG. Index 0 (the default
-    /// address) and every index of 2^87 or above (reserved for
-    /// [`Self::contact_address`]) are redrawn, so the result is never the
-    /// default address or a contact address.
-    /// Every 11-byte Orchard diversifier index yields a valid address, so
-    /// no other retry is needed. Writes no state: the scan finds notes to
-    /// the returned address through the IVK, whatever its index.
+    /// An external-scope payment address at a uniformly random diversifier index below 2^87, drawn
+    /// from the OS CSPRNG. Index 0 (the default address) and every index of 2^87 or above (reserved
+    /// for [`Self::contact_address`]) are redrawn, so the result is never the default address or a
+    /// contact address. Every 11-byte Orchard diversifier index yields a valid address, so no other
+    /// retry is needed. Writes no state: the scan finds notes to the returned address through the
+    /// IVK, whatever its index.
     ///
     /// # Errors
     ///
@@ -259,11 +248,10 @@ impl AccountViewingKeys {
     /// in the range per-contact addresses use: `None` for an address of another
     /// account and for one below that range, such as the profile address.
     ///
-    /// The index belongs to a contact only if [`Self::contact_address`] gives it for
-    /// one of this account's contact requests; [`Self::fresh_address`] never returns
-    /// an address in the range. A payment on a matching address is attributed to
-    /// that contact, which is not proof of who paid: anyone who has learned the
-    /// address can pay it.
+    /// The index belongs to a contact only if [`Self::contact_address`] gives it for one of this
+    /// account's contact requests; [`Self::fresh_address`] never returns an address in the range. A
+    /// payment on a matching address is attributed to that contact, which is not proof of who paid:
+    /// anyone who has learned the address can pay it.
     pub fn contact_index_of(
         &self,
         address: &PaymentAddress,

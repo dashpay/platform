@@ -242,7 +242,7 @@ async fn should_quiesce_promptly_when_pass_observes_cancellation() {
 
     let drained = tokio::time::timeout(Duration::from_secs(2), mgr.quiesce())
         .await
-        .expect("quiesce must not wait out the drain budget");
+        .unwrap();
     assert!(drained);
     assert!(!mgr.is_syncing());
     pass.await.unwrap();

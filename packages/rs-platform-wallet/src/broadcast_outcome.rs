@@ -21,32 +21,25 @@ pub(crate) fn carries_consensus_rejection(err: &dash_sdk::Error) -> bool {
 ///   transition was refused admission;
 /// - no usable DAPI addresses at all (nothing was ever sent).
 ///
-/// This is NOT proof that the transition was left out of every mempool,
-/// and it never authorizes a retry, or a release of what the transition
-/// spends. An endpoint's answer is unauthenticated, and one that kept or
-/// forwarded the signed transition can answer with any verdict. HTTP/2
-/// stream resets after the request bytes left can surface `Unavailable`
-/// too, and the dapi-client's cross-address retry only retains the LAST
-/// transport error, so an earlier-attempt delivery can hide behind a
-/// later attempt's final error, whatever its code. A transition reported
-/// failed while it may still execute invites a second one, so every path
-/// whose retry signs a new transition classifies with
-/// [`broadcast_tracking_delivery`] instead: shielded spends, shields from
-/// Platform addresses (to the wallet's own notes or to a recipient's) and
-/// masternode credit withdrawals. The one caller left here is the shield
-/// from an identity, which holds a durable guard on the exact signed
-/// transition: a refusal only makes it skip the result wait for a proven
-/// read of the identity nonce, and it reports unconfirmed either way.
+/// This is NOT proof that the transition was left out of every mempool, and it never authorizes a
+/// retry, or a release of what the transition spends. An endpoint's answer is unauthenticated, and
+/// one that kept or forwarded the signed transition can answer with any verdict. HTTP/2 stream
+/// resets after the request bytes left can surface `Unavailable` too, and the dapi-client's
+/// cross-address retry only retains the LAST transport error, so an earlier-attempt delivery can
+/// hide behind a later attempt's final error, whatever its code. A transition reported failed while
+/// it may still execute invites a second one, so every path whose retry signs a new transition
+/// classifies with [`broadcast_tracking_delivery`] instead: shielded spends, shields from Platform
+/// addresses (to the wallet's own notes or to a recipient's) and masternode credit withdrawals. The
+/// one caller left here is the shield from an identity, which holds a durable guard on the exact
+/// signed transition: a refusal only makes it skip the result wait for a proven read of the
+/// identity nonce, and it reports unconfirmed either way.
 ///
-/// Everything else reads as no answer, and the caller falls through to the
-/// result wait: `AlreadyExists` proves
-/// the tx IS in the mempool or on chain (a lost-ACK attempt was re-sent
-/// by the dapi-client retry and hit tenderdash's dedupe), and
-/// timeout/cancellation/no-response shapes (`TimeoutReached`,
-/// `Cancelled`, gRPC `DeadlineExceeded`/`Cancelled`, plus
-/// `Internal`/`Unknown`/`Aborted`/`DataLoss`, which DAPI also uses for
-/// its own tenderdash-side failures that can postdate delivery) allow
-/// the request to have outlived its lost ACK.
+/// Everything else reads as no answer, and the caller falls through to the result wait:
+/// `AlreadyExists` proves the tx IS in the mempool or on chain (a lost-ACK attempt was re-sent by
+/// the dapi-client retry and hit tenderdash's dedupe), and timeout/cancellation/no-response shapes
+/// (`TimeoutReached`, `Cancelled`, gRPC `DeadlineExceeded`/`Cancelled`, plus
+/// `Internal`/`Unknown`/`Aborted`/`DataLoss`, which DAPI also uses for its own tenderdash-side
+/// failures that can postdate delivery) allow the request to have outlived its lost ACK.
 #[cfg(feature = "shielded")]
 pub(crate) fn broadcast_was_refused(e: &dash_sdk::Error) -> bool {
     use dash_sdk::dapi_client::transport::TransportError;
@@ -87,18 +80,15 @@ pub(crate) fn broadcast_was_refused(e: &dash_sdk::Error) -> bool {
 pub(crate) enum BroadcastDelivery {
     /// A node admitted the transition, or already held it (`AlreadyExists`).
     Admitted,
-    /// No dispatch proved the transition was left out of every mempool: a
-    /// dispatch reached an endpoint, which may have kept or forwarded it,
-    /// whatever it answered (a consensus verdict included, which no proof
-    /// or quorum signature backs), or failed in a way that allows delivery.
-    /// It may execute, so the caller waits for its result, and an
-    /// unconfirmed outcome keeps what the transition spends held (a shielded
-    /// spend's notes stay reserved).
+    /// No dispatch proved the transition was left out of every mempool: a dispatch reached an
+    /// endpoint, which may have kept or forwarded it, whatever it answered (a consensus verdict
+    /// included, which no proof or quorum signature backs), or failed in a way that allows
+    /// delivery. It may execute, so the caller waits for its result, and an unconfirmed outcome
+    /// keeps what the transition spends held (a shielded spend's notes stay reserved).
     MaybeDelivered(dash_sdk::Error),
-    /// The transition never left the wallet: it was refused before its first
-    /// dispatch was sent, there being no address to send it to or the SDK
-    /// refusing it, with no dispatch sent before. Nothing holds its bytes but
-    /// the wallet, so it can never execute.
+    /// The transition never left the wallet: it was refused before its first dispatch was sent,
+    /// there being no address to send it to or the SDK refusing it, with no dispatch sent before.
+    /// Nothing holds its bytes but the wallet, so it can never execute.
     NeverDelivered(dash_sdk::Error),
 }
 

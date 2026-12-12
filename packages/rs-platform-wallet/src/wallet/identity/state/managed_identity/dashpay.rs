@@ -13,8 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PrivateContact {
     /// The contact's tracked request to this identity came privately
-    /// ([`ContactRequest::came_privately`]), so accepting it replies privately
-    /// too.
+    /// ([`ContactRequest::came_privately`]), so accepting it replies privately too.
     pub received_privately: bool,
     /// This identity's tracked request to the contact went privately.
     pub sent_privately: bool,
@@ -23,22 +22,19 @@ pub struct PrivateContact {
     pub shielded_address: Option<[u8; 43]>,
 }
 
-/// The private request to one recipient that may be in flight: the attempt
-/// that reserved it and, once sealed, the commitment of its entry. Only that
-/// attempt notes the commitment or releases it; the private sync settles it
-/// by the commitment.
+/// The private request to one recipient that may be in flight: the attempt that reserved it and,
+/// once sealed, the commitment of its entry. Only that attempt notes the commitment or releases it;
+/// the private sync settles it by the commitment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PendingPrivateReply {
     pub(crate) attempt: u64,
     pub(crate) commitment: Option<[u8; 32]>,
 }
 
-/// A public contact request to one recipient whose broadcast may have been
-/// delivered, and whose outcome no proof settled yet
-/// ([`DashPayState::public_contact_request_unconfirmed`]): the signed
-/// transition, which a retry broadcasts again, and what recording the request
-/// takes once it is proved on Platform. Only the attempt that held it settles
-/// it.
+/// A public contact request to one recipient whose broadcast may have been delivered, and whose
+/// outcome no proof settled yet ([`DashPayState::public_contact_request_unconfirmed`]): the signed
+/// transition, which a retry broadcasts again, and what recording the request takes once it is
+/// proved on Platform. Only the attempt that held it settles it.
 #[derive(Debug, Clone)]
 pub(crate) struct UnconfirmedPublicRequest {
     pub(crate) attempt: u64,
@@ -61,14 +57,12 @@ pub struct DashPayState {
 
     pub(super) auto_accept_verify_failed: BTreeSet<[u8; 32]>,
 
-    /// Incremental-sync high-water marks (`$createdAt` ms of the newest
-    /// `contactRequest` fetched) per direction. `None` ⇒ never synced; the
-    /// next sweep does a full fetch. Held in memory: it survives across sweeps
-    /// within a session but resets to `None` on cold restart, triggering one
-    /// full re-fetch (safe — ingest is a fixpoint, so under-shoot is free).
-    /// Durable cross-relaunch persistence is a follow-up; when added, restore
-    /// must tolerate only under-shoot — never a value higher than the contact
-    /// state justifies.
+    /// Incremental-sync high-water marks (`$createdAt` ms of the newest `contactRequest` fetched)
+    /// per direction. `None` ⇒ never synced; the next sweep does a full fetch. Held in memory: it
+    /// survives across sweeps within a session but resets to `None` on cold restart, triggering one
+    /// full re-fetch (safe — ingest is a fixpoint, so under-shoot is free). Durable cross-relaunch
+    /// persistence is a follow-up; when added, restore must tolerate only under-shoot — never a
+    /// value higher than the contact state justifies.
     pub(super) high_water_received_ms: Option<u64>,
     pub(super) high_water_sent_ms: Option<u64>,
 
@@ -78,13 +72,11 @@ pub struct DashPayState {
 
     pub(super) private_store_read_height: Option<u64>,
 
-    /// The highest `private_store_read_height` a rewind of the read reset:
-    /// the store was seen at that height, so a read since, with the keys the
-    /// rewind was for, counts as read to the end
-    /// (`private_contact_requests_read`) only once it reaches it. A read from
-    /// a node behind it would otherwise pass over entries the wallet already
-    /// saw, which the earlier keys could not open. `None` before any rewind of
-    /// a read. In memory only; never lowered.
+    /// The highest `private_store_read_height` a rewind of the read reset: the store was seen at
+    /// that height, so a read since, with the keys the rewind was for, counts as read to the end
+    /// (`private_contact_requests_read`) only once it reaches it. A read from a node behind it
+    /// would otherwise pass over entries the wallet already saw, which the earlier keys could not
+    /// open. `None` before any rewind of a read. In memory only; never lowered.
     pub(super) private_store_read_floor: Option<u64>,
 
     pub(super) private_scan_keys: Option<[u8; 32]>,
@@ -103,9 +95,8 @@ pub struct DashPayState {
 
     pub(super) sent_sweep_completed: bool,
 
-    /// DashPay profile (display name, bio, avatar, public message)
-    /// published via the DashPay data contract. `None` until the
-    /// profile has been fetched or set.
+    /// DashPay profile (display name, bio, avatar, public message) published via the DashPay data
+    /// contract. `None` until the profile has been fetched or set.
     pub profile: Option<DashPayProfile>,
 
     /// DashPay payment history keyed by transaction id (hex string).
@@ -114,53 +105,46 @@ pub struct DashPayState {
     /// Digest of the persisted transaction table against which each
     /// contact's historical sent-payment reconstruction sweep last completed.
     ///
-    /// Hence a digest of the enumerated `(txid, wallet-funded)` rows, not a
-    /// flag and not a chain height. The sweep stamps exactly the snapshot it
-    /// scanned, so any change to the table — a rescan backfill delivering
-    /// rows, the wallet-event adapter committing rows asynchronously behind
-    /// the in-memory height, a mempool transaction with no height advance, a
-    /// host fixing a row's funded attribution — changes the digest and makes
-    /// the contact eligible again. Nothing has to know whether the host has
-    /// "finished" delivering history (an answer no callback provides), no
-    /// ordering between this sweep and the rescan reconcile has to hold, and
-    /// a chain-height advance with no new wallet rows does NOT re-trigger the
-    /// scan. A height stamp had both failure modes: it certified rows the
-    /// pass never saw (committed later at the same height, or delivered by a
-    /// backfill running below an already-stamped height) and re-ran the full
-    /// scan on every block.
+    /// Hence a digest of the enumerated `(txid, wallet-funded)` rows, not a flag and not a chain
+    /// height. The sweep stamps exactly the snapshot it scanned, so any change to the table — a
+    /// rescan backfill delivering rows, the wallet-event adapter committing rows asynchronously
+    /// behind the in-memory height, a mempool transaction with no height advance, a host fixing a
+    /// row's funded attribution — changes the digest and makes the contact eligible again. Nothing
+    /// has to know whether the host has "finished" delivering history (an answer no callback
+    /// provides), no ordering between this sweep and the rescan reconcile has to hold, and a
+    /// chain-height advance with no new wallet rows does NOT re-trigger the scan. A height stamp
+    /// had both failure modes: it certified rows the pass never saw (committed later at the same
+    /// height, or delivered by a backfill running below an already-stamped height) and re-ran the
+    /// full scan on every block.
     ///
     /// In-memory only (never persisted): a relaunch re-sweeps once per contact,
     /// which is safe and far cheaper than re-scanning every pass forever.
     pub sent_payment_reconcile_swept_table: BTreeMap<Identifier, [u8; 32]>,
 
-    /// Cached **contact** profiles keyed by the contact's identity id —
-    /// established contacts, pending incoming-request senders, and (later)
-    /// ignored senders, independent of relationship state. Populated by
-    /// `sync_contact_profiles`; public-data only (never `contactInfo`-derived).
+    /// Cached **contact** profiles keyed by the contact's identity id — established contacts,
+    /// pending incoming-request senders, and (later) ignored senders, independent of relationship
+    /// state. Populated by `sync_contact_profiles`; public-data only (never `contactInfo`-derived).
     pub contact_profiles: BTreeMap<Identifier, ContactProfileEntry>,
 
     /// Contacts handled by this process's historical-payment reconciliation.
     /// Only outgoing request changes clear the mark. Durable coverage decides
     /// whether to rewind; a process-local mark alone never certifies a scan.
     ///
-    /// This set is the in-memory half of the guard and is never persisted: a
-    /// relaunch clears it. Its durable half is the wallet's
-    /// [`DashPayBackfillRecord`](crate::changeset::DashPayBackfillRecord),
-    /// which the rescan reconcile writes on the same persistence round as the
-    /// lowered cursor and consults on the next launch — the cursor it lowers
-    /// is durable too (the host persists every height the rescan climbs
-    /// through), so without the record every fresh process restored a cursor
-    /// inside the climb and rewound again (dashpay/platform#4302). The two
-    /// compose per contact: a mark here says "handled this process", an entry
-    /// there says "covered from this height"; the request-state transitions
-    /// that clear a mark here leave the record alone, and the reconcile
-    /// re-arms a recorded contact only when its checkpoint has dropped below
-    /// the height it was recorded at.
+    /// This set is the in-memory half of the guard and is never persisted: a relaunch clears it.
+    /// Its durable half is the wallet's
+    /// [`DashPayBackfillRecord`](crate::changeset::DashPayBackfillRecord), which the rescan
+    /// reconcile writes on the same persistence round as the lowered cursor and consults on the
+    /// next launch — the cursor it lowers is durable too (the host persists every height the rescan
+    /// climbs through), so without the record every fresh process restored a cursor inside the
+    /// climb and rewound again (dashpay/platform#4302). The two compose per contact: a mark here
+    /// says "handled this process", an entry there says "covered from this height"; the
+    /// request-state transitions that clear a mark here leave the record alone, and the reconcile
+    /// re-arms a recorded contact only when its checkpoint has dropped below the height it was
+    /// recorded at.
     pub rescan_triggered: BTreeSet<Identifier>,
 
-    /// DashPay contact-crypto ops the unattended background sweep enqueued for
-    /// THIS identity but could not perform because key material was unavailable
-    /// (watch-only / signer locked).
+    /// DashPay contact-crypto ops the unattended background sweep enqueued for THIS identity but
+    /// could not perform because key material was unavailable (watch-only / signer locked).
     pub pending_contact_crypto: Vec<crate::changeset::PendingContactCrypto>,
 }
 
@@ -239,10 +223,9 @@ impl DashPayState {
         !self.pending_private_replies.is_empty()
     }
 
-    /// A recipient this identity holds a contact request in flight to, if
-    /// any: a private request it is paying for or has not read back
-    /// ([`Self::private_reply_pending`]), or a public one claimed and not yet
-    /// recorded ([`Self::public_contact_request_claimed`]) or unconfirmed
+    /// A recipient this identity holds a contact request in flight to, if any: a private request it
+    /// is paying for or has not read back ([`Self::private_reply_pending`]), or a public one
+    /// claimed and not yet recorded ([`Self::public_contact_request_claimed`]) or unconfirmed
     /// ([`Self::public_contact_request_unconfirmed`]).
     pub fn contact_request_in_flight(&self) -> Option<Identifier> {
         self.pending_private_replies
@@ -277,11 +260,10 @@ impl DashPayState {
         self.private_payments_unrestored
     }
 
-    /// Whether a private contact request this identity paid for may still be
-    /// unresolved, as its position record stores it
-    /// (`PrivateContactRequestsPosition::private_payments_unresolved`): it
-    /// holds a private request it is paying for or has not read back, or it
-    /// was loaded with one no restoration has restored since.
+    /// Whether a private contact request this identity paid for may still be unresolved, as its
+    /// position record stores it (`PrivateContactRequestsPosition::private_payments_unresolved`):
+    /// it holds a private request it is paying for or has not read back, or it was loaded with one
+    /// no restoration has restored since.
     pub fn private_payments_unresolved(&self) -> bool {
         !self.pending_private_replies.is_empty() || self.private_payments_unrestored
     }

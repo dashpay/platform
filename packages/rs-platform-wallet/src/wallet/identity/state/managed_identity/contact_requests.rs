@@ -282,14 +282,12 @@ impl ManagedIdentity {
         sha256::Hash::from_engine(engine).to_byte_array()
     }
 
-    /// Hard cap on [`Self::auto_accept_verify_failed`] (32 KiB of keys at
-    /// most). Every entry is attacker-funded (one distinct malformed
-    /// `contactRequest` document per key, each costing platform credits to
-    /// publish), so the set stays tiny in any legitimate wallet; the cap only
-    /// bounds memory against a griefer willing to keep paying. Evicting an
-    /// arbitrary entry over cap is safe — an evicted proof merely re-verifies
-    /// (and re-fails) on the next sweep, which the per-launch-retry design
-    /// already treats as harmless.
+    /// Hard cap on [`Self::auto_accept_verify_failed`] (32 KiB of keys at most). Every entry is
+    /// attacker-funded (one distinct malformed `contactRequest` document per key, each costing
+    /// platform credits to publish), so the set stays tiny in any legitimate wallet; the cap only
+    /// bounds memory against a griefer willing to keep paying. Evicting an arbitrary entry over cap
+    /// is safe — an evicted proof merely re-verifies (and re-fails) on the next sweep, which the
+    /// per-launch-retry design already treats as harmless.
     pub const AUTO_ACCEPT_VERIFY_FAILED_CAP: usize = 1024;
 
     /// Record that `proof` (from `sender_id`) failed cryptographic verification
@@ -307,9 +305,8 @@ impl ManagedIdentity {
             .insert(Self::auto_accept_verify_failed_key(sender_id, proof));
     }
 
-    /// Whether `proof` (from `sender_id`) has already failed verification this
-    /// launch — the enqueue gate consults this before re-queuing an
-    /// `AutoAccept` op.
+    /// Whether `proof` (from `sender_id`) has already failed verification this launch — the enqueue
+    /// gate consults this before re-queuing an `AutoAccept` op.
     pub fn is_auto_accept_verify_failed(&self, sender_id: &Identifier, proof: &[u8]) -> bool {
         self.dashpay
             .auto_accept_verify_failed
@@ -351,13 +348,11 @@ impl ManagedIdentity {
 
     /// Un-ignore `sender_id` (reverse [`Self::ignore_sender`]).
     ///
-    /// Removes the sender from `ignored_senders` AND rewinds the received
-    /// high-water cursor to `None`. The rewind is load-bearing: while the
-    /// sender was ignored, the recurring sweep kept advancing the cursor
-    /// past their on-chain requests, so without resetting it the next
-    /// sweep's incremental `$createdAt >` query would never re-fetch them
-    /// and the un-ignored sender's request would never reappear. `None`
-    /// forces one full re-fetch (safe — ingest is a fixpoint).
+    /// Removes the sender from `ignored_senders` AND rewinds the received high-water cursor to
+    /// `None`. The rewind is load-bearing: while the sender was ignored, the recurring sweep kept
+    /// advancing the cursor past their on-chain requests, so without resetting it the next sweep's
+    /// incremental `$createdAt >` query would never re-fetch them and the un-ignored sender's
+    /// request would never reappear. `None` forces one full re-fetch (safe — ingest is a fixpoint).
     pub fn unignore_sender(&mut self, sender_id: &Identifier) -> ContactChangeSet {
         let owner_id = self.id();
         let was_ignored = self.dashpay.ignored_senders.remove(sender_id);
@@ -456,18 +451,15 @@ impl ManagedIdentity {
     /// Set the owner-private metadata (alias / note / hidden) on an
     /// established contact and persist the changeset.
     ///
-    /// Takes the decrypted [`ContactInfoPrivateData`] payload directly —
-    /// the same struct the `contactInfo` codec produces — so callers don't
-    /// explode it into positional args. This is the local half of
-    /// `contactInfo`: callers route user edits AND decrypted
-    /// on-platform `contactInfo` payloads through here so SwiftData mirrors
-    /// either source. The wire field names (`alias_name` / `display_hidden`)
-    /// map onto the domain names (`alias` / `is_hidden`) on the contact.
-    /// `Ok(false)` = no-op (contact isn't established); `Ok(true)` = applied
-    /// (or unchanged, skipping the persist). `Err` = the persist failed; the
-    /// in-memory contact is left UNCHANGED (we persist before committing to
-    /// memory), so a retry is not defeated by the unchanged-equality
-    /// short-circuit above. The caller MUST surface it so the drain leaves the
+    /// Takes the decrypted [`ContactInfoPrivateData`] payload directly — the same struct the
+    /// `contactInfo` codec produces — so callers don't explode it into positional args. This is the
+    /// local half of `contactInfo`: callers route user edits AND decrypted on-platform
+    /// `contactInfo` payloads through here so SwiftData mirrors either source. The wire field names
+    /// (`alias_name` / `display_hidden`) map onto the domain names (`alias` / `is_hidden`) on the
+    /// contact. `Ok(false)` = no-op (contact isn't established); `Ok(true)` = applied (or
+    /// unchanged, skipping the persist). `Err` = the persist failed; the in-memory contact is left
+    /// UNCHANGED (we persist before committing to memory), so a retry is not defeated by the
+    /// unchanged-equality short-circuit above. The caller MUST surface it so the drain leaves the
     /// `ContactInfoDecrypt` queue entry in place for that retry.
     pub fn set_contact_metadata(
         &mut self,
@@ -503,12 +495,11 @@ impl ManagedIdentity {
         Ok(true)
     }
 
-    /// Apply a **rotation** contact request (receive side, DIP-15
-    /// §"sender rotated their addresses"): a request from a sender we
-    /// already track, carrying a *different* `accountReference` than
-    /// the tracked one. The new request supersedes the old —
-    /// last-write-wins per pair; simultaneous multi-account
-    /// relationships ride `accepted_accounts` later.
+    /// Apply a **rotation** contact request (receive side, DIP-15 §"sender rotated their
+    /// addresses"): a request from a sender we already track, carrying a *different*
+    /// `accountReference` than the tracked one. The new request supersedes the old —
+    /// last-write-wins per pair; simultaneous multi-account relationships ride `accepted_accounts`
+    /// later.
     ///
     /// - **Established contact**: replace `incoming_request` (the new
     ///   encrypted xpub + key indices) and clear
@@ -520,11 +511,10 @@ impl ManagedIdentity {
     /// - **Pending incoming** (not yet accepted): replace the entry —
     ///   accepting later uses the freshest key material.
     ///
-    /// No-op if the sender isn't tracked at all (callers route fresh
-    /// requests through [`Self::add_incoming_contact_request`]).
-    /// Persists the resulting changeset. Returns `true` when an
-    /// established contact was re-keyed (the caller's signal to tear
-    /// down the stale external account).
+    /// No-op if the sender isn't tracked at all (callers route fresh requests through
+    /// [`Self::add_incoming_contact_request`]). Persists the resulting changeset. Returns `true`
+    /// when an established contact was re-keyed (the caller's signal to tear down the stale
+    /// external account).
     pub fn apply_rotated_incoming_request(
         &mut self,
         request: ContactRequest,
@@ -676,10 +666,9 @@ impl ManagedIdentity {
     }
 }
 
-/// Advance a high-water cursor to the max `$createdAt` fetched this sweep,
-/// never below its current value. `max_fetched` is the max over docs *seen*
-/// (including ones ingest later collapses or skips — the cursor records
-/// fetch-completeness, not ingest-success), `None` when nothing was fetched (a
+/// Advance a high-water cursor to the max `$createdAt` fetched this sweep, never below its current
+/// value. `max_fetched` is the max over docs *seen* (including ones ingest later collapses or skips
+/// — the cursor records fetch-completeness, not ingest-success), `None` when nothing was fetched (a
 /// zero-doc sweep leaves the cursor unchanged).
 fn advance_high_water(current: Option<u64>, max_fetched: Option<u64>) -> Option<u64> {
     match (current, max_fetched) {
@@ -702,12 +691,10 @@ fn advance_if_unchanged(
 }
 
 impl ManagedIdentity {
-    /// Compare-and-advance the received-direction sync cursor to
-    /// `max_fetched` (never below its current value), ONLY if the cursor
-    /// still holds `snapshot` — the value read at sweep start. A mid-sweep
-    /// [`Self::unignore_sender`] rewind (reset to `None`) must not be
-    /// clobbered by a stale sweep max, or the un-ignored sender stays
-    /// invisible until a cold restart.
+    /// Compare-and-advance the received-direction sync cursor to `max_fetched` (never below its
+    /// current value), ONLY if the cursor still holds `snapshot` — the value read at sweep start. A
+    /// mid-sweep [`Self::unignore_sender`] rewind (reset to `None`) must not be clobbered by a
+    /// stale sweep max, or the un-ignored sender stays invisible until a cold restart.
     pub fn advance_high_water_received(&mut self, snapshot: Option<u64>, max_fetched: Option<u64>) {
         self.dashpay.high_water_received_ms =
             advance_if_unchanged(self.dashpay.high_water_received_ms, snapshot, max_fetched);
@@ -741,13 +728,11 @@ impl ManagedIdentity {
         }
     }
 
-    /// Rewind this identity's read of DashPay's private contact request
-    /// store to `position` when it is past it, as
-    /// [`Self::rewind_private_store_read`] rewinds it to 0: the read is no
-    /// longer to the end, and the height it rested on becomes the floor a
-    /// read since must reach. Returns whether it moved. A restoration rewinds
-    /// to the position a journal record kept, so a private payment whose
-    /// request the identity does not track has its entry read again.
+    /// Rewind this identity's read of DashPay's private contact request store to `position` when it
+    /// is past it, as [`Self::rewind_private_store_read`] rewinds it to 0: the read is no longer to
+    /// the end, and the height it rested on becomes the floor a read since must reach. Returns
+    /// whether it moved. A restoration rewinds to the position a journal record kept, so a private
+    /// payment whose request the identity does not track has its entry read again.
     #[cfg(feature = "shielded")]
     pub(crate) fn rewind_private_store_read_to(&mut self, position: u64) -> bool {
         if self.dashpay.private_contact_requests_position <= position {
@@ -770,10 +755,9 @@ impl ManagedIdentity {
         self.dashpay.private_contact_requests_read = true;
     }
 
-    /// Advance the private contact request cursor to `next_position` once
-    /// every entry before it was read and what it held for this identity
-    /// ingested. Never moves it back, and leaves it where a concurrent
-    /// [`Self::unignore_sender`] rewound it from `snapshot`.
+    /// Advance the private contact request cursor to `next_position` once every entry before it was
+    /// read and what it held for this identity ingested. Never moves it back, and leaves it where a
+    /// concurrent [`Self::unignore_sender`] rewound it from `snapshot`.
     pub(crate) fn advance_private_contact_requests_position(
         &mut self,
         snapshot: u64,
@@ -785,10 +769,9 @@ impl ManagedIdentity {
         }
     }
 
-    /// Restore the position of DashPay's private contact request store this
-    /// identity reads from next, as a backend persisted it
-    /// (`ContactChangeSet::private_contact_requests_positions`): the loader's
-    /// replay, for a backend attesting
+    /// Restore the position of DashPay's private contact request store this identity reads from
+    /// next, as a backend persisted it (`ContactChangeSet::private_contact_requests_positions`):
+    /// the loader's replay, for a backend attesting
     /// [`PRIVATE_CONTACT_REQUEST_SCAN_STATE`](crate::changeset::PersistenceCapabilities::PRIVATE_CONTACT_REQUEST_SCAN_STATE).
     pub fn apply_private_contact_requests_position(
         &mut self,
@@ -808,10 +791,9 @@ impl ManagedIdentity {
         std::mem::take(&mut self.dashpay.private_payments_unrestored)
     }
 
-    /// The fingerprint of the keys a private sync scans DashPay's private
-    /// contact request store with for this identity: SHA-256 over its HD
-    /// index and each `ECDSA_SECP256K1` `ENCRYPTION` or `DECRYPTION` key, by
-    /// id, purpose and data, in key id order.
+    /// The fingerprint of the keys a private sync scans DashPay's private contact request store
+    /// with for this identity: SHA-256 over its HD index and each `ECDSA_SECP256K1` `ENCRYPTION` or
+    /// `DECRYPTION` key, by id, purpose and data, in key id order.
     pub fn private_scan_key_fingerprint(&self) -> [u8; 32] {
         let mut hasher = Sha256::new();
         match self.identity_index {
@@ -836,10 +818,9 @@ impl ManagedIdentity {
         hasher.finalize().into()
     }
 
-    /// Tie the private read position and the read-to-the-end flag to the
-    /// identity's scanning keys: when the keys no longer match the ones they
-    /// hold for, entries to or from a key added since were never opened, so
-    /// both are rewound to read the store again from 0. Returns the position
+    /// Tie the private read position and the read-to-the-end flag to the identity's scanning keys:
+    /// when the keys no longer match the ones they hold for, entries to or from a key added since
+    /// were never opened, so both are rewound to read the store again from 0. Returns the position
     /// record to store when it changed.
     pub(crate) fn reconcile_private_scan_keys(&mut self) -> Option<PrivateContactRequestsPosition> {
         let key_fingerprint = self.private_scan_key_fingerprint();
@@ -1029,9 +1010,8 @@ impl ManagedIdentity {
         }
     }
 
-    /// Drop the reservation `attempt` holds on `recipient`: its request was
-    /// never paid for, or its payment definitely failed. Nothing when another
-    /// attempt holds the recipient by now.
+    /// Drop the reservation `attempt` holds on `recipient`: its request was never paid for, or its
+    /// payment definitely failed. Nothing when another attempt holds the recipient by now.
     pub(crate) fn release_private_reply(&mut self, recipient: &Identifier, attempt: u64) {
         if self
             .dashpay
@@ -1135,14 +1115,12 @@ impl ManagedIdentity {
 // mutations go through the invariant-holding methods above.
 
 impl ManagedIdentity {
-    /// Promote a contact to established during apply, also dropping any
-    /// matching pending requests per the [`ContactChangeSet`](crate::changeset::ContactChangeSet)
-    /// auto-establishment contract: when `established` is populated for
-    /// `(owner, contact)`, the apply path MUST drop the matching
-    /// entries from both `sent_contact_requests` and
-    /// `incoming_contact_requests`. (On cold-load paths that emit at most
-    /// one of {established, sent, incoming} per contact into fresh maps,
-    /// the removes are no-ops.)
+    /// Promote a contact to established during apply, also dropping any matching pending requests
+    /// per the [`ContactChangeSet`](crate::changeset::ContactChangeSet) auto-establishment
+    /// contract: when `established` is populated for `(owner, contact)`, the apply path MUST drop
+    /// the matching entries from both `sent_contact_requests` and `incoming_contact_requests`. (On
+    /// cold-load paths that emit at most one of {established, sent, incoming} per contact into
+    /// fresh maps, the removes are no-ops.)
     pub fn apply_established_contact(&mut self, contact: EstablishedContact) {
         let contact_id = contact.contact_identity_id;
         self.dashpay.sent_contact_requests.remove(&contact_id);

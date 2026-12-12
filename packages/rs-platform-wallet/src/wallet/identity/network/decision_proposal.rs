@@ -22,18 +22,15 @@ impl IdentityWallet {
     /// Create a decision proposal of `owner_identity_id` asking what
     /// `input` says, and return it as Platform stored it.
     ///
-    /// rs-sdk builds the proposal (`Sdk::build_decision_proposal`); its
-    /// create states the decision proposal fund (0.5 Dash), which the
-    /// owner pays on top of the fees. The transition is signed with the
-    /// owner's key that `select_document_create_signing_key` picks for the
-    /// `proposal` type: the first AUTHENTICATION key (ECDSA_SECP256K1,
-    /// else ECDSA_HASH160) at a security level the type accepts, whose
-    /// contract bounds allow it and any type its create consumes, that
-    /// `signer` can sign with. The
-    /// owner's balance the proof carries is kept. Platform refuses a rule
-    /// outside the contract's limits and an end date less than a week or
-    /// more than four weeks after the block that creates the proposal.
-    /// The proposal's id is the id of the returned document.
+    /// rs-sdk builds the proposal (`Sdk::build_decision_proposal`); its create states the decision
+    /// proposal fund (0.5 Dash), which the owner pays on top of the fees. The transition is signed
+    /// with the owner's key that `select_document_create_signing_key` picks for the `proposal`
+    /// type: the first AUTHENTICATION key (ECDSA_SECP256K1, else ECDSA_HASH160) at a security level
+    /// the type accepts, whose contract bounds allow it and any type its create consumes, that
+    /// `signer` can sign with. The owner's balance the proof carries is kept. Platform refuses a
+    /// rule outside the contract's limits and an end date less than a week or more than four weeks
+    /// after the block that creates the proposal. The proposal's id is the id of the returned
+    /// document.
     pub async fn create_decision_proposal_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -69,16 +66,14 @@ impl IdentityWallet {
     /// Give the decision proposal `proposal_id` of `owner_identity_id`
     /// the new text `edit` sets, and return it as Platform stored it.
     ///
-    /// Reads the proposal once, applies the edit with rs-sdk's
-    /// `build_decision_proposal_edit` (which refuses an edit that changes
-    /// nothing and moves to the revision after the one read) and puts
-    /// that document as a replace, signed and kept like
-    /// [`Self::create_decision_proposal_with_signer`]. The put carries the
-    /// revision after the one read: if another edit lands in between,
-    /// Platform refuses this one (`InvalidDocumentRevisionError`, 40106)
-    /// rather than overwrite it, and the caller reads the proposal again.
-    /// Platform also refuses an edit more than a day after the proposal
-    /// was created (or a fifth of the time it runs, if that is shorter).
+    /// Reads the proposal once, applies the edit with rs-sdk's `build_decision_proposal_edit`
+    /// (which refuses an edit that changes nothing and moves to the revision after the one read)
+    /// and puts that document as a replace, signed and kept like
+    /// [`Self::create_decision_proposal_with_signer`]. The put carries the revision after the one
+    /// read: if another edit lands in between, Platform refuses this one
+    /// (`InvalidDocumentRevisionError`, 40106) rather than overwrite it, and the caller reads the
+    /// proposal again. Platform also refuses an edit more than a day after the proposal was created
+    /// (or a fifth of the time it runs, if that is shorter).
     ///
     /// # Errors
     /// * [`PlatformWalletError::DecisionProposalNotFound`] when there is

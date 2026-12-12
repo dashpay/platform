@@ -49,9 +49,8 @@ use dpp::state_transition::{
 
 use crate::error::PlatformWalletError;
 
-/// Kinds some dApps send serialized on their own, without the
-/// `StateTransition` variant tag in front (Yappr sends identity updates that
-/// way, from wasm-dpp2's inner `toBytes()`).
+/// Kinds some dApps send serialized on their own, without the `StateTransition` variant tag in
+/// front (Yappr sends identity updates that way, from wasm-dpp2's inner `toBytes()`).
 pub const UNTAGGED_STATE_TRANSITION_KINDS: &[StateTransitionType] = &[
     StateTransitionType::IdentityUpdate,
     StateTransitionType::Batch,
@@ -66,14 +65,12 @@ pub struct StateTransitionSummary {
     /// The identity the transition acts for; `None` for the asset-lock-funded
     /// and shielded kinds.
     pub owner_id: Option<Identifier>,
-    /// Whether the transition already carries a non-empty signature: its own
-    /// signature, or for the kinds spending platform addresses any input
-    /// witness. Kinds authorized only by a shielded proof report `false`. A
-    /// `sign` request must arrive unsigned.
+    /// Whether the transition already carries a non-empty signature: its own signature, or for the
+    /// kinds spending platform addresses any input witness. Kinds authorized only by a shielded
+    /// proof report `false`. A `sign` request must arrive unsigned.
     pub is_signed: bool,
-    /// Percentage added to the processing fee Platform charges (`65535` is
-    /// about 656 times the base). Part of the signed bytes, so an approval
-    /// sheet must show a non-zero value.
+    /// Percentage added to the processing fee Platform charges (`65535` is about 656 times the
+    /// base). Part of the signed bytes, so an approval sheet must show a non-zero value.
     pub user_fee_increase: UserFeeIncrease,
     /// The bytes that decoded, always tagged. These, not the input, are what
     /// a caller signs after approval.
@@ -130,10 +127,9 @@ pub struct DataContractSummary {
     pub owner_id: Identifier,
     /// Document type names, in the contract's order.
     pub document_type_names: Vec<String>,
-    /// The whole transition: the contract (schemas, tokens and their
-    /// distribution rules, groups, keywords), and for a create the contract
-    /// group it registers and the memberships it declares. Everything the
-    /// names above do not show.
+    /// The whole transition: the contract (schemas, tokens and their distribution rules, groups,
+    /// keywords), and for a create the contract group it registers and the memberships it declares.
+    /// Everything the names above do not show.
     pub details: String,
 }
 
@@ -144,9 +140,8 @@ pub struct BatchedTransitionSummary {
     /// The rs-dpp action name (`Create`, `Transfer`, `DirectPurchase`, ...).
     pub action: String,
     pub target: BatchedTransitionTarget,
-    /// Credits or tokens moved: a document purchase price or update-price
-    /// value, a token transfer / mint / burn amount, or a direct purchase's
-    /// total agreed price.
+    /// Credits or tokens moved: a document purchase price or update-price value, a token transfer /
+    /// mint / burn amount, or a direct purchase's total agreed price.
     pub amount: Option<u64>,
     /// The identity on the other side, read against `action`: a document
     /// transfer's new owner, a token transfer's recipient, a mint's issued-to
@@ -182,12 +177,10 @@ pub enum BatchedTransitionTarget {
 
 /// Decodes `bytes` and summarizes what they ask for.
 ///
-/// Tagged `StateTransition` bytes and the untagged kinds in
-/// [`UNTAGGED_STATE_TRANSITION_KINDS`] are accepted. Every framing is tried
-/// with the exact decoder, which refuses leftover bytes, and exactly one must
-/// decode: a payload that decodes under two is refused rather than described
-/// under whichever was tried first, since the caller signs what the user was
-/// shown.
+/// Tagged `StateTransition` bytes and the untagged kinds in [`UNTAGGED_STATE_TRANSITION_KINDS`] are
+/// accepted. Every framing is tried with the exact decoder, which refuses leftover bytes, and
+/// exactly one must decode: a payload that decodes under two is refused rather than described under
+/// whichever was tried first, since the caller signs what the user was shown.
 pub fn summarize_state_transition(bytes: &[u8]) -> WalletResult<StateTransitionSummary> {
     let (transition, serialized) = decode_state_transition(bytes, UNTAGGED_STATE_TRANSITION_KINDS)?;
     summarize(&transition, serialized)

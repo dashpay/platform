@@ -226,8 +226,7 @@ async fn should_refuse_to_give_up_a_name_on_a_network_below_protocol_version_15(
         )),
     )
     .await;
-    sdk.mock_verified_protocol_version(14)
-        .expect("the mock takes a verified version");
+    sdk.mock_verified_protocol_version(14).unwrap();
     let (wallet, mirror) = wallet_holding(sdk, &[PLAIN_LABEL, KEPT_LABEL]).await;
 
     let not_active = |error: &PlatformWalletError| {
@@ -312,7 +311,7 @@ async fn should_keep_a_name_whose_give_up_was_not_accepted() {
             &lock_checking_signer(&wallet),
         )
         .await
-        .expect_err("no key is available to sign with");
+        .unwrap_err();
     assert_matches!(error,
             PlatformWalletError::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(ref message)))
                 if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX),
@@ -552,7 +551,7 @@ async fn should_refuse_another_give_up_while_an_earlier_one_is_unconfirmed() {
     let read = wallet
         .dpns_name_give_up_choices(&owner, PLAIN_LABEL)
         .await
-        .expect_err("the earlier give-up is unconfirmed");
+        .unwrap_err();
     assert!(unconfirmed(&read), "{read:?}");
     for method in [
         DpnsNameGiveUpMethod::Delete,
@@ -567,7 +566,7 @@ async fn should_refuse_another_give_up_while_an_earlier_one_is_unconfirmed() {
                 &lock_checking_signer(&wallet),
             )
             .await
-            .expect_err("the earlier give-up is unconfirmed");
+            .unwrap_err();
         assert!(unconfirmed(&written), "{method:?}: {written:?}");
     }
     assert!(mirror.stored_dpns_removals().is_empty());

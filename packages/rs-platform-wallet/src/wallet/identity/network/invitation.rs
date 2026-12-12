@@ -43,6 +43,7 @@ pub struct Invitation {
 }
 
 impl std::fmt::Debug for Invitation {
+    /// Redacts the URI — it embeds the bearer voucher key.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Invitation")
             .field("uri", &"<redacted>")

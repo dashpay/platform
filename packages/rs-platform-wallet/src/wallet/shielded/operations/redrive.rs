@@ -356,11 +356,10 @@ pub(crate) fn private_document_commitments(
         .collect()
 }
 
-/// Whether an SDK error is Platform's `NullifierAlreadySpentError` —
-/// on a RE-broadcast of our own byte-identical transition this means
-/// the ORIGINAL broadcast executed: the nullifiers are consumed by the
-/// very spend being re-driven, so it is a success signal (the next scan
-/// confirms the notes spent), never a failure.
+/// Whether an SDK error is Platform's `NullifierAlreadySpentError` — on a RE-broadcast of our own
+/// byte-identical transition this means the ORIGINAL broadcast executed: the nullifiers are
+/// consumed by the very spend being re-driven, so it is a success signal (the next scan confirms
+/// the notes spent), never a failure.
 pub(super) fn is_nullifier_already_spent(e: &dash_sdk::Error) -> bool {
     use dpp::consensus::state::state_error::StateError;
     use dpp::consensus::ConsensusError;
@@ -378,11 +377,10 @@ pub(super) fn is_nullifier_already_spent(e: &dash_sdk::Error) -> bool {
     )
 }
 
-/// Pure outcome classification for one re-broadcast attempt. Extracted
-/// from the redrive loop so the arm ORDER — `AlreadyExecuted` must win
-/// over the generic consensus-rejection check, since
-/// `NullifierAlreadySpent` is itself a consensus error — is pinned by
-/// unit tests without needing a broadcast-mockable network seam.
+/// Pure outcome classification for one re-broadcast attempt. Extracted from the redrive loop so the
+/// arm ORDER — `AlreadyExecuted` must win over the generic consensus-rejection check, since
+/// `NullifierAlreadySpent` is itself a consensus error — is pinned by unit tests without needing a
+/// broadcast-mockable network seam.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RedriveBroadcastOutcome {
     /// Relay accepted the re-broadcast; the next scan detects a landing.
@@ -390,9 +388,8 @@ pub(super) enum RedriveBroadcastOutcome {
     /// `NullifierAlreadySpent`: the ORIGINAL broadcast executed — a
     /// success signal, never a failure.
     AlreadyExecuted,
-    /// Any other outcome, a consensus verdict included: the original's
-    /// broadcast was ambiguous, so a refusal of the re-broadcast does not
-    /// prove it can never execute.
+    /// Any other outcome, a consensus verdict included: the original's broadcast was ambiguous, so
+    /// a refusal of the re-broadcast does not prove it can never execute.
     Inconclusive,
 }
 
@@ -424,14 +421,13 @@ async fn bump_redrive_attempts_logged<S: ShieldedStore>(
     }
 }
 
-/// Claim one re-broadcast of `redrive`, durably, from the record as it is now,
-/// under the store write lock a never-delivered spend's retirement takes
-/// ([`ShieldedStore::retire_undelivered_spend`]): the attempt is counted
-/// before the broadcast starts, so a retirement after the claim sees it and
-/// refuses. A record retired, armed again with other bytes, or out of attempts
-/// since `redrive` was read is not claimed, and not broadcast. Returns the
-/// attempt count, or `None` when nothing was claimed: a counter that fails to
-/// persist claims nothing.
+/// Claim one re-broadcast of `redrive`, durably, from the record as it is now, under the store
+/// write lock a never-delivered spend's retirement takes
+/// ([`ShieldedStore::retire_undelivered_spend`]): the attempt is counted before the broadcast
+/// starts, so a retirement after the claim sees it and refuses. A record retired, armed again with
+/// other bytes, or out of attempts since `redrive` was read is not claimed, and not broadcast.
+/// Returns the attempt count, or `None` when nothing was claimed: a counter that fails to persist
+/// claims nothing.
 async fn claim_redrive_attempt<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
@@ -463,11 +459,10 @@ async fn claim_redrive_attempt<S: ShieldedStore>(
     }
 }
 
-/// Re-broadcast every unresolved ShieldFromIdentity transition for `wallet_id`.
-/// These records have no nullifiers or spending anchor, so they must not depend
-/// on the note-spend stranded-release pass. Exact-byte retries remain safe even
-/// after the ordinary spend attempt budget is exhausted: the fixed identity
-/// nonce prevents the same transition from debiting twice, while continuing
+/// Re-broadcast every unresolved ShieldFromIdentity transition for `wallet_id`. These records have
+/// no nullifiers or spending anchor, so they must not depend on the note-spend stranded-release
+/// pass. Exact-byte retries remain safe even after the ordinary spend attempt budget is exhausted:
+/// the fixed identity nonce prevents the same transition from debiting twice, while continuing
 /// retries lets a wallet recover after switching away from a failing endpoint.
 pub(in crate::wallet::shielded) async fn redrive_pending_identity_shields<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -591,11 +586,10 @@ pub(in crate::wallet::shielded) async fn redrive_pending_identity_shields<S: Shi
     }
 }
 
-/// Sync-time re-drive for `id`'s armed unconfirmed spends: for each
-/// [`PendingRedrive`] whose anchor is still in Platform's `recorded`
-/// set and whose attempt budget remains, re-broadcast the stored
-/// byte-identical transition (relay-ACK only — the landing itself is
-/// detected by the NEXT scan's nullifier reconcile) and classify:
+/// Sync-time re-drive for `id`'s armed unconfirmed spends: for each [`PendingRedrive`] whose anchor
+/// is still in Platform's `recorded` set and whose attempt budget remains, re-broadcast the stored
+/// byte-identical transition (relay-ACK only — the landing itself is detected by the NEXT scan's
+/// nullifier reconcile) and classify:
 ///
 /// - accepted / inconclusive → count the attempt; wait for the next scan;
 /// - `NullifierAlreadySpent` → the original executed; the next scan
@@ -611,9 +605,8 @@ pub(in crate::wallet::shielded) async fn redrive_pending_identity_shields<S: Shi
 /// may be the only evidence of a payment that can still execute. Its notes
 /// stay reserved until the spend lands or the prune backstop releases them.
 ///
-/// Runs after the scan's spent-note reconcile (a landed spend's record
-/// was already dropped by the `mark_spent` hook, so anything still
-/// armed here is genuinely unresolved).
+/// Runs after the scan's spent-note reconcile (a landed spend's record was already dropped by the
+/// `mark_spent` hook, so anything still armed here is genuinely unresolved).
 pub(in crate::wallet::shielded) async fn redrive_pending_spends<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -727,22 +720,19 @@ pub(super) enum SpendResultWait {
     /// The family is classified execution-proving (transfer, unshield,
     /// withdrawal): a snapshot outcome is an error.
     ExecutionProved,
-    /// The proof only authenticates the affected keys' state at the proof's
-    /// block (identity top-up: the spent nullifiers are shared with any
-    /// competing spend of the same notes and the credited identity's balance
-    /// is a snapshot).
+    /// The proof only authenticates the affected keys' state at the proof's block (identity top-up:
+    /// the spent nullifiers are shared with any competing spend of the same notes and the credited
+    /// identity's balance is a snapshot).
     AffectedState,
 }
 
-/// A failed note-consuming spend: the error it reports, and whether its
-/// transition never left the wallet. Every failure before the broadcast, and
-/// every one after a dispatch that may have reached a node, is built from its
-/// error alone ([`From`]), with `never_delivered` false.
+/// A failed note-consuming spend: the error it reports, and whether its transition never left the
+/// wallet. Every failure before the broadcast, and every one after a dispatch that may have reached
+/// a node, is built from its error alone ([`From`]), with `never_delivered` false.
 pub(super) struct SpendFailure {
     pub(super) error: PlatformWalletError,
-    /// The broadcast proved nothing was delivered
-    /// ([`BroadcastDelivery::NeverDelivered`]): nothing holds the transition's
-    /// bytes but the wallet, so it can never execute.
+    /// The broadcast proved nothing was delivered ([`BroadcastDelivery::NeverDelivered`]): nothing
+    /// holds the transition's bytes but the wallet, so it can never execute.
     pub(super) never_delivered: bool,
 }
 
@@ -755,9 +745,8 @@ impl From<PlatformWalletError> for SpendFailure {
     }
 }
 
-/// Broadcast a built shielded spend transition and wait for its proven
-/// result, telling a failure whose transition never left the wallet from one
-/// that may have reached the network:
+/// Broadcast a built shielded spend transition and wait for its proven result, telling a failure
+/// whose transition never left the wallet from one that may have reached the network:
 ///
 /// - refused before anything was sent ([`BroadcastDelivery::NeverDelivered`]):
 ///   [`PlatformWalletError::ShieldedBroadcastFailed`], with
@@ -771,9 +760,8 @@ impl From<PlatformWalletError> for SpendFailure {
 ///   the reservations and the saved record in place.
 ///
 /// A spend leaves no artifact as cheaply queryable as the identity row
-/// [`broadcast_identity_create`] falls back to, so an unknown outcome is
-/// surfaced directly and resolved by the next nullifier sync and the redrive
-/// pass.
+/// [`broadcast_identity_create`] falls back to, so an unknown outcome is surfaced directly and
+/// resolved by the next nullifier sync and the redrive pass.
 pub(super) async fn broadcast_shielded_spend_classified(
     sdk: &Arc<dash_sdk::Sdk>,
     state_transition: &StateTransition,
@@ -815,11 +803,10 @@ pub(super) async fn broadcast_shielded_spend_classified(
         .map_err(SpendFailure::from)
 }
 
-/// The error a spend whose transition never left the wallet
-/// ([`BroadcastDelivery::NeverDelivered`], refused before anything was sent)
-/// is reported as: a failed broadcast. Its notes are released. Every
-/// broadcast that reached an endpoint waits for its result instead, and
-/// reads as unconfirmed when that wait fails.
+/// The error a spend whose transition never left the wallet ([`BroadcastDelivery::NeverDelivered`],
+/// refused before anything was sent) is reported as: a failed broadcast. Its notes are released.
+/// Every broadcast that reached an endpoint waits for its result instead, and reads as unconfirmed
+/// when that wait fails.
 pub(super) fn definite_broadcast_failure(e: &dash_sdk::Error) -> PlatformWalletError {
     PlatformWalletError::ShieldedBroadcastFailed(e.to_string())
 }

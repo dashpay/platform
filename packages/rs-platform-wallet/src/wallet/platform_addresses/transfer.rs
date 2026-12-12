@@ -30,8 +30,7 @@ pub enum FeeStrategyStepByAddress {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FeeStrategyByAddress(pub Vec<FeeStrategyStepByAddress>);
 
-/// Errors specific to lowering [`FeeStrategyByAddress`] to
-/// [`AddressFundsFeeStrategy`]. Folds into
+/// Errors specific to lowering [`FeeStrategyByAddress`] to [`AddressFundsFeeStrategy`]. Folds into
 /// [`PlatformWalletError::AddressOperation`].
 #[derive(Debug, thiserror::Error)]
 pub enum FeeStrategyResolveError {
@@ -67,10 +66,9 @@ impl FeeStrategyByAddress {
 
     /// Lower to consensus-indexed [`AddressFundsFeeStrategy`].
     ///
-    /// `inputs` and `outputs` MUST be the FINAL maps the signer will use —
-    /// i.e. for outputs, the post-`augment_outputs_with_change` map
-    /// containing the change row when applicable. Calling this before
-    /// augmentation will produce incorrect indexes.
+    /// `inputs` and `outputs` MUST be the FINAL maps the signer will use — i.e. for outputs, the
+    /// post-`augment_outputs_with_change` map containing the change row when applicable. Calling
+    /// this before augmentation will produce incorrect indexes.
     pub fn to_indexed<V>(
         &self,
         inputs: &BTreeMap<PlatformAddress, V>,
@@ -121,13 +119,12 @@ impl FeeStrategyStepByAddress {
 impl PlatformAddressWallet {
     /// Transfer credits between platform addresses.
     ///
-    /// Input addresses can be specified explicitly or selected automatically
-    /// from the account via [`InputSelection::Auto`]. When `platform_version`
-    /// is `None`, the wallet's SDK version (`self.sdk.version()`) drives fee
-    /// estimation and every version-keyed limit (`min_input_amount`,
-    /// `max_address_inputs`) during auto-selection — the same source the UI
-    /// preflight reads, so the submit gate and the spend path never diverge on
-    /// a non-latest-pinned SDK. An explicit `Some(v)` is honored as given.
+    /// Input addresses can be specified explicitly or selected automatically from the account via
+    /// [`InputSelection::Auto`]. When `platform_version` is `None`, the wallet's SDK version
+    /// (`self.sdk.version()`) drives fee estimation and every version-keyed limit
+    /// (`min_input_amount`, `max_address_inputs`) during auto-selection — the same source the UI
+    /// preflight reads, so the submit gate and the spend path never diverge on a non-latest-pinned
+    /// SDK. An explicit `Some(v)` is honored as given.
     ///
     /// `address_signer` produces ECDSA signatures for the input
     /// [`PlatformAddress`]es; the wallet itself holds no key material —
@@ -165,13 +162,11 @@ impl PlatformAddressWallet {
     /// # Output order semantics
     ///
     /// Outputs are stored on-chain in `AddressFundsTransferTransitionV0` as a
-    /// `BTreeMap<PlatformAddress, Credits>` — keyed by address, iterated in
-    /// lexicographic order. This is also the index space resolved by the
-    /// fee-strategy `ReduceOutput(i)`: index 0 is the lex-smallest output
-    /// address, not the first one supplied by the caller. The parameter type
-    /// `BTreeMap` is chosen to make this canonical ordering explicit at the
-    /// type signature; duplicate destination addresses are structurally
-    /// impossible.
+    /// `BTreeMap<PlatformAddress, Credits>` — keyed by address, iterated in lexicographic order.
+    /// This is also the index space resolved by the fee-strategy `ReduceOutput(i)`: index 0 is the
+    /// lex-smallest output address, not the first one supplied by the caller. The parameter type
+    /// `BTreeMap` is chosen to make this canonical ordering explicit at the type signature;
+    /// duplicate destination addresses are structurally impossible.
     pub async fn transfer<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
         account_index: u32,
@@ -253,38 +248,32 @@ impl PlatformAddressWallet {
     ///
     /// # When to use
     ///
-    /// Use this wrapper when you want to identify the fee-bearing row by
-    /// [`PlatformAddress`] and/or want the wallet to compute a change output
-    /// from over-funded explicit inputs. For [`InputSelection::Auto`] or
-    /// index-based fee strategies, use [`Self::transfer`] directly — this
-    /// wrapper rejects `Auto` because the auto-selector leaves no surplus
-    /// to route as change.
+    /// Use this wrapper when you want to identify the fee-bearing row by [`PlatformAddress`] and/or
+    /// want the wallet to compute a change output from over-funded explicit inputs. For
+    /// [`InputSelection::Auto`] or index-based fee strategies, use [`Self::transfer`] directly —
+    /// this wrapper rejects `Auto` because the auto-selector leaves no surplus to route as change.
     ///
-    /// The fee-bearing row is identified by [`PlatformAddress`] rather than
-    /// by index — the wrapper lowers [`FeeStrategyByAddress`] to the
-    /// consensus [`AddressFundsFeeStrategy`] AFTER `user_outputs` has been
-    /// augmented with the change row, so indexes always resolve against the
-    /// final lex-ordered outputs map the signer will see. This eliminates a
-    /// class of misrouting bugs where inserting a change address shifts the
-    /// post-canonicalisation index of one or more user outputs.
+    /// The fee-bearing row is identified by [`PlatformAddress`] rather than by index — the wrapper
+    /// lowers [`FeeStrategyByAddress`] to the consensus [`AddressFundsFeeStrategy`] AFTER
+    /// `user_outputs` has been augmented with the change row, so indexes always resolve against the
+    /// final lex-ordered outputs map the signer will see. This eliminates a class of misrouting
+    /// bugs where inserting a change address shifts the post-canonicalisation index of one or more
+    /// user outputs.
     ///
-    /// When `output_change_address` is `Some(change_addr)`, the wrapper adds
-    /// a change output absorbing `Σ consumed − Σ user_outputs` so the
-    /// `Σ inputs == Σ outputs` invariant holds. When `None`, the user
-    /// outputs are forwarded as-is.
+    /// When `output_change_address` is `Some(change_addr)`, the wrapper adds a change output
+    /// absorbing `Σ consumed − Σ user_outputs` so the `Σ inputs == Σ outputs` invariant holds. When
+    /// `None`, the user outputs are forwarded as-is.
     ///
-    /// Requires [`InputSelection::Explicit`] or
-    /// [`InputSelection::ExplicitWithNonces`] — auto-selection trims inputs
-    /// to a covering prefix (no residual to route as change) and
-    /// address-keyed lowering needs the inputs map known up front. Callers
-    /// who want auto-selection should use [`Self::transfer`] directly.
+    /// Requires [`InputSelection::Explicit`] or [`InputSelection::ExplicitWithNonces`] —
+    /// auto-selection trims inputs to a covering prefix (no residual to route as change) and
+    /// address-keyed lowering needs the inputs map known up front. Callers who want auto-selection
+    /// should use [`Self::transfer`] directly.
     ///
-    /// Under `DeductFromInputAddress(_)` the caller MUST reserve fee
-    /// headroom on the targeted input (i.e. its map value must be strictly
-    /// below its on-chain balance by at least the estimated fee); otherwise
-    /// the chain rejects the transition with `fee_fully_covered = false`.
-    /// Under `ReduceOutputAddress(_)` callers may pass the full balances;
-    /// the named output absorbs the fee.
+    /// Under `DeductFromInputAddress(_)` the caller MUST reserve fee headroom on the targeted input
+    /// (i.e. its map value must be strictly below its on-chain balance by at least the estimated
+    /// fee); otherwise the chain rejects the transition with `fee_fully_covered = false`. Under
+    /// `ReduceOutputAddress(_)` callers may pass the full balances; the named output absorbs the
+    /// fee.
     ///
     /// # Errors
     ///
@@ -942,12 +931,10 @@ where
     Ok(())
 }
 
-/// Augment `user_outputs` with an explicit change output absorbing the
-/// surplus `Σ inputs − Σ user_outputs`. Caller MUST invoke
-/// [`validate_change_address`] first to rule out collisions; this fn
-/// re-checks the user_outputs side defensively, rejects the no-surplus
-/// case, and rejects residuals below the protocol per-output minimum
-/// (`OutputBelowMinimumError`, code 10810).
+/// Augment `user_outputs` with an explicit change output absorbing the surplus `Σ inputs − Σ
+/// user_outputs`. Caller MUST invoke [`validate_change_address`] first to rule out collisions; this
+/// fn re-checks the user_outputs side defensively, rejects the no-surplus case, and rejects
+/// residuals below the protocol per-output minimum (`OutputBelowMinimumError`, code 10810).
 fn augment_outputs_with_change(
     mut user_outputs: BTreeMap<PlatformAddress, Credits>,
     change_addr: PlatformAddress,

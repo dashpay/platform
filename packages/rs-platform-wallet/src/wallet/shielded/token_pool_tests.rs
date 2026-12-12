@@ -642,8 +642,7 @@ async fn should_refuse_a_token_spend_its_notes_cannot_cover_or_fit_without_reser
             available: 11,
             required: 12,
             ..
-        },
-        "got {err:?}"
+        }
     );
     let err = reserve_token_notes(&*tables.read().await, id, token().token_id, 11, 1).unwrap_err();
     assert_matches!(
@@ -651,8 +650,7 @@ async fn should_refuse_a_token_spend_its_notes_cannot_cover_or_fit_without_reser
         PlatformWalletError::ShieldedTooManyNotes {
             required_notes: 2,
             max_notes: 1
-        },
-        "got {err:?}"
+        }
     );
     let row = &balance_rows(&tables, WALLET, &[0]).await[0];
     assert_eq!((row.balance, row.reserved_balance), (11, 0));
@@ -842,7 +840,7 @@ async fn should_give_token_notes_paths_to_the_root_of_the_kept_leaves() {
     };
     let err = store
         .with_token_pool_conn(|conn| spend_paths(conn, token().token_id, &[beyond]))
-        .expect_err("position 9 is past the kept leaves");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::ShieldedMerkleWitnessUnavailable(_)
@@ -934,8 +932,7 @@ async fn should_refuse_to_unwatch_a_pool_while_a_spend_holds_its_notes() {
         .unwrap_err();
     assert_matches!(
         err,
-        PlatformWalletError::TokenShieldedPoolSpendPending { .. },
-        "got {err:?}"
+        PlatformWalletError::TokenShieldedPoolSpendPending { .. }
     );
     assert_eq!(
         balance_rows(&tables, WALLET, &[0]).await[0].reserved_balance,
@@ -958,8 +955,7 @@ async fn should_refuse_to_unwatch_a_pool_while_a_spend_holds_its_notes() {
         .unwrap_err();
     assert_matches!(
         err,
-        PlatformWalletError::TokenShieldedPoolSpendPending { .. },
-        "got {err:?}"
+        PlatformWalletError::TokenShieldedPoolSpendPending { .. }
     );
 
     reservation.release(&*tables.read().await);

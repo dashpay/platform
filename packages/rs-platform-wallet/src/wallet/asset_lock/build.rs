@@ -38,15 +38,14 @@ use super::{input_cap_violation, AssetLockOperationContext, AssetLockOperationSt
 /// Callback that receives the outpoint of an asset lock built for a
 /// [`AssetLockFunding::FromWalletBalance`](super::AssetLockFunding::FromWalletBalance),
 /// [`AssetLockFunding::DrainAccountBalance`](super::AssetLockFunding::DrainAccountBalance) or
-/// [`AssetLockFunding::DrainWalletBalance`](super::AssetLockFunding::DrainWalletBalance) request. It runs synchronously
-/// once the transaction is signed, before the lock's row is persisted or the
-/// lock is broadcast. A caller that watches persisted lock rows uses it to
-/// tell its own new lock apart from rows the wallet re-inserts during
-/// recovery; it must record the outpoint before returning, durably if that
-/// distinction has to survive a restart. The ordering covers persisted rows
-/// only, and only for calls that pass an observer: a fresh lock from a call
-/// that passes none (identity registration and top-up, a generic funded
-/// proof, a wallet drain over FFI) also appears as a row nobody reported.
+/// [`AssetLockFunding::DrainWalletBalance`](super::AssetLockFunding::DrainWalletBalance) request.
+/// It runs synchronously once the transaction is signed, before the lock's row is persisted or the
+/// lock is broadcast. A caller that watches persisted lock rows uses it to tell its own new lock
+/// apart from rows the wallet re-inserts during recovery; it must record the outpoint before
+/// returning, durably if that distinction has to survive a restart. The ordering covers persisted
+/// rows only, and only for calls that pass an observer: a fresh lock from a call that passes none
+/// (identity registration and top-up, a generic funded proof, a wallet drain over FFI) also appears
+/// as a row nobody reported.
 ///
 /// It runs while the wallet serializes asset-lock builds, so it must not
 /// block and must not call back into the wallet: another build would wait
@@ -79,27 +78,32 @@ pub enum AssetLockBuildAmount {
     /// Lock exactly this many duffs; funding UTXOs are coin-selected and
     /// change returns to the funding account.
     Exact(u64),
-    /// Drain the funding account: every final UTXO is consumed and the
-    /// lock value is `Σ inputs − fee`, computed by the key-wallet builder
-    /// (see `build_asset_lock_with_signer`'s drain mode). Required for
-    /// CoinJoin funding, whose accounts have no change semantics.
-    DrainAll { minimum_lock_duffs: Option<u64> },
+    /// Drain the funding account: every final UTXO is consumed and the lock value is `Σ inputs −
+    /// fee`, computed by the key-wallet builder (see `build_asset_lock_with_signer`'s drain mode).
+    /// Required for CoinJoin funding, whose accounts have no change semantics.
+    DrainAll {
+        /// Authoritative floor on the drained lock value, checked against
+        /// the BUILT payload before anything is tracked or broadcast — the
+        /// only sound place to enforce it, since the drained value is
+        /// unknowable beforehand (a pre-build balance estimate races
+        /// concurrent reservations and coin-selection filters). An
+        /// undersized build is abandoned with an owner-guarded reservation
+        /// release and nothing reaches the wire. `None` skips the check.
+        minimum_lock_duffs: Option<u64>,
+    },
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Build an asset lock transaction using the key-wallet builder.
     ///
     /// Delegates UTXO selection, fee calculation, and signing to
-    /// `ManagedWalletInfo::build_asset_lock_with_signer`. The host
-    /// never sees a raw credit-output private key — the returned
-    /// `DerivationPath` is what the caller hands back to the same
+    /// `ManagedWalletInfo::build_asset_lock_with_signer`. The host never sees a raw credit-output
+    /// private key — the returned `DerivationPath` is what the caller hands back to the same
     /// `signer` when the credit output is later consumed on Platform.
     ///
-    /// Exact-amount form, **pooled**: it funds from
-    /// [`ASSET_LOCK_FUNDING_SOURCES`] (BIP44 + BIP32 + every DashPay
-    /// contact-receiving account), so the lock does not need its whole amount
-    /// sitting in one account and change returns to BIP44. The
-    /// funding-parameterized form is
+    /// Exact-amount form, **pooled**: it funds from [`ASSET_LOCK_FUNDING_SOURCES`] (BIP44 + BIP32 +
+    /// every DashPay contact-receiving account), so the lock does not need its whole amount sitting
+    /// in one account and change returns to BIP44. The funding-parameterized form is
     /// [`Self::build_asset_lock_transaction_with_funding`].
     ///
     /// # Arguments
@@ -138,18 +142,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         .map(|(tx, path, _token, _accounts)| (tx, path))
     }
 
-    /// Funding-parameterized form of [`Self::build_asset_lock_transaction`]:
-    /// `funding_sources` names the account families to POOL, in order — the
-    /// first supplies the change address — and `amount` picks exact-amount vs
-    /// whole-balance drain semantics (see [`AssetLockBuildAmount`]).
-    /// `source_index` addresses the standard families; DashPay set selectors
-    /// span their own indices.
+    /// Funding-parameterized form of [`Self::build_asset_lock_transaction`]: `funding_sources`
+    /// names the account families to POOL, in order — the first supplies the change address — and
+    /// `amount` picks exact-amount vs whole-balance drain semantics (see [`AssetLockBuildAmount`]).
+    /// `source_index` addresses the standard families; DashPay set selectors span their own
+    /// indices.
     ///
-    /// A single-element list reproduces the old one-account behavior, including
-    /// its strict account-not-found error; a pooled list skips the sources this
-    /// wallet has nothing for. CoinJoin funding is drain-only *and* cannot be
-    /// pooled — the key-wallet builder rejects both a non-drain CoinJoin build
-    /// and a CoinJoin source combined with any other.
+    /// A single-element list reproduces the old one-account behavior, including its strict
+    /// account-not-found error; a pooled list skips the sources this wallet has nothing for.
+    /// CoinJoin funding is drain-only *and* cannot be pooled — the key-wallet builder rejects both
+    /// a non-drain CoinJoin build and a CoinJoin source combined with any other.
     ///
     /// Returns the transaction, the credit-output derivation path, the build's
     /// reservation token, and the accounts that contributed inputs — the
@@ -158,15 +160,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ///
     /// # This form hands the transaction back UNSENT
     ///
-    /// It is the build-only entry point: the caller broadcasts through some
-    /// other surface, or not at all. So the in-broadcast fence
-    /// [`build_asset_lock_transaction_fenced`](Self::build_asset_lock_transaction_fenced)
-    /// installs is released again before returning — there is no dispatch here
-    /// to keep it alive, and a fence with no settler behind it would hold these
-    /// inputs against every later build for the life of the process. The
-    /// reservation is left held exactly as before. The internal funded pipeline
-    /// ([`Self::broadcast_funded_asset_lock_with_funding`]) takes the fenced
-    /// form instead and carries the pin through to its own broadcast.
+    /// It is the build-only entry point: the caller broadcasts through some other surface, or not
+    /// at all. So the in-broadcast fence
+    /// [`build_asset_lock_transaction_fenced`](Self::build_asset_lock_transaction_fenced) installs
+    /// is released again before returning — there is no dispatch here to keep it alive, and a fence
+    /// with no settler behind it would hold these inputs against every later build for the life of
+    /// the process. The reservation is left held exactly as before. The internal funded pipeline
+    /// ([`Self::broadcast_funded_asset_lock_with_funding`]) takes the fenced form instead and
+    /// carries the pin through to its own broadcast.
     #[allow(clippy::type_complexity)]
     pub async fn build_asset_lock_transaction_with_funding<S: ExtendedPubKeySigner>(
         &self,
@@ -668,9 +669,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     /// Build, broadcast, and wait for an asset lock proof.
     ///
-    /// This is the **unified** entry point for obtaining a funded asset lock
-    /// proof, replacing the earlier `create_registration_asset_lock_proof` and
-    /// `create_topup_asset_lock_proof` methods.
+    /// This is the **unified** entry point for obtaining a funded asset lock proof, replacing the
+    /// earlier `create_registration_asset_lock_proof` and `create_topup_asset_lock_proof` methods.
     ///
     /// ## Flow
     ///
@@ -686,13 +686,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ///
     /// ## Persistence
     ///
-    /// This method tracks the asset lock in memory before broadcasting, so
-    /// the lock is recoverable even if the proof wait is interrupted. However,
-    /// the `AssetLockManager` does not persist state directly — **callers MUST
-    /// persist the wallet state** after this method returns (or after broadcast
-    /// if crash-safety before finality is required). The changeset system
-    /// (`AssetLockChangeSet`) will capture the tracked lock state when the
-    /// persister flushes.
+    /// This method tracks the asset lock in memory before broadcasting, so the lock is recoverable
+    /// even if the proof wait is interrupted. However, the `AssetLockManager` does not persist
+    /// state directly — **callers MUST persist the wallet state** after this method returns (or
+    /// after broadcast if crash-safety before finality is required). The changeset system
+    /// (`AssetLockChangeSet`) will capture the tracked lock state when the persister flushes.
     ///
     /// ## Parameters
     ///
@@ -749,12 +747,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         .await
     }
 
-    /// Whole-balance drain form of [`Self::create_funded_asset_lock_proof`]:
-    /// the caller names the ONE account to drain (`AssetLockFundingAccount`),
-    /// which is how the CoinJoin → shielded path funds a lock directly from
-    /// mixed coins. A drain has no change output, so the question a pooled
-    /// source list answers — which account supplies change — does not arise,
-    /// and CoinJoin must not be pooled with transparent sources anyway.
+    /// Whole-balance drain form of [`Self::create_funded_asset_lock_proof`]: the caller names the
+    /// ONE account to drain (`AssetLockFundingAccount`), which is how the CoinJoin → shielded path
+    /// funds a lock directly from mixed coins. A drain has no change output, so the question a
+    /// pooled source list answers — which account supplies change — does not arise, and CoinJoin
+    /// must not be pooled with transparent sources anyway.
     pub async fn create_funded_asset_lock_proof_with_funding<S: ExtendedPubKeySigner>(
         &self,
         amount: AssetLockBuildAmount,
@@ -934,13 +931,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         .await
     }
 
-    /// Settles a build that is abandoned before it reached the broadcaster:
-    /// the owner-guarded reservation is released across every contributing
-    /// account and the in-broadcast fence comes down after it. The released
-    /// verdict is recorded before the cleanup's first await, so a cancellation
-    /// inside it still settles released — nothing was sent, and a pending-spend
-    /// fence would wait for a spend that can never be observed. The caller
-    /// drops the build→persist gate first.
+    /// Settles a build that is abandoned before it reached the broadcaster: the owner-guarded
+    /// reservation is released across every contributing account and the in-broadcast fence comes
+    /// down after it. The released verdict is recorded before the cleanup's first await, so a
+    /// cancellation inside it still settles released — nothing was sent, and a pending-spend fence
+    /// would wait for a spend that can never be observed. The caller drops the build→persist gate
+    /// first.
     async fn abandon_unsent_build(
         &self,
         mut in_broadcast_pin: InBroadcastPin,
@@ -1387,11 +1383,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 }
 
-/// Map a key-wallet [`AssetLockError`] to a [`PlatformWalletError`], promoting
-/// every coin-selection shortfall shape to the typed
-/// [`PlatformWalletError::AssetLockInsufficientFunds`] so callers get one
-/// structured shortfall contract instead of a string
-/// they must pattern-match:
+/// Map a key-wallet [`AssetLockError`] to a [`PlatformWalletError`], promoting every coin-selection
+/// shortfall shape to the typed [`PlatformWalletError::AssetLockInsufficientFunds`] so callers get
+/// one structured shortfall contract instead of a string they must pattern-match:
 ///
 ///   - `BuilderError::InsufficientFunds` / `SelectionError::InsufficientFunds`
 ///     carry their own exact `available`/`required` duff amounts — preserved
@@ -1403,19 +1397,16 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 ///     `requested` target, keeping the empty candidate set on the same
 ///     structured path.
 ///
-/// `requested` is the caller's target in duffs. On a drain build the target is
-/// the zero credit-output placeholder (key-wallet rewrites the value to
-/// `Σ inputs − fee`), so the mapper substitutes the drain floor —
-/// `minimum_lock_duffs.unwrap_or(0)` — as `required`: an empty account reports
-/// `available: 0` against the configured floor (positive for the shielded
-/// flow, which installs the Type 18 pool-fee floor before building), and 0
-/// only when no floor was supplied. The floor is additionally enforced
-/// downstream by `broadcast_funded_asset_lock_with_funding` against the built
-/// payload.
+/// `requested` is the caller's target in duffs. On a drain build the target is the zero
+/// credit-output placeholder (key-wallet rewrites the value to `Σ inputs − fee`), so the mapper
+/// substitutes the drain floor — `minimum_lock_duffs.unwrap_or(0)` — as `required`: an empty
+/// account reports `available: 0` against the configured floor (positive for the shielded flow,
+/// which installs the Type 18 pool-fee floor before building), and 0 only when no floor was
+/// supplied. The floor is additionally enforced downstream by
+/// `broadcast_funded_asset_lock_with_funding` against the built payload.
 ///
-/// `BuilderError::FundsAwaitingFinality` is not a shortfall: the coins exist
-/// but are not final yet, so it maps to the typed
-/// [`PlatformWalletError::AssetLockFundsAwaitingFinality`] instead.
+/// `BuilderError::FundsAwaitingFinality` is not a shortfall: the coins exist but are not final yet,
+/// so it maps to the typed [`PlatformWalletError::AssetLockFundsAwaitingFinality`] instead.
 ///
 /// Every other builder error keeps the pre-existing generic
 /// `AssetLockTransaction` string form.

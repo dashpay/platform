@@ -436,7 +436,7 @@ async fn reconcile_address_infos_persists_decremented_balance() {
             .filter_map(|cs| cs.platform_addresses.as_ref())
             .flat_map(|pa| pa.addresses.iter())
             .find(|e| e.address == addr)
-            .expect("a persisted platform-address entry for the spent address");
+            .unwrap();
         assert_eq!(entry.account_index, ACCOUNT);
         assert_eq!(entry.funds.balance, 5);
         assert_eq!(entry.funds.nonce, 4);
@@ -840,10 +840,7 @@ fn commit_reconciliation_pool_fallback_extends_bijection() {
     assert_eq!(outcome.entries.len(), 1);
     assert_eq!(outcome.entries[0].address_index, 9);
     let seed: Vec<_> = provider.current_balances().collect();
-    let fresh_row = seed
-        .iter()
-        .find(|(_, a, _)| *a == fresh)
-        .expect("fresh address must appear in the found seed");
+    let fresh_row = seed.iter().find(|(_, a, _)| *a == fresh).unwrap();
     assert_eq!(fresh_row.0, (WALLET, ACCOUNT, 9));
     assert_eq!(fresh_row.2, funds_at(1_234, 0, 42));
 }

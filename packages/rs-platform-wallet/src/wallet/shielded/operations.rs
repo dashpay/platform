@@ -118,13 +118,12 @@ const SHIELD_FEE_RESERVE_MULTIPLIER: u64 = 2;
 /// Versioned balance the shield planner keeps unclaimed on the
 /// lexicographically first (fee-paying) input.
 ///
-/// The preflight and the execution path both derive capacity from this one
-/// value, so it directly sets three host-visible numbers: the viability
-/// threshold an address must exceed to serve as input 0, the account's
-/// `max_shieldable_credits`, and the residue a Max shield leaves transparent
-/// (`reserve − actual fee`). Deriving it from the versioned fee formula keeps
-/// all three tracking fee-constant bumps instead of freezing a magic number
-/// that overstates the fee and understates capacity.
+/// The preflight and the execution path both derive capacity from this one value, so it directly
+/// sets three host-visible numbers: the viability threshold an address must exceed to serve as
+/// input 0, the account's `max_shieldable_credits`, and the residue a Max shield leaves transparent
+/// (`reserve − actual fee`). Deriving it from the versioned fee formula keeps all three tracking
+/// fee-constant bumps instead of freezing a magic number that overstates the fee and understates
+/// capacity.
 pub fn shield_fee_reserve_credits(platform_version: &PlatformVersion) -> WalletResult<Credits> {
     let fee = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, platform_version)
         .map_err(PlatformWalletError::shielded_build)?;
@@ -261,9 +260,8 @@ fn resolve_shield_recipient(
     }
 }
 
-/// Shield credits from transparent platform addresses into the
-/// shielded pool, with the resulting note assigned to `account`'s
-/// default Orchard payment address derived from `keys`.
+/// Shield credits from transparent platform addresses into the shielded pool, with the resulting
+/// note assigned to `account`'s default Orchard payment address derived from `keys`.
 #[allow(clippy::too_many_arguments)]
 pub async fn shield<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: OrchardProver>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -285,16 +283,13 @@ pub async fn shield<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: OrchardPr
     .await
 }
 
-/// Shield credits from transparent platform addresses into the
-/// shielded pool. `recipient` selects the note's Orchard payment
-/// address: `None` assigns it to `account`'s default address derived
-/// from `keys` (the internal shield-to-self); `Some` pays a
-/// third-party address — the note funds THAT wallet's pool and never
-/// becomes spendable here (a `Some` address this account's own IVK
-/// recognizes is rejected — see [`resolve_shield_recipient`]). Either
-/// way the output is encrypted under our own OVK, so the scan recovers
-/// the send from chain data and the live and scan-derived activity ids
-/// line up.
+/// Shield credits from transparent platform addresses into the shielded pool. `recipient` selects
+/// the note's Orchard payment address: `None` assigns it to `account`'s default address derived
+/// from `keys` (the internal shield-to-self); `Some` pays a third-party address — the note funds
+/// THAT wallet's pool and never becomes spendable here (a `Some` address this account's own IVK
+/// recognizes is rejected — see [`resolve_shield_recipient`]). Either way the output is encrypted
+/// under our own OVK, so the scan recovers the send from chain data and the live and scan-derived
+/// activity ids line up.
 #[allow(clippy::too_many_arguments)]
 pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: OrchardProver>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -1094,16 +1089,15 @@ const TOKEN_PURCHASE_OPERATION: &str = "token purchase from shielded pool";
 /// returned no error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShieldedTokenPurchaseOutcome {
-    /// Platform accepted the purchase and answered with a proof of the token pool's balance.
-    /// That proof binds neither the notes the purchase spent nor the tokens it minted, so it
-    /// does not show that this purchase executed. The purchase is kept exactly as a spend whose
-    /// result could not be read is: its notes stay reserved, its recovery record stays saved and
-    /// its activity row stays pending. Once the purchase lands, a shielded sync confirms the row
-    /// when it finds the change note of the purchase's fee bundle, and marks the notes spent
-    /// (dropping the record) when it finds their nullifiers; until then the row stays pending.
-    /// A purchase another device on the same seed displaced, by spending one of its notes
-    /// first, also stays pending: a known limitation of every pending spend kind, tracked
-    /// separately.
+    /// Platform accepted the purchase and answered with a proof of the token pool's balance. That
+    /// proof binds neither the notes the purchase spent nor the tokens it minted, so it does not
+    /// show that this purchase executed. The purchase is kept exactly as a spend whose result could
+    /// not be read is: its notes stay reserved, its recovery record stays saved and its activity
+    /// row stays pending. Once the purchase lands, a shielded sync confirms the row when it finds
+    /// the change note of the purchase's fee bundle, and marks the notes spent (dropping the
+    /// record) when it finds their nullifiers; until then the row stays pending. A purchase another
+    /// device on the same seed displaced, by spending one of its notes first, also stays pending: a
+    /// known limitation of every pending spend kind, tracked separately.
     Submitted,
 }
 
@@ -1196,9 +1190,8 @@ pub(crate) fn token_pool_paid_signing_version(
     }
 }
 
-/// Buy `token_count` tokens of the token at `token_contract_position` of
-/// `data_contract_id` at its direct purchase price
-/// (`TokenPurchaseFromShieldedPool`, type 28), paying `total_agreed_price`
+/// Buy `token_count` tokens of the token at `token_contract_position` of `data_contract_id` at its
+/// direct purchase price (`TokenPurchaseFromShieldedPool`, type 28), paying `total_agreed_price`
 /// plus the fee from `account`'s notes, the change going back to the account.
 #[allow(clippy::too_many_arguments)]
 pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
@@ -1524,17 +1517,15 @@ pub struct ShieldedTokenSpendPreview {
     pub fee: Credits,
 }
 
-/// What a token pool spend of `kind` moving `amount` of `token_id` would take
-/// from `id`'s notes, chosen as the spend chooses them, at
-/// `platform_version`: for a form to show the fee before sending. Reads the
-/// store only, reserves nothing, and refuses as the spend would refuse on
-/// these notes: a zero amount, an unshield above the most one transition
-/// moves (`MAX_DISTRIBUTION_PARAM`), too few tokens
-/// ([`PlatformWalletError::TokenShieldedInsufficientBalance`]), too few
-/// credits for the fee ([`PlatformWalletError::ShieldedInsufficientBalance`]),
-/// or more notes than fit ([`PlatformWalletError::ShieldedTooManyNotes`]).
-/// The spend itself may still be refused for what this does not read: the
-/// network, the token's configuration, the anchors.
+/// What a token pool spend of `kind` moving `amount` of `token_id` would take from `id`'s notes,
+/// chosen as the spend chooses them, at `platform_version`: for a form to show the fee before
+/// sending. Reads the store only, reserves nothing, and refuses as the spend would refuse on these
+/// notes: a zero amount, an unshield above the most one transition moves
+/// (`MAX_DISTRIBUTION_PARAM`), too few tokens
+/// ([`PlatformWalletError::TokenShieldedInsufficientBalance`]), too few credits for the fee
+/// ([`PlatformWalletError::ShieldedInsufficientBalance`]), or more notes than fit
+/// ([`PlatformWalletError::ShieldedTooManyNotes`]). The spend itself may still be refused for what
+/// this does not read: the network, the token's configuration, the anchors.
 pub async fn token_pool_spend_preview<S>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
@@ -1586,12 +1577,10 @@ where
     })
 }
 
-/// [`token_pool_spend_preview`] at the protocol version a spend through `sdk`
-/// would sign at, chosen as the spend chooses it
-/// ([`token_pool_paid_signing_version`]) from the network version `sdk` last
-/// verified, with no network read: an SDK whose version is not that one is
-/// refused here as the spend refuses it
-/// ([`PlatformWalletError::ShieldedProtocolVersionMismatch`]).
+/// [`token_pool_spend_preview`] at the protocol version a spend through `sdk` would sign at, chosen
+/// as the spend chooses it ([`token_pool_paid_signing_version`]) from the network version `sdk`
+/// last verified, with no network read: an SDK whose version is not that one is refused here as the
+/// spend refuses it ([`PlatformWalletError::ShieldedProtocolVersionMismatch`]).
 pub async fn token_pool_spend_preview_for<S>(
     sdk: &dash_sdk::Sdk,
     store: &Arc<RwLock<S>>,
@@ -1624,18 +1613,15 @@ async fn fetch_token_pool_anchor_set(
         .unwrap_or_default())
 }
 
-/// Send `amount` of the token at `token_contract_position` of
-/// `data_contract_id` from `account`'s notes in the token's shielded pool to
-/// `recipient`, an Orchard address in the same pool
+/// Send `amount` of the token at `token_contract_position` of `data_contract_id` from `account`'s
+/// notes in the token's shielded pool to `recipient`, an Orchard address in the same pool
 /// (`TokenShieldedTransferWithShieldedFee`, type 26).
 ///
-/// It then reserves the account's token notes covering `amount`, largest
-/// first, and credit pool notes covering the fee for the token bundle's action
-/// count, each bounded by what fits one transition. The token notes' Merkle
-/// paths come from the leaves the token pool scan kept, and their root must be
-/// an anchor the token pool records; otherwise the spend is refused with
-/// [`PlatformWalletError::ShieldedNoRecordedAnchor`] and a shielded sync
-/// fixes it.
+/// It then reserves the account's token notes covering `amount`, largest first, and credit pool
+/// notes covering the fee for the token bundle's action count, each bounded by what fits one
+/// transition. The token notes' Merkle paths come from the leaves the token pool scan kept, and
+/// their root must be an anchor the token pool records; otherwise the spend is refused with
+/// [`PlatformWalletError::ShieldedNoRecordedAnchor`] and a shielded sync fixes it.
 #[allow(clippy::too_many_arguments)]
 pub async fn token_shielded_transfer<S, P>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -1670,10 +1656,9 @@ where
     .await
 }
 
-/// Move `amount` of the token at `token_contract_position` of
-/// `data_contract_id` from `account`'s notes in the token's shielded pool
-/// into `recipient_id`'s token balance (`TokenUnshieldWithShieldedFee`, type
-/// 27).
+/// Move `amount` of the token at `token_contract_position` of `data_contract_id` from `account`'s
+/// notes in the token's shielded pool into `recipient_id`'s token balance
+/// (`TokenUnshieldWithShieldedFee`, type 27).
 #[allow(clippy::too_many_arguments)]
 pub async fn token_unshield<S, P>(
     sdk: &Arc<dash_sdk::Sdk>,

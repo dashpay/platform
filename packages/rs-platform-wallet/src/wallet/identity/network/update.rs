@@ -306,9 +306,8 @@ fn update_revision(identity_id: &Identifier, cached: u64) -> WalletResult<u64> {
     })
 }
 
-/// The error for a landed update the wallet could not store. The update is
-/// on Platform and in the cache either way, so the caller must not resubmit
-/// it.
+/// The error for a landed update the wallet could not store. The update is on Platform and in the
+/// cache either way, so the caller must not resubmit it.
 fn landed_but_not_stored(e: PersistenceError) -> PlatformWalletError {
     PlatformWalletError::Persistence(format!(
         "identity update landed on Platform and is in the wallet's cache, but the wallet could not \

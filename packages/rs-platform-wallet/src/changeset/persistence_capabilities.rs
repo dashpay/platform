@@ -45,58 +45,45 @@ impl PersistenceCapabilities {
     /// Tracked asset-lock rows, including status and proof updates, can be
     /// persisted. Restart hydration is the separate `WALLET_RESTORE` contract.
     pub const TRACKED_ASSET_LOCKS: Self = Self(1 << 9);
-    /// Tracked (wallet-independent) masternodes are persisted AND restored
-    /// across restarts
+    /// Tracked (wallet-independent) masternodes are persisted AND restored across restarts
     /// ([`persist_tracked_masternodes`](super::PlatformWalletPersistence::persist_tracked_masternodes)
     /// / [`load_tracked_masternodes`](super::PlatformWalletPersistence::load_tracked_masternodes)).
     pub const TRACKED_MASTERNODES: Self = Self(1 << 10);
-    /// A stored `CoreChangeSet` whose `sweeps` are non-empty is durably
-    /// applied batch by batch and in order: each swept transaction and its
-    /// outputs are excluded from every restore and enumeration path (whether
-    /// by physical deletion or a durable marker), each released outpoint is
-    /// freed unless a later surviving claim supersedes that release, and each
-    /// non-released input retains a durable spend claim even when its funding
-    /// TXO has not materialized yet. Physical row deletion is an
-    /// implementation detail, not the contract — the in-tree stores keep an
-    /// inert globally-swept row until every wallet's scoped cleanup lands,
-    /// and a detached tombstone MUST outlive its loser or the consumed coin
-    /// later reads unspent. On the FFI surface sweeps travel through the
-    /// persistence extension's size-negotiated sweep callback — a slot Rust
-    /// never reads unless the host's declared `struct_size` proved it exists
-    /// — so an older host processes the rest of the round, returns success,
-    /// and never sees the sweeps at all; this bit tells the wallet that the
-    /// removal half was implemented rather than silently truncated.
+    /// A stored `CoreChangeSet` whose `sweeps` are non-empty is durably applied batch by batch and
+    /// in order: each swept transaction and its outputs are excluded from every restore and
+    /// enumeration path (whether by physical deletion or a durable marker), each released outpoint
+    /// is freed unless a later surviving claim supersedes that release, and each non-released input
+    /// retains a durable spend claim even when its funding TXO has not materialized yet. Physical
+    /// row deletion is an implementation detail, not the contract — the in-tree stores keep an
+    /// inert globally-swept row until every wallet's scoped cleanup lands, and a detached tombstone
+    /// MUST outlive its loser or the consumed coin later reads unspent. On the FFI surface sweeps
+    /// travel through the persistence extension's size-negotiated sweep callback — a slot Rust
+    /// never reads unless the host's declared `struct_size` proved it exists — so an older host
+    /// processes the rest of the round, returns success, and never sees the sweeps at all; this bit
+    /// tells the wallet that the removal half was implemented rather than silently truncated.
     ///
     /// # What this bit does NOT cover: collection
     ///
-    /// Retention is in the contract, collection is not. A tombstone stamped
-    /// with its winner's mined height becomes collectible at
-    /// `min(chainlock_height, synced_height)`, and a non-Rust host learns
-    /// the chainlock half only through the extension's separate
-    /// chain-lock-height slot. That slot is deliberately NOT required here:
-    /// gating removal on it would refuse the rounds of a host that
-    /// implements removal but not collection, freezing its watermark over
-    /// what is only unbounded retention. Such a host is correct but keeps
-    /// stamped tombstones forever — holding a coin spent is the safe
-    /// direction, and never leaks one back into the unspent set. A host
-    /// that wants the rows collected must wire the chain-lock-height slot
-    /// as well; both in-tree mobile persisters do.
+    /// Retention is in the contract, collection is not. A tombstone stamped with its winner's mined
+    /// height becomes collectible at `min(chainlock_height, synced_height)`, and a non-Rust host
+    /// learns the chainlock half only through the extension's separate chain-lock-height slot. That
+    /// slot is deliberately NOT required here: gating removal on it would refuse the rounds of a
+    /// host that implements removal but not collection, freezing its watermark over what is only
+    /// unbounded retention. Such a host is correct but keeps stamped tombstones forever — holding a
+    /// coin spent is the safe direction, and never leaks one back into the unspent set. A host that
+    /// wants the rows collected must wire the chain-lock-height slot as well; both in-tree mobile
+    /// persisters do.
     pub const CORE_SWEEP_REMOVAL: Self = Self(1 << 11);
-    /// A stored changeset's `dashpay_payments_overlay` rows are durably
-    /// applied. This is what lets the wallet-event adapter couple a sweep's
-    /// payment consequence (`Pending → Failed` for the losers' sent
-    /// entries) to the sweep's own atomic store round: the flip is staged
-    /// onto the round ONLY for a backend attesting this bit, because a
-    /// sweep never re-emits once its round is durable — an
-    /// accepted-and-ignored overlay would leave the adapter believing a
-    /// flip persisted that a host without a payments store silently
-    /// dropped. A non-attesting backend keeps the in-memory flip (the
-    /// truthful session state; the transaction IS dead) with nothing
-    /// round-coupled — funds-safe, since payment entries are display
-    /// metadata; the funds-critical half of the sweep still gates on
-    /// `CORE_SWEEP_REMOVAL`. On the FFI surface Rust honours the
-    /// declaration only when `on_persist_dashpay_payments_fn` is actually
-    /// wired.
+    /// A stored changeset's `dashpay_payments_overlay` rows are durably applied. This is what lets
+    /// the wallet-event adapter couple a sweep's payment consequence (`Pending → Failed` for the
+    /// losers' sent entries) to the sweep's own atomic store round: the flip is staged onto the
+    /// round ONLY for a backend attesting this bit, because a sweep never re-emits once its round
+    /// is durable — an accepted-and-ignored overlay would leave the adapter believing a flip
+    /// persisted that a host without a payments store silently dropped. A non-attesting backend
+    /// keeps the in-memory flip (the truthful session state; the transaction IS dead) with nothing
+    /// round-coupled — funds-safe, since payment entries are display metadata; the funds-critical
+    /// half of the sweep still gates on `CORE_SWEEP_REMOVAL`. On the FFI surface Rust honours the
+    /// declaration only when `on_persist_dashpay_payments_fn` is actually wired.
     pub const DASHPAY_PAYMENTS: Self = Self(1 << 12);
 
     /// Asset-lock operation UUIDs survive store/load, including consumed tombstones.
@@ -104,49 +91,41 @@ impl PersistenceCapabilities {
     /// empty result. Required before a wallet drain can treat absence as not sent.
     pub const ASSET_LOCK_OPERATION_IDS: Self = Self(1 << 13);
 
-    /// The Orchard recipient of a shielded asset-lock funding survives
-    /// store/load with its row, so a resume after restart pays the recipient
-    /// the user confirmed. Reported, not required: a backend without it loads
-    /// such rows with no recipient, and a resume then accepts the caller's
+    /// The Orchard recipient of a shielded asset-lock funding survives store/load with its row, so
+    /// a resume after restart pays the recipient the user confirmed. Reported, not required: a
+    /// backend without it loads such rows with no recipient, and a resume then accepts the caller's
     /// (the pre-recipient behaviour).
     pub const ASSET_LOCK_SHIELDED_RECIPIENTS: Self = Self(1 << 14);
 
-    /// The private contact request sync's scan state round-trips: each
-    /// identity's read position in DashPay's private contact request store
-    /// (`ContactChangeSet::private_contact_requests_positions`) and each
-    /// private contact's shielded address
-    /// (`ContactChangeSet::private_shielded_addresses`, with its removals)
-    /// are stored, and loading restores them onto each `ManagedIdentity`
+    /// The private contact request sync's scan state round-trips: each identity's read position in
+    /// DashPay's private contact request store
+    /// (`ContactChangeSet::private_contact_requests_positions`) and each private contact's shielded
+    /// address (`ContactChangeSet::private_shielded_addresses`, with its removals) are stored, and
+    /// loading restores them onto each `ManagedIdentity`
     /// (`ManagedIdentity::apply_private_contact_requests_position`,
-    /// `ManagedIdentity::apply_private_shielded_address`), so a relaunch
-    /// reads the store from where it stopped.
+    /// `ManagedIdentity::apply_private_shielded_address`), so a relaunch reads the store from where
+    /// it stopped.
     ///
     /// Honoured only together with [`Self::ATOMIC_CHANGESETS`]
-    /// ([`Self::PRIVATE_CONTACT_SCAN_STATE_RESTART`]): the scan state is written
-    /// in changesets that must commit whole, so a backend declaring this bit
-    /// alone is treated as keeping none of it.
+    /// ([`Self::PRIVATE_CONTACT_SCAN_STATE_RESTART`]): the scan state is written in changesets that
+    /// must commit whole, so a backend declaring this bit alone is treated as keeping none of it.
     ///
-    /// A backend declaring it keeps a position record whose
-    /// `private_payments_unresolved` is set when it removes the record's
-    /// wallet or purges that wallet's rows, until a record stored cleared for
-    /// the same wallet and owner replaces it, and returns such records for a
-    /// wallet it no longer holds in
-    /// `ClientStartState::retained_private_contact_scan_states`. The marker
-    /// stands for a private payment that may still execute: a wallet
-    /// registered again under the id holds the identity it names, in every
-    /// build, until a restoration from the shielded store's journal shows the
-    /// payment resolved. The wallet itself never asks for a marked record to
-    /// be deleted: `PlatformWalletManager::remove_wallet` stores nothing, and
-    /// `IdentityManager::remove_identity` refuses while the identity's record
-    /// is marked.
+    /// A backend declaring it keeps a position record whose `private_payments_unresolved` is set
+    /// when it removes the record's wallet or purges that wallet's rows, until a record stored
+    /// cleared for the same wallet and owner replaces it, and returns such records for a wallet it
+    /// no longer holds in `ClientStartState::retained_private_contact_scan_states`. The marker
+    /// stands for a private payment that may still execute: a wallet registered again under the id
+    /// holds the identity it names, in every build, until a restoration from the shielded store's
+    /// journal shows the payment resolved. The wallet itself never asks for a marked record to be
+    /// deleted: `PlatformWalletManager::remove_wallet` stores nothing, and
+    /// `IdentityManager::remove_identity` refuses while the identity's record is marked.
     pub const PRIVATE_CONTACT_REQUEST_SCAN_STATE: Self = Self(1 << 15);
 
-    /// Index of the highest bit declared above. It lives here, beside the
-    /// constants, so adding a bit and bumping this is one edit in one place
-    /// — and `every_declared_bit_has_a_stable_name` walks up to it, so a new
-    /// bit that never reaches `KNOWN` fails a test instead of gating
-    /// behaviour invisibly. The same test asserts nothing above it is named,
-    /// which is what catches a bit added without bumping this.
+    /// Index of the highest bit declared above. It lives here, beside the constants, so adding a
+    /// bit and bumping this is one edit in one place — and `every_declared_bit_has_a_stable_name`
+    /// walks up to it, so a new bit that never reaches `KNOWN` fails a test instead of gating
+    /// behaviour invisibly. The same test asserts nothing above it is named, which is what catches
+    /// a bit added without bumping this.
     const HIGHEST_DECLARED_BIT: u32 = 15;
 
     /// Capabilities required before exporting and funding an invitation voucher.
@@ -161,13 +140,12 @@ impl PersistenceCapabilities {
     pub const SHIELDED_FVK_RESTART: Self =
         Self(Self::ATOMIC_CHANGESETS.0 | Self::SHIELDED_VIEWING_KEYS.0);
 
-    /// Capabilities required for the private contact request scan state to
-    /// round-trip, and so for a private contact request to be paid for: the
-    /// state itself, and atomic changesets. An un-ignore stores the sender's
-    /// removal and the read-position rewind it brings in one changeset; a
-    /// backend committing the removal without the rewind would, after a
-    /// restart, read on past the requests passed over while the sender was
-    /// ignored, and nothing would read them again.
+    /// Capabilities required for the private contact request scan state to round-trip, and so for a
+    /// private contact request to be paid for: the state itself, and atomic changesets. An
+    /// un-ignore stores the sender's removal and the read-position rewind it brings in one
+    /// changeset; a backend committing the removal without the rewind would, after a restart, read
+    /// on past the requests passed over while the sender was ignored, and nothing would read them
+    /// again.
     pub const PRIVATE_CONTACT_SCAN_STATE_RESTART: Self =
         Self(Self::ATOMIC_CHANGESETS.0 | Self::PRIVATE_CONTACT_REQUEST_SCAN_STATE.0);
 

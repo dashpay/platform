@@ -39,14 +39,12 @@ use crate::error::PlatformWalletError;
 
 /// Default lifetime of a generated auto-accept QR, in seconds (1 hour).
 ///
-/// DIP-15 mandates only that the proof's 4-byte timestamp *is* an expiry (and the
-/// hardened derivation index); it does not prescribe a value. We pick a short
-/// default because the QR carries a usable (bearer) private key and auto-accept
-/// is always-on (no off-switch). The key in the QR is intrinsic to DIP-15 (the
-/// scanner must sign, and the owner cannot pre-sign without the scanner's id); it
-/// only authorizes auto-accept, so a leaked QR can at worst produce unwanted
-/// contact requests (removable with ignore) until it expires, and the short expiry
-/// is the mitigation.
+/// DIP-15 mandates only that the proof's 4-byte timestamp *is* an expiry (and the hardened
+/// derivation index); it does not prescribe a value. We pick a short default because the QR carries
+/// a usable (bearer) private key and auto-accept is always-on (no off-switch). The key in the QR is
+/// intrinsic to DIP-15 (the scanner must sign, and the owner cannot pre-sign without the scanner's
+/// id); it only authorizes auto-accept, so a leaked QR can at worst produce unwanted contact
+/// requests (removable with ignore) until it expires, and the short expiry is the mitigation.
 pub const AUTO_ACCEPT_TTL_SECS: u32 = 3600;
 
 const KEY_TYPE_ECDSA: u8 = 0x00;
@@ -115,12 +113,11 @@ pub fn derive_auto_accept_private_key(
 
 /// Sign an auto-accept proof with the `secret_key` handed out in the QR.
 ///
-/// This is the **scanner's** side: the scanner decodes the owner's auto-accept
-/// private key from the `dapk` blob and signs
-/// `SHA256(sender_id || recipient_id || account_reference)` (compact ECDSA),
-/// binding the proof to *this* sender so a leaked key can't be replayed by a
-/// different sender. `timestamp` is the expiry from the key blob, written into
-/// the proof header so the owner can re-derive the key to verify.
+/// This is the **scanner's** side: the scanner decodes the owner's auto-accept private key from the
+/// `dapk` blob and signs `SHA256(sender_id || recipient_id || account_reference)` (compact ECDSA),
+/// binding the proof to *this* sender so a leaked key can't be replayed by a different sender.
+/// `timestamp` is the expiry from the key blob, written into the proof header so the owner can
+/// re-derive the key to verify.
 ///
 /// # Returns
 /// A 70-byte proof: `key_type(1) + timestamp(4 BE) + sig_size(1) + signature(64)`.
@@ -172,11 +169,10 @@ pub fn generate_auto_accept_proof(
     ))
 }
 
-/// The expiry timestamp embedded in a proof header (the `key index` field), or
-/// `None` if the proof is too short. This is the *same* value that selects the
-/// derivation index used to verify, so a forged future expiry derives a
-/// different key and fails the signature check — the expiry can't be lied about
-/// independently of the signature.
+/// The expiry timestamp embedded in a proof header (the `key index` field), or `None` if the proof
+/// is too short. This is the *same* value that selects the derivation index used to verify, so a
+/// forged future expiry derives a different key and fails the signature check — the expiry can't be
+/// lied about independently of the signature.
 pub fn auto_accept_proof_expiry(proof_bytes: &[u8]) -> Option<u32> {
     if proof_bytes.len() < 6 {
         return None;
@@ -191,17 +187,15 @@ pub fn auto_accept_proof_expiry(proof_bytes: &[u8]) -> Option<u32> {
 
 /// Verify an auto-accept proof against a known auto-accept **public** key.
 ///
-/// This is the seedless verify path: the owner (recipient) re-derives its own
-/// auto-accept public key at `m/9'/coin'/16'/expiry'` — through the Keychain
-/// resolver, never a resident seed — and passes it here. Pure: parses the proof,
-/// reconstructs `SHA256(sender_id || recipient_id || account_reference)`, and
-/// checks the compact ECDSA signature. Returns `false` (never errors) on any
-/// malformed input.
+/// This is the seedless verify path: the owner (recipient) re-derives its own auto-accept public
+/// key at `m/9'/coin'/16'/expiry'` — through the Keychain resolver, never a resident seed — and
+/// passes it here. Pure: parses the proof, reconstructs `SHA256(sender_id || recipient_id ||
+/// account_reference)`, and checks the compact ECDSA signature. Returns `false` (never errors) on
+/// any malformed input.
 ///
 /// Does **not** check expiry — callers acting on the proof MUST also compare
-/// [`auto_accept_proof_expiry`] against the current time. (Keeping the crypto
-/// check clock-free makes it deterministically testable; the acceptance path
-/// pairs the two.)
+/// [`auto_accept_proof_expiry`] against the current time. (Keeping the crypto check clock-free
+/// makes it deterministically testable; the acceptance path pairs the two.)
 pub fn verify_auto_accept_proof_with_pubkey(
     pubkey: &dpp::secp256k1::PublicKey,
     proof_bytes: &[u8],

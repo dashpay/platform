@@ -34,8 +34,7 @@ fn falls_back_to_encryption_key_when_recipient_has_no_decryption_key() {
         key(2, KeyType::ECDSA_SECP256K1, Purpose::ENCRYPTION),
     ]);
 
-    let idx = select_recipient_key_index(&recipient)
-        .expect("must select the ENCRYPTION key for a mobile-shaped recipient");
+    let idx = select_recipient_key_index(&recipient).unwrap();
     assert_eq!(idx, 2);
 }
 
@@ -73,8 +72,7 @@ fn skips_non_ecdsa_decryption_key_and_uses_ecdsa_encryption() {
         key(1, KeyType::ECDSA_SECP256K1, Purpose::ENCRYPTION),
     ]);
 
-    let idx =
-        select_recipient_key_index(&recipient).expect("ECDSA encryption key must be selectable");
+    let idx = select_recipient_key_index(&recipient).unwrap();
     assert_eq!(idx, 1);
 }
 
@@ -98,8 +96,7 @@ fn skips_disabled_decryption_key_and_falls_back_to_enabled_encryption() {
         key(1, KeyType::ECDSA_SECP256K1, Purpose::ENCRYPTION),
     ]);
 
-    let idx = select_recipient_key_index(&recipient)
-        .expect("must skip the disabled DECRYPTION key and use the enabled ENCRYPTION key");
+    let idx = select_recipient_key_index(&recipient).unwrap();
     assert_eq!(idx, 1);
 }
 
@@ -127,8 +124,7 @@ fn own_key_selector_skips_disabled_first_encryption_key() {
         key(2, KeyType::ECDSA_SECP256K1, Purpose::ENCRYPTION),
     ]);
 
-    let selected = select_own_encryption_key(&identity)
-        .expect("must skip the disabled key and select the enabled replacement");
+    let selected = select_own_encryption_key(&identity).unwrap();
     assert_eq!(selected.id(), 2);
 }
 

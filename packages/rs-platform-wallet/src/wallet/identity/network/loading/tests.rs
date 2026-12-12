@@ -47,14 +47,14 @@ fn load_probe_master_matches_resident_across_networks_and_indices() {
                 network,
                 identity_index,
             )
-            .expect("resident-wallet load probe should succeed for a Mnemonic wallet");
+            .unwrap();
 
             let from_master = derive_load_probe_hash(
                 ResolvedLoadKeyHashSource::Master(&master),
                 network,
                 identity_index,
             )
-            .expect("master load probe should succeed");
+            .unwrap();
 
             assert_eq!(
                 resident, from_master,
@@ -64,7 +64,7 @@ fn load_probe_master_matches_resident_across_networks_and_indices() {
 
             let direct =
                 derive_identity_auth_key_hash(&wallet, network, identity_index, MASTER_KEY_INDEX)
-                    .expect("direct resident derive at MASTER_KEY_INDEX");
+                    .unwrap();
             assert_eq!(
                 resident, direct,
                 "load probe must target MASTER_KEY_INDEX \
@@ -86,7 +86,7 @@ fn external_signable_load_probe_errors_but_master_succeeds() {
                 network,
                 identity_index,
             )
-            .expect("resident-wallet load probe should succeed");
+            .unwrap();
 
             let mut external = mnemonic_wallet(network);
             external.downgrade_to_external_signable();
@@ -96,7 +96,7 @@ fn external_signable_load_probe_errors_but_master_succeeds() {
                 network,
                 identity_index,
             )
-            .expect_err("ExternalSignable wallet has no resident key — probe must error");
+            .unwrap_err();
             let msg = err.to_string();
             assert!(
                 msg.contains("External signable wallet has no private key"),
@@ -108,7 +108,7 @@ fn external_signable_load_probe_errors_but_master_succeeds() {
                 network,
                 identity_index,
             )
-            .expect("master load probe must succeed where the resident probe failed");
+            .unwrap();
             assert_eq!(
                 from_master, expected,
                 "master load probe on an ExternalSignable wallet must reproduce the \
@@ -122,7 +122,7 @@ fn external_signable_load_probe_errors_but_master_succeeds() {
                 identity_index,
                 MASTER_KEY_INDEX,
             )
-            .expect("discovery-shaped master hash should succeed");
+            .unwrap();
             assert_eq!(from_master, discovery_hash);
         }
     }
@@ -188,7 +188,7 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
         .load_identity_by_index_from_master(0, &master)
         .await
         .unwrap()
-        .expect("the identity at index 0 is found");
+        .unwrap();
 
     let stored = store.take();
     let identity_changesets: Vec<_> = stored

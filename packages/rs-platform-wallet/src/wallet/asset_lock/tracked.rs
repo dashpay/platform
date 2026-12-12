@@ -8,32 +8,25 @@ use crate::changeset::{AssetLockEntry, ShieldedRecipientRaw};
 
 /// Asset lock status on Core chain.
 ///
-/// The wallet tracks asset locks from build through consumption. The
-/// terminal [`Consumed`](Self::Consumed) state is kept (rather than
-/// removed from storage) so historical UI lookups — e.g. the
-/// "Transactions" list mapping a funding tx to its locked amount —
-/// still resolve after the identity registration / top-up succeeded.
-/// The catch-up scanner and any "ready to fund" UI filter on
-/// `< InstantSendLocked` so post-Consumed entries don't generate
-/// noise.
+/// The wallet tracks asset locks from build through consumption. The terminal
+/// [`Consumed`](Self::Consumed) state is kept (rather than removed from storage) so historical UI
+/// lookups — e.g. the "Transactions" list mapping a funding tx to its locked amount — still resolve
+/// after the identity registration / top-up succeeded. The catch-up scanner and any "ready to fund"
+/// UI filter on `< InstantSendLocked` so post-Consumed entries don't generate noise.
 ///
-/// NOT `#[non_exhaustive]` by design: every cross-crate match site
-/// (FFI, accessors) uses exhaustive arms intentionally so the
-/// compiler catches a new variant addition the way `Consumed` was
-/// caught — at every status_to_u8 / status_from_u8 / serializer call.
-/// Marking the enum `#[non_exhaustive]` would force wildcard arms
-/// and silently lose that signal.
+/// NOT `#[non_exhaustive]` by design: every cross-crate match site (FFI, accessors) uses exhaustive
+/// arms intentionally so the compiler catches a new variant addition the way `Consumed` was caught
+/// — at every status_to_u8 / status_from_u8 / serializer call. Marking the enum `#[non_exhaustive]`
+/// would force wildcard arms and silently lose that signal.
 ///
 /// # Schema coupling
 ///
-/// The authoritative SQLite `lifecycle_blob` stores this enum; never reorder
-/// existing variants. The `asset_locks.status` TEXT column is a query projection
-/// (see `migrations/V001__initial.rs`). `DrainCompleted` projects to `consumed`
-/// while its distinct appended blob discriminant retains the proof receipt.
-/// Changes MUST update `sqlite::schema::asset_locks::status_str` and its parity
-/// test; a new SQL label also requires `ASSET_LOCK_STATUS_LABELS` and a migration.
-/// Verified by the `asset_lock_status_labels_match_enum` unit test in
-/// that same module.
+/// The authoritative SQLite `lifecycle_blob` stores this enum; never reorder existing variants. The
+/// `asset_locks.status` TEXT column is a query projection (see `migrations/V001__initial.rs`).
+/// `DrainCompleted` projects to `consumed` while its distinct appended blob discriminant retains
+/// the proof receipt. Changes MUST update `sqlite::schema::asset_locks::status_str` and its parity
+/// test; a new SQL label also requires `ASSET_LOCK_STATUS_LABELS` and a migration. Verified by the
+/// `asset_lock_status_labels_match_enum` unit test in that same module.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AssetLockStatus {
@@ -53,54 +46,40 @@ pub enum AssetLockStatus {
     /// the wallet first obtains a ChainLock proof, retains it, and records no
     /// claim that Platform actually consumed the output.
     ///
-    /// The restore-scan path (`wallet::asset_lock::sync::reconstruction`)
-    /// emits this for finalized asset-lock transactions whose credit outputs
-    /// pay this wallet's funding accounts. Non-final detections (mempool /
-    /// unconfirmed-block sightings) enter as
-    /// [`Broadcast`](Self::Broadcast) /
-    /// [`InstantSendLocked`](Self::InstantSendLocked) like any other
-    /// pre-finality lock, and are upgraded to this status when a later
-    /// record — or the chainlock promotion that buries their block —
-    /// proves finality while nothing live is completing them
-    /// (`enrich_from_record`).
+    /// The restore-scan path (`wallet::asset_lock::sync::reconstruction`) emits this for finalized
+    /// asset-lock transactions whose credit outputs pay this wallet's funding accounts. Non-final
+    /// detections (mempool / unconfirmed-block sightings) enter as [`Broadcast`](Self::Broadcast) /
+    /// [`InstantSendLocked`](Self::InstantSendLocked) like any other pre-finality lock, and are
+    /// upgraded to this status when a later record — or the chainlock promotion that buries their
+    /// block — proves finality while nothing live is completing them (`enrich_from_record`).
     ///
     /// # Lifecycle vs live flows
     ///
-    /// "Nothing live is completing them" is enforced structurally, not
-    /// by a provenance flag: enrichment only touches proof-less
-    /// entries, and a lock a live flow drives leaves the proof-less
-    /// window as soon as its proof resolves (`wait_for_proof` →
-    /// `advance_asset_lock_status`, which overwrites status + proof
-    /// unconditionally, and `resume_asset_lock`, which advances from
-    /// its step-1 status snapshot). In the one race where a chainlock
-    /// promotion reaches a still-waiting live lock first, the live
-    /// pipeline's own write lands moments later and wins — the
-    /// transient recovery classification never sticks (regression:
-    /// `live_flow_advance_overwrites_chain_lock_recovery_classification`).
-    /// The only transition OUT of this status is therefore a live
-    /// writer: an explicit resume completing the spend (`Consumed` via
-    /// `consume_asset_lock`) or re-driving the proof pipeline; a
-    /// resume that proves nothing new keeps this status
-    /// (`resume_asset_lock` preserves it rather than re-entering the
-    /// pending window).
+    /// "Nothing live is completing them" is enforced structurally, not by a provenance flag:
+    /// enrichment only touches proof-less entries, and a lock a live flow drives leaves the
+    /// proof-less window as soon as its proof resolves (`wait_for_proof` →
+    /// `advance_asset_lock_status`, which overwrites status + proof unconditionally, and
+    /// `resume_asset_lock`, which advances from its step-1 status snapshot). In the one race where
+    /// a chainlock promotion reaches a still-waiting live lock first, the live pipeline's own write
+    /// lands moments later and wins — the transient recovery classification never sticks
+    /// (regression: `live_flow_advance_overwrites_chain_lock_recovery_classification`). The only
+    /// transition OUT of this status is therefore a live writer: an explicit resume completing the
+    /// spend (`Consumed` via `consume_asset_lock`) or re-driving the proof pipeline; a resume that
+    /// proves nothing new keeps this status (`resume_asset_lock` preserves it rather than
+    /// re-entering the pending window).
     ///
-    /// Core-side finality is therefore guaranteed (a
-    /// `ChainAssetLockProof` from the record's height is attached at
-    /// creation), but **Platform-side consumption is unknown**: the
-    /// lock may have long since funded an identity / address top-up,
-    /// or it may be genuinely unspent stranded value. Neither
-    /// `ChainLocked` (which UIs read as "in flight") nor `Consumed`
-    /// (which claims success) would be truthful, so this is its own
-    /// state, excluded from both the pending and the consumed
-    /// predicates. An explicit `resume_asset_lock` may consume it —
-    /// Platform is the arbiter and rejects an already-spent outpoint
-    /// with a typed error.
+    /// Core-side finality is therefore guaranteed (a `ChainAssetLockProof` from the record's height
+    /// is attached at creation), but **Platform-side consumption is unknown**: the lock may have
+    /// long since funded an identity / address top-up, or it may be genuinely unspent stranded
+    /// value. Neither `ChainLocked` (which UIs read as "in flight") nor `Consumed` (which claims
+    /// success) would be truthful, so this is its own state, excluded from both the pending and the
+    /// consumed predicates. An explicit `resume_asset_lock` may consume it — Platform is the
+    /// arbiter and rejects an already-spent outpoint with a typed error.
     RecoveredFromChain,
-    /// A wallet drain whose Type18 Platform executed, or whose resumed Type18
-    /// Platform rejected because this exact outpoint was already consumed by
-    /// an earlier attempt. Written only by `complete_wallet_drain`; terminal
-    /// and never regressed. Unlike generic `Consumed`, this is a durable
-    /// drain-completion receipt.
+    /// A wallet drain whose Type18 Platform executed, or whose resumed Type18 Platform rejected
+    /// because this exact outpoint was already consumed by an earlier attempt. Written only by
+    /// `complete_wallet_drain`; terminal and never regressed. Unlike generic `Consumed`, this is a
+    /// durable drain-completion receipt.
     DrainCompleted,
 }
 
@@ -130,12 +109,11 @@ pub struct TrackedAssetLock {
     pub status: AssetLockStatus,
     /// The proof, available once IS-locked or ChainLocked.
     pub proof: Option<AssetLockProof>,
-    /// The Orchard recipient a shielded funding (Type 18) was built to pay,
-    /// recorded with the row before the lock is dispatched and immutable
-    /// afterwards, so a resume pays the recipient the user confirmed rather
-    /// than whatever the resuming call passes. `None` for every other
-    /// funding type and for shielded locks tracked before the recipient was
-    /// recorded (those keep accepting the resuming caller's recipient).
+    /// The Orchard recipient a shielded funding (Type 18) was built to pay, recorded with the row
+    /// before the lock is dispatched and immutable afterwards, so a resume pays the recipient the
+    /// user confirmed rather than whatever the resuming call passes. `None` for every other funding
+    /// type and for shielded locks tracked before the recipient was recorded (those keep accepting
+    /// the resuming caller's recipient).
     pub shielded_recipient: Option<ShieldedRecipientRaw>,
 }
 

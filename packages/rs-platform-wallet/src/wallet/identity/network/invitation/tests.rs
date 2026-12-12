@@ -132,7 +132,7 @@ mod durability_gate {
                 &crypto_provider,
             )
             .await
-            .expect_err("a non-durable backend must be refused");
+            .unwrap_err();
 
         std::assert_matches!(
             err,
@@ -170,9 +170,8 @@ mod funded_record {
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
 
-    /// A backend that buffers what is stored until a flush writes it to
-    /// `durable`; a flush that fails for good drops the buffer, and one
-    /// that fails transiently keeps it.
+    /// A backend that buffers what is stored until a flush writes it to `durable`; a flush that
+    /// fails for good drops the buffer, and one that fails transiently keeps it.
     #[derive(Default)]
     struct BufferingPersistence {
         buffered: Mutex<Vec<PlatformWalletChangeSet>>,
@@ -240,13 +239,12 @@ mod funded_record {
         noop_persistence!(load);
     }
 
-    /// A backend that buffers what is stored until a flush writes it to
-    /// `durable`, and that one flush, made from another thread, holds:
-    /// the flush made once `next_flush_holds` is set takes the first
-    /// record stored after it began, before that store returns, and
-    /// stays inside the backend until released, when it fails for good
-    /// and drops what it took. A flush made meanwhile finds the backend
-    /// busy and fails transiently, leaving what is buffered where it is.
+    /// A backend that buffers what is stored until a flush writes it to `durable`, and that one
+    /// flush, made from another thread, holds: the flush made once `next_flush_holds` is set takes
+    /// the first record stored after it began, before that store returns, and stays inside the
+    /// backend until released, when it fails for good and drops what it took. A flush made
+    /// meanwhile finds the backend busy and fails transiently, leaving what is buffered where it
+    /// is.
     struct HeldByAnotherFlush {
         buffered: Mutex<Vec<PlatformWalletChangeSet>>,
         durable: Mutex<Vec<PlatformWalletChangeSet>>,
@@ -442,9 +440,7 @@ mod funded_record {
             let persister = iw.persister.clone();
             std::thread::spawn(move || persister.flush())
         };
-        has_entered
-            .recv_timeout(Duration::from_secs(10))
-            .expect("the other flush is inside the backend");
+        has_entered.recv_timeout(Duration::from_secs(10)).unwrap();
 
         let unrecorded = iw.record_funded_invitation(voucher.clone());
 

@@ -40,11 +40,10 @@ pub struct ShieldedNote {
     pub nullifier: [u8; 32],
     /// Proven platform height of the chunk fetch that surfaced the note.
     ///
-    /// This is an *observed at-or-before* bound (the tip the fetch was
-    /// proven at), NOT the note's inclusion height, which the proof
-    /// doesn't carry. It is a grouping key only — never surface it as
-    /// when the note was mined (scan-derived activity entries carry
-    /// `block_height: None` for exactly this reason).
+    /// This is an *observed at-or-before* bound (the tip the fetch was proven at), NOT the note's
+    /// inclusion height, which the proof doesn't carry. It is a grouping key only — never surface
+    /// it as when the note was mined (scan-derived activity entries carry `block_height: None` for
+    /// exactly this reason).
     pub block_height: u64,
     /// Whether the nullifier was seen on-chain (spent).
     pub is_spent: bool,
@@ -54,9 +53,8 @@ pub struct ShieldedNote {
     pub note_data: Vec<u8>,
 }
 
-/// A note this subwallet **sent**, recovered during the note scan via
-/// the wallet's Outgoing Viewing Key (the Zcash outgoing-transaction-
-/// history mechanism).
+/// A note this subwallet **sent**, recovered during the note scan via the wallet's Outgoing Viewing
+/// Key (the Zcash outgoing-transaction- history mechanism).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShieldedOutgoingNote {
@@ -70,41 +68,34 @@ pub struct ShieldedOutgoingNote {
     pub value: u64,
     /// Raw Dash memo bytes (`DashMemo`, 36 bytes).
     pub memo: Vec<u8>,
-    /// Proven platform height of the chunk fetch that recovered the
-    /// note — the same per-batch *observed at-or-before* bound (and
-    /// grouping key) as [`ShieldedNote::block_height`]; NOT the height
-    /// the send was mined at.
+    /// Proven platform height of the chunk fetch that recovered the note — the same per-batch
+    /// *observed at-or-before* bound (and grouping key) as [`ShieldedNote::block_height`]; NOT the
+    /// height the send was mined at.
     pub block_height: u64,
 }
 
-/// A pending reservation that carries a recorded anchor:
-/// `(nullifier, anchor, activity_id, anchor_height)`, `anchor_height` being a
-/// proved height at which `anchor` was in Platform's recorded set, when known.
-/// Yielded by [`ShieldedStore::stale_pending_spends`] for the sync
-/// reconcile, which releases the reservation once `anchor` is proven pruned
-/// (the spend can then never execute).
+/// A pending reservation that carries a recorded anchor: `(nullifier, anchor, activity_id,
+/// anchor_height)`, `anchor_height` being a proved height at which `anchor` was in Platform's
+/// recorded set, when known. Yielded by [`ShieldedStore::stale_pending_spends`] for the sync
+/// reconcile, which releases the reservation once `anchor` is proven pruned (the spend can then
+/// never execute).
 pub type StalePendingSpend = ([u8; 32], [u8; 32], Option<[u8; 32]>, Option<u64>);
 
-/// An unresolved signed transition and its durable retry guard: the signed
-/// transition bytes plus everything the sync-time re-drive needs to
-/// resolve the ambiguity actively — re-broadcast the transition
-/// ([`nullifiers`](Self::nullifiers) detect a landing, `anchor` feeds
-/// the prune backstop, `activity_id` links the UI row, `attempts`
-/// bounds the retries.
+/// An unresolved signed transition and its durable retry guard: the signed transition bytes plus
+/// everything the sync-time re-drive needs to resolve the ambiguity actively — re-broadcast the
+/// transition ([`nullifiers`](Self::nullifiers) detect a landing, `anchor` feeds the prune
+/// backstop, `activity_id` links the UI row, `attempts` bounds the retries.
 ///
-/// Identity-funded shields arm this record before broadcast and have no input
-/// nullifiers. Their guard survives even after rebroadcasting stops. Note spends
-/// arm it before their first dispatch too, and keep it unless the transition
-/// never left the wallet ([`ShieldedStore::retire_undelivered_spend`]): a
-/// spend that may have reached a node may or may not have executed, and a
-/// process that exits during its broadcast or its result wait leaves the
-/// record to restore its notes' reservation from. Re-broadcasting the
-/// byte-identical transition is fund-safe (identical nullifiers cannot be
-/// spent twice) and converts silence into a confirmation (next scan sees the
-/// nullifiers spent); a spend that never lands keeps its notes held until its
-/// anchor is proven pruned, or until the note scan reads another transition's
-/// action spending one of them, which the saved transition's own actions tell
-/// apart (`sync::SavedSpendInput`).
+/// Identity-funded shields arm this record before broadcast and have no input nullifiers. Their
+/// guard survives even after rebroadcasting stops. Note spends arm it before their first dispatch
+/// too, and keep it unless the transition never left the wallet
+/// ([`ShieldedStore::retire_undelivered_spend`]): a spend that may have reached a node may or may
+/// not have executed, and a process that exits during its broadcast or its result wait leaves the
+/// record to restore its notes' reservation from. Re-broadcasting the byte-identical transition is
+/// fund-safe (identical nullifiers cannot be spent twice) and converts silence into a confirmation
+/// (next scan sees the nullifiers spent); a spend that never lands keeps its notes held until its
+/// anchor is proven pruned, or until the note scan reads another transition's action spending one
+/// of them, which the saved transition's own actions tell apart (`sync::SavedSpendInput`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingRedrive {
     /// Activity-entry id of the spend (sha256 of visible output cmxs);
@@ -119,9 +110,8 @@ pub struct PendingRedrive {
     pub st_bytes: Vec<u8>,
     /// Re-broadcast attempts made so far.
     pub attempts: u32,
-    /// A proved height at which [`Self::anchor`] was in Platform's recorded
-    /// anchor set: the height of the set the spend's anchor was read from, or
-    /// of a later set seen holding it
+    /// A proved height at which [`Self::anchor`] was in Platform's recorded anchor set: the height
+    /// of the set the spend's anchor was read from, or of a later set seen holding it
     /// ([`ShieldedStore::note_anchor_recorded`]).
     pub anchor_height: Option<u64>,
     /// A proven identity nonce has made this exact debit impossible to execute
@@ -168,20 +158,18 @@ impl PrivateContactPayment {
     }
 }
 
-/// One private contact request payment the wallet may have broadcast, as the
-/// shielded store's private payment journal keeps it: the request it pays
-/// for, the commitment of the entry it appends and the nullifiers its spend
-/// consumes.
+/// One private contact request payment the wallet may have broadcast, as the shielded store's
+/// private payment journal keeps it: the request it pays for, the commitment of the entry it
+/// appends and the nullifiers its spend consumes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrivatePaymentRecord {
     /// The account whose notes pay for it.
     pub account_index: u32,
     /// The spend's activity id, which keys its redrive record.
     pub activity_id: [u8; 32],
-    /// The recorded anchor the spend was built against: once Platform no
-    /// longer records it, the spend can never execute, which with an input
-    /// note still unspent and the entry absent from the store proves the
-    /// payment expired.
+    /// The recorded anchor the spend was built against: once Platform no longer records it, the
+    /// spend can never execute, which with an input note still unspent and the entry absent from
+    /// the store proves the payment expired.
     pub anchor: [u8; 32],
     /// The proved height of the recorded-anchor set `anchor` was chosen from:
     /// the anchor was recorded then, so only its absence from a set proved at
@@ -193,14 +181,12 @@ pub struct PrivatePaymentRecord {
     pub payment: PrivateContactPayment,
     /// The nullifiers of the notes its spend consumes; never empty.
     pub nullifiers: Vec<[u8; 32]>,
-    /// SHA-256 of the whole entry it appends: the expiry's read of the store
-    /// takes the payment as executed only for an entry that hashes to it, not
-    /// for any entry that merely starts with [`Self::commitment`], which
-    /// anyone who saw the commitment can append.
+    /// SHA-256 of the whole entry it appends: the expiry's read of the store takes the payment as
+    /// executed only for an entry that hashes to it, not for any entry that merely starts with
+    /// [`Self::commitment`], which anyone who saw the commitment can append.
     pub entry_hash: Option<[u8; 32]>,
-    /// The sender identity's private store read position when the payment was
-    /// made: its entry is appended at or after it, so the expiry's read of the
-    /// store starts there.
+    /// The sender identity's private store read position when the payment was made: its entry is
+    /// appended at or after it, so the expiry's read of the store starts there.
     pub store_position: Option<u64>,
 }
 
@@ -394,31 +380,26 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// if a matching unspent note was found.
     fn mark_spent(&mut self, id: SubwalletId, nullifier: &[u8; 32]) -> Result<bool, Self::Error>;
 
-    /// Keep, durably, that a credit pool scan proven at `height` is about to
-    /// mark notes spent, before it does: marking a fee note spent drops the
-    /// saved record of the spend it paid for, and the token note sweep must
-    /// not judge that spend's token notes from a token pool scan below the
-    /// height that dropped it, even after a restart. A store without token
-    /// pool notes keeps nothing.
+    /// Keep, durably, that a credit pool scan proven at `height` is about to mark notes spent,
+    /// before it does: marking a fee note spent drops the saved record of the spend it paid for,
+    /// and the token note sweep must not judge that spend's token notes from a token pool scan
+    /// below the height that dropped it, even after a restart. A store without token pool notes
+    /// keeps nothing.
     fn note_spend_scan_height(&mut self, height: u64) -> Result<(), Self::Error> {
         let _ = height;
         Ok(())
     }
 
-    /// Reserve `id`'s note with `nullifier` against an in-flight
-    /// spend so concurrent callers can't pick the same note.
-    /// Returns `true` if the nullifier was newly added to the
-    /// pending set, `false` if it was already pending.
+    /// Reserve `id`'s note with `nullifier` against an in-flight spend so concurrent callers can't
+    /// pick the same note. Returns `true` if the nullifier was newly added to the pending set,
+    /// `false` if it was already pending.
     fn mark_pending(&mut self, id: SubwalletId, nullifier: &[u8; 32]) -> Result<bool, Self::Error>;
 
-    /// Release the reservation taken by [`Self::mark_pending`].
-    /// Returns `true` if the nullifier was actually pending and
-    /// got removed; `false` is a no-op (paired clear from the
-    /// rollback path on a transition that never marked pending,
-    /// or a stale clear after the spend already promoted to
-    /// `mark_spent`). Clears whoever holds it: for a resolution of the
-    /// spend (a pruned anchor). A spend attempt releases its own with
-    /// [`Self::clear_pending_reserved_by`].
+    /// Release the reservation taken by [`Self::mark_pending`]. Returns `true` if the nullifier was
+    /// actually pending and got removed; `false` is a no-op (paired clear from the rollback path on
+    /// a transition that never marked pending, or a stale clear after the spend already promoted to
+    /// `mark_spent`). Clears whoever holds it: for a resolution of the spend (a pruned anchor). A
+    /// spend attempt releases its own with [`Self::clear_pending_reserved_by`].
     fn clear_pending(&mut self, id: SubwalletId, nullifier: &[u8; 32])
         -> Result<bool, Self::Error>;
 
@@ -432,12 +413,10 @@ pub trait ShieldedStore: Send + Sync + 'static {
         reservation: u64,
     ) -> Result<bool, Self::Error>;
 
-    /// Release `id`'s reservation of `nullifier`, and the redrive records
-    /// carrying it, only while the spend attempt `reservation` still holds
-    /// it ([`Self::mark_pending_by`]), compared and cleared in one call
-    /// under the store lock: a stale attempt's cleanup never releases a
-    /// newer attempt's notes or deletes its records. Returns whether it was
-    /// released.
+    /// Release `id`'s reservation of `nullifier`, and the redrive records carrying it, only while
+    /// the spend attempt `reservation` still holds it ([`Self::mark_pending_by`]), compared and
+    /// cleared in one call under the store lock: a stale attempt's cleanup never releases a newer
+    /// attempt's notes or deletes its records. Returns whether it was released.
     fn clear_pending_reserved_by(
         &mut self,
         id: SubwalletId,
@@ -445,13 +424,12 @@ pub trait ShieldedStore: Send + Sync + 'static {
         reservation: u64,
     ) -> Result<bool, Self::Error>;
 
-    /// Attach the recorded `anchor` the spend was built against, the proved
-    /// height of the anchor set it was read from (`anchor_height`), and the
-    /// linked `activity_id`, to `id`'s pending reservation for `nullifier`
-    /// (taken earlier by [`Self::mark_pending`]). No-op if the nullifier is
-    /// no longer pending. The sync reconcile uses the stored anchor and its
-    /// height to detect a stranded spend whose anchor Platform has pruned
-    /// (see [`Self::stale_pending_spends`]).
+    /// Attach the recorded `anchor` the spend was built against, the proved height of the anchor
+    /// set it was read from (`anchor_height`), and the linked `activity_id`, to `id`'s pending
+    /// reservation for `nullifier` (taken earlier by [`Self::mark_pending`]). No-op if the
+    /// nullifier is no longer pending. The sync reconcile uses the stored anchor and its height to
+    /// detect a stranded spend whose anchor Platform has pruned (see
+    /// [`Self::stale_pending_spends`]).
     fn set_pending_spend(
         &mut self,
         id: SubwalletId,
@@ -461,11 +439,10 @@ pub trait ShieldedStore: Send + Sync + 'static {
         anchor_height: Option<u64>,
     ) -> Result<(), Self::Error>;
 
-    /// Note that `anchor` was in Platform's recorded set proved at `height`:
-    /// each of `id`'s reservations built on it and each of its records that
-    /// carry no anchor height get `height`, a record's durably. A set proved
-    /// at or above it that lacks the anchor then shows it pruned. One that
-    /// already carries a height keeps it.
+    /// Note that `anchor` was in Platform's recorded set proved at `height`: each of `id`'s
+    /// reservations built on it and each of its records that carry no anchor height get `height`, a
+    /// record's durably. A set proved at or above it that lacks the anchor then shows it pruned.
+    /// One that already carries a height keeps it.
     fn note_anchor_recorded(
         &mut self,
         id: SubwalletId,
@@ -480,36 +457,31 @@ pub trait ShieldedStore: Send + Sync + 'static {
         None
     }
 
-    /// Pending reservations for `id` that carry a recorded anchor —
-    /// `(nullifier, anchor, activity_id, anchor_height)` per
-    /// built-but-unconfirmed spend. Empty when `id` has no anchored reservations (the common
-    /// case, which lets the sync reconcile skip its network round-trip).
-    /// The reconcile checks each anchor against Platform's recorded set
-    /// and releases the reservation via [`Self::clear_pending`] when the
-    /// anchor is pruned — the spend can then never execute.
+    /// Pending reservations for `id` that carry a recorded anchor — `(nullifier, anchor,
+    /// activity_id, anchor_height)` per built-but-unconfirmed spend. Empty when `id` has no
+    /// anchored reservations (the common case, which lets the sync reconcile skip its network
+    /// round-trip). The reconcile checks each anchor against Platform's recorded set and releases
+    /// the reservation via [`Self::clear_pending`] when the anchor is pruned — the spend can then
+    /// never execute.
     fn stale_pending_spends(&self, id: SubwalletId) -> Result<Vec<StalePendingSpend>, Self::Error>;
 
-    /// Persist the re-drivable record of a spend, saved before its first
-    /// dispatch. Keyed by `redrive.activity_id`;
-    /// re-arming the same id overwrites. Unlike the bare `mark_pending`
-    /// reservations, redrive records survive a restart where the backend
-    /// persists them (the file store does): on reopen both the record
-    /// and its note reservations are rehydrated, so the re-drive — and
-    /// the linked activity row's eventual Confirmed/Failed flip —
-    /// continue across relaunches.
+    /// Persist the re-drivable record of a spend, saved before its first dispatch. Keyed by
+    /// `redrive.activity_id`; re-arming the same id overwrites. Unlike the bare `mark_pending`
+    /// reservations, redrive records survive a restart where the backend persists them (the file
+    /// store does): on reopen both the record and its note reservations are rehydrated, so the
+    /// re-drive — and the linked activity row's eventual Confirmed/Failed flip — continue across
+    /// relaunches.
     fn arm_redrive(&mut self, id: SubwalletId, redrive: PendingRedrive) -> Result<(), Self::Error>;
 
-    /// [`Self::arm_redrive`] for a spend paying for the DashPay private
-    /// contact request `payment`, which is kept with the record and dropped
-    /// with it, and the private payment journal's record of each entry the
-    /// spend appends (`entries`, each with the hash of the whole entry),
-    /// which outlives it ([`PrivatePaymentRecord`]), with the sender's private
-    /// store read position when it paid (`store_position`). All of it is saved
-    /// in one write that is durable once this returns, across a crash or power
-    /// loss too: the spend is broadcast only after it. A store that cannot
-    /// keep all of it durably fails, and the payment is refused.
-    /// `anchor_height` is the proved height of the recorded-anchor set the
-    /// spend's anchor was chosen from ([`PrivatePaymentRecord::anchor_height`]).
+    /// [`Self::arm_redrive`] for a spend paying for the DashPay private contact request `payment`,
+    /// which is kept with the record and dropped with it, and the private payment journal's record
+    /// of each entry the spend appends (`entries`, each with the hash of the whole entry), which
+    /// outlives it ([`PrivatePaymentRecord`]), with the sender's private store read position when
+    /// it paid (`store_position`). All of it is saved in one write that is durable once this
+    /// returns, across a crash or power loss too: the spend is broadcast only after it. A store
+    /// that cannot keep all of it durably fails, and the payment is refused. `anchor_height` is the
+    /// proved height of the recorded-anchor set the spend's anchor was chosen from
+    /// ([`PrivatePaymentRecord::anchor_height`]).
     fn arm_private_contact_payment(
         &mut self,
         id: SubwalletId,
@@ -529,10 +501,9 @@ pub trait ShieldedStore: Send + Sync + 'static {
     ) -> Result<Vec<(PendingRedrive, PrivateContactPayment)>, Self::Error>;
 
     /// Whether `wallet_id`'s private payment journal is open
-    /// ([`Self::open_private_payment_journal`]): then it is authoritative for
-    /// the wallet's private payments, so one marked unresolved with no record
-    /// in it has resolved or was never broadcast. A journal not open yet, as
-    /// in a store that was deleted or replaced, cannot tell.
+    /// ([`Self::open_private_payment_journal`]): then it is authoritative for the wallet's private
+    /// payments, so one marked unresolved with no record in it has resolved or was never broadcast.
+    /// A journal not open yet, as in a store that was deleted or replaced, cannot tell.
     fn private_payment_journal_open(&self, wallet_id: WalletId) -> Result<bool, Self::Error>;
 
     /// Open `wallet_id`'s private payment journal, durably: called once a
@@ -540,9 +511,8 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// the wallet can pay. Saving a journal record opens it too.
     fn open_private_payment_journal(&mut self, wallet_id: WalletId) -> Result<(), Self::Error>;
 
-    /// Every journal record of `wallet_id`'s private payments. Fails when one
-    /// of the wallet's records, or one whose wallet does not read, does not
-    /// read back.
+    /// Every journal record of `wallet_id`'s private payments. Fails when one of the wallet's
+    /// records, or one whose wallet does not read, does not read back.
     fn private_payment_journal(
         &self,
         wallet_id: WalletId,
@@ -556,25 +526,22 @@ pub trait ShieldedStore: Send + Sync + 'static {
         records: &[PrivatePaymentRecord],
     ) -> Result<(), Self::Error>;
 
-    /// Remove `wallet_id`'s journal record of the entry `commitment`, once
-    /// its payment provably resolved: the entry was read back, or the payment
-    /// is proven expired (its anchor pruned and its entry absent from the
-    /// store). Returns whether there was one. Only this call and
-    /// [`Self::retire_undelivered_spend`] remove a journal record: not a note
-    /// release, a redrive's removal or a purge.
+    /// Remove `wallet_id`'s journal record of the entry `commitment`, once its payment provably
+    /// resolved: the entry was read back, or the payment is proven expired (its anchor pruned and
+    /// its entry absent from the store). Returns whether there was one. Only this call and
+    /// [`Self::retire_undelivered_spend`] remove a journal record: not a note release, a redrive's
+    /// removal or a purge.
     fn discharge_private_payment(
         &mut self,
         wallet_id: WalletId,
         commitment: &[u8; 32],
     ) -> Result<bool, Self::Error>;
 
-    /// Retire the saved record of `id`'s spend `activity_id`, whose
-    /// transition never left the wallet, together with the journal records of
-    /// `commitments` in `id`'s wallet, the entries it would have appended. One
-    /// durable write removes them all (the file store commits it on its
-    /// recovery connection, at `synchronous=FULL`), so no restart finds the
-    /// journal discharged while the signed transition is still saved, or the
-    /// other way round.
+    /// Retire the saved record of `id`'s spend `activity_id`, whose transition never left the
+    /// wallet, together with the journal records of `commitments` in `id`'s wallet, the entries it
+    /// would have appended. One durable write removes them all (the file store commits it on its
+    /// recovery connection, at `synchronous=FULL`), so no restart finds the journal discharged
+    /// while the signed transition is still saved, or the other way round.
     fn retire_undelivered_spend(
         &mut self,
         id: SubwalletId,
@@ -593,21 +560,18 @@ pub trait ShieldedStore: Send + Sync + 'static {
         wallet_id: WalletId,
     ) -> Result<Vec<(SubwalletId, PendingRedrive)>, Self::Error>;
 
-    /// Increment the attempt counter on `id`'s redrive keyed by
-    /// `activity_id`, returning the new count (`0` when no such record
-    /// exists).
+    /// Increment the attempt counter on `id`'s redrive keyed by `activity_id`, returning the new
+    /// count (`0` when no such record exists).
     fn bump_redrive_attempts(
         &mut self,
         id: SubwalletId,
         activity_id: &[u8; 32],
     ) -> Result<u32, Self::Error>;
 
-    /// Drop the redrive record keyed by `activity_id` — the spend
-    /// resolved (landed, definitively rejected, or released by the
-    /// anchor-prune backstop). Implementations also drop the record
-    /// implicitly when [`Self::mark_spent`] or [`Self::clear_pending`]
-    /// resolves one of its nullifiers, since a transition lands or dies
-    /// atomically for all of its nullifiers.
+    /// Drop the redrive record keyed by `activity_id` — the spend resolved (landed, definitively
+    /// rejected, or released by the anchor-prune backstop). Implementations also drop the record
+    /// implicitly when [`Self::mark_spent`] or [`Self::clear_pending`] resolves one of its
+    /// nullifiers, since a transition lands or dies atomically for all of its nullifiers.
     fn clear_redrive(&mut self, id: SubwalletId, activity_id: &[u8; 32])
         -> Result<(), Self::Error>;
 
@@ -623,19 +587,17 @@ pub trait ShieldedStore: Send + Sync + 'static {
     fn get_outgoing_notes(&self, id: SubwalletId)
         -> Result<Vec<ShieldedOutgoingNote>, Self::Error>;
 
-    /// Upsert a derived [`ShieldedActivityEntry`] for `id`, keyed by
-    /// `entry.id` (the sha256 of the visible output cmxs — see
-    /// [`crate::wallet::shielded::activity`]).
+    /// Upsert a derived [`ShieldedActivityEntry`] for `id`, keyed by `entry.id` (the sha256 of the
+    /// visible output cmxs — see [`crate::wallet::shielded::activity`]).
     fn save_activity(
         &mut self,
         id: SubwalletId,
         entry: &super::activity::ShieldedActivityEntry,
     ) -> Result<(), Self::Error>;
 
-    /// Return a page of derived activity for `id`, sorted for display
-    /// (pendings first, then by `block_height` desc, tiebreak by
-    /// `created_at_ms` then `id`), sliced by `[offset, offset+limit)`.
-    /// `limit == 0` returns an empty page.
+    /// Return a page of derived activity for `id`, sorted for display (pendings first, then by
+    /// `block_height` desc, tiebreak by `created_at_ms` then `id`), sliced by `[offset,
+    /// offset+limit)`. `limit == 0` returns an empty page.
     fn get_activity(
         &self,
         id: SubwalletId,
@@ -664,17 +626,14 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// Return the current tree root (Sinsemilla anchor, 32 bytes).
     fn tree_anchor(&self) -> Result<[u8; 32], Self::Error>;
 
-    /// Generate a Merkle authentication path for `position` as of the
-    /// checkpoint at `depth` (0 = current tree state, 1 = the previous
-    /// checkpoint, and so on). Returns `Ok(None)` when no witness is
-    /// available at that depth — the position is unmarked/pruned, the
-    /// requested checkpoint depth doesn't exist, or the position was
-    /// appended after that checkpoint.
+    /// Generate a Merkle authentication path for `position` as of the checkpoint at `depth` (0 =
+    /// current tree state, 1 = the previous checkpoint, and so on). Returns `Ok(None)` when no
+    /// witness is available at that depth — the position is unmarked/pruned, the requested
+    /// checkpoint depth doesn't exist, or the position was appended after that checkpoint.
     ///
-    /// Building a spend against an older-but-recorded checkpoint is how the
-    /// wallet keeps its anchor consistent with a root Platform actually
-    /// recorded: Platform records one anchor per block while an index-chunk
-    /// sync routinely leaves the tree mid-block, so the depth-0 root is often
+    /// Building a spend against an older-but-recorded checkpoint is how the wallet keeps its anchor
+    /// consistent with a root Platform actually recorded: Platform records one anchor per block
+    /// while an index-chunk sync routinely leaves the tree mid-block, so the depth-0 root is often
     /// one Platform never recorded.
     fn witness_at_depth(
         &self,
@@ -682,9 +641,8 @@ pub trait ShieldedStore: Send + Sync + 'static {
         depth: usize,
     ) -> Result<Option<grovedb_commitment_tree::MerklePath>, Self::Error>;
 
-    /// Generate a Merkle authentication path for `position` against the
-    /// current tree state. Returns `Ok(None)` if no witness is available
-    /// (position not marked, or pruned).
+    /// Generate a Merkle authentication path for `position` against the current tree state. Returns
+    /// `Ok(None)` if no witness is available (position not marked, or pruned).
     fn witness(
         &self,
         position: u64,
@@ -695,42 +653,35 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// Number of leaves currently in the shared commitment tree
     /// (= highest appended position + 1, or 0 when empty).
     ///
-    /// This is the append watermark for the tree itself, distinct
-    /// from any per-subwallet `last_synced_note_index`. The sync
-    /// path gates [`Self::append_commitment`] on this value — never
-    /// on a per-subwallet watermark — so a re-fetch from a chunk
-    /// boundary (forced when a lagging subwallet rewinds the fetch
-    /// start) re-appends nothing already in the tree. Double-append
-    /// corrupts the shardtree's internal nodes and makes per-position
-    /// witnesses resolve against inconsistent roots ("Anchor not
-    /// found in the recorded anchors tree" at spend time).
+    /// This is the append watermark for the tree itself, distinct from any per-subwallet
+    /// `last_synced_note_index`. The sync path gates [`Self::append_commitment`] on this value —
+    /// never on a per-subwallet watermark — so a re-fetch from a chunk boundary (forced when a
+    /// lagging subwallet rewinds the fetch start) re-appends nothing already in the tree.
+    /// Double-append corrupts the shardtree's internal nodes and makes per-position witnesses
+    /// resolve against inconsistent roots ("Anchor not found in the recorded anchors tree" at spend
+    /// time).
     fn tree_size(&self) -> Result<u64, Self::Error>;
 
-    /// Sync watermark for `id`: the count of note positions already
-    /// scanned, i.e. the next global commitment-tree index to scan.
-    /// `0` means nothing scanned yet; `N` means positions `0..N` are
-    /// done. Exclusive upper bound — *not* the last index scanned
-    /// (scanning through position `N-1` sets this to `N`).
+    /// Sync watermark for `id`: the count of note positions already scanned, i.e. the next global
+    /// commitment-tree index to scan. `0` means nothing scanned yet; `N` means positions `0..N` are
+    /// done. Exclusive upper bound — *not* the last index scanned (scanning through position `N-1`
+    /// sets this to `N`).
     fn last_synced_note_index(&self, id: SubwalletId) -> Result<u64, Self::Error>;
 
-    /// Persist the sync watermark (next index to scan) for `id`. Only a
-    /// pass that reached the tip calls this: the setter also records the
-    /// scan coverage and the `ScannedThisSession` balance source behind
-    /// [`local_account_balance`](Self::local_account_balance).
+    /// Persist the sync watermark (next index to scan) for `id`. Only a pass that reached the tip
+    /// calls this: the setter also records the scan coverage and the `ScannedThisSession` balance
+    /// source behind [`local_account_balance`](Self::local_account_balance).
     fn set_last_synced_note_index(
         &mut self,
         id: SubwalletId,
         index: u64,
     ) -> Result<(), Self::Error>;
 
-    /// Drop ALL in-memory per-subwallet state (decrypted notes,
-    /// spent marks, `last_synced_note_index`, nullifier
-    /// checkpoints, pending reservations) for every subwallet
-    /// belonging to `wallet_id`. The shared commitment tree is
-    /// left untouched — it's a chain-wide structure, not
-    /// per-wallet. Used when a wallet is removed or its shielded
-    /// binding is cleared so a later re-bind resyncs from index 0
-    /// rather than resuming behind the stale watermark.
+    /// Drop ALL in-memory per-subwallet state (decrypted notes, spent marks,
+    /// `last_synced_note_index`, nullifier checkpoints, pending reservations) for every subwallet
+    /// belonging to `wallet_id`. The shared commitment tree is left untouched — it's a chain-wide
+    /// structure, not per-wallet. Used when a wallet is removed or its shielded binding is cleared
+    /// so a later re-bind resyncs from index 0 rather than resuming behind the stale watermark.
     fn purge_wallet(&mut self, wallet_id: WalletId) -> Result<(), Self::Error>;
 
     /// Drop the account-scoped state and nullifier-backed redrives for exactly
@@ -739,9 +690,8 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// survive until authenticated resolution or an explicit wallet purge.
     fn purge_subwallet(&mut self, id: SubwalletId) -> Result<(), Self::Error>;
 
-    /// Drop ALL in-memory per-subwallet state for every subwallet
-    /// of every wallet. The shared commitment tree is left
-    /// untouched. Used by `NetworkShieldedCoordinator::clear()`.
+    /// Drop ALL in-memory per-subwallet state for every subwallet of every wallet. The shared
+    /// commitment tree is left untouched. Used by `NetworkShieldedCoordinator::clear()`.
     fn purge_all_subwallets(&mut self) -> Result<(), Self::Error>;
 
     /// Empty the shared commitment tree back to zero leaves.
@@ -757,19 +707,17 @@ pub(super) struct PendingSpend {
     /// The linked activity-log entry id, so a released reservation can
     /// flip its "Pending" row to "Failed" instead of stranding it.
     pub activity_id: Option<[u8; 32]>,
-    /// The spend attempt that reserved the note
-    /// ([`ShieldedStore::mark_pending_by`]), whose release clears it only
-    /// while it still holds it.
+    /// The spend attempt that reserved the note ([`ShieldedStore::mark_pending_by`]), whose release
+    /// clears it only while it still holds it.
     pub reservation: Option<u64>,
     /// A proved height at which `anchor` was in Platform's recorded set
     /// ([`PendingRedrive::anchor_height`]), when known.
     pub anchor_height: Option<u64>,
 }
 
-/// Per-subwallet note + sync state used by both the in-memory and
-/// file-backed stores. Kept in this module so both share the
-/// exact same shape and the persister callback can serialize it
-/// without re-defining the structure on the host side.
+/// Per-subwallet note + sync state used by both the in-memory and file-backed stores. Kept in this
+/// module so both share the exact same shape and the persister callback can serialize it without
+/// re-defining the structure on the host side.
 #[derive(Debug, Default, Clone)]
 pub(super) struct SubwalletState {
     /// All known notes (spent + unspent), in insertion order.
@@ -782,22 +730,18 @@ pub(super) struct SubwalletState {
     /// Session-only provenance; durable watermarks are still ordinary u64 rows.
     pub last_scanned_index: Option<u64>,
     pub balance_source: ShieldedBalanceSource,
-    /// Nullifiers of notes currently being spent in an in-flight
-    /// transition, mapped to the [`PendingSpend`] bookkeeping the
-    /// sync reconcile needs. Excluded from `unspent_notes()` so
-    /// concurrent callers can't double-select. Held in memory; a
-    /// reservation whose spend has saved no record yet dies with the
-    /// process, but a reservation belonging to an armed
-    /// [`PendingRedrive`], which a spend saves before its first
-    /// dispatch, is rehydrated on file-store open (the redrive row
-    /// carries its nullifiers), so a spend that may have been broadcast
-    /// keeps its notes reserved across restarts.
+    /// Nullifiers of notes currently being spent in an in-flight transition, mapped to the
+    /// [`PendingSpend`] bookkeeping the sync reconcile needs. Excluded from `unspent_notes()` so
+    /// concurrent callers can't double-select. Held in memory; a reservation whose spend has saved
+    /// no record yet dies with the process, but a reservation belonging to an armed
+    /// [`PendingRedrive`], which a spend saves before its first dispatch, is rehydrated on
+    /// file-store open (the redrive row carries its nullifiers), so a spend that may have been
+    /// broadcast keeps its notes reserved across restarts.
     pub pending_nullifiers: BTreeMap<[u8; 32], PendingSpend>,
-    /// Armed re-drivable unconfirmed spends, keyed by activity id.
-    /// See [`PendingRedrive`]. Kept consistent with
-    /// `pending_nullifiers`: resolving any of a redrive's nullifiers
-    /// (mark_spent / clear_pending) drops the whole record — a
-    /// transition lands or dies atomically for all its nullifiers.
+    /// Armed re-drivable unconfirmed spends, keyed by activity id. See [`PendingRedrive`]. Kept
+    /// consistent with `pending_nullifiers`: resolving any of a redrive's nullifiers (mark_spent /
+    /// clear_pending) drops the whole record — a transition lands or dies atomically for all its
+    /// nullifiers.
     pub redrives: BTreeMap<[u8; 32], PendingRedrive>,
     /// Notes this subwallet SENT, recovered via OVK during the scan.
     /// Append-only send history in recording order.
@@ -997,9 +941,8 @@ impl SubwalletState {
         self.redrives.remove(activity_id);
     }
 
-    /// Record an outgoing (sent) note. Idempotent by `cmx`: returns
-    /// `true` if newly recorded, `false` if a note with that `cmx`
-    /// was already present.
+    /// Record an outgoing (sent) note. Idempotent by `cmx`: returns `true` if newly recorded,
+    /// `false` if a note with that `cmx` was already present.
     pub(super) fn record_outgoing_note(&mut self, note: &ShieldedOutgoingNote) -> bool {
         if !self.outgoing_cmx_index.insert(note.cmx) {
             return false;

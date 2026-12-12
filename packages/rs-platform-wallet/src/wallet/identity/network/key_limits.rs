@@ -21,9 +21,8 @@ use super::*;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::state::managed_identity::with_raised_limits;
 
-/// What a key limits update of one key would do, worked out from the identity as the wallet
-/// holds it and before anything is signed: see
-/// [`IdentityWallet::preview_identity_key_limits_update`].
+/// What a key limits update of one key would do, worked out from the identity as the wallet holds
+/// it and before anything is signed: see [`IdentityWallet::preview_identity_key_limits_update`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdentityKeyLimitsUpdatePreview {
     /// The identity whose key the update raises.

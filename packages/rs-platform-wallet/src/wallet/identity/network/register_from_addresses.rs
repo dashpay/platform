@@ -20,26 +20,21 @@ use super::*;
 impl IdentityWallet {
     /// Register a new identity funded by Platform-address balances.
     ///
-    /// Address-funded identity creation uses the
-    /// `IdentityCreateFromAddressesTransition` on the SDK side
-    /// (`put_with_address_funding`). Unlike the asset-lock path, no
-    /// Core-chain transaction is built — the inputs are existing
-    /// credits already committed to Platform under the caller's
+    /// Address-funded identity creation uses the `IdentityCreateFromAddressesTransition` on the SDK
+    /// side (`put_with_address_funding`). Unlike the asset-lock path, no Core-chain transaction is
+    /// built — the inputs are existing credits already committed to Platform under the caller's
     /// `PlatformPayment` (DIP-17) addresses.
     ///
-    /// This method is a thin wrapper over `put_with_address_funding`
-    /// plus `IdentityManager::add_identity`. The caller is
-    /// responsible for constructing the placeholder `Identity` (its
-    /// DIP-9 auth pubkeys) and both signers; the wallet struct
-    /// carries no key material.
+    /// This method is a thin wrapper over `put_with_address_funding` plus
+    /// `IdentityManager::add_identity`. The caller is responsible for constructing the placeholder
+    /// `Identity` (its DIP-9 auth pubkeys) and both signers; the wallet struct carries no key
+    /// material.
     ///
-    /// Returns the registered identity alongside the proof-attested
-    /// post-spend `AddressInfos` for the funding addresses. Prefer the
-    /// composite [`PlatformWallet::register_from_addresses`], which feeds
-    /// the returned `AddressInfos` through
-    /// [`PlatformAddressWallet::reconcile_address_infos`] so the spent
-    /// balances and advanced nonces are reflected locally without waiting
-    /// for the next BLAST sync round.
+    /// Returns the registered identity alongside the proof-attested post-spend `AddressInfos` for
+    /// the funding addresses. Prefer the composite [`PlatformWallet::register_from_addresses`],
+    /// which feeds the returned `AddressInfos` through
+    /// [`PlatformAddressWallet::reconcile_address_infos`] so the spent balances and advanced nonces
+    /// are reflected locally without waiting for the next BLAST sync round.
     ///
     /// [`PlatformWallet::register_from_addresses`]:
     /// crate::wallet::PlatformWallet::register_from_addresses

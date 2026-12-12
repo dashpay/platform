@@ -527,10 +527,7 @@ async fn should_read_the_entries_a_wallet_s_identity_received_and_sent() {
             Value::Text("hello Dave".to_string())
         )]))
     );
-    let refused = read.entries[2]
-        .properties
-        .as_ref()
-        .expect_err("a text shorter than the schema's minimum");
+    let refused = read.entries[2].properties.as_ref().unwrap_err();
     assert!(refused.contains("text"), "{refused}");
 }
 
@@ -700,10 +697,7 @@ async fn should_read_a_payload_written_under_a_newer_version_of_the_type() {
         properties.get("mood"),
         Some(&Value::Text("happy".to_string()))
     );
-    let refused = read.entries[1]
-        .properties
-        .as_ref()
-        .expect_err("a text shorter than the schema's minimum");
+    let refused = read.entries[1].properties.as_ref().unwrap_err();
     assert!(refused.contains("text"), "{refused}");
 }
 
@@ -736,7 +730,7 @@ async fn should_fetch_the_contract_on_every_read_whatever_opens() {
             usize::MAX,
         )
         .await
-        .expect_err("the contract fetch has no answer");
+        .unwrap_err();
 
     let (_manager, answered) = wallet(ALICE_PHRASE, &alice).await;
     serve_page(&answered, 0, vec![not_for_alice], 1).await;
@@ -933,7 +927,7 @@ async fn should_read_only_for_the_identities_of_the_wallet_read() {
         let info = wm.info_mut(&wallet.wallet_id());
         info.identity_manager
             .add_identity(bob.clone(), 0, [0xBB; 32], &iw.persister)
-            .expect("Bob's identity under another wallet id");
+            .unwrap();
     }
     serve_page(
         &wallet,
@@ -988,10 +982,7 @@ async fn should_decode_with_the_contract_the_provider_holds_after_the_refresh() 
 
     let read = read_from(&wallet, None, usize::MAX).await;
 
-    let properties = read.entries[0]
-        .properties
-        .as_ref()
-        .expect("read under the contract the provider holds");
+    let properties = read.entries[0].properties.as_ref().unwrap();
     assert_eq!(properties.get("tag"), Some(&Value::Text("new".to_string())));
 }
 
@@ -1231,6 +1222,6 @@ fn should_scan_with_an_identity_s_decryption_and_encryption_keys() {
     let mut invalid_index = PrivateDocumentKeyPaths::default();
     invalid_index
         .add_identity(Network::Testnet, 0x8000_0000, &alice)
-        .expect_err("an identity index with no hardened slot");
+        .unwrap_err();
     assert_eq!(invalid_index, PrivateDocumentKeyPaths::default());
 }

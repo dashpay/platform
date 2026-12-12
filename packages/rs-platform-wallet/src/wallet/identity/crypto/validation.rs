@@ -27,10 +27,9 @@ pub struct ContactRequestValidation {
     /// non-permanent skip (log + retry next sweep); a key-TYPE / missing-key /
     /// disabled-key failure stays permanent.
     pub purpose_mismatch: bool,
-    /// `true` when at least one *non-purpose* hard error was recorded (missing
-    /// key, wrong key type, disabled key). Distinguishes "purpose mismatch is
-    /// the sole cause" (downgradable to a skip) from "purpose mismatch plus a
-    /// genuinely permanent fault" (must stay permanent). See
+    /// `true` when at least one *non-purpose* hard error was recorded (missing key, wrong key type,
+    /// disabled key). Distinguishes "purpose mismatch is the sole cause" (downgradable to a skip)
+    /// from "purpose mismatch plus a genuinely permanent fault" (must stay permanent). See
     /// [`is_purpose_only`](Self::is_purpose_only).
     pub hard_error: bool,
 }
@@ -53,9 +52,8 @@ impl ContactRequestValidation {
         Self::default()
     }
 
-    /// Add a hard (non-purpose) error: sets `is_valid = false` AND flags
-    /// `hard_error` so a co-occurring purpose mismatch can't downgrade this
-    /// genuinely-permanent fault to a skip.
+    /// Add a hard (non-purpose) error: sets `is_valid = false` AND flags `hard_error` so a
+    /// co-occurring purpose mismatch can't downgrade this genuinely-permanent fault to a skip.
     pub fn add_error(&mut self, error: String) {
         self.errors.push(error);
         self.is_valid = false;
@@ -69,10 +67,9 @@ impl ContactRequestValidation {
         self.is_valid = false;
     }
 
-    /// Add a key-PURPOSE error: sets `is_valid = false` AND flags
-    /// `purpose_mismatch` so callers can downgrade a *purpose-only* failure
-    /// to a non-permanent skip rather than a permanent broken-channel mark.
-    /// Does NOT set `hard_error`.
+    /// Add a key-PURPOSE error: sets `is_valid = false` AND flags `purpose_mismatch` so callers can
+    /// downgrade a *purpose-only* failure to a non-permanent skip rather than a permanent
+    /// broken-channel mark. Does NOT set `hard_error`.
     pub fn add_purpose_error(&mut self, error: String) {
         self.errors.push(error);
         self.is_valid = false;
@@ -84,10 +81,9 @@ impl ContactRequestValidation {
         self.warnings.push(warning);
     }
 
-    /// Whether the *sole* cause of invalidity is a key-purpose mismatch —
-    /// the only case that may be downgraded to a non-permanent skip.
-    /// A purpose mismatch that co-occurs with a hard error (disabled /
-    /// wrong-type key) is NOT purpose-only and must stay permanent.
+    /// Whether the *sole* cause of invalidity is a key-purpose mismatch — the only case that may be
+    /// downgraded to a non-permanent skip. A purpose mismatch that co-occurs with a hard error
+    /// (disabled / wrong-type key) is NOT purpose-only and must stay permanent.
     pub fn is_purpose_only(&self) -> bool {
         self.purpose_mismatch && !self.hard_error
     }
@@ -116,13 +112,11 @@ impl ContactRequestValidation {
 
 /// Validate a contact request against the verified on-chain envelope.
 ///
-/// Consensus enforces neither purpose nor boundedness on `senderKeyIndex` /
-/// `recipientKeyIndex`, and a `contactRequest` document is immutable — so this
-/// validator is *liberal on receive* by necessity. Rejecting a document is not
-/// a retry, it is a permanent sentence on a contact relationship the user
-/// cannot renegotiate. What it keeps strict is what actually carries weight:
-/// the ECDSA key-*type* gate (ECDH needs the full secp256k1 key) and the
-/// disabled-key check.
+/// Consensus enforces neither purpose nor boundedness on `senderKeyIndex` / `recipientKeyIndex`,
+/// and a `contactRequest` document is immutable — so this validator is *liberal on receive* by
+/// necessity. Rejecting a document is not a retry, it is a permanent sentence on a contact
+/// relationship the user cannot renegotiate. What it keeps strict is what actually carries weight:
+/// the ECDSA key-*type* gate (ECDH needs the full secp256k1 key) and the disabled-key check.
 ///
 /// Three live cohorts are known:
 /// - **Newest** — bound `ENCRYPTION(sender)` / `DECRYPTION(recipient)`, our
@@ -289,10 +283,9 @@ pub(crate) fn validate_recipient_key(
     validation
 }
 
-/// Decide whether a derived compressed secp256k1 public key binds to the
-/// caller's known on-chain key data — the sign-time / verify-time
-/// public-key-binding policy, shared by every ECDSA key path so it cannot
-/// drift from the discovery-time ownership decision.
+/// Decide whether a derived compressed secp256k1 public key binds to the caller's known on-chain
+/// key data — the sign-time / verify-time public-key-binding policy, shared by every ECDSA key path
+/// so it cannot drift from the discovery-time ownership decision.
 ///
 /// `derived_pubkey` is the 33-byte compressed pubkey re-derived at a
 /// breadcrumb path (`ExtendedPubKey::from_priv(..).public_key.serialize()`).
@@ -305,16 +298,14 @@ pub(crate) fn validate_recipient_key(
 ///   the expected bytes.
 /// - **any other length** → fails closed (`false`), never binds.
 ///
-/// This is byte-for-byte the same decision
-/// `IdentityPublicKey::validate_private_key_bytes` makes from the secret
-/// scalar: for `ECDSA_SECP256K1` it compares `data` to the compressed pubkey,
-/// and for `ECDSA_HASH160` it compares `data` to `ripemd160_sha256` of that
-/// same compressed pubkey (`identity_public_key/v0/methods/mod.rs`). Length is
-/// the wire discriminator here because the caller (the FFI resolver-signing
-/// binding, `sign_with_mnemonic_resolver.rs`) holds raw expected bytes rather
-/// than a typed `IdentityPublicKey`; the 33/20 split is exactly the ECDSA
-/// arms' two representations, so the policies stay aligned. The
-/// `pubkey_reproduces` / `validate_private_key_bytes` equivalence is pinned in
+/// This is byte-for-byte the same decision `IdentityPublicKey::validate_private_key_bytes` makes
+/// from the secret scalar: for `ECDSA_SECP256K1` it compares `data` to the compressed pubkey, and
+/// for `ECDSA_HASH160` it compares `data` to `ripemd160_sha256` of that same compressed pubkey
+/// (`identity_public_key/v0/methods/mod.rs`). Length is the wire discriminator here because the
+/// caller (the FFI resolver-signing binding, `sign_with_mnemonic_resolver.rs`) holds raw expected
+/// bytes rather than a typed `IdentityPublicKey`; the 33/20 split is exactly the ECDSA arms' two
+/// representations, so the policies stay aligned. The `pubkey_reproduces` /
+/// `validate_private_key_bytes` equivalence is pinned in
 /// `discovery.rs::pubkey_verify_matches_scalar_verify_for_every_key`.
 pub fn pubkey_binds_expected_key_data(derived_pubkey: &[u8; 33], expected_key_data: &[u8]) -> bool {
     use dpp::util::hash::ripemd160_sha256;

@@ -13,76 +13,19 @@ use crate::events::{PlatformEventHandler, WalletEvent};
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
-/// Releases a wallet generation's in-broadcast fences as the wallet observes
-/// the fenced outpoints spent.
+/// Release a generation's broadcast fences when the wallet observes the inputs spent.
 ///
-/// # Why the fence needs this at all
+/// Dispatch is not observation: a DAPI send may reach the network long before the local wallet sees
+/// it. Height advances during catch-up are not evidence either. A mempool detection or a newly
+/// inserted block record retires the fence whether the spender was our transaction or a competitor.
+/// InstantLock and ChainLock promotions carry no new spend.
 ///
-/// A dispatch that returns anything but a definitive pre-send rejection leaves
-/// its inputs fenced, because the broadcaster's return says "this may be on the
-/// network", not "this wallet has seen the spend" — and on the
-/// `DapiBroadcaster` path the two are far apart, since `sdk.execute` injects
-/// nothing into local wallet state. Something has to end that fence, and
-/// elapsed `last_processed_height` cannot be it: catch-up advances the chain
-/// clock over blocks mined *before* the transaction was submitted, so an
-/// ordinary historical sync would retire a fence without a shred of evidence
-/// about the transaction it was protecting.
+/// # Lock order
 ///
-/// So the fence ends on the observation instead, and this handler is where the
-/// observation arrives.
-///
-/// # Which events, and why these are the right ones
-///
-/// The two variants that carry spend-bearing transaction records, which are
-/// exactly the two [`build_core_changeset`](crate::changeset::core_bridge)
-/// derives [`CoreChangeSet::spent_utxos`](crate::changeset::CoreChangeSet)
-/// from:
-///
-/// * [`WalletEvent::TransactionDetected`] — first sighting, typically the
-///   mempool relay of the transaction this very wallet just dispatched. On the
-///   DAPI path this is the moment the wallet learns its own send exists.
-/// * [`WalletEvent::BlockProcessed`] — the `inserted` records, i.e. spends
-///   arriving in a block (including the dispatch's own transaction confirming
-///   without ever having been seen in the mempool).
-///
-/// `TransactionInstantLocked` and `ChainLockProcessed` are deliberately not
-/// handled: they promote the finality of a record the wallet already has, and
-/// the spend was already observed when that record first arrived. Handling them
-/// would re-derive the same outpoints for no change.
-///
-/// Both spend shapes release, and the fence does not care which it saw — the
-/// dispatch's own transaction, or a competing transaction spending the same
-/// outpoint. After either one the outpoint is out of this wallet's selectable
-/// set, so there is no re-selection left to race. See
-/// [`WalletGeneration::observe_spent`](super::WalletGeneration::observe_spent).
-///
-/// # Lock discipline
-///
-/// Mirrors [`BalanceUpdateHandler`](super::BalanceUpdateHandler), for the same
-/// reason: `on_wallet_event` is synchronous and runs inside SPV's block
-/// processing, which holds the wallet-manager WRITE lock for the whole batch.
-/// Resolving the generation through *that* lock would deadlock or silently drop
-/// every event during initial sync, so this handler uses the manager's
-/// published `wallets` map instead. That map is an [`ArcSwap`], so the lookup
-/// is wait-free and INFALLIBLE: a manager lifecycle write (wallet insert /
-/// remove / load) publishes a new map without ever making a reader fail or
-/// block. Releasing the fence then takes only the generation's `in_broadcast`
-/// `std::sync::Mutex` for a few hash operations and never awaits.
-///
-/// The infallibility is what makes a deferral queue unnecessary here. Over a
-/// `tokio::sync::RwLock` map, a `try_read` losing to a lifecycle writer would
-/// have to queue the observation for the next delivered event — dropping it
-/// is unacceptable, since `TransactionDetected` can be the ONLY spend-bearing
-/// event a dispatch ever produces (InstantLock promotions carry no record
-/// here by design, and an evicted or never-confirmed transaction inserts no
-/// `BlockProcessed` record) and the pending-spend fence has no deadline
-/// behind it, so one lost observation would fence an input for the manager's
-/// lifetime. With a read that cannot fail there is no such window and nothing
-/// to queue: every observation is applied at delivery.
-///
-/// One outcome stays terminal, deliberately: a wallet id that resolves to no
-/// entry in the map is unregistered — a resolution, not contention, with
-/// nothing to retry against.
+/// SPV can invoke this handler while holding the manager write lock. Resolve the generation through
+/// the published event targets, never by reacquiring that lock. A failed try-lock could lose the
+/// only spend event and strand the fence indefinitely. A missing ID is an unregistered wallet, not
+/// contention. Updating the generation's fence set is synchronous.
 pub struct SpendObservationHandler {
     pub(crate) targets: Arc<EventTargets>,
 }

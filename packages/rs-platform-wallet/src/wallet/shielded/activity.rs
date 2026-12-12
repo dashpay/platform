@@ -37,12 +37,10 @@ pub enum ShieldedActivityStatus {
 
 /// The classified kind of a shielded operation.
 ///
-/// Designed to be **upgradeable in place**: a rescan or a later
-/// correlation pass may refine [`ShieldedActivityKind::ShieldedSpend`]
-/// (the unclassified residual) into a specific kind. The persister
-/// upserts by [`ShieldedActivityEntry::id`], so re-emitting the same id
-/// with a sharper `kind` updates the existing row rather than
-/// duplicating it.
+/// Designed to be **upgradeable in place**: a rescan or a later correlation pass may refine
+/// [`ShieldedActivityKind::ShieldedSpend`] (the unclassified residual) into a specific kind. The
+/// persister upserts by [`ShieldedActivityEntry::id`], so re-emitting the same id with a sharper
+/// `kind` updates the existing row rather than duplicating it.
 ///
 /// Kinds are only ever appended. What a build that predates a kind does
 /// with a stored row of that kind depends on how the host stores it:
@@ -72,11 +70,20 @@ pub enum ShieldedActivityKind {
     /// Type 19: shielded pool → Core L1 address.
     Withdrawal,
     /// Type 20: shielded pool → a brand-new Platform identity.
-    IdentityCreate { identity_id: [u8; 32] },
+    IdentityCreate {
+        /// The created identity's id (32 bytes).
+        identity_id: [u8; 32],
+    },
     /// Type 21: a Platform identity's balance → shielded pool.
-    ShieldFromIdentity { identity_id: [u8; 32] },
+    ShieldFromIdentity {
+        /// The funding identity's id (32 bytes).
+        identity_id: [u8; 32],
+    },
     /// Type 22: shielded pool → an existing Platform identity's balance.
-    IdentityTopUp { identity_id: [u8; 32] },
+    IdentityTopUp {
+        /// The credited identity's id (32 bytes).
+        identity_id: [u8; 32],
+    },
     /// Own spend whose outputs are all self-change and which no
     /// correlation arm could refine.
     ShieldedSpend,
@@ -86,10 +93,14 @@ pub enum ShieldedActivityKind {
     /// Type 26: tokens sent from the wallet's notes in a token's shielded
     /// pool to an Orchard address there, the fee paid from the credit pool.
     TokenShieldedTransfer,
-    /// Type 27: tokens moved from the wallet's notes in a token's shielded
-    /// pool into an identity's token balance, the fee paid from the credit
-    /// pool.
-    TokenUnshield { identity_id: Option<[u8; 32]> },
+    /// Type 27: tokens moved from the wallet's notes in a token's shielded pool into an identity's
+    /// token balance, the fee paid from the credit pool.
+    TokenUnshield {
+        /// The credited identity's id (32 bytes); `None` for a row restored
+        /// without it, which is still a token unshield, settled from its
+        /// token notes, with its recipient unknown.
+        identity_id: Option<[u8; 32]>,
+    },
     /// Type 29: an entry appended to a private document type's store, paid
     /// for from the shielded pool.
     PrivateDocumentCreate,
@@ -123,11 +134,10 @@ impl ShieldedActivityKind {
     /// The kind a stored [`Self::tag`] stands for, the inverse of
     /// [`Self::tag`], for a host handing its rows back.
     ///
-    /// `identity_id` is the identity the row names, read only for the kinds
-    /// that carry one. A token unshield (tag 12) takes it only when
-    /// `has_identity` says the row carries one: without it the row is still
-    /// a token unshield, with its recipient unknown, never an unshield to an
-    /// all-zero identity that would read as a real one.
+    /// `identity_id` is the identity the row names, read only for the kinds that carry one. A token
+    /// unshield (tag 12) takes it only when `has_identity` says the row carries one: without it the
+    /// row is still a token unshield, with its recipient unknown, never an unshield to an all-zero
+    /// identity that would read as a real one.
     ///
     /// [`Self::ShieldedSpend`]: a row written by a newer build still loads
     pub fn from_tag(tag: u8, identity_id: [u8; 32], has_identity: bool) -> Self {
@@ -168,9 +178,8 @@ pub struct ShieldedActivityEntry {
     /// Display amount in credits: the operation principal, excluding
     /// self-change outputs and zero-value fillers.
     pub amount: u64,
-    /// Exact fee in credits when derivable (live entries:
-    /// `spent − outputs − change`); `None` when underivable (restored
-    /// `ShieldedSpend`).
+    /// Exact fee in credits when derivable (live entries: `spent − outputs − change`); `None` when
+    /// underivable (restored `ShieldedSpend`).
     pub fee: Option<u64>,
     /// Counterparty bytes, kind-dependent:
     /// - `Sent`: 43-byte raw Orchard address.
@@ -189,18 +198,15 @@ pub struct ShieldedActivityEntry {
     pub block_height: Option<u64>,
     /// Confirmation status.
     pub status: ShieldedActivityStatus,
-    /// `SystemTime` (ms since epoch) at record time for live-recorded
-    /// entries. **`0` = unknown**: scan-derived (restored) entries have
-    /// no wall-clock provenance — the chain data carries no per-note
-    /// block time — so they carry the honest sentinel instead of the
-    /// scan moment (which dated weeks-old restored history "today" and
-    /// differed between devices). Display-only and a sort tiebreak;
-    /// never the primary sort key. Hosts must render `0` as an unknown
-    /// date, never as the epoch.
+    /// `SystemTime` (ms since epoch) at record time for live-recorded entries. **`0` = unknown**:
+    /// scan-derived (restored) entries have no wall-clock provenance — the chain data carries no
+    /// per-note block time — so they carry the honest sentinel instead of the scan moment (which
+    /// dated weeks-old restored history "today" and differed between devices). Display-only and a
+    /// sort tiebreak; never the primary sort key. Hosts must render `0` as an unknown date, never
+    /// as the epoch.
     pub created_at_ms: u64,
-    /// Chain-order key for scan-derived (restored) entries whose date
-    /// and height are unknowable: the smallest commitment-tree position
-    /// among the entry's own received notes.
+    /// Chain-order key for scan-derived (restored) entries whose date and height are unknowable:
+    /// the smallest commitment-tree position among the entry's own received notes.
     #[cfg_attr(feature = "serde", serde(default))]
     pub min_note_position: Option<u64>,
     /// cmxs of the visible outputs that fed [`Self::id`] (own notes +
@@ -214,9 +220,8 @@ pub struct ShieldedActivityEntry {
 impl ShieldedActivityEntry {
     /// Current wall-clock time in milliseconds since the Unix epoch.
     ///
-    /// Display-only (`created_at_ms`); a clock that's briefly behind
-    /// only perturbs the sort tiebreak, never the `block_height`-first
-    /// ordering, so a non-monotonic read is harmless here.
+    /// Display-only (`created_at_ms`); a clock that's briefly behind only perturbs the sort
+    /// tiebreak, never the `block_height`-first ordering, so a non-monotonic read is harmless here.
     pub fn now_ms() -> u64 {
         crate::util::now_ms()
     }
@@ -262,16 +267,13 @@ pub struct ScanDeriveInput {
 pub struct DerivedActivity {
     /// Entries for clusters with no existing row — new history.
     pub new_entries: Vec<ShieldedActivityEntry>,
-    /// `(entry_id, observed_at_height)` sightings for clusters whose id
-    /// already has a row: the cluster was observed on-chain **at or
-    /// before** that height (the discovering batch's proof-anchor
-    /// height — an upper bound, not the inclusion height, which the
-    /// note-fetch proof doesn't carry). The caller upgrades a
-    /// still-`Pending` (or height-less) stored row to `Confirmed` at
-    /// the height — preserving the live entry's richer fields — and
-    /// ignores sightings for rows that are already confirmed. For the
-    /// live flows this band serves, the pass runs near-tip so the bound
-    /// is within a few blocks of inclusion; scan-derived NEW entries
+    /// `(entry_id, observed_at_height)` sightings for clusters whose id already has a row: the
+    /// cluster was observed on-chain **at or before** that height (the discovering batch's
+    /// proof-anchor height — an upper bound, not the inclusion height, which the note-fetch proof
+    /// doesn't carry). The caller upgrades a still-`Pending` (or height-less) stored row to
+    /// `Confirmed` at the height — preserving the live entry's richer fields — and ignores
+    /// sightings for rows that are already confirmed. For the live flows this band serves, the pass
+    /// runs near-tip so the bound is within a few blocks of inclusion; scan-derived NEW entries
     /// never carry it (see [`derive_activity_from_scan_data`]).
     pub confirmations: Vec<([u8; 32], u64)>,
 }
@@ -345,26 +347,21 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
 /// stays `ShieldedSpend`, which a later live entry (or a future
 /// correlation pass) can upgrade in place via the shared id.
 ///
-/// `existing_cmxs` maps every stored entry's visible output cmx to the
-/// id of the entry that owns it (live entries win). Dedupe is by cmx
-/// OVERLAP, not exact-id equality: a cluster whose visible cmxs intersect
-/// any stored entry's cmx set produces no NEW entry (so a live
-/// `IdentityCreate` / `Unshield` / `Withdrawal` is never clobbered by a
-/// coarser scan-derived `Sent` / `ShieldedSpend`), and instead emits a
-/// [`DerivedActivity::confirmations`] observation for EACH overlapped id.
-/// The ambiguous post-broadcast paths leave their live row `Pending` with
-/// the explicit promise that a later scan finding the cluster on-chain
-/// flips it to `Confirmed` at the observed height (the caller performs
-/// that upgrade against the stored row so the live entry's richer fields
-/// survive).
+/// `existing_cmxs` maps every stored entry's visible output cmx to the id of the entry that owns it
+/// (live entries win). Dedupe is by cmx OVERLAP, not exact-id equality: a cluster whose visible
+/// cmxs intersect any stored entry's cmx set produces no NEW entry (so a live `IdentityCreate` /
+/// `Unshield` / `Withdrawal` is never clobbered by a coarser scan-derived `Sent` /
+/// `ShieldedSpend`), and instead emits a [`DerivedActivity::confirmations`] observation for EACH
+/// overlapped id. The ambiguous post-broadcast paths leave their live row `Pending` with the
+/// explicit promise that a later scan finding the cluster on-chain flips it to `Confirmed` at the
+/// observed height (the caller performs that upgrade against the stored row so the live entry's
+/// richer fields survive).
 ///
-/// Overlap subsumes the exact-id case AND handles the same-block merge
-/// hazard: when one cluster merges two live ops (cmx sets A and B) its
-/// computed id `H(A∪B)` matches neither live id, but the overlap catches
-/// both and forgoes synthesizing a spurious aggregate row. The
-/// conservative trade: a same-block mix of an owned-op and an unrelated
-/// receive forgoes the receive's own row (it folds into the confirmation
-/// for the owned op) — acceptable to avoid both clobber and aggregates.
+/// Overlap subsumes the exact-id case AND handles the same-block merge hazard: when one cluster
+/// merges two live ops (cmx sets A and B) its computed id `H(A∪B)` matches neither live id, but the
+/// overlap catches both and forgoes synthesizing a spurious aggregate row. The conservative trade:
+/// a same-block mix of an owned-op and an unrelated receive forgoes the receive's own row (it folds
+/// into the confirmation for the owned op) — acceptable to avoid both clobber and aggregates.
 ///
 /// [`Sent`]: ShieldedActivityKind::Sent
 /// [`Received`]: ShieldedActivityKind::Received

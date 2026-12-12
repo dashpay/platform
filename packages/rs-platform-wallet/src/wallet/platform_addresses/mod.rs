@@ -53,21 +53,17 @@ pub enum InputSelection {
     ExplicitWithNonces(BTreeMap<PlatformAddress, (AddressNonce, Credits)>),
     /// Automatically select inputs from the account.
     ///
-    /// Candidates are ordered balance-descending, filtered to balances
-    /// `≥ min_input_amount`, and addresses that also appear as outputs
-    /// are excluded (DPP rejects same-address input+output). Supported
-    /// fee strategies: `[DeductFromInput(0)]` (fee comes out of the
-    /// lex-smallest input's remaining balance) and `[ReduceOutput(0)]`
-    /// (fee absorbed at chain time from the lex-smallest output);
-    /// other shapes must use [`Self::Explicit`].
+    /// Candidates are ordered balance-descending, filtered to balances `≥ min_input_amount`, and
+    /// addresses that also appear as outputs are excluded (DPP rejects same-address input+output).
+    /// Supported fee strategies: `[DeductFromInput(0)]` (fee comes out of the lex-smallest input's
+    /// remaining balance) and `[ReduceOutput(0)]` (fee absorbed at chain time from the lex-smallest
+    /// output); other shapes must use [`Self::Explicit`].
     ///
     /// # Errors
     ///
     /// Typed variants surface diagnosable failure shapes:
-    /// [`PlatformWalletError::OnlyOutputAddressesFunded`] when every
-    /// funded address is also a destination,
-    /// [`PlatformWalletError::OnlyDustInputs`] when every funded balance
-    /// is below `min_input_amount`, and the generic
-    /// [`PlatformWalletError::AddressOperation`] otherwise.
+    /// [`PlatformWalletError::OnlyOutputAddressesFunded`] when every funded address is also a
+    /// destination, [`PlatformWalletError::OnlyDustInputs`] when every funded balance is below
+    /// `min_input_amount`, and the generic [`PlatformWalletError::AddressOperation`] otherwise.
     Auto,
 }

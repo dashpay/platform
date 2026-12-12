@@ -834,7 +834,7 @@ async fn should_report_a_fresh_shield_lock_to_the_caller() {
             Some(&observer),
         )
         .await
-        .expect_err("a lock the SPV client refuses to send must fail the call");
+        .unwrap_err();
 
     let seen = seen.into_inner().unwrap();
     assert_eq!(seen.len(), 1);
@@ -877,7 +877,7 @@ async fn should_report_a_wallet_drain_lock_to_the_caller() {
             Some(&observer),
         )
         .await
-        .expect_err("a lock the SPV client refuses to send must fail the call");
+        .unwrap_err();
 
     assert_eq!(seen.into_inner().unwrap().len(), 1);
     let snapshot = operation.snapshot();
@@ -1064,7 +1064,7 @@ async fn should_record_the_recipient_with_the_lock_before_dispatch() {
                 Some(&observer),
             )
             .await
-            .expect_err("a lock the SPV client refuses to send must fail the call");
+            .unwrap_err();
         let seen = seen.into_inner().unwrap();
         assert_eq!(seen.len(), 1);
         let stored = persistence
@@ -1073,7 +1073,7 @@ async fn should_record_the_recipient_with_the_lock_before_dispatch() {
             .unwrap()
             .get(&seen[0])
             .cloned()
-            .expect("the built lock's row was committed before the broadcast");
+            .unwrap();
         assert_eq!(
             stored.shielded_recipient,
             Some(recipient.to_raw_bytes()),

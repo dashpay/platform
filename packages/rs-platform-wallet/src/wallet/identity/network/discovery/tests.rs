@@ -400,7 +400,7 @@ async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
             gap_limit: 5,
         })
         .await
-        .expect_err("the resident derive cannot work for a seedless wallet");
+        .unwrap_err();
     assert!(
         !matches!(err, PlatformWalletError::IdentityDiscoveryIncomplete { .. }),
         "precondition: this must be a LOCAL fault, not an unanswered probe: {err:?}"
@@ -411,7 +411,7 @@ async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
     let verdict = info
         .identity_manager
         .identity_scan_state(&wallet_id)
-        .expect("a verdict must have been published on the fault path");
+        .unwrap();
     assert!(!verdict.complete);
     assert_eq!(verdict.failed_indices, vec![0]);
     assert!(info

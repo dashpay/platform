@@ -38,9 +38,8 @@ pub fn derivation_path_for_derived_address(derived: &DerivedAddress) -> Option<D
     Some(path)
 }
 
-/// Display-string variant of
-/// [`derivation_path_for_derived_address`]. Returns `None` for the
-/// same cases.
+/// Display-string variant of [`derivation_path_for_derived_address`]. Returns `None` for the same
+/// cases.
 pub fn derivation_path_string_for_derived_address(derived: &DerivedAddress) -> Option<String> {
     derivation_path_for_derived_address(derived).map(|p| p.to_string())
 }

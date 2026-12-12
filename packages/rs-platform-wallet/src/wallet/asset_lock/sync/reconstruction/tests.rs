@@ -471,7 +471,7 @@ async fn recovered_lock_resumes_from_attached_proof() {
     let (proof, _path) = manager
         .resume_asset_lock(&out_point, Some(Duration::from_secs(1)))
         .await
-        .expect("resume must consume the attached chain proof, not wait");
+        .unwrap();
     match proof {
         dpp::prelude::AssetLockProof::Chain(chain) => {
             assert_eq!(chain.core_chain_locked_height, 77);

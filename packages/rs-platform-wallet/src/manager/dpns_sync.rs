@@ -102,11 +102,9 @@ impl DpnsSyncManager {
 
     /// Run one marketplace sync pass across every registered wallet.
     ///
-    /// If a pass is already in flight, returns an empty summary and
-    /// skips — the caller can inspect [`Self::is_syncing`] to
-    /// distinguish. Per-wallet errors are logged and recorded in the
-    /// summary but never abort the sweep. Dispatches the completion
-    /// event before returning.
+    /// If a pass is already in flight, returns an empty summary and skips — the caller can inspect
+    /// [`Self::is_syncing`] to distinguish. Per-wallet errors are logged and recorded in the
+    /// summary but never abort the sweep. Dispatches the completion event before returning.
     pub async fn sync_now(&self) -> DpnsSyncPassSummary {
         let Ok(_slot) = self.control.enter() else {
             return DpnsSyncPassSummary::default();

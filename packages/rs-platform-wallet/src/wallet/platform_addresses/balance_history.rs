@@ -55,9 +55,8 @@ pub enum CompactedAddressBalanceChange {
 }
 
 impl CompactedAddressBalanceChange {
-    /// The credits a host shows for the range: the final value for
-    /// [`Self::SetFinal`], the sum of the additions for [`Self::Additions`]
-    /// (saturating, as for every sum over wallet balances).
+    /// The credits a host shows for the range: the final value for [`Self::SetFinal`], the sum of
+    /// the additions for [`Self::Additions`] (saturating, as for every sum over wallet balances).
     pub fn credits(&self) -> Credits {
         match self {
             Self::SetFinal(credits) => *credits,
@@ -93,30 +92,24 @@ pub struct AddressBalanceHistory {
     /// Compacted changes, newest range first (by range end, then range
     /// start), then by address.
     pub compacted: Vec<CompactedAddressBalanceChangeEntry>,
-    /// The height floor the read reached: the highest height any page it
-    /// used was proved at, and never below the `min_proved_height` it was
-    /// given (equal to it when the wallet has no address and nothing was
-    /// read). A host that shows this history passes it as the
-    /// `min_proved_height` of its next read, so that read never uses a page
-    /// older than what is already on screen.
+    /// The height floor the read reached: the highest height any page it used was proved at, and
+    /// never below the `min_proved_height` it was given (equal to it when the wallet has no address
+    /// and nothing was read). A host that shows this history passes it as the `min_proved_height`
+    /// of its next read, so that read never uses a page older than what is already on screen.
     pub proved_height: BlockHeight,
 }
 
 impl PlatformAddressWallet {
-    /// Balance changes of this wallet's addresses (every platform payment
-    /// account): the recent zone, and the compacted zone too when
-    /// `include_compacted` is set.
+    /// Balance changes of this wallet's addresses (every platform payment account): the recent
+    /// zone, and the compacted zone too when `include_compacted` is set.
     ///
-    /// Both zones are paged from height 0 (see `fetch_pages_from_genesis`),
-    /// so the result is the whole of each zone, not one server page. Every
-    /// page must be proved at or above the highest height read so far; a
-    /// lagging page is asked for again a bounded number of times, then the
-    /// call fails with
-    /// [`PlatformWalletError::BalanceHistoryInconsistentHeights`] rather than
-    /// return a partial history. With compacted history every compacted
-    /// range is kept and a recent block a range covers shows only in that
-    /// range (see `wallet_balance_history`). Drive expires compacted ranges
-    /// after about a week, so the history is bounded.
+    /// Both zones are paged from height 0 (see `fetch_pages_from_genesis`), so the result is the
+    /// whole of each zone, not one server page. Every page must be proved at or above the highest
+    /// height read so far; a lagging page is asked for again a bounded number of times, then the
+    /// call fails with [`PlatformWalletError::BalanceHistoryInconsistentHeights`] rather than
+    /// return a partial history. With compacted history every compacted range is kept and a recent
+    /// block a range covers shows only in that range (see `wallet_balance_history`). Drive expires
+    /// compacted ranges after about a week, so the history is bounded.
     pub async fn balance_history(
         &self,
         include_compacted: bool,
@@ -203,9 +196,8 @@ struct ProvedPage<T> {
     proved_height: BlockHeight,
 }
 
-/// The most items one page of each zone holds: the query caps of a platform
-/// version, the values the query handlers prove and the proof verifier
-/// checks against.
+/// The most items one page of each zone holds: the query caps of a platform version, the values the
+/// query handlers prove and the proof verifier checks against.
 #[derive(Debug, Clone, Copy)]
 struct ZonePageLimits {
     recent: usize,
@@ -331,12 +323,10 @@ where
     Ok(zone)
 }
 
-/// Request the page at `cursor` until it is proved at or above `floor`
-/// ([`raised_floor`]), at most [`BALANCE_HISTORY_PAGE_ATTEMPTS`] times, and
-/// raise `floor` to its proved height. A page below the floor is never
-/// used: when every attempt is below it, the read fails with
-/// [`PlatformWalletError::BalanceHistoryInconsistentHeights`] rather than
-/// return a partial history.
+/// Request the page at `cursor` until it is proved at or above `floor` ([`raised_floor`]), at most
+/// [`BALANCE_HISTORY_PAGE_ATTEMPTS`] times, and raise `floor` to its proved height. A page below
+/// the floor is never used: when every attempt is below it, the read fails with
+/// [`PlatformWalletError::BalanceHistoryInconsistentHeights`] rather than return a partial history.
 async fn fetch_page_at_floor<T, F, Fut>(
     fetch_page: &mut F,
     cursor: BlockHeight,

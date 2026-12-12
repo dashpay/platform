@@ -74,10 +74,9 @@ impl ManagedIdentity {
 
     /// Create a new out-of-wallet managed identity (observed read-only).
     ///
-    /// Out-of-wallet identities don't belong to any local wallet, so
-    /// `identity_index` is `None` and `wallet_id` is left as `None` —
-    /// signing / derivation paths must guard on these and reject the
-    /// out-of-wallet case explicitly.
+    /// Out-of-wallet identities don't belong to any local wallet, so `identity_index` is `None` and
+    /// `wallet_id` is left as `None` — signing / derivation paths must guard on these and reject
+    /// the out-of-wallet case explicitly.
     pub fn new_out_of_wallet(identity: Identity) -> Self {
         Self {
             identity,
@@ -98,11 +97,10 @@ impl ManagedIdentity {
     /// Persists the resulting changeset via `persister` and returns `()`.
     /// Pass `None` to clear the profile.
     ///
-    /// TODO: This is `pub` transitionally — evo-tool's backend tasks
-    /// still fetch/create DashPay profiles themselves and push results
-    /// back here. `IdentityWallet::sync_profiles` now covers the
-    /// happy path; once evo-tool's `platform_wallet_cache.rs` migrates
-    /// off the direct setter, this should drop to `pub(crate)`.
+    /// TODO: This is `pub` transitionally — evo-tool's backend tasks still fetch/create DashPay
+    /// profiles themselves and push results back here. `IdentityWallet::sync_profiles` now covers
+    /// the happy path; once evo-tool's `platform_wallet_cache.rs` migrates off the direct setter,
+    /// this should drop to `pub(crate)`.
     pub fn set_dashpay_profile(
         &mut self,
         profile: Option<crate::wallet::identity::DashPayProfile>,
@@ -117,10 +115,9 @@ impl ManagedIdentity {
 
     /// Record a DashPay payment under its transaction id.
     ///
-    /// If an entry with the same `tx_id` already exists, it is
-    /// overwritten (last-write-wins) — the expected use case is
-    /// updating the status field from `Pending` to `Confirmed` or
-    /// `Failed` after broadcast.
+    /// If an entry with the same `tx_id` already exists, it is overwritten (last-write-wins) — the
+    /// expected use case is updating the status field from `Pending` to `Confirmed` or `Failed`
+    /// after broadcast.
     ///
     /// Persists the resulting changeset via `persister` and returns `()`.
     ///
@@ -239,12 +236,11 @@ impl ManagedIdentity {
     /// Apply one DPNS username fetch for this identity; returns how many
     /// labels are new.
     ///
-    /// A wallet-owned identity only ever merges new labels
-    /// ([`Self::merge_dpns_names`]): the DPNS marketplace sweep discovers its
-    /// departures from this list and classifies them (sale, transfer,
-    /// deletion), so a username fetch must not remove a label first. A
-    /// [`DpnsFetch::Partial`] fetch cannot prove that a missing label left,
-    /// so it only merges too. Either way one snapshot at most.
+    /// A wallet-owned identity only ever merges new labels ([`Self::merge_dpns_names`]): the DPNS
+    /// marketplace sweep discovers its departures from this list and classifies them (sale,
+    /// transfer, deletion), so a username fetch must not remove a label first. A
+    /// [`DpnsFetch::Partial`] fetch cannot prove that a missing label left, so it only merges too.
+    /// Either way one snapshot at most.
     pub fn apply_fetched_dpns_names(
         &mut self,
         names: Vec<DpnsNameInfo>,
@@ -344,10 +340,9 @@ impl ManagedIdentity {
         taken
     }
 
-    /// Fold `fetched` (see [`Self::take_fetched_identity`]) and store the row
-    /// of every key the fold adds or changes (a disable, a raised limit, a
-    /// key added at a newer revision, on this device or another) with the
-    /// identity's scalar snapshot as one changeset, so the stored key set
+    /// Fold `fetched` (see [`Self::take_fetched_identity`]) and store the row of every key the fold
+    /// adds or changes (a disable, a raised limit, a key added at a newer revision, on this device
+    /// or another) with the identity's scalar snapshot as one changeset, so the stored key set
     /// matches the stored revision after a restart.
     pub fn store_fetched_identity(
         &mut self,
@@ -378,10 +373,9 @@ impl ManagedIdentity {
         self.store_keys_and_balance(keys_cs, persister)
     }
 
-    /// Fold `fetched` (see [`Self::take_fetched_identity`]) with the key
-    /// `decisions` derived for it, and store the folded keys with their
-    /// breadcrumbs and the identity's scalar snapshot as one changeset (see
-    /// `store_keys_and_balance`).
+    /// Fold `fetched` (see [`Self::take_fetched_identity`]) with the key `decisions` derived for
+    /// it, and store the folded keys with their breadcrumbs and the identity's scalar snapshot as
+    /// one changeset (see `store_keys_and_balance`).
     pub fn store_fetched_identity_keys(
         &mut self,
         fetched: &Identity,
@@ -395,17 +389,14 @@ impl ManagedIdentity {
         self.store_keys_and_balance(keys_cs, persister)
     }
 
-    /// The key decisions to store for `decisions` built from `fetched`, each
-    /// key folded as [`Self::take_fetched_identity`] folds it, so storing its
-    /// breadcrumb (a key's derivation never changes) stores what the fold
-    /// holds: never a raised limit taken back, nor a disable an older fetch
-    /// lacks. For a fetch at the cache's
-    /// revision or above that is the fetched key. For an older fetch it is
-    /// the cache's copy, disabled when only the fetch's copy is; either way
-    /// each limit is the higher of the two.
-    /// A key the cache lacks is left out of an older fetch's decisions, since
-    /// an older answer cannot show whether a later update disabled it, and a
-    /// fetch at least as new will bring it.
+    /// The key decisions to store for `decisions` built from `fetched`, each key folded as
+    /// [`Self::take_fetched_identity`] folds it, so storing its breadcrumb (a key's derivation
+    /// never changes) stores what the fold holds: never a raised limit taken back, nor a disable an
+    /// older fetch lacks. For a fetch at the cache's revision or above that is the fetched key. For
+    /// an older fetch it is the cache's copy, disabled when only the fetch's copy is; either way
+    /// each limit is the higher of the two. A key the cache lacks is left out of an older fetch's
+    /// decisions, since an older answer cannot show whether a later update disabled it, and a fetch
+    /// at least as new will bring it.
     fn key_decisions_for_fetch(
         &self,
         fetched: &Identity,
@@ -422,10 +413,8 @@ impl ManagedIdentity {
             .collect()
     }
 
-    /// Layer an `IdentityPublicKey` onto this identity's
-    /// `public_keys` map and emit a single-key
-    /// [`IdentityKeysChangeSet`] upsert carrying the full derivation
-    /// breadcrumb.
+    /// Layer an `IdentityPublicKey` onto this identity's `public_keys` map and emit a single-key
+    /// [`IdentityKeysChangeSet`] upsert carrying the full derivation breadcrumb.
     pub fn add_key(
         &mut self,
         public_key: dpp::identity::IdentityPublicKey,
@@ -441,10 +430,9 @@ impl ManagedIdentity {
         )
     }
 
-    /// Layer several `IdentityPublicKey`s onto this identity and emit ONE
-    /// batched [`IdentityKeysChangeSet`] carrying each key's derivation
-    /// breadcrumb (`Some((wallet_id, identity_index, key_index))`) or
-    /// `None` for a watch-only key the wallet can't re-derive.
+    /// Layer several `IdentityPublicKey`s onto this identity and emit ONE batched
+    /// [`IdentityKeysChangeSet`] carrying each key's derivation breadcrumb (`Some((wallet_id,
+    /// identity_index, key_index))`) or `None` for a watch-only key the wallet can't re-derive.
     pub fn add_keys(
         &mut self,
         keys: Vec<KeyWithBreadcrumb>,
@@ -456,9 +444,8 @@ impl ManagedIdentity {
         self.store_keys_with_snapshot(keys, persister)
     }
 
-    /// Layer `keys` in memory and store them with the identity's scalar
-    /// snapshot as one changeset, even when `keys` is empty (the snapshot
-    /// alone, e.g. a landed revision).
+    /// Layer `keys` in memory and store them with the identity's scalar snapshot as one changeset,
+    /// even when `keys` is empty (the snapshot alone, e.g. a landed revision).
     pub fn store_keys_with_snapshot(
         &mut self,
         keys: Vec<KeyWithBreadcrumb>,
@@ -638,13 +625,11 @@ fn fold_fetched_key(
     Some(with_raised_limits(key, cached))
 }
 
-/// `key` with each of its limits raised to `other`'s where that is higher.
-/// Consensus only ever raises a key's limits (a budget top-up, a later
-/// expiry; anything else is refused as not raising it) and never adds or
-/// removes one, so the higher value is the newer one whichever answer
-/// carries it, and a delayed answer cannot take a raise back. A limit only
-/// one copy has is therefore one the other copy lost, so it is taken from
-/// whichever copy has it.
+/// `key` with each of its limits raised to `other`'s where that is higher. Consensus only ever
+/// raises a key's limits (a budget top-up, a later expiry; anything else is refused as not raising
+/// it) and never adds or removes one, so the higher value is the newer one whichever answer carries
+/// it, and a delayed answer cannot take a raise back. A limit only one copy has is therefore one
+/// the other copy lost, so it is taken from whichever copy has it.
 pub(crate) fn with_raised_limits(
     key: IdentityPublicKey,
     other: &IdentityPublicKey,

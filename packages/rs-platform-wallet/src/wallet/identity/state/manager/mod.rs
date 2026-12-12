@@ -11,9 +11,8 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Plain alias for the BIP-9 HD identity index used as the inner-bucket
-/// key for wallet-owned identities. Keeps the type signatures readable
-/// without adding a newtype.
+/// Plain alias for the BIP-9 HD identity index used as the inner-bucket key for wallet-owned
+/// identities. Keeps the type signatures readable without adding a newtype.
 pub type RegistrationIndex = u32;
 
 /// Where in [`IdentityManager`] an identity lives.
@@ -41,13 +40,11 @@ pub struct IdentityManager {
     /// Wallet-owned, signing-capable identities.
     pub wallet_identities: BTreeMap<WalletId, BTreeMap<RegistrationIndex, ManagedIdentity>>,
 
-    /// Reverse index for O(log n) lookup by [`Identifier`]. Maintained
-    /// as an invariant alongside `out_of_wallet_identities` and
-    /// `wallet_identities` — every mutation that adds/removes an
-    /// identity must update this map. See [`IdentityLocation`] for the
-    /// shape; the enum makes the bucket discriminant explicit and
-    /// removes the placeholder-vs-real-index ambiguity the previous
-    /// `(Option<WalletId>, u32)` tuple carried.
+    /// Reverse index for O(log n) lookup by [`Identifier`]. Maintained as an invariant alongside
+    /// `out_of_wallet_identities` and `wallet_identities` — every mutation that adds/removes an
+    /// identity must update this map. See [`IdentityLocation`] for the shape; the enum makes the
+    /// bucket discriminant explicit and removes the placeholder-vs-real-index ambiguity the
+    /// previous `(Option<WalletId>, u32)` tuple carried.
     location_index: BTreeMap<Identifier, IdentityLocation>,
 
     identity_scan_states: BTreeMap<WalletId, IdentityScanStateEntry>,
@@ -95,9 +92,8 @@ impl IdentityManager {
         &self.location_index
     }
 
-    /// Insert a new entry in the location index. Must be called from
-    /// the same code path that just inserted into one of the buckets
-    /// (or that's about to). Restricted to sibling modules.
+    /// Insert a new entry in the location index. Must be called from the same code path that just
+    /// inserted into one of the buckets (or that's about to). Restricted to sibling modules.
     #[inline]
     pub(super) fn location_index_insert(&mut self, id: Identifier, location: IdentityLocation) {
         self.location_index.insert(id, location);

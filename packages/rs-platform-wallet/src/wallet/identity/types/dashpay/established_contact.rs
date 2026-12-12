@@ -30,15 +30,12 @@ pub struct EstablishedContact {
 
     /// Whether this contact's payment channel is **permanently** broken.
     ///
-    /// Set by the account-building sweep when registering the
-    /// counterparty's external sending account fails for a *permanent*
-    /// reason — a decrypt/decode failure of the encrypted xpub, or an
-    /// identity-key shape that can never satisfy the ECDH gate. A
-    /// transient failure (network) leaves this `false` so the next sweep
-    /// retries. Once `true`, the sweep skips this contact until the
-    /// underlying request changes, and the FFI/UI surfaces "payment
-    /// channel broken — ask the contact to send a new request" instead
-    /// of an unbounded retry loop.
+    /// Set by the account-building sweep when registering the counterparty's external sending
+    /// account fails for a *permanent* reason — a decrypt/decode failure of the encrypted xpub, or
+    /// an identity-key shape that can never satisfy the ECDH gate. A transient failure (network)
+    /// leaves this `false` so the next sweep retries. Once `true`, the sweep skips this contact
+    /// until the underlying request changes, and the FFI/UI surfaces "payment channel broken — ask
+    /// the contact to send a new request" instead of an unbounded retry loop.
     ///
     /// Defaults to `false`; a freshly established contact is never broken.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -53,27 +50,24 @@ pub struct EstablishedContact {
     /// chose. `None` when the contact sent no label or it could not be
     /// decrypted to printable text.
     ///
-    /// Cosmetic: a decrypt failure never breaks the payment channel. Reset
-    /// to `None` on (re-)establish and on rotation so it is always
-    /// re-derived from the current incoming request rather than going
-    /// stale against new key material.
+    /// Cosmetic: a decrypt failure never breaks the payment channel. Reset to `None` on
+    /// (re-)establish and on rotation so it is always re-derived from the current incoming request
+    /// rather than going stale against new key material.
     #[cfg_attr(feature = "serde", serde(default))]
     pub contact_account_label: Option<String>,
 
-    /// The `incoming_request.account_reference` the currently-registered
-    /// `DashpayExternalAccount` (our outbound sending account for this
-    /// contact) was built from, or `None` when no external account is known
-    /// to be built for the current reference.
+    /// The `incoming_request.account_reference` the currently-registered `DashpayExternalAccount`
+    /// (our outbound sending account for this contact) was built from, or `None` when no external
+    /// account is known to be built for the current reference.
     ///
-    /// Reset to `None` on (re-)establish and on rotation (the account must be
-    /// rebuilt from the new key material). Persisted on the contact's
-    /// established rows (`ContactRequestFFI::external_account_reference`, the
-    /// Kotlin `dashpay_contact_requests.externalAccountReference` column) so
-    /// a cold restart restores it and a healthy account is NOT rebuilt. A
-    /// host that does not carry it leaves it `None`, which conservatively
-    /// forces one rebuild on the next sweep — self-healing, but on every
-    /// launch; the rebuild used to also rewind the filter-scan cursor, which
-    /// is the per-launch re-walk of dashpay/platform#4302.
+    /// Reset to `None` on (re-)establish and on rotation (the account must be rebuilt from the new
+    /// key material). Persisted on the contact's established rows
+    /// (`ContactRequestFFI::external_account_reference`, the Kotlin
+    /// `dashpay_contact_requests.externalAccountReference` column) so a cold restart restores it
+    /// and a healthy account is NOT rebuilt. A host that does not carry it leaves it `None`, which
+    /// conservatively forces one rebuild on the next sweep — self-healing, but on every launch; the
+    /// rebuild used to also rewind the filter-scan cursor, which is the per-launch re-walk of
+    /// dashpay/platform#4302.
     #[cfg_attr(feature = "serde", serde(default))]
     pub external_account_reference: Option<u32>,
 }

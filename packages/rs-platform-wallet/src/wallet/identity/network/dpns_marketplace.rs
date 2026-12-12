@@ -45,14 +45,12 @@ const HISTORY_TYPE_TRANSFER: &str = "transfer";
 const HISTORY_TYPE_PURCHASE: &str = "purchase";
 const HISTORY_TYPE_PRICE_UPDATE: &str = "priceUpdate";
 
-/// Conservative fee reserve (credits) required ON TOP of the purchase
-/// price before a purchase is attempted: Platform deducts the purchase
-/// amount as principal first and the processing fee must fit in the
-/// remainder (`validate_fees_of_event`). The observed document-batch
-/// transition fee is well under 0.0005 DASH; 0.001 DASH (1 duff = 1000
-/// credits) keeps a ~2x margin. The actual fee is metered at execution
-/// from the buyer identity's credits; this constant only gates the
-/// pre-flight, it is never broadcast.
+/// Conservative fee reserve (credits) required ON TOP of the purchase price before a purchase is
+/// attempted: Platform deducts the purchase amount as principal first and the processing fee must
+/// fit in the remainder (`validate_fees_of_event`). The observed document-batch transition fee is
+/// well under 0.0005 DASH; 0.001 DASH (1 duff = 1000 credits) keeps a ~2x margin. The actual fee is
+/// metered at execution from the buyer identity's credits; this constant only gates the pre-flight,
+/// it is never broadcast.
 pub const DOCUMENT_TRANSITION_FEE_RESERVE_CREDITS: Credits = 100_000_000;
 
 const DEFAULT_SEARCH_LIMIT: u32 = 25;
@@ -60,10 +58,9 @@ const SYNC_QUERY_LIMIT: u32 = 100;
 const SYNC_DEPARTURE_LIMIT: usize = 25;
 const HISTORY_QUERY_LIMIT: u32 = 100;
 
-/// A DPNS `domain` document read straight off Platform, keeping the
-/// marketplace-relevant system fields the SDK's `DpnsUsername` drops:
-/// the document id (the handle every trade transition needs) and
-/// `$price` (the sale state).
+/// A DPNS `domain` document read straight off Platform, keeping the marketplace-relevant system
+/// fields the SDK's `DpnsUsername` drops: the document id (the handle every trade transition needs)
+/// and `$price` (the sale state).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DpnsDomainState {
     /// The domain document id — stable across transfers and purchases.
@@ -195,10 +192,9 @@ pub struct DepartedDpnsName {
     pub identity_id: Identifier,
     pub label: String,
     pub document_id: Option<Identifier>,
-    /// `Some(Sold { to })` or `Some(Transferred { to })` only when a
-    /// direct history event names this identity as the departing party.
-    /// `None` means the document was deleted or no direct event could be
-    /// resolved — unknown is never reported with a fabricated counterparty.
+    /// `Some(Sold { to })` or `Some(Transferred { to })` only when a direct history event names
+    /// this identity as the departing party. `None` means the document was deleted or no direct
+    /// event could be resolved — unknown is never reported with a fabricated counterparty.
     pub status: Option<DpnsNameSaleStatus>,
 }
 
@@ -229,9 +225,8 @@ pub struct DpnsMarketplaceSyncSummary {
     pub names_added: Vec<(Identifier, String)>,
     /// Names that left a wallet identity since the local snapshot.
     pub names_departed: Vec<DepartedDpnsName>,
-    /// Departures whose resolution failed terminally this pass; their
-    /// labels and durable rows are untouched, so a later pass retries.
-    /// See [`FailedDpnsDeparture`].
+    /// Departures whose resolution failed terminally this pass; their labels and durable rows are
+    /// untouched, so a later pass retries. See [`FailedDpnsDeparture`].
     pub departures_failed: Vec<FailedDpnsDeparture>,
     /// Listed-price changes since the local snapshot.
     pub prices_changed: Vec<DpnsPriceChange>,
@@ -465,23 +460,18 @@ enum DepartureResolution {
     /// Fully resolved: the caller may drop the identity's label and
     /// apply the row deltas.
     Resolved,
-    /// Transient failure (network read, history classification, or a
-    /// retryable persistence read): the caller requeues the departure at
-    /// the front and breaks; the next pass retries with the label and
-    /// the durable row untouched.
+    /// Transient failure (network read, history classification, or a retryable persistence read):
+    /// the caller requeues the departure at the front and breaks; the next pass retries with the
+    /// label and the durable row untouched.
     Retry,
-    /// Terminal per-item failure: a NON-retryable persistence read
-    /// failure at a point where the recovered document id is
-    /// load-bearing (a confirmed-absent document's removal delta, a
-    /// live history-unrelated document's choice of WHICH row departs,
-    /// or a classified departure's prior-incarnation retirement), so
-    /// the right deltas are unknown and will not become known by
-    /// retrying. The caller MUST NOT take the
-    /// successful-departure path — no label drop, no deltas, no entry in
-    /// `names_departed` — because the retained label is the only trigger
-    /// that lets a later pass re-detect the departure and finish the
-    /// removal once the backend is repaired. Surfaced on the summary as
-    /// a [`FailedDpnsDeparture`] rather than silently swallowed.
+    /// Terminal per-item failure: a NON-retryable persistence read failure at a point where the
+    /// recovered document id is load-bearing (a confirmed-absent document's removal delta, a live
+    /// history-unrelated document's choice of WHICH row departs, or a classified departure's
+    /// prior-incarnation retirement), so the right deltas are unknown and will not become known by
+    /// retrying. The caller MUST NOT take the successful-departure path — no label drop, no deltas,
+    /// no entry in `names_departed` — because the retained label is the only trigger that lets a
+    /// later pass re-detect the departure and finish the removal once the backend is repaired.
+    /// Surfaced on the summary as a [`FailedDpnsDeparture`] rather than silently swallowed.
     Failed(PersistenceError),
 }
 
@@ -553,12 +543,11 @@ impl IdentityWallet {
             .next())
     }
 
-    /// Fetch the domain documents associated with `identity_id` via the
-    /// `records.identity` index (the only identity-keyed index; the
-    /// protocol rewrites `records.identity` to the new owner on
-    /// purchase/transfer, so this stays authoritative across sales).
-    /// `None` drains every server page; `Some(n)` returns at most `n`
-    /// documents while still respecting the server's per-page limit.
+    /// Fetch the domain documents associated with `identity_id` via the `records.identity` index
+    /// (the only identity-keyed index; the protocol rewrites `records.identity` to the new owner on
+    /// purchase/transfer, so this stays authoritative across sales). `None` drains every server
+    /// page; `Some(n)` returns at most `n` documents while still respecting the server's per-page
+    /// limit.
     pub async fn dpns_domain_states_for_identity(
         &self,
         identity_id: &Identifier,
@@ -605,9 +594,8 @@ impl IdentityWallet {
         Ok(states)
     }
 
-    /// Fetch exactly one identity-owned DPNS page. The returned cursor is
-    /// retained by marketplace sync so one pass never drains an unbounded
-    /// document set.
+    /// Fetch exactly one identity-owned DPNS page. The returned cursor is retained by marketplace
+    /// sync so one pass never drains an unbounded document set.
     async fn dpns_domain_states_page(
         &self,
         contract: Arc<DataContract>,
@@ -653,9 +641,8 @@ impl IdentityWallet {
         Ok((states, next_cursor, complete))
     }
 
-    /// The tracked marketplace rows (owned names with sale state, plus
-    /// retained `Sold`/`Transferred` rows), optionally filtered to one
-    /// wallet identity.
+    /// The tracked marketplace rows (owned names with sale state, plus retained
+    /// `Sold`/`Transferred` rows), optionally filtered to one wallet identity.
     ///
     /// **Session-scoped.** This map starts EMPTY on every process start
     /// and is repopulated by the first
@@ -815,9 +802,8 @@ impl IdentityWallet {
             .unwrap_or(false)
     }
 
-    /// Best-effort identity refresh after a trade moved credits or
-    /// ownership: failures are logged, never propagated — the trade
-    /// already executed on Platform and must be reported as such.
+    /// Best-effort identity refresh after a trade moved credits or ownership: failures are logged,
+    /// never propagated — the trade already executed on Platform and must be reported as such.
     async fn refresh_identity_after_trade(&self, identity_id: &Identifier, context: &str) {
         if let Err(e) = self.refresh_identity(identity_id).await {
             tracing::warn!(
@@ -829,12 +815,10 @@ impl IdentityWallet {
 
     /// List (or re-price) `name` for sale at `price` credits.
     ///
-    /// Pre-flight: `price` must be non-zero (see below); the name must
-    /// resolve to a domain document owned by `owner_identity_id` (typed
-    /// contested/not-found errors otherwise). The signing key is
-    /// auto-selected on the owner. On success the local sale state is
-    /// persisted from the confirmed document and the updated state
-    /// returned.
+    /// Pre-flight: `price` must be non-zero (see below); the name must resolve to a domain document
+    /// owned by `owner_identity_id` (typed contested/not-found errors otherwise). The signing key
+    /// is auto-selected on the owner. On success the local sale state is persisted from the
+    /// confirmed document and the updated state returned.
     pub async fn set_dpns_name_price<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -882,9 +866,8 @@ impl IdentityWallet {
         Ok(confirmed_state)
     }
 
-    /// Delist `name` — a transfer to the owner's own identity, which
-    /// consensus strips `$price` from while leaving ownership unchanged
-    /// (DPNS has no dedicated remove-price transition and
+    /// Delist `name` — a transfer to the owner's own identity, which consensus strips `$price` from
+    /// while leaving ownership unchanged (DPNS has no dedicated remove-price transition and
     /// `documentsMutable=false` rules out a replace).
     pub async fn delist_dpns_name<S>(
         &self,
@@ -1011,10 +994,9 @@ impl IdentityWallet {
     /// Purchase `name` at exactly `expected_price` credits (the price the
     /// user confirmed) for `purchaser_identity_id`.
     ///
-    /// The broadcast transition carries `expected_price` — NEVER the
-    /// re-read price — so a listing change between pre-flight and
-    /// broadcast is rejected by consensus (code 40109) and surfaces as
-    /// the same typed `DocumentPriceChanged`.
+    /// The broadcast transition carries `expected_price` — NEVER the re-read price — so a listing
+    /// change between pre-flight and broadcast is rejected by consensus (code 40109) and surfaces
+    /// as the same typed `DocumentPriceChanged`.
     pub async fn purchase_dpns_name<S>(
         &self,
         purchaser_identity_id: &Identifier,
@@ -1091,11 +1073,10 @@ impl IdentityWallet {
         Ok(confirmed_state)
     }
 
-    /// The trade timeline of `name`: registration, price changes,
-    /// purchases (with price + counterparties), and transfers — read
-    /// from the Document History system contract's `priceUpdate` /
-    /// `purchase` / `transfer` documents (`byDocument` index), merged
-    /// and ordered by block time ascending.
+    /// The trade timeline of `name`: registration, price changes, purchases (with price +
+    /// counterparties), and transfers — read from the Document History system contract's
+    /// `priceUpdate` / `purchase` / `transfer` documents (`byDocument` index), merged and ordered
+    /// by block time ascending.
     pub async fn dpns_name_history(&self, name: &str) -> WalletResult<Vec<DpnsNameHistoryEvent>> {
         let live = self.dpns_name_state(name).await?;
         let (document_id, registered_at_ms) = match &live {
@@ -1198,16 +1179,13 @@ impl IdentityWallet {
         Ok(all_documents)
     }
 
-    /// One marketplace sync pass over every identity in this wallet:
-    /// refreshes owned-name rows (price/sale state), adds newly observed
-    /// names to the legacy label list, detects names that LEFT an
-    /// identity (sold or transferred away — classified through the
-    /// history contract), removes their labels, and refreshes the
-    /// balances of identities that sold a name.
+    /// One marketplace sync pass over every identity in this wallet: refreshes owned-name rows
+    /// (price/sale state), adds newly observed names to the legacy label list, detects names that
+    /// LEFT an identity (sold or transferred away — classified through the history contract),
+    /// removes their labels, and refreshes the balances of identities that sold a name.
     ///
-    /// All network reads happen before the wallet-manager write lock is
-    /// taken; per-identity failures are logged and skipped, never
-    /// aborting the pass.
+    /// All network reads happen before the wallet-manager write lock is taken; per-identity
+    /// failures are logged and skipped, never aborting the pass.
     pub async fn sync_dpns_marketplace(&self) -> WalletResult<DpnsMarketplaceSyncSummary> {
         let _operation = self.operations.dpns_operation_gate.lock().await;
         let (identity_ids, labels_by_identity, previous_rows) = {
@@ -1653,10 +1631,9 @@ impl IdentityWallet {
     }
 }
 
-/// Decode one Document History contract document into a timeline event.
-/// Errors on missing/mistyped required fields rather than fabricating
-/// values (`priceUpdate`/`purchase` must carry `price`, `transfer` must
-/// carry `toIdentityId`, all must carry `$createdAt`).
+/// Decode one Document History contract document into a timeline event. Errors on missing/mistyped
+/// required fields rather than fabricating values (`priceUpdate`/`purchase` must carry `price`,
+/// `transfer` must carry `toIdentityId`, all must carry `$createdAt`).
 fn history_event_from_document(
     doc_type: &str,
     doc: &Document,

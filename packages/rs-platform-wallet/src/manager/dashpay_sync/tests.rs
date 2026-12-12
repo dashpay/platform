@@ -79,7 +79,7 @@ async fn quiesce_blocks_until_in_flight_pass_drains() {
 
     tokio::time::timeout(Duration::from_secs(2), &mut quiesce_fut)
         .await
-        .expect("quiesce did not return after the pass drained");
+        .unwrap();
 
     assert!(!mgr.control.quiescing.is_closed());
     assert!(!mgr.is_syncing());

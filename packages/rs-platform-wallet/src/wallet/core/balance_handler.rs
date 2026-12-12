@@ -15,18 +15,15 @@ use crate::wallet::PlatformWallet;
 /// Updates `PlatformWallet`'s lock-free `WalletBalance` atomics when an
 /// upstream `WalletEvent` carries a balance snapshot.
 ///
-/// The map is an [`ArcSwap`] so this lookup is wait-free and can never
-/// fail: `load()` always returns the latest published map, even while a
-/// manager lifecycle write (wallet insert / remove / load) is publishing
-/// a new one. That infallibility is load-bearing, not a convenience.
-/// `on_wallet_event` is synchronous and the bus neither retries nor
-/// coalesces, so a snapshot missed here is gone for good — and
-/// `TransactionsSwept` can be the *only* event carrying a corrected
-/// (lower) balance, since the winner that settled the inputs need not be
-/// wallet-relevant and so may never produce a later balance-bearing
-/// event. A fallible lookup (the previous `RwLock::try_read`) dropped
-/// exactly that snapshot when it raced a lifecycle write, leaving
-/// removed funds on display indefinitely.
+/// The map is an [`ArcSwap`] so this lookup is wait-free and can never fail: `load()` always
+/// returns the latest published map, even while a manager lifecycle write (wallet insert / remove /
+/// load) is publishing a new one. That infallibility is load-bearing, not a convenience.
+/// `on_wallet_event` is synchronous and the bus neither retries nor coalesces, so a snapshot missed
+/// here is gone for good — and `TransactionsSwept` can be the *only* event carrying a corrected
+/// (lower) balance, since the winner that settled the inputs need not be wallet-relevant and so may
+/// never produce a later balance-bearing event. A fallible lookup (the previous `RwLock::try_read`)
+/// dropped exactly that snapshot when it raced a lifecycle write, leaving removed funds on display
+/// indefinitely.
 pub struct BalanceUpdateHandler {
     pub(crate) targets: Arc<EventTargets>,
 }

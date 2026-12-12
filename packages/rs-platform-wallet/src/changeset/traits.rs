@@ -10,28 +10,24 @@ use dashcore::Txid;
 use dpp::prelude::Identifier;
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 
-/// One row of [`PlatformWalletPersistence::list_wallet_core_txids`]:
-/// a persisted Core transaction id plus the host's per-wallet
-/// ownership verdict for it.
+/// One row of [`PlatformWalletPersistence::list_wallet_core_txids`]: a persisted Core transaction
+/// id plus the host's per-wallet ownership verdict for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListedCoreTxid {
     /// The persisted transaction's id.
     pub txid: Txid,
-    /// `true` when the transaction spends at least one input funded by
-    /// this wallet's own spendable accounts — i.e. the wallet actually
-    /// paid out in this transaction. `false` for transactions the host
-    /// persisted for other reasons: incoming payments, and third-party
-    /// transactions that merely pay an address on a watch-only DashPay
-    /// external (contact) account.
+    /// `true` when the transaction spends at least one input funded by this wallet's own spendable
+    /// accounts — i.e. the wallet actually paid out in this transaction. `false` for transactions
+    /// the host persisted for other reasons: incoming payments, and third-party transactions that
+    /// merely pay an address on a watch-only DashPay external (contact) account.
     pub spends_wallet_input: bool,
 }
 
 /// Retry classification for [`PersistenceError::Backend`].
 ///
-/// The kind carries the persister's `is_transient()` contract across
-/// the trait boundary so consumers can decide whether to retry, undo
-/// in-memory state, or surface the failure to the user without
-/// guessing from a string message.
+/// The kind carries the persister's `is_transient()` contract across the trait boundary so
+/// consumers can decide whether to retry, undo in-memory state, or surface the failure to the user
+/// without guessing from a string message.
 ///
 /// The enum is intentionally NOT `#[non_exhaustive]`: adding a new
 /// kind MUST force every consumer match to update explicitly.
@@ -45,52 +41,43 @@ pub enum PersistenceErrorKind {
     /// The backend reports a retryable condition (e.g. `SQLITE_BUSY`,
     /// `SQLITE_FULL`, `SQLITE_IOERR`, `SQLITE_NOMEM`).
     ///
-    /// Whether and how to retry is the caller's decision, but what a retry
-    /// may safely be depends on the operation. From
-    /// [`flush`](PlatformWalletPersistence::flush) the implementation may
-    /// keep the buffered changeset, and the retry is another `flush`. From
-    /// [`store`](PlatformWalletPersistence::store) it invites re-issuing the
-    /// whole changeset, which is only safe under
+    /// Whether and how to retry is the caller's decision, but what a retry may safely be depends on
+    /// the operation. From [`flush`](PlatformWalletPersistence::flush) the implementation may keep
+    /// the buffered changeset, and the retry is another `flush`. From
+    /// [`store`](PlatformWalletPersistence::store) it invites re-issuing the whole changeset, which
+    /// is only safe under
     /// [`store_transient_is_reissuable`](PlatformWalletPersistence::store_transient_is_reissuable)
-    /// — an implementation that keeps the failed changeset must leave that
-    /// attestation `false` rather than soften its classification here.
+    /// — an implementation that keeps the failed changeset must leave that attestation `false`
+    /// rather than soften its classification here.
     Transient,
-    /// SQL constraint / foreign-key / integrity violation. Distinct
-    /// from `Fatal` so callers can distinguish "your data is wrong"
-    /// (caller bug) from "the storage engine is unhappy" (operator /
-    /// infrastructure problem). Not retryable.
+    /// SQL constraint / foreign-key / integrity violation. Distinct from `Fatal` so callers can
+    /// distinguish "your data is wrong" (caller bug) from "the storage engine is unhappy" (operator
+    /// / infrastructure problem). Not retryable.
     Constraint,
-    /// The persister reports an unrecoverable failure (schema
-    /// corruption, logic bug, I/O error not covered by the transient
-    /// class). Not retryable — the same call will keep failing.
+    /// The persister reports an unrecoverable failure (schema corruption, logic bug, I/O error not
+    /// covered by the transient class). Not retryable — the same call will keep failing.
     Fatal,
 }
 
 /// Errors returned by a [`PlatformWalletPersistence`] backend.
 ///
-/// Concrete (non-`Box<dyn Error>`) so callers and downstream
-/// traits can compose the result types without erasing the
-/// error's shape. Backends that don't fit cleanly into
-/// [`Self::LockPoisoned`] route their native error through
-/// [`Self::backend_with_kind`] (or [`Self::backend`] when the kind
+/// Concrete (non-`Box<dyn Error>`) so callers and downstream traits can compose the result types
+/// without erasing the error's shape. Backends that don't fit cleanly into [`Self::LockPoisoned`]
+/// route their native error through [`Self::backend_with_kind`] (or [`Self::backend`] when the kind
 /// isn't known) into [`Self::Backend`].
 #[derive(Debug, thiserror::Error)]
 pub enum PersistenceError {
-    /// An internal synchronization primitive is poisoned (a
-    /// previous holder panicked while mutating state). Most
-    /// backends are unable to recover from this and should
-    /// treat it as fatal.
+    /// An internal synchronization primitive is poisoned (a previous holder panicked while mutating
+    /// state). Most backends are unable to recover from this and should treat it as fatal.
     #[error("persister lock poisoned")]
     LockPoisoned,
 
     /// Error bubbled up from the underlying storage engine
     /// (SQLite, file I/O, FFI callback, etc.).
     ///
-    /// `kind` carries the retry classification — see
-    /// [`PersistenceErrorKind`]. `source` is a boxed typed error so
-    /// callers that need finer detail can downcast (the canonical
-    /// SQLite backend boxes `WalletStorageError`, which preserves the
-    /// full typed source chain).
+    /// `kind` carries the retry classification — see [`PersistenceErrorKind`]. `source` is a boxed
+    /// typed error so callers that need finer detail can downcast (the canonical SQLite backend
+    /// boxes `WalletStorageError`, which preserves the full typed source chain).
     #[error("persistence backend error ({kind:?}): {source}")]
     Backend {
         kind: PersistenceErrorKind,
@@ -102,10 +89,9 @@ impl PersistenceError {
     /// Construct a [`Self::Backend`] from any boxable error,
     /// classified as [`PersistenceErrorKind::Fatal`].
     ///
-    /// Use this when the caller does not (or cannot) classify the
-    /// kind. Defaulting to `Fatal` is the conservative choice: a
-    /// misclassification reads as "do not retry" rather than
-    /// spuriously retrying a permanent failure.
+    /// Use this when the caller does not (or cannot) classify the kind. Defaulting to `Fatal` is
+    /// the conservative choice: a misclassification reads as "do not retry" rather than spuriously
+    /// retrying a permanent failure.
     pub fn backend<E>(source: E) -> Self
     where
         E: Into<Box<dyn StdError + Send + Sync>>,
@@ -116,9 +102,8 @@ impl PersistenceError {
         }
     }
 
-    /// Construct a [`Self::Backend`] with an explicit kind. Use this
-    /// at the persister boundary where the kind is known (e.g.
-    /// `From<WalletStorageError>` checks `is_transient()` and the
+    /// Construct a [`Self::Backend`] with an explicit kind. Use this at the persister boundary
+    /// where the kind is known (e.g. `From<WalletStorageError>` checks `is_transient()` and the
     /// constraint codes before calling this).
     pub fn backend_with_kind<E>(kind: PersistenceErrorKind, source: E) -> Self
     where
@@ -132,9 +117,8 @@ impl PersistenceError {
 
     /// The same error reclassified, preserving the `source` chain.
     ///
-    /// For narrowing a backend's honest classification to what a caller may
-    /// safely act on. [`Self::LockPoisoned`] carries no kind and is returned
-    /// unchanged.
+    /// For narrowing a backend's honest classification to what a caller may safely act on.
+    /// [`Self::LockPoisoned`] carries no kind and is returned unchanged.
     pub fn with_kind(self, kind: PersistenceErrorKind) -> Self {
         match self {
             Self::LockPoisoned => Self::LockPoisoned,
@@ -142,9 +126,8 @@ impl PersistenceError {
         }
     }
 
-    /// `true` if the error is a `Backend` whose kind is
-    /// [`PersistenceErrorKind::Transient`]. `LockPoisoned`, `Fatal`, and
-    /// `Constraint` all read as non-transient.
+    /// `true` if the error is a `Backend` whose kind is [`PersistenceErrorKind::Transient`].
+    /// `LockPoisoned`, `Fatal`, and `Constraint` all read as non-transient.
     pub fn is_transient(&self) -> bool {
         matches!(
             self,
@@ -157,9 +140,8 @@ impl PersistenceError {
 
     /// Retry-policy classification for the error.
     ///
-    /// Returns `None` for [`Self::LockPoisoned`] (which is its own
-    /// trait-level variant) and the stored kind for [`Self::Backend`].
-    /// Callers that always need a kind should treat `None` as
+    /// Returns `None` for [`Self::LockPoisoned`] (which is its own trait-level variant) and the
+    /// stored kind for [`Self::Backend`]. Callers that always need a kind should treat `None` as
     /// [`PersistenceErrorKind::Fatal`].
     pub fn kind(&self) -> Option<PersistenceErrorKind> {
         match self {
@@ -174,47 +156,39 @@ impl PersistenceError {
 /// never has to guess whether a failed call left something behind.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreAndCommitError {
-    /// The changeset was refused before it was staged: none of it is
-    /// buffered and none of it is on disk, and what the wallet had buffered
-    /// before the call is as it was. Also the answer of a backend that does
-    /// not offer the step
+    /// The changeset was refused before it was staged: none of it is buffered and none of it is on
+    /// disk, and what the wallet had buffered before the call is as it was. Also the answer of a
+    /// backend that does not offer the step
     /// ([`offers_store_and_commit`](PlatformWalletPersistence::offers_store_and_commit)).
     ///
-    /// A backend answers this only when the buffer is untouched. One that
-    /// lost what it had buffered while refusing the changeset (a poisoned
-    /// lock, say) answers [`Self::NotCommitted`] with a failure that is not
-    /// transient, which is what tells the caller the buffer is gone.
+    /// A backend answers this only when the buffer is untouched. One that lost what it had buffered
+    /// while refusing the changeset (a poisoned lock, say) answers [`Self::NotCommitted`] with a
+    /// failure that is not transient, which is what tells the caller the buffer is gone.
     #[error("the changeset was refused before it was staged: {0}")]
     NotStaged(#[source] PersistenceError),
-    /// The changeset was staged and the commit of the wallet's buffer
-    /// failed, or the backend lost what it had buffered before it could
-    /// stage the changeset. After a [`PersistenceErrorKind::Transient`]
-    /// failure the backend keeps everything it had buffered for the wallet,
-    /// this changeset included, and a later
-    /// [`flush`](PlatformWalletPersistence::flush) or `store_and_commit`
-    /// writes it: the retry is one of those, never the same changeset issued
-    /// again. After any other failure the backend dropped everything it had
-    /// buffered for the wallet, this changeset included, and none of it is
-    /// on disk.
+    /// The changeset was staged and the commit of the wallet's buffer failed, or the backend lost
+    /// what it had buffered before it could stage the changeset. After a
+    /// [`PersistenceErrorKind::Transient`] failure the backend keeps everything it had buffered for
+    /// the wallet, this changeset included, and a later [`flush`](PlatformWalletPersistence::flush)
+    /// or `store_and_commit` writes it: the retry is one of those, never the same changeset issued
+    /// again. After any other failure the backend dropped everything it had buffered for the
+    /// wallet, this changeset included, and none of it is on disk.
     #[error("the changeset was not committed: {0}")]
     NotCommitted(#[source] PersistenceError),
 }
 
-/// Whether a contact's outbound-account marker
-/// (`EstablishedContact::external_account_reference`) can be kept on
-/// `persister` and trusted after a restart.
+/// Whether a contact's outbound-account marker (`EstablishedContact::external_account_reference`)
+/// can be kept on `persister` and trusted after a restart.
 ///
-/// A restored marker suppresses the cold-start rebuild of the contact's
-/// outbound account, so it may only reach disk where the account it names is
-/// durably written with it: a backend whose `store` is the commit
-/// ([`store_commits_inline`](PlatformWalletPersistence::store_commits_inline)),
-/// whose rounds are all-or-nothing
-/// ([`ATOMIC_CHANGESETS`](PersistenceCapabilities::ATOMIC_CHANGESETS)), and
-/// that persists account registrations and their address pools
-/// ([`ACCOUNT_ADDRESS_POOLS`](PersistenceCapabilities::ACCOUNT_ADDRESS_POOLS)).
-/// On any other backend the marker is kept in memory only: contact rows are
-/// written without it and a restored one is not trusted, so each launch
-/// rebuilds the account once — the behaviour before the marker was persisted.
+/// A restored marker suppresses the cold-start rebuild of the contact's outbound account, so it may
+/// only reach disk where the account it names is durably written with it: a backend whose `store`
+/// is the commit ([`store_commits_inline`](PlatformWalletPersistence::store_commits_inline)), whose
+/// rounds are all-or-nothing ([`ATOMIC_CHANGESETS`](PersistenceCapabilities::ATOMIC_CHANGESETS)),
+/// and that persists account registrations and their address pools
+/// ([`ACCOUNT_ADDRESS_POOLS`](PersistenceCapabilities::ACCOUNT_ADDRESS_POOLS)). On any other
+/// backend the marker is kept in memory only: contact rows are written without it and a restored
+/// one is not trusted, so each launch rebuilds the account once — the behaviour before the marker
+/// was persisted.
 pub fn persists_outbound_account_markers<P>(persister: &P) -> bool
 where
     P: PlatformWalletPersistence + ?Sized,
@@ -228,9 +202,8 @@ where
 
 /// Storage backend for [`PlatformWalletChangeSet`] deltas.
 ///
-/// The persister persists what the changeset carries — nothing more,
-/// nothing less. See the **Scope** section below for the exact
-/// boundary.
+/// The persister persists what the changeset carries — nothing more, nothing less. See the
+/// **Scope** section below for the exact boundary.
 ///
 /// Changesets flow through a two-phase pipeline:
 ///
@@ -245,10 +218,9 @@ where
 /// [`store_and_commit`](Self::store_and_commit), for a caller that acts on a
 /// record being on disk and so needs an answer for that record alone.
 ///
-/// The trait uses `&self` with a `wallet_id` parameter so a single persister
-/// instance can be shared across all wallets in a [`PlatformWalletManager`].
-/// Implementations are responsible for internal synchronization (e.g.
-/// `Mutex` / `RwLock` around staged changeset buffers).
+/// The trait uses `&self` with a `wallet_id` parameter so a single persister instance can be shared
+/// across all wallets in a [`PlatformWalletManager`]. Implementations are responsible for internal
+/// synchronization (e.g. `Mutex` / `RwLock` around staged changeset buffers).
 ///
 /// # Scope
 ///
@@ -279,14 +251,13 @@ where
 ///
 /// ## Nuance on `store` and I/O
 ///
-/// The `store` method is documented as "buffer for later writing (cheap, no
-/// I/O)", but implementations are free to flush inline. In particular,
-/// `SqliteWalletPersister` (the canonical evo-tool implementation) flushes
-/// on every `store` call — there is no deferred batch window. Callers must
-/// not assume that `store` is free of I/O; treat any `store` → `flush`
-/// sequence as potentially performing I/O at either point. If a caller needs
-/// to guarantee a batch flush, it should call `flush` explicitly after all
-/// `store` calls and treat `store` as a best-effort buffer hint.
+/// The `store` method is documented as "buffer for later writing (cheap, no I/O)", but
+/// implementations are free to flush inline. In particular, `SqliteWalletPersister` (the canonical
+/// evo-tool implementation) flushes on every `store` call — there is no deferred batch window.
+/// Callers must not assume that `store` is free of I/O; treat any `store` → `flush` sequence as
+/// potentially performing I/O at either point. If a caller needs to guarantee a batch flush, it
+/// should call `flush` explicitly after all `store` calls and treat `store` as a best-effort buffer
+/// hint.
 pub trait PlatformWalletPersistence: Send + Sync {
     /// Whether a successful [`store`](Self::store) makes its changeset
     /// durable before [`flush`](Self::flush) is called.
@@ -308,18 +279,15 @@ pub trait PlatformWalletPersistence: Send + Sync {
         PersistenceCapabilities::NONE
     }
 
-    /// Whether a [`store`](Self::store) that failed with
-    /// [`PersistenceErrorKind::Transient`] leaves the caller free to re-issue
-    /// the identical changeset.
+    /// Whether a [`store`](Self::store) that failed with [`PersistenceErrorKind::Transient`] leaves
+    /// the caller free to re-issue the identical changeset.
     ///
-    /// Two things must both hold: the failed round applied nothing, AND the
-    /// implementation retained nothing of it. Atomicity alone is not enough —
-    /// a backend that buffers the changeset, fails the write transactionally
-    /// and then restores the buffer for its own later `flush` satisfies
-    /// "nothing was applied" while still holding a copy. Re-issuing into that
-    /// copy merges the changeset twice, and changeset vectors merge by
-    /// appending. Such a backend leaves this `false` and expects its retry
-    /// through [`flush`](Self::flush) instead.
+    /// Two things must both hold: the failed round applied nothing, AND the implementation retained
+    /// nothing of it. Atomicity alone is not enough — a backend that buffers the changeset, fails
+    /// the write transactionally and then restores the buffer for its own later `flush` satisfies
+    /// "nothing was applied" while still holding a copy. Re-issuing into that copy merges the
+    /// changeset twice, and changeset vectors merge by appending. Such a backend leaves this
+    /// `false` and expects its retry through [`flush`](Self::flush) instead.
     ///
     /// **Fail-closed:** the default is `false`, so an implementation that has
     /// not considered the question reports its transient `store` failures as
@@ -334,11 +302,10 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// changeset carries, and can replace one it holds.
     ///
     /// Durable backfill coverage also needs inline, atomic rounds (see
-    /// [`persists_backfill_coverage`](crate::changeset::persists_backfill_coverage)).
-    /// A backend that answers `false` gets session-only coverage, and a
-    /// record it still hands back on load can only be invalidated through
-    /// [`store`](Self::store) — so a backend that cannot write the record
-    /// must fail such a store rather than acknowledge it.
+    /// [`persists_backfill_coverage`](crate::changeset::persists_backfill_coverage)). A backend
+    /// that answers `false` gets session-only coverage, and a record it still hands back on load
+    /// can only be invalidated through [`store`](Self::store) — so a backend that cannot write the
+    /// record must fail such a store rather than acknowledge it.
     ///
     /// **Fail-closed:** the default is `false`. A backend that ignores the
     /// record keeps the pre-record behaviour: the backfill re-runs on every
@@ -347,12 +314,11 @@ pub trait PlatformWalletPersistence: Send + Sync {
         false
     }
 
-    /// Compatibility summary for older invitation callers. It is true when the
-    /// backend attests atomic changesets plus durably persisted invitation rows
-    /// and asset-lock funding indices. This does not attest restart hydration;
-    /// new feature preflights must use [`Self::persistence_capabilities`] and
-    /// require their complete feature-specific set (including `WALLET_RESTORE`
-    /// where the operation needs it).
+    /// Compatibility summary for older invitation callers. It is true when the backend attests
+    /// atomic changesets plus durably persisted invitation rows and asset-lock funding indices.
+    /// This does not attest restart hydration; new feature preflights must use
+    /// [`Self::persistence_capabilities`] and require their complete feature-specific set
+    /// (including `WALLET_RESTORE` where the operation needs it).
     fn persists_durably(&self) -> bool {
         let required = PersistenceCapabilities::ATOMIC_CHANGESETS
             .union(PersistenceCapabilities::ASSET_LOCK_FUNDING_INDICES)
@@ -365,9 +331,8 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// Implementations should merge into an internal per-wallet accumulator so
     /// that a single [`flush`](Self::flush) writes the combined delta.
     ///
-    /// Returns an error if the internal accumulator cannot be accessed
-    /// (e.g. mutex poisoning). Callers that use fire-and-forget
-    /// semantics should log the error rather than propagating.
+    /// Returns an error if the internal accumulator cannot be accessed (e.g. mutex poisoning).
+    /// Callers that use fire-and-forget semantics should log the error rather than propagating.
     ///
     /// ## Reentrancy contract (required)
     ///
@@ -398,17 +363,15 @@ pub trait PlatformWalletPersistence: Send + Sync {
     ///
     /// ## Order of concurrent flushes (required)
     ///
-    /// What a flush took from the buffer MUST reach the disk before anything
-    /// a later flush takes. Two flushes of one wallet that run at once must
-    /// not write in the other order: the older state of a record would land
-    /// over the newer, and a restart would load it. Holding one lock across
-    /// the take and the write, as the SQLite backend does, is enough; a
-    /// backend whose `store` is the commit has nothing to order.
+    /// What a flush took from the buffer MUST reach the disk before anything a later flush takes.
+    /// Two flushes of one wallet that run at once must not write in the other order: the older
+    /// state of a record would land over the newer, and a restart would load it. Holding one lock
+    /// across the take and the write, as the SQLite backend does, is enough; a backend whose
+    /// `store` is the commit has nothing to order.
     ///
-    /// The wallet refuses a store it makes durable when another flush
-    /// returned while it did (`WalletPersister::store_durably`), so those do
-    /// not rest on this. Everything else that is stored and then flushed
-    /// does.
+    /// The wallet refuses a store it makes durable when another flush returned while it did
+    /// (`WalletPersister::store_durably`), so those do not rest on this. Everything else that is
+    /// stored and then flushed does.
     ///
     /// # Errors
     ///
@@ -458,17 +421,14 @@ pub trait PlatformWalletPersistence: Send + Sync {
         false
     }
 
-    /// Stage `changeset` behind whatever is buffered for `wallet_id` and
-    /// commit that buffer, as one step per wallet, and answer for exactly
-    /// what the call staged.
+    /// Stage `changeset` behind whatever is buffered for `wallet_id` and commit that buffer, as one
+    /// step per wallet, and answer for exactly what the call staged.
     ///
-    /// [`store`](Self::store) followed by [`flush`](Self::flush) is two
-    /// calls, and anything that drains the wallet's buffer can run between
-    /// them: another flush, a commit or a discard the host calls on the
-    /// backend, the wallet's deletion. Such a drain can take the changeset
-    /// and drop it, or put it back, and the caller's own flush then succeeds
-    /// over a buffer that no longer holds it. This is the same work with
-    /// nothing in between.
+    /// [`store`](Self::store) followed by [`flush`](Self::flush) is two calls, and anything that
+    /// drains the wallet's buffer can run between them: another flush, a commit or a discard the
+    /// host calls on the backend, the wallet's deletion. Such a drain can take the changeset and
+    /// drop it, or put it back, and the caller's own flush then succeeds over a buffer that no
+    /// longer holds it. This is the same work with nothing in between.
     ///
     /// ## Contract (required of an implementation that offers it)
     ///
@@ -498,14 +458,12 @@ pub trait PlatformWalletPersistence: Send + Sync {
     ///
     /// ## Scope: one backend instance
     ///
-    /// Everything above is about this backend instance and the buffer it
-    /// keeps. It orders nothing against another instance over the same
-    /// storage, such as another process that has the same database open:
-    /// that one is a writer of its own, with a buffer of its own, and what
-    /// it writes later lands later, through this step or through `store`
-    /// and `flush` alike. A wallet's records go through one backend
-    /// instance, and whoever lets a second one write them serializes the
-    /// two.
+    /// Everything above is about this backend instance and the buffer it keeps. It orders nothing
+    /// against another instance over the same storage, such as another process that has the same
+    /// database open: that one is a writer of its own, with a buffer of its own, and what it writes
+    /// later lands later, through this step or through `store` and `flush` alike. A wallet's
+    /// records go through one backend instance, and whoever lets a second one write them serializes
+    /// the two.
     ///
     /// The reentrancy contract of [`store`](Self::store) applies, and the
     /// call does the I/O of a `flush`.
@@ -524,27 +482,23 @@ pub trait PlatformWalletPersistence: Send + Sync {
         )))
     }
 
-    /// How many times this backend has dropped what it had buffered for
-    /// `wallet_id` without writing it, by whatever drained the buffer, or
-    /// wrote it only to delete it again with the wallet's records. It only
-    /// grows. `None`, the default, when the backend does not count them.
+    /// How many times this backend has dropped what it had buffered for `wallet_id` without writing
+    /// it, by whatever drained the buffer, or wrote it only to delete it again with the wallet's
+    /// records. It only grows. `None`, the default, when the backend does not count them.
     ///
-    /// The wallet counts the flushes it makes itself, and so learns of a
-    /// drop only when one of those fails. A backend whose buffer can be
-    /// drained any other way (a commit the host calls on the backend, a
-    /// `flush` the host calls directly, a discard) MUST count every
-    /// changeset it drops here, and count it before a later flush of the
-    /// wallet can begin: the wallet then refuses to trust a record that such
-    /// a drain may have taken. Without the count, a record stored and then
-    /// flushed by the wallet is trusted even when the host's own commit took
-    /// it first and failed for good.
+    /// The wallet counts the flushes it makes itself, and so learns of a drop only when one of
+    /// those fails. A backend whose buffer can be drained any other way (a commit the host calls on
+    /// the backend, a `flush` the host calls directly, a discard) MUST count every changeset it
+    /// drops here, and count it before a later flush of the wallet can begin: the wallet then
+    /// refuses to trust a record that such a drain may have taken. Without the count, a record
+    /// stored and then flushed by the wallet is trusted even when the host's own commit took it
+    /// first and failed for good.
     ///
-    /// Not read for a backend that keeps no buffer, which is one whose
-    /// `store` is the commit ([`Self::store_commits_inline`]) and that does
-    /// not commit a store in one step
-    /// ([`Self::offers_store_and_commit`]): it buffers nothing a flush could
-    /// drop. A backend that offers the step is read whatever its `store`
-    /// does, as it keeps a changeset whose commit failed transiently.
+    /// Not read for a backend that keeps no buffer, which is one whose `store` is the commit
+    /// ([`Self::store_commits_inline`]) and that does not commit a store in one step
+    /// ([`Self::offers_store_and_commit`]): it buffers nothing a flush could drop. A backend that
+    /// offers the step is read whatever its `store` does, as it keeps a changeset whose commit
+    /// failed transiently.
     fn buffered_writes_dropped(&self, wallet_id: WalletId) -> Option<u64> {
         let _ = wallet_id;
         None
@@ -553,10 +507,9 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// Replace the persisted tracked-masternode set for `network` with
     /// `records` (whole-set write; the set is user-curated and small).
     ///
-    /// Default: a successful no-op — tracking then works but is
-    /// session-scoped. Backends that persist AND restore the rows attest
-    /// [`PersistenceCapabilities::TRACKED_MASTERNODES`] so hosts can tell
-    /// the difference; the default deliberately does not.
+    /// Default: a successful no-op — tracking then works but is session-scoped. Backends that
+    /// persist AND restore the rows attest [`PersistenceCapabilities::TRACKED_MASTERNODES`] so
+    /// hosts can tell the difference; the default deliberately does not.
     ///
     /// The same reentrancy contract as [`Self::store`] applies.
     fn persist_tracked_masternodes(
@@ -580,47 +533,37 @@ pub trait PlatformWalletPersistence: Send + Sync {
 
     /// Load the full client state from storage.
     ///
-    /// Returns a [`ClientStartState`] — a ready-to-boot snapshot covering
-    /// every wallet the persister knows about. It mirrors
-    /// [`PlatformWalletChangeSet`] for most sub-areas, but platform-address
-    /// state comes back as
-    /// [`PlatformAddressSyncStartState`](crate::changeset::PlatformAddressSyncStartState)
-    /// so the caller can hand it straight to
-    /// `PlatformPaymentAddressProvider::from_persisted` instead of
+    /// Returns a [`ClientStartState`] — a ready-to-boot snapshot covering every wallet the
+    /// persister knows about. It mirrors [`PlatformWalletChangeSet`] for most sub-areas, but
+    /// platform-address state comes back as
+    /// [`PlatformAddressSyncStartState`](crate::changeset::PlatformAddressSyncStartState) so the
+    /// caller can hand it straight to `PlatformPaymentAddressProvider::from_persisted` instead of
     /// replaying an accumulated changeset.
     ///
-    /// Called once at startup — this is a whole-client operation, not a
-    /// per-wallet one, because `ClientStartState::platform_addresses` is
-    /// already keyed by wallet id and the sub-changesets carry their own
-    /// wallet attribution where needed. A registration reads it too, for the
-    /// wallet it registers: the cursors and backfill record of a wallet the
-    /// backend already holds, and the private contact request scan state
-    /// records it kept marked for that id
+    /// Called once at startup — this is a whole-client operation, not a per-wallet one, because
+    /// `ClientStartState::platform_addresses` is already keyed by wallet id and the sub-changesets
+    /// carry their own wallet attribution where needed. A registration reads it too, for the wallet
+    /// it registers: the cursors and backfill record of a wallet the backend already holds, and the
+    /// private contact request scan state records it kept marked for that id
     /// (`ClientStartState::retained_private_contact_scan_states`, see
     /// [`PersistenceCapabilities::PRIVATE_CONTACT_REQUEST_SCAN_STATE`]).
     fn load(&self) -> Result<ClientStartState, PersistenceError>;
 
     /// Look up a single core transaction record by `txid` for `wallet_id`.
     ///
-    /// Used by the asset-lock proof flow to recover records that the
-    /// in-memory `transactions()` map has evicted. Upstream's
-    /// `keep-finalized-transactions` Cargo feature is OFF by default —
-    /// chainlocked records are dropped from the in-memory map and only
-    /// their txids are retained in `finalized_txids` for dedup. The
-    /// chain-lock height / block hash that an asset-lock proof needs is
-    /// no longer reachable through the wallet-info API, but the
-    /// persister received the full record on the last `store` call
-    /// before eviction, so it can answer this lookup.
+    /// Used by the asset-lock proof flow to recover records that the in-memory `transactions()` map
+    /// has evicted. Upstream's `keep-finalized-transactions` Cargo feature is OFF by default —
+    /// chainlocked records are dropped from the in-memory map and only their txids are retained in
+    /// `finalized_txids` for dedup. The chain-lock height / block hash that an asset-lock proof
+    /// needs is no longer reachable through the wallet-info API, but the persister received the
+    /// full record on the last `store` call before eviction, so it can answer this lookup.
     ///
-    /// The default implementation returns `Ok(None)` — backwards
-    /// compatible for persisters that don't index records by txid (e.g.
-    /// [`NoPlatformPersistence`]). The asset-lock proof flow's hot path
-    /// (mempool / `InBlock` window) hits the in-memory map first, so a
-    /// `None` response from this method only matters for the rare race
-    /// where the first lookup happens after the chainlock-eviction
-    /// window. Persisters whose backing store keys records by txid
-    /// (`SqliteWalletPersister`, the SwiftData iOS persister) should
-    /// override.
+    /// The default implementation returns `Ok(None)` — backwards compatible for persisters that
+    /// don't index records by txid (e.g. [`NoPlatformPersistence`]). The asset-lock proof flow's
+    /// hot path (mempool / `InBlock` window) hits the in-memory map first, so a `None` response
+    /// from this method only matters for the rare race where the first lookup happens after the
+    /// chainlock-eviction window. Persisters whose backing store keys records by txid
+    /// (`SqliteWalletPersister`, the SwiftData iOS persister) should override.
     ///
     /// **Field contract.** Implementations must populate `txid`,
     /// `context` (with the `BlockInfo` inside `InChainLockedBlock` /
@@ -647,33 +590,25 @@ pub trait PlatformWalletPersistence: Send + Sync {
         Ok(None)
     }
 
-    /// Enumerate the persisted Core transaction ids that belong to
-    /// `wallet_id`, each tagged with whether the transaction spends an
-    /// input this wallet funded.
+    /// Enumerate the persisted Core transaction ids that belong to `wallet_id`, each tagged with
+    /// whether the transaction spends an input this wallet funded.
     ///
-    /// Used by DashPay sent-payment reconstruction to walk the
-    /// wallet's locally persisted transaction history without relying
-    /// on the optional in-memory `transactions()` map.
+    /// Used by DashPay sent-payment reconstruction to walk the wallet's locally persisted
+    /// transaction history without relying on the optional in-memory `transactions()` map.
     ///
-    /// Returns `Ok(None)` when the backend does not index wallet-scoped
-    /// transaction history at all — the default, kept by backends that
-    /// never wire the capability (e.g. the Android vtable leaves the
-    /// enumeration callbacks unset). `None` is NOT an empty table: an
-    /// empty table (`Some(vec![])`) means "supported, nothing persisted
-    /// yet" and reconstruction keeps retrying until rows appear, while
-    /// `None` tells the caller to skip reconstruction entirely instead
-    /// of re-deriving candidate windows against a table that will never
-    /// materialize.
+    /// Returns `Ok(None)` when the backend does not index wallet-scoped transaction history at all
+    /// — the default, kept by backends that never wire the capability (e.g. the Android vtable
+    /// leaves the enumeration callbacks unset). `None` is NOT an empty table: an empty table
+    /// (`Some(vec![])`) means "supported, nothing persisted yet" and reconstruction keeps retrying
+    /// until rows appear, while `None` tells the caller to skip reconstruction entirely instead of
+    /// re-deriving candidate windows against a table that will never materialize.
     ///
-    /// `spends_wallet_input` must be `true` only when at least one of
-    /// the transaction's inputs spends an output owned by one of this
-    /// wallet's own spendable accounts. Watch-only mirrors — a DashPay
-    /// external account tracking a *contact's* addresses — do NOT
-    /// count: a third party paying that contact produces a transaction
-    /// the host persists as wallet-involved, but nothing in it was
-    /// funded by this wallet. Reconstruction only considers
-    /// wallet-funded transactions, so an over-broad `true` here turns
-    /// other people's payments into fabricated `Sent` history.
+    /// `spends_wallet_input` must be `true` only when at least one of the transaction's inputs
+    /// spends an output owned by one of this wallet's own spendable accounts. Watch-only mirrors —
+    /// a DashPay external account tracking a *contact's* addresses — do NOT count: a third party
+    /// paying that contact produces a transaction the host persists as wallet-involved, but nothing
+    /// in it was funded by this wallet. Reconstruction only considers wallet-funded transactions,
+    /// so an over-broad `true` here turns other people's payments into fabricated `Sent` history.
     fn list_wallet_core_txids(
         &self,
         _wallet_id: WalletId,
@@ -684,32 +619,26 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// Look up the persisted DPNS marketplace row for one
     /// `(wallet_id, wallet_identity_id, normalized_label)` triple.
     ///
-    /// Used by the DPNS marketplace sync pass to recover a departed
-    /// name's `document_id` when the in-memory working set cannot
-    /// supply it.
+    /// Used by the DPNS marketplace sync pass to recover a departed name's `document_id` when the
+    /// in-memory working set cannot supply it.
     ///
     /// ## Why this read has to exist
     ///
-    /// `PlatformWalletInfo::dpns_name_states` — the map the sync pass
-    /// diffs against — is **session-scoped**: the load path initializes
-    /// it EMPTY on every process start and nothing rehydrates it (the
-    /// SQLite backend deliberately does not attest
-    /// [`PersistenceCapabilities::WALLET_RESTORE`](crate::changeset::PersistenceCapabilities),
-    /// and `ClientStartState::wallets` is still unimplemented). The
-    /// durable copy is the host mirror this trait feeds — Swift
-    /// `PersistentDPNSName`, the Android Room `dpns_names` table.
+    /// `PlatformWalletInfo::dpns_name_states` — the map the sync pass diffs against — is
+    /// **session-scoped**: the load path initializes it EMPTY on every process start and nothing
+    /// rehydrates it (the SQLite backend deliberately does not attest
+    /// [`PersistenceCapabilities::WALLET_RESTORE`](crate::changeset::PersistenceCapabilities), and
+    /// `ClientStartState::wallets` is still unimplemented). The durable copy is the host mirror
+    /// this trait feeds — Swift `PersistentDPNSName`, the Android Room `dpns_names` table.
     ///
-    /// Marketplace rows are keyed by `document_id`, but a departure is
-    /// only ever *detected* by label: the sync pass notices a label on
-    /// the identity's list that the ownership scan no longer returns.
-    /// Turning that label back into the `document_id` the removal delta
-    /// must carry is precisely what the in-memory map was doing — so
-    /// when a name departs during the FIRST sync pass after a restart,
-    /// the map is empty, the id is unknown, and no removal is emitted.
-    /// The label is dropped locally all the same, so the departure never
-    /// comes back around on a later pass: the host mirror keeps a stale
-    /// owned/listed row for a name the wallet no longer holds, forever.
-    /// This lookup closes that hole by asking the mirror itself.
+    /// Marketplace rows are keyed by `document_id`, but a departure is only ever *detected* by
+    /// label: the sync pass notices a label on the identity's list that the ownership scan no
+    /// longer returns. Turning that label back into the `document_id` the removal delta must carry
+    /// is precisely what the in-memory map was doing — so when a name departs during the FIRST sync
+    /// pass after a restart, the map is empty, the id is unknown, and no removal is emitted. The
+    /// label is dropped locally all the same, so the departure never comes back around on a later
+    /// pass: the host mirror keeps a stale owned/listed row for a name the wallet no longer holds,
+    /// forever. This lookup closes that hole by asking the mirror itself.
     ///
     /// ## Contract
     ///
@@ -748,30 +677,24 @@ pub trait PlatformWalletPersistence: Send + Sync {
     ///
     /// ## Default
     ///
-    /// `Ok(None)` — "this backend does not index DPNS rows by label".
-    /// Backends without the lookup keep the default and the caller
-    /// degrades to exactly the pre-fallback behaviour: the departure is
-    /// still classified and the label still removed, only the removal
-    /// delta is skipped — the restart orphan described above remains.
-    /// `Ok(None)` is therefore never an error condition — it means "no
-    /// better answer than the in-memory map already gave".
+    /// `Ok(None)` — "this backend does not index DPNS rows by label". Backends without the lookup
+    /// keep the default and the caller degrades to exactly the pre-fallback behaviour: the
+    /// departure is still classified and the label still removed, only the removal delta is skipped
+    /// — the restart orphan described above remains. `Ok(None)` is therefore never an error
+    /// condition — it means "no better answer than the in-memory map already gave".
     ///
     /// ## Who actually implements this
     ///
     /// Today: `SqlitePersister` only.
-    /// [`NoPlatformPersistence`](crate::wallet::persister::NoPlatformPersistence)
-    /// keeps the default by design. So does the FFI persister — and not
-    /// as a host choice: the persistence vtable has NO read slot for
-    /// this lookup, so there is no callback a host could set. The
-    /// mobile mirrors that persist
-    /// [`DpnsNameStateChangeSet`](crate::changeset::DpnsNameStateChangeSet)
-    /// rows (the Android Room `dpns_names` table, the iOS SwiftData
-    /// `PersistentDPNSName`) hold exactly the row this method asks for,
-    /// but cannot be asked for it until a `get_dpns_name_state` read
-    /// callback is added to the vtable — planned with the other batched
-    /// vtable/ABI additions, deliberately not part of the change that
-    /// introduced this method. Until then the restart orphan is closed
-    /// on SQLite-backed hosts only and is still live on FFI hosts.
+    /// [`NoPlatformPersistence`](crate::wallet::persister::NoPlatformPersistence) keeps the default
+    /// by design. So does the FFI persister — and not as a host choice: the persistence vtable has
+    /// NO read slot for this lookup, so there is no callback a host could set. The mobile mirrors
+    /// that persist [`DpnsNameStateChangeSet`](crate::changeset::DpnsNameStateChangeSet) rows (the
+    /// Android Room `dpns_names` table, the iOS SwiftData `PersistentDPNSName`) hold exactly the
+    /// row this method asks for, but cannot be asked for it until a `get_dpns_name_state` read
+    /// callback is added to the vtable — planned with the other batched vtable/ABI additions,
+    /// deliberately not part of the change that introduced this method. Until then the restart
+    /// orphan is closed on SQLite-backed hosts only and is still live on FFI hosts.
     fn get_dpns_name_state(
         &self,
         _wallet_id: WalletId,

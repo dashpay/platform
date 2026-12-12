@@ -236,11 +236,10 @@ impl IdentityWallet {
     /// Which of this wallet's signing identities may moderate `contract_id`, and what each
     /// may do.
     ///
-    /// Reads the contract and, when it declares elected moderation, the team of its seated
-    /// charter (`Sdk::fetch_moderation_team`), then answers with
-    /// [`contract_moderation_offer`]. A host offers a moderation only to the identities named
-    /// here; Drive still checks it when it is sent. Like that function, it names roles, not
-    /// keys.
+    /// Reads the contract and, when it declares elected moderation, the team of its seated charter
+    /// (`Sdk::fetch_moderation_team`), then answers with [`contract_moderation_offer`]. A host
+    /// offers a moderation only to the identities named here; Drive still checks it when it is
+    /// sent. Like that function, it names roles, not keys.
     ///
     /// # Errors
     /// * [`PlatformWalletError::ContractNotFound`] when Platform holds no such contract;
@@ -460,9 +459,8 @@ impl IdentityWallet {
     /// identity this wallet holds, and return the document as it now stands.
     ///
     /// `fields_json` is a JSON object keyed by top-level property name, a `null` removing the
-    /// field; its values are read as a document create reads its properties (identifiers as
-    /// base58, byte arrays as base64 or hex), under the document type of the contract read
-    /// here.
+    /// field; its values are read as a document create reads its properties (identifiers as base58,
+    /// byte arrays as base64 or hex), under the document type of the contract read here.
     ///
     /// # Errors
     /// * [`PlatformWalletError::InvalidParameter`] for `fields_json` that is not a JSON object,

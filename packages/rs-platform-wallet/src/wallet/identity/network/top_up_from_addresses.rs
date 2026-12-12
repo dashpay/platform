@@ -25,15 +25,12 @@ impl IdentityWallet {
     /// Uses the `TopUpIdentityFromAddresses` SDK trait. Address nonces are
     /// looked up automatically.
     ///
-    /// This method owns only the identity-side balance update and returns
-    /// the proof-attested post-spend `AddressInfos` alongside the new
-    /// identity balance. Prefer the composite
-    /// [`PlatformWallet::top_up_from_addresses`], which feeds the returned
-    /// `AddressInfos` through
-    /// [`PlatformAddressWallet::reconcile_address_infos`] — the
-    /// platform-address wallet holds the address provider needed to map a
-    /// spent address back to its derivation index (including addresses
-    /// restored from disk that are no longer in a live derived pool).
+    /// This method owns only the identity-side balance update and returns the proof-attested
+    /// post-spend `AddressInfos` alongside the new identity balance. Prefer the composite
+    /// [`PlatformWallet::top_up_from_addresses`], which feeds the returned `AddressInfos` through
+    /// [`PlatformAddressWallet::reconcile_address_infos`] — the platform-address wallet holds the
+    /// address provider needed to map a spent address back to its derivation index (including
+    /// addresses restored from disk that are no longer in a live derived pool).
     ///
     /// [`PlatformWallet::top_up_from_addresses`]:
     /// crate::wallet::PlatformWallet::top_up_from_addresses

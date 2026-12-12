@@ -1,13 +1,11 @@
 use super::*;
 use crate::WalletResult;
 
-/// Test [`ContactCryptoProvider`] that derives from a resident test seed via
-/// `key_wallet` — the seedless-test stand-in for the production Keychain signer.
-/// It derives at exactly the Rust-built paths the production glue feeds, so a
-/// test wired through this provider exercises the same key material the resident
-/// seed would have produced, with no resident seed on the wallet under test —
-/// faithful, unlike the canned/stub providers used by the queue-mechanics
-/// drain tests.
+/// Test [`ContactCryptoProvider`] that derives from a resident test seed via `key_wallet` — the
+/// seedless-test stand-in for the production Keychain signer. It derives at exactly the Rust-built
+/// paths the production glue feeds, so a test wired through this provider exercises the same key
+/// material the resident seed would have produced, with no resident seed on the wallet under test —
+/// faithful, unlike the canned/stub providers used by the queue-mechanics drain tests.
 pub(crate) struct SeedCryptoProvider {
     wallet: key_wallet::wallet::Wallet,
     pub(crate) scan_key_derivations: std::sync::atomic::AtomicUsize,

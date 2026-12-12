@@ -82,27 +82,23 @@ fn modeled_output_script() -> ScriptBuf {
     ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0u8; 20]))
 }
 
-/// A signed Core transaction whose selected inputs remain reserved until it is
-/// broadcast, explicitly abandoned, observed by sync, or reclaimed by the
-/// reservation TTL.
+/// A signed Core transaction whose selected inputs remain reserved until it is broadcast,
+/// explicitly abandoned, observed by sync, or reclaimed by the reservation TTL.
 #[derive(Debug)]
 pub struct SignedCoreTransaction {
     transaction: Transaction,
     fee: u64,
-    /// Every concrete account that contributed funding inputs, in funding
-    /// order (first supplies the change address). A pooled send spans the
-    /// standard families and any DashPay receiving accounts, so the
-    /// release/abandon paths must reconcile the reservation on EACH of them —
+    /// Every concrete account that contributed funding inputs, in funding order (first supplies the
+    /// change address). A pooled send spans the standard families and any DashPay receiving
+    /// accounts, so the release/abandon paths must reconcile the reservation on EACH of them —
     /// key-wallet reserves per account, all stamped with the one build token.
     funding_accounts: Vec<AccountType>,
-    /// The wallet's `last_processed_height` captured **inside** the funding
-    /// critical section — the exact clock `set_current_height` stamped the
-    /// selected inputs' reservation with, sampled *before* the (potentially
-    /// slow, external) signer ran. The deferred-payment registry's age guard
-    /// must baseline off this, not off a fresh `last_processed_height` sampled
-    /// after signing: a slow external signer could otherwise let the wallet
-    /// advance far enough that the token looks fresh while the reservation it
-    /// covers has already aged toward key-wallet's TTL sweep.
+    /// The wallet's `last_processed_height` captured **inside** the funding critical section — the
+    /// exact clock `set_current_height` stamped the selected inputs' reservation with, sampled
+    /// *before* the (potentially slow, external) signer ran. The deferred-payment registry's age
+    /// guard must baseline off this, not off a fresh `last_processed_height` sampled after signing:
+    /// a slow external signer could otherwise let the wallet advance far enough that the token
+    /// looks fresh while the reservation it covers has already aged toward key-wallet's TTL sweep.
     reservation_height: u32,
     reservation_token: Option<ReservationToken>,
     origin_generation: Arc<WalletGeneration>,
@@ -149,10 +145,9 @@ impl SignedCoreTransaction {
     }
 }
 
-/// The owned facts the deferred-payment registry takes over when it registers a
-/// finalized transaction. Produced only by
-/// [`SignedCoreTransaction::into_registered_parts`], which consumes the
-/// non-`Clone` ownership object exactly once.
+/// The owned facts the deferred-payment registry takes over when it registers a finalized
+/// transaction. Produced only by [`SignedCoreTransaction::into_registered_parts`], which consumes
+/// the non-`Clone` ownership object exactly once.
 pub(crate) struct RegisteredPaymentParts {
     pub(crate) transaction: Transaction,
     pub(crate) funding_accounts: Vec<AccountType>,
@@ -166,11 +161,10 @@ impl SignedCoreTransaction {
     /// ownership object without running the full funding + signing pipeline
     /// (e.g. the registry and FFI destroy/lifecycle tests).
     ///
-    /// `origin_generation` is the per-generation balance `Arc` the payment is to
-    /// be treated as finalized against — a test that registers it must hand the
-    /// registry the SAME generation
-    /// ([`CoreWallet::test_generation_marker`](crate::CoreWallet::test_generation_marker)),
-    /// exactly as the production path binds a token to the finalizing wallet.
+    /// `origin_generation` is the per-generation balance `Arc` the payment is to be treated as
+    /// finalized against — a test that registers it must hand the registry the SAME generation
+    /// ([`CoreWallet::test_generation_marker`](crate::CoreWallet::test_generation_marker)), exactly
+    /// as the production path binds a token to the finalizing wallet.
     pub fn new_for_test(
         transaction: Transaction,
         fee: u64,
@@ -190,10 +184,9 @@ impl SignedCoreTransaction {
     }
 }
 
-/// The funding sources a plain send pools by default: both standard families
-/// plus every DashPay contact-receiving account, in this order — the FIRST
-/// source (BIP44) supplies the change address, so change from a pooled send
-/// always returns to the transparent primary account.
+/// The funding sources a plain send pools by default: both standard families plus every DashPay
+/// contact-receiving account, in this order — the FIRST source (BIP44) supplies the change address,
+/// so change from a pooled send always returns to the transparent primary account.
 pub const SEND_FUNDING_SOURCES: [AccountTypePreference; 3] = [
     AccountTypePreference::BIP44,
     AccountTypePreference::BIP32,
@@ -276,16 +269,14 @@ pub(crate) fn resolve_source_accounts(
 const MAX_STANDARD_TX_INPUTS: usize = 500;
 
 impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
-    /// The balance a pooled build could actually select from — the same
-    /// accounts [`Self::finalize_transaction`] funds from, counting only UTXOs
-    /// coin selection would accept.
+    /// The balance a pooled build could actually select from — the same accounts
+    /// [`Self::finalize_transaction`] funds from, counting only UTXOs coin selection would accept.
     ///
-    /// Hosts gate their amount entry on this. The wallet-level balance is a
-    /// strict superset: it sums every funding account, CoinJoin included, and
-    /// never consults a reservation set, so gating on it offers money the build
-    /// then refuses — the shortfall surfacing as
-    /// [`CorePooledInsufficientFunds`](PlatformWalletError::CorePooledInsufficientFunds)
-    /// after the user has already committed to an amount.
+    /// Hosts gate their amount entry on this. The wallet-level balance is a strict superset: it
+    /// sums every funding account, CoinJoin included, and never consults a reservation set, so
+    /// gating on it offers money the build then refuses — the shortfall surfacing as
+    /// [`CorePooledInsufficientFunds`](PlatformWalletError::CorePooledInsufficientFunds) after the
+    /// user has already committed to an amount.
     pub async fn pooled_spendable_balance(
         &self,
         sources: &[AccountTypePreference],
@@ -322,9 +313,8 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// The largest amount a pooled build could actually pay out, net of the fee
     /// that spending it costs — the figure a "send max" control must use.
     ///
-    /// One limit is still NOT modelled, and it can only make the real ceiling
-    /// lower, never higher: reservations held by another in-flight build (see
-    /// [`Self::pooled_spendable_balance`]).
+    /// One limit is still NOT modelled, and it can only make the real ceiling lower, never higher:
+    /// reservations held by another in-flight build (see [`Self::pooled_spendable_balance`]).
     pub async fn pooled_max_sendable(
         &self,
         sources: &[AccountTypePreference],
@@ -415,10 +405,9 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// their reservation bookkeeping but offer no candidates, so the build spends
     /// only the inputs already seeded on the builder.
     ///
-    /// A caller draining an account in batches under the standard-transaction
-    /// input limit needs it — ordinary funding offers the whole account on top of
-    /// the batch, so every batch trips the cap and an account above it can never
-    /// be drained.
+    /// A caller draining an account in batches under the standard-transaction input limit needs it
+    /// — ordinary funding offers the whole account on top of the batch, so every batch trips the
+    /// cap and an account above it can never be drained.
     pub async fn finalize_transaction_with_options<S: TransactionSigner + ?Sized + Sync>(
         &self,
         builder: TransactionBuilder,
@@ -643,29 +632,25 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     ///
     /// # Reservation age guard
     ///
-    /// This is the abandon/free arm of the finalized-transaction handle —
-    /// including the FFI broadcast/abandon *failure* paths (invalid or
-    /// wrong-generation wallet handle) that route their cleanup here, and the
-    /// host-language deinit/GC backstop
-    /// (`core_wallet_signed_transaction_free`). A pinned handle can reach it
-    /// long after `finalize`, so it honors the **same** age bound as
-    /// [`broadcast_finalized_transaction`](Self::broadcast_finalized_transaction),
-    /// off the same shared [`reservation_expired`] predicate and the same
-    /// `last_processed_height` clock.
+    /// This is the abandon/free arm of the finalized-transaction handle — including the FFI
+    /// broadcast/abandon *failure* paths (invalid or wrong-generation wallet handle) that route
+    /// their cleanup here, and the host-language deinit/GC backstop
+    /// (`core_wallet_signed_transaction_free`). A pinned handle can reach it long after `finalize`,
+    /// so it honors the **same** age bound as
+    /// [`broadcast_finalized_transaction`](Self::broadcast_finalized_transaction), off the same
+    /// shared [`reservation_expired`] predicate and the same `last_processed_height` clock.
     ///
     /// With the build's owner token present the release is owner-guarded
-    /// (`release_reservation_if_owner`), which is safe at ANY age: it frees the
-    /// inputs only while this build still owns them and no-ops once key-wallet's
-    /// TTL sweep or a re-reservation transferred ownership. Between
-    /// [`RESERVATION_MAX_AGE_BLOCKS`](crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS)
-    /// and the TTL the reservation is typically STILL this build's, so an aged
-    /// abandon must still release — skipping would strand the inputs for
-    /// several more blocks while the host has already discarded the payment.
-    /// Only a token-less build (never reached on the funded finalize path)
-    /// honours the age bound and skips: its only release primitive is the
-    /// unguarded by-outpoint form, which after a sweep could free a newer
-    /// build's reservation. This mirrors the deferred registry's
-    /// `reconcile_removed_entry` policy exactly.
+    /// (`release_reservation_if_owner`), which is safe at ANY age: it frees the inputs only while
+    /// this build still owns them and no-ops once key-wallet's TTL sweep or a re-reservation
+    /// transferred ownership. Between
+    /// [`RESERVATION_MAX_AGE_BLOCKS`](crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS) and
+    /// the TTL the reservation is typically STILL this build's, so an aged abandon must still
+    /// release — skipping would strand the inputs for several more blocks while the host has
+    /// already discarded the payment. Only a token-less build (never reached on the funded finalize
+    /// path) honours the age bound and skips: its only release primitive is the unguarded
+    /// by-outpoint form, which after a sweep could free a newer build's reservation. This mirrors
+    /// the deferred registry's `reconcile_removed_entry` policy exactly.
     pub async fn abandon_transaction(&self, transaction: &SignedCoreTransaction) {
         if transaction.reservation_token.is_none()
             && reservation_expired(

@@ -19,9 +19,8 @@ use crate::test_support::NoopTestEventHandler;
 
 use crate::PlatformWalletManager;
 
-/// Persister that hands back one wallet plus the outgoing sends the
-/// host still holds as unconfirmed — the shape `loadWalletList`
-/// produces for a send whose broadcast got no acceptance signal.
+/// Persister that hands back one wallet plus the outgoing sends the host still holds as unconfirmed
+/// — the shape `loadWalletList` produces for a send whose broadcast got no acceptance signal.
 struct PendingSendPersister {
     wallet: Wallet,
     managed: ManagedWalletInfo,
@@ -70,10 +69,9 @@ fn spend_to(previous_output: dashcore::OutPoint, value: u64) -> dashcore::Transa
     )
 }
 
-/// Persister whose `load()` returns a single-wallet snapshot rebuilt
-/// fresh on every call — `load_from_persistor` moves `wallets` out of
-/// the returned state, so each hydration needs its own copy. Mirrors a
-/// real device where the same persisted rows are handed back on every
+/// Persister whose `load()` returns a single-wallet snapshot rebuilt fresh on every call —
+/// `load_from_persistor` moves `wallets` out of the returned state, so each hydration needs its own
+/// copy. Mirrors a real device where the same persisted rows are handed back on every
 /// `loadFromPersistor` the app fires (once per SDK re-activation).
 struct SingleWalletPersister {
     wallet: Wallet,
@@ -104,11 +102,9 @@ impl PlatformWalletPersistence for SingleWalletPersister {
     }
 }
 
-/// Two entries: the real wallet under its true id, and the same wallet
-/// under a key that cannot be the id it recomputes to. The second entry
-/// sorts last, so the loader publishes the first and then fails the
-/// id-match check — the only way to drive the rollback without racing a
-/// real failure.
+/// Two entries: the real wallet under its true id, and the same wallet under a key that cannot be
+/// the id it recomputes to. The second entry sorts last, so the loader publishes the first and then
+/// fails the id-match check — the only way to drive the rollback without racing a real failure.
 struct MismatchedSecondWalletPersister {
     wallet: Wallet,
     managed: ManagedWalletInfo,
@@ -288,7 +284,7 @@ async fn resend_is_abandoned_once_the_wallet_is_gone() {
         .write()
         .await
         .remove_wallet(&wallet_id)
-        .expect("the wallet this test just registered must be removable");
+        .unwrap();
 
     let broadcaster = CountingBroadcaster::new();
     let sent = Arc::clone(&broadcaster.sent);
@@ -367,20 +363,11 @@ async fn repeated_load_from_persistor_is_idempotent() {
         managed: ctx.managed_wallet,
     });
 
-    manager
-        .load_from_persistor()
-        .await
-        .expect("first load registers the persisted wallet");
+    manager.load_from_persistor().await.unwrap();
     assert_eq!(manager.wallet_ids().await, vec![expected_id]);
 
-    manager
-        .load_from_persistor()
-        .await
-        .expect("second load must be an idempotent no-op, not an error");
-    manager
-        .load_from_persistor()
-        .await
-        .expect("third load must also be idempotent");
+    manager.load_from_persistor().await.unwrap();
+    manager.load_from_persistor().await.unwrap();
 
     assert_eq!(manager.wallet_ids().await, vec![expected_id]);
 }

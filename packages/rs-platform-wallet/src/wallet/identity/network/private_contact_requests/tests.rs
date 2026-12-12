@@ -155,10 +155,9 @@ const ENCRYPTION_KEY_ID: KeyID = 1;
 const DECRYPTION_KEY_ID: KeyID = 2;
 
 #[derive(Default)]
-/// A backend that keeps nothing, declaring that it keeps the private
-/// contact request scan state and commits each store inline, so private
-/// payments, which need their recovery marker kept, run over it. The tests
-/// using it never reload what it kept.
+/// A backend that keeps nothing, declaring that it keeps the private contact request scan state and
+/// commits each store inline, so private payments, which need their recovery marker kept, run over
+/// it. The tests using it never reload what it kept.
 struct NoPersistence;
 
 impl PlatformWalletPersistence for NoPersistence {
@@ -453,10 +452,9 @@ async fn dashpay_sdk(
     sdk
 }
 
-/// A backend handing back, on every load, a wallet as [`snapshot`] or
-/// [`scan_state_snapshot`] took it: the relaunch of a wallet from an
-/// earlier process, with the viewing key its shielded account 0 bound
-/// with, when it bound one. It keeps what the relaunched wallet stores.
+/// A backend handing back, on every load, a wallet as [`snapshot`] or [`scan_state_snapshot`] took
+/// it: the relaunch of a wallet from an earlier process, with the viewing key its shielded account
+/// 0 bound with, when it bound one. It keeps what the relaunched wallet stores.
 struct SnapshotPersistence {
     wallet: key_wallet::Wallet,
     core: key_wallet::wallet::ManagedWalletInfo,
@@ -665,10 +663,7 @@ async fn should_hold_an_identity_reloaded_marking_an_unresolved_private_payment(
                     .open_private_payment_journal(before.wallet_id())
                     .unwrap();
             }
-            manager
-                .configure_shielded(path)
-                .await
-                .expect("the shielded store is configured");
+            manager.configure_shielded(path).await.unwrap();
             if journal_open_before {
                 assert!(!restarted.private_payments_held().await);
                 assert_eq!(kept.last_marker(&alice.id()), Some(false));
@@ -736,7 +731,7 @@ async fn should_store_a_marker_that_differs_from_the_one_last_stored() {
     persistence.positions_fail.store(true, Ordering::SeqCst);
     view.sync_private_contact_requests(&alice_crypto, 4)
         .await
-        .expect("a private sync whose position stores fail");
+        .unwrap();
     assert_eq!(records(), before);
     persistence.positions_fail.store(false, Ordering::SeqCst);
 
@@ -760,9 +755,7 @@ async fn should_keep_a_read_back_notice_whose_flush_failed_until_a_flush_succeed
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let fixture = ExpiryFixture::new().await;
-    let entry = fixture
-        .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
-        .await;
+    let entry = fixture.pay_at_anchor().await;
     fixture.restore().await;
     let persister = fixture.wallet.persister();
     assert!(persister.private_pair_journaled(&alice.id(), &bob.id()));
@@ -821,9 +814,7 @@ async fn should_drop_a_read_back_notice_whose_records_the_backend_dropped() {
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let fixture = ExpiryFixture::new().await;
-    let entry = fixture
-        .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
-        .await;
+    let entry = fixture.pay_at_anchor().await;
     fixture.restore().await;
     let persister = fixture.wallet.persister();
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
@@ -868,9 +859,7 @@ async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart
             ..record
         });
     }
-    let entry = fixture
-        .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
-        .await;
+    let entry = fixture.pay_at_anchor().await;
     fixture.restore().await;
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
     let view = fixture.wallet.test_dashpay();
@@ -921,10 +910,7 @@ async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart
         Arc::new(NoopEventHandler),
     );
     manager.load_from_persistor().await.unwrap();
-    manager
-        .configure_shielded(&fixture.db_path)
-        .await
-        .expect("the shielded store is configured");
+    manager.configure_shielded(&fixture.db_path).await.unwrap();
     let restarted = manager.registered_wallet(&wallet_id).await;
     managed(&restarted, ALICE, |managed| {
         assert_eq!(managed.dashpay().private_contact_requests_position(), 0);
@@ -1036,9 +1022,7 @@ async fn should_report_a_journaled_payment_unresolved_until_its_record_is_discha
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let fixture = ExpiryFixture::new().await;
-    let entry = fixture
-        .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
-        .await;
+    let entry = fixture.pay_at_anchor().await;
     fixture.restore().await;
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
     let view = fixture.wallet.test_dashpay();
@@ -1070,9 +1054,7 @@ async fn should_keep_a_settled_record_when_a_flush_fails_for_good_during_the_res
 
     let (alice, bob) = participants();
     let fixture = ExpiryFixture::new().await;
-    fixture
-        .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
-        .await;
+    fixture.pay_at_anchor().await;
     fixture.restore().await;
     let reference = fixture.journal_snapshot().await[0]
         .1
@@ -1112,9 +1094,7 @@ async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
     let alice_crypto = crypto_for(ALICE_PHRASE);
 
     let fixture = ExpiryFixture::new().await;
-    fixture
-        .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
-        .await;
+    fixture.pay_at_anchor().await;
     fixture.restore().await;
     let journal = fixture.journal_snapshot().await;
     let reference = journal[0].1.payment.account_reference;
@@ -1151,9 +1131,7 @@ async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
     assert_eq!(fixture.journaled().await, 0);
 
     let fixture = ExpiryFixture::new().await;
-    let entry = fixture
-        .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
-        .await;
+    let entry = fixture.pay_at_anchor().await;
     fixture.restore().await;
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
     fixture
@@ -1176,9 +1154,7 @@ async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
     assert_eq!(fixture.journaled().await, 0);
 
     let fixture = ExpiryFixture::new().await;
-    let entry = fixture
-        .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
-        .await;
+    let entry = fixture.pay_at_anchor().await;
     fixture.restore().await;
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
     fixture
@@ -1228,9 +1204,7 @@ async fn journal_commitment(fixture: &ExpiryFixture) -> [u8; 32] {
 async fn should_discharge_a_journal_record_a_restoration_finds_settled() {
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let fixture = ExpiryFixture::new().await;
-    let entry = fixture
-        .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
-        .await;
+    let entry = fixture.pay_at_anchor().await;
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
     fixture
         .wallet
@@ -1332,7 +1306,7 @@ async fn should_not_end_a_rewound_read_at_an_older_walk_target_before_a_public_r
     let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 16)
         .await
-        .expect("Bob reads the store at H with his older keys");
+        .unwrap();
     assert!(store_read(&bob_wallet, BOB).await);
 
     set_identity_known(&bob_wallet, &bob, true).await;
@@ -1481,7 +1455,7 @@ async fn should_not_hold_an_identity_reloaded_with_its_marker_cleared() {
         manager
             .configure_shielded(dir.path().join("tree.sqlite"))
             .await
-            .expect("the shielded store is configured");
+            .unwrap();
         dir
     };
     let restarted = manager.registered_wallet(&before.wallet_id()).await;
@@ -1583,9 +1557,8 @@ async fn should_mark_a_private_payment_unresolved_until_it_resolves() {
     assert_eq!(marker(&persistence), Some(false));
 }
 
-/// A backend that buffers what is stored until a flush makes it durable,
-/// declaring the private contact request scan state. Its flushes fail
-/// once `flush_fails` is set.
+/// A backend that buffers what is stored until a flush makes it durable, declaring the private
+/// contact request scan state. Its flushes fail once `flush_fails` is set.
 #[derive(Default)]
 struct BufferedPersistence {
     buffered: Mutex<Vec<PlatformWalletChangeSet>>,
@@ -2140,7 +2113,7 @@ async fn should_send_read_and_accept_a_private_contact_request() {
             append_entry(&alice_wallet, 0, vec![], &kept),
         )
         .await
-        .expect("Alice sends the request, read back from the store");
+        .unwrap();
     drop(given);
     let entry = kept.lock().unwrap().remove(0);
     assert_eq!(entry.len(), 589);
@@ -2347,7 +2320,7 @@ async fn should_accept_a_public_request_replying_in_kind() {
             keep_entry(&paid),
         )
         .await
-        .expect("the reply already sent is adopted");
+        .unwrap();
     assert_eq!(established.contact_identity_id, alice.id());
     assert!(paid.lock().unwrap().is_empty());
 
@@ -2411,7 +2384,7 @@ async fn should_recover_a_sent_private_contact_request_from_the_store() {
         .test_dashpay()
         .sync_private_contact_requests(&alice_crypto, 4)
         .await
-        .expect("the restored wallet reads the store");
+        .unwrap();
     assert_eq!(report.requests, vec![sent.clone()]);
     managed(&restored, ALICE, |managed| {
         assert_eq!(
@@ -2998,7 +2971,7 @@ async fn should_broadcast_an_unconfirmed_public_request_again_only_while_its_pai
         if !came_privately {
             view.sync_private_contact_requests(&alice_crypto, 4)
                 .await
-                .expect("the store is read to its end again");
+                .unwrap();
             let _ = view.sync_contact_requests_reporting().await;
             assert!(broadcasts_of(&alice_wallet, &transition).await > sent_once);
         }
@@ -3375,7 +3348,7 @@ async fn should_report_a_paid_private_request_pending_once_its_wallet_is_replace
         manager
             .configure_shielded(dir.path().join("tree.sqlite"))
             .await
-            .expect("the shielded store is configured");
+            .unwrap();
         dir
     };
     let first = create_holding(&manager, ALICE_PHRASE, &alice).await;
@@ -3567,7 +3540,7 @@ async fn should_not_answer_an_accept_with_a_replacement_wallets_contact() {
         tokio::join!(accept, replace)
     })
     .await
-    .expect("the accept reaches its receiving key");
+    .unwrap();
 
     managed(&again, BOB, |managed| {
         assert!(managed
@@ -3727,7 +3700,7 @@ async fn should_leave_a_replacement_s_unconfirmed_public_request_to_it() {
         manager
             .configure_shielded(dir.path().join("tree.sqlite"))
             .await
-            .expect("the shielded store is configured");
+            .unwrap();
         dir
     };
     let first = create_holding(&manager, ALICE_PHRASE, &alice).await;
@@ -3850,7 +3823,7 @@ async fn should_refuse_a_private_request_and_a_removal_while_a_public_one_is_unc
         manager
             .configure_shielded(dir.path().join("tree.sqlite"))
             .await
-            .expect("the shielded store is configured");
+            .unwrap();
         dir
     };
     let alice_wallet = create_holding(&manager, ALICE_PHRASE, &alice).await;
@@ -3932,7 +3905,7 @@ async fn should_leave_a_wallet_created_again_alone_from_a_stale_private_send() {
         manager
             .configure_shielded(dir.path().join("tree.sqlite"))
             .await
-            .expect("the shielded store is configured");
+            .unwrap();
         dir
     };
     let replace = |first: &Arc<PlatformWallet>| {
@@ -4143,10 +4116,10 @@ async fn should_not_hold_a_removal_while_a_public_request_reads_the_private_stor
     };
     tokio::time::timeout(Duration::from_secs(5), called.notified())
         .await
-        .expect("the send reads the private store");
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(5), manager.remove_wallet(&wallet_id))
         .await
-        .expect("a removal is not held behind the read")
+        .unwrap()
         .unwrap();
     let replacement = manager
         .seeded_wallet(Network::Testnet, &seed(ALICE_PHRASE))
@@ -4245,7 +4218,7 @@ async fn should_not_hold_a_removal_while_a_public_request_is_signed() {
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), manager.remove_wallet(&wallet_id))
         .await
-        .expect("a removal is not held behind the signing")
+        .unwrap()
         .unwrap();
     release.notify_one();
     let sent = send.await.unwrap();
@@ -4448,7 +4421,7 @@ async fn should_restore_a_pending_request_paid_for_before_a_restart() {
     publish(&restarted, 0, vec![entry.to_vec()]).await;
     view.sync_private_contact_requests(&alice_crypto, 4)
         .await
-        .expect("the restarted wallet reads the store");
+        .unwrap();
     managed(&restarted, ALICE, |managed| {
         assert!(!managed.dashpay().private_reply_pending(&bob.id()));
         assert!(managed.dashpay().outgoing_request(&bob.id()).is_some());
@@ -4528,7 +4501,7 @@ async fn should_hold_a_send_for_a_request_paid_for_before_a_restart() {
     publish(&restarted, 0, vec![unconfirmed[0].to_vec()]).await;
     view.sync_private_contact_requests(&alice_crypto, 4)
         .await
-        .expect("the restarted wallet reads the store");
+        .unwrap();
     assert!(!pending_to(&restarted, ALICE, &bob).await);
 }
 
@@ -4596,7 +4569,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
     let view = restarted.test_dashpay();
     view.sync_private_contact_requests(&alice_crypto, 4)
         .await
-        .expect("the restarted wallet reads the store");
+        .unwrap();
     managed(&restarted, ALICE, |managed| {
         assert_eq!(managed.dashpay().outgoing_request(&bob_id), Some(&v0));
     })
@@ -4913,10 +4886,9 @@ async fn alice_bound_at_her_slot() -> (
     (manager, alice_wallet, alice, bob, dir, coordinator)
 }
 
-/// A signer that, the first time it signs, binds Bob's seed's keys as the keys of
-/// Alice's identity shielded account, as a Clear and a bind with another seed
-/// would while the request is signed: after the address is derived and before the
-/// request leaves the wallet.
+/// A signer that, the first time it signs, binds Bob's seed's keys as the keys of Alice's identity
+/// shielded account, as a Clear and a bind with another seed would while the request is signed:
+/// after the address is derived and before the request leaves the wallet.
 #[cfg(feature = "shielded")]
 struct RekeyingSigner {
     inner: simple_signer::signer::SimpleSigner,
@@ -5108,7 +5080,7 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
     manager
         .configure_shielded(dir.path().join("tree.sqlite"))
         .await
-        .expect("the shielded store is configured");
+        .unwrap();
     let coordinator = manager.shielded_coordinator().await.unwrap();
     let alice_seed = seed(ALICE_PHRASE);
     alice_wallet
@@ -5149,7 +5121,7 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
     .is_err());
     let refused = tokio::time::timeout(REACHED, coordinator.clear())
         .await
-        .expect("a Clear does not wait for the payment");
+        .unwrap();
     assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress)
@@ -5171,7 +5143,7 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
         tokio::join!(&mut send, &mut bind, &mut removal)
     })
     .await
-    .expect("the send, the bind and the removal all return: none waits for another for ever");
+    .unwrap();
     assert!(
         !matches!(
             sent,
@@ -5181,17 +5153,11 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
         ),
         "{sent:?}"
     );
-    bind.as_mut()
-        .take_output()
-        .unwrap()
-        .expect("the wallet was current when the bind was admitted");
+    bind.as_mut().take_output().unwrap().unwrap();
     removed.unwrap();
     assert!(!coordinator.registered_wallets().await.contains(&wallet_id));
     assert!(!coordinator.has_admitted_operation());
-    coordinator
-        .clear()
-        .await
-        .expect("a Clear goes through once the payment has returned");
+    coordinator.clear().await.unwrap();
 }
 
 #[cfg(feature = "shielded")]
@@ -5338,7 +5304,7 @@ async fn should_resume_a_private_sync_from_a_restored_position() {
         .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
-        .expect("the store reads on from position 1");
+        .unwrap();
     assert_eq!(report.pages_read, 1);
     assert!(report.complete);
     assert_eq!(report.next_position, 1);
@@ -5530,10 +5496,9 @@ async fn should_keep_no_scan_state_for_a_backend_without_atomic_changesets() {
 
 type Hook = Arc<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
-/// A provider deriving from a test seed that runs hooks first: before
-/// deriving a receiving xpub, as a slow or interactive signer pauses a
-/// send's preparation, before scanning pages, and before scanning a
-/// single page, as a restoration does.
+/// A provider deriving from a test seed that runs hooks first: before deriving a receiving xpub, as
+/// a slow or interactive signer pauses a send's preparation, before scanning pages, and before
+/// scanning a single page, as a restoration does.
 struct HookedCrypto {
     inner: SeedCryptoProvider,
     before_receiving_xpub: Option<Hook>,
@@ -5830,7 +5795,7 @@ async fn should_read_the_store_again_once_an_identity_gains_a_scanning_key() {
     let report = view
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
-        .expect("Bob reads the store with his older keys");
+        .unwrap();
     assert_eq!(report.requests, vec![]);
     assert!(store_read(&bob_wallet, BOB).await);
     managed(&bob_wallet, BOB, |managed| {
@@ -5842,7 +5807,7 @@ async fn should_read_the_store_again_once_an_identity_gains_a_scanning_key() {
         .identity()
         .refresh_identity(&bob.id())
         .await
-        .expect("the refresh folds in the decryption key");
+        .unwrap();
     view.reconcile_private_scan_keys().await.unwrap();
     assert!(!store_read(&bob_wallet, BOB).await);
     managed(&bob_wallet, BOB, |managed| {
@@ -5873,7 +5838,7 @@ async fn should_read_the_store_with_a_key_another_device_added_before_a_public_r
     let report = view
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
-        .expect("Bob reads the store with his older keys");
+        .unwrap();
     assert_eq!(report.requests, vec![]);
     assert!(store_read(&bob_wallet, BOB).await);
 
@@ -6083,7 +6048,7 @@ async fn should_not_count_a_rewound_read_from_behind_the_store_already_seen() {
     let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
-        .expect("Bob reads the store at H with his older keys");
+        .unwrap();
     assert!(store_read(&bob_wallet, BOB).await);
     let (bob_id, alice_id) = (bob.id(), alice.id());
     let send = || {
@@ -6140,7 +6105,7 @@ async fn should_refuse_a_public_request_when_its_sender_identity_does_not_fetch(
     let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
-        .expect("Bob reads the store with his older keys");
+        .unwrap();
     set_identity_known(&bob_wallet, &bob, false).await;
 
     let public = view
@@ -6231,7 +6196,7 @@ async fn should_count_a_rewound_read_by_the_height_of_the_page_reaching_the_end(
     let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 16)
         .await
-        .expect("Bob reads the store at H with his older keys");
+        .unwrap();
     assert!(store_read(&bob_wallet, BOB).await);
 
     bob_wallet
@@ -6286,7 +6251,7 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
         .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
-        .expect("the other device reads Alice's request");
+        .unwrap();
     let reply = Arc::new(Mutex::new(Vec::new()));
     let replied = other
         .test_dashpay()
@@ -6305,7 +6270,7 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
     let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
-        .expect("this device reads the store with its older keys");
+        .unwrap();
     managed(&bob_wallet, BOB, |managed| {
         assert!(managed.dashpay().incoming_request(&alice.id()).is_some());
         assert!(managed.dashpay().outgoing_request(&alice.id()).is_none());
@@ -6450,7 +6415,7 @@ async fn should_not_let_a_pass_with_replaced_keys_raise_the_read_height() {
     let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
-        .expect("Bob reads the store at H with his older keys");
+        .unwrap();
     assert!(store_read(&bob_wallet, BOB).await);
 
     let mut updating = HookedCrypto::new(BOB_PHRASE);
@@ -6678,9 +6643,7 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
         sent,
         Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. })
     );
-    let commitment: [u8; 32] = paid.lock().unwrap()[0].as_slice()[..32]
-        .try_into()
-        .expect("an entry starts with its commitment");
+    let commitment: [u8; 32] = paid.lock().unwrap()[0].as_slice()[..32].try_into().unwrap();
 
     let mut cx = Context::from_waker(Waker::noop());
     let held_store = coordinator.store().write().await;
@@ -6734,12 +6697,8 @@ async fn should_not_restore_from_a_redrive_a_payment_discharged_while_the_restor
     let (alice, bob) = participants();
     let alice_crypto = crypto_for(ALICE_PHRASE);
     let fixture = ExpiryFixture::new().await;
-    let entry = fixture
-        .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
-        .await;
-    let commitment: [u8; 32] = entry.as_slice()[..32]
-        .try_into()
-        .expect("an entry starts with its commitment");
+    let entry = fixture.pay_at_anchor().await;
+    let commitment: [u8; 32] = entry.as_slice()[..32].try_into().unwrap();
     let wallet = &fixture.wallet;
 
     let mut cx = Context::from_waker(Waker::noop());
@@ -6881,6 +6840,11 @@ struct ExpiryFixture {
 
 #[cfg(feature = "shielded")]
 impl ExpiryFixture {
+    async fn pay_at_anchor(&self) -> BinaryData {
+        self.pay_unconfirmed(Self::ANCHOR, Self::ANCHOR_SET_HEIGHT)
+            .await
+    }
+
     async fn restore(&self) {
         self.wallet
             .restore_private_contact_payments(&self.coordinator)
@@ -7213,9 +7177,7 @@ async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() 
         Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. })
     );
     let entry = paid.lock().unwrap()[0].clone();
-    let commitment: [u8; 32] = entry.as_slice()[..32]
-        .try_into()
-        .expect("an entry starts with its commitment");
+    let commitment: [u8; 32] = entry.as_slice()[..32].try_into().unwrap();
     let remove = || async {
         let iw = fixture.wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
@@ -7730,9 +7692,7 @@ async fn should_store_the_marker_cleared_once_a_read_back_payment_is_discharged(
     let (alice, bob, alice_crypto, alice_signer) = signing_pair();
     let fixture = ExpiryFixture::new().await;
     let marker = || last_marker(&fixture.persistence.stored.lock().unwrap(), &alice.id());
-    let entry = fixture
-        .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
-        .await;
+    let entry = fixture.pay_at_anchor().await;
     assert_eq!(marker(), Some(true));
     fixture.restore().await;
     let persister = fixture.wallet.persister();
@@ -7786,7 +7746,7 @@ async fn should_store_the_marker_cleared_once_a_read_back_payment_is_discharged(
         manager
             .configure_shielded(dir.path().join("tree.sqlite"))
             .await
-            .expect("the shielded store is configured");
+            .unwrap();
         dir
     };
     let restarted = manager
@@ -7923,10 +7883,7 @@ async fn should_hold_the_journaled_pairs_of_a_wallet_re_created_under_its_id() {
             )
             .unwrap();
         if configured_first {
-            manager
-                .configure_shielded(&path)
-                .await
-                .expect("the shielded store is configured");
+            manager.configure_shielded(&path).await.unwrap();
             assert!(first
                 .persister()
                 .private_pair_journaled(&alice.id(), &bob.id()));
@@ -7960,10 +7917,7 @@ async fn should_hold_the_journaled_pairs_of_a_wallet_re_created_under_its_id() {
                 held,
                 Err(PlatformWalletError::PrivateContactPaymentsNotRestored)
             );
-            manager
-                .configure_shielded(&path)
-                .await
-                .expect("the shielded store is configured");
+            manager.configure_shielded(&path).await.unwrap();
         }
         assert!(
             recreated
@@ -8032,9 +7986,8 @@ async fn create_holding<P: PlatformWalletPersistence + 'static>(
     wallet
 }
 
-/// A persister that kept a removed wallet's marked private scan state
-/// record, as `ClientStartState::retained_private_contact_scan_states`
-/// asks, and holds nothing else of it.
+/// A persister that kept a removed wallet's marked private scan state record, as
+/// `ClientStartState::retained_private_contact_scan_states` asks, and holds nothing else of it.
 struct RetainingPersistence {
     wallet_id: WalletId,
     owner: Identifier,
@@ -8172,10 +8125,7 @@ async fn should_hold_a_wallet_published_with_no_shielded_store_until_its_journal
     assert!(fresh.private_payments_held().await);
     let held = public(Arc::clone(&fresh)).await;
     assert!(not_restored(&held), "{held:?}");
-    manager
-        .configure_shielded(&path)
-        .await
-        .expect("the shielded store is configured");
+    manager.configure_shielded(&path).await.unwrap();
     assert!(!fresh.private_payments_held().await);
 
     let dir = tempfile::tempdir().unwrap();
@@ -8192,10 +8142,7 @@ async fn should_hold_a_wallet_published_with_no_shielded_store_until_its_journal
     assert_eq!(again.wallet_id(), wallet_id);
     let held = public(Arc::clone(&again)).await;
     assert!(not_restored(&held), "before configure: {held:?}");
-    after
-        .configure_shielded(&path)
-        .await
-        .expect("the shielded store is configured");
+    after.configure_shielded(&path).await.unwrap();
     assert!(again
         .persister()
         .private_pair_journaled(&alice.id(), &bob.id()));
@@ -8226,7 +8173,7 @@ async fn should_not_hold_a_wallet_created_again_over_an_empty_journal() {
     manager
         .configure_shielded(dir.path().join("tree.sqlite"))
         .await
-        .expect("the shielded store is configured");
+        .unwrap();
     let first = create_holding(&manager, ALICE_PHRASE, &alice).await;
     assert!(!first.private_payments_held().await);
     let wallet_id = first.wallet_id();
@@ -8253,10 +8200,7 @@ async fn should_restore_a_wallet_registered_while_the_store_is_configured() {
             tokio::spawn(async move { manager.configure_shielded(&path).await })
         };
         let wallet = create_holding(&manager, ALICE_PHRASE, &alice).await;
-        configuring
-            .await
-            .unwrap()
-            .expect("the shielded store is configured");
+        configuring.await.unwrap().unwrap();
         let restored = tokio::time::timeout(Duration::from_secs(5), async {
             while wallet.private_payments_held().await {
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -8279,7 +8223,7 @@ async fn should_restore_a_wallet_still_held_once_published_under_a_store_configu
     manager
         .configure_shielded(dir.path().join("tree.sqlite"))
         .await
-        .expect("the shielded store is configured");
+        .unwrap();
     let wallet = create_holding(&manager, ALICE_PHRASE, &alice).await;
     wallet
         .persister()
@@ -8304,10 +8248,7 @@ async fn should_read_the_journal_of_a_wallet_not_held_at_the_first_configure() {
     let wallet = create_holding(&manager, ALICE_PHRASE, &alice).await;
     assert!(!wallet.private_payments_held().await);
     journal_alice_to_bob(&path, wallet.wallet_id());
-    manager
-        .configure_shielded(&path)
-        .await
-        .expect("the shielded store is configured");
+    manager.configure_shielded(&path).await.unwrap();
     assert!(wallet
         .persister()
         .private_pair_journaled(&alice.id(), &bob.id()));
@@ -8323,10 +8264,7 @@ async fn should_configure_again_without_waiting_on_a_busy_store() {
         PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
     ))
     .await;
-    manager
-        .configure_shielded(&path)
-        .await
-        .expect("the shielded store is configured");
+    manager.configure_shielded(&path).await.unwrap();
     let coordinator = manager.shielded_coordinator().await.unwrap();
     let scan = coordinator.store().write().await;
     let held = create_holding(&manager, BOB_PHRASE, &bob).await;
@@ -8774,7 +8712,7 @@ async fn should_adopt_a_reply_another_accept_recorded_in_between() {
         accepted
     };
     let (second, first) = tokio::join!(second, first);
-    let first = first.expect("the first reply is paid and recorded");
+    let first = first.unwrap();
     let second = second.unwrap();
     assert_eq!(second.outgoing_request, first.outgoing_request);
     assert_eq!(reply.lock().unwrap().len(), 1);
@@ -8932,7 +8870,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unread()
         .test_dashpay()
         .accept_contact_request_replying_in_kind(&incoming, &bob_signer, &bob_crypto, no_payment)
         .await
-        .expect("the private reply read back is adopted");
+        .unwrap();
     assert_eq!(established.contact_identity_id, alice.id());
     assert_eq!(established.incoming_request, incoming);
     assert!(established.outgoing_request.came_privately());
@@ -9102,7 +9040,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
             restarted.bind_shielded(&seed(BOB_PHRASE), &[0], &after),
         )
         .await
-        .expect("the rebind does not wait for the store")
+        .unwrap()
         .unwrap();
         assert!(!restarted.private_payments_held().await);
         assert!(pending_to(&restarted, BOB, &alice).await);
@@ -9528,7 +9466,7 @@ async fn should_refuse_a_request_once_every_rotation_version_is_used() {
             append_entry(&alice_wallet, 0, vec![], &kept),
         )
         .await
-        .expect("Alice sends the request, read back");
+        .unwrap();
     assert_eq!(account_reference_version(sent.account_reference), 0);
 
     let mut exhausted = sent.clone();

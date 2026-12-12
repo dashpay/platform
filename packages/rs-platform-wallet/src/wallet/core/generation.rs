@@ -14,24 +14,22 @@ use super::balance::WalletBalance;
 
 /// The state one wallet *generation* shares across every handle that names it.
 ///
-/// A "generation" is one live in-memory instance of a logical wallet. Removing a
-/// wallet and re-creating it under the same `wallet_id` produces a *different*
-/// generation: same id, same shared multi-wallet `WalletManager` `Arc`, fresh
-/// `WalletGeneration`. `PlatformWalletManager` builds exactly one of these per
-/// registration and clones the `Arc` into `PlatformWalletInfo`, `PlatformWallet`
-/// and `CoreWallet`, so `Arc::ptr_eq` on it is the canonical generation identity
+/// A "generation" is one live in-memory instance of a logical wallet. Removing a wallet and
+/// re-creating it under the same `wallet_id` produces a *different* generation: same id, same
+/// shared multi-wallet `WalletManager` `Arc`, fresh `WalletGeneration`. `PlatformWalletManager`
+/// builds exactly one of these per registration and clones the `Arc` into `PlatformWalletInfo`,
+/// `PlatformWallet` and `CoreWallet`, so `Arc::ptr_eq` on it is the canonical generation identity
 /// (see [`CoreWallet::is_same_generation`](super::CoreWallet::is_same_generation)).
 ///
 /// # Why the balance and the lifecycle gate live in the *same* object
 ///
-/// They are one indivisible fact — "which generation is this?" — and splitting
-/// them into two `Arc`s threaded separately through ~15 construction sites would
-/// let a future site clone the identity marker but mint a *fresh* gate. Two
-/// handles would then compare as the same generation while excluding each other
-/// through different locks: teardown would take one gate, an in-flight payment
-/// would hold the other, and the exclusion would silently vanish with nothing to
-/// fail. Keeping them in one `Arc` makes that divergence unrepresentable —
-/// same generation is the same gate, by construction.
+/// They are one indivisible fact — "which generation is this?" — and splitting them into two `Arc`s
+/// threaded separately through ~15 construction sites would let a future site clone the identity
+/// marker but mint a *fresh* gate. Two handles would then compare as the same generation while
+/// excluding each other through different locks: teardown would take one gate, an in-flight payment
+/// would hold the other, and the exclusion would silently vanish with nothing to fail. Keeping them
+/// in one `Arc` makes that divergence unrepresentable — same generation is the same gate, by
+/// construction.
 ///
 /// [`Deref`] to [`WalletBalance`] keeps every existing lock-free balance read
 /// (`generation.confirmed()`, `info.balance.locked()`, …) working unchanged.
@@ -72,9 +70,8 @@ impl InBroadcastFences {
 /// One outpoint's broadcast fence — see `WalletGeneration::in_broadcast`.
 #[derive(Debug, Default)]
 struct InBroadcastFence {
-    /// Dispatches currently *inside* the broadcaster await for this outpoint.
-    /// Never expires while non-zero: a suspended dispatch keeps its inputs
-    /// fenced no matter what else happens.
+    /// Dispatches currently *inside* the broadcaster await for this outpoint. Never expires while
+    /// non-zero: a suspended dispatch keeps its inputs fenced no matter what else happens.
     dispatching: u32,
     pending: bool,
     observed_spent: bool,
@@ -146,25 +143,22 @@ impl WalletGeneration {
 
     /// Enter this generation's lifecycle gate as a *payment* operation.
     ///
-    /// Shared: any number of payment operations on this generation (and every
-    /// operation on every *other* generation) run concurrently. What it excludes
-    /// is this generation's own teardown ([`teardown_guard`](Self::teardown_guard)),
-    /// which is what makes a liveness observation
-    /// ([`CoreWallet::is_current_generation`](super::CoreWallet::is_current_generation))
-    /// safe to act on: held across both the check and the action it gates, a
-    /// removal cannot interleave between them.
+    /// Shared: any number of payment operations on this generation (and every operation on every
+    /// *other* generation) run concurrently. What it excludes is this generation's own teardown
+    /// ([`teardown_guard`](Self::teardown_guard)), which is what makes a liveness observation
+    /// ([`CoreWallet::is_current_generation`](super::CoreWallet::is_current_generation)) safe to
+    /// act on: held across both the check and the action it gates, a removal cannot interleave
+    /// between them.
     ///
-    /// Callers must hold it across the check *and* the publication/network step,
-    /// and must not already hold it (the `RwLock` is not reentrant, and because
-    /// tokio's is write-preferring a queued teardown would deadlock the
-    /// re-entry).
+    /// Callers must hold it across the check *and* the publication/network step, and must not
+    /// already hold it (the `RwLock` is not reentrant, and because tokio's is write-preferring a
+    /// queued teardown would deadlock the re-entry).
     ///
     /// # Lock ordering
     ///
-    /// Always taken BEFORE the wallet-manager `RwLock`, never while holding it.
-    /// Teardown takes it and then awaits the manager write lock; payment
-    /// operations take it and then await the manager read lock. The order is
-    /// total, so the two locks cannot deadlock.
+    /// Always taken BEFORE the wallet-manager `RwLock`, never while holding it. Teardown takes it
+    /// and then awaits the manager write lock; payment operations take it and then await the
+    /// manager read lock. The order is total, so the two locks cannot deadlock.
     pub async fn payment_guard(&self) -> RwLockReadGuard<'_, ()> {
         self.lifecycle.read().await
     }
@@ -175,11 +169,10 @@ impl WalletGeneration {
 
     /// Enter this generation's lifecycle gate as a *teardown*.
     ///
-    /// Four operations take the gate *before* they sign and hold it through
-    /// the signature, so teardown does wait for their signer: a DashPay profile
-    /// write, and the shielded spends that sign with a host signer (a shield
-    /// from a platform account, a shield from an identity, an identity created
-    /// from the shielded pool). Their signer must therefore return in bounded
+    /// Four operations take the gate *before* they sign and hold it through the signature, so
+    /// teardown does wait for their signer: a DashPay profile write, and the shielded spends that
+    /// sign with a host signer (a shield from a platform account, a shield from an identity, an
+    /// identity created from the shielded pool). Their signer must therefore return in bounded
     /// time; the FFI's signer gives up after its completion timeout.
     ///
     /// Returns an *owned* guard so it can outlive the `Arc<WalletGeneration>`
@@ -189,10 +182,9 @@ impl WalletGeneration {
         Arc::clone(&self.lifecycle).write_owned().await
     }
 
-    /// Recovers from a poisoned mutex rather than panicking: the guarded data
-    /// is a plain count map with no invariant a partial write could break, and
-    /// panicking here would strand every later build and dispatch on this
-    /// generation. (Same policy as key-wallet's `ReservationSet`.)
+    /// Recovers from a poisoned mutex rather than panicking: the guarded data is a plain count map
+    /// with no invariant a partial write could break, and panicking here would strand every later
+    /// build and dispatch on this generation. (Same policy as key-wallet's `ReservationSet`.)
     fn in_broadcast_lock(&self) -> MutexGuard<'_, HashMap<OutPoint, InBroadcastFence>> {
         self.in_broadcast.lock()
     }

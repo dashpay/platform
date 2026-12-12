@@ -36,9 +36,8 @@ use crate::error::PlatformWalletError;
 /// change, the fewest a spend reserves its fee at.
 pub const PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS: usize = 2;
 
-/// An entry of a private document type to create: what it holds, for which
-/// type, from which of the wallet's identities, to which key of which
-/// identity, and whether it names its sender.
+/// An entry of a private document type to create: what it holds, for which type, from which of the
+/// wallet's identities, to which key of which identity, and whether it names its sender.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewPrivateDocumentEntry {
     /// The contract declaring the private type.
@@ -55,9 +54,8 @@ pub struct NewPrivateDocumentEntry {
     pub recipient_key_id: KeyID,
     /// Whether the entry names the sender.
     pub auth: PrivateDocumentSenderAuth,
-    /// The entry's properties, a JSON object keyed by property name, as a
-    /// document create takes them: byte arrays as hex (or base64) strings,
-    /// identifiers as base58 (or hex) strings.
+    /// The entry's properties, a JSON object keyed by property name, as a document create takes
+    /// them: byte arrays as hex (or base64) strings, identifiers as base58 (or hex) strings.
     pub properties_json: String,
 }
 
@@ -95,12 +93,11 @@ pub struct PrivateDocumentRecipientKey {
     pub purpose: Purpose,
 }
 
-/// The keys of the identity `identity_id`, as the network proves it now, that
-/// an entry of a private document type may be sealed to: its enabled
-/// `ECDSA_SECP256K1` `DECRYPTION` and `ENCRYPTION` keys
-/// ([`dash_sdk::platform::private_document_seal::private_document_recipient_key`]),
-/// by key id. An identity the network does not hold is refused with
-/// [`PlatformWalletError::IdentityNotFound`]; one with no such key gives none.
+/// The keys of the identity `identity_id`, as the network proves it now, that an entry of a private
+/// document type may be sealed to: its enabled `ECDSA_SECP256K1` `DECRYPTION` and `ENCRYPTION` keys
+/// ([`dash_sdk::platform::private_document_seal::private_document_recipient_key`]), by key id. An
+/// identity the network does not hold is refused with [`PlatformWalletError::IdentityNotFound`];
+/// one with no such key gives none.
 pub async fn private_document_recipient_key_choices(
     sdk: &Sdk,
     identity_id: Identifier,
@@ -121,11 +118,10 @@ fn recipient_key_choices(identity: &Identity) -> Vec<PrivateDocumentRecipientKey
         .collect()
 }
 
-/// The fee a private document create of `entry_count` entries of the type
-/// `document_type_name` of `data_contract_id`, as the network proves the
-/// contract now, reserves from the notes when it spends one or two of them
-/// ([`PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS`]), at the protocol version
-/// the SDK runs: what the spend pays at least.
+/// The fee a private document create of `entry_count` entries of the type `document_type_name` of
+/// `data_contract_id`, as the network proves the contract now, reserves from the notes when it
+/// spends one or two of them ([`PRIVATE_DOCUMENT_CREATE_FEE_PREVIEW_ACTIONS`]), at the protocol
+/// version the SDK runs: what the spend pays at least.
 pub async fn private_document_create_fee(
     sdk: &Sdk,
     data_contract_id: Identifier,
@@ -241,10 +237,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(SenderCandidates { identity, keys })
     }
 
-    /// Seal `new`, an entry of any private document type, from the wallet's
-    /// identity `new.sender_identity_id` to the key `new.recipient_key_id`
-    /// of the identity `new.recipient_identity_id`, for the wallet to append
-    /// to the type's store.
+    /// Seal `new`, an entry of any private document type, from the wallet's identity
+    /// `new.sender_identity_id` to the key `new.recipient_key_id` of the identity
+    /// `new.recipient_identity_id`, for the wallet to append to the type's store.
     pub async fn seal_private_document_entry<C>(
         &self,
         crypto: &C,

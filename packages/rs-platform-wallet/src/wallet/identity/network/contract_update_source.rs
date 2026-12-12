@@ -39,15 +39,13 @@ const SECTION_NAMES: [&str; 8] = [
 
 /// Split `text` into the sections of a contract update.
 ///
-/// `text` must be a JSON object. Read are `documents` or `documentSchemas`,
-/// `tokens` or `tokenSchemas`, `groups`, `keywords`, `description` and
-/// `config`. Every other member (`id`, `ownerId`, `version`,
-/// `$formatVersion`, `schemaDefs`, ...) is ignored, so an exported contract
+/// `text` must be a JSON object. Read are `documents` or `documentSchemas`, `tokens` or
+/// `tokenSchemas`, `groups`, `keywords`, `description` and `config`. Every other member (`id`,
+/// `ownerId`, `version`, `$formatVersion`, `schemaDefs`, ...) is ignored, so an exported contract
 /// splits as is. A `null` description or config is the same as none.
 ///
-/// Every supplied section is returned as given, whatever it holds: a
-/// malformed section reaches the update and is refused there, never dropped
-/// here.
+/// Every supplied section is returned as given, whatever it holds: a malformed section reaches the
+/// update and is refused there, never dropped here.
 pub fn split_contract_update_source(text: &str) -> WalletResult<ContractUpdateSource> {
     let invalid = |message: String| PlatformWalletError::InvalidParameter(message);
     let value: serde_json::Value =

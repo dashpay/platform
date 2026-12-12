@@ -27,9 +27,8 @@ pub struct ShieldedTipSender {
 }
 
 impl ShieldedTipSender {
-    /// Admit one tip from the wallet
-    /// ([`PlatformWallet::admit_shielded_tip`]): taken before the seed is
-    /// resolved, and passed to [`Self::send`].
+    /// Admit one tip from the wallet ([`PlatformWallet::admit_shielded_tip`]): taken before the
+    /// seed is resolved, and passed to [`Self::send`].
     pub fn admit(&self) -> WalletResult<ShieldedTipAdmission> {
         self.wallet.admit_shielded_tip()
     }
@@ -75,9 +74,8 @@ impl ShieldedTipSender {
 }
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
-    /// What a shielded tip from `wallet_id` needs ([`ShieldedTipSender`]).
-    /// Fails when the wallet is not registered
-    /// ([`PlatformWalletError::WalletNotFound`]) or shielded support is not
+    /// What a shielded tip from `wallet_id` needs ([`ShieldedTipSender`]). Fails when the wallet is
+    /// not registered ([`PlatformWalletError::WalletNotFound`]) or shielded support is not
     /// configured ([`PlatformWalletError::ShieldedNotBound`]).
     pub async fn shielded_tip_sender(
         &self,

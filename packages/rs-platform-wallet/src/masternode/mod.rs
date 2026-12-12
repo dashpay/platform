@@ -51,12 +51,10 @@ impl WalletMasternodes {
 }
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
-    /// List the wallet's masternodes: aggregate its retained provider
-    /// special transactions (see
-    /// [`Self::provider_masternode_txs_blocking`]), resolve each record's
-    /// status against the current DML snapshot (`None` ⇒ `Unknown`, so a
-    /// persister keeps its prior value), and resolve operator / platform
-    /// key ownership by derive-and-compare.
+    /// List the wallet's masternodes: aggregate its retained provider special transactions (see
+    /// [`Self::provider_masternode_txs_blocking`]), resolve each record's status against the
+    /// current DML snapshot (`None` ⇒ `Unknown`, so a persister keeps its prior value), and resolve
+    /// operator / platform key ownership by derive-and-compare.
     ///
     /// Returns `None` when the wallet isn't loaded. Blocking (reads the
     /// wallet-manager, SPV client and engine locks via `blocking_read`) —
@@ -110,9 +108,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         index
     }
 
-    /// Snapshot everything a locate needs (SPV, SDK, network, the wallets'
-    /// own masternodes) into a `Send + Sync` [`MasternodeLocator`] that can
-    /// run on a worker without holding the manager.
+    /// Snapshot everything a locate needs (SPV, SDK, network, the wallets' own masternodes) into a
+    /// `Send + Sync` [`MasternodeLocator`] that can run on a worker without holding the manager.
     pub fn masternode_locator_blocking(&self) -> MasternodeLocator {
         MasternodeLocator {
             spv: self.spv_arc(),
@@ -123,11 +120,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
     }
 
-    /// The key references known for `pro_tx_hash` (wire order): the DML
-    /// summary (voting / operator / platform node) merged with the owning
-    /// wallet's record (owner / payout) when it is one of a loaded wallet's
-    /// masternodes, and with the tracked-registry snapshot (owner / payout
-    /// from Platform, registration keys) when it is tracked.
+    /// The key references known for `pro_tx_hash` (wire order): the DML summary (voting / operator
+    /// / platform node) merged with the owning wallet's record (owner / payout) when it is one of a
+    /// loaded wallet's masternodes, and with the tracked-registry snapshot (owner / payout from
+    /// Platform, registration keys) when it is tracked.
     pub fn masternode_key_reference_blocking(
         &self,
         pro_tx_hash: &[u8; 32],

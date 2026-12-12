@@ -372,7 +372,7 @@ async fn a_wrong_seed_provider_never_reaches_the_drain() {
             WalletStartupOptions::default(),
         )
         .await
-        .expect("a wrong seed is reported, not raised");
+        .unwrap();
 
     assert_eq!(outcome.status, WalletStartupStatus::SeedBindingUnverified);
     assert!(outcome.seed_binding_unverified);
@@ -396,7 +396,7 @@ async fn the_owning_seed_passes_the_gate_and_the_drain_runs() {
             WalletStartupOptions::default(),
         )
         .await
-        .expect("bring-up reports rather than raises");
+        .unwrap();
 
     assert!(!outcome.seed_binding_unverified);
     assert_ne!(outcome.status, WalletStartupStatus::SeedBindingUnverified);
@@ -424,7 +424,7 @@ async fn the_post_drain_sweep_marks_the_drained_contact_covered() {
             WalletStartupOptions::default(),
         )
         .await
-        .expect("bring-up reports rather than raises");
+        .unwrap();
     assert_eq!(outcome.contact_accounts_drained, 1);
 
     {
@@ -486,11 +486,10 @@ where
         .contains_key(&contact));
 }
 
-/// A backend that persists backfill coverage, so the post-drain sweep
-/// stores inline rather than staying in memory: inline commits, atomic
-/// rounds and account writers, plus the backfill slot. Records the
-/// coverage each round carried, and can hold the drain's account round
-/// past the startup deadline — a slow host transaction.
+/// A backend that persists backfill coverage, so the post-drain sweep stores inline rather than
+/// staying in memory: inline commits, atomic rounds and account writers, plus the backfill slot.
+/// Records the coverage each round carried, and can hold the drain's account round past the startup
+/// deadline — a slow host transaction.
 #[derive(Default)]
 struct DurableStartupBackend {
     backfill_rounds: std::sync::Mutex<Vec<crate::changeset::DashPayBackfillRecord>>,
@@ -566,7 +565,7 @@ async fn the_post_drain_sweep_stores_coverage_on_a_durable_backend() {
             WalletStartupOptions::default(),
         )
         .await
-        .expect("bring-up reports rather than raises");
+        .unwrap();
 
     assert_eq!(outcome.contact_accounts_drained, 1);
     assert_eq!(rounds_covering(&backend, contact), 1);
@@ -596,7 +595,7 @@ async fn the_post_drain_sweep_starts_no_store_once_the_budget_is_spent() {
             },
         )
         .await
-        .expect("bring-up reports rather than raises");
+        .unwrap();
 
     assert!(backend
         .account_round_stored
@@ -656,7 +655,7 @@ async fn an_empty_queue_skips_the_gate_entirely() {
             WalletStartupOptions::default(),
         )
         .await
-        .expect("bring-up reports rather than raises");
+        .unwrap();
 
     assert!(!outcome.seed_binding_unverified);
 }
@@ -681,7 +680,7 @@ async fn a_contact_pass_that_reached_nobody_is_not_a_completed_sync() {
         .test_dashpay()
         .sync_contact_requests()
         .await
-        .expect_err("reaching nobody must not look like an empty result");
+        .unwrap_err();
     std::assert_matches!(
         err,
         PlatformWalletError::ContactSyncUnreachable { identities: 1 },
@@ -711,7 +710,7 @@ async fn a_contact_pass_that_reached_nobody_is_not_a_completed_sync() {
             WalletStartupOptions::default(),
         )
         .await
-        .expect("bring-up reports rather than raises");
+        .unwrap();
 
     assert!(!outcome.dashpay_sync_ran);
     assert_ne!(outcome.status, WalletStartupStatus::Ready);
@@ -741,7 +740,7 @@ async fn a_recorded_incomplete_scan_reaches_the_outcome() {
             .identity_manager
             .identity_scan_state(&wallet_id)
             .cloned()
-            .expect("precondition: the planted verdict is on record");
+            .unwrap();
         assert!(!verdict.complete);
         covered_through = verdict.probed_through;
     }
@@ -755,7 +754,7 @@ async fn a_recorded_incomplete_scan_reaches_the_outcome() {
             no_time,
         )
         .await
-        .expect("bring-up reports rather than raises");
+        .unwrap();
 
     assert!(
         outcome.identity_scan_incomplete,
@@ -786,7 +785,7 @@ async fn a_recorded_incomplete_scan_reaches_the_outcome() {
             no_time,
         )
         .await
-        .expect("bring-up reports rather than raises");
+        .unwrap();
 
     assert!(
         !outcome.identity_scan_incomplete,
@@ -809,10 +808,9 @@ fn outcome_carries_the_tally_through() {
     assert_eq!(outcome.elapsed, Duration::from_secs(3));
 }
 
-/// Persister handing back one already-persisted wallet, the way a restored
-/// launch hydrates. Its wallet is `ExternalSignable` — the Keychain-backed
-/// shape whose seed lives outside the process — which is what makes the
-/// resident-key derive inside `discover` fail with a LOCAL fault rather
+/// Persister handing back one already-persisted wallet, the way a restored launch hydrates. Its
+/// wallet is `ExternalSignable` — the Keychain-backed shape whose seed lives outside the process —
+/// which is what makes the resident-key derive inside `discover` fail with a LOCAL fault rather
 /// than an unreachable-Platform one.
 struct RestoredWalletPersister {
     wallet: key_wallet::Wallet,
@@ -886,7 +884,7 @@ async fn a_local_scan_fault_still_reports_an_identity_the_scan_had_already_folde
         let info = wm.info_mut(&wallet_id);
         info.identity_manager
             .add_identity(test_identity(1), 0, wallet_id, &persister)
-            .expect("fold the identity in the way discovery does");
+            .unwrap();
     }
 
     let wallet = manager.registered_wallet(&wallet_id).await;

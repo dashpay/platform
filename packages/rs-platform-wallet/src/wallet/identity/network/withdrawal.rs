@@ -103,17 +103,14 @@ impl IdentityWallet {
     }
 }
 
-/// Select the OWNER-purpose `IdentityPublicKey` on a masternode identity
-/// whose key material matches `owner_key_hash160` — the hash160 of the
-/// wallet-derived provider owner key.
+/// Select the OWNER-purpose `IdentityPublicKey` on a masternode identity whose key material matches
+/// `owner_key_hash160` — the hash160 of the wallet-derived provider owner key.
 ///
-/// Match rule: purpose `OWNER`, key type `ECDSA_HASH160`, and 20-byte data
-/// equal to `owner_key_hash160` (a masternode's owner key is registered as
-/// the hash160 in the ProRegTx). Returns `None` when no such key exists —
-/// the caller **must not broadcast** in that case: signing an
-/// identity-credit-withdrawal with a key the identity doesn't recognise
-/// produces an invalid transition (rejected, but still a wasted attempt),
-/// so a distinct error is surfaced instead.
+/// Match rule: purpose `OWNER`, key type `ECDSA_HASH160`, and 20-byte data equal to
+/// `owner_key_hash160` (a masternode's owner key is registered as the hash160 in the ProRegTx).
+/// Returns `None` when no such key exists — the caller **must not broadcast** in that case: signing
+/// an identity-credit-withdrawal with a key the identity doesn't recognise produces an invalid
+/// transition (rejected, but still a wasted attempt), so a distinct error is surfaced instead.
 pub fn select_owner_withdrawal_key<'a, I>(
     identity_keys: I,
     owner_key_hash160: &[u8; 20],
@@ -124,9 +121,8 @@ where
     select_hash160_key(identity_keys, Purpose::OWNER, owner_key_hash160)
 }
 
-/// Select the TRANSFER-purpose `IdentityPublicKey` on a masternode identity
-/// whose key material matches `payout_key_hash160` — the pubkey hash of the
-/// node's registered P2PKH payout script.
+/// Select the TRANSFER-purpose `IdentityPublicKey` on a masternode identity whose key material
+/// matches `payout_key_hash160` — the pubkey hash of the node's registered P2PKH payout script.
 ///
 /// Same contract as [`select_owner_withdrawal_key`]: pure, and `None` means
 /// "do not broadcast".

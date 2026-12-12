@@ -1,12 +1,11 @@
 use super::*;
 use crate::WalletResult;
 
-/// Append `entries` to the store of the private document type
-/// `document_type_name` of `data_contract_id` (`PrivateDocumentCreateFromShieldedPool`,
-/// type 29), paying the fee from `account`'s notes, the change going back to
-/// the account. Nothing but the fee leaves the pool. Every entry must take the
-/// type's `entrySize`, as `platform_encryption::seal_private_document_entry`
-/// builds them.
+/// Append `entries` to the store of the private document type `document_type_name` of
+/// `data_contract_id` (`PrivateDocumentCreateFromShieldedPool`, type 29), paying the fee from
+/// `account`'s notes, the change going back to the account. Nothing but the fee leaves the pool.
+/// Every entry must take the type's `entrySize`, as
+/// `platform_encryption::seal_private_document_entry` builds them.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     S: ShieldedStore,
@@ -132,10 +131,9 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     .await
 }
 
-/// What a private document create from the shielded pool pays for. The one
-/// value names the spend's activity row and, for a private contact request,
-/// the payment its journal records are kept for, so the two cannot name
-/// different recipients.
+/// What a private document create from the shielded pool pays for. The one value names the spend's
+/// activity row and, for a private contact request, the payment its journal records are kept for,
+/// so the two cannot name different recipients.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::wallet) enum PrivateDocumentPurpose {
     /// An entry of a private document type, with nothing journaled.
@@ -308,11 +306,10 @@ where
     .await
 }
 
-/// The wallet's hold on a private contact request payment's pair, noted
-/// before the payment's journal records are saved
-/// ([`WalletPersister::note_journaled_private_payments`]), so the pairs held
-/// cover every record the journal keeps. Dropped before [`Self::saved`], the
-/// records were not saved and nothing was paid: the hold is forgotten.
+/// The wallet's hold on a private contact request payment's pair, noted before the payment's
+/// journal records are saved ([`WalletPersister::note_journaled_private_payments`]), so the pairs
+/// held cover every record the journal keeps. Dropped before [`Self::saved`], the records were not
+/// saved and nothing was paid: the hold is forgotten.
 struct JournaledPairHold<'a> {
     persister: Option<&'a WalletPersister>,
     commitments: &'a [[u8; 32]],

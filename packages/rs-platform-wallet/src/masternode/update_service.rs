@@ -43,32 +43,27 @@ pub struct MasternodeUpdateServiceParams {
     /// ProRegTx hash of the masternode to update, in WIRE order (the same
     /// order `MasternodeListSummary::pro_tx_hash` uses).
     pub pro_tx_hash: [u8; 32],
-    /// Platform P2P port for an evonode payload; `None` for a regular
-    /// masternode. Pass it for every evonode: a pre-v3 list entry does not
-    /// carry it, so it is required there, while a v3 entry's address map is
-    /// re-asserted as is, so there it is optional and must match a Platform
-    /// P2P port the entry lists. Once V24 is active, a pre-v3 evonode's
-    /// update writes this port into its new v3 address map, after which
-    /// this wallet re-asserts it and cannot change it; on mainnet that
+    /// Platform P2P port for an evonode payload; `None` for a regular masternode. Pass it for every
+    /// evonode: a pre-v3 list entry does not carry it, so it is required there, while a v3 entry's
+    /// address map is re-asserted as is, so there it is optional and must match a Platform P2P port
+    /// the entry lists. Once V24 is active, a pre-v3 evonode's update writes this port into its new
+    /// v3 address map, after which this wallet re-asserts it and cannot change it; on mainnet that
     /// update takes only port 26656.
     pub platform_p2p_port: Option<u16>,
-    /// Operator payout address. Consensus REPLACES the current operator
-    /// payout script with this payload's, and an empty script clears it —
-    /// see [`resolve_operator_payout_script`] for the rule that keeps that
-    /// from happening silently.
+    /// Operator payout address. Consensus REPLACES the current operator payout script with this
+    /// payload's, and an empty script clears it — see [`resolve_operator_payout_script`] for the
+    /// rule that keeps that from happening silently.
     pub operator_payout_address: Option<String>,
 }
 
-/// Build, operator-BLS-sign, fund, input-sign, and broadcast a ProUpServTx
-/// that re-asserts `pro_tx_hash`'s current service values — the transaction
-/// Core produces for `protx update_service` — which revives the masternode
-/// if it is PoSe-banned.
+/// Build, operator-BLS-sign, fund, input-sign, and broadcast a ProUpServTx that re-asserts
+/// `pro_tx_hash`'s current service values — the transaction Core produces for `protx
+/// update_service` — which revives the masternode if it is PoSe-banned.
 ///
-/// `operator_secret` is the operator's BLS12-381 secret scalar in big-endian
-/// bytes (the same convention as [`bls_public_keys`]); it is verified against
-/// the masternode-list entry's operator public key (both basic and legacy
-/// serializations) before any network work. `signer` signs the wallet's
-/// funding inputs and never sees the operator key.
+/// `operator_secret` is the operator's BLS12-381 secret scalar in big-endian bytes (the same
+/// convention as [`bls_public_keys`]); it is verified against the masternode-list entry's operator
+/// public key (both basic and legacy serializations) before any network work. `signer` signs the
+/// wallet's funding inputs and never sees the operator key.
 pub async fn execute_masternode_update_service<S: TransactionSigner + ?Sized + Sync>(
     wallet: &PlatformWallet,
     spv: &SpvRuntime,
@@ -81,10 +76,9 @@ pub async fn execute_masternode_update_service<S: TransactionSigner + ?Sized + S
     wallet.core().broadcast_finalized_transaction(&signed).await
 }
 
-/// Everything [`execute_masternode_update_service`] does except the
-/// broadcast: the same preflights, payload, funding, operator-BLS signature
-/// and input signatures, stopping at a fully signed transaction whose inputs
-/// stay reserved.
+/// Everything [`execute_masternode_update_service`] does except the broadcast: the same preflights,
+/// payload, funding, operator-BLS signature and input signatures, stopping at a fully signed
+/// transaction whose inputs stay reserved.
 pub async fn prepare_masternode_update_service<S: TransactionSigner + ?Sized + Sync>(
     wallet: &PlatformWallet,
     spv: &SpvRuntime,
@@ -197,13 +191,11 @@ async fn fetch_operator_reward(
     operator_reward_from_registration(pro_tx_hash, &fetched.transaction)
 }
 
-/// Read `operatorReward` out of a fetched registration transaction,
-/// binding the response to the request first: DAPI's get-transaction reply
-/// is not authenticated, so the decoded transaction must hash to the
-/// requested proTxHash before its payload is trusted. Only the operator
-/// reward is read from it; the service values come from the synced
-/// masternode list's entry for that proTxHash. Without the hash check a
-/// reply carrying an unrelated zero-reward ProRegTx would steer
+/// Read `operatorReward` out of a fetched registration transaction, binding the response to the
+/// request first: DAPI's get-transaction reply is not authenticated, so the decoded transaction
+/// must hash to the requested proTxHash before its payload is trusted. Only the operator reward is
+/// read from it; the service values come from the synced masternode list's entry for that
+/// proTxHash. Without the hash check a reply carrying an unrelated zero-reward ProRegTx would steer
 /// [`resolve_operator_payout_script`] into clearing a real operator payout.
 pub(crate) fn operator_reward_from_registration(
     pro_tx_hash: &[u8; 32],
@@ -227,13 +219,12 @@ pub(crate) fn operator_reward_from_registration(
     }
 }
 
-/// The operator payout rule, decided with the wallet owner (2026-08-27):
-/// the payload's payout script REPLACES the current one at consensus level
-/// and an empty script clears it, while consensus also forbids a payout
-/// script entirely when the masternode's `operatorReward` is zero. So:
-/// reward 0 ⇒ the script is always empty and an address must not be given;
-/// reward non-zero ⇒ the caller must supply the address explicitly — never
-/// default to empty, which would silently clear the operator's payout.
+/// The operator payout rule, decided with the wallet owner (2026-08-27): the payload's payout
+/// script REPLACES the current one at consensus level and an empty script clears it, while
+/// consensus also forbids a payout script entirely when the masternode's `operatorReward` is zero.
+/// So: reward 0 ⇒ the script is always empty and an address must not be given; reward non-zero ⇒
+/// the caller must supply the address explicitly — never default to empty, which would silently
+/// clear the operator's payout.
 pub(crate) fn resolve_operator_payout_script(
     operator_reward: u16,
     operator_payout_address: Option<&str>,
@@ -400,9 +391,8 @@ fn nothing_to_reassert() -> PlatformWalletError {
     )
 }
 
-/// A version-3 evonode's address map is re-asserted as is, so a platform
-/// P2P port the caller gives must be one the map already lists; any other
-/// would be silently dropped.
+/// A version-3 evonode's address map is re-asserted as is, so a platform P2P port the caller gives
+/// must be one the map already lists; any other would be silently dropped.
 fn require_listed_platform_p2p_port(net_info: &ExtNetInfo, port: u16) -> WalletResult<()> {
     let listed: Vec<u16> = net_info
         .purposes
@@ -424,16 +414,14 @@ fn require_listed_platform_p2p_port(net_info: &ExtNetInfo, port: u16) -> WalletR
     )))
 }
 
-/// Dash Core v24 refuses a version-3 address map (`ExtNetInfo::Validate`)
-/// with `bad-protx-netinfo-port` for port 0 and for every port `IsBadPort`
-/// lists, except 443 for Platform HTTPS, and with
-/// `bad-protx-dup-netinfo-entry` when it lists one address twice;
-/// rust-dashcore's [`ExtNetInfo::validate_ports_and_duplicates`] applies
-/// those rules. Pre-v3 entries were never held to them, so a legacy evonode
-/// can carry such a port, and its conversion gives all its services the
-/// same IP, so two services on one port repeat an address. The conversion
-/// is refused here before anything is built rather than broadcast to a
-/// network that never confirms it.
+/// Dash Core v24 refuses a version-3 address map (`ExtNetInfo::Validate`) with
+/// `bad-protx-netinfo-port` for port 0 and for every port `IsBadPort` lists, except 443 for
+/// Platform HTTPS, and with `bad-protx-dup-netinfo-entry` when it lists one address twice;
+/// rust-dashcore's [`ExtNetInfo::validate_ports_and_duplicates`] applies those rules. Pre-v3
+/// entries were never held to them, so a legacy evonode can carry such a port, and its conversion
+/// gives all its services the same IP, so two services on one port repeat an address. The
+/// conversion is refused here before anything is built rather than broadcast to a network that
+/// never confirms it.
 fn require_core_accepts_converted_net_info(net_info: &ExtNetInfo) -> WalletResult<()> {
     let Err(error) = net_info.validate_ports_and_duplicates() else {
         return Ok(());

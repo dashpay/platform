@@ -108,8 +108,7 @@ fn all_owned_rejects_external_explicit_recipient() {
     let mut addresses = BTreeMap::new();
     addresses.insert(p2pkh(0xBB), Some(500)); // Bob — not ours
     addresses.insert(p2pkh(0xAA), None); // our change
-    let err = check(&addresses, RecipientOwnership::AllOwned, &[0xAA])
-        .expect_err("legacy mode must reject a third-party recipient");
+    let err = check(&addresses, RecipientOwnership::AllOwned, &[0xAA]).unwrap_err();
     let msg = format!("{err}");
     assert!(
         msg.contains("does not belong to platform account index"),
@@ -122,8 +121,7 @@ fn all_owned_accepts_fully_owned_recipient_set() {
     let mut addresses = BTreeMap::new();
     addresses.insert(p2pkh(0xAA), Some(500));
     addresses.insert(p2pkh(0xAB), None);
-    check(&addresses, RecipientOwnership::AllOwned, &[0xAA, 0xAB])
-        .expect("fully-owned set must pass in legacy mode");
+    check(&addresses, RecipientOwnership::AllOwned, &[0xAA, 0xAB]).unwrap();
 }
 
 #[test]
@@ -136,7 +134,7 @@ fn external_accepts_external_explicit_with_owned_remainder() {
         RecipientOwnership::ExternalExplicitOutputs,
         &[0xAA],
     )
-    .expect("external explicit recipient with owned remainder must pass");
+    .unwrap();
 }
 
 #[test]
@@ -150,7 +148,7 @@ fn external_accepts_several_external_explicit_recipients() {
         RecipientOwnership::ExternalExplicitOutputs,
         &[0xAA],
     )
-    .expect("multiple external recipients must pass");
+    .unwrap();
 }
 
 #[test]
@@ -163,7 +161,7 @@ fn external_rejects_external_remainder() {
         RecipientOwnership::ExternalExplicitOutputs,
         &[0xAA],
     )
-    .expect_err("an unowned remainder must be rejected");
+    .unwrap_err();
     let msg = format!("{err}");
     assert_matches!(
         err,
@@ -181,8 +179,7 @@ fn external_rejects_when_nothing_is_owned() {
     let mut addresses = BTreeMap::new();
     addresses.insert(p2pkh(0xBB), Some(500));
     addresses.insert(p2pkh(0xCC), None);
-    check(&addresses, RecipientOwnership::ExternalExplicitOutputs, &[])
-        .expect_err("a wholly-external recipient set must be rejected");
+    check(&addresses, RecipientOwnership::ExternalExplicitOutputs, &[]).unwrap_err();
 }
 
 #[test]
@@ -194,8 +191,7 @@ fn rejects_p2sh_recipient_in_both_modes() {
         RecipientOwnership::AllOwned,
         RecipientOwnership::ExternalExplicitOutputs,
     ] {
-        let err = check(&addresses, ownership, &[0xAA])
-            .expect_err("P2SH recipients must be rejected in every mode");
+        let err = check(&addresses, ownership, &[0xAA]).unwrap_err();
         assert!(
             format!("{err}").contains("Only P2PKH addresses are supported"),
             "{ownership:?}: unexpected error: {err}"
@@ -212,8 +208,7 @@ fn rejects_zero_remainders() {
         RecipientOwnership::AllOwned,
         RecipientOwnership::ExternalExplicitOutputs,
     ] {
-        let err = check(&addresses, ownership, &[0xAA, 0xBB])
-            .expect_err("a recipient set with no remainder must be rejected");
+        let err = check(&addresses, ownership, &[0xAA, 0xBB]).unwrap_err();
         assert!(
             format!("{err}").contains("found 0"),
             "unexpected error: {err}"
@@ -245,8 +240,7 @@ fn rejects_empty_recipient_map() {
         RecipientOwnership::AllOwned,
         RecipientOwnership::ExternalExplicitOutputs,
     ] {
-        let err =
-            check(&addresses, ownership, &[]).expect_err("an empty recipient map must be rejected");
+        let err = check(&addresses, ownership, &[]).unwrap_err();
         assert!(
             format!("{err}").contains("at least one recipient address"),
             "unexpected error: {err}"
@@ -357,7 +351,7 @@ fn fresh_asset_lock_floor_rejects_undersized_exact_amount() {
 
     let err =
         enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
-            .expect_err("fresh asset lock below the admission floor must be rejected");
+            .unwrap_err();
 
     match err {
         PlatformWalletError::AssetLockInsufficientFunds {
@@ -381,7 +375,7 @@ fn fresh_asset_lock_floor_accepts_exact_minimum() {
 
     let funding =
         enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
-            .expect("DPP rejects only amounts below the admission floor");
+            .unwrap();
 
     assert_matches!(
         funding,
@@ -401,7 +395,7 @@ fn address_funding_floor_is_installed_for_fresh_drain_builds() {
 
     let funding =
         enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
-            .expect("drain builds should be floored before broadcast");
+            .unwrap();
 
     match funding {
         AssetLockFunding::DrainAccountBalance {
@@ -422,7 +416,7 @@ fn address_funding_floor_preserves_higher_fresh_drain_floor() {
 
     let funding =
         enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
-            .expect("caller-supplied drain floors should survive when stricter");
+            .unwrap();
 
     match funding {
         AssetLockFunding::DrainAccountBalance {
@@ -441,7 +435,7 @@ fn address_funding_floor_does_not_block_existing_asset_lock_resume() {
 
     let funding =
         enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
-            .expect("existing locks are resumed rather than pre-sized");
+            .unwrap();
 
     assert_matches!(
         funding,
@@ -485,7 +479,7 @@ async fn fund_from_asset_lock_rejects_underfloor_fresh_lock_before_broadcast() {
             None,
         )
         .await
-        .expect_err("underfloor fresh asset lock must fail before broadcast");
+        .unwrap_err();
 
     match err {
         PlatformWalletError::AssetLockInsufficientFunds {
@@ -533,7 +527,7 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock() {
             Some(&observer),
         )
         .await
-        .expect_err("a lock the SPV client refuses to send must fail the call");
+        .unwrap_err();
 
     let seen = seen.into_inner().unwrap();
     assert_eq!(seen.len(), 1, "{error:?}");
@@ -575,7 +569,7 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock_exte
             Some(&observer),
         )
         .await
-        .expect_err("a lock the SPV client refuses to send must fail the call");
+        .unwrap_err();
 
     let seen = seen.into_inner().unwrap();
     assert_eq!(seen.len(), 1, "{error:?}");
@@ -589,8 +583,7 @@ fn rejects_empty_address_infos_for_non_empty_recipients() {
     let mut addresses = BTreeMap::new();
     addresses.insert(p2pkh(1), None);
     let address_infos: AddressInfos = AddressInfos::new();
-    let err = validate_address_infos_complete(&addresses, &address_infos)
-        .expect_err("empty address_infos must be rejected");
+    let err = validate_address_infos_complete(&addresses, &address_infos).unwrap_err();
     let msg = format!("{}", err);
     assert!(
         msg.contains("returned no address infos"),
@@ -619,8 +612,7 @@ fn rejects_recipient_absent_from_address_infos() {
     addresses.insert(p2pkh(2), None);
     let mut address_infos: AddressInfos = AddressInfos::new();
     address_infos.insert(p2pkh(1), Some(info(p2pkh(1))));
-    let err = validate_address_infos_complete(&addresses, &address_infos)
-        .expect_err("missing recipient must be rejected");
+    let err = validate_address_infos_complete(&addresses, &address_infos).unwrap_err();
     let msg = format!("{}", err);
     assert!(
         msg.contains("omitted usable AddressInfo"),

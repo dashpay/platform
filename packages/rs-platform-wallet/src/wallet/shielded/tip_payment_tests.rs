@@ -800,14 +800,12 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
     assert_matches!(busy, Err(PlatformWalletError::ShieldedBalanceBusy));
     let mut waiting = Box::pin(wallet.shielded_identity_balance(&coordinator, &id));
     assert!(futures::poll!(&mut waiting).is_pending());
-    let admission = coordinator
-        .try_admit_clear()
-        .expect("a Clear is admitted while the read waits");
+    let admission = coordinator.try_admit_clear().unwrap();
     assert!(coordinator.clear_in_progress());
     drop(scan);
     let during = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
         .await
-        .expect("the balance read finishes while the Clear is admitted");
+        .unwrap();
     assert_matches!(during, Err(PlatformWalletError::ShieldedBalanceBusy));
 
     drop(admission);
@@ -819,11 +817,7 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
             .unwrap(),
         ShieldedIdentityBalance::Unavailable { account }
     );
-    drop(
-        coordinator
-            .try_admit_clear()
-            .expect("a Clear is admitted after the reads"),
-    );
+    drop(coordinator.try_admit_clear().unwrap());
 
     coordinator
         .try_admit_clear()
@@ -979,7 +973,7 @@ async fn should_refuse_a_bind_that_drops_the_account_of_an_unresolved_spend() {
     wallet
         .bind_shielded(&seed[..], &[0], &coordinator)
         .await
-        .expect("bind without the account once its spend resolved");
+        .unwrap();
 }
 
 #[tokio::test]

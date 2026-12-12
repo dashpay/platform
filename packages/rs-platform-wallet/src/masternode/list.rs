@@ -8,10 +8,9 @@ use dashcore::sml::masternode_list_entry::{EntryMasternodeType, MasternodeListEn
 /// What the deterministic masternode list knows about one masternode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MasternodeListSummary {
-    /// proTxHash in **wire order** — the same orientation as
-    /// `MasternodeRecord::pro_tx_hash` and `MasternodeEntryFFI.pro_tx_hash`
-    /// (a `Txid`'s bytes; explorers, Tenderdash and Platform identity ids
-    /// show the reversal).
+    /// proTxHash in **wire order** — the same orientation as `MasternodeRecord::pro_tx_hash` and
+    /// `MasternodeEntryFFI.pro_tx_hash` (a `Txid`'s bytes; explorers, Tenderdash and Platform
+    /// identity ids show the reversal).
     pub pro_tx_hash: [u8; 32],
     /// Primary routable Core P2P endpoint. `None` for Tor / I2P / CJDNS /
     /// domain-only entries, which have no `SocketAddr` form.
@@ -30,9 +29,8 @@ pub struct MasternodeListSummary {
     pub is_valid: bool,
     /// High-performance (evonode) entry.
     pub is_evonode: bool,
-    /// The entry advertises v3 extended network info (an `ExtNetInfo`
-    /// endpoint map) rather than a single legacy address —
-    /// `service_address` is then only its primary endpoint, and the map
+    /// The entry advertises v3 extended network info (an `ExtNetInfo` endpoint map) rather than a
+    /// single legacy address — `service_address` is then only its primary endpoint, and the map
     /// itself is only on the raw list entry.
     pub has_extended_net_info: bool,
 }
@@ -91,9 +89,8 @@ impl MasternodeListSummary {
     }
 }
 
-/// One way of asking the list for a masternode. Every variant is matched
-/// against the list's own fields — nothing here needs the wallet or the
-/// network.
+/// One way of asking the list for a masternode. Every variant is matched against the list's own
+/// fields — nothing here needs the wallet or the network.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MasternodeListQuery {
     /// proTxHash in wire order.
@@ -103,9 +100,8 @@ pub enum MasternodeListQuery {
     ServiceAddress { ip: IpAddr, port: Option<u16> },
     /// hash160 of a voting public key.
     VotingKeyId([u8; 20]),
-    /// Operator BLS public key, in whichever serialization the caller
-    /// has — callers that derive from a secret should query both the basic
-    /// and the legacy form.
+    /// Operator BLS public key, in whichever serialization the caller has — callers that derive
+    /// from a secret should query both the basic and the legacy form.
     OperatorPublicKey([u8; 48]),
     /// Tenderdash node id (`SHA256(ed25519 pk)[..20]`).
     PlatformNodeId([u8; 20]),

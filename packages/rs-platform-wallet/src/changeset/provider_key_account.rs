@@ -27,10 +27,9 @@ pub enum ProviderAccountRebuildError {
 ///
 /// # Errors
 ///
-/// [`ProviderAccountRebuildError::Rejected`] when `account_type` does not match
-/// the key's curve (`ProviderOperatorKeys` ⇔ BLS, `ProviderPlatformKeys` ⇔
-/// EdDSA); [`ProviderAccountRebuildError::Invalid`] when the account
-/// constructor rejects the key.
+/// [`ProviderAccountRebuildError::Rejected`] when `account_type` does not match the key's curve
+/// (`ProviderOperatorKeys` ⇔ BLS, `ProviderPlatformKeys` ⇔ EdDSA);
+/// [`ProviderAccountRebuildError::Invalid`] when the account constructor rejects the key.
 pub fn rebuild_provider_key_account(
     accounts: &mut AccountCollection,
     wallet_id: [u8; 32],

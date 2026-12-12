@@ -24,25 +24,21 @@ use crate::spv::SpvRuntime;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
-/// Result of [`PlatformWalletManager::provider_masternode_txs_blocking`]:
-/// the wallet's network (for base58 address encoding on the FFI side),
-/// its retained provider special transactions with their confirmation
-/// height and in-block position (for same-block ordering), a DML snapshot
-/// (`proTxHash -> is_valid`, `None` when the
-/// deterministic masternode list isn't available yet), and two
-/// derive-and-compare ownership maps for the key kinds that live ONLY in
-/// payloads (never as on-chain addresses):
+/// Result of [`PlatformWalletManager::provider_masternode_txs_blocking`]: the wallet's network (for
+/// base58 address encoding on the FFI side), its retained provider special transactions with their
+/// confirmation height and in-block position (for same-block ordering), a DML snapshot (`proTxHash
+/// -> is_valid`, `None` when the deterministic masternode list isn't available yet), and two
+/// derive-and-compare ownership maps for the key kinds that live ONLY in payloads (never as
+/// on-chain addresses):
 ///
 ///   * operator BLS public key (48 bytes) ⇒ derivation index, and
 ///   * platform node id (SHA256[..20] Tenderdash, 20 bytes) ⇒ derivation index.
 ///
-/// Owner / voting keys ARE on-chain addresses, so their ownership is
-/// resolved app-side against the persisted `PersistentCoreAddress` rows;
-/// operator / platform keys can't be, so they're derived here from the
-/// wallet's provider accounts and matched against each masternode's
-/// payload key. Operator keys derive from the account xpub with no seed;
-/// platform-node keys need the seed (resident wallets only — watch-only
-/// yields an empty map, a documented follow-up).
+/// Owner / voting keys ARE on-chain addresses, so their ownership is resolved app-side against the
+/// persisted `PersistentCoreAddress` rows; operator / platform keys can't be, so they're derived
+/// here from the wallet's provider accounts and matched against each masternode's payload key.
+/// Operator keys derive from the account xpub with no seed; platform-node keys need the seed
+/// (resident wallets only — watch-only yields an empty map, a documented follow-up).
 pub type ProviderMasternodeTxs = (
     dashcore::Network,
     // Each tuple is `(block_height, in_block_position, tx)`. The position
@@ -58,8 +54,7 @@ pub type ProviderMasternodeTxs = (
 
 use super::PlatformWalletManager;
 
-/// Snapshot of [`PlatformAddressSyncManager`] tunables and last-event
-/// counters, returned from
+/// Snapshot of [`PlatformAddressSyncManager`] tunables and last-event counters, returned from
 /// [`PlatformWalletManager::platform_address_sync_config_blocking`].
 #[derive(Debug, Clone, Copy)]
 pub struct PlatformAddressSyncConfigSnapshot {
@@ -96,8 +91,7 @@ pub struct CoreWalletStateSnapshot {
     pub monitor_revision: u64,
 }
 
-/// Snapshot of the identity-wallet scan state for a single wallet,
-/// returned from
+/// Snapshot of the identity-wallet scan state for a single wallet, returned from
 /// [`PlatformWalletManager::identity_wallet_state_blocking`].
 #[derive(Debug, Clone, Copy)]
 pub struct IdentityWalletStateSnapshot {
@@ -105,8 +99,7 @@ pub struct IdentityWalletStateSnapshot {
     pub scan_pending: bool,
 }
 
-/// Snapshot of the platform-address provider state for a single
-/// wallet, returned from
+/// Snapshot of the platform-address provider state for a single wallet, returned from
 /// [`PlatformWalletManager::platform_address_provider_state_blocking`].
 #[derive(Debug, Clone, Copy)]
 pub struct PlatformAddressProviderStateSnapshot {
@@ -122,9 +115,8 @@ pub struct PlatformAddressProviderStateSnapshot {
 #[derive(Debug, Clone, Copy)]
 pub struct TrackedAssetLockSnapshot {
     pub outpoint: OutPoint,
-    /// 0 = `AssetLockBuilder` index funding type variant; project the
-    /// upstream `AssetLockFundingType` enum into a u8 lazily — see
-    /// [`asset_lock_funding_type_to_u8`].
+    /// 0 = `AssetLockBuilder` index funding type variant; project the upstream
+    /// `AssetLockFundingType` enum into a u8 lazily — see [`asset_lock_funding_type_to_u8`].
     pub lock_type: u8,
     /// 0=Built, 1=Broadcast, 2=InstantSendLocked, 3=ChainLocked.
     pub status: u8,
@@ -147,9 +139,8 @@ pub struct AccountAddressPoolSnapshot {
     /// 0=External, 1=Internal, 2=Absent, 3=AbsentHardened.
     pub pool_type: u8,
     pub gap_limit: u32,
-    /// `i64`-encoded so `-1` cleanly signals "no addresses used yet"
-    /// without needing a side-channel. Fits inside the FFI surface
-    /// without splitting the field.
+    /// `i64`-encoded so `-1` cleanly signals "no addresses used yet" without needing a
+    /// side-channel. Fits inside the FFI surface without splitting the field.
     pub last_used_index: i64,
     pub addresses: Vec<AccountAddressInfoSnapshot>,
 }
@@ -166,9 +157,8 @@ pub struct AccountAddressInfoSnapshot {
     /// Encoded address as the user would see it (Base58check P2PKH for
     /// every account variant the explorer surfaces today).
     pub address: String,
-    /// Raw bytes of the public key that derived this address — empty
-    /// when `AddressInfo.public_key` is `None` (e.g. address-only
-    /// pools that don't carry the derived key).
+    /// Raw bytes of the public key that derived this address — empty when `AddressInfo.public_key`
+    /// is `None` (e.g. address-only pools that don't carry the derived key).
     pub public_key_bytes: Vec<u8>,
 }
 
@@ -184,10 +174,9 @@ pub struct AccountUtxoSnapshot {
 
 /// One row of a wallet's UTXO inventory page — see [`wallet_utxos_page`].
 ///
-/// Carries the owning account alongside the coin so a store that keys its
-/// rows by account can file a healed row under the right one, and the
-/// address the engine derived from the script so the store never has to
-/// re-derive it. The flags are the engine's own (`Utxo` fields); a coin the
+/// Carries the owning account alongside the coin so a store that keys its rows by account can file
+/// a healed row under the right one, and the address the engine derived from the script so the
+/// store never has to re-derive it. The flags are the engine's own (`Utxo` fields); a coin the
 /// engine holds is by definition unspent from its point of view.
 #[derive(Debug, Clone)]
 pub struct WalletUtxoRow {
@@ -204,10 +193,9 @@ pub struct WalletUtxoRow {
     pub is_locked: bool,
 }
 
-/// Cursor for [`wallet_utxos_page`]: the last row of the previous page.
-/// The walk is ordered by `(AccountType, OutPoint)`, so an account is
-/// exhausted before the next one starts and a cursor is exact — no row is
-/// visited twice or skipped because a concurrent round inserted beside it.
+/// Cursor for [`wallet_utxos_page`]: the last row of the previous page. The walk is ordered by
+/// `(AccountType, OutPoint)`, so an account is exhausted before the next one starts and a cursor is
+/// exact — no row is visited twice or skipped because a concurrent round inserted beside it.
 pub type WalletUtxoCursor = (AccountType, OutPoint);
 
 /// Page size [`wallet_utxos_page`] uses when the caller passes 0.
@@ -228,24 +216,19 @@ pub struct OutpointOwnershipQuery {
 
 /// The engine's answer for one [`OutpointOwnershipQuery`].
 ///
-/// Only [`Self::KnownUncredited`] is positive evidence a reconciler may act
-/// on: the owning account recorded the funding transaction (its txid is in
-/// the account's records or its finalized set), recognises the output's
-/// script as its own, does not hold the coin, AND a funds account holds a
-/// record whose transaction spends the outpoint, in a block the wallet's
-/// last applied ChainLock covers. The last condition is what makes the
-/// answer durable: no fork the engine follows can drop that spender (see
-/// `final_spends_among`). Absence from `utxos` alone is not:
-/// `update_utxos` removes the inputs of a mempool spend that may never
-/// confirm, and a conflict sweep releases a loser's other inputs without
-/// reinserting their coins — both leave the coin absent with its funding
-/// known, and both are states the store deliberately keeps restorable.
-/// Everything else says nothing: `Unknown` covers those, a funding
-/// transaction this session never processed (after a restart the finalized
-/// set is empty), and a spender the engine never recorded at all (the
-/// rust-dashcore#992 shape, which only the emit-time verdict can name);
-/// `NotOwned` a script the account's pools do not monitor, which the engine
-/// could never have credited in the first place.
+/// Only [`Self::KnownUncredited`] is positive evidence a reconciler may act on: the owning account
+/// recorded the funding transaction (its txid is in the account's records or its finalized set),
+/// recognises the output's script as its own, does not hold the coin, AND a funds account holds a
+/// record whose transaction spends the outpoint, in a block the wallet's last applied ChainLock
+/// covers. The last condition is what makes the answer durable: no fork the engine follows can drop
+/// that spender (see `final_spends_among`). Absence from `utxos` alone is not: `update_utxos`
+/// removes the inputs of a mempool spend that may never confirm, and a conflict sweep releases a
+/// loser's other inputs without reinserting their coins — both leave the coin absent with its
+/// funding known, and both are states the store deliberately keeps restorable. Everything else says
+/// nothing: `Unknown` covers those, a funding transaction this session never processed (after a
+/// restart the finalized set is empty), and a spender the engine never recorded at all (the
+/// rust-dashcore#992 shape, which only the emit-time verdict can name); `NotOwned` a script the
+/// account's pools do not monitor, which the engine could never have credited in the first place.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutpointClass {
@@ -253,9 +236,8 @@ pub enum OutpointClass {
     Unknown = 0,
     /// The coin is in a funds account's live `utxos`.
     Unspent = 1,
-    /// The owning account knows the funding txid, owns the script, does
-    /// not hold the coin, and a record in a ChainLocked block spends the
-    /// outpoint.
+    /// The owning account knows the funding txid, owns the script, does not hold the coin, and a
+    /// record in a ChainLocked block spends the outpoint.
     KnownUncredited = 2,
     /// The owning account's pools do not monitor the script.
     NotOwned = 3,
@@ -267,19 +249,16 @@ impl OutpointClass {
     }
 }
 
-/// Whether `account_type` is a contact's watch-only chain
-/// (`DashpayExternalAccount`): coins there belong to the contact, so the
-/// inventory omits them and the classifier has no verdict for them.
+/// Whether `account_type` is a contact's watch-only chain (`DashpayExternalAccount`): coins there
+/// belong to the contact, so the inventory omits them and the classifier has no verdict for them.
 pub fn is_watch_only_contact(account_type: &AccountType) -> bool {
     account_type.is_contact_owned()
 }
 
-/// One page of `wallet_id`'s UTXO inventory across every funds account
-/// that is not a contact's watch-only chain, in `(AccountType, OutPoint)`
-/// order, starting strictly after `after`. Returns the rows and whether
-/// more follow. `limit` is clamped to `1..=WALLET_UTXO_PAGE_MAX`, with 0
-/// meaning [`WALLET_UTXO_PAGE_DEFAULT`]. An unknown wallet is an empty
-/// terminal page.
+/// One page of `wallet_id`'s UTXO inventory across every funds account that is not a contact's
+/// watch-only chain, in `(AccountType, OutPoint)` order, starting strictly after `after`. Returns
+/// the rows and whether more follow. `limit` is clamped to `1..=WALLET_UTXO_PAGE_MAX`, with 0
+/// meaning [`WALLET_UTXO_PAGE_DEFAULT`]. An unknown wallet is an empty terminal page.
 pub fn wallet_utxos_page(
     wm: &key_wallet_manager::WalletManager<crate::wallet::platform_wallet::PlatformWalletInfo>,
     wallet_id: &WalletId,
@@ -348,13 +327,12 @@ pub fn wallet_utxos_page(
 /// Classify each query's outpoint for `wallet_id` — see [`OutpointClass`]
 /// for the verdicts and the one a reconciler may act on.
 ///
-/// Cost is `queries × funds accounts`, never the size of the inventory,
-/// except for a query left a candidate for [`OutpointClass::KnownUncredited`]
-/// — an owned coin the engine does not hold, whose funding it knows. Those
-/// need the wallet's history: one walk of it per call, looking only for
-/// the call's own candidates and stopping once each has a spender, so the
-/// memory it takes is bounded by the call, not the history. A reconciled
-/// store offers no candidates, so a run over one walks no history.
+/// Cost is `queries × funds accounts`, never the size of the inventory, except for a query left a
+/// candidate for [`OutpointClass::KnownUncredited`] — an owned coin the engine does not hold, whose
+/// funding it knows. Those need the wallet's history: one walk of it per call, looking only for the
+/// call's own candidates and stopping once each has a spender, so the memory it takes is bounded by
+/// the call, not the history. A reconciled store offers no candidates, so a run over one walks no
+/// history.
 pub fn classify_outpoints(
     wm: &key_wallet_manager::WalletManager<crate::wallet::platform_wallet::PlatformWalletInfo>,
     wallet_id: &WalletId,
@@ -440,19 +418,16 @@ pub fn classify_outpoints(
     classes
 }
 
-/// Which of `wanted` an input of a record in `accounts` spends, where that
-/// record's block is at or below `chain_locked` — the wallet's last applied
-/// ChainLock. Records the ChainLock already dropped are not here: what
-/// they spent is in `PlatformWalletInfo::finalized_spends`. Such a spend is
-/// final: `truncate_above` refuses to drop a
-/// block the wallet's ChainLock covers, so no fork can take the spender
-/// away and give the coin back after the store has marked it spent (a
-/// truncation reaches no persistence round, dashpay/platform#5380, so a
-/// store row marked spent for a spender the fork dropped would never be
-/// marked unspent again). A mempool spend, an IS-locked spend, a spend in
-/// a block no ChainLock covers yet, and a released loser input all leave a
-/// coin absent from `utxos` too, and none of those is a verdict; the last
-/// but one earns it in a later run, once a ChainLock reaches its block.
+/// Which of `wanted` an input of a record in `accounts` spends, where that record's block is at or
+/// below `chain_locked` — the wallet's last applied ChainLock. Records the ChainLock already
+/// dropped are not here: what they spent is in `PlatformWalletInfo::finalized_spends`. Such a spend
+/// is final: `truncate_above` refuses to drop a block the wallet's ChainLock covers, so no fork can
+/// take the spender away and give the coin back after the store has marked it spent (a truncation
+/// reaches no persistence round, dashpay/platform#5380, so a store row marked spent for a spender
+/// the fork dropped would never be marked unspent again). A mempool spend, an IS-locked spend, a
+/// spend in a block no ChainLock covers yet, and a released loser input all leave a coin absent
+/// from `utxos` too, and none of those is a verdict; the last but one earns it in a later run, once
+/// a ChainLock reaches its block.
 fn final_spends_among(
     accounts: &[&key_wallet::managed_account::ManagedCoreFundsAccount],
     mut wanted: std::collections::HashSet<OutPoint>,
@@ -494,8 +469,7 @@ pub struct AccountTransactionSnapshot {
     pub is_coinbase: bool,
 }
 
-/// One row of the wallet-bound identity list (registration index +
-/// identity id) returned from
+/// One row of the wallet-bound identity list (registration index + identity id) returned from
 /// [`PlatformWalletManager::identity_manager_wallet_identities_blocking`].
 #[derive(Debug, Clone, Copy)]
 pub struct WalletIdentityRowSnapshot {
@@ -553,9 +527,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         &self.spv_manager
     }
 
-    /// Clone the `Arc<SpvRuntime>` so callers (e.g. FFI) can invoke
-    /// [`SpvRuntime::spawn_run_loop`] which takes `&Arc<Self>`.
-    /// Shared handle to the Platform SDK, for work that outlives a borrow
+    /// Clone the `Arc<SpvRuntime>` so callers (e.g. FFI) can invoke [`SpvRuntime::spawn_run_loop`]
+    /// which takes `&Arc<Self>`. Shared handle to the Platform SDK, for work that outlives a borrow
     /// of the manager (e.g. a locate run on a worker thread).
     pub fn sdk_arc(&self) -> Arc<dash_sdk::Sdk> {
         Arc::clone(&self.sdk)
@@ -570,9 +543,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         &self.platform_address_sync_manager
     }
 
-    /// Clone the `Arc<PlatformAddressSyncManager>` so callers (e.g. FFI)
-    /// can invoke [`PlatformAddressSyncManager::start`] which takes
-    /// `&Arc<Self>`.
+    /// Clone the `Arc<PlatformAddressSyncManager>` so callers (e.g. FFI) can invoke
+    /// [`PlatformAddressSyncManager::start`] which takes `&Arc<Self>`.
     pub fn platform_address_sync_arc(&self) -> Arc<PlatformAddressSyncManager> {
         Arc::clone(&self.platform_address_sync_manager)
     }
@@ -582,9 +554,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         &self.identity_sync_manager
     }
 
-    /// Clone the `Arc<IdentitySyncManager<P>>` so callers (e.g. FFI)
-    /// can invoke [`IdentitySyncManager::start`] which takes
-    /// `&Arc<Self>`.
+    /// Clone the `Arc<IdentitySyncManager<P>>` so callers (e.g. FFI) can invoke
+    /// [`IdentitySyncManager::start`] which takes `&Arc<Self>`.
     pub fn identity_sync_arc(&self) -> Arc<IdentitySyncManager<P>> {
         Arc::clone(&self.identity_sync_manager)
     }
@@ -618,9 +589,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         &self.shielded_sync_manager
     }
 
-    /// Clone the `Arc<ShieldedSyncManager>` so callers (e.g. FFI)
-    /// can invoke [`ShieldedSyncManager::start`] which takes
-    /// `&Arc<Self>`.
+    /// Clone the `Arc<ShieldedSyncManager>` so callers (e.g. FFI) can invoke
+    /// [`ShieldedSyncManager::start`] which takes `&Arc<Self>`.
     #[cfg(feature = "shielded")]
     pub fn shielded_sync_arc(&self) -> Arc<ShieldedSyncManager> {
         Arc::clone(&self.shielded_sync_manager)
@@ -631,9 +601,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         self.get_wallet_blocking(wallet_id)
     }
 
-    /// Synchronous twin of [`Self::get_wallet`] for FFI entry points that
-    /// need to clone the `Arc<PlatformWallet>` out before doing network work
-    /// outside the handle-storage guard.
+    /// Synchronous twin of [`Self::get_wallet`] for FFI entry points that need to clone the
+    /// `Arc<PlatformWallet>` out before doing network work outside the handle-storage guard.
     ///
     /// Named `_blocking` for the callers it serves, not for what it does: the
     /// wallets map is an `ArcSwap`, so this load is wait-free and cannot block
@@ -649,9 +618,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
     /// Read per-account balance + key-usage snapshots for a wallet.
     ///
-    /// Uses `blocking_read` on the wallet manager lock; safe from
-    /// non-async FFI context but must NOT be called from within a
-    /// tokio async task.
+    /// Uses `blocking_read` on the wallet manager lock; safe from non-async FFI context but must
+    /// NOT be called from within a tokio async task.
     pub fn account_balances_blocking(&self, wallet_id: &WalletId) -> Vec<AccountBalanceRow> {
         let wm = self.wallet_manager.blocking_read();
         let Some(info) = wm.get_wallet_info(wallet_id) else {
@@ -783,24 +751,21 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         })
     }
 
-    /// Rewind a single wallet's SPV filter-scan checkpoint
-    /// (`synced_height`) to `from_height`, arming an organic filter
-    /// rescan.
+    /// Rewind a single wallet's SPV filter-scan checkpoint (`synced_height`) to `from_height`,
+    /// arming an organic filter rescan.
     ///
-    /// Unlike the `WalletInterface::update_wallet_synced_height` trait method
-    /// (which is forward-only and silently ignores a lower value), this calls
-    /// the core wallet's unconditional setter only after verifying that
-    /// `from_height` is strictly below the current checkpoint. Equal/forward
-    /// requests leave the checkpoint untouched; this API can never advance it.
+    /// Unlike the `WalletInterface::update_wallet_synced_height` trait method (which is
+    /// forward-only and silently ignores a lower value), this calls the core wallet's unconditional
+    /// setter only after verifying that `from_height` is strictly below the current checkpoint.
+    /// Equal/forward requests leave the checkpoint untouched; this API can never advance it.
     ///
-    /// The rewound checkpoint lives only in the in-memory `WalletManager`; this
-    /// call does not persist it — though the host will persist every height
-    /// the rescan then climbs through, so a relaunch resumes the climb from
-    /// wherever it got to rather than from the high-water. If the process dies
-    /// before the rescan finishes and the host wants it restarted from
-    /// `from_height`, it must issue this request again after restart. Requires SPV
-    /// running for an immediate effect; otherwise it takes effect when SPV next
-    /// starts in the same process and its filter loop first ticks.
+    /// The rewound checkpoint lives only in the in-memory `WalletManager`; this call does not
+    /// persist it — though the host will persist every height the rescan then climbs through, so a
+    /// relaunch resumes the climb from wherever it got to rather than from the high-water. If the
+    /// process dies before the rescan finishes and the host wants it restarted from `from_height`,
+    /// it must issue this request again after restart. Requires SPV running for an immediate
+    /// effect; otherwise it takes effect when SPV next starts in the same process and its filter
+    /// loop first ticks.
     pub fn spv_rescan_filters_blocking(&self, wallet_id: &WalletId, from_height: u32) -> bool {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
@@ -856,10 +821,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         })
     }
 
-    /// Snapshot of the unified [`PlatformPaymentAddressProvider`]
-    /// state for a single wallet. Returns
-    /// `initialized = false` (with zeroed counters) if the provider
-    /// hasn't been built yet.
+    /// Snapshot of the unified [`PlatformPaymentAddressProvider`] state for a single wallet.
+    /// Returns `initialized = false` (with zeroed counters) if the provider hasn't been built yet.
     ///
     /// Acquires the provider's `RwLock` via `blocking_read` — must
     /// not be called from inside a tokio async task.
@@ -932,9 +895,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .collect()
     }
 
-    /// Snapshot of the wallet's InstantSend lock txid set. Returns
-    /// the txids in `HashSet` iteration order (non-deterministic
-    /// between runs, deterministic within a run while the set is
+    /// Snapshot of the wallet's InstantSend lock txid set. Returns the txids in `HashSet` iteration
+    /// order (non-deterministic between runs, deterministic within a run while the set is
     /// untouched).
     pub fn instant_send_locks_blocking(&self, wallet_id: &WalletId) -> Vec<Txid> {
         let wm = self.wallet_manager.blocking_read();
@@ -993,12 +955,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .collect()
     }
 
-    /// The shared wallet-manager lock, for callers that must take the
-    /// read lock OUTSIDE another guard — an FFI entry point holds the
-    /// handle registry's read guard only for the duration of its closure,
-    /// and waiting on this lock inside that closure would stall
-    /// `platform_wallet_manager_destroy` (a registry write) and, through
-    /// parking_lot's writer preference, every other registry reader.
+    /// The shared wallet-manager lock, for callers that must take the read lock OUTSIDE another
+    /// guard — an FFI entry point holds the handle registry's read guard only for the duration of
+    /// its closure, and waiting on this lock inside that closure would stall
+    /// `platform_wallet_manager_destroy` (a registry write) and, through parking_lot's writer
+    /// preference, every other registry reader.
     pub fn wallet_manager_arc(
         &self,
     ) -> Arc<
@@ -1093,10 +1054,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         iter.take(take).map(tx_record_snapshot).collect()
     }
 
-    /// Provider special transactions (ProRegTx / ProUpServTx / ProUpRegTx
-    /// / ProUpRevTx) across all of a wallet's accounts, deduplicated by
-    /// txid, each paired with its confirmation height (0 when
-    /// unconfirmed). The source for masternode aggregation.
+    /// Provider special transactions (ProRegTx / ProUpServTx / ProUpRegTx / ProUpRevTx) across all
+    /// of a wallet's accounts, deduplicated by txid, each paired with its confirmation height (0
+    /// when unconfirmed). The source for masternode aggregation.
     pub fn provider_masternode_txs_blocking(
         &self,
         wallet_id: &WalletId,

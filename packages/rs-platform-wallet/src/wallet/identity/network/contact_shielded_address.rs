@@ -59,11 +59,10 @@ pub(crate) struct ContactShieldedAddress {
     derived_from: Option<ContactAddressKey>,
 }
 
-/// The shielded account a contact request's address was derived from and that
-/// account's full viewing key, in its 96-byte encoding. The address is a function of
-/// that key alone, so comparing the encoding tells exactly whether the key bound now
-/// derives the same address; the encoding is a copy of bytes the key already holds,
-/// so taking it costs no derivation.
+/// The shielded account a contact request's address was derived from and that account's full
+/// viewing key, in its 96-byte encoding. The address is a function of that key alone, so comparing
+/// the encoding tells exactly whether the key bound now derives the same address; the encoding is a
+/// copy of bytes the key already holds, so taking it costs no derivation.
 #[cfg(feature = "shielded")]
 struct ContactAddressKey {
     account: u32,

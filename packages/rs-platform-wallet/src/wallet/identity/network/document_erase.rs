@@ -167,18 +167,15 @@ fn validate_erasable_type(document_type: &DocumentType) -> WalletResult<()> {
 }
 
 impl IdentityWallet {
-    /// Fetch/register the contract, establish a free proved preflight, select a
-    /// usable signer key, and submit at most once. Unreadable preflight fails
-    /// closed. A deleted document requires the newest retained revision owner;
-    /// any loaded identity may continue an erasing document. Key selection uses
-    /// the real type requirement and the supplied signer. An unconfirmed
-    /// submission is an error whose outcome is unknown;
-    /// neither that error nor a successful return triggers automatic retries.
-    /// An unproved consensus refusal after broadcast also has an unknown outcome.
-    /// When more than one revision remains, deleted histories with gaps or
-    /// more than 65,536 retained revisions return `PreflightUnavailable` because
-    /// the newest owner cannot be established. This operation does not walk
-    /// history pages.
+    /// Fetch/register the contract, establish a free proved preflight, select a usable signer key,
+    /// and submit at most once. Unreadable preflight fails closed. A deleted document requires the
+    /// newest retained revision owner; any loaded identity may continue an erasing document. Key
+    /// selection uses the real type requirement and the supplied signer. An unconfirmed submission
+    /// is an error whose outcome is unknown; neither that error nor a successful return triggers
+    /// automatic retries. An unproved consensus refusal after broadcast also has an unknown
+    /// outcome. When more than one revision remains, deleted histories with gaps or more than
+    /// 65,536 retained revisions return `PreflightUnavailable` because the newest owner cannot be
+    /// established. This operation does not walk history pages.
     pub async fn erase_document_and_observe_with_signer<S>(
         &self,
         submitting_identity_id: &Identifier,

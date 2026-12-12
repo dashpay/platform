@@ -67,11 +67,10 @@ pub fn is_shielded_identity_account(account: u32) -> bool {
     (SHIELDED_IDENTITY_ACCOUNT_BASE..0x8000_0000).contains(&account)
 }
 
-/// Prove `identity_index` with the seed: the identity must carry the MASTER
-/// authentication key this wallet derives at that index (the key discovery and
-/// registration both use), as [`carries_master_key`] defines. Fails closed
-/// when no key matches, including when no public keys were restored. Returns
-/// the hash of the key that proved it.
+/// Prove `identity_index` with the seed: the identity must carry the MASTER authentication key this
+/// wallet derives at that index (the key discovery and registration both use), as
+/// [`carries_master_key`] defines. Fails closed when no key matches, including when no public keys
+/// were restored. Returns the hash of the key that proved it.
 fn verify_identity_index(
     seed: &[u8],
     network: key_wallet::Network,
@@ -144,11 +143,10 @@ impl PlatformWallet {
         Ok(())
     }
 
-    /// Prepare a dedicated receiving account without publishing anything. Full
-    /// bind persists its viewing key and registers it with the coordinator before
-    /// callers can publish the returned address. Repeated calls are idempotent.
-    /// Requires an existing shielded bind so preparing a tip account cannot
-    /// silently replace the host's ordinary account configuration.
+    /// Prepare a dedicated receiving account without publishing anything. Full bind persists its
+    /// viewing key and registers it with the coordinator before callers can publish the returned
+    /// address. Repeated calls are idempotent. Requires an existing shielded bind so preparing a
+    /// tip account cannot silently replace the host's ordinary account configuration.
     pub async fn prepare_shielded_identity_address(
         &self,
         seed: &[u8],
@@ -216,13 +214,11 @@ impl PlatformWallet {
     }
 
     /// The shielded account prepared for `identity_id` in this session
-    /// ([`Self::prepare_shielded_identity_address`]), while the preparation
-    /// stands: its coordinator is alive and has not been cleared since, the
-    /// wallet has not been removed, and the identity still holds the slot
-    /// that selects the account and still carries the key the seed proved
-    /// there. `None` otherwise. A recorded identity index alone is not proof
-    /// of the account, so this is what tells a caller that the seed proved
-    /// it.
+    /// ([`Self::prepare_shielded_identity_address`]), while the preparation stands: its coordinator
+    /// is alive and has not been cleared since, the wallet has not been removed, and the identity
+    /// still holds the slot that selects the account and still carries the key the seed proved
+    /// there. `None` otherwise. A recorded identity index alone is not proof of the account, so
+    /// this is what tells a caller that the seed proved it.
     pub async fn prepared_shielded_identity_account(
         &self,
         identity_id: &Identifier,
@@ -245,16 +241,14 @@ impl PlatformWallet {
             .filter(|prepared| *prepared == current)
     }
 
-    /// Refuse a profile `shieldedAddress` this wallet must not publish for
-    /// `identity_id`. An address of another wallet passes: only its owner
-    /// can tell what it is. One of this wallet's own passes only when it is
-    /// the default address of the identity's dedicated account (the one
-    /// [`Self::prepare_shielded_identity_address`] returns), and that account
-    /// stands prepared for the identity in this session
-    /// ([`Self::prepared_shielded_identity_account`]). An ordinary account's
-    /// address would tie the wallet's own funds to the identity, another
-    /// identity's account would tie the two identities together, and another
-    /// address of the identity's own account is one it gives to a contact.
+    /// Refuse a profile `shieldedAddress` this wallet must not publish for `identity_id`. An
+    /// address of another wallet passes: only its owner can tell what it is. One of this wallet's
+    /// own passes only when it is the default address of the identity's dedicated account (the one
+    /// [`Self::prepare_shielded_identity_address`] returns), and that account stands prepared for
+    /// the identity in this session ([`Self::prepared_shielded_identity_account`]). An ordinary
+    /// account's address would tie the wallet's own funds to the identity, another identity's
+    /// account would tie the two identities together, and another address of the identity's own
+    /// account is one it gives to a contact.
     pub(crate) async fn check_shielded_address_publication(
         &self,
         identity_id: &Identifier,
@@ -310,9 +304,8 @@ impl PlatformWallet {
         }
     }
 
-    /// The coordinator `identity_id`'s shielded account was prepared on in
-    /// this session, while it is alive. `None` when the identity was never
-    /// prepared.
+    /// The coordinator `identity_id`'s shielded account was prepared on in this session, while it
+    /// is alive. `None` when the identity was never prepared.
     pub(crate) fn prepared_tip_coordinator(
         &self,
         identity_id: &Identifier,
@@ -325,11 +318,10 @@ impl PlatformWallet {
             .and_then(PreparedTipAccount::coordinator)
     }
 
-    /// The tip account of a wallet-owned identity's slot, proved with the
-    /// seed. A restored index is metadata, and hosts that cannot represent
-    /// "unknown" restore a placeholder 0 for wallet-attached identities, so
-    /// the seed must reproduce the identity's MASTER key at the recorded index
-    /// before the account that index selects is used for it.
+    /// The tip account of a wallet-owned identity's slot, proved with the seed. A restored index is
+    /// metadata, and hosts that cannot represent "unknown" restore a placeholder 0 for
+    /// wallet-attached identities, so the seed must reproduce the identity's MASTER key at the
+    /// recorded index before the account that index selects is used for it.
     async fn verified_tip_account(
         &self,
         seed: &[u8],

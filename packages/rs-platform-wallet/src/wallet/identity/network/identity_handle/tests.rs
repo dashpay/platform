@@ -29,7 +29,7 @@ fn master_hash_matches_resident_wallet_hash() {
         for identity_index in 0..6u32 {
             let resident =
                 derive_identity_auth_key_hash(&wallet, network, identity_index, MASTER_KEY_INDEX)
-                    .expect("resident-wallet derive should succeed for a Mnemonic wallet");
+                    .unwrap();
 
             let from_master = derive_identity_auth_key_hash_from_master(
                 &master,
@@ -65,8 +65,7 @@ fn external_signable_errors_but_master_succeeds() {
     external.downgrade_to_external_signable();
 
     let resident_err = derive_identity_auth_key_hash(&external, network, 0, MASTER_KEY_INDEX);
-    let err =
-        resident_err.expect_err("ExternalSignable wallet has no resident key — derive must error");
+    let err = resident_err.unwrap_err();
     let msg = err.to_string();
     assert!(
         msg.contains("External signable wallet has no private key"),
@@ -75,8 +74,7 @@ fn external_signable_errors_but_master_succeeds() {
 
     let master = master_for(network);
     let from_master =
-        derive_identity_auth_key_hash_from_master(&master, network, 0, MASTER_KEY_INDEX)
-            .expect("master derive must succeed where the resident derive failed");
+        derive_identity_auth_key_hash_from_master(&master, network, 0, MASTER_KEY_INDEX).unwrap();
     assert_eq!(from_master, expected);
 }
 
@@ -92,7 +90,7 @@ fn master_hash_matches_registration_keypair_pubkey_hash() {
             identity_index,
             MASTER_KEY_INDEX,
         )
-        .expect("registration-shaped keypair derive should succeed");
+        .unwrap();
         let expected = ripemd160_sha256(&keypair.public_key);
 
         let hash = derive_identity_auth_key_hash_from_master(
@@ -101,7 +99,7 @@ fn master_hash_matches_registration_keypair_pubkey_hash() {
             identity_index,
             MASTER_KEY_INDEX,
         )
-        .expect("master hash derive should succeed");
+        .unwrap();
 
         assert_eq!(
             hash.as_slice(),
@@ -255,7 +253,7 @@ fn app_encryption_rotation_must_fit_a_hardened_index() {
     for rotation in [0x8000_0000, u32::MAX] {
         let err = derive_connect_keypair_from_master(&master, Network::Testnet, key(rotation))
             .err()
-            .expect("rotation >= 2^31 must be refused");
+            .unwrap();
         std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
     }
 }
@@ -320,7 +318,7 @@ fn connect_key_from_parts_refuses_other_combinations() {
         (5, 0, 0, "sub_feature 5 with purpose 0 and rotation 0"),
     ] {
         let err = ConnectKey::from_parts(sub_feature, identity_id, CONNECT_LEAF, purpose, rotation)
-            .expect_err("invalid combination must be refused");
+            .unwrap_err();
         match err {
             PlatformWalletError::InvalidParameter(message) => {
                 assert!(message.contains(expected), "{message}")
@@ -330,7 +328,7 @@ fn connect_key_from_parts_refuses_other_combinations() {
     }
     for purpose in [0, 3] {
         let err = ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, purpose)
-            .expect_err("invalid legacy purpose must be refused");
+            .unwrap_err();
         std::assert_matches!(&err, PlatformWalletError::InvalidParameter(m) if m.contains(&format!("purpose {purpose}")));
     }
 }

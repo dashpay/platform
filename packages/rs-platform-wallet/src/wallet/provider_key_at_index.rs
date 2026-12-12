@@ -20,12 +20,11 @@ use crate::error::PlatformWalletError;
 /// Number of platform-node (Ed25519) keys pre-derived and persisted at
 /// wallet registration.
 ///
-/// Ed25519/SLIP-10 is hardened-only, so the wallet can never extend
-/// this pool later via the gap-limit the way funds pools do — there is
-/// no public derivation to walk without the seed. Pre-generating a
-/// fixed batch while the seed is in hand at registration is the only
-/// option; 20 mirrors the standard address gap limit so the Node Keys
-/// screen has a full first page to show from persistence alone.
+/// Ed25519/SLIP-10 is hardened-only, so the wallet can never extend this pool later via the
+/// gap-limit the way funds pools do — there is no public derivation to walk without the seed.
+/// Pre-generating a fixed batch while the seed is in hand at registration is the only option; 20
+/// mirrors the standard address gap limit so the Node Keys screen has a full first page to show
+/// from persistence alone.
 pub const PLATFORM_NODE_KEY_PREDERIVE_COUNT: u32 = 20;
 
 /// Derive the first `count` platform-node (Ed25519) public keys from a
@@ -33,16 +32,13 @@ pub const PLATFORM_NODE_KEY_PREDERIVE_COUNT: u32 = 20;
 /// the 32-byte public key + 20-byte Tenderdash node id
 /// (`SHA256(pubkey)[..20]`, #884) per hardened index.
 ///
-/// Used at registration (`PlatformWalletManager::register_wallet`)
-/// to snapshot the pool while the seed is available, because the
-/// platform-node curve is hardened-only and the pool can never be
-/// extended later from an external-signable / watch-only wallet. Each key
-/// is the gate-free [`EdDSAAccount::platform_node_key_at`] entry point
-/// (rust-dashcore #881) — raw seed → SLIP-10 master → DIP-3 account path
-/// → hardened child `i'` — so it is byte-identical to what
-/// [`PlatformWallet::derive_provider_key_at_index`] and account creation
-/// produce. Only the public parts leave this function — the raw seed is
-/// wrapped in [`Zeroizing`] and scrubbed on drop.
+/// Used at registration (`PlatformWalletManager::register_wallet`) to snapshot the pool while the
+/// seed is available, because the platform-node curve is hardened-only and the pool can never be
+/// extended later from an external-signable / watch-only wallet. Each key is the gate-free
+/// [`EdDSAAccount::platform_node_key_at`] entry point (rust-dashcore #881) — raw seed → SLIP-10
+/// master → DIP-3 account path → hardened child `i'` — so it is byte-identical to what
+/// [`PlatformWallet::derive_provider_key_at_index`] and account creation produce. Only the public
+/// parts leave this function — the raw seed is wrapped in [`Zeroizing`] and scrubbed on drop.
 ///
 /// # Errors
 /// [`PlatformWalletError::AddressNotFound`] if the wallet has no
@@ -99,26 +95,21 @@ pub fn derive_platform_node_public_keys(
 /// managed `ProviderPlatformKeys` pool of a `ManagedWalletInfo` so those
 /// keys flow out as ordinary typed [`PublicKeyType::EdDSA`] address rows.
 ///
-/// Called at registration (`PlatformWalletManager::register_wallet`),
-/// AFTER `ManagedWalletInfo::from_wallet` has created the (empty)
-/// platform-node account but BEFORE the address-pool snapshot is taken,
-/// so the EdDSA keys ride the normal address-persistence pipeline (they
-/// are persisted as typed core-address rows, restored by
-/// `restore_core_address_pools`) and the in-memory pool matches what a
-/// restore reconstructs. SLIP-10 Ed25519 is hardened-only, so this pool
-/// can never be extended later from the account xpub — this one-time
-/// registration-side population is the only source of these keys.
+/// Called at registration (`PlatformWalletManager::register_wallet`), AFTER
+/// `ManagedWalletInfo::from_wallet` has created the (empty) platform-node account but BEFORE the
+/// address-pool snapshot is taken, so the EdDSA keys ride the normal address-persistence pipeline
+/// (they are persisted as typed core-address rows, restored by `restore_core_address_pools`) and
+/// the in-memory pool matches what a restore reconstructs. SLIP-10 Ed25519 is hardened-only, so
+/// this pool can never be extended later from the account xpub — this one-time registration-side
+/// population is the only source of these keys.
 ///
-/// Each entry becomes a pool address keyed by its hardened index: the
-/// address is the P2PKH payload of the entry's 20-byte platform node id
-/// (`SHA256(pubkey)[..20]`, rust-dashcore #884), the path is the
-/// `ProviderPlatformKeys` account path plus the hardened index, and the
-/// typed key is `PublicKeyType::EdDSA(pubkey)`. The `node_id` field is
-/// trusted here — it was just computed by
-/// [`derive_platform_node_public_keys`] from the same pubkey. Mirrors the
-/// `AddressInfo` shape key-wallet's own EdDSA pool derivation produces, so
-/// a freshly-registered wallet and a restored one carry byte-identical
-/// pool entries.
+/// Each entry becomes a pool address keyed by its hardened index: the address is the P2PKH payload
+/// of the entry's 20-byte platform node id (`SHA256(pubkey)[..20]`, rust-dashcore #884), the path
+/// is the `ProviderPlatformKeys` account path plus the hardened index, and the typed key is
+/// `PublicKeyType::EdDSA(pubkey)`. The `node_id` field is trusted here — it was just computed by
+/// [`derive_platform_node_public_keys`] from the same pubkey. Mirrors the `AddressInfo` shape
+/// key-wallet's own EdDSA pool derivation produces, so a freshly-registered wallet and a restored
+/// one carry byte-identical pool entries.
 ///
 /// A no-op when the wallet has no managed platform-node account or no
 /// `AbsentHardened` pool on it.
@@ -235,37 +226,30 @@ impl ProviderKeyKind {
 pub struct ProviderDerivedKey {
     /// The key index within the provider pool (`#0..`).
     pub index: u32,
-    /// Raw curve public key bytes in the MODERN (IETF) serialization: 48
-    /// for a BLS operator key (this is exactly the bytes a ProRegTx
-    /// `operator_public_key` field carries), 32 for an Ed25519
-    /// platform-node key.
+    /// Raw curve public key bytes in the MODERN (IETF) serialization: 48 for a BLS operator key
+    /// (this is exactly the bytes a ProRegTx `operator_public_key` field carries), 32 for an
+    /// Ed25519 platform-node key.
     pub public_key_bytes: Vec<u8>,
-    /// The SAME BLS G1 point serialized in the Dash **legacy** scheme (48
-    /// bytes; same point, legacy flag bits in `byte[0]`) — the form
-    /// dashbls/DashSync use across the BLS HD chain. `Some` only for
-    /// operator (BLS) keys; `None` for Ed25519 platform-node keys, which
-    /// have no legacy variant. Produced Rust-side via
-    /// `ExtendedBLSPubKey::to_bytes_legacy` (key-wallet #879) — never
-    /// transformed in Swift.
+    /// The SAME BLS G1 point serialized in the Dash **legacy** scheme (48 bytes; same point, legacy
+    /// flag bits in `byte[0]`) — the form dashbls/DashSync use across the BLS HD chain. `Some` only
+    /// for operator (BLS) keys; `None` for Ed25519 platform-node keys, which have no legacy
+    /// variant. Produced Rust-side via `ExtendedBLSPubKey::to_bytes_legacy` (key-wallet #879) —
+    /// never transformed in Swift.
     pub legacy_public_key_bytes: Option<Vec<u8>>,
-    /// The 20-byte platform node id — `SHA256(ed25519 pubkey)[..20]`, the
-    /// Tenderdash/CometBFT convention (rust-dashcore #884), which the
-    /// ProRegTx `platform_node_id` field carries and the pool matcher
-    /// compares against.
+    /// The 20-byte platform node id — `SHA256(ed25519 pubkey)[..20]`, the Tenderdash/CometBFT
+    /// convention (rust-dashcore #884), which the ProRegTx `platform_node_id` field carries and the
+    /// pool matcher compares against.
     pub node_id: Option<[u8; 20]>,
-    /// Raw private-key scalar (32 bytes), present only when the caller
-    /// asked for it. BLS / Ed25519 keys have no WIF, so for those this is
-    /// the only private form. Zeroized on drop.
+    /// Raw private-key scalar (32 bytes), present only when the caller asked for it. BLS / Ed25519
+    /// keys have no WIF, so for those this is the only private form. Zeroized on drop.
     pub private_key: Option<Zeroizing<Vec<u8>>>,
-    /// The key's P2PKH address. `Some` only for the secp256k1 families
-    /// ([`ProviderKeyKind::Owner`] / [`ProviderKeyKind::Voting`]), whose
-    /// keys appear on-chain as the ProRegTx owner / voting addresses;
-    /// `None` for BLS / Ed25519, which have no address form.
+    /// The key's P2PKH address. `Some` only for the secp256k1 families ([`ProviderKeyKind::Owner`]
+    /// / [`ProviderKeyKind::Voting`]), whose keys appear on-chain as the ProRegTx owner / voting
+    /// addresses; `None` for BLS / Ed25519, which have no address form.
     pub address: Option<String>,
-    /// WIF encoding of `private_key`, on the same terms: `Some` only for
-    /// the secp256k1 families and only when a private key was requested.
-    /// Encoded here rather than by the caller so the network byte and
-    /// compression flag have one home. Zeroized on drop.
+    /// WIF encoding of `private_key`, on the same terms: `Some` only for the secp256k1 families and
+    /// only when a private key was requested. Encoded here rather than by the caller so the network
+    /// byte and compression flag have one home. Zeroized on drop.
     pub private_key_wif: Option<Zeroizing<String>>,
 }
 
@@ -300,14 +284,12 @@ fn checked_operator_private_bytes_at(
 impl PlatformWallet {
     /// Derive this wallet's provider key of `kind` at `index`.
     ///
-    /// Public-only when `resolved_seed` is `None` and `include_private`
-    /// is `false` — but note the curve asymmetry documented at the module
-    /// level: a [`ProviderKeyKind::Operator`] public key derives straight
-    /// from the account xpub with no seed, whereas a
-    /// [`ProviderKeyKind::PlatformNode`] key (Ed25519, SLIP-10
-    /// hardened-only) always needs the seed even for its public key, so a
-    /// watch-only wallet must supply `resolved_seed` to list platform-node
-    /// keys at all.
+    /// Public-only when `resolved_seed` is `None` and `include_private` is `false` — but note the
+    /// curve asymmetry documented at the module level: a [`ProviderKeyKind::Operator`] public key
+    /// derives straight from the account xpub with no seed, whereas a
+    /// [`ProviderKeyKind::PlatformNode`] key (Ed25519, SLIP-10 hardened-only) always needs the seed
+    /// even for its public key, so a watch-only wallet must supply `resolved_seed` to list
+    /// platform-node keys at all.
     ///
     /// `resolved_seed` selects the key source: `Some(seed)` — the wallet's
     /// **raw BIP39 seed** — for external-signable / watch-only wallets
@@ -316,16 +298,14 @@ impl PlatformWallet {
     /// [`wallet_seed_bytes`](key_wallet::wallet::Wallet::wallet_seed_bytes).
     /// `include_private` additionally requests the raw private scalar.
     ///
-    /// The BLS operator and Ed25519 platform-node kinds delegate to
-    /// key-wallet's gate-free provider-key entry points, which consume the
-    /// raw seed directly. secp256k1 has no such entry point, so the owner
-    /// and voting kinds take the public side off the account xpub and
-    /// derive the private side inline: raw seed to master xpriv to the
-    /// account's own DIP-3 path to a non-hardened child at `index`. Either
-    /// route yields a key byte-identical to what `Wallet::from_mnemonic`
-    /// account creation produces, and neither feeds a secp256k1 child
-    /// scalar into a BLS/Ed25519 master, which would yield keys that
-    /// differ from the ones the wallet's own accounts hold.
+    /// The BLS operator and Ed25519 platform-node kinds delegate to key-wallet's gate-free
+    /// provider-key entry points, which consume the raw seed directly. secp256k1 has no such entry
+    /// point, so the owner and voting kinds take the public side off the account xpub and derive
+    /// the private side inline: raw seed to master xpriv to the account's own DIP-3 path to a
+    /// non-hardened child at `index`. Either route yields a key byte-identical to what
+    /// `Wallet::from_mnemonic` account creation produces, and neither feeds a secp256k1 child
+    /// scalar into a BLS/Ed25519 master, which would yield keys that differ from the ones the
+    /// wallet's own accounts hold.
     ///
     /// # Errors
     /// - [`PlatformWalletError::AddressNotFound`] if this wallet has no

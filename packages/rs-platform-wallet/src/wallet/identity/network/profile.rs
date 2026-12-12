@@ -324,11 +324,10 @@ fn should_fetch_profile(entry: Option<&ContactProfileEntry>, now_ms: u64) -> boo
     }
 }
 
-/// Apply a freshly-fetched profile (`Some`) or confirmed-absent result
-/// (`None`) to the cache with **full-replace** semantics (NOT a field merge —
-/// a contact who removed a field must lose it), returning whether the stored
-/// profile changed so the caller persists only on change. `checked_at_ms` is
-/// always refreshed; a pure timestamp bump is not a change.
+/// Apply a freshly-fetched profile (`Some`) or confirmed-absent result (`None`) to the cache with
+/// **full-replace** semantics (NOT a field merge — a contact who removed a field must lose it),
+/// returning whether the stored profile changed so the caller persists only on change.
+/// `checked_at_ms` is always refreshed; a pure timestamp bump is not a change.
 fn apply_fetched_profile(
     cache: &mut std::collections::BTreeMap<Identifier, ContactProfileEntry>,
     contact_id: Identifier,
@@ -350,20 +349,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Fetch and cache **contact** profiles — established contacts + pending
     /// incoming-request senders — so the UI can show their name/avatar.
     ///
-    /// Mirrors Android's
-    /// `updateContactProfiles`: iterate the full contact set every sweep
-    /// (so a contact established before this shipped is backfilled, and a
-    /// dropped fetch self-heals next sweep), skip recently-checked ids,
-    /// fetch per owner with failure isolation, and write the
-    /// per-owner cache with full-replace + persist-on-change. Contacts that
-    /// are themselves managed identities are skipped (their own
-    /// `dashpay_profile` is authoritative). Display-only: a failure never
-    /// aborts the sweep. Returns the number of cache entries changed.
+    /// Mirrors Android's `updateContactProfiles`: iterate the full contact set every sweep (so a
+    /// contact established before this shipped is backfilled, and a dropped fetch self-heals next
+    /// sweep), skip recently-checked ids, fetch per owner with failure isolation, and write the
+    /// per-owner cache with full-replace + persist-on-change. Contacts that are themselves managed
+    /// identities are skipped (their own `dashpay_profile` is authoritative). Display-only: a
+    /// failure never aborts the sweep. Returns the number of cache entries changed.
     ///
-    /// Fetching pending senders' profiles is an accepted privacy cost: an
-    /// observer could link the `$ownerId In [...]` query to our inbound set,
-    /// but the DAPI node that serves our `toUserId == me` query already sees
-    /// that whole set, so the profile fetch adds little.
+    /// Fetching pending senders' profiles is an accepted privacy cost: an observer could link the
+    /// `$ownerId In [...]` query to our inbound set, but the DAPI node that serves our `toUserId ==
+    /// me` query already sees that whole set, so the profile fetch adds little.
     pub async fn sync_contact_profiles(&self) -> WalletResult<u32> {
         let now_ms = crate::util::now_ms();
         let dashpay_contract = super::dashpay_contract()?;

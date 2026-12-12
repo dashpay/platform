@@ -19,10 +19,9 @@ fn durability_attestation_defaults_to_fail_closed() {
 
 #[test]
 fn should_not_answer_for_a_store_another_flush_dropped() {
-    /// Buffers what is stored, and is overtaken once: a flush through the
-    /// same persister, as one from another thread, takes the buffer and
-    /// fails for good, right after the first store buffers
-    /// (`in_store`) or as the first flush begins.
+    /// Buffers what is stored, and is overtaken once: a flush through the same persister, as one
+    /// from another thread, takes the buffer and fails for good, right after the first store
+    /// buffers (`in_store`) or as the first flush begins.
     struct Overtaken {
         persister: OnceLock<WalletPersister>,
         in_store: bool,
@@ -96,12 +95,10 @@ fn should_not_answer_for_a_store_another_flush_dropped() {
     }
 }
 
-/// Buffers what is stored and writes it at a flush. Every plain store is
-/// followed by a commit the host makes on the backend itself, which the
-/// wallet's ledger does not see and which fails for good: the buffer is
-/// dropped. A store committed in one step leaves that commit nothing to
-/// come between: it runs once the step is over, and finds the buffer
-/// empty.
+/// Buffers what is stored and writes it at a flush. Every plain store is followed by a commit the
+/// host makes on the backend itself, which the wallet's ledger does not see and which fails for
+/// good: the buffer is dropped. A store committed in one step leaves that commit nothing to come
+/// between: it runs once the step is over, and finds the buffer empty.
 #[derive(Default)]
 struct HostCommitsBesideTheStep {
     buffered: AtomicU64,
@@ -160,12 +157,11 @@ fn should_commit_a_store_in_one_step_so_a_commit_by_the_host_cannot_drop_it() {
     assert_eq!(backend.written.load(Ordering::SeqCst), 1);
 }
 
-/// Keeps the last state stored and writes it at a flush, each store
-/// being a newer state of one record. Its flushes do not wait for one
-/// another: the first stalls with what it took, and writes it after the
-/// second has written. A store committed in one step does wait, as one
-/// step with every other drain: the flush in progress writes what it
-/// took and returns before the step stages anything.
+/// Keeps the last state stored and writes it at a flush, each store being a newer state of one
+/// record. Its flushes do not wait for one another: the first stalls with what it took, and writes
+/// it after the second has written. A store committed in one step does wait, as one step with every
+/// other drain: the flush in progress writes what it took and returns before the step stages
+/// anything.
 struct StalledFlushHoldsAnOlderState {
     stores: AtomicU64,
     flushes: AtomicU64,
@@ -453,14 +449,12 @@ fn should_tell_the_wallet_ids_other_handles_of_a_commit_in_one_step_that_dropped
     assert_matches!(other.flush_durably(), Err(NotDurable::Lost));
 }
 
-/// A backend whose store is the commit and that commits a store in one
-/// step, as SQLite does when it commits every store. Each commit it
-/// attempts, in a store, a step or a flush, fails with the next of
-/// `failures` while any is left: a transient one keeps what is buffered
-/// for a later commit, as the step's contract has it, and any other
-/// drops it. `during_the_step` runs inside the next step, once its
-/// changeset is staged. It counts what it drops, and reports the count
-/// only while `reports_its_drops` is set.
+/// A backend whose store is the commit and that commits a store in one step, as SQLite does when it
+/// commits every store. Each commit it attempts, in a store, a step or a flush, fails with the next
+/// of `failures` while any is left: a transient one keeps what is buffered for a later commit, as
+/// the step's contract has it, and any other drops it. `during_the_step` runs inside the next step,
+/// once its changeset is staged. It counts what it drops, and reports the count only while
+/// `reports_its_drops` is set.
 #[cfg(feature = "shielded")]
 #[derive(Default)]
 struct InlineInOneStep {
@@ -715,10 +709,9 @@ fn should_forget_stored_markers_once_any_flush_of_the_wallet_id_fails_for_good()
 
 #[test]
 fn should_not_note_a_marker_whose_store_another_flush_dropped() {
-    /// Buffers what is stored, and once `other` is set every store is
-    /// overtaken: a flush through that handle, as one from another
-    /// thread, takes the buffer and fails for good before the store
-    /// returns.
+    /// Buffers what is stored, and once `other` is set every store is overtaken: a flush through
+    /// that handle, as one from another thread, takes the buffer and fails for good before the
+    /// store returns.
     struct Overtaken {
         other: OnceLock<WalletPersister>,
         fails_for_good: AtomicBool,
@@ -765,10 +758,9 @@ fn should_not_note_a_marker_whose_store_another_flush_dropped() {
     assert_eq!(persister.private_marker_stored(&owner), None);
 }
 
-/// Buffers what is stored. Its first flush finds the buffer empty:
-/// another flush, made through the same persister as one from another
-/// thread, took it before, and fails transiently while the first runs,
-/// putting back what it took. Later flushes write what is buffered.
+/// Buffers what is stored. Its first flush finds the buffer empty: another flush, made through the
+/// same persister as one from another thread, took it before, and fails transiently while the first
+/// runs, putting back what it took. Later flushes write what is buffered.
 #[derive(Default)]
 struct PutBack {
     persister: OnceLock<WalletPersister>,
@@ -905,9 +897,7 @@ fn should_not_answer_for_a_store_while_another_flush_has_not_returned() {
         let persister = persister.clone();
         std::thread::spawn(move || persister.flush())
     };
-    has_entered
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the first flush is inside the backend");
+    has_entered.recv_timeout(Duration::from_secs(10)).unwrap();
 
     let meanwhile = persister.store_durably(PlatformWalletChangeSet::default());
     release.send(()).unwrap();
@@ -964,9 +954,7 @@ fn should_not_answer_with_its_own_flush_failure_while_another_flush_has_not_retu
         let persister = persister.clone();
         std::thread::spawn(move || persister.flush())
     };
-    has_entered
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the first flush is inside the backend");
+    has_entered.recv_timeout(Duration::from_secs(10)).unwrap();
 
     let kept = persister.store_durably(PlatformWalletChangeSet::default());
     backend.fails_for_good.store(true, Ordering::SeqCst);
@@ -994,9 +982,8 @@ fn should_not_answer_with_its_own_flush_failure_while_another_flush_has_not_retu
 
 #[test]
 fn should_not_answer_with_its_own_flush_failure_when_another_flush_returned_during_it() {
-    /// Every flush fails, for good or not as set, after another, made
-    /// through the same persister as one from another thread, returned
-    /// inside it: that one succeeds, or fails for good, as set.
+    /// Every flush fails, for good or not as set, after another, made through the same persister as
+    /// one from another thread, returned inside it: that one succeeds, or fails for good, as set.
     #[derive(Default)]
     struct CrossedThenFailing {
         persister: OnceLock<WalletPersister>,
@@ -1098,9 +1085,7 @@ fn should_not_answer_for_a_withdrawal_stored_while_another_flush_has_not_returne
             flushed
         })
     };
-    has_entered
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the first flush is inside the backend");
+    has_entered.recv_timeout(Duration::from_secs(10)).unwrap();
 
     let withdrawn = persister.withdraw_durably(PlatformWalletChangeSet::default());
     assert_matches!(withdrawn, Err(NotDurable::OtherFlushUnsettled));
@@ -1112,10 +1097,9 @@ fn should_not_answer_for_a_withdrawal_stored_while_another_flush_has_not_returne
     assert_eq!(backend.flushes.load(Ordering::SeqCst), 2);
 }
 
-/// Keeps the last state stored and writes it at a flush, each store being
-/// a newer state of one record. The first flush stalls with what it
-/// took. The second writes, then lets the first write, and returns only
-/// after the first has.
+/// Keeps the last state stored and writes it at a flush, each store being a newer state of one
+/// record. The first flush stalls with what it took. The second writes, then lets the first write,
+/// and returns only after the first has.
 struct WritesTheOlderStateLast {
     stores: AtomicU64,
     flushes: AtomicU64,
@@ -1243,10 +1227,9 @@ fn should_not_answer_for_the_wallets_records_when_a_flush_returned_during_the_ca
     assert_matches!(flushed, Err(NotDurable::OtherFlushUnsettled));
 }
 
-/// Buffers what is stored and writes it at a flush. While
-/// `host_commit_fails` is set, each store is followed by a commit the
-/// host makes on the backend, which fails for good: the buffer is
-/// dropped, and the drop counted. No flush the wallet makes fails.
+/// Buffers what is stored and writes it at a flush. While `host_commit_fails` is set, each store is
+/// followed by a commit the host makes on the backend, which fails for good: the buffer is dropped,
+/// and the drop counted. No flush the wallet makes fails.
 struct DrainedByItsHost {
     buffered: AtomicU64,
     written: AtomicU64,
@@ -1352,11 +1335,10 @@ fn should_not_answer_for_a_withdrawal_when_a_flush_returned_while_it_was_stored(
             .recv_timeout(Duration::from_secs(10))
             .unwrap();
     }
-    /// Buffers what is stored and writes it at a flush, the first store
-    /// being the record and every later one a withdrawal of it. The
-    /// first flush stalls with what it took. The second store, before it
-    /// returns, has another thread flush what it buffered, then lets the
-    /// first flush write, and waits for each to return.
+    /// Buffers what is stored and writes it at a flush, the first store being the record and every
+    /// later one a withdrawal of it. The first flush stalls with what it took. The second store,
+    /// before it returns, has another thread flush what it buffered, then lets the first flush
+    /// write, and waits for each to return.
     struct WritesTheRecordLast {
         stores: AtomicU64,
         flushes: AtomicU64,
@@ -1579,9 +1561,7 @@ fn should_note_no_read_back_while_another_flush_has_not_returned() {
         let persister = persister.clone();
         std::thread::spawn(move || persister.flush())
     };
-    has_entered
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the first flush is inside the backend");
+    has_entered.recv_timeout(Duration::from_secs(10)).unwrap();
 
     persister.note_read_back_once_durable([[1; 32]]);
     let noted_meanwhile = persister.has_read_back_private_entries();

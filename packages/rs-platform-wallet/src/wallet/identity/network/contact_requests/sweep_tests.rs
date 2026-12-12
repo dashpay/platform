@@ -988,8 +988,8 @@ fn parse_contact_request_doc_carries_encrypted_account_label() {
         moderated_by: None,
     });
 
-    let parsed = DashPayView::<SpvBroadcaster>::parse_contact_request_doc(&doc, sender, recipient)
-        .expect("a complete contactRequest doc must parse");
+    let parsed =
+        DashPayView::<SpvBroadcaster>::parse_contact_request_doc(&doc, sender, recipient).unwrap();
     assert_eq!(parsed.encrypted_account_label, Some(label_ct));
 }
 

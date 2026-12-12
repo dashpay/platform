@@ -338,7 +338,7 @@ async fn should_report_a_pending_identity_debit_before_the_activation_check() {
                 vec![],
                 identity_shield_transition(identity_id, 3)
                     .serialize_to_bytes()
-                    .expect("identity shield should serialize"),
+                    .unwrap(),
             ),
         )
         .unwrap();
@@ -569,9 +569,7 @@ fn unresolved_identity_debit_is_found_across_shielded_accounts() {
                 [6; 32],
                 [1; 32],
                 vec![],
-                transition
-                    .serialize_to_bytes()
-                    .expect("identity shield should serialize"),
+                transition.serialize_to_bytes().unwrap(),
             ),
         )
         .unwrap();
@@ -1292,9 +1290,8 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
         }
     }
 
-    /// A loopback node that accepts connections and never answers. Dropped,
-    /// even while a failed assertion unwinds, it stops accepting, closes
-    /// what it accepted and joins its thread.
+    /// A loopback node that accepts connections and never answers. Dropped, even while a failed
+    /// assertion unwinds, it stops accepting, closes what it accepted and joins its thread.
     struct SilentNode {
         address: std::net::SocketAddr,
         shutdown: Arc<std::sync::atomic::AtomicBool>,

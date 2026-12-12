@@ -50,10 +50,7 @@ async fn verify_seed_binds_rejects_wrong_signer() {
         seed_for("legal winner thank year wave sausage worth useful legal winner thank yellow");
     let wrong_crypto = SeedCryptoProvider::from_seed(*wrong_seed, network);
 
-    let err = wallet
-        .verify_seed_binds(&wrong_crypto)
-        .await
-        .expect_err("a signer for a different seed must be rejected");
+    let err = wallet.verify_seed_binds(&wrong_crypto).await.unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::SeedMismatch { .. },
@@ -114,7 +111,7 @@ async fn verify_with_matching_marker_skips_signer() {
     let (outcome, returned) = wallet
         .verify_seed_binds_with_marker(&wrong_crypto, Some(&marker), Some("stamp-1"))
         .await
-        .expect("a matching marker must short-circuit before the signer runs");
+        .unwrap();
     assert_eq!(outcome, SeedBindingVerification::MarkerMatched);
     assert_eq!(returned, None);
 }
@@ -207,7 +204,7 @@ async fn verify_with_stale_marker_falls_through_to_full_check() {
             Some("stamp-1"),
         )
         .await
-        .expect("the wallet's own seed must bind after a stale marker");
+        .unwrap();
     assert_eq!(outcome, SeedBindingVerification::Verified);
     assert_eq!(marker, Some(format!("{current_xpub}|stamp-1")));
 
@@ -221,7 +218,7 @@ async fn verify_with_stale_marker_falls_through_to_full_check() {
             Some("stamp-1"),
         )
         .await
-        .expect_err("a stale marker must not let a wrong signer through");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::SeedMismatch { .. },
@@ -242,10 +239,7 @@ async fn verify_seed_binds_rejects_wallet_without_bip44_account() {
     assert!(wallet.state().await.wallet().get_bip44_account(0).is_none());
 
     let crypto = SeedCryptoProvider::from_seed(*seed, network);
-    let err = wallet
-        .verify_seed_binds(&crypto)
-        .await
-        .expect_err("a wallet with no BIP44 account 0 cannot be bound");
+    let err = wallet.verify_seed_binds(&crypto).await.unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::InvalidIdentityData(_),
@@ -378,7 +372,7 @@ async fn a_wrong_seed_provider_is_refused_before_the_drain() {
     let err = wallet
         .drain_pending_contact_crypto_verified(&foreign, None::<&UnusedSigner>, None)
         .await
-        .expect_err("a provider that does not own the wallet must be refused");
+        .unwrap_err();
 
     assert_matches!(
         err,
@@ -415,13 +409,12 @@ async fn an_empty_queue_never_consults_the_provider() {
     let drained = wallet
         .drain_pending_contact_crypto_verified(&foreign, None::<&UnusedSigner>, None)
         .await
-        .expect("with nothing to drain the binding check must not run at all");
+        .unwrap();
     assert_eq!(drained, 0);
 }
 
-/// Funding signer for the send path. Must never be reached: the
-/// seed-binding gate fires on the pre-drain, before the write guard, coin
-/// selection or any signature.
+/// Funding signer for the send path. Must never be reached: the seed-binding gate fires on the
+/// pre-drain, before the write guard, coin selection or any signature.
 struct UnreachableCoreSigner;
 
 #[async_trait::async_trait]
@@ -472,7 +465,7 @@ async fn send_payment_refuses_a_wrong_seed_provider_before_the_drain() {
             &foreign,
         )
         .await
-        .expect_err("a payment through a provider that does not own the wallet must fail");
+        .unwrap_err();
 
     assert_matches!(
         err,
@@ -499,7 +492,7 @@ async fn send_payment_lets_the_owning_seed_through_to_the_drain() {
             &owning,
         )
         .await
-        .expect_err("this fixture has no external account, so the send cannot complete");
+        .unwrap_err();
 
     assert!(
         !matches!(err, PlatformWalletError::SeedMismatch { .. }),
@@ -629,7 +622,7 @@ async fn the_auto_accept_pass_refuses_an_unestablished_binding() {
             super::ProviderBinding::not_established(&foreign, wallet_id),
         )
         .await
-        .expect_err("an unverified provider must not reach the auto-accept pass");
+        .unwrap_err();
 
     assert_matches!(
         err,
@@ -659,7 +652,7 @@ async fn a_queue_emptied_between_the_probes_does_not_let_an_auto_accept_through(
         .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&foreign, None)
         .await
-        .expect("an empty queue is not an error, even for a foreign provider");
+        .unwrap();
     assert_eq!(drained, 0);
     assert!(!binding.is_verified());
 
@@ -670,10 +663,7 @@ async fn a_queue_emptied_between_the_probes_does_not_let_an_auto_accept_through(
         .test_dashpay()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
         .await
-        .expect_err(
-            "an auto-accept enqueued after the queue probe must not be processed \
-             through a provider that was never checked",
-        );
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::SeedMismatch { .. },
@@ -703,7 +693,7 @@ async fn a_binding_earned_elsewhere_cannot_authorize_this_wallets_auto_accepts()
         .test_dashpay()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
         .await
-        .expect_err("a binding earned on another wallet proves nothing here");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::SeedMismatch { .. },
@@ -728,14 +718,13 @@ async fn a_verified_binding_carries_into_the_auto_accept_pass() {
         .test_dashpay()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
         .await
-        .expect("a verified binding must carry into the auto-accept pass");
+        .unwrap();
     assert_eq!(accepted, 0);
     let _ = (&manager, &wallet_id);
 }
 
-/// A provider that counts every consultation and then either answers from
-/// the seed it was given or never answers at all — the stalled host
-/// Keychain the deadline exists to survive.
+/// A provider that counts every consultation and then either answers from the seed it was given or
+/// never answers at all — the stalled host Keychain the deadline exists to survive.
 struct CountingCryptoProvider {
     consulted: Arc<AtomicUsize>,
     answers_from: Option<SeedCryptoProvider>,
@@ -915,7 +904,7 @@ async fn a_stalled_provider_cannot_hold_the_gated_drain_past_its_deadline() {
          Core SPV",
     );
 
-    let err = refused.expect_err("an unanswered check must fail closed");
+    let err = refused.unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::SeedBindingUnanswered { .. },
@@ -943,9 +932,9 @@ async fn a_stalled_provider_cannot_hold_the_auto_accept_pass_past_its_deadline()
         ),
     )
     .await
-    .expect("a provider that never answers must not hold the auto-accept pass either");
+    .unwrap();
 
-    let err = refused.expect_err("an unanswered check must fail closed");
+    let err = refused.unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::SeedBindingUnanswered { .. },
@@ -967,7 +956,7 @@ async fn a_deadline_with_room_left_still_lets_the_owning_seed_through() {
             Some(Instant::now() + Duration::from_secs(30)),
         )
         .await
-        .expect("the wallet's own seed must bind inside a budget it fits in");
+        .unwrap();
 
     assert_eq!(drained, 1);
     assert_eq!(receiving_account_count(&manager, &wallet_id).await, 1);

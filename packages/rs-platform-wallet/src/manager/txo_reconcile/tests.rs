@@ -953,10 +953,7 @@ async fn a_fork_waits_until_a_held_heal_page_is_released() {
     assert!(timeout(BLOCKED, &mut fork).await.is_err());
 
     drop(held);
-    timeout(PROCEEDS, fork)
-        .await
-        .expect("the fork proceeds once the page is released")
-        .unwrap();
+    timeout(PROCEEDS, fork).await.unwrap().unwrap();
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
 }
 
@@ -1046,10 +1043,7 @@ async fn a_fork_waits_until_the_held_verdicts_are_released() {
     assert!(timeout(BLOCKED, &mut fork).await.is_err());
 
     drop(held);
-    timeout(PROCEEDS, fork)
-        .await
-        .expect("the fork proceeds once they are released")
-        .unwrap();
+    timeout(PROCEEDS, fork).await.unwrap().unwrap();
     let wm = reconciler.wallet_manager.read().await;
     assert_eq!(
         classify_outpoints(&wm, &wallet_id, &queries),
@@ -1067,10 +1061,7 @@ async fn finishing_the_run_releases_its_held_verdicts() {
     assert!(timeout(BLOCKED, &mut fork).await.is_err());
 
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
-    timeout(PROCEEDS, fork)
-        .await
-        .expect("the fork proceeds once the run finished")
-        .unwrap();
+    timeout(PROCEEDS, fork).await.unwrap().unwrap();
     drop(held);
 }
 
@@ -1090,7 +1081,7 @@ async fn a_held_page_is_released_only_after_spv_stopped() {
     assert!(!holds_engine(&reconciler, &wallet_id));
     timeout(PROCEEDS, spawn_fork(&reconciler))
         .await
-        .expect("teardown's writers are not held off")
+        .unwrap()
         .unwrap();
     drop(held);
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
@@ -1113,10 +1104,7 @@ async fn a_failed_spv_stop_leaves_a_held_page_guarded() {
     assert!(timeout(BLOCKED, &mut fork).await.is_err());
 
     drop(held);
-    timeout(PROCEEDS, fork)
-        .await
-        .expect("the fork proceeds once the host released the page")
-        .unwrap();
+    timeout(PROCEEDS, fork).await.unwrap().unwrap();
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
 }
 
@@ -1128,9 +1116,7 @@ async fn shutdown_with_a_stopped_spv_releases_a_held_page() {
     let (_, held) = page(reconciler.heal_page_held(&wallet_id, 10).await);
     assert!(holds_engine(&reconciler, &wallet_id));
 
-    let report = timeout(PROCEEDS, manager.shutdown())
-        .await
-        .expect("shutdown is not held off by the host's guard");
+    let report = timeout(PROCEEDS, manager.shutdown()).await.unwrap();
     assert_eq!(
         report.per_worker.get(&crate::manager::WalletWorker::Spv),
         Some(&dash_async::WorkerStatus::Ok),
@@ -1139,7 +1125,7 @@ async fn shutdown_with_a_stopped_spv_releases_a_held_page() {
     assert!(!holds_engine(&reconciler, &wallet_id));
     let writer = timeout(PROCEEDS, reconciler.wallet_manager.write())
         .await
-        .expect("an engine writer goes ahead after shutdown");
+        .unwrap();
     drop(writer);
     drop(held);
     reconciler.finish(&wallet_id, TxoReconcileFinish::NotRun);

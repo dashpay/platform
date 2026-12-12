@@ -61,10 +61,9 @@ impl DashPaySyncSummary {
 /// Periodic DashPay (contact-request + profile) sync coordinator.
 ///
 /// Holds a handle to the same `wallets` map owned by
-/// [`PlatformWalletManager`](super::PlatformWalletManager) (via `Arc`),
-/// so wallets added after `start` are picked up on the next tick
-/// without any re-registration — and crucially without consulting the
-/// token registry, so DashPay-only identities are never skipped.
+/// [`PlatformWalletManager`](super::PlatformWalletManager) (via `Arc`), so wallets added after
+/// `start` are picked up on the next tick without any re-registration — and crucially without
+/// consulting the token registry, so DashPay-only identities are never skipped.
 pub struct DashPaySyncManager {
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
     control: SyncControl,

@@ -231,25 +231,21 @@ impl IdentityWallet {
     ///      `DataContractUpdateTransition`, signs it via the external
     ///      signer, broadcasts, and waits for the confirmed contract.
     ///
-    /// `expected_current_version` binds the update to the contract a
-    /// caller reviewed (see `preview_data_contract_update`): when it is
-    /// `Some` and the contract Platform now holds is at another version,
-    /// the update is refused before any nonce is read, and the caller
-    /// should review again. `None` updates whatever version is live.
+    /// `expected_current_version` binds the update to the contract a caller reviewed (see
+    /// `preview_data_contract_update`): when it is `Some` and the contract Platform now holds is at
+    /// another version, the update is refused before any nonce is read, and the caller should
+    /// review again. `None` updates whatever version is live.
     ///
-    /// A broadcast that may have reached Platform but whose result could
-    /// not be confirmed comes back as the SDK's
-    /// `StateTransitionResultUnconfirmed`: the update may have executed.
+    /// A broadcast that may have reached Platform but whose result could not be confirmed comes
+    /// back as the SDK's `StateTransitionResultUnconfirmed`: the update may have executed.
     ///
     /// # JSON shapes
     ///
-    /// Identical to `create_data_contract_with_signer`, but every
-    /// section is *additive / overlay*: an empty `documents_schema_json`
-    /// (`"{}"`) or a `None` for an optional section preserves whatever
-    /// is already on-chain rather than clearing it. Because the payload
-    /// is seeded from the fetched V1 contract, the config keeps its
-    /// on-chain `$formatVersion` automatically; a caller-supplied
-    /// `config_json` is only used to override it.
+    /// Identical to `create_data_contract_with_signer`, but every section is *additive / overlay*:
+    /// an empty `documents_schema_json` (`"{}"`) or a `None` for an optional section preserves
+    /// whatever is already on-chain rather than clearing it. Because the payload is seeded from the
+    /// fetched V1 contract, the config keeps its on-chain `$formatVersion` automatically; a
+    /// caller-supplied `config_json` is only used to override it.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_data_contract_with_signer<S>(
         &self,
@@ -349,12 +345,11 @@ impl IdentityWallet {
     /// Report what `update_data_contract_with_signer` would change, called
     /// with the same sections, without signing or broadcasting anything.
     ///
-    /// Fetches the contract as Platform holds it, checks that
-    /// `owner_identity_id` owns it, merges the supplied sections onto it and
-    /// builds the updated contract exactly as the update does, then compares
-    /// the two. A section the update would refuse to build (JSON that does
-    /// not parse, a schema the contract parser rejects, a private document
-    /// type whose entries do not fit) is the same error here.
+    /// Fetches the contract as Platform holds it, checks that `owner_identity_id` owns it, merges
+    /// the supplied sections onto it and builds the updated contract exactly as the update does,
+    /// then compares the two. A section the update would refuse to build (JSON that does not parse,
+    /// a schema the contract parser rejects, a private document type whose entries do not fit) is
+    /// the same error here.
     #[allow(clippy::too_many_arguments)]
     pub async fn preview_data_contract_update(
         &self,
@@ -492,10 +487,9 @@ struct ContractUpdateDraft {
     updated: DataContract,
 }
 
-/// The entries of one keyed section of a contract (document types by name,
-/// tokens or groups by position) that an update adds or changes. An update
-/// never removes an entry: the sections it supplies are merged onto the
-/// contract Platform holds.
+/// The entries of one keyed section of a contract (document types by name, tokens or groups by
+/// position) that an update adds or changes. An update never removes an entry: the sections it
+/// supplies are merged onto the contract Platform holds.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContractSectionChanges {
     /// Keys the contract does not have yet.
@@ -511,9 +505,8 @@ impl ContractSectionChanges {
     }
 }
 
-/// What an update would change in a data contract, read against the contract
-/// as Platform holds it. Built by
-/// `IdentityWallet::preview_data_contract_update`.
+/// What an update would change in a data contract, read against the contract as Platform holds it.
+/// Built by `IdentityWallet::preview_data_contract_update`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataContractUpdatePreview {
     /// The version of the contract Platform holds.
@@ -796,11 +789,10 @@ fn canonical_position_keys(
     Ok(serde_json::Value::Object(canonical))
 }
 
-/// Merge a caller-supplied keyed map (`addition`, e.g. document
-/// schemas keyed by type name, or tokens keyed by stringified slot)
-/// into the same section already present in `base`. Adds or replaces
-/// each key; never drops an existing one. Inserts the section if the
-/// base didn't carry it. `addition` must be a JSON object.
+/// Merge a caller-supplied keyed map (`addition`, e.g. document schemas keyed by type name, or
+/// tokens keyed by stringified slot) into the same section already present in `base`. Adds or
+/// replaces each key; never drops an existing one. Inserts the section if the base didn't carry it.
+/// `addition` must be a JSON object.
 fn merge_map_section(
     base: &mut serde_json::Map<String, serde_json::Value>,
     section: &str,

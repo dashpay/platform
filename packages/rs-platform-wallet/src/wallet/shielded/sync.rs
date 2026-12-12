@@ -25,15 +25,12 @@ use super::tips::is_shielded_identity_account;
 use crate::changeset::ShieldedChangeSet;
 use crate::error::PlatformWalletError;
 
-/// On-chain MMR chunk size for the shielded notes tree — must stay
-/// in lock-step with `SHIELDED_NOTES_CHUNK_POWER` in
-/// `rs-drive/src/drive/shielded/paths.rs` (`1 << 11 = 2048`).
-/// `start_index` aligns to this regardless of how many chunks one
-/// query spans; multi-chunk fetches still have to begin on a chunk
-/// boundary because that's what the server-side range proof
-/// bisects against. Hardcoded rather than imported because
-/// `rs-platform-wallet` doesn't depend on `drive` directly — bump
-/// here and there together if the chunk power ever changes.
+/// On-chain MMR chunk size for the shielded notes tree — must stay in lock-step with
+/// `SHIELDED_NOTES_CHUNK_POWER` in `rs-drive/src/drive/shielded/paths.rs` (`1 << 11 = 2048`).
+/// `start_index` aligns to this regardless of how many chunks one query spans; multi-chunk fetches
+/// still have to begin on a chunk boundary because that's what the server-side range proof bisects
+/// against. Hardcoded rather than imported because `rs-platform-wallet` doesn't depend on `drive`
+/// directly — bump here and there together if the chunk power ever changes.
 pub(super) const CHUNK_SIZE: u64 = 2048;
 
 const MAX_CONCURRENT_CHUNK_FETCHES: usize = 16;
@@ -43,9 +40,8 @@ const MAX_CONCURRENT_CHUNK_FETCHES: usize = 16;
 pub struct SyncNotesResult {
     /// Per-account count of new notes discovered in this pass.
     pub new_notes_per_account: BTreeMap<u32, usize>,
-    /// Number of **new** positions scanned this pass — i.e.
-    /// commitments at positions `>= already_have` that the SDK
-    /// returned.
+    /// Number of **new** positions scanned this pass — i.e. commitments at positions `>=
+    /// already_have` that the SDK returned.
     pub total_scanned: u64,
 }
 
@@ -65,9 +61,8 @@ pub struct ShieldedSyncSummary {
     pub newly_spent_per_account: BTreeMap<u32, usize>,
     /// Per-account unspent balance after sync.
     pub balances: BTreeMap<u32, u64>,
-    /// True when the pass was short-circuited by the
-    /// caught-up cooldown (see [`super::CAUGHT_UP_COOLDOWN`]) —
-    /// no SDK fetch, no trial-decrypt, no nullifier scan.
+    /// True when the pass was short-circuited by the caught-up cooldown (see
+    /// [`super::CAUGHT_UP_COOLDOWN`]) — no SDK fetch, no trial-decrypt, no nullifier scan.
     pub is_cooldown_skip: bool,
 }
 
@@ -78,10 +73,9 @@ impl ShieldedSyncSummary {
         checked_balance_sum(self.balances.values())
     }
 
-    /// Sum of unspent balances across the ordinary accounts, the ones a send
-    /// from the wallet's ordinary accounts can spend. Identity accounts
-    /// ([`is_shielded_identity_account`]) are bound and scanned with the
-    /// wallet but are left out. Rejects an unrepresentable total as
+    /// Sum of unspent balances across the ordinary accounts, the ones a send from the wallet's
+    /// ordinary accounts can spend. Identity accounts ([`is_shielded_identity_account`]) are bound
+    /// and scanned with the wallet but are left out. Rejects an unrepresentable total as
     /// [`Self::balance_total`] does.
     pub fn ordinary_balance_total(&self) -> WalletResult<u64> {
         checked_balance_sum(
@@ -113,22 +107,18 @@ fn checked_balance_sum<'a>(mut balances: impl Iterator<Item = &'a u64>) -> Walle
 pub struct MultiSyncNotesResult {
     /// Per-subwallet count of new notes discovered in this pass.
     pub per_subwallet_new_notes: BTreeMap<SubwalletId, usize>,
-    /// Per-subwallet count of notes newly detected as spent in this
-    /// pass via scan-based nullifier matching (each scanned action's
-    /// `nullifier` replayed against the per-subwallet store).
+    /// Per-subwallet count of notes newly detected as spent in this pass via scan-based nullifier
+    /// matching (each scanned action's `nullifier` replayed against the per-subwallet store).
     pub per_subwallet_newly_spent: BTreeMap<SubwalletId, usize>,
-    /// Wire-level scan volume this pass — encrypted notes pulled from
-    /// Platform (decrypted + skipped), computed as `(aligned_start +
-    /// total_notes_scanned).saturating_sub(already_have)`.
+    /// Wire-level scan volume this pass — encrypted notes pulled from Platform (decrypted +
+    /// skipped), computed as `(aligned_start + total_notes_scanned).saturating_sub(already_have)`.
     pub total_scanned: u64,
-    /// Accumulated persistence changeset spanning every touched
-    /// subwallet. The caller decides whether to queue it on the
-    /// shared `WalletPersister`.
+    /// Accumulated persistence changeset spanning every touched subwallet. The caller decides
+    /// whether to queue it on the shared `WalletPersister`.
     pub changeset: ShieldedChangeSet,
-    /// The highest proved height this pass's scan covers: every action
-    /// appended at or below it, and so every nullifier spent there, was
-    /// scanned, by this pass or an earlier one, and replayed against the
-    /// notes.
+    /// The highest proved height this pass's scan covers: every action appended at or below it, and
+    /// so every nullifier spent there, was scanned, by this pass or an earlier one, and replayed
+    /// against the notes.
     pub covered_height: Option<u64>,
 }
 
@@ -138,11 +128,10 @@ pub(super) enum NoteScan {
     /// It read the pool to its end, or was cancelled, in which case the
     /// result is empty.
     Finished(MultiSyncNotesResult),
-    /// It met a gap between two fetched ranges and published nothing. The
-    /// commitments it read up to the gap stay appended to the local tree.
-    /// The pool holds notes this pass did not read, so the pass is not a
-    /// completed one and the next must not be skipped as caught up. See the
-    /// gap note on [`sync_notes_across`].
+    /// It met a gap between two fetched ranges and published nothing. The commitments it read up to
+    /// the gap stay appended to the local tree. The pool holds notes this pass did not read, so the
+    /// pass is not a completed one and the next must not be skipped as caught up. See the gap note
+    /// on [`sync_notes_across`].
     StoppedAtGap,
 }
 
@@ -162,9 +151,8 @@ impl MultiSyncNotesResult {
         self.per_subwallet_new_notes.values().sum()
     }
 
-    /// Split out the per-account map for `wallet_id`. Useful for
-    /// callers that want to feed a single wallet's slice back into
-    /// the legacy per-wallet [`SyncNotesResult`] shape.
+    /// Split out the per-account map for `wallet_id`. Useful for callers that want to feed a single
+    /// wallet's slice back into the legacy per-wallet [`SyncNotesResult`] shape.
     pub fn per_account_for(
         &self,
         wallet_id: crate::wallet::platform_wallet::WalletId,
@@ -740,9 +728,8 @@ fn saved_spend_inputs<S: ShieldedStore>(
 ///   still carries the spend's activity id, so another attempt's hold on it
 ///   stays.
 ///
-/// A store call that fails is logged and the rest goes on: what is left (a
-/// record or a reservation) resolves as it did before, at the anchor's
-/// expiry.
+/// A store call that fails is logged and the rest goes on: what is left (a record or a reservation)
+/// resolves as it did before, at the anchor's expiry.
 fn fail_spends_spent_elsewhere<S: ShieldedStore>(
     store: &mut S,
     spent_elsewhere: &SpendsSpentElsewhere,

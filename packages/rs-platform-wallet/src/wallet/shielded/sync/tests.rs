@@ -101,7 +101,7 @@ fn received_then_later_spent_note_is_marked_spent_via_scan() {
 
     let newly_spent =
         apply_scanned_nullifier_spends(&mut store, &[id], &scanned_nullifiers, &mut changeset)
-            .expect("scan-based spend detection should not error");
+            .unwrap();
 
     assert_eq!(newly_spent.get(&id).copied(), Some(1));
     assert!(store.get_unspent_notes(id).unwrap().is_empty());

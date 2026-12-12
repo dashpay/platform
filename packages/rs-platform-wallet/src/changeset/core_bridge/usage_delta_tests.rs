@@ -79,15 +79,13 @@ async fn receive_output_marks_address_used_and_advances_highest_used() {
     let entry = marked
         .iter()
         .find(|d| d.info.address == receive_address)
-        .expect("receive address must be in the marked-used delta");
+        .unwrap();
     assert_eq!(entry.account_type, bip44_account_0());
     assert_eq!(entry.pool_type, AddressPoolType::External);
     assert_eq!(entry.info.index, 0);
     std::assert_matches!(entry.info.state, AddressState::Used);
 
-    let watermarks = highest
-        .get(&bip44_account_0())
-        .expect("touched account must carry a highest-used snapshot");
+    let watermarks = highest.get(&bip44_account_0()).unwrap();
     assert_eq!(watermarks.external, Some(0));
 }
 
@@ -134,7 +132,7 @@ async fn spent_input_address_is_captured_after_utxo_removal() {
     let entry = marked
         .iter()
         .find(|d| d.info.address == receive_address)
-        .expect("spent-input address must be in the marked-used delta");
+        .unwrap();
     assert_eq!(entry.pool_type, AddressPoolType::External);
     std::assert_matches!(entry.info.state, AddressState::Used);
     // The foreign output must NOT resolve to any pool.
@@ -186,12 +184,9 @@ async fn spent_utxo_script_matches_the_real_funding_output() {
         .iter()
         .chain(spend_result.updated_records.iter())
         .find(|r| !r.input_details.is_empty())
-        .expect("spend must produce a record carrying the spent input's details");
+        .unwrap();
 
     let spent = derive_spent_utxos(record);
-    let spent_utxo = spent
-        .iter()
-        .find(|u| u.outpoint == spent_outpoint)
-        .expect("derived spent UTXOs must include the funding outpoint");
+    let spent_utxo = spent.iter().find(|u| u.outpoint == spent_outpoint).unwrap();
     assert_eq!(spent_utxo.txout.script_pubkey, funding_script);
 }

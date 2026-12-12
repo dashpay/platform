@@ -24,117 +24,34 @@ use std::collections::BTreeMap;
 const ADDRESS_FUNDING_FROM_ASSET_LOCK_INPUT_COUNT: usize = 0;
 
 impl PlatformAddressWallet {
-    /// Fund platform addresses from a Core L1 asset lock, with the
-    /// asset-lock proof signed by an external `key_wallet::signer::Signer`.
+    /// Fund this wallet's Platform addresses from a new or tracked Core asset lock.
     ///
-    /// This is the orchestrated entry point: it covers the full
-    /// build → broadcast → wait-for-IS-or-CL → submit-with-CL-retry →
-    /// IS→CL-fallback → consume pipeline. The host never sees the
-    /// asset-lock private key — both Core-side derivation (inside the
-    /// asset-lock manager) and ST-side signing
-    /// (`StateTransition::sign_with_core_signer`) go through
-    /// `asset_lock_signer`, which atomically derives + signs +
-    /// zeroises inside its trust boundary.
+    /// `FromWalletBalance` builds and broadcasts a lock from Core UTXOs. The optional
+    /// [`AssetLockBuiltObserver`] sees its outpoint before persistence or broadcast.
+    /// `FromExistingAssetLock` resumes a tracked outpoint without calling the observer. Both paths
+    /// acquire a proof, submit and consume the lock on success.
     ///
-    /// # Arguments
+    /// All outputs must be P2PKH addresses belonging to `platform_account_index`. Specify amounts
+    /// in credits, leaving exactly one `None` to receive the remainder after fees. The wallet
+    /// derives the fee index from consensus map order. `_fee_strategy` is ignored for
+    /// compatibility; `vec![]` is fine. To pay someone else use
+    /// [`Self::fund_from_asset_lock_external`].
     ///
-    /// * `funding` — How to source the funding asset lock. `FromWalletBalance`
-    ///   builds a fresh asset lock from Core UTXOs; `FromExistingAssetLock`
-    ///   resumes from a tracked outpoint (after app relaunch or a stuck
-    ///   broadcast).
-    /// * `platform_account_index` — Platform payment account whose
-    ///   addresses receive credits. Used for both the membership
-    ///   pre-flight and the post-success balance write.
-    /// * `addresses` — Map from recipient `PlatformAddress` to optional
-    ///   amount in credits. Exactly one entry must be `None` — the
-    ///   remainder-after-fees-and-explicit-outputs recipient (the lock
-    ///   is consumed in full, so a remainder bucket is mandatory).
-    /// * `_fee_strategy` — **IGNORED.** Retained so the pre-derivation
-    ///   signature still compiles for out-of-tree callers; pass
-    ///   whatever you passed before (`vec![]` is fine). The strategy
-    ///   actually used is derived from `addresses` by
-    ///   [`remainder_fee_strategy`], because the only address that can
-    ///   legitimately absorb the fee is the remainder output and its
-    ///   consensus index is a property of that map's ordering, not of
-    ///   any caller's list order. A binding that computes the index
-    ///   from its own list order silently mis-targets the fee whenever
-    ///   the remainder is not also first lexicographically, so the
-    ///   index is not the caller's to supply. This mirrors the C
-    ///   ABI, where `fee_strategy` / `fee_strategy_count` are likewise
-    ///   still accepted and ignored.
-    ///
-    ///   [`PlatformAddressWallet::fund_from_asset_lock_external`] has no
-    ///   such compatibility obligation (it is new in this release) and
-    ///   therefore omits the argument rather than carrying the vestige
-    ///   forward.
-    /// * `address_signer` — Signs per-input `AddressWitness` for any
-    ///   additional inputs from existing platform addresses (today
-    ///   none — combining external inputs with an asset-lock proof is
-    ///   not exercised here, but `AddressFundingFromAssetLockTransitionV0`
-    ///   does allow it).
-    /// * `asset_lock_signer` — Signs the outer state-transition ECDSA
-    ///   signature against the asset lock's credit-output key. The
-    ///   wallet struct itself carries no key material; signing is
-    ///   atomic + zeroising inside this signer.
-    /// * `settings` — `PutSettings::user_fee_increase` is threaded
-    ///   through to the ST builder. The CL-height retry wrapper bumps
-    ///   this value on consensus-10506 to bypass Tenderdash's
-    ///   invalid-tx hash cache; the caller's initial value is the
-    ///   starting point.
-    /// * `on_asset_lock_built` — Receives the outpoint of a newly built
-    ///   asset lock before its row is persisted or it is broadcast; see
-    ///   [`AssetLockBuiltObserver`]. Not called on resume.
-    ///
-    /// # Latency budget
-    ///
-    /// There is intentionally **no ceiling** on this call: a broadcast
-    /// asset lock is committed on-chain, and its ChainLock is
-    /// deterministic finality that will eventually arrive, so the flow
-    /// waits for finality however long it takes rather than reporting a
-    /// spurious failure. The components are:
-    /// - 300s IS-wait inside the resolver's
-    ///   `create_funded_asset_lock_proof` (`AssetLockManager`'s
-    ///   InstantSend-preference window before falling back to ChainLock).
-    /// - **Unbounded** ChainLock fallback
-    ///   (`upgrade_to_chain_lock_proof(None)`) — waits for the ChainLock
-    ///   indefinitely (testnet ChainLocks can take ~15min).
-    /// - 210s CL-height retry budget (`CL_HEIGHT_RETRY_BUDGET`) per
-    ///   `submit_with_cl_height_retry` wrapper.
-    /// - Up to two passes through the submit wrapper on the
-    ///   IS-rejection path: one for the IS proof, one for the
-    ///   upgraded CL proof.
-    ///
-    /// Happy-path wall time on a healthy testnet is single-digit
-    /// seconds (IS-lock typically arrives within 3s of broadcast,
-    /// CL-height retry never fires). The unbounded wait only bites when
-    /// InstantSend never propagates and the caller must wait out the
-    /// slower ChainLock. Callers run this off the main thread and never
-    /// cancel it (see the Cancellation note below).
+    /// `asset_lock_signer` derives and signs for the credit output without exposing the private key
+    /// to the wallet. `address_signer` covers additional Platform inputs (currently none).
+    /// Submission starts at `settings.user_fee_increase` and bumps it on consensus error 10506 to
+    /// avoid reusing a rejected transaction hash.
     ///
     /// # Cancellation
     ///
-    /// This function is NOT cancellation-safe. The two underlying
-    /// retry loops (`submit_with_cl_height_retry` and the
-    /// resolver's internal `wait_for_proof`) use
-    /// `tokio::time::sleep` / `tokio::sync::Notify` without
-    /// structured cancellation hooks. If the caller drops the
-    /// returned future:
-    /// - Any bumped `user_fee_increase` is lost; the next attempt
-    ///   starts from the caller-supplied value, which may hit
-    ///   Tenderdash's invalid-tx cache for the bumped variants.
-    /// - In-flight submitted state transitions remain in
-    ///   Tenderdash's mempool until they commit or expire.
-    /// - The tracked asset lock stays at its last-observed status
-    ///   (`Broadcast` / `InstantSendLocked` / `ChainLocked`) until
-    ///   either `consume_asset_lock` completes or the next resume
-    ///   advances it.
+    /// Run off the UI thread and let the call finish. The resolver prefers InstantSend for 300
+    /// seconds; ChainLock fallback can wait indefinitely. Each submission has a 210-second
+    /// ChainLock-height retry budget. Rejection of an InstantSend proof can trigger a second
+    /// submission with a ChainLock proof.
     ///
-    /// The Swift `AddressFundFromAssetLockController.task` field deliberately
-    /// does not call `.cancel()` to avoid these partial-state
-    /// outcomes — the FFI call always runs to completion. UI
-    /// dismissal hides the progress view without aborting the
-    /// work; resume picks the lock back up via
-    /// `FromExistingAssetLock`.
+    /// This operation is **not cancellation-safe**. Dropping the future loses fee bumps but does
+    /// not cancel a submitted transition. The tracked lock retains its last observed status. Resume
+    /// that outpoint rather than building a replacement.
     #[allow(clippy::too_many_arguments)]
     pub async fn fund_from_asset_lock<S, AS>(
         &self,
@@ -164,52 +81,16 @@ impl PlatformAddressWallet {
         .await
     }
 
-    /// Fund a THIRD PARTY's platform address from a Core L1 asset
-    /// lock, with the sender's own address absorbing the remainder
-    /// (change) and the fee.
+    /// Pay other P2PKH addresses from an asset lock, keeping change in this wallet.
     ///
-    /// Sibling to [`PlatformAddressWallet::fund_from_asset_lock`]:
-    /// identical pipeline, identical bookkeeping — the ONLY behavioural
-    /// delta is the recipient pre-flight. The one signature difference
-    /// is that this entry point omits the vestigial `_fee_strategy`
-    /// argument: it is new here, so it has no source-compatibility debt
-    /// to carry (see that method's `_fee_strategy` note).
+    /// Unlike [`Self::fund_from_asset_lock`], explicit amounts (`Some(credits)`) can go to any
+    /// valid P2PKH address. Verify those recipients: a typo can irreversibly pay a stranger. The
+    /// single `None` must belong to `platform_account_index`; it receives the entire remainder
+    /// after fees. Only owned outputs update wallet balances.
     ///
-    /// | | `fund_from_asset_lock` | `fund_from_asset_lock_external` |
-    /// |---|---|---|
-    /// | explicit-amount outputs (`Some(credits)`) | must belong to `platform_account_index` | **any valid P2PKH address** |
-    /// | remainder output (`None`) | must belong to `platform_account_index` | must belong to `platform_account_index` |
-    /// | address type | P2PKH only | P2PKH only |
-    ///
-    /// Why this is a separate entry point rather than a relaxation of
-    /// the existing one: for every current caller, a typo'd recipient
-    /// address is caught today by the membership check. Relaxing that
-    /// check in place would silently convert "typo'd address → typed
-    /// error before anything is broadcast" into "typo'd address →
-    /// asset-lock credits irrecoverably delivered to a stranger". Opting
-    /// in by function name keeps that failure mode confined to callers
-    /// that actually mean to pay someone else.
-    ///
-    /// Why the remainder must still be owned: the asset lock is
-    /// consumed in full, so the `None` bucket receives everything left
-    /// after the explicit outputs and fees — i.e. the change. Sending
-    /// change to a stranger is never the intent, and a caller bug that
-    /// mixed up which entry was the remainder would leak the entire
-    /// lock value rather than the intended payment. Consensus does not
-    /// care (it never validates output ownership — see
-    /// `test_external_recipient_asset_lock_funding_is_consensus_valid`
-    /// in rs-drive-abci), so this is purely a wallet-level safety rail.
-    ///
-    /// Reconciliation needs no special casing: the third party's output
-    /// simply does not resolve to a wallet-owned slot, which
-    /// `reconcile_address_infos_with_persistence` already treats as a
-    /// normal outcome (it warns and still reports `persisted = true`),
-    /// while the sender's remainder output resolves and is credited as
-    /// usual.
-    ///
-    /// See [`PlatformAddressWallet::fund_from_asset_lock`] for the
-    /// argument-by-argument reference, the latency budget and the
-    /// cancellation contract — all of which apply verbatim.
+    /// The same signing, submission, unbounded ChainLock wait and cancellation rules apply. Both
+    /// methods derive the fee strategy from the remainder; this one takes no legacy strategy
+    /// argument.
     #[allow(clippy::too_many_arguments)]
     pub async fn fund_from_asset_lock_external<S, AS>(
         &self,
@@ -396,14 +277,12 @@ impl PlatformAddressWallet {
 /// platform account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RecipientOwnership {
-    /// Every recipient — explicit-amount outputs and the remainder
-    /// alike — must be a member of the platform-payment account. This
-    /// is the legacy "fund my own addresses" behaviour.
+    /// Every recipient — explicit-amount outputs and the remainder alike — must be a member of the
+    /// platform-payment account. This is the legacy "fund my own addresses" behaviour.
     AllOwned,
-    /// Explicit-amount (`Some(credits)`) outputs may be any valid P2PKH
-    /// address, including addresses this wallet knows nothing about.
-    /// The single remainder (`None`) output must still be owned,
-    /// because it is the change.
+    /// Explicit-amount (`Some(credits)`) outputs may be any valid P2PKH address, including
+    /// addresses this wallet knows nothing about. The single remainder (`None`) output must still
+    /// be owned, because it is the change.
     ExternalExplicitOutputs,
 }
 

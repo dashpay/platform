@@ -47,22 +47,19 @@ pub(super) fn allowed_signing_security_levels(requirement: SecurityLevel) -> Vec
 }
 
 impl IdentityWallet {
-    /// Register a freshly-fetched data contract into the SDK's shared
-    /// context provider so the returned-proof verification after a document
-    /// state-transition broadcast can resolve it. Without this, the mobile
-    /// `TrustedHttpContextProvider` — which never fetches contracts itself —
-    /// returns `None` for the contract and proof verification fails with
-    /// "unknown contract ... in document verification", even though the
-    /// write landed on-chain.
+    /// Register a freshly-fetched data contract into the SDK's shared context provider so the
+    /// returned-proof verification after a document state-transition broadcast can resolve it.
+    /// Without this, the mobile `TrustedHttpContextProvider` — which never fetches contracts itself
+    /// — returns `None` for the contract and proof verification fails with "unknown contract ... in
+    /// document verification", even though the write landed on-chain.
     pub(super) fn register_contract_for_proof_verification(&self, contract: &DataContract) {
         if let Some(provider) = self.core.sdk.context_provider() {
             provider.register_data_contract(Arc::new(contract.clone()));
         }
     }
 
-    /// Create a new revision-1 document on `contract_id`'s
-    /// `document_type_name` owned by `owner_identity_id`, and broadcast
-    /// it to Platform.
+    /// Create a new revision-1 document on `contract_id`'s `document_type_name` owned by
+    /// `owner_identity_id`, and broadcast it to Platform.
     ///
     /// The function:
     ///   1. Fetches the on-chain `DataContract` for `contract_id` via
@@ -91,18 +88,15 @@ impl IdentityWallet {
     ///      balance the proof carries (from protocol version 14) and
     ///      returns the confirmed `Document` from Platform.
     ///
-    /// `properties_json` is a JSON object keyed by property name. Byte-
-    /// array fields are supplied as hex (or base64) strings and
-    /// identifier fields as base58 (or hex) strings; the schema-driven
-    /// sanitize step converts them to the protocol's native `Bytes` /
-    /// `Identifier` values. An empty object (`"{}"`) is valid for a
-    /// document type with no required properties.
+    /// `properties_json` is a JSON object keyed by property name. Byte- array fields are supplied
+    /// as hex (or base64) strings and identifier fields as base58 (or hex) strings; the
+    /// schema-driven sanitize step converts them to the protocol's native `Bytes` / `Identifier`
+    /// values. An empty object (`"{}"`) is valid for a document type with no required properties.
     ///
-    /// `contest_fund` is the most a contested document pays into the
-    /// contest it joins (the fund to join doubles once a contest holds 250
-    /// contenders and again for every 50 more); `None` states the fund to
-    /// join read just before the document is submitted. A document that
-    /// joins no contest ignores it.
+    /// `contest_fund` is the most a contested document pays into the contest it joins (the fund to
+    /// join doubles once a contest holds 250 contenders and again for every 50 more); `None` states
+    /// the fund to join read just before the document is submitted. A document that joins no
+    /// contest ignores it.
     pub async fn create_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -463,12 +457,11 @@ impl IdentityWallet {
     /// Delete an existing document on `contract_id`'s
     /// `document_type_name` and broadcast.
     ///
-    /// Signs with the owner's AUTHENTICATION key that the document
-    /// type's security level allows, the key's contract bounds admit and
-    /// `signer` can sign with (see [`Self::select_document_signing_key`])
-    /// and broadcasts via
-    /// `Sdk::document_delete` on the platform-wallet 8 MB worker stack.
-    /// Returns the deleted document's `Identifier` on confirmation.
+    /// Signs with the owner's AUTHENTICATION key that the document type's security level allows,
+    /// the key's contract bounds admit and `signer` can sign with (see
+    /// [`Self::select_document_signing_key`]) and broadcasts via `Sdk::document_delete` on the
+    /// platform-wallet 8 MB worker stack. Returns the deleted document's `Identifier` on
+    /// confirmation.
     pub async fn delete_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -511,12 +504,11 @@ impl IdentityWallet {
 
     /// Delete a document by its values and broadcast.
     ///
-    /// Signs with the owner's AUTHENTICATION key that the document
-    /// type's security level allows, the key's contract bounds admit and
-    /// `signer` can sign with (see [`Self::select_document_signing_key`])
-    /// and broadcasts via
-    /// `Sdk::document_delete` on the platform-wallet 8 MB worker stack.
-    /// Returns the deleted document's `Identifier` on confirmation.
+    /// Signs with the owner's AUTHENTICATION key that the document type's security level allows,
+    /// the key's contract bounds admit and `signer` can sign with (see
+    /// [`Self::select_document_signing_key`]) and broadcasts via `Sdk::document_delete` on the
+    /// platform-wallet 8 MB worker stack. Returns the deleted document's `Identifier` on
+    /// confirmation.
     pub async fn delete_document_by_values_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -567,15 +559,13 @@ impl IdentityWallet {
     /// Erase a chunk of the retained revisions of an already deleted
     /// document on `contract_id`'s `document_type_name` and broadcast.
     ///
-    /// Sibling of `delete_document_with_signer`. The document type must
-    /// keep history and allow erasure, and the document must already be
-    /// deleted. The first erase must be signed by the document's owner
-    /// and commits the document to erasure; every erase after that may be
-    /// signed by any identity, so `owner_identity_id` is the identity
-    /// signing and paying for this chunk rather than necessarily the
-    /// document's owner. One transition removes a bounded chunk of
-    /// revisions; read the document's history to see how many remain and
-    /// submit another erase while there are any.
+    /// Sibling of `delete_document_with_signer`. The document type must keep history and allow
+    /// erasure, and the document must already be deleted. The first erase must be signed by the
+    /// document's owner and commits the document to erasure; every erase after that may be signed
+    /// by any identity, so `owner_identity_id` is the identity signing and paying for this chunk
+    /// rather than necessarily the document's owner. One transition removes a bounded chunk of
+    /// revisions; read the document's history to see how many remain and submit another erase while
+    /// there are any.
     pub async fn erase_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -616,11 +606,10 @@ impl IdentityWallet {
     /// Transfer an existing document on `contract_id`'s
     /// `document_type_name` to `recipient_id` and broadcast.
     ///
-    /// Signed with the owner's AUTHENTICATION key that the document type's
-    /// security level allows, the key's contract bounds admit and `signer`
-    /// can sign with (see [`Self::select_document_signing_key`]). A
-    /// document the owner does not hold is refused before anything is
-    /// signed.
+    /// Signed with the owner's AUTHENTICATION key that the document type's security level allows,
+    /// the key's contract bounds admit and `signer` can sign with (see
+    /// [`Self::select_document_signing_key`]). A document the owner does not hold is refused before
+    /// anything is signed.
     pub async fn transfer_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -734,17 +723,14 @@ impl IdentityWallet {
     /// Purchase an existing for-sale document on `contract_id`'s
     /// `document_type_name` and broadcast.
     ///
-    /// `purchaser_identity_id` is the buyer (which becomes the new
-    /// owner) and signs the transition, so the signing key belongs to
-    /// the purchaser, not the current owner: the purchaser's
-    /// AUTHENTICATION key that the document type's security level allows,
-    /// the key's contract bounds admit and `signer` can sign with (see
-    /// [`Self::select_document_signing_key`]).
-    /// Fetches the current document, bumps the revision, broadcasts via
-    /// `Sdk::document_purchase` on the platform-wallet 8 MB worker stack,
-    /// and returns the confirmed `Document` (now owned by the purchaser).
-    /// Consensus rejects a purchase where the buyer is the current owner
-    /// — the caller's UI gates against that.
+    /// `purchaser_identity_id` is the buyer (which becomes the new owner) and signs the transition,
+    /// so the signing key belongs to the purchaser, not the current owner: the purchaser's
+    /// AUTHENTICATION key that the document type's security level allows, the key's contract bounds
+    /// admit and `signer` can sign with (see [`Self::select_document_signing_key`]). Fetches the
+    /// current document, bumps the revision, broadcasts via `Sdk::document_purchase` on the
+    /// platform-wallet 8 MB worker stack, and returns the confirmed `Document` (now owned by the
+    /// purchaser). Consensus rejects a purchase where the buyer is the current owner — the caller's
+    /// UI gates against that.
     pub async fn purchase_document_with_signer<S>(
         &self,
         purchaser_identity_id: &Identifier,

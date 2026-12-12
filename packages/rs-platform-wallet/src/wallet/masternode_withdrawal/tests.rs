@@ -252,8 +252,7 @@ async fn signature_verifies_against_the_identity_key_hash() {
     let signature = adapter.sign(&key, data).await.unwrap();
     assert_eq!(signature.len(), 65);
     let digest = sha256d::Hash::hash(data).to_byte_array();
-    dashcore::signer::verify_hash_signature(&digest, signature.as_slice(), &hash)
-        .expect("recoverable signature matches the identity key hash");
+    dashcore::signer::verify_hash_signature(&digest, signature.as_slice(), &hash).unwrap();
 }
 
 #[tokio::test]

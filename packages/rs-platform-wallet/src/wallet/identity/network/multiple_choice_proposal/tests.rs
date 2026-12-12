@@ -217,7 +217,7 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
     let contract = proposals_contract();
     let document_type = contract
         .document_type_for_name(MULTIPLE_CHOICE_PROPOSAL_DOCUMENT_TYPE_NAME)
-        .expect("the multiple choice proposal type");
+        .unwrap();
     let mut put_document = returned;
     for property in [
         proposal_properties::DESCRIPTION_ID,

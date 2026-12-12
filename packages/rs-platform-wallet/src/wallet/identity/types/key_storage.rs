@@ -11,10 +11,9 @@ use zeroize::Zeroizing;
 pub enum PrivateKeyData {
     /// Raw key bytes in memory (zeroized on drop).
     Clear(Zeroizing<[u8; 32]>),
-    /// Derive on-demand from wallet seed at this path. Carries the
-    /// DIP-9 `(identity_index, key_index)` pair alongside the fully
-    /// materialized `derivation_path` so callers that need either
-    /// form get it without reparsing.
+    /// Derive on-demand from wallet seed at this path. Carries the DIP-9 `(identity_index,
+    /// key_index)` pair alongside the fully materialized `derivation_path` so callers that need
+    /// either form get it without reparsing.
     AtWalletDerivationPath {
         wallet_id: [u8; 32],
         derivation_path: DerivationPath,
@@ -27,13 +26,11 @@ pub enum PrivateKeyData {
 
 /// Identity lifecycle status on Platform.
 ///
-/// Intended transitions: `Unknown` -> `PendingCreation` -> `Active`,
-/// `PendingCreation` -> `FailedCreation` -> `Active` (after a retry), and
-/// `Active` -> `NotFound` -> `Active`. Today the library itself sets only
-/// `Unknown` (the default) and `Active` (after loading or discovering the
-/// identity on Platform); the other variants exist for hosts and are
-/// persisted like the rest. The FFI stores each variant as a byte in
-/// declaration order (0 to 4), so never reorder them.
+/// Intended transitions: `Unknown` -> `PendingCreation` -> `Active`, `PendingCreation` ->
+/// `FailedCreation` -> `Active` (after a retry), and `Active` -> `NotFound` -> `Active`. Today the
+/// library itself sets only `Unknown` (the default) and `Active` (after loading or discovering the
+/// identity on Platform); the other variants exist for hosts and are persisted like the rest. The
+/// FFI stores each variant as a byte in declaration order (0 to 4), so never reorder them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum IdentityStatus {

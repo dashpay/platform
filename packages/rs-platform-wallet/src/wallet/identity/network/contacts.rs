@@ -65,21 +65,18 @@ fn dashpay_account_registration_changeset(
 ///   retry on a poisoned channel).
 /// - **Transient** leaves the channel intact so the next sync sweep retries.
 ///
-/// (This method does not derive the ECDH scalar — the caller passes a
-/// signer-derived `shared_key` — so a "key material unavailable"
-/// classification cannot arise here; that DEFER decision lives at the drain's
-/// provider call.)
+/// (This method does not derive the ECDH scalar — the caller passes a signer-derived `shared_key` —
+/// so a "key material unavailable" classification cannot arise here; that DEFER decision lives at
+/// the drain's provider call.)
 ///
 /// [`register_external_contact_account`]: IdentityWallet::register_external_contact_account
 #[derive(Debug)]
 pub enum RegisterExternalError {
-    /// The request itself is unusable and re-deriving won't help — a
-    /// malformed encrypted xpub, a missing/non-secp recipient key. Mark the
-    /// channel broken.
+    /// The request itself is unusable and re-deriving won't help — a malformed encrypted xpub, a
+    /// missing/non-secp recipient key. Mark the channel broken.
     Permanent(PlatformWalletError),
-    /// A local persistence / in-memory-insert hiccup — the account simply
-    /// wasn't built this pass. Leave the channel intact; the next sweep
-    /// retries.
+    /// A local persistence / in-memory-insert hiccup — the account simply wasn't built this pass.
+    /// Leave the channel intact; the next sweep retries.
     Transient(PlatformWalletError),
 }
 
@@ -117,9 +114,9 @@ impl RegisterExternalError {
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     // TODO: We don't want to clone all contacts on get - it's terrible.
-    // / Get all established contacts across every identity managed by this wallet.
-    // /
-    // / Returns a flat list; each element includes the contact's identity ID.
+    /// Get all established contacts across every identity managed by this wallet.
+    ///
+    /// Returns a flat list; each element includes the contact's identity ID.
     pub async fn established_contacts(&self) -> Vec<EstablishedContact> {
         let wm = self.core.wallet_manager.read().await;
         let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
@@ -241,10 +238,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Self::match_in_collection(info, address)
     }
 
-    /// Blocking variant of [`match_incoming_dashpay_address`] for
-    /// sync callers (SPV transaction-processing frame loop). Uses
-    /// `tokio::sync::RwLock::blocking_read` — must NOT be called
-    /// from within a tokio async context.
+    /// Blocking variant of [`match_incoming_dashpay_address`] for sync callers (SPV
+    /// transaction-processing frame loop). Uses `tokio::sync::RwLock::blocking_read` — must NOT be
+    /// called from within a tokio async context.
     pub fn match_incoming_dashpay_address_blocking(
         &self,
         address: &dashcore::Address,
@@ -254,12 +250,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Self::match_in_collection(info, address)
     }
 
-    /// Non-blocking variant of [`match_incoming_dashpay_address`].
-    /// Returns `Err(())` if the wallet-manager lock is currently
-    /// contended (e.g. SPV is processing a block). Returns `Ok(None)`
-    /// if the address does not belong to any DashPay receiving
-    /// account. Safe to call from any thread, including tokio runtime
-    /// threads, where the blocking variant would panic.
+    /// Non-blocking variant of [`match_incoming_dashpay_address`]. Returns `Err(())` if the
+    /// wallet-manager lock is currently contended (e.g. SPV is processing a block). Returns
+    /// `Ok(None)` if the address does not belong to any DashPay receiving account. Safe to call
+    /// from any thread, including tokio runtime threads, where the blocking variant would panic.
     #[allow(clippy::result_unit_err)]
     pub fn try_match_incoming_dashpay_address(
         &self,
@@ -310,57 +304,19 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
-    /// Register a watch-only `DashpayExternalAccount` for sending payments
-    /// to a contact. Uses the contact's decrypted xpub from their
-    /// `contactRequest.encrypted_public_key`.
+    /// Register the contact's watch-only sending account. Provide the fetched identity used to
+    /// validate the key indices, the request's encrypted xpub (16-byte IV followed by 80 bytes of
+    /// AES-256-CBC ciphertext), and the ECDH shared secret from the crypto provider. The account
+    /// holds no private key. This method performs no network reads.
     ///
-    /// Called during contact establishment — once both parties have exchanged
-    /// requests and we can decrypt the contact's xpub. The account is
-    /// watch-only: we hold the contact's public key and derive their payment
-    /// addresses from it. We never hold a private key for this account.
+    /// `RegisterExternalError` distinguishes permanent crypto/data faults, which break the channel,
+    /// from transient storage or insertion failures, which can be retried. Under one wallet-manager
+    /// write guard, check the live incoming request, persist and insert the account.
+    /// `AlreadyExisted` and `Superseded` never overwrite a newer account or justify stamping a
+    /// rotation marker.
     ///
-    /// No-op (returns `Ok(())`) if the external account already exists.
-    ///
-    /// # Arguments
-    ///
-    /// * `our_identity_id`            - Our identity that shares the contact relationship.
-    /// * `contact_identity`           - The contact's **already-fetched** identity. The
-    ///                                  caller fetches it once (for the key-index validation
-    ///                                  that must precede ECDH) and passes it in, so this
-    ///                                  method performs **no network I/O** — every failure it
-    ///                                  returns is therefore a permanent crypto/data fault,
-    ///                                  not a transient DAPI blip.
-    /// * `contact_encrypted_xpub`     - 96-byte encrypted xpub from the contact's
-    ///                                  `contactRequest` document (16-byte IV + 80-byte
-    ///                                  AES-256-CBC ciphertext).
-    /// * `shared_key`                 - The ECDH shared secret, computed by the Keychain
-    ///                                  signer (the raw scalar never enters this crate). The
-    ///                                  caller derives it through the `ContactCryptoProvider`;
-    ///                                  the key indices it used live with the caller.
-    ///
-    /// Returns [`RegisterExternalError`] so the caller can apply the
-    /// transient/permanent payment-channel policy: a `Permanent` failure
-    /// (malformed encrypted xpub, missing/non-secp key) breaks the channel;
-    /// a `Transient` one (persistence/insert hiccup) leaves it for retry.
-    /// On success returns [`ExternalAccountRegistration`] so the caller can
-    /// tell a real (re)build from an already-existed no-op — only the former
-    /// may stamp the rotation self-heal marker (see the enum docs).
-    ///
-    /// The absence check, the durable write and the in-memory inserts run
-    /// under ONE wallet-manager write guard, so registrations of the same
-    /// account are serialized: a registration that decrypted a payload and
-    /// then lost the race to another one finds the account present and
-    /// returns [`ExternalAccountRegistration::AlreadyExisted`], instead of
-    /// overwriting the newer account's durable xpub and pool. Under the same
-    /// guard the payload is checked against the contact's LIVE incoming
-    /// request, and a stale one returns
-    /// [`ExternalAccountRegistration::Superseded`] without writing anything.
-    /// When the contact is established and the backend's rounds are inline
-    /// and atomic, the account and the contact's outbound-account marker are
-    /// written in the same store round, so the durable marker always names
-    /// the request the durable account was built from. Any other backend
-    /// gets no marker from this round; the caller stamps it once the account
-    /// is stored (dashpay/platform#4302 review).
+    /// For established contacts on atomic inline stores the account and outbound marker share a
+    /// round. On other backends stamp the marker only after the account is stored.
     pub async fn register_external_contact_account(
         &self,
         our_identity_id: &Identifier,

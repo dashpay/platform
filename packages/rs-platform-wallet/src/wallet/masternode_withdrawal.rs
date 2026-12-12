@@ -64,9 +64,8 @@ pub struct MasternodeWithdrawalKeys {
     /// this wallet's funding-account addresses — the identity's `TRANSFER`
     /// key is then wallet-derivable at that path.
     pub transfer_key: Option<DerivationPath>,
-    /// The registered payout address (base58 for this wallet's network),
-    /// or `None` when the node has no payout script on record or it isn't
-    /// encodable as an address.
+    /// The registered payout address (base58 for this wallet's network), or `None` when the node
+    /// has no payout script on record or it isn't encodable as an address.
     pub payout_address: Option<String>,
     /// hash160 of the registered payout script's pubkey when it is P2PKH
     /// (the `TRANSFER` identity key's data); `None` for P2SH / unknown.
@@ -108,17 +107,15 @@ pub struct MasternodeWithdrawalRequest {
 const PROVIDER_KEY_WINDOW: u32 = 20;
 
 impl PlatformWallet {
-    /// Which masternode-withdrawal keys this wallet holds for the node
-    /// described by `owner_key_hash` / `payout_script`, plus its payout
-    /// address.
+    /// Which masternode-withdrawal keys this wallet holds for the node described by
+    /// `owner_key_hash` / `payout_script`, plus its payout address.
     ///
-    /// `owner_key_index_hint` is a durable index the caller already knows
-    /// for this owner key (the persisted ownership row, or the host's own
-    /// address join). It is VERIFIED, never trusted: the key at that index is
-    /// derived and compared first, so a restored wallet whose in-memory pool
-    /// has no watermark (and whose owner key sits above the default scan
-    /// window) still resolves. Without a hint — or if the hint doesn't match —
-    /// the pool depth (at least [`PROVIDER_KEY_WINDOW`]) is scanned.
+    /// `owner_key_index_hint` is a durable index the caller already knows for this owner key (the
+    /// persisted ownership row, or the host's own address join). It is VERIFIED, never trusted: the
+    /// key at that index is derived and compared first, so a restored wallet whose in-memory pool
+    /// has no watermark (and whose owner key sits above the default scan window) still resolves.
+    /// Without a hint — or if the hint doesn't match — the pool depth (at least
+    /// [`PROVIDER_KEY_WINDOW`]) is scanned.
     pub fn masternode_withdrawal_keys(
         &self,
         owner_key_hash: Option<&[u8; 20]>,
@@ -231,27 +228,23 @@ impl PlatformWallet {
         Ok(Some(&hash == owner_key_hash))
     }
 
-    /// Submit an Identity Credit Withdrawal from the masternode's owner
-    /// identity, signed with the wallet key chosen in `request.signing_key`
-    /// and derived through `signer` at the path resolved by
-    /// [`Self::masternode_withdrawal_keys`] (`keys`). Returns the identity's
-    /// remaining credit balance as proven by Platform.
+    /// Submit an Identity Credit Withdrawal from the masternode's owner identity, signed with the
+    /// wallet key chosen in `request.signing_key` and derived through `signer` at the path resolved
+    /// by [`Self::masternode_withdrawal_keys`] (`keys`). Returns the identity's remaining credit
+    /// balance as proven by Platform.
     ///
     /// Guards (all fail WITHOUT broadcasting):
     /// - owner path with a destination, or a key the wallet doesn't hold;
     /// - the identity is missing, or doesn't carry the expected
     ///   `OWNER` / `TRANSFER` key for the wallet's hash160.
     ///
-    /// Outcomes of the broadcast are kept distinct. A transition that never
-    /// left this wallet (refused before anything was sent) is an ordinary
-    /// error and may be retried. Once a dispatch may have reached a node,
-    /// anything short of a proved result, an endpoint's refusal or a
-    /// consensus verdict included, is
-    /// [`PlatformWalletError::MasternodeWithdrawalUnconfirmed`] and MUST NOT
-    /// be retried until the claimable balance is re-read: no proof backs an
-    /// endpoint's answer, and the identity nonce was already taken for this
-    /// attempt, so a blind retry would submit a second withdrawal with the
-    /// next one.
+    /// Outcomes of the broadcast are kept distinct. A transition that never left this wallet
+    /// (refused before anything was sent) is an ordinary error and may be retried. Once a dispatch
+    /// may have reached a node, anything short of a proved result, an endpoint's refusal or a
+    /// consensus verdict included, is [`PlatformWalletError::MasternodeWithdrawalUnconfirmed`] and
+    /// MUST NOT be retried until the claimable balance is re-read: no proof backs an endpoint's
+    /// answer, and the identity nonce was already taken for this attempt, so a blind retry would
+    /// submit a second withdrawal with the next one.
     pub async fn masternode_withdraw<S: CoreSigner + ?Sized>(
         &self,
         request: MasternodeWithdrawalRequest,
@@ -553,11 +546,9 @@ pub(crate) fn provider_owner_key_path(
     Ok(base.child(child))
 }
 
-/// Signs identity state transitions with ONE wallet-derived secp256k1 key:
-/// the key at `path`, whose compressed pubkey must hash160 to
-/// `expected_key_hash160` (the masternode identity key's data). Any other
-/// key is refused, so a mismatched identity/wallet pairing can never
-/// produce a signature.
+/// Signs identity state transitions with ONE wallet-derived secp256k1 key: the key at `path`, whose
+/// compressed pubkey must hash160 to `expected_key_hash160` (the masternode identity key's data).
+/// Any other key is refused, so a mismatched identity/wallet pairing can never produce a signature.
 struct DerivedKeyIdentitySigner<'a, S: ?Sized> {
     signer: &'a S,
     path: DerivationPath,

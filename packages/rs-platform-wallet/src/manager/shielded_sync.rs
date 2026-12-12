@@ -21,9 +21,8 @@ use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedSyncSummary};
 
-/// Default cadence — 60s. Shielded sync is heavier than address sync
-/// (chunked at 2048 entries with trial decryption per entry), so this
-/// is conservative compared to the 15s address-sync cadence.
+/// Default cadence — 60s. Shielded sync is heavier than address sync (chunked at 2048 entries with
+/// trial decryption per entry), so this is conservative compared to the 15s address-sync cadence.
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 60;
 
 /// Outcome of syncing a single wallet in a shielded sync pass.
@@ -32,9 +31,8 @@ pub enum WalletShieldedOutcome {
     /// Successful sync. Carries the per-wallet sync summary
     /// (`new_notes`, `total_scanned`, `newly_spent`, current `balance`).
     Ok(ShieldedSyncSummary),
-    /// Either the wallet has no bound shielded sub-wallet (skipped) or
-    /// the sync failed. The string is empty for "skipped" and carries
-    /// an error message otherwise.
+    /// Either the wallet has no bound shielded sub-wallet (skipped) or the sync failed. The string
+    /// is empty for "skipped" and carries an error message otherwise.
     Skipped,
     /// Error message from a failed sync.
     Err(String),
@@ -56,9 +54,8 @@ impl WalletShieldedOutcome {
 pub struct ShieldedSyncPassSummary {
     /// Per-wallet outcomes keyed by `WalletId`.
     pub wallet_results: BTreeMap<WalletId, WalletShieldedOutcome>,
-    /// Unix seconds at which the pass completed. `0` means "no pass
-    /// ran" (e.g. a concurrent pass was already in flight and we
-    /// skipped).
+    /// Unix seconds at which the pass completed. `0` means "no pass ran" (e.g. a concurrent pass
+    /// was already in flight and we skipped).
     pub sync_unix_seconds: u64,
 }
 
@@ -86,9 +83,8 @@ impl ShieldedSyncPassSummary {
 /// Periodic shielded sync coordinator.
 ///
 /// Holds a handle to the same `coordinator_slot` owned by
-/// [`PlatformWalletManager`](super::PlatformWalletManager) (via
-/// `Arc`), so wallets bound after `start` are picked up on the
-/// next tick without any re-registration (the network-scoped
+/// [`PlatformWalletManager`](super::PlatformWalletManager) (via `Arc`), so wallets bound after
+/// `start` are picked up on the next tick without any re-registration (the network-scoped
 /// coordinator iterates its own registry).
 ///
 /// Each pass:
@@ -101,20 +97,17 @@ impl ShieldedSyncPassSummary {
 /// 4. Dispatches
 ///    [`PlatformEventManager::on_shielded_sync_completed`].
 ///
-/// `sync_now` is re-entrant-safe: if a pass is already running,
-/// calling `sync_now` again returns an empty summary
-/// immediately.
+/// `sync_now` is re-entrant-safe: if a pass is already running, calling `sync_now` again returns an
+/// empty summary immediately.
 pub struct ShieldedSyncManager {
     event_manager: Arc<PlatformEventManager>,
     coordinator_slot: Arc<RwLock<Option<Arc<NetworkShieldedCoordinator>>>>,
     control: SyncControl,
-    /// Parent of the cancellation token every pass runs under. The
-    /// manager owns it rather than reusing the loop's registry token so a
-    /// pass dispatched directly from a host thread (`sync_now(true)`,
-    /// `sync_wallet`) is cancellable too: [`stop`](Self::stop) cancels the
-    /// current parent and rotates in a fresh one, so passes started after
-    /// the stop are not born cancelled. Held only for a handful of
-    /// instructions, never across an `.await`.
+    /// Parent of the cancellation token every pass runs under. The manager owns it rather than
+    /// reusing the loop's registry token so a pass dispatched directly from a host thread
+    /// (`sync_now(true)`, `sync_wallet`) is cancellable too: [`stop`](Self::stop) cancels the
+    /// current parent and rotates in a fresh one, so passes started after the stop are not born
+    /// cancelled. Held only for a handful of instructions, never across an `.await`.
     pass_cancel: std::sync::Mutex<CancellationToken>,
 }
 
@@ -213,12 +206,10 @@ impl ShieldedSyncManager {
 
     /// Sync a single wallet on demand.
     ///
-    /// Returns `Ok(None)` if `wallet_id` isn't registered on the
-    /// coordinator (e.g. shielded support hasn't been configured,
-    /// or the wallet has never called `bind_shielded`), if
-    /// another sync pass was already in flight, or if the pass's scan
-    /// was cut short, by [`stop`](Self::stop) or at a gap between two
-    /// fetched ranges (the coordinator then reports no wallets).
+    /// Returns `Ok(None)` if `wallet_id` isn't registered on the coordinator (e.g. shielded support
+    /// hasn't been configured, or the wallet has never called `bind_shielded`), if another sync
+    /// pass was already in flight, or if the pass's scan was cut short, by [`stop`](Self::stop) or
+    /// at a gap between two fetched ranges (the coordinator then reports no wallets).
     pub async fn sync_wallet(
         &self,
         wallet_id: &WalletId,

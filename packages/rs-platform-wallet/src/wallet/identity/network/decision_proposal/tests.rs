@@ -79,9 +79,8 @@ fn retitle() -> DecisionProposalEdit {
     }
 }
 
-/// Serves the bundled decision proposals contract (nothing else), the
-/// way a host's context provider does, so rs-sdk resolves it without a
-/// network fetch or a dump directory.
+/// Serves the bundled decision proposals contract (nothing else), the way a host's context provider
+/// does, so rs-sdk resolves it without a network fetch or a dump directory.
 pub(crate) struct ProposalsContractProvider(pub(crate) Arc<DataContract>);
 
 impl dash_sdk::platform::ContextProvider for ProposalsContractProvider {

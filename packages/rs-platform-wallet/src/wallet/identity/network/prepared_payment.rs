@@ -49,9 +49,8 @@ impl<B: TransactionBroadcaster + ?Sized> PreparedDashPayPayment<B> {
         self.amount_duffs
     }
 
-    /// The exact network fee of the signed transaction, in duffs —
-    /// Σ(selected inputs) − Σ(outputs), a dropped sub-dust change remainder
-    /// included.
+    /// The exact network fee of the signed transaction, in duffs — Σ(selected inputs) − Σ(outputs),
+    /// a dropped sub-dust change remainder included.
     pub fn fee_duffs(&self) -> u64 {
         self.signed.fee()
     }
@@ -79,10 +78,9 @@ impl<B: TransactionBroadcaster + ?Sized> PreparedDashPayPayment<B> {
         &self.to_contact_id
     }
 
-    /// The core wallet the payment was funded from. A host compares its
-    /// generation with its own handle's; it must not take that generation's
-    /// lifecycle gate around [`DashPayView::send_prepared_payment`], which
-    /// takes it itself.
+    /// The core wallet the payment was funded from. A host compares its generation with its own
+    /// handle's; it must not take that generation's lifecycle gate around
+    /// [`DashPayView::send_prepared_payment`], which takes it itself.
     pub fn core_wallet(&self) -> &CoreWallet<B> {
         &self.core
     }
@@ -115,13 +113,11 @@ impl<B: TransactionBroadcaster + ?Sized> PreparedDashPayPayment<B> {
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Sign a Core payment to a DashPay contact without broadcasting it.
     ///
-    /// Runs the first half of [`Self::send_payment`]: drains any deferred
-    /// contact-crypto build behind the seed-binding gate, reads the contact's
-    /// next available DIP-15 address, and funds, reserves and signs the
-    /// transaction from the same pooled sources a plain send uses
-    /// ([`SEND_FUNDING_SOURCES`]: BIP44 first, so change keeps returning to
-    /// BIP44). `core` must be this wallet's core handle; it funds the payment
-    /// and later broadcasts it.
+    /// Runs the first half of [`Self::send_payment`]: drains any deferred contact-crypto build
+    /// behind the seed-binding gate, reads the contact's next available DIP-15 address, and funds,
+    /// reserves and signs the transaction from the same pooled sources a plain send uses
+    /// ([`SEND_FUNDING_SOURCES`]: BIP44 first, so change keeps returning to BIP44). `core` must be
+    /// this wallet's core handle; it funds the payment and later broadcasts it.
     #[allow(clippy::too_many_arguments)]
     pub async fn prepare_payment<Bc, S, C>(
         &self,
@@ -185,10 +181,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     /// Broadcast a prepared contact payment and record it on the sender.
     ///
-    /// Takes the funding generation's lifecycle gate itself: a caller must
-    /// not hold it, since a teardown queued between the two reads would wait
-    /// on the outer one forever. A wallet removed or re-created since the
-    /// payment was prepared fails it with
+    /// Takes the funding generation's lifecycle gate itself: a caller must not hold it, since a
+    /// teardown queued between the two reads would wait on the outer one forever. A wallet removed
+    /// or re-created since the payment was prepared fails it with
     /// [`PlatformWalletError::WalletRemovedBeforeSend`], nothing sent.
     pub async fn send_prepared_payment<Bc>(
         &self,
@@ -325,10 +320,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok((txid, entry, signed.fee()))
     }
 
-    /// Drop a prepared contact payment: release its inputs (owner-guarded, so
-    /// inputs a TTL sweep has since handed to another build stay with it).
-    /// The payment's address was never claimed, so there is nothing else to
-    /// undo and nothing is persisted.
+    /// Drop a prepared contact payment: release its inputs (owner-guarded, so inputs a TTL sweep
+    /// has since handed to another build stay with it). The payment's address was never claimed, so
+    /// there is nothing else to undo and nothing is persisted.
     pub async fn abandon_prepared_payment<Bc>(&self, prepared: PreparedDashPayPayment<Bc>)
     where
         Bc: TransactionBroadcaster + ?Sized,

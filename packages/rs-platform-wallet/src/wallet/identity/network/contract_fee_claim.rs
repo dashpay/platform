@@ -122,11 +122,10 @@ impl IdentityWallet {
 
     /// Which of this wallet's signing identities may claim which fee pot of `contract_id`.
     ///
-    /// Reads the contract and, when it declares elected moderation, the team of its seated
-    /// charter (`Sdk::fetch_moderation_team`), then answers with
-    /// [`contract_fee_claim_eligibility`]. A host offers a claim only to the identities named
-    /// here; Drive still checks the claim when it is sent. Like that function, it names
-    /// recipients, not keys.
+    /// Reads the contract and, when it declares elected moderation, the team of its seated charter
+    /// (`Sdk::fetch_moderation_team`), then answers with [`contract_fee_claim_eligibility`]. A host
+    /// offers a claim only to the identities named here; Drive still checks the claim when it is
+    /// sent. Like that function, it names recipients, not keys.
     ///
     /// # Errors
     /// * [`PlatformWalletError::ContractNotFound`] when Platform holds no such contract;

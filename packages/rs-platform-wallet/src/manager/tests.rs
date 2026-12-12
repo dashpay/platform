@@ -20,9 +20,8 @@ use crate::events::{EventHandler, PlatformEventHandler};
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::store::ShieldedStore;
 
-/// Records the highest `synced_height` any `store()` carried, into state
-/// held OUTSIDE the persister — so a test can read the outcome after the
-/// persister itself has been released.
+/// Records the highest `synced_height` any `store()` carried, into state held OUTSIDE the persister
+/// — so a test can read the outcome after the persister itself has been released.
 struct WatermarkPersister {
     highest_synced_height: Arc<std::sync::atomic::AtomicU32>,
 }
@@ -90,11 +89,10 @@ async fn should_count_its_backfill_flush_in_the_wallet_ids_flush_ledger() {
     assert!(!later.buffered_writes_lost());
 }
 
-/// A buffering backend whose every store is taken at once by a flush of
-/// another handle of the wallet id, as one from another thread would
-/// take it before the storer's own flush. That flush fails, for good or
-/// keeping what it took, and the storer's own then succeeds over a buffer
-/// that does not hold the record.
+/// A buffering backend whose every store is taken at once by a flush of another handle of the
+/// wallet id, as one from another thread would take it before the storer's own flush. That flush
+/// fails, for good or keeping what it took, and the storer's own then succeeds over a buffer that
+/// does not hold the record.
 struct OvertakenPersister {
     ledger: OnceLock<Arc<FlushLedger>>,
     for_good: bool,
@@ -358,7 +356,7 @@ async fn reset_platform_address_state_fails_closed_on_a_wedged_pass() {
     )
     .await
     .expect("the reset must be bounded by the drain budget, not hang")
-    .expect_err("a wedged pass must abort the reset");
+    .unwrap_err();
     assert_matches!(
         error,
         crate::error::PlatformWalletError::ShutdownIncomplete(_),
@@ -398,7 +396,7 @@ async fn concurrent_drain_keeps_gate_closed_across_another_holders_drop() {
     is_syncing.store(false, Ordering::Release);
     let b_drained = tokio::time::timeout(Duration::from_secs(2), b_drained_rx)
         .await
-        .expect("drain B must complete once the pass drains")
+        .unwrap()
         .unwrap();
     assert!(b_drained);
     assert!(gate.is_closed());
@@ -428,7 +426,7 @@ async fn timed_out_drain_latches_gate_closed_until_a_successful_drain() {
     is_syncing.store(false, Ordering::Release);
     let guard = drain_pass(&gate, &is_syncing, || {}, Duration::from_millis(50))
         .await
-        .expect("drain must succeed once the pass drained");
+        .unwrap();
     assert!(gate.is_closed());
     drop(guard);
     assert!(!gate.is_closed());
@@ -519,9 +517,7 @@ async fn balance_snapshot_survives_wallets_map_write_contention() {
             Arc::clone(current)
         });
     });
-    entered_rx
-        .recv()
-        .expect("the writer must reach its rcu closure");
+    entered_rx.recv().unwrap();
 
     let corrected = WalletCoreBalance::new(1_234, 0, 0, 0);
     handler.on_wallet_event(&crate::events::WalletEvent::BlockProcessed {
@@ -576,10 +572,7 @@ async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operatio
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 1);
 
     drop(operation);
-    manager
-        .clear_shielded()
-        .await
-        .expect("clear succeeds once the operation has returned");
+    manager.clear_shielded().await.unwrap();
     assert!(!manager.shielded_sync().is_running());
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
 }
@@ -598,11 +591,9 @@ async fn dropping_the_manager_does_not_abort_the_adapter_task() {
 
     drop(manager);
 
-    release_tx
-        .send(())
-        .expect("the adapter task was aborted on drop: its receiver is already gone");
+    release_tx.send(()).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), done_rx)
         .await
-        .expect("the parked adapter task never resumed after the manager was dropped")
-        .expect("the adapter task was aborted on drop: it never finished");
+        .unwrap()
+        .unwrap();
 }

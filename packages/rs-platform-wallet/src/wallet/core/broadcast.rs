@@ -51,42 +51,36 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// releases its reservation; an ambiguous `MaybeSent` outcome retains it.
     ///
     /// The release is owner-guarded by the finalized transaction's
-    /// [`reservation_token`](SignedCoreTransaction::reservation_token): the
-    /// broadcast is `.await`ed, and during that await key-wallet's TTL sweep can
-    /// reclaim this build's reservation and a concurrent build re-reserve the
-    /// same inputs under a new token. Releasing by outpoint alone would then
-    /// free that other build's inputs (the release/re-reserve double-spend
-    /// window); presenting the token frees only inputs this build still owns.
+    /// [`reservation_token`](SignedCoreTransaction::reservation_token): the broadcast is
+    /// `.await`ed, and during that await key-wallet's TTL sweep can reclaim this build's
+    /// reservation and a concurrent build re-reserve the same inputs under a new token. Releasing
+    /// by outpoint alone would then free that other build's inputs (the release/re-reserve
+    /// double-spend window); presenting the token frees only inputs this build still owns.
     ///
     /// # Reservation age guard
     ///
-    /// A finalized-transaction handle can be pinned by the host for an
-    /// arbitrary time between `finalize` and this broadcast. If the wallet's
-    /// `last_processed_height` advances at least
+    /// A finalized-transaction handle can be pinned by the host for an arbitrary time between
+    /// `finalize` and this broadcast. If the wallet's `last_processed_height` advances at least
     /// [`RESERVATION_MAX_AGE_BLOCKS`](crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS)
     /// blocks past the height the funding reservation was stamped at
-    /// ([`SignedCoreTransaction::reservation_height`]), key-wallet's own
-    /// `ReservationSet` TTL could already have swept those inputs and let an
-    /// unrelated build re-select them. Broadcasting then would spend against a
-    /// newer, unrelated reservation, so the send is refused with
-    /// [`PlatformWalletError::StaleReservation`] **before** the broadcaster is
-    /// touched — mirroring the deferred registry token's
-    /// [`broadcast`](crate::SignedPaymentRegistry::broadcast) guard, off the
-    /// same bound and the same `last_processed_height` clock, and running after
-    /// the FFI layer's generation-identity check just as the registry does.
+    /// ([`SignedCoreTransaction::reservation_height`]), key-wallet's own `ReservationSet` TTL could
+    /// already have swept those inputs and let an unrelated build re-select them. Broadcasting then
+    /// would spend against a newer, unrelated reservation, so the send is refused with
+    /// [`PlatformWalletError::StaleReservation`] **before** the broadcaster is touched — mirroring
+    /// the deferred registry token's [`broadcast`](crate::SignedPaymentRegistry::broadcast) guard,
+    /// off the same bound and the same `last_processed_height` clock, and running after the FFI
+    /// layer's generation-identity check just as the registry does.
     ///
-    /// The refusal also reconciles the reservation, exactly like the registry's
-    /// stale-token branch: the FFI wrapper has already consumed the opaque
-    /// handle by the time this runs (and the host bindings clear their local
-    /// handles before entering the ABI), so a follow-up
-    /// [`abandon_transaction`](Self::abandon_transaction) is unreachable from
-    /// the caller's side. Abandoning here releases owner-guarded
-    /// (`release_reservation_if_owner`), which is safe at ANY age — between the
-    /// guard bound and key-wallet's TTL the reservation is typically STILL this
-    /// build's, so the release is what lets the instructed immediate rebuild
-    /// reselect the inputs instead of stranding them until the TTL backstop.
-    /// Only a token-less build (never reached on the funded finalize path)
-    /// skips, leaving the aged reservation for the TTL to reclaim.
+    /// The refusal also reconciles the reservation, exactly like the registry's stale-token branch:
+    /// the FFI wrapper has already consumed the opaque handle by the time this runs (and the host
+    /// bindings clear their local handles before entering the ABI), so a follow-up
+    /// [`abandon_transaction`](Self::abandon_transaction) is unreachable from the caller's side.
+    /// Abandoning here releases owner-guarded (`release_reservation_if_owner`), which is safe at
+    /// ANY age — between the guard bound and key-wallet's TTL the reservation is typically STILL
+    /// this build's, so the release is what lets the instructed immediate rebuild reselect the
+    /// inputs instead of stranding them until the TTL backstop. Only a token-less build (never
+    /// reached on the funded finalize path) skips, leaving the aged reservation for the TTL to
+    /// reclaim.
     pub async fn broadcast_finalized_transaction(
         &self,
         transaction: &SignedCoreTransaction,

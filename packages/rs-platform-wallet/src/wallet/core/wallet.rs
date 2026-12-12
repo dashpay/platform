@@ -55,10 +55,9 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         self.generation.balance()
     }
 
-    /// Wallet id this `CoreWallet` operates on. Exposed so FFI
-    /// callers that need to construct a per-call `Signer` (e.g.
-    /// `MnemonicResolverCoreSigner`) can thread the same wallet id
-    /// the resolver callback will receive.
+    /// Wallet id this `CoreWallet` operates on. Exposed so FFI callers that need to construct a
+    /// per-call `Signer` (e.g. `MnemonicResolverCoreSigner`) can thread the same wallet id the
+    /// resolver callback will receive.
     pub fn wallet_id(&self) -> WalletId {
         self.wallet_id
     }
@@ -66,16 +65,15 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// Whether `self` and `other` are handles to the same wallet *generation* —
     /// the same logical wallet AND the same live in-memory instance.
     ///
-    /// Two aliases of one generation (the `Arc<PlatformWallet>` clones handed
-    /// out by `PlatformWalletManager::get_wallet`) share the per-generation
-    /// [`Arc<WalletGeneration>`](WalletGeneration); a wallet removed and
-    /// re-created under the same `wallet_id` gets a fresh one. `Arc::ptr_eq` on
-    /// it therefore distinguishes generations that `wallet_id` — and the shared
-    /// multi-wallet `WalletManager` `Arc` — alone cannot (both are equal across a
-    /// remove-then-recreate). While either handle is held that `Arc` cannot be
-    /// freed, so its address can never be reused for a different generation,
-    /// which makes the pointer comparison sound (the same soundness argument the
-    /// registry already relies on for `Arc::ptr_eq` on the manager).
+    /// Two aliases of one generation (the `Arc<PlatformWallet>` clones handed out by
+    /// `PlatformWalletManager::get_wallet`) share the per-generation
+    /// [`Arc<WalletGeneration>`](WalletGeneration); a wallet removed and re-created under the same
+    /// `wallet_id` gets a fresh one. `Arc::ptr_eq` on it therefore distinguishes generations that
+    /// `wallet_id` — and the shared multi-wallet `WalletManager` `Arc` — alone cannot (both are
+    /// equal across a remove-then-recreate). While either handle is held that `Arc` cannot be
+    /// freed, so its address can never be reused for a different generation, which makes the
+    /// pointer comparison sound (the same soundness argument the registry already relies on for
+    /// `Arc::ptr_eq` on the manager).
     pub fn is_same_generation<O: TransactionBroadcaster + ?Sized>(
         &self,
         other: &CoreWallet<O>,
@@ -110,12 +108,11 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// Enter THIS generation's lifecycle gate as a payment operation — see
     /// [`WalletGeneration::payment_guard`].
     ///
-    /// Every path that publishes an ownership handle for this generation (a
-    /// registry token, a V2 finalized-transaction handle) or pushes one of its
-    /// transactions to the network must hold this across both its
-    /// [`is_current_generation`](Self::is_current_generation) check and the
-    /// action that check authorizes. Without it the check is a bare
-    /// point-in-time observation and a teardown can complete in the gap.
+    /// Every path that publishes an ownership handle for this generation (a registry token, a V2
+    /// finalized-transaction handle) or pushes one of its transactions to the network must hold
+    /// this across both its [`is_current_generation`](Self::is_current_generation) check and the
+    /// action that check authorizes. Without it the check is a bare point-in-time observation and a
+    /// teardown can complete in the gap.
     ///
     /// Scoped to this generation, so holding it across a slow SPV send blocks
     /// only this wallet's teardown — never an unrelated wallet's.
@@ -123,13 +120,12 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         self.generation.payment_guard().await
     }
 
-    /// This handle's per-generation identity marker, cloned — for tests (and
-    /// downstream FFI-crate tests via `test-utils`) that build a finalized
+    /// This handle's per-generation identity marker, cloned — for tests (and downstream FFI-crate
+    /// tests via `test-utils`) that build a finalized
     /// [`SignedCoreTransaction`](crate::SignedCoreTransaction) with
-    /// [`new_for_test`](crate::SignedCoreTransaction::new_for_test) and must
-    /// stamp it with the SAME generation they then register it against, exactly
-    /// as the production `finalize_transaction` path binds a token to the
-    /// finalizing wallet.
+    /// [`new_for_test`](crate::SignedCoreTransaction::new_for_test) and must stamp it with the SAME
+    /// generation they then register it against, exactly as the production `finalize_transaction`
+    /// path binds a token to the finalizing wallet.
     #[cfg(any(test, feature = "test-utils"))]
     pub fn test_generation_marker(&self) -> Arc<WalletGeneration> {
         Arc::clone(&self.generation)
@@ -279,14 +275,12 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// * **Re-created** under the same id. `wallet_id` and the manager `Arc` are
     ///   preserved; only the `WalletGeneration` `Arc` is fresh.
     ///
-    /// Both cases mean the same thing to a deferred payment: the accounts —
-    /// and therefore the `ReservationSet` holding its funding inputs — that this
-    /// handle names are no longer the wallet's live state, so acting on them
-    /// would spend against state the manager no longer owns. Callers that must
-    /// be atomic against a concurrent teardown take
-    /// [`generation_payment_guard`](Self::generation_payment_guard) around the
-    /// check and the action it gates; on its own this is a point-in-time
-    /// observation.
+    /// Both cases mean the same thing to a deferred payment: the accounts — and therefore the
+    /// `ReservationSet` holding its funding inputs — that this handle names are no longer the
+    /// wallet's live state, so acting on them would spend against state the manager no longer owns.
+    /// Callers that must be atomic against a concurrent teardown take
+    /// [`generation_payment_guard`](Self::generation_payment_guard) around the check and the action
+    /// it gates; on its own this is a point-in-time observation.
     pub async fn is_current_generation(&self) -> bool {
         let wm = self.wallet_manager.read().await;
         wm.get_wallet_info(&self.wallet_id)

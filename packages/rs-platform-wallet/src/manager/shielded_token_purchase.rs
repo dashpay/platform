@@ -25,10 +25,9 @@ use crate::wallet::shielded::{
 };
 use dpp::address_funds::OrchardAddress;
 
-/// What a shielded token purchase or token pool spend from one wallet needs
-/// from the manager: the
-/// wallet, the shielded coordinator whose store holds its notes, and the
-/// shielded sync that looks for the purchase.
+/// What a shielded token purchase or token pool spend from one wallet needs from the manager: the
+/// wallet, the shielded coordinator whose store holds its notes, and the shielded sync that looks
+/// for the purchase.
 pub struct ShieldedTokenPurchaser {
     wallet: Arc<PlatformWallet>,
     coordinator: Arc<NetworkShieldedCoordinator>,
@@ -36,17 +35,15 @@ pub struct ShieldedTokenPurchaser {
 }
 
 impl ShieldedTokenPurchaser {
-    /// Buy `token_count` tokens of the token at `token_contract_position` of
-    /// `data_contract_id` from `account`'s shielded notes, paying
-    /// `total_agreed_price` plus the pool-paid fee
-    /// ([`PlatformWallet::shielded_token_purchase_from_pool`]), then request a
-    /// shielded sync when the purchase may have reached the network without
-    /// being confirmed: accepted ([`ShieldedTokenPurchaseOutcome::Submitted`])
-    /// or unconfirmed ([`PlatformWalletError::ShieldedSpendUnconfirmed`],
-    /// [`PlatformWalletError::ShieldedBroadcastUnconfirmed`]). Once the
-    /// purchase lands, a sync confirms its activity row and marks its notes
-    /// spent; a sync also runs the redrive of its saved record. It is
-    /// requested, not awaited: a pass already in flight takes its place.
+    /// Buy `token_count` tokens of the token at `token_contract_position` of `data_contract_id`
+    /// from `account`'s shielded notes, paying `total_agreed_price` plus the pool-paid fee
+    /// ([`PlatformWallet::shielded_token_purchase_from_pool`]), then request a shielded sync when
+    /// the purchase may have reached the network without being confirmed: accepted
+    /// ([`ShieldedTokenPurchaseOutcome::Submitted`]) or unconfirmed
+    /// ([`PlatformWalletError::ShieldedSpendUnconfirmed`],
+    /// [`PlatformWalletError::ShieldedBroadcastUnconfirmed`]). Once the purchase lands, a sync
+    /// confirms its activity row and marks its notes spent; a sync also runs the redrive of its
+    /// saved record. It is requested, not awaited: a pass already in flight takes its place.
     #[allow(clippy::too_many_arguments)]
     pub async fn purchase<P: OrchardProver>(
         &self,
@@ -90,12 +87,10 @@ impl ShieldedTokenPurchaser {
 }
 
 impl ShieldedTokenPurchaser {
-    /// Send `amount` of the token at `token_contract_position` of
-    /// `data_contract_id` from `account`'s notes in the token's shielded pool
-    /// to `recipient` in that pool, paying the fee from the account's credit
-    /// pool notes ([`PlatformWallet::shielded_token_transfer`]), then request a
-    /// shielded sync when the transfer may be on the network, as
-    /// [`Self::purchase`] does.
+    /// Send `amount` of the token at `token_contract_position` of `data_contract_id` from
+    /// `account`'s notes in the token's shielded pool to `recipient` in that pool, paying the fee
+    /// from the account's credit pool notes ([`PlatformWallet::shielded_token_transfer`]), then
+    /// request a shielded sync when the transfer may be on the network, as [`Self::purchase`] does.
     #[allow(clippy::too_many_arguments)]
     pub async fn transfer<P: OrchardProver>(
         &self,
@@ -128,12 +123,11 @@ impl ShieldedTokenPurchaser {
 }
 
 impl ShieldedTokenPurchaser {
-    /// Move `amount` of the token at `token_contract_position` of
-    /// `data_contract_id` from `account`'s notes in the token's shielded pool
-    /// into `recipient_id`'s token balance, paying the fee from the account's
-    /// credit pool notes ([`PlatformWallet::shielded_token_unshield`]), then
-    /// request a shielded sync when the unshield may be on the network, as
-    /// [`Self::purchase`] does.
+    /// Move `amount` of the token at `token_contract_position` of `data_contract_id` from
+    /// `account`'s notes in the token's shielded pool into `recipient_id`'s token balance, paying
+    /// the fee from the account's credit pool notes ([`PlatformWallet::shielded_token_unshield`]),
+    /// then request a shielded sync when the unshield may be on the network, as [`Self::purchase`]
+    /// does.
     #[allow(clippy::too_many_arguments)]
     pub async fn unshield<P: OrchardProver>(
         &self,
@@ -166,11 +160,10 @@ impl ShieldedTokenPurchaser {
 }
 
 impl ShieldedTokenPurchaser {
-    /// What a token pool spend of `kind` moving `amount` of the token at
-    /// `token_contract_position` of `data_contract_id` would take from
-    /// `account`'s notes, from local state alone and reserving nothing
-    /// ([`token_pool_spend_preview_for`]): the fee a form shows before
-    /// sending, or the refusal the spend would meet on these notes.
+    /// What a token pool spend of `kind` moving `amount` of the token at `token_contract_position`
+    /// of `data_contract_id` would take from `account`'s notes, from local state alone and
+    /// reserving nothing ([`token_pool_spend_preview_for`]): the fee a form shows before sending,
+    /// or the refusal the spend would meet on these notes.
     pub async fn preview_spend(
         &self,
         account: u32,

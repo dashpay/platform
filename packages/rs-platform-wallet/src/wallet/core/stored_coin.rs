@@ -10,7 +10,10 @@ pub enum StoredParentState {
     /// The transaction is InstantSend-locked.
     InstantLocked,
     /// The transaction is in the block at `height`.
-    InBlock { height: u32 },
+    InBlock {
+        /// Height of the block holding the transaction.
+        height: u32,
+    },
 }
 
 /// Bring a restored coin's flags up to what its creating transaction's row

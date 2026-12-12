@@ -442,7 +442,7 @@ async fn should_broadcast_the_claim_of_the_pot_signed_by_the_claimant() {
                 && key.security_level() == SecurityLevel::CRITICAL
                 && key.contract_bounds().is_none()
         })
-        .expect("the claimant's CRITICAL authentication key")
+        .unwrap()
         .id();
     let claim = ContractFeeClaimTransition::try_from_identity_with_signer(
         &claimant,

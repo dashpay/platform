@@ -34,17 +34,14 @@ pub trait PlatformEventHandler: EventHandler {
     /// [`DpnsSyncManager`]: crate::manager::dpns_sync::DpnsSyncManager
     fn on_dpns_marketplace_sync_completed(&self, _summary: &DpnsSyncPassSummary) {}
 
-    /// Fired after each [`ShieldedSyncManager`] pass completes,
-    /// including passes that produced no updates or skipped every
-    /// wallet because none had a bound shielded sub-wallet yet.
+    /// Fired after each [`ShieldedSyncManager`] pass completes, including passes that produced no
+    /// updates or skipped every wallet because none had a bound shielded sub-wallet yet.
     ///
-    /// Called from inside the pass, before it counts as finished, so a
-    /// stop or a Clear that drains the pass waits for this to return:
-    /// hand the event on and return. Do not wait here for a shielded
-    /// operation (a bind, an added account, a transfer): during a Clear it
-    /// waits for the Clear while the Clear waits for this handler, until
-    /// `PlatformWalletManager::clear_shielded` returns `ShutdownIncomplete`
-    /// with the sync loop stopped.
+    /// Called from inside the pass, before it counts as finished, so a stop or a Clear that drains
+    /// the pass waits for this to return: hand the event on and return. Do not wait here for a
+    /// shielded operation (a bind, an added account, a transfer): during a Clear it waits for the
+    /// Clear while the Clear waits for this handler, until `PlatformWalletManager::clear_shielded`
+    /// returns `ShutdownIncomplete` with the sync loop stopped.
     ///
     /// [`ShieldedSyncManager`]: crate::manager::shielded_sync::ShieldedSyncManager
     #[cfg(feature = "shielded")]
@@ -54,28 +51,23 @@ pub trait PlatformEventHandler: EventHandler {
     /// completed chunk inside `sync_shielded_notes`.
     ///
     /// Called from inside the pass, like
-    /// [`on_shielded_sync_completed`](Self::on_shielded_sync_completed):
-    /// hand the event on and return, and do not wait here for a shielded
-    /// operation, for the reason given there.
+    /// [`on_shielded_sync_completed`](Self::on_shielded_sync_completed): hand the event on and
+    /// return, and do not wait here for a shielded operation, for the reason given there.
     #[cfg(feature = "shielded")]
     fn on_shielded_sync_progress(&self, _cumulative_scanned: u64, _block_height: u64) {}
 
-    /// Fired periodically during a shielded sync pass — once per
-    /// committed batch as decrypted commitments are appended to the
-    /// local Orchard commitment tree.
+    /// Fired periodically during a shielded sync pass — once per committed batch as decrypted
+    /// commitments are appended to the local Orchard commitment tree.
     ///
     /// Called from inside the pass, like
-    /// [`on_shielded_sync_completed`](Self::on_shielded_sync_completed):
-    /// hand the event on and return, and do not wait here for a shielded
-    /// operation, for the reason given there.
+    /// [`on_shielded_sync_completed`](Self::on_shielded_sync_completed): hand the event on and
+    /// return, and do not wait here for a shielded operation, for the reason given there.
     #[cfg(feature = "shielded")]
     fn on_shielded_tree_progress(&self, _leaves_committed: u64, _total_target: u64) {}
 
-    /// Fired when a wallet's local shielded balance state changes: the
-    /// coordinator's balance emitter read
-    /// `NetworkShieldedCoordinator::local_balance_snapshot` for the wallet
-    /// and found a state that differs from the one it last delivered, or saw
-    /// the wallet for the first time.
+    /// Fired when a wallet's local shielded balance state changes: the coordinator's balance
+    /// emitter read `NetworkShieldedCoordinator::local_balance_snapshot` for the wallet and found a
+    /// state that differs from the one it last delivered, or saw the wallet for the first time.
     ///
     /// A panic in this method is caught and logged by
     /// [`PlatformEventManager::on_shielded_balance_changed`], so it does not
@@ -160,10 +152,9 @@ impl PlatformEventManager {
 
     /// Dispatch a shielded balance update to every handler.
     ///
-    /// Each handler call is isolated: the emitter is the only task that
-    /// delivers balance updates, for every wallet, so a handler that panics
-    /// must not unwind it. The panic is logged and the remaining handlers
-    /// still receive the update.
+    /// Each handler call is isolated: the emitter is the only task that delivers balance updates,
+    /// for every wallet, so a handler that panics must not unwind it. The panic is logged and the
+    /// remaining handlers still receive the update.
     #[cfg(feature = "shielded")]
     pub fn on_shielded_balance_changed(&self, update: &ShieldedBalanceUpdate) {
         let handlers = self.handlers.load();

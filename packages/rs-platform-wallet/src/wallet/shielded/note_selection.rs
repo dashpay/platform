@@ -99,10 +99,9 @@ fn token_purchase_wire_size(fee_actions: usize) -> Result<u64, ProtocolError> {
 /// The most credit pool notes a `TokenPurchaseFromShieldedPool`'s fee bundle may spend at
 /// `platform_version`: the fee bundle has `max(notes, 2)` actions, each bundle at most
 /// `max_shielded_transition_actions`, and the transition must fit `max_state_transition_size`,
-/// which every node and DAPI enforce. The size binds first: the token bundle's two-action proof
-/// and a four-action fee proof alone take 19,072 of the 20,480 bytes, so a purchase pays from
-/// three notes at most. A purchase needing more is refused before anything is reserved or
-/// proved.
+/// which every node and DAPI enforce. The size binds first: the token bundle's two-action proof and
+/// a four-action fee proof alone take 19,072 of the 20,480 bytes, so a purchase pays from three
+/// notes at most. A purchase needing more is refused before anything is reserved or proved.
 pub fn max_token_purchase_fee_notes(
     platform_version: &PlatformVersion,
 ) -> Result<usize, ProtocolError> {
@@ -285,14 +284,22 @@ pub enum ShieldedFeeKind {
     /// `compute_shielded_withdrawal_fee` — ShieldedWithdrawal (adds the flat withdrawal-document cost).
     Withdrawal,
     /// `compute_shielded_identity_create_fee` — IdentityCreateFromShieldedPool.
-    IdentityCreate { num_keys: usize },
+    IdentityCreate {
+        /// Number of public keys in the new identity (the fee scales per key).
+        num_keys: usize,
+    },
     /// `compute_shielded_identity_top_up_fee`: IdentityTopUpFromShieldedPool (base plus the flat
     /// identity-balance write cost, the Unshield model with an identity as the output).
     IdentityTopUp,
     /// `compute_private_document_create_from_shielded_pool_fee`:
     /// PrivateDocumentCreateFromShieldedPool (base plus, per entry, its storage and the flat
     /// processing fee).
-    PrivateDocumentCreate { entry_count: usize, entry_size: u32 },
+    PrivateDocumentCreate {
+        /// How many entries the transition appends.
+        entry_count: usize,
+        /// The bytes of each, the private type's `entrySize`.
+        entry_size: u32,
+    },
     /// [`compute_token_purchase_from_pool_fee`]: TokenPurchaseFromShieldedPool.
     ///
     /// [`compute_token_purchase_from_pool_fee`]: TokenPurchaseFromShieldedPool. The action count
@@ -300,7 +307,9 @@ pub enum ShieldedFeeKind {
     /// A token pool spend paid from the credit pool (types 26 and 27,
     /// [`TokenPoolSpendKind::fee`]).
     TokenPoolSpend {
+        /// Which spend it is.
         kind: TokenPoolSpendKind,
+        /// The token bundle's action count ([`token_pool_spend_token_actions`]).
         token_actions: usize,
     },
 }

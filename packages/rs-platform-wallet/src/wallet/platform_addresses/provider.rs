@@ -22,20 +22,17 @@ use dash_sdk::query_types::AddressInfos;
 use dpp::address_funds::PlatformAddress;
 use tokio::sync::RwLock;
 
-/// DIP-17 address coordinates used as both the pending-bimap key and
-/// the SDK sync engine's `Tag`. Having the SDK carry these three
-/// identifiers through its callback means `on_address_found` /
-/// `on_address_absent` don't need to reverse-lookup by
-/// [`PlatformP2PKHAddress`] to find which wallet and account an
-/// address belongs to.
+/// DIP-17 address coordinates used as both the pending-bimap key and the SDK sync engine's `Tag`.
+/// Having the SDK carry these three identifiers through its callback means `on_address_found` /
+/// `on_address_absent` don't need to reverse-lookup by [`PlatformP2PKHAddress`] to find which
+/// wallet and account an address belongs to.
 pub type PlatformAddressTag = (WalletId, u32, AddressIndex);
 
 const DEFAULT_GAP_LIMIT: u32 = 20;
 
-/// Per-account bookkeeping. The wallet-level container is a plain
-/// `BTreeMap<u32, PerAccountPlatformAddressState>` keyed by DIP-17
-/// account index — each value holds the xpub plus the post-pass
-/// artifacts for that account.
+/// Per-account bookkeeping. The wallet-level container is a plain `BTreeMap<u32,
+/// PerAccountPlatformAddressState>` keyed by DIP-17 account index — each value holds the xpub plus
+/// the post-pass artifacts for that account.
 #[derive(Debug)]
 pub struct PerAccountPlatformAddressState {
     extended_public_key: ExtendedPubKey,
@@ -71,18 +68,15 @@ impl PerAccountPlatformAddressState {
 
     /// Seed one persisted address/funds entry into the account state.
     ///
-    /// A zero-balance/zero-nonce row can't be told apart from a legitimate
-    /// freshly-derived, never-funded address by its funds alone (both are
-    /// `{0, 0}`), and the latter must still restore into `found` and the
-    /// bijection. So `found` is seeded for *every* row exactly as before;
-    /// the guard is only on the bijection, and only bites on a collision:
-    /// a zeroed row inserts via `insert_no_overwrite` (it can never evict
-    /// an incumbent pairing), while a funded row keeps overwrite semantics
-    /// (it wins its slot, displacing a stale zero remnant that grabbed it
-    /// first — that remnant's dangling `found` entry is inert, since
-    /// `current_balances` only yields addresses still paired in the
-    /// bijection). For the common case of unique indices this is identical
-    /// to the previous unconditional insert.
+    /// A zero-balance/zero-nonce row can't be told apart from a legitimate freshly-derived,
+    /// never-funded address by its funds alone (both are `{0, 0}`), and the latter must still
+    /// restore into `found` and the bijection. So `found` is seeded for *every* row exactly as
+    /// before; the guard is only on the bijection, and only bites on a collision: a zeroed row
+    /// inserts via `insert_no_overwrite` (it can never evict an incumbent pairing), while a funded
+    /// row keeps overwrite semantics (it wins its slot, displacing a stale zero remnant that
+    /// grabbed it first — that remnant's dangling `found` entry is inert, since `current_balances`
+    /// only yields addresses still paired in the bijection). For the common case of unique indices
+    /// this is identical to the previous unconditional insert.
     pub fn insert_persisted_entry(
         &mut self,
         address_index: AddressIndex,
@@ -118,11 +112,10 @@ impl PerAccountPlatformAddressState {
 /// level), values carry the account-level state.
 pub type PerWalletPlatformAddressState = BTreeMap<u32, PerAccountPlatformAddressState>;
 
-/// Per-account scratch state accumulated during a single sync pass.
-/// Lives in [`PlatformPaymentAddressProvider::per_wallet_in_sync`]
-/// while the SDK is calling our callbacks; [`sync_finished`] flushes
-/// it into the committed [`PerAccountPlatformAddressState`] and
-/// clears it.
+/// Per-account scratch state accumulated during a single sync pass. Lives in
+/// [`PlatformPaymentAddressProvider::per_wallet_in_sync`] while the SDK is calling our callbacks;
+/// [`sync_finished`] flushes it into the committed [`PerAccountPlatformAddressState`] and clears
+/// it.
 #[derive(Default)]
 pub(crate) struct PerAccountInSyncPlatformAddressState {
     pub(crate) found: BTreeMap<PlatformP2PKHAddress, AddressFunds>,
@@ -218,12 +211,10 @@ impl PlatformPaymentAddressProvider {
         })
     }
 
-    /// Rebuild a provider from persisted per-wallet state and an
-    /// incremental-sync watermark. Used on startup when a persister
-    /// has state to restore — the caller supplies the xpubs, known
-    /// derived addresses, and the `found` balance map per account.
-    /// This constructor preserves the persisted address map and
-    /// merges in any newer addresses currently present in the live
+    /// Rebuild a provider from persisted per-wallet state and an incremental-sync watermark. Used
+    /// on startup when a persister has state to restore — the caller supplies the xpubs, known
+    /// derived addresses, and the `found` balance map per account. This constructor preserves the
+    /// persisted address map and merges in any newer addresses currently present in the live
     /// managed-account pools.
     pub async fn from_persisted(
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -390,13 +381,11 @@ impl PlatformPaymentAddressProvider {
         }
     }
 
-    /// Diagnostic snapshot counts used by the read-only memory
-    /// explorer surface on
-    /// [`crate::manager::PlatformWalletManager::platform_address_provider_state_blocking`].
-    /// Returns `(accounts_watched, found_count, known_balances_count)`
-    /// for `wallet_id`. Reading both `found.len()` and `addresses.len()`
-    /// from the same per-account state captures the two concepts the
-    /// explorer wants to surface separately.
+    /// Diagnostic snapshot counts used by the read-only memory explorer surface on
+    /// [`crate::manager::PlatformWalletManager::platform_address_provider_state_blocking`]. Returns
+    /// `(accounts_watched, found_count, known_balances_count)` for `wallet_id`. Reading both
+    /// `found.len()` and `addresses.len()` from the same per-account state captures the two
+    /// concepts the explorer wants to surface separately.
     pub fn diagnostic_counts(&self, wallet_id: &WalletId) -> (usize, usize, usize) {
         let Some(state) = self.per_wallet.get(wallet_id) else {
             return (0, 0, 0);
@@ -411,13 +400,11 @@ impl PlatformPaymentAddressProvider {
         (accounts_watched, found_count, known_balances_count)
     }
 
-    /// Diagnostic getter — the unified-pass watermark height as a
-    /// `u32` (the SDK exposes it as `u64` internally; the diagnostic
-    /// surface is `u32` to match the rest of the explorer's height
-    /// fields). Saturates at `u32::MAX` rather than silently wrapping
-    /// — Dash core heights never reach that range in practice, so
-    /// any value that would truncate is corruption / a sentinel that
-    /// should surface visibly in the diagnostic panel.
+    /// Diagnostic getter — the unified-pass watermark height as a `u32` (the SDK exposes it as
+    /// `u64` internally; the diagnostic surface is `u32` to match the rest of the explorer's height
+    /// fields). Saturates at `u32::MAX` rather than silently wrapping — Dash core heights never
+    /// reach that range in practice, so any value that would truncate is corruption / a sentinel
+    /// that should surface visibly in the diagnostic panel.
     pub fn diagnostic_sync_height_u32(&self) -> u32 {
         u32::try_from(self.sync_height).unwrap_or(u32::MAX)
     }
@@ -685,10 +672,9 @@ pub(crate) fn build_address_balance_entries(
     entries
 }
 
-/// What [`PlatformPaymentAddressProvider::commit_reconciliation`] did with
-/// a proof-attested `address_infos` map: the entries that survived the
-/// freshness guard (already committed to the provider's `found` seed),
-/// plus counters so the caller can log why entries were dropped.
+/// What [`PlatformPaymentAddressProvider::commit_reconciliation`] did with a proof-attested
+/// `address_infos` map: the entries that survived the freshness guard (already committed to the
+/// provider's `found` seed), plus counters so the caller can log why entries were dropped.
 #[derive(Default)]
 pub(crate) struct ReconciliationOutcome {
     pub(crate) entries: Vec<PlatformAddressBalanceEntry>,

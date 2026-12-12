@@ -169,9 +169,8 @@ enum OnDerive {
     },
 }
 
-/// A seed provider that does [`OnDerive`] when asked for a public key: the one wait in
-/// which the derivation of the address holds no wallet-manager lock and has already
-/// read the identity's slot.
+/// A seed provider that does [`OnDerive`] when asked for a public key: the one wait in which the
+/// derivation of the address holds no wallet-manager lock and has already read the identity's slot.
 struct SlotProvider {
     inner: SeedCryptoProvider,
     on_derive: Mutex<Option<OnDerive>>,
@@ -343,7 +342,7 @@ async fn should_give_a_contact_the_address_of_the_identity_account_with_no_prepa
     assert_ne!(to_carol, to_bob);
     let rotated = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE + (1 << 28), &crypto)
         .await
-        .expect("an address for the rotated request");
+        .unwrap();
     assert_ne!(rotated, to_bob);
 }
 
@@ -537,7 +536,7 @@ async fn should_derive_the_address_from_the_keys_bound_when_it_is_derived() {
     let account = shielded_identity_account_index(IDENTITY_INDEX).unwrap();
     let before = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed))
         .await
-        .expect("an address from the keys bound first");
+        .unwrap();
     let other_keys = fixtures::orchard_keys(&[0x42; 64], account).viewing_keys();
     let other_address = other_keys
         .contact_address(id.as_bytes(), &BOB, u64::from(ACCOUNT_REFERENCE))
@@ -589,7 +588,7 @@ async fn should_never_give_an_address_of_another_seeds_account() {
     let err = wallet
         .bind_shielded(&[0x42; 64], &[0], &coordinator)
         .await
-        .expect_err("another seed's keys are not bound");
+        .unwrap_err();
     assert!(
         err.to_string().contains("does not belong to this wallet"),
         "{err}"

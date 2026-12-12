@@ -631,7 +631,7 @@ async fn should_keep_a_note_another_attempt_reserved_since() {
         );
         store
             .set_pending_spend(id, &rearmed, ANCHOR, OTHER_SPEND, Some(6))
-            .expect("the other attempt takes the reservation");
+            .unwrap();
     }
 
     scan_pool(&store, vec![scanned(taken, cmx(9))]).await;

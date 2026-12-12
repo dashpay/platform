@@ -20,8 +20,7 @@ fn reserves_fee_headroom_on_single_input() {
     let mut input = BTreeMap::new();
     input.insert(addr(1), balance);
 
-    let plan = reserve_withdrawal_fee_on_largest_input(input, 1, pv)
-        .expect("single funded input above the fee should select");
+    let plan = reserve_withdrawal_fee_on_largest_input(input, 1, pv).unwrap();
 
     assert_eq!(plan.inputs.get(&addr(1)).copied(), Some(balance - fee));
     assert_eq!(
@@ -43,8 +42,7 @@ fn reserves_fee_on_largest_input_even_when_lex_smallest_is_tiny() {
     inputs.insert(addr(1), small); // lex-smallest → BTreeMap index 0
     inputs.insert(addr(9), large); // larger → BTreeMap index 1
 
-    let plan = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
-        .expect("the larger peer can absorb the fee");
+    let plan = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv).unwrap();
 
     assert_eq!(plan.inputs.get(&addr(1)).copied(), Some(small));
     assert_eq!(plan.inputs.get(&addr(9)).copied(), Some(large - fee));
@@ -69,8 +67,7 @@ fn emitted_index_points_at_largest_input_not_last() {
     inputs.insert(addr(5), small_a); // index 1
     inputs.insert(addr(9), small_b); // index 2
 
-    let plan = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
-        .expect("the largest input can absorb the fee");
+    let plan = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv).unwrap();
 
     assert_eq!(
         plan.fee_strategy,
@@ -101,8 +98,7 @@ fn errors_when_largest_input_too_small_to_absorb_fee() {
     let accumulated = peer + peer + large;
     assert!(accumulated.saturating_sub(fee) >= min_withdrawal);
 
-    let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
-        .expect_err("largest input below fee + min_input must error");
+    let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv).unwrap_err();
     assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
@@ -114,8 +110,7 @@ fn errors_when_total_below_fee() {
     let mut inputs = BTreeMap::new();
     inputs.insert(addr(1), fee - 1);
 
-    let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
-        .expect_err("balance below the fee must error");
+    let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv).unwrap_err();
     assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
@@ -128,8 +123,7 @@ fn plan_covers_fee_returns_expected_net() {
     let mut inputs = BTreeMap::new();
     inputs.insert(addr(3), balance);
 
-    let plan = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
-        .expect("a balance above min_input + fee must plan successfully");
+    let plan = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv).unwrap();
 
     assert_eq!(plan.estimated_fee, fee);
     assert_eq!(plan.net_withdrawable, balance - fee);
@@ -154,8 +148,7 @@ fn plan_largest_input_below_min_plus_fee_cant_fund() {
     let accumulated = peer + large;
     assert!(accumulated.saturating_sub(fee) >= min_withdrawal);
 
-    let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
-        .expect_err("the largest input below min_input + fee cannot fund a withdrawal");
+    let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv).unwrap_err();
     assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
@@ -173,8 +166,7 @@ fn plan_aggregate_below_min_withdrawal_cant_fund() {
     let mut inputs = BTreeMap::new();
     inputs.insert(addr(4), balance);
 
-    let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
-        .expect_err("an input that nets below the withdrawal floor cannot fund a withdrawal");
+    let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv).unwrap_err();
     assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
@@ -197,8 +189,7 @@ fn plan_net_at_the_bare_minimum_cant_fund_from_v14() {
     let plan = reserve_withdrawal_fee_on_largest_input(inputs(v13), 1, v13).unwrap();
     assert_eq!(plan.net_withdrawable, bare_minimum);
 
-    let err = reserve_withdrawal_fee_on_largest_input(inputs(v14), 1, v14)
-        .expect_err("v14 floors at the minimum plus the Core fee");
+    let err = reserve_withdrawal_fee_on_largest_input(inputs(v14), 1, v14).unwrap_err();
     assert_matches!(err, PlatformWalletError::AddressOperation(_));
 
     let mut funded = BTreeMap::new();
@@ -206,8 +197,7 @@ fn plan_net_at_the_bare_minimum_cant_fund_from_v14() {
         addr(4),
         estimated_fee(1, v14) + min_withdrawal_amount_for(1, v14),
     );
-    let plan = reserve_withdrawal_fee_on_largest_input(funded, 1, v14)
-        .expect("a net at the fee-inclusive floor funds a v14 withdrawal");
+    let plan = reserve_withdrawal_fee_on_largest_input(funded, 1, v14).unwrap();
     assert_eq!(plan.net_withdrawable, min_withdrawal_amount_for(1, v14));
 }
 
@@ -235,8 +225,7 @@ fn plan_more_than_max_inputs_cant_fund() {
     }
     assert_eq!(inputs.len(), max_inputs + 1);
 
-    let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
-        .expect_err("more than max_address_inputs funded inputs cannot withdraw at once");
+    let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv).unwrap_err();
     match err {
         PlatformWalletError::AddressOperation(msg) => assert!(
             msg.contains("at most") && msg.contains("inputs"),
@@ -257,8 +246,7 @@ fn plan_aggregate_above_max_withdrawal_cant_fund() {
     let mut inputs = BTreeMap::new();
     inputs.insert(addr(7), balance);
 
-    let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
-        .expect_err("a net above the maximum withdrawal cannot be withdrawn in one go");
+    let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv).unwrap_err();
     match err {
         PlatformWalletError::AddressOperation(msg) => assert!(
             msg.contains("exceeds the maximum"),
@@ -283,8 +271,7 @@ fn select_withdrawable_inputs_excludes_dust_keeps_fundable() {
         (addr(9), fundable_b),
     ];
 
-    let selected =
-        select_withdrawable_inputs(funded, pv).expect("fundable peers exist beside the dust");
+    let selected = select_withdrawable_inputs(funded, pv).unwrap();
 
     assert_eq!(selected.get(&addr(1)).copied(), None);
     assert_eq!(selected.get(&addr(5)).copied(), Some(fundable_a));
@@ -301,8 +288,7 @@ fn select_withdrawable_inputs_only_dust_errors_typed() {
     let dust_b = min_input / 2;
     let funded = vec![(addr(1), dust_a), (addr(9), dust_b)];
 
-    let err =
-        select_withdrawable_inputs(funded, pv).expect_err("an all-dust account cannot withdraw");
+    let err = select_withdrawable_inputs(funded, pv).unwrap_err();
     match err {
         PlatformWalletError::OnlyDustInputs {
             sub_min_count,
@@ -322,8 +308,7 @@ fn select_withdrawable_inputs_no_funds_errors_generic() {
     let pv = PlatformVersion::latest();
     let funded = vec![(addr(1), 0u64), (addr(9), 0u64)];
 
-    let err =
-        select_withdrawable_inputs(funded, pv).expect_err("a zero-balance account cannot withdraw");
+    let err = select_withdrawable_inputs(funded, pv).unwrap_err();
     assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
@@ -370,8 +355,7 @@ fn plan_min_input_amount_input_is_spendable_at_full_balance() {
     balances.insert(addr(1), min_amount); // lex-smallest, exactly the minimum
     balances.insert(addr(9), large); // larger → fee source
 
-    let plan = reserve_withdrawal_fee_on_largest_input(balances.clone(), 1, pv)
-        .expect("an exactly-minimum input beside a fundable fee source must plan");
+    let plan = reserve_withdrawal_fee_on_largest_input(balances.clone(), 1, pv).unwrap();
 
     assert_eq!(plan.inputs.get(&addr(1)).copied(), Some(min_amount));
     assert_eq!(plan.inputs.get(&addr(9)).copied(), Some(large - fee));
@@ -398,8 +382,7 @@ fn plan_does_not_over_request_small_recipient_input() {
     balances.insert(addr(1), recipient_balance);
     balances.insert(addr(9), origin_balance);
 
-    let plan = reserve_withdrawal_fee_on_largest_input(balances.clone(), 1, pv)
-        .expect("both inputs clear the minimums and the origin absorbs the fee");
+    let plan = reserve_withdrawal_fee_on_largest_input(balances.clone(), 1, pv).unwrap();
 
     assert_eq!(plan.inputs.get(&addr(1)).copied(), Some(recipient_balance));
     assert_ne!(
@@ -425,8 +408,7 @@ fn plan_every_input_is_spendable_and_only_fee_source_is_reduced() {
     balances.insert(addr(7), dpp::dash_to_credits!(5.0)); // largest → fee source
     balances.insert(addr(9), dpp::dash_to_credits!(0.02));
 
-    let plan = reserve_withdrawal_fee_on_largest_input(balances.clone(), 1, pv)
-        .expect("a spread of fundable inputs must plan");
+    let plan = reserve_withdrawal_fee_on_largest_input(balances.clone(), 1, pv).unwrap();
 
     assert_plan_spendable(&plan, &balances);
 

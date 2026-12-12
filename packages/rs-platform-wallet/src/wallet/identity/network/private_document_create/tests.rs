@@ -78,7 +78,7 @@ async fn should_seal_an_entry_the_recipient_opens_and_the_sender_s_read_recovers
             &opened,
             &PublicKey::from_secret_key(&identity_secret_key(ALICE_PHRASE, ENCRYPTION_KEY_ID)),
         )
-        .expect("the MAC is Alice's encryption key's");
+        .unwrap();
 
     serve_page(&wallet, 0, vec![sealed.entry.to_vec()], 1).await;
     let read = wallet
@@ -466,7 +466,7 @@ mod create {
         assert!(removal_waits().await);
         let refused = tokio::time::timeout(REACHED, coordinator.clear())
             .await
-            .expect("a Clear does not wait for the create");
+            .unwrap();
         assert_matches!(
             refused,
             Err(PlatformWalletError::ShieldedOperationInProgress)
@@ -477,7 +477,7 @@ mod create {
         drop(keys);
         let returned = tokio::time::timeout(REACHED, running)
             .await
-            .expect("the refused Clear does not hold the create up")
+            .unwrap()
             .unwrap();
         assert!(
             !matches!(
@@ -490,10 +490,7 @@ mod create {
         );
         assert!(!coordinator.has_admitted_operation());
         assert!(!removal_waits().await);
-        coordinator
-            .clear()
-            .await
-            .expect("a Clear goes through once the create has returned");
+        coordinator.clear().await.unwrap();
     }
 
     #[tokio::test]
@@ -526,15 +523,13 @@ mod create {
             if let std::task::Poll::Ready(created) = futures::poll!(&mut creating) {
                 panic!("the create returned before its note was seen reserved: {created:?}");
             }
-            held = tokio::time::timeout(REACHED, next)
-                .await
-                .expect("the store passes on after the create's step");
+            held = tokio::time::timeout(REACHED, next).await.unwrap();
         }
 
         assert!(coordinator.has_admitted_operation());
         let refused = tokio::time::timeout(REACHED, coordinator.clear())
             .await
-            .expect("a Clear does not wait for the create");
+            .unwrap();
         assert_matches!(
             refused,
             Err(PlatformWalletError::ShieldedOperationInProgress)
@@ -560,10 +555,7 @@ mod create {
             vec![note.nullifier]
         );
         assert!(!coordinator.has_admitted_operation());
-        coordinator
-            .clear()
-            .await
-            .expect("a Clear goes through once the create has returned");
+        coordinator.clear().await.unwrap();
     }
 
     #[tokio::test]
@@ -597,7 +589,7 @@ mod create {
             ),
         )
         .await
-        .expect("the create does not wait for the bind, nor for the funding it waits for");
+        .unwrap();
         assert!(
             !matches!(
                 returned,

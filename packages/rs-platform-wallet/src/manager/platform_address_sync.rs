@@ -27,9 +27,8 @@ pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 15;
 /// Outcome of syncing a single wallet in a pass.
 #[derive(Debug)]
 pub enum WalletSyncOutcome {
-    /// Combined sync result across every account on the wallet. The
-    /// unified provider performs one trunk/branch scan and returns a
-    /// single result per wallet.
+    /// Combined sync result across every account on the wallet. The unified provider performs one
+    /// trunk/branch scan and returns a single result per wallet.
     Ok(AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>),
     /// Error message from the failed sync.
     Err(String),
@@ -67,9 +66,8 @@ impl PlatformAddressSyncSummary {
 
 /// Periodic platform-address balance sync coordinator.
 ///
-/// Holds a handle to the same `wallets` map owned by
-/// [`PlatformWalletManager`] (via `Arc`), so wallets added after `start`
-/// are picked up on the next tick without any re-registration.
+/// Holds a handle to the same `wallets` map owned by [`PlatformWalletManager`] (via `Arc`), so
+/// wallets added after `start` are picked up on the next tick without any re-registration.
 ///
 /// Each pass:
 /// 1. Snapshots the wallet map (short read lock, no await while held).
@@ -78,9 +76,8 @@ impl PlatformAddressSyncSummary {
 /// 3. Stores the pass timestamp.
 /// 4. Dispatches [`PlatformEventManager::on_platform_address_sync_completed`].
 ///
-/// `sync_now` is re-entrant-safe: if a pass is already running, calling
-/// `sync_now` again returns an empty summary immediately (the caller can
-/// check `is_syncing()` to distinguish).
+/// `sync_now` is re-entrant-safe: if a pass is already running, calling `sync_now` again returns an
+/// empty summary immediately (the caller can check `is_syncing()` to distinguish).
 pub struct PlatformAddressSyncManager {
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
     event_manager: Arc<PlatformEventManager>,

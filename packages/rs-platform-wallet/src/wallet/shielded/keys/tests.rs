@@ -28,8 +28,7 @@ const TV_DEFAULT_PK_D: [u8; 32] = [
 
 #[test]
 fn key_pipeline_matches_official_orchard_test_vector() {
-    let sk = Option::<SpendingKey>::from(SpendingKey::from_bytes(TV_SK))
-        .expect("test vector spending key is valid");
+    let sk = Option::<SpendingKey>::from(SpendingKey::from_bytes(TV_SK)).unwrap();
     let fvk = FullViewingKey::from(&sk);
 
     let ivk_bytes = fvk.to_ivk(Scope::External).to_bytes();

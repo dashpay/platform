@@ -488,101 +488,29 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         })
     }
 
-    /// Resume a tracked asset lock from whatever stage it's at.
+    /// Resume a tracked lock and return the proof and one-time credit-output path. Use the same
+    /// signer that built the lock to consume it on Platform.
     ///
-    /// Looks up the tracked lock by `txid`, then:
+    /// An existing proof completes locally, upgrading stale InstantSend material to a ChainLock
+    /// proof when necessary. Finalized or recovered rows never rebroadcast. For `Built` and
+    /// `Broadcast`, probe for local finality before waiting for transport; a proof may have arrived
+    /// without a waiter. Otherwise make one send attempt, even if readiness timed out. A `Built`
+    /// row advances to `Broadcast` unless definitely rejected before dispatch. If readiness was
+    /// missed and a send is still needed, defer a retry until transport starts.
     ///
-    /// - **`Built`**: re-broadcasts the transaction, advances an attempt that
-    ///   was not definitely rejected before dispatch to `Broadcast`, and waits
-    ///   for a proof.
-    /// - **`Broadcast`**: defensively re-broadcasts and waits for a proof.
-    /// - **`InstantSendLocked` / `ChainLocked`**: uses the existing proof
-    ///   (upgrading a stale IS-lock to a ChainLock proof if necessary).
+    /// `timeout` bounds proof acquisition, including the fallback for a recovered row missing its
+    /// proof. `None` selects `UNCONFIRMED_BROADCAST_PROOF_TIMEOUT`, **not** an infinite wait: even
+    /// an accepted send can lose to a competing spend. Expiry on `Built` or `Broadcast` reports
+    /// [`PlatformWalletError::TransactionBroadcastUnconfirmed`] and preserves the row for a later
+    /// proof.
     ///
-    /// After obtaining the proof, advances the tracked lock status and
-    /// re-derives the one-time credit-output derivation path from the
-    /// wallet's funding-account address pool.
-    ///
-    /// Returns `(proof, derivation_path)` ready for use in identity
-    /// registration or top-up via the `_with_signer` SDK methods. The
-    /// caller passes `derivation_path` to the same signer used for the
-    /// build phase when the credit output is later consumed on Platform.
-    ///
-    /// Before either broadcasting arm touches the transport, the local
-    /// record is probed once under a zero bound: a row that already holds
-    /// finality — the ordinary state after a send whose proof arrived with
-    /// no waiter active — completes offline, sending nothing and waiting for
-    /// nothing. Only a row that still needs a send gives the broadcaster's
-    /// transport a bounded chance to come up (see
-    /// [`await_broadcast_ready`](Self::await_broadcast_ready)), so a resume
-    /// driven by the app-launch catch-up doesn't spend its one send on an
-    /// SPV client that has not started yet. `InstantSendLocked` /
-    /// `ChainLocked` / `RecoveredFromChain` broadcast nothing at all and
-    /// never wait for the transport.
-    ///
-    /// `timeout` is `Option<Duration>` and is only consulted when the lock
-    /// still needs a proof: `Built` / `Broadcast` rows that the local probe
-    /// did not settle, and the defensive fallback for a `RecoveredFromChain`
-    /// row whose persisted proof was lost. Everywhere else — including a
-    /// `RecoveredFromChain` row that still carries its proof, which is what
-    /// reconstruction assigns that status with — the proof already exists
-    /// and no wait happens, so the value is moot.
-    ///
-    /// `None` does not request an unbounded wait — it declines to name a
-    /// bound, and every proof-waiting path then substitutes
-    /// [`UNCONFIRMED_BROADCAST_PROOF_TIMEOUT`]. No evidence a resume can
-    /// gather rules out a wait that can never end: even a re-broadcast the
-    /// broadcaster positively accepted only establishes that the
-    /// transaction reached the network, and a sibling spending the same
-    /// outpoint may confirm the instant afterwards, at which point no
-    /// proof for this transaction can ever arrive. The wait itself cannot
-    /// see that happen — it wakes on lock events and re-reads the tracked
-    /// funding transaction only — so an unbounded one is a `Notify` loop
-    /// with no terminating event, which under the FFI's
-    /// `runtime().block_on(...)` pins a host thread permanently rather
-    /// than merely delaying an answer. Expiry leaves the tracked row
-    /// untouched, so the next resume picks up a proof that arrives later
-    /// straight from the record; on the `Built` and `Broadcast` arms it is
-    /// reported as
-    /// [`PlatformWalletError::TransactionBroadcastUnconfirmed`].
-    ///
-    /// A `Built` / `Broadcast` lock is screened by
-    /// [`first_confirmed_input_conflict`], and a hit never refuses the send
-    /// attempt. When the transport was ready, it caps the proof wait at the
-    /// policy's own bound — a caller's longer budget only delays a verdict a
-    /// lock no peer will relay cannot escape — and the verdict is re-read
-    /// afterwards by [`Self::input_conflict_verdict`]. In the `Broadcast` arm,
-    /// when readiness was missed and the send was rejected before dispatch,
-    /// no live transport can deliver a new proof, so a freshly re-checked
-    /// conflict returns immediately and the readiness-deferred retry owns the
-    /// next proof wait. The conflict verdict is coherent as of the snapshot
-    /// read by [`Self::input_conflict_verdict`]: a recoverable proof settles
-    /// the lock, while finality evidence without a recoverable proof can only
-    /// suppress the contested verdict and returns
-    /// [`PlatformWalletError::TransactionBroadcastUnconfirmed`]. Any contested
-    /// verdict is provisional as of that refreshed snapshot; a proof arriving
-    /// afterwards is reported by the next resume. Blocking the send attempt
-    /// outright is what this evidence does NOT support:
-    /// the screen also reads records the load path rebuilt from persisted
-    /// rows, which no event can demote once their block has been
-    /// reorganized out behind an offline wallet, so a pre-emptive refusal
-    /// would return the same verdict on every launch for a lock that is
-    /// free to confirm. Proving the spender's block is on the finalized
-    /// branch would take an ancestry predicate the wallet does not have —
-    /// chainlock contexts and applied chainlock heights are promotion
-    /// artifacts, not ancestry proofs — so the terminal
-    /// [`PlatformWalletError::AssetLockInputConflict`] is never
-    /// constructed here. A conflict that persists across sessions is in
-    /// practice permanent, but acting on that (discarding the tracked
-    /// lock) is host and user policy; the SDK does not license it
-    /// unilaterally on this evidence. The screen is one-sided — read its
-    /// docs before treating a clean pass as evidence the lock is alive.
-    ///
-    /// A `Built` / `Broadcast` resume whose bounded transport wait expires
-    /// still makes its one attempt and reports what it drew — but if the
-    /// row still needs a send afterwards, a retry is deferred until the
-    /// transport comes up, off this thread. See
-    /// [`resume_when_transport_ready`](Self::resume_when_transport_ready).
+    /// An apparent input conflict can shorten the wait, never veto the attempt. Restored records
+    /// can predate an offline reorg and do not prove finalized ancestry. Recheck before reporting a
+    /// provisional conflict; a recoverable proof wins, and finality without a proof suppresses the
+    /// conflict but leaves submission unconfirmed. If a `Broadcast` retry missed readiness and
+    /// failed before dispatch, a rechecked conflict can return immediately. A clean check does not
+    /// prove the lock is live. This method never returns a terminal `AssetLockInputConflict` or
+    /// discards a contested lock.
     pub async fn resume_asset_lock(
         &self,
         out_point: &OutPoint,

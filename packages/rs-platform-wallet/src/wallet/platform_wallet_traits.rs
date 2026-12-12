@@ -142,14 +142,12 @@ impl WalletInfoInterface for PlatformWalletInfo {
         self.core_wallet.last_processed_height()
     }
 
-    /// Forwarded, plus the receival accounts platform inserts itself: the
-    /// filter pipeline snapshots this per batch and refuses to certify a
-    /// batch whose snapshot predates an account add, because the scan never
-    /// tested that account's scripts (dashpay/rust-dashcore#649). The trait
-    /// default is a constant `0`, which turned the guard off for every
-    /// platform wallet — so a batch in flight across a contact-account
-    /// registration could certify coverage the DashPay backfill record then
-    /// vouched for (dashpay/platform#4302 review).
+    /// Forwarded, plus the receival accounts platform inserts itself: the filter pipeline snapshots
+    /// this per batch and refuses to certify a batch whose snapshot predates an account add,
+    /// because the scan never tested that account's scripts (dashpay/rust-dashcore#649). The trait
+    /// default is a constant `0`, which turned the guard off for every platform wallet — so a batch
+    /// in flight across a contact-account registration could certify coverage the DashPay backfill
+    /// record then vouched for (dashpay/platform#4302 review).
     fn account_generation(&self) -> u64 {
         self.core_wallet
             .account_generation()
@@ -166,11 +164,21 @@ impl WalletInfoInterface for PlatformWalletInfo {
             .update_last_processed_height(current_height);
     }
 
+    /// The engine's only caller is `update_wallet_synced_height`, which emits
+    /// a `SyncHeightAdvanced` straight after this returns, under the same
+    /// manager write lock — so this is where emissions are counted for the
+    /// [`RewindBarrier`](crate::changeset::core_bridge::RewindBarrier).
+    /// Platform code that moves the cursor calls `core_wallet` directly and
+    /// emits nothing.
     fn update_synced_height(&mut self, current_height: u32) {
         self.rewind_barrier.note_emitted();
         self.core_wallet.update_synced_height(current_height);
     }
 
+    /// Forwarded, then noted like any other in-memory rewind (see
+    /// `note_in_memory_rewind`) when it lowered the scan cursor: the persister
+    /// does not mirror `ChainTruncated`, so the host still holds the replaced
+    /// branch's cursor. A refused truncation changes nothing and notes nothing.
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<Truncation, key_wallet::Error> {
         let before = self.core_wallet.metadata.synced_height;
         let truncation = self.core_wallet.truncate_above(height)?;
@@ -235,6 +243,8 @@ impl WalletInfoInterface for PlatformWalletInfo {
         self.core_wallet.last_applied_chain_lock()
     }
 
+    /// Before forwarding, keeps what the records the ChainLock is about to
+    /// drop spent — see [`PlatformWalletInfo::finalized_spends`].
     fn apply_chain_lock(&mut self, chain_lock: ChainLock) -> ApplyChainLockOutcome {
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 
@@ -265,6 +275,10 @@ impl WalletInfoInterface for PlatformWalletInfo {
         outcome
     }
 
+    /// During the initial sync dash-spv holds chainlocks back and passes on
+    /// only their heights. The trait default ignores them, which would leave
+    /// the inner wallet's observed spends unpruned until the sync completes;
+    /// forwarded, they are pruned as the sync goes.
     fn note_chain_lock_height(&mut self, height: CoreBlockHeight) {
         self.core_wallet.note_chain_lock_height(height);
     }
@@ -402,14 +416,12 @@ impl ManagedAccountOperations for PlatformWalletInfo {
 }
 
 impl PlatformWalletInfo {
-    /// key-wallet lowers the scan cursor on its own: an account add rewinds
-    /// it to just below wallet birth (the new account has no filter
-    /// coverage), a chain truncation to the fork height. Neither lowering
-    /// reaches the persister (an account add emits nothing, and
-    /// `ChainTruncated` projects to an empty changeset), so treat it like any
-    /// other in-memory rewind: advances emitted before it must not be stored
-    /// after it, and the next DashPay backfill record round owes the host the
-    /// lowered cursor — otherwise a round could store coverage beside a host
+    /// key-wallet lowers the scan cursor on its own: an account add rewinds it to just below wallet
+    /// birth (the new account has no filter coverage), a chain truncation to the fork height.
+    /// Neither lowering reaches the persister (an account add emits nothing, and `ChainTruncated`
+    /// projects to an empty changeset), so treat it like any other in-memory rewind: advances
+    /// emitted before it must not be stored after it, and the next DashPay backfill record round
+    /// owes the host the lowered cursor — otherwise a round could store coverage beside a host
     /// cursor that never came down.
     fn note_in_memory_rewind(&mut self, before: u32) {
         let after = self.core_wallet.metadata.synced_height;

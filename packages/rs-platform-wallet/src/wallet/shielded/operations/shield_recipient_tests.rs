@@ -95,8 +95,7 @@ fn external_recipient_resolves_as_sent_out_with_raw_counterparty() {
     let keys = keyset(0x42).viewing_keys();
     let external = keyset(0x24).viewing_keys().default_address;
 
-    let resolved = resolve_shield_recipient(&keys, Some(&external))
-        .expect("a third-party recipient must resolve");
+    let resolved = resolve_shield_recipient(&keys, Some(&external)).unwrap();
 
     assert_eq!(
         resolved.address.to_raw_bytes(),
@@ -115,8 +114,7 @@ fn own_default_address_as_recipient_is_rejected() {
     let keys = keyset(0x42).viewing_keys();
     let own = keys.default_address;
 
-    let error = resolve_shield_recipient(&keys, Some(&own))
-        .expect_err("the account's own address must be rejected");
+    let error = resolve_shield_recipient(&keys, Some(&own)).unwrap_err();
     assert!(
         error
             .to_string()
@@ -135,6 +133,5 @@ fn own_diversified_address_as_recipient_is_rejected() {
         keys.default_address.to_raw_address_bytes()
     );
 
-    resolve_shield_recipient(&keys, Some(&diversified))
-        .expect_err("an own diversified address must be rejected");
+    resolve_shield_recipient(&keys, Some(&diversified)).unwrap_err();
 }

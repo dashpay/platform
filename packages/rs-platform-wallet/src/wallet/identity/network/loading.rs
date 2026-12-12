@@ -15,10 +15,9 @@ use dash_sdk::platform::Fetch;
 
 use super::*;
 
-/// Where the MASTER auth pubkey hash that probes a single identity
-/// index comes from. The two `load_identity_by_index*` entry points
-/// differ *only* in this: everything else (Platform unique-hash lookup,
-/// identity folding, DPNS enrichment) is shared in
+/// Where the MASTER auth pubkey hash that probes a single identity index comes from. The two
+/// `load_identity_by_index*` entry points differ *only* in this: everything else (Platform
+/// unique-hash lookup, identity folding, DPNS enrichment) is shared in
 /// [`IdentityWallet::load_identity_by_index_inner`].
 enum LoadKeyHashSource<'a> {
     /// Derive the probe hash from the in-memory wallet under a read lock
@@ -28,12 +27,10 @@ enum LoadKeyHashSource<'a> {
     Master(&'a ExtendedPrivKey),
 }
 
-/// Where the load probe's MASTER auth pubkey hash is derived from,
-/// resolved to a concrete `Wallet` / `master` once the read lock has
-/// pinned the resident key material. This is the lock-free,
-/// `IdentityWallet`-free core of the key-hash-source selection so it can
-/// be exercised by a real unit test (the surrounding async Platform
-/// fetch obviously cannot run in one).
+/// Where the load probe's MASTER auth pubkey hash is derived from, resolved to a concrete `Wallet`
+/// / `master` once the read lock has pinned the resident key material. This is the lock-free,
+/// `IdentityWallet`-free core of the key-hash-source selection so it can be exercised by a real
+/// unit test (the surrounding async Platform fetch obviously cannot run in one).
 enum ResolvedLoadKeyHashSource<'a> {
     ResidentWallet(&'a key_wallet::wallet::Wallet),
     Master(&'a ExtendedPrivKey),
@@ -71,22 +68,18 @@ impl IdentityWallet {
             .await
     }
 
-    /// Master-xpriv variant of [`Self::load_identity_by_index`]: run the
-    /// identical Platform unique-hash lookup / identity-folding /
-    /// DPNS-enrichment logic, but derive the probe's MASTER auth pubkey
-    /// hash from the supplied master `ExtendedPrivKey` instead of from
-    /// the in-memory wallet.
+    /// Master-xpriv variant of [`Self::load_identity_by_index`]: run the identical Platform
+    /// unique-hash lookup / identity-folding / DPNS-enrichment logic, but derive the probe's MASTER
+    /// auth pubkey hash from the supplied master `ExtendedPrivKey` instead of from the in-memory
+    /// wallet.
     ///
-    /// This is the path the iOS Keychain-backed
-    /// `WalletType::ExternalSignable` wallets must take: their seed lives
-    /// outside the in-process wallet manager, so
-    /// [`Self::load_identity_by_index`]'s resident-wallet derive fails
-    /// with `External signable wallet has no private key`. The caller
-    /// resolves the wallet's mnemonic into `master` on demand (see the
-    /// FFI resolver path) and hands it in here; the derivation goes
-    /// through the same [`derive_identity_auth_key_hash_from_master`]
-    /// the registration / discovery paths use, so a load derives exactly
-    /// the key material a key-resident wallet would.
+    /// This is the path the iOS Keychain-backed `WalletType::ExternalSignable` wallets must take:
+    /// their seed lives outside the in-process wallet manager, so
+    /// [`Self::load_identity_by_index`]'s resident-wallet derive fails with `External signable
+    /// wallet has no private key`. The caller resolves the wallet's mnemonic into `master` on
+    /// demand (see the FFI resolver path) and hands it in here; the derivation goes through the
+    /// same [`derive_identity_auth_key_hash_from_master`] the registration / discovery paths use,
+    /// so a load derives exactly the key material a key-resident wallet would.
     ///
     /// `master` must be the BIP-32 master node for this wallet on its
     /// network (`ExtendedPrivKey::new_master(network, mnemonic.to_seed(""))`),
@@ -236,21 +229,17 @@ impl IdentityWallet {
     /// Refresh an identity that is already in the local manager by
     /// re-fetching it from Platform.
     ///
-    /// The identity must already exist in the [`IdentityManager`]. Its
-    /// on-chain state (keys, revision) is replaced with the latest version
-    /// from Platform and the status is set to `Active`, key states included
-    /// (Core re-enables a masternode identity's keys at revision 0); a key
-    /// limit the cache holds higher stays. The
-    /// balance, at any revision, is taken only when the fetch's proof is at a
-    /// block above the cache's balance watermark. A fetch at a lower revision
-    /// than the cache's was answered before an update the cache already
-    /// holds (a node behind the block it landed in): the cache keeps its
-    /// revision, key set and every disable, and takes only a disable the
-    /// fetch shows on a key it holds enabled, or a raised limit
-    /// (`ManagedIdentity::take_fetched_identity`). The row of every key the
-    /// fold adds or changes is stored with the scalar snapshot, without a
-    /// derivation breadcrumb (the persisters keep the one they hold); a
-    /// failed store is logged, as the status write it replaces was.
+    /// The identity must already exist in the [`IdentityManager`]. Its on-chain state (keys,
+    /// revision) is replaced with the latest version from Platform and the status is set to
+    /// `Active`, key states included (Core re-enables a masternode identity's keys at revision 0);
+    /// a key limit the cache holds higher stays. The balance, at any revision, is taken only when
+    /// the fetch's proof is at a block above the cache's balance watermark. A fetch at a lower
+    /// revision than the cache's was answered before an update the cache already holds (a node
+    /// behind the block it landed in): the cache keeps its revision, key set and every disable, and
+    /// takes only a disable the fetch shows on a key it holds enabled, or a raised limit
+    /// (`ManagedIdentity::take_fetched_identity`). The row of every key the fold adds or changes is
+    /// stored with the scalar snapshot, without a derivation breadcrumb (the persisters keep the
+    /// one they hold); a failed store is logged, as the status write it replaces was.
     ///
     /// Returns the identity the cache holds afterwards.
     ///

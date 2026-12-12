@@ -123,15 +123,12 @@ pub mod address_funds {
 
 /// Adapter for `Option<AssetLockProof>`.
 ///
-/// `AssetLockProof`'s own serde impl is not self-describing-format
-/// agnostic (deserializing it requires `deserialize_any`, which
-/// bincode-serde rejects with `AnyNotSupported`), so a proof-carrying
-/// `AssetLockEntry` written to the SQLite `lifecycle_blob` could never
-/// be read back. Encode the proof as opaque bytes via dpp's own
-/// bincode `Encode`/`Decode` instead — the exact encoding the FFI
-/// layer already uses for proof round-trips (swift-sdk
-/// `PersistentAssetLock.proofBytes`), so every persistence surface
-/// speaks one proof wire format.
+/// `AssetLockProof`'s own serde impl is not self-describing-format agnostic (deserializing it
+/// requires `deserialize_any`, which bincode-serde rejects with `AnyNotSupported`), so a
+/// proof-carrying `AssetLockEntry` written to the SQLite `lifecycle_blob` could never be read back.
+/// Encode the proof as opaque bytes via dpp's own bincode `Encode`/`Decode` instead — the exact
+/// encoding the FFI layer already uses for proof round-trips (swift-sdk
+/// `PersistentAssetLock.proofBytes`), so every persistence surface speaks one proof wire format.
 pub mod optional_asset_lock_proof {
     use super::*;
     use dpp::prelude::AssetLockProof;
@@ -220,11 +217,10 @@ mod optional_asset_lock_proof_tests {
 /// Adapter for `Option<ShieldedRecipientRaw>` (serde has no impl for
 /// `[u8; 43]`).
 ///
-/// Encodes the raw 43-byte Orchard address as `Option<Vec<u8>>` — the same
-/// bytes `OrchardAddress::to_raw_bytes` gives and every FFI surface already
-/// carries (`recipient_raw_43`). Decoding checks the length only: whether the
-/// bytes are a payable address is decided where the recipient is used, in
-/// shielded code, and a corrupted recipient never matches the one a resume
+/// Encodes the raw 43-byte Orchard address as `Option<Vec<u8>>` — the same bytes
+/// `OrchardAddress::to_raw_bytes` gives and every FFI surface already carries (`recipient_raw_43`).
+/// Decoding checks the length only: whether the bytes are a payable address is decided where the
+/// recipient is used, in shielded code, and a corrupted recipient never matches the one a resume
 /// names, so it refuses the resume rather than paying anyone.
 pub mod optional_shielded_recipient {
     use super::*;

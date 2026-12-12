@@ -11,10 +11,9 @@ use key_wallet::bip32::KeyDerivationType;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::identity_auth_derivation_path_for_type;
 
-/// DIP-15 child index for the `encToUserId` encryption key (2^16 —
-/// "to discount other potential derivations of this key in other
-/// applications"). Canonical value lives in `key_wallet::dip9`; re-exposed
-/// under the local name this module's callers use.
+/// DIP-15 child index for the `encToUserId` encryption key (2^16 — "to discount other potential
+/// derivations of this key in other applications"). Canonical value lives in `key_wallet::dip9`;
+/// re-exposed under the local name this module's callers use.
 pub const ENC_TO_USER_ID_CHILD: u32 = key_wallet::dip9::DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD;
 
 /// DIP-15 child index for the `privateData` encryption key (2^16 + 1).
@@ -27,10 +26,9 @@ const MIN_PLAINTEXT_LEN: usize = PRIVATE_DATA_MIN_LEN - 16 - 15;
 
 const PRIVATE_DATA_MAX_LEN: usize = 2048;
 
-/// Plaintext ceiling so `IV(16) ‖ AES-256-CBC/PKCS7(plaintext)` fits the
-/// schema's 2048-byte cap: PKCS7 always adds 1..=16 padding bytes, so the
-/// largest admissible plaintext is `(2048 - 16) - 1 = 2031` bytes (a
-/// 2031-byte plaintext pads to a 2032-byte ciphertext; 2032 + 16 = 2048).
+/// Plaintext ceiling so `IV(16) ‖ AES-256-CBC/PKCS7(plaintext)` fits the schema's 2048-byte cap:
+/// PKCS7 always adds 1..=16 padding bytes, so the largest admissible plaintext is `(2048 - 16) - 1
+/// = 2031` bytes (a 2031-byte plaintext pads to a 2032-byte ciphertext; 2032 + 16 = 2048).
 pub const MAX_PLAINTEXT_LEN: usize = PRIVATE_DATA_MAX_LEN - 16 - 1;
 
 const PRIVATE_DATA_VERSION_V0: u32 = 0;
@@ -202,14 +200,12 @@ pub fn encode_private_data(data: &ContactInfoPrivateData) -> Vec<u8> {
 
 /// [`encode_private_data`] with the schema's size cap enforced.
 ///
-/// The publish path MUST use this (before persisting any local state):
-/// an over-cap plaintext produces a `privateData` blob the contract's
-/// 2048-byte `maxItems` rejects at broadcast — a PERMANENT failure, not a
-/// transient one, so it has to surface as an error to the caller instead
-/// of leaving locally-persisted metadata durably divergent from chain.
-/// Unlike the account-label codec (which truncates to its 80-byte field),
-/// alias/note are user-visible verbatim, so we reject rather than
-/// silently truncate.
+/// The publish path MUST use this (before persisting any local state): an over-cap plaintext
+/// produces a `privateData` blob the contract's 2048-byte `maxItems` rejects at broadcast — a
+/// PERMANENT failure, not a transient one, so it has to surface as an error to the caller instead
+/// of leaving locally-persisted metadata durably divergent from chain. Unlike the account-label
+/// codec (which truncates to its 80-byte field), alias/note are user-visible verbatim, so we reject
+/// rather than silently truncate.
 pub fn encode_private_data_bounded(data: &ContactInfoPrivateData) -> WalletResult<Vec<u8>> {
     let out = encode_private_data(data);
     if out.len() > MAX_PLAINTEXT_LEN {

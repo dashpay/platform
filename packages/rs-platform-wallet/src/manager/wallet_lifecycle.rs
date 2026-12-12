@@ -531,75 +531,20 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         self.remove_wallet_with_teardown(wallet_id, |_| {}).await
     }
 
-    /// Remove a wallet from the manager and run `tear_down` on the removed
-    /// wallet — both under that generation's exclusive lifecycle gate, as one
-    /// linearization point.
+    /// Remove one wallet generation and run `tear_down` under its exclusive lifecycle gate.
     ///
-    /// # Why the gate lives here rather than in the caller
+    /// The synchronous callback can sweep signed-payment tokens and finalized transaction handles
+    /// before another payment can use them. Both the callback and return value refer to the
+    /// generation validated under the gate, never a replacement registered under the same ID.
     ///
-    /// Removing the generation and tearing down the deferred state that names it
-    /// (the [`SignedPaymentRegistry`](crate::SignedPaymentRegistry) tokens and
-    /// the FFI's finalized-transaction handles) must be indivisible. If they are
-    /// two steps, a retained handle can broadcast in the gap: the removal's own
-    /// `.await`s (shielded-coordinator and identity-sync unregistration) sit
-    /// inside it, `CoreWallet::is_same_generation` passes for a removed
-    /// generation (a removed generation matches itself), and the reservation age
-    /// guard is disabled once `last_processed_height` returns `None`. So a
-    /// payment for a wallet the host already deleted reaches the network.
+    /// # Lock order
     ///
-    /// Taking the gate *inside* this method rather than leaving it to the caller
-    /// is deliberate: `PlatformWalletManager` is public and `SignedPaymentRegistry`
-    /// is re-exported, so a direct Rust embedder that never goes through the FFI
-    /// would otherwise remove wallets with no exclusion at all, and could
-    /// interleave between a payment operation's liveness check and its register
-    /// or network action. `tear_down` is the hook that lets the FFI layer sweep
-    /// its own process-global handle storages inside the same critical section
-    /// without the gate ever being optional.
-    ///
-    /// `tear_down` is synchronous by design — it runs while the gate is held, and
-    /// every sweep it needs (`remove_entries_for_wallet`,
-    /// `HandleStorage::remove_matching`) is a synchronous map retain.
-    ///
-    /// ## Lock ordering
-    ///
-    /// The generation gate is always taken BEFORE the manager locks. The lookup
-    /// that finds the gate takes `wallets` briefly and **drops it before**
-    /// awaiting the gate, so no manager lock is ever held across a gate
-    /// acquisition; payment operations likewise take the gate and only then await
-    /// the manager. The order is total, so the two cannot deadlock.
-    ///
-    /// ## Removal is by generation identity, not by key
-    ///
-    /// The gate excludes *payment operations on this generation*. It does not
-    /// exclude a fresh **registration** under the same `wallet_id`:
-    /// [`register_wallet`](Self::register_wallet) mints its own
-    /// [`WalletGeneration`] and takes no gate at all, by design — a create must
-    /// never queue behind an unrelated wallet's teardown.
-    ///
-    /// So once this method has removed generation G1 from the inner
-    /// `wallet_manager`, the id is free and a concurrent registration can publish
-    /// a *different* generation G2 into both maps before this method reaches its
-    /// own `self.wallets` removal — the two removals are separately synchronized, with
-    /// no happens-before edge between them and the registration. Removing by key
-    /// there would take G2 out of the public map (leaving it registered in the
-    /// inner manager, invisible and unremovable) and hand G2 to `tear_down`,
-    /// which would sweep G2's registry tokens and V2 handles while holding only
-    /// G1's gate — i.e. with G2's payment operations *not* excluded, which is the
-    /// exact property this gate exists to provide.
-    ///
-    /// The `Arc<PlatformWallet>` validated under the gate is therefore retained,
-    /// and the public-map entry is removed only while it still names that same
-    /// generation. Both maps, the returned handle and the `tear_down` argument
-    /// then all name that one generation. The one remaining id-keyed step is
-    /// the shielded coordinator detach below, which has no generation concept
-    /// at all; a generation that has just been registered has not run
-    /// `bind_shielded` yet, so it holds no coordinator entry to detach.
-    ///
-    /// The inner-manager removal needs no such check: G1 can only leave
-    /// `wallet_manager` through this method (which requires G1's gate, held here)
-    /// or through a registration/load rollback for an insert that could not have
-    /// happened while G1 occupied the id — so while the gate is held and before
-    /// the removal below, the inner entry is still G1 by construction.
+    /// Look up the gate, release the directory guard, then acquire the generation gate **before**
+    /// manager locks. Payment operations use the same order. Registration does not take the old
+    /// gate: it can publish a new generation between removal from the inner manager and removal
+    /// from the public directory. Only remove the directory entry if it still names the old
+    /// generation. The shielded coordinator detaches by ID; a new registration has not yet bound
+    /// its shielded accounts.
     pub async fn remove_wallet_with_teardown<F>(
         &self,
         wallet_id: &WalletId,

@@ -57,11 +57,10 @@ pub fn normalize_persisted_profile(mut profile: DashPayProfile) -> DashPayProfil
 /// A cached **contact** profile, keyed by the contact's identity id on the
 /// owning [`ManagedIdentity`](crate::wallet::identity::ManagedIdentity).
 ///
-/// Unlike the owner's own `dashpay_profile`, this cache is relationship-
-/// independent — it serves established contacts, pending incoming-request
-/// senders, and (later) ignored senders from one map. Holds **only the public
-/// profile fields** parsed from the on-chain `profile` document; it must never
-/// receive anything derived from the encrypted `contactInfo` path.
+/// Unlike the owner's own `dashpay_profile`, this cache is relationship- independent — it serves
+/// established contacts, pending incoming-request senders, and (later) ignored senders from one
+/// map. Holds **only the public profile fields** parsed from the on-chain `profile` document; it
+/// must never receive anything derived from the encrypted `contactInfo` path.
 ///
 /// `profile` distinguishes three states:
 /// - `Some(p)` — fetched and present;
@@ -78,9 +77,8 @@ pub struct ContactProfileEntry {
     pub checked_at_ms: u64,
 }
 
-/// Input for profile create/update operations. Only caller-provided
-/// fields — platform-wallet computes `avatar_hash` + `avatar_fingerprint`
-/// from `avatar_bytes` internally.
+/// Input for profile create/update operations. Only caller-provided fields — platform-wallet
+/// computes `avatar_hash` + `avatar_fingerprint` from `avatar_bytes` internally.
 #[derive(Debug, Clone, Default)]
 pub struct ProfileUpdate {
     /// Display name (max 25 chars per DIP-15).
@@ -133,11 +131,10 @@ pub fn calculate_avatar_hash(image_bytes: &[u8]) -> [u8; 32] {
 /// 3. Compare each pixel with its right neighbor
 /// 4. Generate 64-bit hash from comparisons
 ///
-/// Compare fingerprints by Hamming distance, never by equality. The bit
-/// layout matches dashj, but the pixel pipeline differs (grayscale weighting,
-/// resize filter, 9x9 vs 9x8), so the same image hashed by another client
-/// gives a close fingerprint, not an identical one. A cross-client test that
-/// expects identical bytes is wrong by construction.
+/// Compare fingerprints by Hamming distance, never by equality. The bit layout matches dashj, but
+/// the pixel pipeline differs (grayscale weighting, resize filter, 9x9 vs 9x8), so the same image
+/// hashed by another client gives a close fingerprint, not an identical one. A cross-client test
+/// that expects identical bytes is wrong by construction.
 ///
 /// Returns `Err` if the bytes are not a valid image.
 pub fn calculate_dhash_fingerprint(image_bytes: &[u8]) -> Result<[u8; 8], String> {

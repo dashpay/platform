@@ -16,10 +16,9 @@ use crate::wallet::platform_wallet::WalletId;
 
 /// Whole-sequence budget when the caller does not name one.
 ///
-/// Core sync is the wallet's primary function and Platform is not: a Platform
-/// outage must never be able to leave the user without a balance. Twenty
-/// seconds is roughly the window in which a cold quorum endpoint either
-/// answers or has already failed.
+/// Core sync is the wallet's primary function and Platform is not: a Platform outage must never be
+/// able to leave the user without a balance. Twenty seconds is roughly the window in which a cold
+/// quorum endpoint either answers or has already failed.
 pub const DEFAULT_STARTUP_BUDGET: Duration = Duration::from_secs(20);
 
 const DISCOVERY_BACKOFF: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs(8)];
@@ -53,9 +52,8 @@ pub enum ScanKeyError {
     /// The key exists but could not be read right now — a locked device, a
     /// denied Keychain read, a resolver that was not ready yet.
     Unavailable(String),
-    /// The key material itself is wrong: a mnemonic that is not valid BIP-39,
-    /// bytes that are not UTF-8, a master key that cannot be built from the
-    /// seed.
+    /// The key material itself is wrong: a mnemonic that is not valid BIP-39, bytes that are not
+    /// UTF-8, a master key that cannot be built from the seed.
     Invalid(String),
 }
 
@@ -99,10 +97,9 @@ impl Default for WalletStartupOptions {
 
 /// Why a bring-up stopped where it did.
 ///
-/// Every variant is a normal return. Budget exhaustion and an unreachable
-/// Platform are outcomes the caller acts on, not errors to unwind — Core sync
-/// is the wallet's primary function and must never be held hostage to
-/// Platform being slow.
+/// Every variant is a normal return. Budget exhaustion and an unreachable Platform are outcomes the
+/// caller acts on, not errors to unwind — Core sync is the wallet's primary function and must never
+/// be held hostage to Platform being slow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WalletStartupStatus {
     /// Identity resolved, the sync pass ran, and no contact-account builds are
@@ -123,26 +120,23 @@ pub enum WalletStartupStatus {
     /// The contact-crypto provider does not resolve the seed that owns this
     /// wallet, so the drain was skipped without deriving anything.
     ///
-    /// Not a slow-Platform outcome like the other partials — it says the host
-    /// handed this call a signer for a different wallet, and the only safe
-    /// response was to do nothing. Deriving anyway would write contact
-    /// receiving xpubs from the wrong seed, and because
-    /// `register_contact_account` keys its existence check on the contact pair
-    /// rather than on the xpub, those wrong addresses would be written once
-    /// and never revisited by a later correct-seed pass. The wallet would then
-    /// watch addresses nobody pays to, with no symptom but payments that never
-    /// arrive.
+    /// Not a slow-Platform outcome like the other partials — it says the host handed this call a
+    /// signer for a different wallet, and the only safe response was to do nothing. Deriving anyway
+    /// would write contact receiving xpubs from the wrong seed, and because
+    /// `register_contact_account` keys its existence check on the contact pair rather than on the
+    /// xpub, those wrong addresses would be written once and never revisited by a later
+    /// correct-seed pass. The wallet would then watch addresses nobody pays to, with no symptom but
+    /// payments that never arrive.
     SeedBindingUnverified,
     /// An identity is known and every later step ran, but the wallet's
     /// gap-limit identity scan is still on record as having left indices
     /// unanswered — the rescan this launch forced did not close the gap.
     ///
-    /// The distinction from [`Self::Ready`] is the whole point: an identity
-    /// hiding at an unanswered index is invisible to everything that consults
-    /// local state, so calling this launch `Ready` promises an identity set
-    /// that was never established. The lost-second-identity shape recurs one
-    /// level up: the wallet has *an* identity, so the warm-launch shortcut
-    /// and every tally signal read clean while a second identity stays lost.
+    /// The distinction from [`Self::Ready`] is the whole point: an identity hiding at an unanswered
+    /// index is invisible to everything that consults local state, so calling this launch `Ready`
+    /// promises an identity set that was never established. The lost-second-identity shape recurs
+    /// one level up: the wallet has *an* identity, so the warm-launch shortcut and every tally
+    /// signal read clean while a second identity stays lost.
     IdentityScanIncomplete,
 }
 
@@ -150,10 +144,9 @@ impl WalletStartupStatus {
     /// Whether another discovery scan could change the answer.
     ///
     /// True for [`Self::PartialNoIdentity`] (Platform was never reached) and
-    /// [`Self::IdentityScanIncomplete`] (it was reached, but some indices were
-    /// not). The rest are terminal for different reasons — absence was proven,
-    /// the failure is local and will still be there next time, or the scan
-    /// answered everything it probed.
+    /// [`Self::IdentityScanIncomplete`] (it was reached, but some indices were not). The rest are
+    /// terminal for different reasons — absence was proven, the failure is local and will still be
+    /// there next time, or the scan answered everything it probed.
     ///
     /// The distinction matters: if "no identity exists" and "we never got
     /// through" both arrived as an empty success, clients would either retry a
@@ -177,11 +170,10 @@ pub struct WalletStartupOutcome {
     /// Discovery scans performed. `0` when a local identity was already known
     /// and no network scan was needed.
     pub discovery_attempts: u32,
-    /// Whether the inline DashPay sync pass ran **to completion**. `false`
-    /// when it was skipped, failed, ran out of budget, or came back degraded —
-    /// a pass that could not read some identities' contact documents leaves
-    /// their account builds unenqueued, so it is not a pass the caller may
-    /// rely on.
+    /// Whether the inline DashPay sync pass ran **to completion**. `false` when it was skipped,
+    /// failed, ran out of budget, or came back degraded — a pass that could not read some
+    /// identities' contact documents leaves their account builds unenqueued, so it is not a pass
+    /// the caller may rely on.
     pub dashpay_sync_ran: bool,
     /// The contact-account drain was skipped because the supplied
     /// contact-crypto provider does not resolve this wallet's seed.
@@ -315,10 +307,9 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
     /// Bring one wallet's DashPay state up in dependency order, so the caller
     /// can start Core SPV against a complete contact-address set.
     ///
-    /// Runs identity discovery (only when no identity is known locally), then
-    /// one DashPay sync pass, then the signer-present drain that turns queued
-    /// contact-crypto into real accounts. See the module docs for why the
-    /// drain is not optional.
+    /// Runs identity discovery (only when no identity is known locally), then one DashPay sync
+    /// pass, then the signer-present drain that turns queued contact-crypto into real accounts. See
+    /// the module docs for why the drain is not optional.
     ///
     /// # Errors
     ///
@@ -327,19 +318,17 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
     /// [`PlatformWalletError::InvalidParameter`] for a budget whose deadline
     /// would not be representable.
     ///
-    /// Everything about the run itself — an unreachable Platform, a failed
-    /// sync pass, a drain that did not finish inside the budget — is reported
-    /// in [`WalletStartupOutcome`], so a client can start Core SPV regardless
-    /// and let the DIP-15 rescan repair whatever is missing. Failing loudly
-    /// there would trade a data gap for a wallet with no balance, which is the
-    /// worse of the two.
+    /// Everything about the run itself — an unreachable Platform, a failed sync pass, a drain that
+    /// did not finish inside the budget — is reported in [`WalletStartupOutcome`], so a client can
+    /// start Core SPV regardless and let the DIP-15 rescan repair whatever is missing. Failing
+    /// loudly there would trade a data gap for a wallet with no balance, which is the worse of the
+    /// two.
     ///
     /// # Key material
     ///
-    /// `scan_key` and `contact_crypto` are borrowed for this call only and must
-    /// not be retained by the caller afterwards. `scan_key` is invoked at most
-    /// once, and only on the branch that actually scans — see
-    /// [`ScanKeyResolver`] for why the caller must not resolve it up front.
+    /// `scan_key` and `contact_crypto` are borrowed for this call only and must not be retained by
+    /// the caller afterwards. `scan_key` is invoked at most once, and only on the branch that
+    /// actually scans — see [`ScanKeyResolver`] for why the caller must not resolve it up front.
     /// `identity_signer` is `None` to skip the DIP-15 auto-accept pass.
     ///
     /// The resolved key never outlives this call: it is erased before

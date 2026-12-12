@@ -61,9 +61,8 @@ pub struct PlatformKeySnapshot {
     pub payout_key_hash: Option<[u8; 20]>,
     /// TRANSFER key of the operator identity.
     pub operator_payout_key_hash: Option<[u8; 20]>,
-    /// Owner identity balance in credits at the last refresh (the
-    /// claimable amount). Display hint only — hosts re-read live before a
-    /// withdrawal.
+    /// Owner identity balance in credits at the last refresh (the claimable amount). Display hint
+    /// only — hosts re-read live before a withdrawal.
     pub owner_identity_balance: Option<u64>,
 }
 
@@ -204,14 +203,12 @@ fn p2pkh_script(hash: &[u8; 20]) -> Vec<u8> {
     script
 }
 
-/// What a host can do with a masternode given the key roles it holds for
-/// it. Pure policy shared by both mobile hosts, so the gating never
-/// diverges.
+/// What a host can do with a masternode given the key roles it holds for it. Pure policy shared by
+/// both mobile hosts, so the gating never diverges.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MasternodeCapabilities {
-    /// Withdraw the owner identity's claimable balance (owner key — the
-    /// identity's OWNER key — or the payout-address TRANSFER key; a
-    /// withdrawal transition accepts either purpose).
+    /// Withdraw the owner identity's claimable balance (owner key — the identity's OWNER key — or
+    /// the payout-address TRANSFER key; a withdrawal transition accepts either purpose).
     pub can_withdraw: bool,
     /// Cast governance / contested-resource votes.
     pub can_vote: bool,
@@ -394,9 +391,8 @@ fn number_records(records: &mut [MasternodeRecord]) {
     }
 }
 
-/// The manager's tracked-masternode registry: the rows plus the per-node
-/// refresh gates. Both live behind one `Arc`, so every
-/// [`TrackedMasternodes`] handle a manager hands out shares the rows AND
+/// The manager's tracked-masternode registry: the rows plus the per-node refresh gates. Both live
+/// behind one `Arc`, so every [`TrackedMasternodes`] handle a manager hands out shares the rows AND
 /// the gates that order the refreshes writing to them.
 #[derive(Default)]
 pub(crate) struct TrackedMasternodeRegistry {
@@ -405,9 +401,8 @@ pub(crate) struct TrackedMasternodeRegistry {
 }
 
 impl TrackedMasternodeRegistry {
-    /// Take `pro_tx_hash`'s refresh gate. The `std` lock over the gate map
-    /// is released before the `await`, so waiting for a gate never blocks
-    /// the runtime thread.
+    /// Take `pro_tx_hash`'s refresh gate. The `std` lock over the gate map is released before the
+    /// `await`, so waiting for a gate never blocks the runtime thread.
     async fn refresh_gate(&self, pro_tx_hash: &[u8; 32]) -> tokio::sync::OwnedMutexGuard<()> {
         let gate = {
             let mut gates = self
@@ -421,9 +416,8 @@ impl TrackedMasternodeRegistry {
     }
 }
 
-/// Shared handle to the tracked-masternode registry and everything its
-/// operations need (SPV for the list, the SDK for Platform / DAPI, the
-/// persister for durability).
+/// Shared handle to the tracked-masternode registry and everything its operations need (SPV for the
+/// list, the SDK for Platform / DAPI, the persister for durability).
 #[derive(Clone)]
 pub struct TrackedMasternodes {
     registry: std::sync::Arc<TrackedMasternodeRegistry>,
@@ -461,9 +455,8 @@ fn mutate_registry_and_persist<T>(
     Ok(result)
 }
 
-/// What a refresh pass's network half learned besides the snapshot: the
-/// masternode list it read (the returned record renders the node's LIVE
-/// status from it) and the first error it hit, if any.
+/// What a refresh pass's network half learned besides the snapshot: the masternode list it read
+/// (the returned record renders the node's LIVE status from it) and the first error it hit, if any.
 #[derive(Default)]
 struct RefreshOutcome {
     list_now: Option<Vec<MasternodeListSummary>>,
@@ -628,9 +621,8 @@ impl TrackedMasternodes {
         Ok(tracked.record(entry))
     }
 
-    /// Stop tracking. Returns `Ok(true)` when a row was removed. The
-    /// host owns any attached keys (secure storage) and deletes them
-    /// itself. Blocking.
+    /// Stop tracking. Returns `Ok(true)` when a row was removed. The host owns any attached keys
+    /// (secure storage) and deletes them itself. Blocking.
     pub fn untrack_blocking(&self, pro_tx_hash: &[u8; 32]) -> WalletResult<bool> {
         self.mutate_and_persist(|guard| Ok(guard.remove(pro_tx_hash).is_some()))
     }
@@ -651,9 +643,8 @@ impl TrackedMasternodes {
         })
     }
 
-    /// Every tracked masternode as a display record, with the CURRENT list
-    /// entry overlaid (status Active / Inactive / Retired, or Unknown when
-    /// the list isn't available).
+    /// Every tracked masternode as a display record, with the CURRENT list entry overlaid (status
+    /// Active / Inactive / Retired, or Unknown when the list isn't available).
     pub fn list_blocking(&self) -> Vec<MasternodeRecord> {
         let list_now = self.spv.masternode_list_summaries_blocking();
         self.records_with(list_now)
@@ -682,14 +673,12 @@ impl TrackedMasternodes {
         records
     }
 
-    /// Refresh everything the wallet layer can learn about a tracked
-    /// masternode: its DML entry (local), its owner / operator identities
-    /// on Platform (owner + payout key hashes, claimable balance), and —
-    /// once — its ProRegTx via DAPI Core (registration height, collateral,
-    /// original keys). Partial results are kept and persisted before an
-    /// error is returned, so a flaky step never discards what an earlier
-    /// step learned; `refreshed_at` advances only on a fully successful
-    /// pass.
+    /// Refresh everything the wallet layer can learn about a tracked masternode: its DML entry
+    /// (local), its owner / operator identities on Platform (owner + payout key hashes, claimable
+    /// balance), and — once — its ProRegTx via DAPI Core (registration height, collateral, original
+    /// keys). Partial results are kept and persisted before an error is returned, so a flaky step
+    /// never discards what an earlier step learned; `refreshed_at` advances only on a fully
+    /// successful pass.
     pub async fn refresh(&self, pro_tx_hash: &[u8; 32]) -> WalletResult<MasternodeRecord> {
         let (tracked, outcome) = refresh_row_and_persist(
             self.registry.as_ref(),
@@ -818,13 +807,11 @@ impl TrackedMasternodes {
         )
     }
 
-    /// Withdraw from a TRACKED masternode's owner identity with a
-    /// host-supplied key: the owner key (`role == Owner`; pays the
-    /// registered payout address, no destination allowed) or the
-    /// payout-address key (`role == OwnerPayout`; destination optional,
-    /// defaults to the payout address itself). The key is used for this
-    /// call only — nothing is retained. Returns the identity's new
-    /// balance in credits.
+    /// Withdraw from a TRACKED masternode's owner identity with a host-supplied key: the owner key
+    /// (`role == Owner`; pays the registered payout address, no destination allowed) or the
+    /// payout-address key (`role == OwnerPayout`; destination optional, defaults to the payout
+    /// address itself). The key is used for this call only — nothing is retained. Returns the
+    /// identity's new balance in credits.
     pub async fn withdraw(
         &self,
         pro_tx_hash: &[u8; 32],

@@ -52,22 +52,19 @@ impl IdentityWallet {
     ///
     /// # The IS→CL fallback path
     ///
-    /// The Core-side timeout fallback is the architectural fix this
-    /// iter introduces. Before, `create_funded_asset_lock_proof`'s
-    /// 300s IS-lock timeout was terminal: a chain-locked but
-    /// IS-unlocked asset-lock would leave the funded DASH stranded.
-    /// The fix uses the **same** asset-lock signer for the CL retry —
-    /// no priv-key materialisation Rust-side — so the "no private keys
-    /// outside Swift, even briefly between operations" architectural
-    /// invariant is preserved.
+    /// The Core-side timeout fallback is the architectural fix this iter introduces. Before,
+    /// `create_funded_asset_lock_proof`'s 300s IS-lock timeout was terminal: a chain-locked but
+    /// IS-unlocked asset-lock would leave the funded DASH stranded. The fix uses the **same**
+    /// asset-lock signer for the CL retry — no priv-key materialisation Rust-side — so the "no
+    /// private keys outside Swift, even briefly between operations" architectural invariant is
+    /// preserved.
     ///
     /// # Idempotency note
     ///
-    /// The IS→CL retry waits for the ChainLock without a bound (a
-    /// broadcast lock is pending, never failed). If the CL retry itself
-    /// fails, the asset-lock stays tracked (cleanup only runs on Platform
-    /// success), carrying the ChainLock proof, so subsequent registration
-    /// attempts can resume via `FromExistingAssetLock`.
+    /// The IS→CL retry waits for the ChainLock without a bound (a broadcast lock is pending, never
+    /// failed). If the CL retry itself fails, the asset-lock stays tracked (cleanup only runs on
+    /// Platform success), carrying the ChainLock proof, so subsequent registration attempts can
+    /// resume via `FromExistingAssetLock`.
     pub async fn register_identity_with_funding<S, AS>(
         &self,
         funding: AssetLockFunding,

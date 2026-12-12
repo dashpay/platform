@@ -32,38 +32,33 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Load the full [`ClientStartState`] from the configured persister
     /// and rehydrate the manager's `wallet_manager` and `wallets` maps.
     ///
-    /// For each persisted wallet this builds a `PlatformWalletInfo` from
-    /// the snapshot (core wallet info, identity manager, tracked asset
-    /// locks) and inserts the `(Wallet, PlatformWalletInfo)` pair into
-    /// the inner [`WalletManager`]. A matching [`PlatformWallet`] handle
-    /// is then constructed and registered in `self.wallets`.
+    /// For each persisted wallet this builds a `PlatformWalletInfo` from the snapshot (core wallet
+    /// info, identity manager, tracked asset locks) and inserts the `(Wallet, PlatformWalletInfo)`
+    /// pair into the inner [`WalletManager`]. A matching [`PlatformWallet`] handle is then
+    /// constructed and registered in `self.wallets`.
     ///
-    /// If the snapshot includes platform-address provider state, each
-    /// per-wallet slice is handed to
+    /// If the snapshot includes platform-address provider state, each per-wallet slice is handed to
     /// [`PlatformAddressWallet::initialize_from_persisted`](crate::wallet::platform_addresses::PlatformAddressWallet::initialize_from_persisted);
     /// wallets missing from that slice get a fresh
     /// [`PlatformAddressWallet::initialize`](crate::wallet::platform_addresses::PlatformAddressWallet::initialize).
     ///
     /// # Errors
     ///
-    /// Returns [`PersisterLoad`](PlatformWalletError::PersisterLoad) when the
-    /// persister cannot produce the snapshot, and
-    /// [`PersisterRestore`](PlatformWalletError::PersisterRestore) when a
-    /// wallet in the snapshot cannot have its platform-address state rebuilt.
-    /// A persisted wallet whose id disagrees with its own key material, or one
-    /// the inner [`WalletManager`] refuses, is neither a read nor a restore
-    /// failure and stays
+    /// Returns [`PersisterLoad`](PlatformWalletError::PersisterLoad) when the persister cannot
+    /// produce the snapshot, and [`PersisterRestore`](PlatformWalletError::PersisterRestore) when a
+    /// wallet in the snapshot cannot have its platform-address state rebuilt. A persisted wallet
+    /// whose id disagrees with its own key material, or one the inner [`WalletManager`] refuses, is
+    /// neither a read nor a restore failure and stays
     /// [`WalletCreation`](PlatformWalletError::WalletCreation).
     ///
     /// Persister errors surface after one attempt so the caller controls retry
     /// policy. The synchronous read runs on the blocking pool.
     ///
-    /// Any `Err` rolls back partial inserts and leaves the manager usable: fix
-    /// the store and call again, or reconstruct. Reconstructing over the same
-    /// path needs every strong persister reference released first. Dropping
-    /// the manager releases its own references; wallet handles, workers and
-    /// in-flight operations can retain others. [`shutdown`](Self::shutdown)
-    /// takes `&self`, so it cannot release the manager's own `Arc<P>`.
+    /// Any `Err` rolls back partial inserts and leaves the manager usable: fix the store and call
+    /// again, or reconstruct. Reconstructing over the same path needs every strong persister
+    /// reference released first. Dropping the manager releases its own references; wallet handles,
+    /// workers and in-flight operations can retain others. [`shutdown`](Self::shutdown) takes
+    /// `&self`, so it cannot release the manager's own `Arc<P>`.
     ///
     /// [`WalletManager`]: key_wallet_manager::WalletManager
     pub async fn load_from_persistor(&self) -> Result<(), PlatformWalletError> {
@@ -641,10 +636,9 @@ pub(super) enum ResendOutcome {
     /// The wallet this transaction belongs to is no longer the live
     /// registration, so nothing was sent and the rest of the batch is moot.
     Abandoned,
-    /// The broadcaster proved no bytes reached the network — peers went away
-    /// between the readiness gate and the send. Nothing is tracking this
-    /// transaction, so the rest of the batch must not proceed: anything
-    /// spending its change would be built on an output the network has never
+    /// The broadcaster proved no bytes reached the network — peers went away between the readiness
+    /// gate and the send. Nothing is tracking this transaction, so the rest of the batch must not
+    /// proceed: anything spending its change would be built on an output the network has never
     /// seen.
     NotSent,
 }

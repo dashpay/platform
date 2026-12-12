@@ -98,9 +98,8 @@ impl IdentityManager {
         }
     }
 
-    /// Snapshot every managed identity (both buckets) into an owned
-    /// `Vec<&Identity>`. Used by callers that want a flat list without
-    /// caring about which bucket each identity lives in.
+    /// Snapshot every managed identity (both buckets) into an owned `Vec<&Identity>`. Used by
+    /// callers that want a flat list without caring about which bucket each identity lives in.
     pub fn all_identities(&self) -> Vec<&Identity> {
         let mut out: Vec<&Identity> = self
             .out_of_wallet_identities
@@ -163,9 +162,8 @@ impl IdentityManager {
                 .sum::<usize>()
     }
 
-    /// Snapshot of every managed identity's `Identifier` across both
-    /// buckets. Order is unspecified — callers that need a stable
-    /// order should sort the returned `Vec`.
+    /// Snapshot of every managed identity's `Identifier` across both buckets. Order is unspecified
+    /// — callers that need a stable order should sort the returned `Vec`.
     pub fn identity_ids(&self) -> Vec<Identifier> {
         let mut out: Vec<Identifier> = Vec::with_capacity(self.identity_count());
         out.extend(self.out_of_wallet_identities.keys().copied());
@@ -209,11 +207,9 @@ impl IdentityManager {
     /// Record the verdict of a gap-limit scan for `wallet_id`, folded over
     /// whatever verdict is already on record, and return what was stored.
     ///
-    /// Folding rather than replacing is what stops a scan from clearing a gap
-    /// it never probed — see
+    /// Folding rather than replacing is what stops a scan from clearing a gap it never probed — see
     /// [`IdentityScanStateEntry::superseding`](crate::changeset::IdentityScanStateEntry::superseding).
-    /// It happens here, on the one path every writer takes, rather than in
-    /// each of them.
+    /// It happens here, on the one path every writer takes, rather than in each of them.
     pub fn record_identity_scan(
         &mut self,
         wallet_id: WalletId,

@@ -209,7 +209,7 @@ async fn should_leave_a_contacts_watch_only_account_out_of_the_account_balances(
     let external = rows
         .iter()
         .find(|row| row.account_type == external_type)
-        .expect("the external account keeps its row");
+        .unwrap();
     assert_eq!(external.balance.total(), 0);
     assert!(external.keys_total > 0);
 
