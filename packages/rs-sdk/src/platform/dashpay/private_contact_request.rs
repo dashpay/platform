@@ -872,14 +872,29 @@ fn stale_identity(expected_height: u64, received_height: u64) -> Error {
     })
 }
 
+/// The identity `identity_id` as the network proves it, with the height of the block its proof
+/// is of: one fetch, which a node may serve from the block before the latest, within the SDK's
+/// height tolerance.
+pub(crate) async fn fetch_proved_identity(
+    sdk: &Sdk,
+    identity_id: Identifier,
+) -> Result<ProvedIdentity, Error> {
+    let (identity, metadata) = Identity::fetch_with_metadata(sdk, identity_id, None).await?;
+    Ok(ProvedIdentity {
+        identity,
+        proved_at_height: metadata.height,
+    })
+}
+
 /// How many identities [`Sdk::fetch_private_contact_request_identities`] fetches at once.
 const PRIVATE_CONTACT_REQUEST_IDENTITY_FETCHES: usize = 4;
 
 /// [`Sdk::fetch_private_contact_request_identities`] with `fetch` proving one identity: each
 /// identity `needed` lists is fetched, a few at a time, until proved at or after its height,
 /// twice at most. A stale second proof fails the whole fetch with the retryable
-/// `Error::StaleNode(StaleNodeError::Height)`, and a failed fetch with its own error.
-async fn fetch_proved_identities<F, Fut>(
+/// `Error::StaleNode(StaleNodeError::Height)`, and a failed fetch with its own error. The key
+/// exchange reader proves its parties the same way (`Sdk::fetch_key_exchange_identities`).
+pub(crate) async fn fetch_proved_identities<F, Fut>(
     needed: &BTreeMap<Identifier, u64>,
     fetch: F,
 ) -> Result<BTreeMap<Identifier, ProvedIdentity>, Error>
@@ -1403,13 +1418,8 @@ impl Sdk {
         &self,
         needed: &BTreeMap<Identifier, u64>,
     ) -> Result<BTreeMap<Identifier, ProvedIdentity>, Error> {
-        fetch_proved_identities(needed, |identity_id| async move {
-            let (identity, metadata) =
-                Identity::fetch_with_metadata(self, identity_id, None).await?;
-            Ok(ProvedIdentity {
-                identity,
-                proved_at_height: metadata.height,
-            })
+        fetch_proved_identities(needed, |identity_id| {
+            fetch_proved_identity(self, identity_id)
         })
         .await
     }
