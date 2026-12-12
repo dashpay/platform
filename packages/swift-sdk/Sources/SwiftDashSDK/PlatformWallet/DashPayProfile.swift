@@ -28,7 +28,9 @@ public struct DashPayProfile: Sendable, Equatable {
     public let avatarFingerprint: Data?
     /// Core address storage encoding: type byte followed by HASH160 (21 bytes).
     public let corePaymentAddress: Data?
-    /// Platform address storage encoding: type byte followed by HASH160 (21 bytes).
+    /// Platform address storage encoding: type byte followed by the hash,
+    /// 21 bytes for a P2PKH or P2SH address and 33 for a post-quantum one.
+    /// A profile that publishes both carries the post-quantum one here.
     public let platformPaymentAddress: Data?
     /// Complete raw Orchard address: diversifier (11 bytes) and public key (32 bytes).
     public let shieldedAddress: Data?
@@ -68,7 +70,9 @@ public struct DashPayProfile: Sendable, Equatable {
             ? Data(fromTuple8: ffi.avatar_fingerprint)
             : nil
         self.corePaymentAddress = ffi.core_payment_address_is_some ? Swift.withUnsafeBytes(of: ffi.core_payment_address) { Data($0) } : nil
-        self.platformPaymentAddress = ffi.platform_payment_address_is_some ? Swift.withUnsafeBytes(of: ffi.platform_payment_address) { Data($0) } : nil
+        self.platformPaymentAddress = ffi.platform_payment_address_is_some
+            ? platformPaymentAddressData(ffi.platform_payment_address, len: ffi.platform_payment_address_len)
+            : nil
         self.shieldedAddress = ffi.shielded_address_is_some ? Swift.withUnsafeBytes(of: ffi.shielded_address) { Data($0) } : nil
     }
 }
@@ -106,6 +110,31 @@ public struct DashPayProfileUpdate: Sendable {
         self.corePaymentAddress = corePaymentAddress
         self.platformPaymentAddress = platformPaymentAddress
         self.shieldedAddress = shieldedAddress
+    }
+}
+
+// MARK: - Platform address buffers
+
+/// The Platform address a profile publishes, read from the fixed buffer an
+/// FFI struct carries it in: its first `len` bytes. The buffer is as wide as
+/// the widest address, so a shorter one leaves zero padding that is not part
+/// of it. A length past the buffer reads the whole buffer, as the Rust side
+/// does; whether the bytes are an address is `platform-wallet`'s to decide.
+func platformPaymentAddressData<Buffer>(_ buffer: Buffer, len: UInt8) -> Data {
+    Swift.withUnsafeBytes(of: buffer) { Data($0.prefix(Int(len))) }
+}
+
+/// Copy a stored Platform address into the fixed buffer an FFI struct carries
+/// it in, returning how many bytes it took. Returns `nil`, leaving the buffer
+/// untouched, when there are no bytes or more than the buffer holds: the row
+/// then carries no address rather than a cut one.
+func copyPlatformPaymentAddress<Buffer>(_ address: Data, into buffer: inout Buffer) -> UInt8? {
+    withUnsafeMutableBytes(of: &buffer) { raw -> UInt8? in
+        guard !address.isEmpty, address.count <= raw.count, address.count <= Int(UInt8.max) else {
+            return nil
+        }
+        address.copyBytes(to: raw.bindMemory(to: UInt8.self), count: address.count)
+        return UInt8(address.count)
     }
 }
 

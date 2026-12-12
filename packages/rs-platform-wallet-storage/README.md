@@ -274,7 +274,7 @@ The wallet then refuses to trust a record such a commit may have taken.
 
 | Slot | Reader | Status |
 |---|---|---|
-| `platform_addresses` | `schema::platform_addrs::load_all` (a fixed set of grouped scans over `platform_address_sync`, `platform_addresses`, and `account_registrations`, driven by the `wallets::list_ids` wallet universe) | populated |
+| `platform_addresses` | `schema::platform_addrs::load_entry`, read per wallet in the same read transaction as that wallet's `wallets` entry, so both slots come from one snapshot | populated |
 | `wallets`            | per-wallet `schema::<area>` readers (see below) | populated |
 
 Each `ClientStartState::wallets` entry is a **keyless** `ClientWalletStartState`

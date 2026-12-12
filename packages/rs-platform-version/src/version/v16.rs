@@ -1,6 +1,7 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
 use crate::version::dpp_versions::dpp_method_versions::v5::DPP_METHOD_VERSIONS_V5;
 use crate::version::dpp_versions::dpp_state_transition_method_versions::v4::STATE_TRANSITION_METHOD_VERSIONS_V4;
+use crate::version::dpp_versions::dpp_state_transition_serialization_versions::v5::STATE_TRANSITION_SERIALIZATION_VERSIONS_V5;
 use crate::version::dpp_versions::dpp_state_transition_versions::v6::STATE_TRANSITION_VERSIONS_V6;
 use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
@@ -279,7 +280,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      is held to the 65,000 bytes of `max_serialized_size`, refused with
 ///      `DataContractMaxSerializedSizeExceededError` (10285) where the transition's size
 ///      refused it before. A private document create appends 13 entries of 4,096 bytes where
-///      2 fit, its 16 only when they are smaller.
+///      2 fit, its 16 only when they are smaller; from this version an entry may take 16,384
+///      bytes (note 24), and three of those fit.
 ///      A document, a token price schedule and the other containers a transition carries
 ///      whole have no count of their own and grow with the transition.
 ///    - There is no per-byte fee for a transition itself: what is stored is paid per byte
@@ -709,13 +711,122 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       them. The contract has no data trigger, as from protocol version 15.
 ///     - No fee number changes. The rule reads the stored profile a replace has fetched
 ///       already, so it adds no state read.
+///
+/// 23. **ML_KEM_768_ECDH_P384 identity keys**: the composite of an ML-KEM-768 key and a P-384
+///     key exchange, the key encapsulation mechanism `id-MLKEM768-ECDH-P384-SHA3-256` of the
+///     IETF Composite ML-KEM specification (draft-ietf-lamps-pq-composite-kem), exists from
+///     this version (`ML_KEM_768_ECDH_P384_KEY_INITIAL_PROTOCOL_VERSION`). The secret it shares
+///     stays hidden while either scheme holds. Like note 4 it names no table of its own: the
+///     key type is refused while a transition is decoded before this version. It is held to
+///     the rules of an ML-KEM key (note 5).
+///     - `KeyType::ML_KEM_768_ECDH_P384` is 13, which is also the branch of the hardened tree
+///       a wallet derives the key under. Its data is 1,233 bytes: the 1,184 byte ML-KEM-768
+///       encapsulation key, then the 49 byte compressed P-384 point. The specification writes
+///       the point uncompressed; the encoding differs only there, as that of an
+///       ML_DSA_65_ECDSA_P384 key does (note 16), and the shared secret is the specified one.
+///       It is one key type and not an ML_KEM_768 key beside an ECDSA_P384 key: the
+///       specification forbids using either half by itself or in another key.
+///     - A transition registering one (`IdentityCreate`, `IdentityUpdate`,
+///       `IdentityCreateFromAddresses`, `IdentityCreateFromShieldedPool`) is not active before
+///       this version and is refused unpaid there (`StateTransitionNotActiveError`, 10603).
+///     - Key structure validation 1 refuses a key of the type registered for a purpose other
+///       than ENCRYPTION or DECRYPTION (`IdentityPublicKeyTypeNotAllowedForPurposeError`,
+///       10540), and key data that is not an encapsulation key: another size, a first half
+///       that fails the encapsulation key check of FIPS 203 section 7.2, or a second half that
+///       is no compressed point of the curve, checked in that order
+///       (`InvalidIdentityPublicKeyDataError`, 10511). Key structure validation 2 (note 15)
+///       allows it: it is a post-quantum key.
+///     - The key signs nothing. It carries no proof of possession: a signature beside one is
+///       refused (`SignatureShouldNotBePresentError`, 20008). A transition that names one as
+///       its signing key is refused unpaid (`InvalidIdentityPublicKeyTypeError`, 20001).
+///     - Without a proof of possession the type is not unique, as an ML-KEM key type is not:
+///       any number of identities may register the same key, which is found by its hash among
+///       the non-unique key hashes. An update adding a key the identity already holds is
+///       refused with a fee by identity update state validation 2
+///       (`DuplicatedIdentityPublicKeyStateError`, 40206).
+///     - `KeyType::signature_verify_cost` is 0: there is no signature to check. Adding a key
+///       is charged for the bytes it stores and for the hash it is found by, which the node
+///       computes from the key's 1,233 bytes (`insert_reference_to_non_unique_key` 1):
+///       106,000 credits at the hashing rates of the fee schedule, 6,000 and 5,000 for each
+///       of 20 blocks of 64 bytes. No fee number is added or changed. Checking the key data
+///       takes about 18 microseconds, 16 of them for the point, where an ECDSA_P384 signature
+///       check priced at 400,000 credits takes about 350 on the same machine; it is not
+///       charged by itself, as the check of an ML-KEM key and the point check of an
+///       ECDSA_P384 key are not.
+///     - No limit changes. A key fits the 4,096 bytes one stored key may take, and a
+///       transition adding the six keys `max_public_keys_in_creation` allows carries 7,398
+///       bytes of key data.
+///     - The key type has its own emergency switch, `KeyTypeMlKem768EcdhP384`, id 17 (note
+///       2), which refuses adding a key of the type; the switches of ML_KEM_768 and
+///       ECDSA_P384 do not reach it. Keys already registered stay readable, and encrypting to
+///       one happens in clients, outside consensus.
+///     - It is not a key type of platform addresses (note 12): it signs nothing.
+///
+/// 24. **Private document entries of up to 16,384 bytes**: a private document type may declare
+///     entries of up to 16,384 bytes (`max_private_document_entry_size`, `SYSTEM_LIMITS_V6`),
+///     four times the 4,096 of protocol version 15, so that one entry can hold an
+///     ML_KEM_768_ECDH_P384 ciphertext (1,137 bytes, note 23) and a post-quantum signature (an
+///     ML_DSA_65 signature is 3,309 bytes) beside its payload and its envelope.
+///     - Registration refuses a type declaring a larger `entrySize` as it refused one above
+///       4,096 (`InvalidContractStructure`), and the basic structure of a
+///       `PrivateDocumentCreateFromShieldedPool` refuses a larger entry
+///       (`InvalidPrivateDocumentEntrySizeError`, 10427). Protocol version 15 keeps 4,096.
+///     - A type keeps the `entrySize` it was registered with: an update cannot change it.
+///     - A store of 16,384-byte entries keeps 32 of them to a chunk (chunk power 5), within the
+///       store limits protocol version 15 set. Drive stores each entry after a 16-byte header,
+///       and GroveDB takes a stored entry of up to 65,535 bytes.
+///     - No fee number changes. Each entry pays its bytes at the storage rate and the flat
+///       entry fee of `fee_version.private_document`, and the fixed fee of a create covers
+///       what its operations meter at every entry size up to 16,384.
+///     - A transition of 65,535 bytes (note 9) carries three entries of 16,384 bytes.
+///
+/// 27. **Private document types in buckets**: a private document type may spread its entries
+///     over up to 256 stores, its buckets (`private: { "entrySize": n, "buckets": b }`,
+///     `max_private_document_buckets`, `SYSTEM_LIMITS_V6`), so that a reader downloads only the
+///     buckets it needs. Which bucket an entry is for is the clients' convention: the chain
+///     never reads an entry. (Numbered 27 for now: 25 and 26 are those of the key exchange
+///     contract and DashPay's contact request, in flight.)
+///     - `buckets` is an optional keyword of the typed definition of `private`, available from
+///       this version, the first that carries definitions; a type that leaves it out has one
+///       bucket, bucket 0. Registration refuses 0 and more than 256 (`InvalidContractStructure`)
+///       and protocol version 15's schemas keep refusing the key. The private types of one
+///       contract hold at most 1024 stores together
+///       (`max_private_document_stores_per_contract`): about 30 bytes declare a type of 256
+///       buckets, so the size of a contract alone would let it carry over 500,000, each of
+///       which admitting the contract builds to estimate its fee. Both limits are checked after
+///       the parse in check tx too (`DataContract::ensure_private_document_limits`), where the
+///       parse does not validate, with the error a block gives. A type keeps its buckets: an
+///       update cannot change `private`. The compiled form of a type of one bucket is the bytes
+///       it was before (`StoredDocumentStorage::Private`); one of more is
+///       `StoredDocumentStorage::PrivateInBuckets`, the variant appended for it.
+///     - Drive creates one store for each bucket, at the one-byte key of its number under the
+///       type: bucket 0 at `[0]`, where a type without buckets has its one store, which is
+///       unchanged (`insert_empty_private_document_store_operations` 0, edited in place: a type
+///       of one bucket gets the one store it got before).
+///     - `PrivateDocumentCreateFromShieldedPool` version 1 names the bucket its entries go to
+///       (`STATE_TRANSITION_SERIALIZATION_VERSIONS_V5`, which keeps version 0 the default). Its
+///       sighash binds the bucket: `29 || 1 || SHA-256(contract || type name || bucket ||
+///       entries)`, 34 bytes, so it never equals the 33-byte data of a version 0
+///       (`private_document_create_in_bucket_extra_sighash_data`). Version 1 is not active
+///       before this version and is refused there without a fee
+///       (`PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION`). Version 0 appends to bucket 0.
+///     - The transform refuses a bucket the type does not have without a fee
+///       (`PrivateDocumentBucketNotFoundError`, 40155), as it refuses every other mismatch of
+///       the target. A version 0 transition can never fail that check, so it is judged as
+///       before (`transform_into_action` 0 of the private create, edited in place).
+///     - `getPrivateDocumentEntries` accepts request V1, which names the bucket a page reads
+///       (`DRIVE_ABCI_QUERY_VERSIONS_V4`); request V0 reads bucket 0. A bucket the type does
+///       not have is refused as an invalid argument. A proof of a page binds the bucket's store
+///       element, so one bucket's proof does not verify as another's.
+///     - No fee number changes: the fee of a create is the same in every bucket, and it covers
+///       what an append to the deepest of 256 buckets meters.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
-        query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21)
+        query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
@@ -725,9 +836,10 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
+        state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // changed: a private document create of version 1 names a bucket (note 27)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores (note 27)
     ..PLATFORM_V15
 };

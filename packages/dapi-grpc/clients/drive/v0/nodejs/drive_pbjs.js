@@ -142405,6 +142405,7 @@ $root.org = (function() {
                          * @memberof org.dash.platform.dapi.v0
                          * @interface IGetPrivateDocumentEntriesRequest
                          * @property {org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.IGetPrivateDocumentEntriesRequestV0|null} [v0] GetPrivateDocumentEntriesRequest v0
+                         * @property {org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.IGetPrivateDocumentEntriesRequestV1|null} [v1] GetPrivateDocumentEntriesRequest v1
                          */
 
                         /**
@@ -142430,17 +142431,25 @@ $root.org = (function() {
                          */
                         GetPrivateDocumentEntriesRequest.prototype.v0 = null;
 
+                        /**
+                         * GetPrivateDocumentEntriesRequest v1.
+                         * @member {org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.IGetPrivateDocumentEntriesRequestV1|null|undefined} v1
+                         * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest
+                         * @instance
+                         */
+                        GetPrivateDocumentEntriesRequest.prototype.v1 = null;
+
                         // OneOf field names bound to virtual getters and setters
                         var $oneOfFields;
 
                         /**
                          * GetPrivateDocumentEntriesRequest version.
-                         * @member {"v0"|undefined} version
+                         * @member {"v0"|"v1"|undefined} version
                          * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest
                          * @instance
                          */
                         Object.defineProperty(GetPrivateDocumentEntriesRequest.prototype, "version", {
-                            get: $util.oneOfGetter($oneOfFields = ["v0"]),
+                            get: $util.oneOfGetter($oneOfFields = ["v0", "v1"]),
                             set: $util.oneOfSetter($oneOfFields)
                         });
 
@@ -142470,6 +142479,8 @@ $root.org = (function() {
                                 writer = $Writer.create();
                             if (message.v0 != null && Object.hasOwnProperty.call(message, "v0"))
                                 $root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV0.encode(message.v0, writer.uint32(/* id 1, wireType 2 =*/10).fork()).ldelim();
+                            if (message.v1 != null && Object.hasOwnProperty.call(message, "v1"))
+                                $root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1.encode(message.v1, writer.uint32(/* id 2, wireType 2 =*/18).fork()).ldelim();
                             return writer;
                         };
 
@@ -142506,6 +142517,9 @@ $root.org = (function() {
                                 switch (tag >>> 3) {
                                 case 1:
                                     message.v0 = $root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV0.decode(reader, reader.uint32());
+                                    break;
+                                case 2:
+                                    message.v1 = $root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1.decode(reader, reader.uint32());
                                     break;
                                 default:
                                     reader.skipType(tag & 7);
@@ -142551,6 +142565,16 @@ $root.org = (function() {
                                         return "v0." + error;
                                 }
                             }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                if (properties.version === 1)
+                                    return "version: multiple values";
+                                properties.version = 1;
+                                {
+                                    var error = $root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1.verify(message.v1);
+                                    if (error)
+                                        return "v1." + error;
+                                }
+                            }
                             return null;
                         };
 
@@ -142570,6 +142594,11 @@ $root.org = (function() {
                                 if (typeof object.v0 !== "object")
                                     throw TypeError(".org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.v0: object expected");
                                 message.v0 = $root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV0.fromObject(object.v0);
+                            }
+                            if (object.v1 != null) {
+                                if (typeof object.v1 !== "object")
+                                    throw TypeError(".org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.v1: object expected");
+                                message.v1 = $root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1.fromObject(object.v1);
                             }
                             return message;
                         };
@@ -142591,6 +142620,11 @@ $root.org = (function() {
                                 object.v0 = $root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV0.toObject(message.v0, options);
                                 if (options.oneofs)
                                     object.version = "v0";
+                            }
+                            if (message.v1 != null && message.hasOwnProperty("v1")) {
+                                object.v1 = $root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1.toObject(message.v1, options);
+                                if (options.oneofs)
+                                    object.version = "v1";
                             }
                             return object;
                         };
@@ -142881,6 +142915,305 @@ $root.org = (function() {
                             };
 
                             return GetPrivateDocumentEntriesRequestV0;
+                        })();
+
+                        GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1 = (function() {
+
+                            /**
+                             * Properties of a GetPrivateDocumentEntriesRequestV1.
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest
+                             * @interface IGetPrivateDocumentEntriesRequestV1
+                             * @property {Uint8Array|null} [dataContractId] GetPrivateDocumentEntriesRequestV1 dataContractId
+                             * @property {string|null} [documentTypeName] GetPrivateDocumentEntriesRequestV1 documentTypeName
+                             * @property {number|null} [bucket] GetPrivateDocumentEntriesRequestV1 bucket
+                             * @property {number|Long|null} [startPosition] GetPrivateDocumentEntriesRequestV1 startPosition
+                             * @property {boolean|null} [prove] GetPrivateDocumentEntriesRequestV1 prove
+                             */
+
+                            /**
+                             * Constructs a new GetPrivateDocumentEntriesRequestV1.
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest
+                             * @classdesc Represents a GetPrivateDocumentEntriesRequestV1.
+                             * @implements IGetPrivateDocumentEntriesRequestV1
+                             * @constructor
+                             * @param {org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.IGetPrivateDocumentEntriesRequestV1=} [properties] Properties to set
+                             */
+                            function GetPrivateDocumentEntriesRequestV1(properties) {
+                                if (properties)
+                                    for (var keys = Object.keys(properties), i = 0; i < keys.length; ++i)
+                                        if (properties[keys[i]] != null)
+                                            this[keys[i]] = properties[keys[i]];
+                            }
+
+                            /**
+                             * GetPrivateDocumentEntriesRequestV1 dataContractId.
+                             * @member {Uint8Array} dataContractId
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @instance
+                             */
+                            GetPrivateDocumentEntriesRequestV1.prototype.dataContractId = $util.newBuffer([]);
+
+                            /**
+                             * GetPrivateDocumentEntriesRequestV1 documentTypeName.
+                             * @member {string} documentTypeName
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @instance
+                             */
+                            GetPrivateDocumentEntriesRequestV1.prototype.documentTypeName = "";
+
+                            /**
+                             * GetPrivateDocumentEntriesRequestV1 bucket.
+                             * @member {number} bucket
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @instance
+                             */
+                            GetPrivateDocumentEntriesRequestV1.prototype.bucket = 0;
+
+                            /**
+                             * GetPrivateDocumentEntriesRequestV1 startPosition.
+                             * @member {number|Long} startPosition
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @instance
+                             */
+                            GetPrivateDocumentEntriesRequestV1.prototype.startPosition = $util.Long ? $util.Long.fromBits(0,0,true) : 0;
+
+                            /**
+                             * GetPrivateDocumentEntriesRequestV1 prove.
+                             * @member {boolean} prove
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @instance
+                             */
+                            GetPrivateDocumentEntriesRequestV1.prototype.prove = false;
+
+                            /**
+                             * Creates a new GetPrivateDocumentEntriesRequestV1 instance using the specified properties.
+                             * @function create
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.IGetPrivateDocumentEntriesRequestV1=} [properties] Properties to set
+                             * @returns {org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1} GetPrivateDocumentEntriesRequestV1 instance
+                             */
+                            GetPrivateDocumentEntriesRequestV1.create = function create(properties) {
+                                return new GetPrivateDocumentEntriesRequestV1(properties);
+                            };
+
+                            /**
+                             * Encodes the specified GetPrivateDocumentEntriesRequestV1 message. Does not implicitly {@link org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1.verify|verify} messages.
+                             * @function encode
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.IGetPrivateDocumentEntriesRequestV1} message GetPrivateDocumentEntriesRequestV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetPrivateDocumentEntriesRequestV1.encode = function encode(message, writer) {
+                                if (!writer)
+                                    writer = $Writer.create();
+                                if (message.dataContractId != null && Object.hasOwnProperty.call(message, "dataContractId"))
+                                    writer.uint32(/* id 1, wireType 2 =*/10).bytes(message.dataContractId);
+                                if (message.documentTypeName != null && Object.hasOwnProperty.call(message, "documentTypeName"))
+                                    writer.uint32(/* id 2, wireType 2 =*/18).string(message.documentTypeName);
+                                if (message.bucket != null && Object.hasOwnProperty.call(message, "bucket"))
+                                    writer.uint32(/* id 3, wireType 0 =*/24).uint32(message.bucket);
+                                if (message.startPosition != null && Object.hasOwnProperty.call(message, "startPosition"))
+                                    writer.uint32(/* id 4, wireType 0 =*/32).uint64(message.startPosition);
+                                if (message.prove != null && Object.hasOwnProperty.call(message, "prove"))
+                                    writer.uint32(/* id 5, wireType 0 =*/40).bool(message.prove);
+                                return writer;
+                            };
+
+                            /**
+                             * Encodes the specified GetPrivateDocumentEntriesRequestV1 message, length delimited. Does not implicitly {@link org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1.verify|verify} messages.
+                             * @function encodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.IGetPrivateDocumentEntriesRequestV1} message GetPrivateDocumentEntriesRequestV1 message or plain object to encode
+                             * @param {$protobuf.Writer} [writer] Writer to encode to
+                             * @returns {$protobuf.Writer} Writer
+                             */
+                            GetPrivateDocumentEntriesRequestV1.encodeDelimited = function encodeDelimited(message, writer) {
+                                return this.encode(message, writer).ldelim();
+                            };
+
+                            /**
+                             * Decodes a GetPrivateDocumentEntriesRequestV1 message from the specified reader or buffer.
+                             * @function decode
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @param {number} [length] Message length if known beforehand
+                             * @returns {org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1} GetPrivateDocumentEntriesRequestV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetPrivateDocumentEntriesRequestV1.decode = function decode(reader, length) {
+                                if (!(reader instanceof $Reader))
+                                    reader = $Reader.create(reader);
+                                var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1();
+                                while (reader.pos < end) {
+                                    var tag = reader.uint32();
+                                    switch (tag >>> 3) {
+                                    case 1:
+                                        message.dataContractId = reader.bytes();
+                                        break;
+                                    case 2:
+                                        message.documentTypeName = reader.string();
+                                        break;
+                                    case 3:
+                                        message.bucket = reader.uint32();
+                                        break;
+                                    case 4:
+                                        message.startPosition = reader.uint64();
+                                        break;
+                                    case 5:
+                                        message.prove = reader.bool();
+                                        break;
+                                    default:
+                                        reader.skipType(tag & 7);
+                                        break;
+                                    }
+                                }
+                                return message;
+                            };
+
+                            /**
+                             * Decodes a GetPrivateDocumentEntriesRequestV1 message from the specified reader or buffer, length delimited.
+                             * @function decodeDelimited
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @static
+                             * @param {$protobuf.Reader|Uint8Array} reader Reader or buffer to decode from
+                             * @returns {org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1} GetPrivateDocumentEntriesRequestV1
+                             * @throws {Error} If the payload is not a reader or valid buffer
+                             * @throws {$protobuf.util.ProtocolError} If required fields are missing
+                             */
+                            GetPrivateDocumentEntriesRequestV1.decodeDelimited = function decodeDelimited(reader) {
+                                if (!(reader instanceof $Reader))
+                                    reader = new $Reader(reader);
+                                return this.decode(reader, reader.uint32());
+                            };
+
+                            /**
+                             * Verifies a GetPrivateDocumentEntriesRequestV1 message.
+                             * @function verify
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @static
+                             * @param {Object.<string,*>} message Plain object to verify
+                             * @returns {string|null} `null` if valid, otherwise the reason why it is not
+                             */
+                            GetPrivateDocumentEntriesRequestV1.verify = function verify(message) {
+                                if (typeof message !== "object" || message === null)
+                                    return "object expected";
+                                if (message.dataContractId != null && message.hasOwnProperty("dataContractId"))
+                                    if (!(message.dataContractId && typeof message.dataContractId.length === "number" || $util.isString(message.dataContractId)))
+                                        return "dataContractId: buffer expected";
+                                if (message.documentTypeName != null && message.hasOwnProperty("documentTypeName"))
+                                    if (!$util.isString(message.documentTypeName))
+                                        return "documentTypeName: string expected";
+                                if (message.bucket != null && message.hasOwnProperty("bucket"))
+                                    if (!$util.isInteger(message.bucket))
+                                        return "bucket: integer expected";
+                                if (message.startPosition != null && message.hasOwnProperty("startPosition"))
+                                    if (!$util.isInteger(message.startPosition) && !(message.startPosition && $util.isInteger(message.startPosition.low) && $util.isInteger(message.startPosition.high)))
+                                        return "startPosition: integer|Long expected";
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    if (typeof message.prove !== "boolean")
+                                        return "prove: boolean expected";
+                                return null;
+                            };
+
+                            /**
+                             * Creates a GetPrivateDocumentEntriesRequestV1 message from a plain object. Also converts values to their respective internal types.
+                             * @function fromObject
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @static
+                             * @param {Object.<string,*>} object Plain object
+                             * @returns {org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1} GetPrivateDocumentEntriesRequestV1
+                             */
+                            GetPrivateDocumentEntriesRequestV1.fromObject = function fromObject(object) {
+                                if (object instanceof $root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1)
+                                    return object;
+                                var message = new $root.org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1();
+                                if (object.dataContractId != null)
+                                    if (typeof object.dataContractId === "string")
+                                        $util.base64.decode(object.dataContractId, message.dataContractId = $util.newBuffer($util.base64.length(object.dataContractId)), 0);
+                                    else if (object.dataContractId.length >= 0)
+                                        message.dataContractId = object.dataContractId;
+                                if (object.documentTypeName != null)
+                                    message.documentTypeName = String(object.documentTypeName);
+                                if (object.bucket != null)
+                                    message.bucket = object.bucket >>> 0;
+                                if (object.startPosition != null)
+                                    if ($util.Long)
+                                        (message.startPosition = $util.Long.fromValue(object.startPosition)).unsigned = true;
+                                    else if (typeof object.startPosition === "string")
+                                        message.startPosition = parseInt(object.startPosition, 10);
+                                    else if (typeof object.startPosition === "number")
+                                        message.startPosition = object.startPosition;
+                                    else if (typeof object.startPosition === "object")
+                                        message.startPosition = new $util.LongBits(object.startPosition.low >>> 0, object.startPosition.high >>> 0).toNumber(true);
+                                if (object.prove != null)
+                                    message.prove = Boolean(object.prove);
+                                return message;
+                            };
+
+                            /**
+                             * Creates a plain object from a GetPrivateDocumentEntriesRequestV1 message. Also converts values to other types if specified.
+                             * @function toObject
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @static
+                             * @param {org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1} message GetPrivateDocumentEntriesRequestV1
+                             * @param {$protobuf.IConversionOptions} [options] Conversion options
+                             * @returns {Object.<string,*>} Plain object
+                             */
+                            GetPrivateDocumentEntriesRequestV1.toObject = function toObject(message, options) {
+                                if (!options)
+                                    options = {};
+                                var object = {};
+                                if (options.defaults) {
+                                    if (options.bytes === String)
+                                        object.dataContractId = "";
+                                    else {
+                                        object.dataContractId = [];
+                                        if (options.bytes !== Array)
+                                            object.dataContractId = $util.newBuffer(object.dataContractId);
+                                    }
+                                    object.documentTypeName = "";
+                                    object.bucket = 0;
+                                    if ($util.Long) {
+                                        var long = new $util.Long(0, 0, true);
+                                        object.startPosition = options.longs === String ? long.toString() : options.longs === Number ? long.toNumber() : long;
+                                    } else
+                                        object.startPosition = options.longs === String ? "0" : 0;
+                                    object.prove = false;
+                                }
+                                if (message.dataContractId != null && message.hasOwnProperty("dataContractId"))
+                                    object.dataContractId = options.bytes === String ? $util.base64.encode(message.dataContractId, 0, message.dataContractId.length) : options.bytes === Array ? Array.prototype.slice.call(message.dataContractId) : message.dataContractId;
+                                if (message.documentTypeName != null && message.hasOwnProperty("documentTypeName"))
+                                    object.documentTypeName = message.documentTypeName;
+                                if (message.bucket != null && message.hasOwnProperty("bucket"))
+                                    object.bucket = message.bucket;
+                                if (message.startPosition != null && message.hasOwnProperty("startPosition"))
+                                    if (typeof message.startPosition === "number")
+                                        object.startPosition = options.longs === String ? String(message.startPosition) : message.startPosition;
+                                    else
+                                        object.startPosition = options.longs === String ? $util.Long.prototype.toString.call(message.startPosition) : options.longs === Number ? new $util.LongBits(message.startPosition.low >>> 0, message.startPosition.high >>> 0).toNumber(true) : message.startPosition;
+                                if (message.prove != null && message.hasOwnProperty("prove"))
+                                    object.prove = message.prove;
+                                return object;
+                            };
+
+                            /**
+                             * Converts this GetPrivateDocumentEntriesRequestV1 to JSON.
+                             * @function toJSON
+                             * @memberof org.dash.platform.dapi.v0.GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1
+                             * @instance
+                             * @returns {Object.<string,*>} JSON object
+                             */
+                            GetPrivateDocumentEntriesRequestV1.prototype.toJSON = function toJSON() {
+                                return this.constructor.toObject(this, $protobuf.util.toJSONOptions);
+                            };
+
+                            return GetPrivateDocumentEntriesRequestV1;
                         })();
 
                         return GetPrivateDocumentEntriesRequest;

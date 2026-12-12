@@ -112,6 +112,16 @@ fn transform_into_action_for_check_tx<C: CoreRPCLike>(
     }
 }
 
+/// The block a batch whose signer relies on a gas sponsor would join: the one after the last
+/// committed block, so an age counted in blocks (a `refersTo`'s `minimumAgeBlocks`) is the one
+/// that block sees. The first check and every recheck judge such a batch's state here.
+fn next_block_info(last_block_info: &BlockInfo) -> BlockInfo {
+    BlockInfo {
+        height: last_block_info.height.saturating_add(1),
+        ..*last_block_info
+    }
+}
+
 /// Changes the state transition to the execution event.
 /// As this is for check tx it normally does not need to be versioned.
 /// We keep the version here just in case for a future radical change.
@@ -443,13 +453,9 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 state_transition.validates_full_state_on_check_tx() || relies_on_gas_sponsor_to_pay;
             let action = if validates_state {
                 // A sponsored batch joins the next block, so its state is judged at that
-                // block's height: an age counted in blocks (a `refersTo`'s
-                // `minimumAgeBlocks`) is then the one the block sees
+                // block's height (see `next_block_info`)
                 let last_block_info = platform.state.last_block_info();
-                let next_block_info = BlockInfo {
-                    height: last_block_info.height.saturating_add(1),
-                    ..*last_block_info
-                };
+                let next_block_info = next_block_info(last_block_info);
                 let block_info = if relies_on_gas_sponsor_to_pay {
                     &next_block_info
                 } else {
@@ -698,11 +704,14 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 }
 
                 let action = if relies_on_gas_sponsor_to_pay {
+                    // At the next block's height, as on the first check: judged at the last
+                    // block's, a reveal exactly old enough for the next block would leave the
+                    // mempool although that block accepts it
                     let result = state_transition.validate_state(
                         Some(action),
                         platform,
                         ValidationMode::RecheckTx,
-                        platform.state.last_block_info(),
+                        &next_block_info(platform.state.last_block_info()),
                         &mut state_transition_execution_context,
                         None,
                     )?;

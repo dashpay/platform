@@ -454,6 +454,30 @@ internal object WalletManagerNative {
      */
     external fun coreDefaultFeeForSize(sizeBytes: Long): Long
 
+    /**
+     * `core_wallet_pooled_spendable_balance` — the gross balance a build
+     * funded by [accountType] (0 BIP44, 1 BIP32, 2 CoinJoin, 3 AllSpendable)
+     * could select from. Takes the CORE-wallet handle
+     * (`platformWalletGetCore`).
+     */
+    external fun coreWalletPooledSpendableBalance(
+        coreHandle: Long,
+        accountType: Int,
+        accountIndex: Int,
+    ): Long
+
+    /**
+     * `core_wallet_pooled_max_sendable` — the largest amount a build funded
+     * by [accountType] could pay out, net of fee, at [feeRateSatPerKb]
+     * duffs/kB (0 = the default rate; negative is rejected).
+     */
+    external fun coreWalletPooledMaxSendable(
+        coreHandle: Long,
+        accountType: Int,
+        accountIndex: Int,
+        feeRateSatPerKb: Long,
+    ): Long
+
     /** `core_wallet_tx_builder_set_fee_rate` — fee rate in duffs/kB (> 0). */
     external fun coreTxBuilderSetFeeRate(builder: Long, satPerKb: Long)
 

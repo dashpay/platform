@@ -265,6 +265,7 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
             (7, .ecdsaP384, Data([0x02] + [UInt8](repeating: 0x1B, count: 48))),
             (8, .mlDsa65EcdsaP384, Data(repeating: 0x1C, count: 2001)),
             (9, .mlDsa44, Data(repeating: 0x1D, count: 1312)),
+            (10, .mlKem768EcdhP384, Data(repeating: 0x1E, count: 1233)),
         ]
         let entries = keys.map { key in
             PlatformWalletPersistenceHandler.IdentityKeyEntrySnapshot(
@@ -303,6 +304,7 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
         XCTAssertEqual(path(7), "m/9'/1'/5'/0'/10'/2'/7'")
         XCTAssertEqual(path(8), "m/9'/1'/5'/0'/11'/2'/8'")
         XCTAssertEqual(path(9), "m/9'/1'/5'/0'/12'/2'/9'")
+        XCTAssertEqual(path(10), "m/9'/1'/5'/0'/13'/2'/10'")
         // The BLS row is stored, and stored without a path: unwrap it first so
         // a dropped row cannot pass as a row without a breadcrumb.
         let blsRow = try XCTUnwrap(rows.first { $0.keyId == 4 }, "the BLS row is stored")
@@ -599,8 +601,8 @@ final class IdentityKeyBreadcrumbTests: XCTestCase {
     /// The Swift preflight wrapper forwards to Rust's predicate
     /// `dash_sdk_resolver_signs_identity_key_type`: the two ECDSA forms and
     /// the post-quantum signature types, nothing else. Not the types the
-    /// wallet derives but does not sign with (EdDSA, ML-KEM, ECDSA P-384,
-    /// ML-DSA-65 ECDSA P-384).
+    /// wallet derives but does not sign with (EdDSA, ML-KEM, ML-KEM-768 ECDH
+    /// P-384, ECDSA P-384, ML-DSA-65 ECDSA P-384).
     func testResolverCanDeriveSignMatchesRustSupportedSet() {
         let signed: [KeyType] = [
             .ecdsaSecp256k1, .ecdsaHash160, .mlDsa65, .slhDsaSha2128s, .mlDsa65Hash256, .mlDsa44,

@@ -285,9 +285,10 @@ class FfiSmokeTest {
         }
         // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
         // ML_KEM_1024, ECDSA_P384 and ML_DSA_65_ECDSA_P384 (Rust does not
-        // sign either from a stored private key yet), a number that names no
+        // sign either from a stored private key yet), ML_KEM_768_ECDH_P384
+        // (which signs nothing, as an ML-KEM key), a number that names no
         // key type, the platform-address tag, and values outside a byte.
-        for (keyType in listOf(1, 3, 4, 6, 7, 10, 11, 200, 0xFF, 256, -1)) {
+        for (keyType in listOf(1, 3, 4, 6, 7, 10, 11, 13, 200, 0xFF, 256, -1)) {
             assertFalse("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
     }

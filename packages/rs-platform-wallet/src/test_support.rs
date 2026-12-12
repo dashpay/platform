@@ -1004,6 +1004,11 @@ where
     target
 }
 
+pub mod persistence_conformance;
+pub mod persisters;
+
+pub use persisters::{Gate, GatedPersister, RecordingPersister, RecordingStore};
+
 /// No-op persister satisfying [`PlatformWalletManager`] construction for tests
 /// that need a full [`PlatformWallet`] but no real persistence pipeline.
 pub struct NoopTestPersister;

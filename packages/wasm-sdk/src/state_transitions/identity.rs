@@ -18,6 +18,7 @@ use dash_sdk::dpp::voting::vote_polls::VotePoll;
 use dash_sdk::dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
 use dash_sdk::dpp::voting::votes::resource_vote::ResourceVote;
 use dash_sdk::dpp::voting::votes::Vote;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::identity_keys::check_identity_create_keys_now;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_identity::PutIdentity;
@@ -652,7 +653,8 @@ impl WasmSdk {
         let original_revision = identity.revision();
         identity.set_revision(original_revision + 1);
 
-        let master_key_id = update_master_key_id(&identity, &signer)?;
+        let master_key_id =
+            update_master_key_id(&identity, &signer, &self.inner_sdk().stopped_key_types())?;
 
         // Get keys to disable
         let keys_to_disable = parsed.disable_public_keys.unwrap_or_default();
@@ -957,12 +959,14 @@ impl WasmSdk {
 
 /// The id of the MASTER key an identity update of `identity` is signed with: the SDK's rule
 /// every client follows (`update_signing_key`), so this SDK and the wallet sign the same update
-/// with the same key.
+/// with the same key. A key of a type in `stopped`, the key types the SDK knows an emergency
+/// switch stops, is taken only when no other can sign.
 fn update_master_key_id(
     identity: &Identity,
     signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
 ) -> Result<KeyID, WasmSdkError> {
-    match update_signing_key(identity, signer) {
+    match update_signing_key(identity, signer, stopped) {
         UpdateSigningKey::Signable(key) => Ok(key.id()),
         UpdateSigningKey::NotSignable(_) => Err(WasmSdkError::invalid_argument(
             "Signer does not have a private key for any of the identity's master keys",
@@ -1041,10 +1045,13 @@ mod update_master_key_tests {
                 .into(),
             )
             .expect("expected the ECDSA key to be added");
-        assert!(update_master_key_id(&identity, &signer).is_err());
+        assert!(update_master_key_id(&identity, &signer, &StoppedKeyTypes::none()).is_err());
         signer
             .add_identity_key(&new_master.into(), seed.to_vec())
             .expect("expected the seed to be added");
-        assert_eq!(update_master_key_id(&identity, &signer).ok(), Some(4));
+        assert_eq!(
+            update_master_key_id(&identity, &signer, &StoppedKeyTypes::none()).ok(),
+            Some(4)
+        );
     }
 }
