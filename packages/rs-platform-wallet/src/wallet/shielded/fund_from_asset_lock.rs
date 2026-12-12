@@ -546,25 +546,22 @@ impl PlatformWallet {
                     ));
                 }
 
-                Ok(Some(FundedShield {
+                Ok(FundedShield {
                     landed,
                     drain_operation_id,
                     proof_out_point,
                     asset_lock_value_credits,
                     pool_fee_credits: submitted_pool_fee_credits,
-                }))
+                })
             }))
             .await?;
-        let Some(FundedShield {
+        let FundedShield {
             landed,
             drain_operation_id,
             proof_out_point,
             asset_lock_value_credits,
             pool_fee_credits: submitted_pool_fee_credits,
-        }) = funded
-        else {
-            return Ok(());
-        };
+        } = funded;
 
         self.record_shield_from_asset_lock_activity(
             coordinator,
