@@ -85,7 +85,7 @@ use std::time::Instant;
 
 use tokio::sync::{watch, RwLock};
 
-use super::activity::{FirstSeen, ShieldedActivityEntry, ShieldedActivityStatus};
+use super::activity::{FirstSeen, ShieldedActivityStatus};
 use super::activity_recorder::{
     changeset_for_entry, identity_redrive_output_cmxs, with_status, IdentityRecoveryError,
 };
@@ -210,6 +210,17 @@ pub struct NetworkShieldedCoordinator {
     /// discharges it; then it leaves this set too. In memory only: a restart
     /// reads the store for it once more.
     landed_private_payments: std::sync::Mutex<BTreeSet<(WalletId, [u8; 32])>>,
+
+    /// Per subwallet, the sightings of the passes that resumed a completed
+    /// scan ([`FirstSeen`]) whose notes have no derived activity rows yet,
+    /// ascending by watermark. A pass adds its own after the scan commits
+    /// and the subwallet's entry is cleared once derivation succeeds; a
+    /// pass that fails or skips derivation keeps them, so the next one
+    /// still dates the notes by when a sync first saw them. A first scan
+    /// (watermark 0, e.g. after Clear) drops the entry. In memory only: a
+    /// relaunch resumes from the host's watermark, which a pass hands over
+    /// together with its rows.
+    undated_sightings: std::sync::Mutex<BTreeMap<SubwalletId, Vec<FirstSeen>>>,
 
     /// Optional progress callback fired once per chunk inside
     /// `sync_shielded_notes`. Lets the manager translate chunk-level
@@ -656,6 +667,7 @@ impl NetworkShieldedCoordinator {
             persisters: Arc::new(RwLock::new(BTreeMap::new())),
             last_caught_up_at: std::sync::Mutex::new(None),
             landed_private_payments: std::sync::Mutex::new(BTreeSet::new()),
+            undated_sightings: std::sync::Mutex::new(BTreeMap::new()),
             progress_handler: std::sync::Mutex::new(None),
             tree_progress_handler: std::sync::Mutex::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
@@ -2309,6 +2321,9 @@ impl NetworkShieldedCoordinator {
                 Err(e) => return self.fail_all_wallets(&subwallets, &e),
             }
         };
+        // The scan committed: record this pass's sightings before any step
+        // that can end the pass ahead of activity derivation.
+        let first_seen = self.record_sightings(&notes);
         // Everything below that talks to the network is skipped once the
         // pass is cancelled; the store-only steps and the host flush of a
         // COMPLETED scan still run (see the method docs).
@@ -2435,31 +2450,23 @@ impl NetworkShieldedCoordinator {
         // height, so deriving over a consumed prefix would freeze a
         // cluster that a later note at the same height could only
         // confirm, never extend.
-        //
-        // A subwallet whose pass started above watermark 0 resumed a
-        // completed scan: the notes found past that watermark are dated
-        // by this sighting. A first scan (watermark 0) stays undated.
-        let seen_at_ms = ShieldedActivityEntry::now_ms();
-        let first_seen: BTreeMap<SubwalletId, FirstSeen> = notes
-            .start_watermarks
-            .iter()
-            .filter(|(_, from)| **from > 0)
-            .map(|(id, from)| {
-                (
-                    *id,
-                    FirstSeen {
-                        from_position: *from,
-                        at_ms: seen_at_ms,
-                    },
-                )
-            })
-            .collect();
         let mut notes = notes;
-        if let Err(e) = self
+        match self
             .derive_activity_into_changeset(&subwallets, &first_seen, &mut notes.changeset)
             .await
         {
-            tracing::warn!(error = %e, "Shielded activity derivation failed; skipping this pass");
+            Ok(()) => {
+                let mut sightings = self
+                    .undated_sightings
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for (id, _) in &subwallets {
+                    sightings.remove(id);
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "Shielded activity derivation failed; skipping this pass");
+            }
         }
 
         // Identity-funded shields have no input nullifiers and use an
@@ -3222,6 +3229,37 @@ impl NetworkShieldedCoordinator {
         Ok(held)
     }
 
+    /// Record a completed scan's sightings in [`Self::undated_sightings`]
+    /// and return every still-undated one, per subwallet. A subwallet whose
+    /// pass started above watermark 0 resumed a completed scan: the notes
+    /// at or past that watermark are seen now. One that started at 0 is on
+    /// its first scan, which stays undated, so its earlier sightings go.
+    pub(super) fn record_sightings(
+        &self,
+        notes: &super::sync::MultiSyncNotesResult,
+    ) -> BTreeMap<SubwalletId, Vec<FirstSeen>> {
+        let mut sightings = self
+            .undated_sightings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        sightings.retain(|id, _| notes.start_watermarks.contains_key(id));
+        for (id, &from) in &notes.start_watermarks {
+            if from == 0 {
+                sightings.remove(id);
+                continue;
+            }
+            let list = sightings.entry(*id).or_default();
+            // An earlier sighting at or past this watermark saw nothing
+            // there: this pass is the first to see those positions.
+            list.retain(|seen| seen.from_position < from);
+            list.push(FirstSeen {
+                from_position: from,
+                at_ms: notes.committed_at_ms,
+            });
+        }
+        sightings.clone()
+    }
+
     /// Derive best-effort activity entries from each subwallet's
     /// persisted scan data and add the new ones to `changeset`.
     ///
@@ -3236,23 +3274,23 @@ impl NetworkShieldedCoordinator {
     /// entries are saved to the store and recorded on `changeset` so they
     /// reach the host persister on this pass's flush.
     ///
-    /// `first_seen` holds, per subwallet, the notes this pass found after
-    /// a completed scan; their entries are dated by the sighting (see
-    /// [`FirstSeen`]). A subwallet missing from it is
-    /// derived undated.
+    /// `first_seen` holds, per subwallet, the sightings of the passes that
+    /// found notes after a completed scan; their entries are dated by them
+    /// (see [`FirstSeen`]). A subwallet missing from it is derived
+    /// undated.
     ///
     /// All client-side (Option B): no node / DAPI query, only data the
     /// store already holds.
     async fn derive_activity_into_changeset(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
-        first_seen: &BTreeMap<SubwalletId, FirstSeen>,
+        first_seen: &BTreeMap<SubwalletId, Vec<FirstSeen>>,
         changeset: &mut crate::changeset::ShieldedChangeSet,
     ) -> Result<(), crate::error::PlatformWalletError> {
         use super::activity::{derive_activity_from_scan_data, ScanDeriveInput};
 
         for (id, views) in subwallets {
-            let first_seen = first_seen.get(id).copied();
+            let first_seen = first_seen.get(id).cloned().unwrap_or_default();
             // The SQLite recovery choice is authoritative even if the host's
             // activity write failed or a stale snapshot still says Pending.
             {
@@ -3453,11 +3491,10 @@ impl NetworkShieldedCoordinator {
                 // therefore `Pending || block_height.is_none()`, which
                 // also catches those Failed-no-height rows; only a
                 // Confirmed-with-height row is final.
-                // A scan-derived row a live pass dated by its sighting
-                // (`FirstSeen`) is a live row here: its sighting, too, is
-                // near the batch that found it.
-                // Scan-derived rows (`created_at_ms == 0`) are
-                // permanently height-less BY DESIGN — their inclusion
+                // Scan-derived rows (`created_at_ms == 0`, or a chain
+                // position: those dated by a sighting, see `FirstSeen`;
+                // live rows carry none) are permanently height-less BY
+                // DESIGN — their inclusion
                 // height is unknowable client-side (see the entry's
                 // `block_height` doc). Without this exemption, the very
                 // next pass's sighting for the row's own cluster would
@@ -3468,7 +3505,8 @@ impl NetworkShieldedCoordinator {
                 // arms: the Pending flip and the height backfill (their
                 // sighting arrives near-tip, so the bound is within a
                 // few blocks of inclusion).
-                let is_scan_derived = stored.created_at_ms == 0;
+                let is_scan_derived =
+                    stored.created_at_ms == 0 || stored.min_note_position.is_some();
                 let needs_upgrade = stored.status
                     == super::activity::ShieldedActivityStatus::Pending
                     || (stored.block_height.is_none() && !is_scan_derived);

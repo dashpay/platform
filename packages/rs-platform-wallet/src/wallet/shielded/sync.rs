@@ -197,6 +197,9 @@ pub struct MultiSyncNotesResult {
     /// found at or past that position are new since the last completed
     /// pass. `0` = the subwallet's first scan.
     pub start_watermarks: BTreeMap<SubwalletId, u64>,
+    /// When the pass committed the notes it found (ms since the Unix
+    /// epoch): the moment a sync saw them.
+    pub committed_at_ms: u64,
 }
 
 impl MultiSyncNotesResult {
@@ -1160,6 +1163,7 @@ where
             .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
         changeset.record_synced_index(*id, advanced);
     }
+    let committed_at_ms = super::activity::ShieldedActivityEntry::now_ms();
     // Drop the write lock before returning so the caller's
     // persister queue (which may take its own synchronous
     // mutex) doesn't nest under our store lock.
@@ -1186,6 +1190,7 @@ where
         changeset,
         covered_height,
         start_watermarks: watermarks,
+        committed_at_ms,
     }))
 }
 

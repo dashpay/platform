@@ -12,11 +12,13 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
-use super::activity::{ShieldedActivityEntry, ShieldedActivityKind};
+use super::activity::{FirstSeen, ShieldedActivityEntry, ShieldedActivityKind};
 use super::cancelled_scan_tests::{
     activity, chunked_pool_at, coordinator_at, owned_note, tree_path, viewing_keys,
     RecordingPersistence, WALLET,
 };
+use super::sync::MultiSyncNotesResult;
+use super::SubwalletId;
 
 const RESTORED_VALUE: u64 = 100;
 const FIRST_NEW_VALUE: u64 = 200;
@@ -86,8 +88,9 @@ async fn should_date_each_payment_received_after_the_first_scan_by_when_it_was_s
         );
     }
 
-    // The next pass meets the same batch again: no new rows, the dates
-    // stay, and the dated rows take the batch's height as live rows do.
+    // The next pass meets the same batch again: no new rows, and the rows
+    // stay as they were. A dated row is still scan-derived: the batch's
+    // proof height is not its inclusion height, so it stays height-less.
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(summary.success_count(), 1);
     let again = activity(&coordinator).await;
@@ -98,7 +101,51 @@ async fn should_date_each_payment_received_after_the_first_scan_by_when_it_was_s
     );
     for value in [FIRST_NEW_VALUE, SECOND_NEW_VALUE] {
         let row = row_of(&again, value);
-        assert_eq!(row.created_at_ms, row_of(&entries, value).created_at_ms);
-        assert_eq!(row.block_height, Some(110));
+        assert_eq!(row, row_of(&entries, value));
+        assert_eq!(row.block_height, None);
     }
+}
+
+#[tokio::test]
+async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
+    let keys = viewing_keys();
+    let (sdk, _) = chunked_pool_at(&[vec![]], 100).await;
+    let coordinator = coordinator_at(
+        sdk,
+        &tree_path(),
+        &keys,
+        Arc::new(RecordingPersistence::default()),
+    )
+    .await;
+    let sub = SubwalletId::new(WALLET, 0);
+    let pass = |from: u64, at_ms: u64| MultiSyncNotesResult {
+        start_watermarks: [(sub, from)].into(),
+        committed_at_ms: at_ms,
+        ..Default::default()
+    };
+    let seen = |from_position: u64, at_ms: u64| FirstSeen {
+        from_position,
+        at_ms,
+    };
+
+    // A pass whose derivation did not run keeps its sighting for the next.
+    assert_eq!(
+        coordinator.record_sightings(&pass(5, 1))[&sub],
+        vec![seen(5, 1)]
+    );
+    assert_eq!(
+        coordinator.record_sightings(&pass(7, 2))[&sub],
+        vec![seen(5, 1), seen(7, 2)]
+    );
+    // A pass that starts where the last sighting did is the first to see
+    // what lies past it.
+    assert_eq!(
+        coordinator.record_sightings(&pass(7, 3))[&sub],
+        vec![seen(5, 1), seen(7, 3)]
+    );
+    // A first scan (watermark 0, e.g. after Clear) stays undated.
+    assert!(!coordinator.record_sightings(&pass(0, 4)).contains_key(&sub));
+    assert!(coordinator
+        .record_sightings(&MultiSyncNotesResult::default())
+        .is_empty());
 }
