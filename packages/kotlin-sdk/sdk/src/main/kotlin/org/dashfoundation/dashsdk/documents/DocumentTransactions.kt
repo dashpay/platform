@@ -215,6 +215,54 @@ class DocumentTransactions internal constructor(
         }
     }
 
+    /**
+     * Delete + broadcast the `indexOnly` document [documentId] on [contractId]'s [documentType],
+     * owned by [ownerId], by its values — signed via [signerHandle] with the owner's
+     * AUTHENTICATION key that the document type's security level requires and the signer can
+     * sign with, which Rust selects. Mirrors Swift
+     * `ManagedPlatformWallet.deleteDocument(ownerIdentityId:contractId:documentType:documentId:propertiesJSON:signer:)`,
+     * over `platform_wallet_document_delete_by_values`.
+     *
+     * The delete an `indexOnly` document type needs: it keeps no document row, so the
+     * transition carries the values that identify its entries, and [delete] (ids only) is
+     * refused for it. Any other document type is refused here before anything is signed.
+     * [documentId] is the id the create returned, and [propertiesJson] the document's own
+     * properties as it was created with them, in the create's format. A type whose entries
+     * commit to `$createdAt` also needs that timestamp as a `"$createdAt"` number of
+     * milliseconds in the same object; no other `$` field and no property the type does not
+     * declare is accepted. Rust decides all of it. Its refusals arrive as a
+     * [org.dashfoundation.dashsdk.errors.DashSdkError] whose delivery is "may have been sent",
+     * like a failed broadcast: platform-wallet raises both as the same error, so a caller
+     * cannot yet tell a refusal before signing from a delete that may have reached Platform,
+     * and should read the document's state before trying again.
+     *
+     * @return the deleted document's 32-byte id, for confirmation.
+     */
+    suspend fun deleteByValues(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        propertiesJson: String,
+        signerHandle: Long,
+    ): ByteArray = gate.op {
+        require(ownerId.size == 32) { "ownerId must be 32 bytes" }
+        require(contractId.size == 32) { "contractId must be 32 bytes" }
+        require(documentId.size == 32) { "documentId must be 32 bytes" }
+        mapNativeErrors {
+            TransactionsNative.documentDeleteByValues(
+                walletHandle,
+                ownerId,
+                contractId,
+                documentType,
+                documentId,
+                propertiesJson,
+                signerHandle,
+            )
+        }
+    }
+
     /** Rust owns eligibility, key selection, submission and lifecycle observations. */
     suspend fun eraseAndObserve(
         walletHandle: Long,

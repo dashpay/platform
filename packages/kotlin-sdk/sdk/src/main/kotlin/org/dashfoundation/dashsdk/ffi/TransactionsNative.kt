@@ -181,6 +181,25 @@ internal object TransactionsNative {
         signerHandle: Long,
     ): ByteArray
 
+    /**
+     * Delete + broadcast the `indexOnly` document [documentId] on [contractId]'s [documentType],
+     * owned by [ownerId], by its values: [propertiesJson] is the document's own properties as it
+     * was created with them, plus `"$createdAt"` (ms) for a type whose entries commit to it.
+     * Signed via [signerHandle] with the owner key Rust selects. Bridges
+     * `platform_wallet_document_delete_by_values` (Swift
+     * `ManagedPlatformWallet.deleteDocument(...propertiesJSON:signer:)`). Returns the deleted
+     * document's 32-byte id for confirmation.
+     */
+    external fun documentDeleteByValues(
+        walletHandle: Long,
+        ownerId: ByteArray,
+        contractId: ByteArray,
+        documentType: String,
+        documentId: ByteArray,
+        propertiesJson: String,
+        signerHandle: Long,
+    ): ByteArray
+
     /** Bridges the Rust wallet's single read/decide/submit/observe operation. */
     external fun documentEraseAndObserve(
         walletHandle: Long,

@@ -55,8 +55,9 @@ use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::identity_registration_with_signer::IdentityPubkeyFFI;
 use platform_wallet_ffi::{
-    DocumentEraseNotSubmittedReasonFFI as Reason, DocumentEraseOutcomeKindFFI as Kind,
-    DocumentLifecycleObservationFFI, DocumentLifecycleObservationTagFFI as State,
+    platform_wallet_document_delete_by_values, DocumentEraseNotSubmittedReasonFFI as Reason,
+    DocumentEraseOutcomeKindFFI as Kind, DocumentLifecycleObservationFFI,
+    DocumentLifecycleObservationTagFFI as State,
 };
 use rs_sdk_ffi::SignerHandle;
 use std::ffi::{CStr, CString};
@@ -715,6 +716,71 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
                 contract.as_ptr(),
                 doc_type.as_ptr(),
                 doc_id.as_ptr(),
+                signer_handle as *mut SignerHandle,
+                out_id.as_mut_ptr(),
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return ptr::null_mut();
+        }
+
+        paid_byte_array(env, &out_id)
+    })
+}
+
+/// Delete + broadcast the `indexOnly` document `documentId` on `contractId`'s
+/// `documentType`, owned by `ownerId`, by its values — the JNI bridge over
+/// `platform_wallet_document_delete_by_values` (Swift
+/// `ManagedPlatformWallet.deleteDocument(...propertiesJSON:signer:)`).
+/// `propertiesJson` is the document's own properties as it was created with
+/// them, plus `"$createdAt"` (ms) for a type whose entries commit to it.
+/// Signed via `signerHandle` with the owner key Rust selects. Whether the type
+/// is index-only and which properties are accepted are Rust's; a refusal
+/// arrives before anything is signed, as a platform-wallet error.
+///
+/// Returns the deleted document's 32-byte id as a `byte[]`. Null after
+/// throwing on error.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentDeleteByValues(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+    owner_id: JByteArray,
+    contract_id: JByteArray,
+    document_type: JString,
+    document_id: JByteArray,
+    properties_json: JString,
+    signer_handle: jlong,
+) -> jni::sys::jbyteArray {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let Some(owner) = read_id32(env, &owner_id, "ownerId") else {
+            return ptr::null_mut();
+        };
+        let Some(contract) = read_id32(env, &contract_id, "contractId") else {
+            return ptr::null_mut();
+        };
+        let Some(doc_id) = read_id32(env, &document_id, "documentId") else {
+            return ptr::null_mut();
+        };
+        let Some(doc_type) = read_cstring(env, &document_type, "documentType") else {
+            return ptr::null_mut();
+        };
+        let Some(properties) = read_cstring(env, &properties_json, "propertiesJson") else {
+            return ptr::null_mut();
+        };
+
+        let mut out_id = [0u8; 32];
+        // SAFETY: every pointer is to a local that outlives the call; Kotlin
+        // keeps the wallet and signer handles alive for its duration.
+        let result = unsafe {
+            platform_wallet_document_delete_by_values(
+                wallet_handle as Handle,
+                owner.as_ptr(),
+                contract.as_ptr(),
+                doc_type.as_ptr(),
+                doc_id.as_ptr(),
+                properties.as_ptr(),
                 signer_handle as *mut SignerHandle,
                 out_id.as_mut_ptr(),
             )
