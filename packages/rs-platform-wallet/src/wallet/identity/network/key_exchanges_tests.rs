@@ -223,6 +223,9 @@ impl KeyExchangeCryptoProvider for TestCrypto {
 struct TestSource {
     buckets: BTreeMap<u8, Vec<PrivateDocumentEntry>>,
     identities: BTreeMap<Identifier, Identity>,
+    /// The height of the block every identity is proved at: past every entry unless a test
+    /// lowers it.
+    proved_at_height: Mutex<u64>,
     page_size: usize,
     failing_page: Mutex<Option<(u8, u64)>>,
     pages_read: Mutex<Vec<(u8, u64)>>,
@@ -236,6 +239,7 @@ impl TestSource {
                 .iter()
                 .map(|party| (party.id, party.identity()))
                 .collect(),
+            proved_at_height: Mutex::new(1_000_000),
             page_size: 100,
             failing_page: Mutex::new(None),
             pages_read: Mutex::new(Vec::new()),
@@ -304,8 +308,11 @@ impl KeyExchangeSource for TestSource {
         })
     }
 
-    async fn identity(&self, id: Identifier) -> Result<Option<Identity>, PlatformWalletError> {
-        Ok(self.identities.get(&id).cloned())
+    async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError> {
+        Ok(ProvedIdentity {
+            identity: self.identities.get(&id).cloned(),
+            proved_at_height: *self.proved_at_height.lock().unwrap(),
+        })
     }
 }
 
@@ -610,6 +617,47 @@ async fn should_open_an_exchange_as_initiator_with_the_recovery_secret() {
         .await
         .expect("opened again");
     assert_eq!(*secret, *sealed.shared_secret);
+}
+
+/// An entry whose identities the network proves only at a block before the one that appended
+/// it is not judged: nothing is kept, the bucket's cursor stops at that entry, and a later sync,
+/// once the proofs are at or past its block, reads it again and keeps the exchange.
+#[tokio::test]
+async fn should_leave_an_entry_for_later_while_its_identities_are_proved_before_its_block() {
+    let alice = Party::new(0xA7, &[(5, 0x45)]);
+    let xavier = Party::new(0xC7, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = alice.write_to(&xavier, 5, 3);
+    source.append_exchange(&sealed);
+    // The entry is at position 0, appended at height 1,000: prove the identities at 999
+    *source.proved_at_height.lock().unwrap() = 999;
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(report.deferred_entries, 1);
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&alice.id, &sealed.exchange_id)
+        .is_none());
+
+    *source.proved_at_height.lock().unwrap() = 1_000;
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced again");
+    assert_eq!(report.deferred_entries, 0);
+    assert_eq!(report.exchanges_opened, 1, "the entry was read again");
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&alice.id, &sealed.exchange_id)
+        .is_some());
 }
 
 /// A second entry in which an initiator reuses an exchange id is refused, in the same sync
