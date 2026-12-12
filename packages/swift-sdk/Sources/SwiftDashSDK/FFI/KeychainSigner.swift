@@ -702,7 +702,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             }
 
             Self.logIdentitySignFailure(
-                "identity_sign_stored_key_missing",
+                "identity_sign_stored_key_not_found",
                 publicKey: publicKey,
                 keyType: keyType,
                 fields: [
