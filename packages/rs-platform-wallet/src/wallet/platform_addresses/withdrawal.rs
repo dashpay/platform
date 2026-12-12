@@ -46,8 +46,8 @@ use dash_sdk::query_types::AddressInfo;
 /// Every per-input amount in [`inputs`](Self::inputs) is sized from the
 /// address's **authoritative on-chain balance** — the value
 /// [`plan_withdrawal`](PlatformAddressWallet::plan_withdrawal) fetches with
-/// `AddressInfo::fetch_many`, which is the SAME balance the spend path
-/// re-fetches and hard-checks in `fetch_inputs_with_nonce` before signing.
+/// `AddressInfo::fetch_many`; the AUTO spend path signs from that same read,
+/// with the nonces it returned, and reads nothing else before signing.
 /// The plan is therefore never built from the wallet's cached
 /// `address_credit_balance` (which a stale or racing sync could double or lag
 /// behind chain), so a preflight can never approve — nor the AUTO spend
@@ -213,18 +213,25 @@ impl PlatformAddressWallet {
                 // that asks is refused before anything is sent. A caller that
                 // wants keys stored names its inputs and their amounts.
                 let address_signer = NoStoredKeyAddressSigner::new(address_signer);
-                let plan = self
-                    .plan_withdrawal(
+                // Planning signs and sends nothing, so a failure there,
+                // including its balance read, is refused before dispatch.
+                // The transition is signed with the nonces from that same
+                // read: a second read after planning could fail too, and its
+                // failure would read as possibly sent.
+                let (plan, nonces) = self
+                    .plan_withdrawal_with_nonces(
                         account_index,
                         amount,
                         core_fee_per_byte,
                         &address_signer,
                         platform_version,
                     )
-                    .await?;
+                    .await
+                    .map_err(PlatformWalletError::before_dispatch)?;
+                let inputs = inputs_with_next_nonce(plan.inputs, &nonces)?;
                 self.sdk
-                    .withdraw_address_funds(
-                        plan.inputs,
+                    .withdraw_address_funds_with_nonce(
+                        inputs,
                         None,
                         plan.fee_strategy,
                         core_fee_per_byte,
@@ -375,17 +382,18 @@ impl PlatformAddressWallet {
     ///
     /// The account's derived address pool supplies the *set* of candidate
     /// addresses, but every candidate's **balance** is read from an
-    /// `AddressInfo::fetch_many` proof query — the SAME authoritative value
-    /// the spend path re-fetches in `fetch_inputs_with_nonce` and hard-checks
-    /// with `ensure_address_balance` before signing. The wallet's cached
+    /// `AddressInfo::fetch_many` proof query. For the AUTO spend path this is
+    /// the only balance read before signing: it signs from this read, nonces
+    /// included, and Platform checks that the input amounts still fit the
+    /// balances when it validates the transition. The wallet's cached
     /// `address_credit_balance` is deliberately NOT used to size inputs: a
     /// stale cache (lagging the chain) or a doubled cache (a sync/reconcile
     /// race writing a balance larger than reality) would let the planner
-    /// select an input amount the spend path then rejects with
+    /// select an input amount Platform then rejects with
     /// `AddressNotEnoughFundsError` (the account's balance looked fundable in
     /// preflight, but the per-input on-chain balance was short). Sizing the
-    /// plan from the same on-chain truth the spend fetches is what makes the
-    /// "single source of truth" guarantee hold even when the cache is wrong.
+    /// plan from on-chain balances is what makes the "single source of
+    /// truth" guarantee hold even when the cache is wrong.
     /// Addresses the proof reports as absent or missing (no on-chain balance)
     /// are treated as zero and filtered out as dust.
     ///
@@ -448,6 +456,28 @@ impl PlatformAddressWallet {
         address_signer: &S,
         explicit_version: Option<&PlatformVersion>,
     ) -> Result<WithdrawalPlan, PlatformWalletError> {
+        self.plan_withdrawal_with_nonces(
+            account_index,
+            amount,
+            core_fee_per_byte,
+            address_signer,
+            explicit_version,
+        )
+        .await
+        .map(|(plan, _)| plan)
+    }
+
+    /// [`plan_withdrawal`](Self::plan_withdrawal), with the current nonce of
+    /// every funded address from the same balance read.
+    async fn plan_withdrawal_with_nonces<S: Signer<PlatformAddress>>(
+        &self,
+        account_index: u32,
+        amount: Option<Credits>,
+        core_fee_per_byte: u32,
+        address_signer: &S,
+        explicit_version: Option<&PlatformVersion>,
+    ) -> Result<(WithdrawalPlan, BTreeMap<PlatformAddress, AddressNonce>), PlatformWalletError>
+    {
         let (candidate_addresses, p2pqkh_key_types) = self
             .spendable_candidate_addresses(account_index, address_signer, explicit_version)
             .await?;
@@ -481,11 +511,13 @@ impl PlatformAddressWallet {
             explicit_version,
         )
         .await
+        .map(|(plan, _)| plan)
     }
 
     /// The plan of a withdrawal among `candidate_addresses`, with their
-    /// balances read from Platform. `p2pqkh_key_types` names the key type of
-    /// each `P2pqkh` candidate, which decides the size of its witness.
+    /// balances read from Platform, and the nonce that read returned for each
+    /// funded address. `p2pqkh_key_types` names the key type of each
+    /// `P2pqkh` candidate, which decides the size of its witness.
     async fn plan_withdrawal_among(
         &self,
         candidate_addresses: BTreeSet<PlatformAddress>,
@@ -493,7 +525,8 @@ impl PlatformAddressWallet {
         amount: Option<Credits>,
         core_fee_per_byte: u32,
         explicit_version: Option<&PlatformVersion>,
-    ) -> Result<WithdrawalPlan, PlatformWalletError> {
+    ) -> Result<(WithdrawalPlan, BTreeMap<PlatformAddress, AddressNonce>), PlatformWalletError>
+    {
         // Candidate SET only — balances are read fresh from the chain below,
         // NOT from the account cache. The wallet-manager read lock was dropped
         // when the set was gathered, so a concurrent sync/reconcile isn't
@@ -504,12 +537,10 @@ impl PlatformAddressWallet {
             ));
         }
 
-        // Read the authoritative on-chain balance for each candidate. This is
-        // the exact query the spend path runs in `fetch_inputs_with_nonce`
+        // Read the authoritative on-chain balance for each candidate
         // (`AddressInfo::fetch_many` over a `BTreeSet<PlatformAddress>`), so
-        // the amounts the plan reserves per input match what the spend will
-        // re-fetch and hard-check — a stale or doubled cache can no longer
-        // make the planner over-request. An address the proof reports as
+        // a stale or doubled cache can no longer make the planner
+        // over-request. An address the proof reports as
         // absent / missing (`None`) has no on-chain balance and maps to 0,
         // which the dust filter then drops.
         //
@@ -521,9 +552,15 @@ impl PlatformAddressWallet {
             .query
             .max_returned_elements as usize;
         let mut funded: Vec<(PlatformAddress, Credits)> = Vec::new();
+        let mut nonces = BTreeMap::new();
         for batch in address_lookup_batches(candidate_addresses, lookup_limit) {
             let on_chain: dash_sdk::query_types::AddressInfos =
                 AddressInfo::fetch_many(self.sdk.as_ref(), batch).await?;
+            nonces.extend(
+                on_chain
+                    .iter()
+                    .filter_map(|(address, info)| info.as_ref().map(|info| (*address, info.nonce))),
+            );
             funded.extend(
                 on_chain
                     .into_iter()
@@ -556,7 +593,7 @@ impl PlatformAddressWallet {
         // live wallet.
         let selected = select_withdrawable_inputs(funded, platform_version)?;
 
-        match amount {
+        let plan = match amount {
             None => reserve_withdrawal_fee_on_largest_input(
                 selected,
                 p2pqkh_key_types,
@@ -570,8 +607,31 @@ impl PlatformAddressWallet {
                 core_fee_per_byte,
                 platform_version,
             ),
-        }
+        }?;
+        Ok((plan, nonces))
     }
+}
+
+/// The plan's inputs with the nonce each must be signed with: one past the
+/// nonce the planning read returned.
+fn inputs_with_next_nonce(
+    inputs: BTreeMap<PlatformAddress, Credits>,
+    nonces: &BTreeMap<PlatformAddress, AddressNonce>,
+) -> Result<BTreeMap<PlatformAddress, (AddressNonce, Credits)>, PlatformWalletError> {
+    inputs
+        .into_iter()
+        .map(|(address, credits)| {
+            let next = nonces
+                .get(&address)
+                .and_then(|nonce| nonce.checked_add(1))
+                .ok_or_else(|| {
+                    PlatformWalletError::InvalidParameter(format!(
+                        "{address:?} has no nonce left to fund a withdrawal"
+                    ))
+                })?;
+            Ok((address, (next, credits)))
+        })
+        .collect()
 }
 
 /// Filter the funded addresses to those withdrawable on their own — i.e. with a
@@ -2262,6 +2322,332 @@ mod plan_withdrawal_seam_tests {
             planned,
             funded_balance - plan.estimated_fee,
             "the sole input is the fee source, planned at balance − estimated fee"
+        );
+    }
+
+    #[derive(Debug)]
+    struct UnusedAddressSigner;
+
+    #[async_trait::async_trait]
+    impl dpp::identity::signer::Signer<PlatformAddress> for UnusedAddressSigner {
+        async fn sign(
+            &self,
+            _key: &PlatformAddress,
+            _data: &[u8],
+        ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+            unreachable!("a withdrawal whose planning read failed must not sign")
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _key: &PlatformAddress,
+            _data: &[u8],
+        ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
+            unreachable!("a withdrawal whose planning read failed must not sign")
+        }
+
+        fn can_sign_with(&self, _key: &PlatformAddress) -> bool {
+            false
+        }
+    }
+
+    /// The balance read a withdrawal of a wallet-chosen input set plans from
+    /// fails before anything is signed or broadcast, so the withdrawal ends
+    /// `NotSent`; an unwrapped SDK error would read as possibly sent.
+    #[tokio::test]
+    async fn withdraw_with_a_failed_planning_read_is_not_sent() {
+        use super::{AddressFundsFeeStrategy, CoreScript, InputSelection, PlatformWalletError};
+        use crate::error::PaymentDelivery;
+
+        const ACCOUNT: u32 = 0;
+        let funded_byte = 0x44u8;
+
+        // No `fetch_many` expectation: the planner's balance read fails.
+        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+
+        let mut wm = WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(
+            Network::Testnet,
+        );
+        let wallet_id = wm
+            .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
+            .expect("create wallet");
+        {
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+            let base_path = DerivationPath::from(vec![
+                ChildNumber::Hardened(ChildIndex::new_const(9)),
+                ChildNumber::Hardened(ChildIndex::new_const(1)),
+                ChildNumber::Hardened(ChildIndex::new_const(17)),
+                ChildNumber::Hardened(ChildIndex::ZERO),
+                ChildNumber::Hardened(ChildIndex::ZERO),
+            ]);
+            let mut pool = AddressPool::new_without_generation(
+                base_path,
+                AddressPoolType::Absent,
+                20,
+                Network::Testnet,
+            );
+            pool.insert(pool_entry(funded_byte, 0))
+                .expect("store funded row");
+            let mut platform_account = ManagedPlatformAccount::new(
+                ChildIndex::new_const(ACCOUNT),
+                ChildIndex::ZERO,
+                pool,
+                false,
+            );
+            platform_account.set_address_credit_balance(
+                PlatformP2PKHAddress::new([funded_byte; 20]),
+                dpp::dash_to_credits!(0.05),
+                None,
+            );
+            info.core_wallet
+                .accounts
+                .insert_platform_account(platform_account);
+        }
+        let wallet = platform_address_wallet_in(sdk, Arc::new(RwLock::new(wm)), wallet_id);
+
+        let error = wallet
+            .withdraw(
+                ACCOUNT,
+                InputSelection::AutoForAmount(dpp::dash_to_credits!(0.01)),
+                CoreScript::new_p2pkh([0x55; 20]),
+                1,
+                AddressFundsFeeStrategy::default(),
+                Some(PlatformVersion::latest()),
+                &UnusedAddressSigner,
+            )
+            .await
+            .expect_err("the planning read has no answer");
+
+        match &error {
+            PlatformWalletError::RefusedBeforeDispatch { source } => assert!(
+                matches!(**source, PlatformWalletError::Sdk(_)),
+                "the refusal keeps the SDK's read error, got {source:?}"
+            ),
+            other => panic!("expected a refusal before dispatch, got {other:?}"),
+        }
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
+
+    /// Records the bytes it is asked to sign, then refuses to sign.
+    #[derive(Debug, Default)]
+    struct RefusingAddressSigner {
+        asked: std::sync::Mutex<Vec<Vec<u8>>>,
+    }
+
+    impl RefusingAddressSigner {
+        fn refuse(&self, data: &[u8]) -> dpp::ProtocolError {
+            self.asked.lock().expect("signer log").push(data.to_vec());
+            dpp::ProtocolError::Generic("test signer refuses".to_string())
+        }
+
+        fn asked(&self) -> Vec<Vec<u8>> {
+            self.asked.lock().expect("signer log").clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl dpp::identity::signer::Signer<PlatformAddress> for RefusingAddressSigner {
+        async fn sign(
+            &self,
+            _key: &PlatformAddress,
+            data: &[u8],
+        ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+            Err(self.refuse(data))
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _key: &PlatformAddress,
+            data: &[u8],
+        ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
+            Err(self.refuse(data))
+        }
+
+        fn can_sign_with(&self, _key: &PlatformAddress) -> bool {
+            true
+        }
+    }
+
+    /// After planning, a withdrawal of a wallet-chosen input set goes
+    /// straight to signing, one past the nonce the planning read returned.
+    /// Only that read is answered here: any other read fails, as a timeout
+    /// would, and such a failure could only be classed as possibly sent.
+    #[tokio::test]
+    async fn withdraw_signs_with_the_planning_read_and_reads_nothing_else() {
+        use dash_sdk::query_types::{AddressInfo, AddressInfos};
+
+        use dpp::state_transition::address_credit_withdrawal_transition::methods::AddressCreditWithdrawalTransitionMethodsV0;
+        use dpp::state_transition::address_credit_withdrawal_transition::AddressCreditWithdrawalTransition;
+        use dpp::withdrawal::Pooling;
+
+        use super::{AddressFundsFeeStrategy, CoreScript, InputSelection};
+
+        const ACCOUNT: u32 = 0;
+        let funded_byte = 0x66u8;
+        let dust_byte = 0x77u8;
+        let funded_balance: u64 = dpp::dash_to_credits!(0.05);
+
+        // The planning read covers both candidates; a read of the selected
+        // input alone has no answer.
+        let mut sdk = dash_sdk::Sdk::new_mock();
+        let query: BTreeSet<PlatformAddress> =
+            [platform_addr(funded_byte), platform_addr(dust_byte)]
+                .into_iter()
+                .collect();
+        let response: AddressInfos = [
+            (
+                platform_addr(funded_byte),
+                Some(AddressInfo {
+                    address: platform_addr(funded_byte),
+                    nonce: 7,
+                    balance: funded_balance,
+                }),
+            ),
+            (
+                platform_addr(dust_byte),
+                Some(AddressInfo {
+                    address: platform_addr(dust_byte),
+                    nonce: 1,
+                    balance: 1,
+                }),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        sdk.mock()
+            .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(
+                query,
+                Some(response),
+            )
+            .await
+            .expect("set fetch_many expectation");
+        let sdk = Arc::new(sdk);
+
+        let mut wm = WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(
+            Network::Testnet,
+        );
+        let wallet_id = wm
+            .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
+            .expect("create wallet");
+        {
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+            let base_path = DerivationPath::from(vec![
+                ChildNumber::Hardened(ChildIndex::new_const(9)),
+                ChildNumber::Hardened(ChildIndex::new_const(1)),
+                ChildNumber::Hardened(ChildIndex::new_const(17)),
+                ChildNumber::Hardened(ChildIndex::ZERO),
+                ChildNumber::Hardened(ChildIndex::ZERO),
+            ]);
+            let mut pool = AddressPool::new_without_generation(
+                base_path,
+                AddressPoolType::Absent,
+                20,
+                Network::Testnet,
+            );
+            pool.insert(pool_entry(funded_byte, 0))
+                .expect("store funded row");
+            pool.insert(pool_entry(dust_byte, 1))
+                .expect("store dust row");
+            let mut platform_account = ManagedPlatformAccount::new(
+                ChildIndex::new_const(ACCOUNT),
+                ChildIndex::ZERO,
+                pool,
+                false,
+            );
+            platform_account.set_address_credit_balance(
+                PlatformP2PKHAddress::new([funded_byte; 20]),
+                funded_balance,
+                None,
+            );
+            platform_account.set_address_credit_balance(
+                PlatformP2PKHAddress::new([dust_byte; 20]),
+                1,
+                None,
+            );
+            info.core_wallet
+                .accounts
+                .insert_platform_account(platform_account);
+        }
+        let wallet = platform_address_wallet_in(sdk, Arc::new(RwLock::new(wm)), wallet_id);
+
+        let amount = dpp::dash_to_credits!(0.01);
+        let output_script = CoreScript::new_p2pkh([0x55; 20]);
+        let pv = PlatformVersion::latest();
+        let signer = RefusingAddressSigner::default();
+        let error = wallet
+            .withdraw(
+                ACCOUNT,
+                InputSelection::AutoForAmount(amount),
+                output_script.clone(),
+                1,
+                AddressFundsFeeStrategy::default(),
+                Some(pv),
+                &signer,
+            )
+            .await
+            .expect_err("the signer refuses");
+        assert!(
+            !signer.asked().is_empty(),
+            "the withdrawal must reach signing without another read, got {error:?}"
+        );
+
+        // What the signer is asked to sign for the planned inputs at `nonce`.
+        let plan = wallet
+            .plan_withdrawal(ACCOUNT, Some(amount), 1, &signer, Some(pv))
+            .await
+            .expect("plan from the answered read");
+        let signable_at = |nonce: u32| {
+            let inputs = plan
+                .inputs
+                .iter()
+                .map(|(address, credits)| (*address, (nonce, *credits)))
+                .collect();
+            let fee_strategy = plan.fee_strategy.clone();
+            let output_script = output_script.clone();
+            async move {
+                let expected = RefusingAddressSigner::default();
+                let _ = AddressCreditWithdrawalTransition::try_from_inputs_with_signer(
+                    inputs,
+                    None,
+                    fee_strategy,
+                    1,
+                    Pooling::Never,
+                    output_script,
+                    &expected,
+                    0,
+                    pv,
+                )
+                .await;
+                expected.asked()
+            }
+        };
+        assert_ne!(signable_at(7).await, signable_at(8).await);
+        assert_eq!(
+            signer.asked(),
+            signable_at(8).await,
+            "signed one past the planning read's nonce 7"
+        );
+    }
+
+    #[test]
+    fn inputs_are_signed_one_past_the_planning_nonce() {
+        use std::collections::BTreeMap;
+
+        use super::inputs_with_next_nonce;
+
+        let inputs = BTreeMap::from([(platform_addr(0x01), 5), (platform_addr(0x02), 9)]);
+        let nonces = BTreeMap::from([(platform_addr(0x01), 3), (platform_addr(0x02), 0)]);
+        assert_eq!(
+            inputs_with_next_nonce(inputs, &nonces).expect("nonces left"),
+            BTreeMap::from([(platform_addr(0x01), (4, 5)), (platform_addr(0x02), (1, 9))])
+        );
+
+        let exhausted = BTreeMap::from([(platform_addr(0x01), u32::MAX)]);
+        let error = inputs_with_next_nonce(BTreeMap::from([(platform_addr(0x01), 5)]), &exhausted)
+            .expect_err("no nonce left");
+        assert_eq!(
+            error.payment_delivery(),
+            crate::error::PaymentDelivery::NotSent
         );
     }
 }
