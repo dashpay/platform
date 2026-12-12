@@ -57,8 +57,15 @@ key = SHA-256("Dash/KeyExchange/v1/use" || ss || exchange document id || contrac
 
 The exchange document id is the `$id` of the `keyExchange` document. The
 contract id and the document type name the type that uses the key, and the
-writer id is the `$ownerId` of the document encrypted under it. The length, four
-bytes little endian, keeps a type name from running into the writer id.
+writer id is the `$ownerId` of the document encrypted under it.
+
+The bytes hashed, in this formula and in the recovery key's below: `||`
+concatenates, with nothing between the parts. A label is its ASCII bytes, with
+no length and no terminator. `ss` and the recovery secret are 32 bytes. Every
+identifier (the exchange document id, the contract id, the writer id,
+`$ownerId`, `toUserId`) is its raw 32 bytes, not its Base58 text. The document
+type is its name's UTF-8 bytes after their length, `u32le(len)`, four bytes
+little endian, which keeps a type name from running into the writer id.
 
 So each direction of an exchange, and each application that uses it, has its
 own key, and an application given its key learns nothing of the others. The
@@ -77,10 +84,16 @@ senderRecovery = nonce (12 bytes) || ChaCha20-Poly1305(rk, nonce, aad kemCiphert
 ```
 
 The 60 bytes are the nonce, `ss` encrypted (32 bytes) and the tag (16 bytes).
-`$ownerId`, `toUserId` and `kemCiphertext` are the exchange document's own, and
-the ciphertext as associated data keeps a field from being moved to another
-exchange. A field opened under another key, altered or moved fails the tag
-check.
+`$ownerId`, `toUserId` and `kemCiphertext` are the exchange document's own, the
+identifiers as their raw 32 bytes, and `kemCiphertext` (its 1,137 bytes) is the
+associated data.
+
+The tag check fails if the recovery key, the field or `kemCiphertext` changes:
+a field opened under the key of another pair or another recovery secret, one
+altered, and one put beside another ciphertext do not open. It does not
+identify the exchange document, whose id is not an input. The use key is what
+binds the document id: a use reads the secret recovered here only through the
+key derived with the exchange's id.
 
 The recovery secret is 32 bytes the wallet derives from its seed. The
 derivation path is the wallet's to define, and a wallet restored from the seed

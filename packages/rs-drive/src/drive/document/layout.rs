@@ -27,8 +27,8 @@ use crate::drive::document::index_level_tree_types::{
 use crate::drive::document::paths::DOCUMENT_HISTORY_TREE_KEY;
 use crate::drive::document::primary_key_tree_type::DocumentTypePrimaryKeyTreeType;
 use crate::drive::document::private_document_store::{
-    private_document_store_chunk_power, private_document_stored_entry_size,
-    PRIVATE_DOCUMENT_ENTRY_HEADER_SIZE, PRIVATE_DOCUMENT_STORE_KEY,
+    private_document_store_chunk_power, private_document_store_key,
+    private_document_stored_entry_size, PRIVATE_DOCUMENT_ENTRY_HEADER_SIZE,
 };
 use crate::drive::document::sdk_value::{map, number, text, texts};
 use crate::drive::document::uses_current_document_history_layout;
@@ -384,8 +384,9 @@ pub enum LayoutNote {
         /// The index whose entries the counter counts.
         source: String,
     },
-    /// The store of a private document type (protocol version 15), in place
-    /// of the primary-key tree: fixed-size encrypted entries in append order,
+    /// A store of a private document type (protocol version 15), one for each
+    /// of its buckets, in place of the primary-key tree: fixed-size encrypted
+    /// entries in append order,
     /// each the client's entry behind Drive's header, kept in the store's own
     /// data rather than as keys under it.
     PrivateDocumentStore {
@@ -513,7 +514,7 @@ pub fn document_type_layout(
     let mut children = Vec::new();
 
     if let Some(private_document) = document_type.private_document() {
-        children.push(private_document_store_node(
+        children.extend(private_document_store_nodes(
             private_document,
             platform_version,
         )?);
@@ -626,28 +627,39 @@ fn history_node() -> LayoutNode {
     }
 }
 
-/// A private type's store at `[0]`, in place of the primary-key tree, sized as
-/// the store's creation sizes it. Its entries are not keys under it, so the
-/// node has no children.
-fn private_document_store_node(
+/// A private type's stores, one for each of its buckets at the key of its index, in place of
+/// the primary-key tree, each sized as the store's creation sizes it: the one store at `[0]`
+/// for a type without buckets. Their entries are not keys under them, so the nodes have no
+/// children.
+fn private_document_store_nodes(
     private_document: PrivateDocumentConfig,
     platform_version: &PlatformVersion,
-) -> Result<LayoutNode, Error> {
+) -> Result<Vec<LayoutNode>, Error> {
     let stored_entry_size = private_document_stored_entry_size(private_document)?;
     let chunk_power = private_document_store_chunk_power(stored_entry_size, platform_version)?;
-    Ok(LayoutNode {
-        key: fixed(vec![PRIVATE_DOCUMENT_STORE_KEY], "PrimaryKey"),
-        role: LayoutRole::PrimaryKey,
-        element: tree(TreeType::PrivateDocumentStore(chunk_power)),
-        alternative: None,
-        indexes: vec![],
-        notes: vec![LayoutNote::PrivateDocumentStore {
-            entry_size: private_document.entry_size(),
-            stored_entry_size,
-            chunk_power,
-        }],
-        children: vec![],
-    })
+    let buckets = private_document.buckets();
+    (0..buckets)
+        .map(|bucket| {
+            let label = if buckets == 1 {
+                "PrimaryKey".to_string()
+            } else {
+                format!("PrivateDocumentBucket{bucket}")
+            };
+            Ok(LayoutNode {
+                key: fixed(vec![private_document_store_key(bucket)?], label),
+                role: LayoutRole::PrimaryKey,
+                element: tree(TreeType::PrivateDocumentStore(chunk_power)),
+                alternative: None,
+                indexes: vec![],
+                notes: vec![LayoutNote::PrivateDocumentStore {
+                    entry_size: private_document.entry_size(),
+                    stored_entry_size,
+                    chunk_power,
+                }],
+                children: vec![],
+            })
+        })
+        .collect()
 }
 
 fn primary_key_node(
@@ -1191,8 +1203,11 @@ mod tests {
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::data_contract::document_type::definition::DocumentTypeDefinition;
     use dpp::data_contract::document_type::random_document::CreateRandomDocument;
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
     use dpp::data_contract::DataContract;
+    use dpp::version::TryFromPlatformVersioned;
     use grovedb::query_result_type::QueryResultType::QueryKeyElementPairResultType;
     use grovedb::{Element, PathQuery, Query, SizedQuery};
     use std::collections::BTreeSet;
@@ -1722,6 +1737,96 @@ mod tests {
             walk.mismatches.join("\n")
         );
         assert!(walk.roles.contains("primaryKey"));
+    }
+
+    /// A private type of 4 buckets is laid out as 4 stores, at the key of each bucket's
+    /// number, all of the type's entry size and chunk power, and the walk finds each where
+    /// Drive wrote it.
+    #[test]
+    fn should_lay_out_a_store_for_each_bucket_of_a_private_type() {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let contract = DataContract::from_value(
+            dpp::platform_value::to_value(serde_json::json!({
+                "$formatVersion": "1",
+                "id": dpp::platform_value::Identifier::from([9; 32]).to_string(
+                    dpp::platform_value::string_encoding::Encoding::Base58
+                ),
+                "ownerId": dpp::platform_value::Identifier::from([8; 32]).to_string(
+                    dpp::platform_value::string_encoding::Encoding::Base58
+                ),
+                "version": 1,
+                "documentSchemas": {
+                    "secret": {
+                        "type": "object",
+                        "private": { "entrySize": 585 },
+                        "documentsMutable": false,
+                        "canBeDeleted": false,
+                        "properties": {
+                            "note": { "type": "string", "maxLength": 63, "position": 0 }
+                        },
+                        "additionalProperties": false
+                    }
+                }
+            }))
+            .expect("the contract converts"),
+            true,
+            platform_version,
+        )
+        .expect("the contract registers");
+        let mut definitions = DataContractInSerializationFormat::try_from_platform_versioned(
+            contract,
+            platform_version,
+        )
+        .expect("the contract serializes")
+        .try_as_definitions(platform_version)
+        .expect("the schemas read as definitions");
+        match definitions.document_definitions.get_mut("secret") {
+            Some(DocumentTypeDefinition::V0(secret)) => {
+                secret.private.as_mut().expect("private").buckets = Some(4)
+            }
+            other => panic!("expected the secret type's definition, got {other:?}"),
+        }
+        let contract = DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::V3(definitions),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("the contract registers");
+        drive
+            .apply_contract(
+                &contract,
+                dpp::block::block_info::BlockInfo::default(),
+                true,
+                None,
+                None,
+                platform_version,
+            )
+            .expect("expected to register the contract");
+
+        let secret = contract.document_type_for_name("secret").expect("secret");
+        let layout = document_type_layout(secret, platform_version).expect("layout");
+        assert_eq!(layout.root.children.len(), 4);
+        for store in &layout.root.children {
+            assert_eq!(
+                store.element.kind,
+                LayoutElementKind::Tree(TreeType::PrivateDocumentStore(10))
+            );
+        }
+        let mut walk = Walk::default();
+        let type_path = vec![
+            vec![RootTree::DataContractDocuments as u8],
+            contract.id().to_vec(),
+            vec![1],
+            b"secret".to_vec(),
+        ];
+        walk.layer(&drive, type_path, &layout.root);
+        assert!(
+            walk.mismatches.is_empty(),
+            "the layout disagrees with what Drive wrote:\n{}",
+            walk.mismatches.join("\n")
+        );
     }
 
     #[test]

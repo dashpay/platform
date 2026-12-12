@@ -1,6 +1,7 @@
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
 use crate::version::dpp_versions::dpp_method_versions::v5::DPP_METHOD_VERSIONS_V5;
 use crate::version::dpp_versions::dpp_state_transition_method_versions::v4::STATE_TRANSITION_METHOD_VERSIONS_V4;
+use crate::version::dpp_versions::dpp_state_transition_serialization_versions::v5::STATE_TRANSITION_SERIALIZATION_VERSIONS_V5;
 use crate::version::dpp_versions::dpp_state_transition_versions::v6::STATE_TRANSITION_VERSIONS_V6;
 use crate::version::dpp_versions::dpp_validation_versions::v7::DPP_VALIDATION_VERSIONS_V7;
 use crate::version::dpp_versions::dpp_voting_versions::v4::VOTING_VERSION_V4;
@@ -843,13 +844,53 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       `contactRequest` stored to the same contact, which is how an existing contact is
 ///       requested again under the new encryption.
 ///     - No fee number changes.
+///
+/// 27. **Private document types in buckets**: a private document type may spread its entries
+///     over up to 256 stores, its buckets (`private: { "entrySize": n, "buckets": b }`,
+///     `max_private_document_buckets`, `SYSTEM_LIMITS_V6`), so that a reader downloads only the
+///     buckets it needs. Which bucket an entry is for is the clients' convention: the chain
+///     never reads an entry. Note 26 is reserved for DashPay's contact request.
+///     - `buckets` is an optional keyword of the typed definition of `private`, available from
+///       this version, the first that carries definitions; a type that leaves it out has one
+///       bucket, bucket 0. Registration refuses 0 and more than 256 (`InvalidContractStructure`)
+///       and protocol version 15's schemas keep refusing the key. The private types of one
+///       contract hold at most 1024 stores together
+///       (`max_private_document_stores_per_contract`): about 30 bytes declare a type of 256
+///       buckets, so the size of a contract alone would let it carry over 500,000, each of
+///       which admitting the contract builds to estimate its fee. Both limits are checked after
+///       the parse in check tx too (`DataContract::ensure_private_document_limits`), where the
+///       parse does not validate, with the error a block gives. A type keeps its buckets: an
+///       update cannot change `private`. The compiled form of a type of one bucket is the bytes
+///       it was before (`StoredDocumentStorage::Private`); one of more is
+///       `StoredDocumentStorage::PrivateInBuckets`, the variant appended for it.
+///     - Drive creates one store for each bucket, at the one-byte key of its number under the
+///       type: bucket 0 at `[0]`, where a type without buckets has its one store, which is
+///       unchanged (`insert_empty_private_document_store_operations` 0, edited in place: a type
+///       of one bucket gets the one store it got before).
+///     - `PrivateDocumentCreateFromShieldedPool` version 1 names the bucket its entries go to
+///       (`STATE_TRANSITION_SERIALIZATION_VERSIONS_V5`, which keeps version 0 the default). Its
+///       sighash binds the bucket: `29 || 1 || SHA-256(contract || type name || bucket ||
+///       entries)`, 34 bytes, so it never equals the 33-byte data of a version 0
+///       (`private_document_create_in_bucket_extra_sighash_data`). Version 1 is not active
+///       before this version and is refused there without a fee
+///       (`PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION`). Version 0 appends to bucket 0.
+///     - The transform refuses a bucket the type does not have without a fee
+///       (`PrivateDocumentBucketNotFoundError`, 40155), as it refuses every other mismatch of
+///       the target. A version 0 transition can never fail that check, so it is judged as
+///       before (`transform_into_action` 0 of the private create, edited in place).
+///     - `getPrivateDocumentEntries` accepts request V1, which names the bucket a page reads
+///       (`DRIVE_ABCI_QUERY_VERSIONS_V4`); request V0 reads bucket 0. A bucket the type does
+///       not have is refused as an invalid argument. A proof of a page binds the bucket's store
+///       element, so one bucket's proof does not verify as another's.
+///     - No fee number changes: the fee of a create is the same in every bucket, and it covers
+///       what an append to the deepest of 256 buckets meters.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
-        query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21)
+        query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
@@ -859,9 +900,10 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
+        state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // changed: a private document create of version 1 names a bucket (note 27)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22), which adds the contact request `contactRequestV2` and takes no new `contactRequest` (note 26); the key exchange contract (note 25)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores (note 27)
     ..PLATFORM_V15
 };

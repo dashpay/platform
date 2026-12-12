@@ -10,12 +10,12 @@ use crate::execution::validation::state_transition::state_transitions::data_cont
     contested_unbounded_sum_schema, edit_carried_schemas, expiring_unbounded_sum_schema,
     field_matches_before_an_unknown_index_key_schema, folding_every_code_point,
     max_private_entry_size, one_pattern_too_many, patterned_schema,
-    private_schema, regex_format_schema,
+    private_schema, private_schema_in_buckets, regex_format_schema,
     resign_with_contract, summed_u64_schema, terminal_without_index_only_schema,
     transient_summed_schema, unmeetable_required_schema, Outcome,
     CONTESTED_UNBOUNDED_SUM_MESSAGE, EXPIRING_UNBOUNDED_SUM_MESSAGE, PATTERN_FOLDS_TOO_MUCH_MESSAGE,
     PATTERN_TOO_LARGE_MESSAGE, PATTERN_TOO_LONG_MESSAGE,
-    PRIVATE_ENTRY_SIZE_OVER_CAP_MESSAGE, SMALL_PATTERN, SUMMED_U64_MESSAGE, TERMINAL_WITHOUT_INDEX_ONLY_MESSAGE,
+    PRIVATE_BUCKETS_OVER_CAP_MESSAGE, PRIVATE_ENTRY_SIZE_OVER_CAP_MESSAGE, SMALL_PATTERN, SUMMED_U64_MESSAGE, TERMINAL_WITHOUT_INDEX_ONLY_MESSAGE,
     TOO_MANY_PATTERNS_MESSAGE, TRANSIENT_SUMMED_MESSAGE,
 };
 use crate::execution::validation::state_transition::state_transitions::tests::setup_identity;
@@ -1003,6 +1003,95 @@ async fn should_refuse_a_private_entry_size_over_the_cap_in_check_tx_as_the_bloc
             1,
         );
     }
+}
+
+/// `check_tx` parses a contract without validating it, which skips the cap on a private type's
+/// buckets, and its fee estimate then prices a store for each: past bucket 255 no store key
+/// names one, an internal error. `check_tx` refuses the contract instead, for its `buckets`,
+/// with the error the block charges for; the most buckets a type may declare registers.
+#[tokio::test]
+async fn should_refuse_private_buckets_over_the_cap_in_check_tx_as_the_block_does() {
+    let protocol_version = PlatformVersion::latest().protocol_version;
+    for buckets in [257, u64::from(u16::MAX)] {
+        let registration =
+            register_contract_with_schema(private_schema_in_buckets(buckets), protocol_version)
+                .await;
+        assert_paid_contract_structure_error(
+            &registration.outcome,
+            PRIVATE_BUCKETS_OVER_CAP_MESSAGE,
+            1,
+        );
+    }
+    let outcome = register_contract_with_schema(private_schema_in_buckets(256), protocol_version)
+        .await
+        .outcome;
+    assert_matches!(
+        outcome.check_tx.as_deref(),
+        Ok([]),
+        "check_tx: {:?}",
+        outcome.check_tx
+    );
+    assert_matches!(
+        &outcome.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. },
+        "block: {:?}",
+        outcome.block
+    );
+}
+
+/// The private types of one contract hold at most 1024 stores together
+/// (`max_private_document_stores_per_contract`): registering five types of 256 buckets, 1280
+/// stores, is refused by `check_tx`, before its fee estimate builds them, as the block refuses
+/// it, with a fee; four of them, 1024, register.
+#[tokio::test]
+async fn should_refuse_more_private_stores_than_a_contract_may_hold_in_check_tx_as_the_block_does()
+{
+    let protocol_version = PlatformVersion::latest().protocol_version;
+    let platform_version = PlatformVersion::latest();
+    assert_eq!(
+        platform_version
+            .system_limits
+            .max_private_document_stores_per_contract,
+        Some(1024)
+    );
+    let with_types = |types: usize| {
+        move |contract: &mut DataContractInSerializationFormat| {
+            edit_carried_schemas(
+                contract,
+                |schemas, _| {
+                    schemas.clear();
+                    for i in 0..types {
+                        schemas.insert(format!("item{i}"), private_schema_in_buckets(256));
+                    }
+                },
+                platform_version,
+            )
+        }
+    };
+    let refused = register_contract_with(with_types(5), protocol_version, dash_to_credits!(10.0))
+        .await
+        .outcome;
+    assert_paid_contract_structure_error(
+        &refused,
+        "above the most a contract's private types may hold",
+        1,
+    );
+    let registered =
+        register_contract_with(with_types(4), protocol_version, dash_to_credits!(10.0))
+            .await
+            .outcome;
+    assert_matches!(
+        registered.check_tx.as_deref(),
+        Ok([]),
+        "check_tx: {:?}",
+        registered.check_tx
+    );
+    assert_matches!(
+        &registered.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. },
+        "block: {:?}",
+        registered.block
+    );
 }
 
 /// A private type declaring the largest entry it may registers through `check_tx` and a block.
