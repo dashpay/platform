@@ -127,6 +127,7 @@ impl PlatformWalletInfo {
             account_registrations: _,
             provider_key_account_registrations: _,
             account_address_pools: _,
+            account_pool_resets: _,
             // The deferred contact-crypto queue is persistence-only here too:
             // the in-memory queue is mutated directly at the enqueue (sweep)
             // and drain (signer-present) sites, and restored at load via the
@@ -351,6 +352,11 @@ impl PlatformWalletInfo {
         //    wallet-scoped changeset; we don't double-check
         //    `entry.wallet_id` because `PlatformWalletInfo` doesn't
         //    know its own id.
+        //
+        //    `p2pqkh_addresses` are not applied here: they belong to the
+        //    wallet's `PlatformAddressWallet`. `PlatformWallet::apply`
+        //    hands them to it, and a load restores them from the
+        //    persister's `PlatformAddressSyncStartState`.
         if let Some(addr_cs) = platform_addresses {
             for entry in addr_cs.addresses {
                 // An index of 2^31 or above names no account.

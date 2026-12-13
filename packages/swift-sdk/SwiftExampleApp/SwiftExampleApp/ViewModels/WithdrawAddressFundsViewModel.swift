@@ -11,6 +11,7 @@ final class WithdrawAddressFundsViewModel: BaseViewModel {
   @Published var inputPrivateKeyHex = ""
   @Published var coreAddress = ""
   @Published var changeAddressHex = ""
+  @Published var changeAmount = ""
   @Published var useChangeAddress = false
   @Published var coreFeePerByte = "1"
   @Published var poolingStrategy: Addresses.PoolingStrategy = .never
@@ -37,6 +38,7 @@ final class WithdrawAddressFundsViewModel: BaseViewModel {
     inputPrivateKeyHex = ""
     coreAddress = ""
     changeAddressHex = ""
+    changeAmount = ""
     useChangeAddress = false
     coreFeePerByte = "1"
     poolingStrategy = .never
@@ -64,14 +66,20 @@ final class WithdrawAddressFundsViewModel: BaseViewModel {
 
     do {
       let inputs = [input]
-      let changeAddressData: Data? = useChangeAddress ? AddressTransformer.hexToData(changeAddressHex) : nil
+      // The change carries its amount: zero is no "compute the change"
+      // value, and Rust refuses an output below the protocol's minimum.
+      let changeOutput: Addresses.AddressTransferOutput? = useChangeAddress
+        ? AddressTransformer.hexToData(changeAddressHex).map {
+          Addresses.AddressTransferOutput(addressBytes: $0, amount: UInt64(changeAmount) ?? 0)
+        }
+        : nil
       let withdrawalResult = try sdk.addresses.withdrawFunds(
         inputs: inputs,
         coreAddress: coreAddress,
         coreFeePerByte: coreFee,
         pooling: poolingStrategy,
         feeFromInputIndex: 0,
-        changeAddress: changeAddressData
+        changeOutput: changeOutput
       )
       result = withdrawalResult
       showResult = true

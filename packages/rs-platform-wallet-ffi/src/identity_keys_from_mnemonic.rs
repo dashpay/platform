@@ -107,6 +107,11 @@ pub(crate) enum ResolveFailureKind {
 /// A resolve failure with its retry classification attached.
 pub(crate) struct ResolveFailure {
     pub kind: ResolveFailureKind,
+    /// The resolver answered `mnemonic_resolver_result::NOT_FOUND`: the host
+    /// holds no mnemonic for the wallet. Classified
+    /// [`ResolveFailureKind::Unavailable`] like any unread item; kept apart so
+    /// a signing entry point can report it under a code of its own.
+    pub mnemonic_not_stored: bool,
     pub result: PlatformWalletFFIResult,
 }
 
@@ -114,13 +119,22 @@ impl ResolveFailure {
     fn unavailable(result: PlatformWalletFFIResult) -> Self {
         Self {
             kind: ResolveFailureKind::Unavailable,
+            mnemonic_not_stored: false,
             result,
+        }
+    }
+
+    fn not_stored(result: PlatformWalletFFIResult) -> Self {
+        Self {
+            mnemonic_not_stored: true,
+            ..Self::unavailable(result)
         }
     }
 
     fn permanent(result: PlatformWalletFFIResult) -> Self {
         Self {
             kind: ResolveFailureKind::Permanent,
+            mnemonic_not_stored: false,
             result,
         }
     }
@@ -208,7 +222,7 @@ unsafe fn with_resolved_mnemonic<T>(
             // Not permanent: the host filters watch-only wallets before
             // calling, so reaching this means the item was expected and was
             // not readable — including the wipe/restore race.
-            return Err(ResolveFailure::unavailable(PlatformWalletFFIResult::err(
+            return Err(ResolveFailure::not_stored(PlatformWalletFFIResult::err(
                 PlatformWalletFFIResultCode::ErrorWalletOperation,
                 "mnemonic resolver: no mnemonic stored for the supplied wallet_id",
             )));

@@ -21,10 +21,14 @@ use crate::decision_proposals::{
     read_key32_zeroizing, read_optional_cstring, string_or_null, take_wallet_json, to_unsigned,
 };
 use crate::results::take_error;
-use crate::support::{guard, net_from_ord, take_pwffi_error, throw_sdk_exception};
+use crate::support::{
+    guard, net_from_ord, paid_jstring, take_pwffi_error, throw_handback_failure,
+    throw_sdk_exception,
+};
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyte, jint, jlong, jstring};
 use jni::JNIEnv;
+use platform_wallet_ffi::error::PlatformWalletFFIResultCode;
 use platform_wallet_ffi::handle::Handle;
 use platform_wallet_ffi::{
     platform_wallet_multiple_choice_proposal_create, platform_wallet_multiple_choice_proposal_edit,
@@ -120,10 +124,9 @@ fn description_document_ptr(
 fn write_created_id(env: &mut JNIEnv, out_id: &JByteArray, id: [u8; 32], what: &str) -> bool {
     let id = id.map(|b| b as jbyte);
     if env.set_byte_array_region(out_id, 0, &id).is_err() {
-        let _ = env.exception_clear();
-        throw_sdk_exception(
+        throw_handback_failure(
             env,
-            99,
+            PlatformWalletFFIResultCode::ErrorSerialization,
             &format!("{what} was created, but its id could not be returned"),
         );
         return false;
@@ -224,9 +227,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
         ) {
             return ptr::null_mut();
         }
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 
@@ -314,9 +315,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
         else {
             return ptr::null_mut();
         };
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 
@@ -396,9 +395,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_MultipleChoiceProposa
         if !write_created_id(env, &out_choice_id, choice_id, "the choice") {
             return ptr::null_mut();
         }
-        env.new_string(json)
-            .map(|s| s.into_raw())
-            .unwrap_or(ptr::null_mut())
+        paid_jstring(env, &json)
     })
 }
 

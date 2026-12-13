@@ -310,7 +310,8 @@ describe('group query IdentifierLike inputs', () => {
   }
 
   it('should accept a Rust-returned Identifier without consuming it', async () => {
-    const contract = sdk.DataContract.fromJSON(contractFixtureV0 as unknown as sdk.DataContractJSON, true, 1);
+    // Loaded for its id: the bundle makes no full validation at protocol version 1
+    const contract = sdk.DataContract.fromJSON(contractFixtureV0 as unknown as sdk.DataContractJSON, false, 1);
     const value = contract.id;
     identifiers.push(value);
     contract.free();

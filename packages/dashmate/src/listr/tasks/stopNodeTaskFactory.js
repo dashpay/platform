@@ -183,7 +183,10 @@ export default function stopNodeTaskFactory(
             : [];
 
           beforeStop?.();
-          await dockerCompose.stop(config, { profiles });
+          await dockerCompose.stop(config, {
+            profiles,
+            ...(beforeStop ? { beforeStop } : {}),
+          });
 
           if (config.get('network') === NETWORK_LOCAL && config.get('core.miner.enable')) {
             ctx.stoppedLocalMinerGroups = new Set([

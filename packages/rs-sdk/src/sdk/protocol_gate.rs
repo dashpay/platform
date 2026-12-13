@@ -269,6 +269,26 @@ impl Sdk {
         pinned_below(required, &self.gate_state())
     }
 
+    /// Whether this SDK can use what `protocol_version` brought: the one answer for a caller
+    /// that offers something only where it works, and does without it elsewhere.
+    ///
+    /// `false` when the SDK is pinned below the version
+    /// ([`SdkBuilder::with_version`](crate::SdkBuilder::with_version)), whatever the network
+    /// runs: a pinned SDK never moves, so no answer lets it build what the version brought.
+    /// Nothing is asked then. Otherwise `false` when a verified answer shows the network below
+    /// the version ([`Self::network_proven_below`], which asks the network with one proved
+    /// query when nothing shows it yet, and whose failure fails this call).
+    ///
+    /// `true` is no proof that the network runs the version: as there, an SDK that can
+    /// verify no answer (one without a context provider, or a mock no test gave a version)
+    /// is shown nothing, and gets `true` unless it is pinned below.
+    pub async fn can_use_protocol_version(&self, protocol_version: u32) -> Result<bool, Error> {
+        if self.is_pinned_below(protocol_version) {
+            return Ok(false);
+        }
+        Ok(!self.network_proven_below(protocol_version).await?)
+    }
+
     /// The refusal [`Self::ensure_network_serves`] gives a request that needs `required`,
     /// for a caller that finds what `required` introduced missing from the network's data
     /// while this SDK runs below it: the network does not serve it yet. `cause` is why the
@@ -386,6 +406,51 @@ impl Sdk {
         match failure {
             Some(failure) => Err(*failure),
             None => Ok(false),
+        }
+    }
+
+    /// The protocol version the network runs as of this call, from a verified answer to a
+    /// proved query that answered during it: the gate's probe, asked past the probe hold
+    /// ([`ProbeHold`]), pinned SDK or not. A call made while another call's probe runs takes
+    /// that probe's answer, and asks itself when that probe fails.
+    ///
+    /// For a caller about to do what it cannot undo and what is valid at some protocol versions
+    /// only, such as locking Core funds for a transition: [`Self::network_proven_below`] may
+    /// answer from the hold, which bounds when the epoch it proved has ended at the latest, so
+    /// it can outlast that epoch when its first block came late, while the next epoch already
+    /// runs a newer version.
+    ///
+    /// The version returned is the newest a verified answer was signed at once that answer
+    /// arrived, so at least the version the answer was signed at: the network's version never
+    /// goes down. The answer raises an unpinned SDK's own version, as every verified answer
+    /// does, and holds no later probe.
+    ///
+    /// Fails with the probe's error, as when no answer can be verified (an SDK whose context
+    /// provider cannot give quorum keys). A mock SDK, whose expectations are not verified
+    /// answers, asks nothing: it answers with the version a test set
+    /// ([`Self::mock_verified_protocol_version`]) as the network's, and fails with
+    /// [`Error::Config`] when no test set one.
+    pub async fn network_protocol_version_now(&self) -> Result<u32, Error> {
+        if !self.enforces_protocol_gate() {
+            return match self.query_settings().verified_protocol_version {
+                0 => Err(Error::Config(
+                    "a mock SDK has no verified answer to read the network's protocol version \
+                     from; set one with Sdk::mock_verified_protocol_version"
+                        .to_string(),
+                )),
+                verified => Ok(verified),
+            };
+        }
+        // With no version required of the network, the probe proves no epoch to hold later
+        // probes with: one proved query.
+        if let Some(failure) = self.probe_once_while(0, None, |_| true).await {
+            return Err(*failure);
+        }
+        match self.query_settings().verified_protocol_version {
+            0 => Err(Error::InvalidProvedResponse(
+                "the network's verified answer names no protocol version".to_string(),
+            )),
+            verified => Ok(verified),
         }
     }
 

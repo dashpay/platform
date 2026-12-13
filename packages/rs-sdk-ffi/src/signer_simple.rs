@@ -96,11 +96,13 @@ pub unsafe extern "C" fn dash_sdk_signer_create_from_private_key(
 /// Whether a signer made by [`dash_sdk_signer_create_from_private_key`] signs for an identity
 /// key of the DPP `key_type`, without needing the private key.
 ///
-/// Lets a caller that stores private keys (the Android Keystore signer) answer "would signing
-/// this key through the single key signer give a signature of the key's own scheme?" on its
-/// preflight path, and before it decrypts anything, instead of keeping a list of key types of
-/// its own. Returns `true` exactly for the key types [`SingleKeySigner::signs_key_type`]
-/// accepts, the ECDSA ones; every other key type, and a byte that is no key type, is `false`.
+/// Lets a caller that stores private keys answer "would signing this key through the single
+/// key signer give a signature of the key's own scheme?" on its preflight path, and before it
+/// decrypts anything, instead of keeping a list of key types of its own. Returns `true` exactly
+/// for the key types [`SingleKeySigner::signs_key_type`] accepts, the ECDSA secp256k1 ones
+/// (`ECDSA_SECP256K1`, `ECDSA_HASH160`); every other key type (`ECDSA_P384` and
+/// `ML_DSA_65_ECDSA_P384` included), and a byte that is no key type, is `false`. The iOS and
+/// Android signers ask [`dash_sdk_identity_private_key_signs_key_type`] instead.
 ///
 /// # Safety
 /// Takes only a plain `u8` by value and touches no pointers, so it is always safe to call.
@@ -117,8 +119,10 @@ pub unsafe extern "C" fn dash_sdk_signer_from_private_key_supports_key_type(key_
 /// signer) answer "can I sign for this key?" on its preflight path, before it reads any
 /// secret, instead of keeping a list of key types of its own. Returns `true` exactly for the
 /// key types `KeyType::signs_with_private_key` accepts: `ECDSA_SECP256K1`, `ECDSA_HASH160`,
-/// `ML_DSA_65`, `SLH_DSA_SHA2_128S` and `ML_DSA_65_HASH256`. Every other key type, and a byte
-/// that is no key type, is `false`.
+/// `ML_DSA_65`, `SLH_DSA_SHA2_128S`, `ML_DSA_65_HASH256` and `ML_DSA_44`. Every other key
+/// type, and a byte
+/// that is no key type, is `false`; that includes `ECDSA_P384` (10) and `ML_DSA_65_ECDSA_P384`
+/// (11), which dpp does not sign from a stored private key yet, so a signer refuses them.
 ///
 /// # Safety
 /// Takes only a plain `u8` by value and touches no pointers, so it is always safe to call.
@@ -130,9 +134,9 @@ pub unsafe extern "C" fn dash_sdk_identity_private_key_signs_key_type(key_type: 
 
 /// Sign `data` for an identity key with the private key a caller stored for it, in the
 /// scheme of the key's type: a 65 byte ECDSA signature for `ECDSA_SECP256K1` and
-/// `ECDSA_HASH160` (a 32 byte secp256k1 scalar), 3,309 bytes for `ML_DSA_65`, 5,261 bytes for
-/// `ML_DSA_65_HASH256` (the public key and the signature) and 7,856 bytes for
-/// `SLH_DSA_SHA2_128S` (each a 32 byte seed). `IdentityPublicKey::sign_with_private_key` does
+/// `ECDSA_HASH160` (a 32 byte secp256k1 scalar), 2,420 bytes for `ML_DSA_44`, 3,309 bytes for
+/// `ML_DSA_65`, 5,261 bytes for `ML_DSA_65_HASH256` (the public key and the signature) and
+/// 7,856 bytes for `SLH_DSA_SHA2_128S` (each a 32 byte seed). `IdentityPublicKey::sign_with_private_key` does
 /// the work.
 ///
 /// `key_type` is the DPP `KeyType` byte and `public_key_data` the key's data as the identity
@@ -576,7 +580,7 @@ pub unsafe extern "C" fn dash_sdk_sign_with_mnemonic_and_path(
 mod tests {
     use super::*;
     use crate::dash_sdk_error_free;
-    use dash_sdk::dpp::util::{ml_dsa_65, slh_dsa_sha2_128s};
+    use dash_sdk::dpp::util::{ml_dsa_44, ml_dsa_65, slh_dsa_sha2_128s};
 
     /// The single key signer signs ECDSA, so the predicate a storing signer asks before it
     /// signs is true for the two ECDSA key types and false for every other key type, the
@@ -611,6 +615,7 @@ mod tests {
             );
         }
         for key_type in [
+            KeyType::ML_DSA_44,
             KeyType::ML_DSA_65,
             KeyType::ML_DSA_65_HASH256,
             KeyType::SLH_DSA_SHA2_128S,
@@ -685,6 +690,16 @@ mod tests {
         assert_eq!(signature.len(), ml_dsa_65::SIGNATURE_SIZE);
         ml_dsa_65::verify_data_signature(data, &signature, &ml_dsa_data)
             .expect("expected the ML-DSA-65 signature to verify");
+
+        let ml_dsa_44_data = key_data(KeyType::ML_DSA_44);
+        let signature = sign_through_ffi(KeyType::ML_DSA_44, &ml_dsa_44_data, &private_key, data)
+            .expect("expected an ML-DSA-44 signature");
+        assert_eq!(signature.len(), ml_dsa_44::SIGNATURE_SIZE);
+        ml_dsa_44::verify_data_signature(data, &signature, &ml_dsa_44_data)
+            .expect("expected the ML-DSA-44 signature to verify");
+        // The seed is also that of an ML_DSA_65 key, which is another key: named as the
+        // private key of that one, it is refused for this key's data.
+        assert!(sign_through_ffi(KeyType::ML_DSA_65, &ml_dsa_44_data, &private_key, data).is_err());
 
         let hash_data = key_data(KeyType::ML_DSA_65_HASH256);
         let signature =

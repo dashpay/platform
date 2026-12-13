@@ -88,6 +88,7 @@ where
 
 #[cfg(test)]
 mod tests {
+    use crate::platform_types::masternode::payout_address::stored_payout_address;
     use crate::platform_types::platform_state::PlatformStateV0Methods;
     use crate::rpc::core::MockCoreRPCLike;
     use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
@@ -129,7 +130,7 @@ mod tests {
                 revocation_reason: 0,
                 owner_address: Some([0x64; 20]),
                 voting_address,
-                payout_address: Some([0x65; 20]),
+                payout_address: Some(stored_payout_address([0x65; 20])),
                 payouts: None,
                 pub_key_operator: vec![0x66; 48],
                 operator_payout_address: None,

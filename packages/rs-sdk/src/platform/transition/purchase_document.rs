@@ -134,34 +134,33 @@ async fn prepare_purchase_state_transition<S: Signer<IdentityPublicKey>>(
         creation_options.validate_base_carries_action_fee_agreement(sdk.version())?;
     }
 
-    let new_identity_contract_nonce = sdk
-        .get_identity_contract_nonce(
-            purchaser_id,
-            document_type.data_contract_id(),
-            true,
-            settings,
-        )
-        .await?;
-
-    let settings = settings.unwrap_or_default();
-
-    let transition = BatchTransition::new_document_purchase_transition_from_document(
-        document.clone(),
-        document_type.as_ref(),
+    let contract_id = document_type.data_contract_id();
+    let put_settings = settings.unwrap_or_default();
+    let (document_type, identity_public_key) = (&document_type, &identity_public_key);
+    sdk.sign_with_identity_contract_nonce(
         purchaser_id,
-        price,
-        &identity_public_key,
-        new_identity_contract_nonce,
-        settings.user_fee_increase.unwrap_or_default(),
-        token_payment_info,
-        signer,
-        sdk.version(),
-        settings.state_transition_creation_options,
+        contract_id,
+        settings,
+        |new_identity_contract_nonce| async move {
+            let transition = BatchTransition::new_document_purchase_transition_from_document(
+                document.clone(),
+                document_type.as_ref(),
+                purchaser_id,
+                price,
+                identity_public_key,
+                new_identity_contract_nonce,
+                put_settings.user_fee_increase.unwrap_or_default(),
+                token_payment_info,
+                signer,
+                sdk.version(),
+                put_settings.state_transition_creation_options,
+            )
+            .await?;
+            ensure_valid_state_transition_structure(&transition, sdk.version())?;
+            Ok(transition)
+        },
     )
-    .await?;
-    ensure_valid_state_transition_structure(&transition, sdk.version())?;
-
-    Ok(transition)
+    .await
 }
 
 #[cfg(all(test, feature = "mocks"))]

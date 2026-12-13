@@ -38,7 +38,7 @@ The keys of each cost object:
   },
   "properties": {
     "name": { "type": "string", "minLength": 1, "maxLength": 63, "position": 0 },
-    "attack": { "type": "integer", "minimum": 0, "maximum": 100, "position": 1 }
+    "attack": { "type": "u8", "minimum": 0, "maximum": 100, "position": 1 }
   },
   "required": ["name", "attack"],
   "additionalProperties": false

@@ -84,7 +84,6 @@ fn decode_platform_payment_row(
 
 /// Every `platform_payment` registration for one wallet, decoded into
 /// `(account_index, xpub)`.
-#[cfg(any(test, feature = "__test-helpers"))]
 pub(crate) fn list_platform_payment_registrations(
     conn: &Connection,
     wallet_id: &WalletId,
@@ -109,8 +108,8 @@ pub(crate) fn list_platform_payment_registrations(
 
 /// Bulk variant of [`list_platform_payment_registrations`]: every
 /// wallet's `platform_payment` registrations in one scan, grouped by
-/// `wallet_id`. Used by `load()` to avoid a per-wallet registrations
-/// query.
+/// `wallet_id`.
+#[cfg(any(test, feature = "__test-helpers"))]
 pub(crate) fn all_platform_payment_registrations(
     conn: &Connection,
 ) -> Result<
@@ -635,8 +634,8 @@ fn reconcile_legacy_standard_rows(
 /// (`"standard_bip44"` / `"standard_bip32"`) so BIP44 and BIP32 standard
 /// accounts with the same index never collide on their shared PK columns.
 pub(crate) const ACCOUNT_TYPE_LABELS: &[&str] = &[
-    "standard_bip44",
-    "standard_bip32",
+    STANDARD_BIP44_LABEL,
+    STANDARD_BIP32_LABEL,
     "coinjoin",
     "identity_registration",
     "identity_topup",
@@ -652,6 +651,12 @@ pub(crate) const ACCOUNT_TYPE_LABELS: &[&str] = &[
     "dashpay_external",
     "platform_payment",
 ];
+
+/// Database label of the standard BIP44 account.
+pub(crate) const STANDARD_BIP44_LABEL: &str = "standard_bip44";
+
+/// Database label of the standard BIP32 account.
+pub(crate) const STANDARD_BIP32_LABEL: &str = "standard_bip32";
 
 /// Database label of `AccountType::DashpayExternalAccount`; SQL that
 /// singles out contact watch-only rows binds this instead of a literal.
@@ -702,11 +707,11 @@ pub(crate) fn account_type_db_label(at: &key_wallet::account::AccountType) -> &'
         AccountType::Standard {
             standard_account_type: StandardAccountType::BIP44Account,
             ..
-        } => "standard_bip44",
+        } => STANDARD_BIP44_LABEL,
         AccountType::Standard {
             standard_account_type: StandardAccountType::BIP32Account,
             ..
-        } => "standard_bip32",
+        } => STANDARD_BIP32_LABEL,
         AccountType::CoinJoin { .. } => "coinjoin",
         AccountType::IdentityRegistration => "identity_registration",
         AccountType::IdentityTopUp { .. } => "identity_topup",
@@ -929,8 +934,8 @@ mod tests {
     }
 
     /// The `platform_payment` readers (`all_platform_payment_registrations`,
-    /// the production `load()` oracle via `platform_addrs::load_all`, and its
-    /// per-wallet sibling `list_platform_payment_registrations`) must reject a
+    /// the bulk oracle via `platform_addrs::load_all`, and the per-wallet
+    /// `list_platform_payment_registrations` that `load()` uses) must reject a
     /// row whose typed `key_class` column disagrees with the blob's
     /// `PlatformPayment.key_class` — the exact discriminator the widened PK
     /// exists to protect — mirroring `load_state`'s full cross-check.

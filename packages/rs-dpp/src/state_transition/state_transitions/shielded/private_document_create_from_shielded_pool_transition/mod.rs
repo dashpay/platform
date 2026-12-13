@@ -4,10 +4,13 @@ mod state_transition_estimated_fee_validation;
 mod state_transition_like;
 mod state_transition_validation;
 pub mod v0;
+pub mod v1;
 mod version;
 
 use crate::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
 use crate::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0Signable;
+use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1Signable;
 use crate::state_transition::StateTransitionFieldTypes;
 
 pub type PrivateDocumentCreateFromShieldedPoolTransitionLatest =
@@ -18,12 +21,19 @@ use crate::identity::state_transition::OptionallyAssetLockProved;
 use crate::serialization::JsonConvertible;
 #[cfg(feature = "value-conversion")]
 use crate::serialization::ValueConvertible;
+#[cfg(feature = "state-transitions")]
+use crate::shielded::{
+    private_document_create_from_shielded_pool_extra_sighash_data,
+    private_document_create_in_bucket_extra_sighash_data,
+};
 use crate::ProtocolError;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
 };
+#[cfg(feature = "state-transitions")]
+use platform_version::version::PlatformVersion;
 use platform_versioning::PlatformVersioned;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
@@ -67,9 +77,41 @@ use serde::{Deserialize, Serialize};
 pub enum PrivateDocumentCreateFromShieldedPoolTransition {
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
     V0(PrivateDocumentCreateFromShieldedPoolTransitionV0),
+    /// Names the bucket of the type its entries go to (protocol version 16).
+    #[cfg_attr(feature = "serde-conversion", serde(rename = "1"))]
+    V1(PrivateDocumentCreateFromShieldedPoolTransitionV1),
 }
 
 impl OptionallyAssetLockProved for PrivateDocumentCreateFromShieldedPoolTransition {}
+
+#[cfg(feature = "state-transitions")]
+impl PrivateDocumentCreateFromShieldedPoolTransition {
+    /// What the bundle's binding signature commits to beside the bundle, by this transition's
+    /// version: the contract, the type name and every entry for version 0
+    /// (`private_document_create_from_shielded_pool_extra_sighash_data`), and the bucket too for
+    /// version 1 (`private_document_create_in_bucket_extra_sighash_data`). A builder signs over
+    /// it and a node checks the proof against it.
+    pub fn extra_sighash_data(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<u8>, ProtocolError> {
+        match self {
+            Self::V0(v0) => private_document_create_from_shielded_pool_extra_sighash_data(
+                &v0.data_contract_id.to_buffer(),
+                &v0.document_type_name,
+                &v0.entries,
+                platform_version,
+            ),
+            Self::V1(v1) => private_document_create_in_bucket_extra_sighash_data(
+                &v1.data_contract_id.to_buffer(),
+                &v1.document_type_name,
+                v1.bucket,
+                &v1.entries,
+                platform_version,
+            ),
+        }
+    }
+}
 
 impl StateTransitionFieldTypes for PrivateDocumentCreateFromShieldedPoolTransition {
     fn signature_property_paths() -> Vec<&'static str> {
@@ -135,6 +177,37 @@ pub(crate) mod json_convertible_tests {
         assert_eq!(json["valueBalance"], 131_000_007);
         // Entries are base64 strings in JSON, as every other byte field is.
         assert!(json["entries"][0].is_string(), "{json}");
+        let recovered =
+            PrivateDocumentCreateFromShieldedPoolTransition::from_json(json).expect("from_json");
+        assert_eq!(original, recovered);
+    }
+
+    pub(crate) fn fixture_in_bucket() -> PrivateDocumentCreateFromShieldedPoolTransition {
+        PrivateDocumentCreateFromShieldedPoolTransition::V1(
+            PrivateDocumentCreateFromShieldedPoolTransitionV1 {
+                data_contract_id: Identifier::new([0x10; 32]),
+                document_type_name: "privateContactRequest".to_string(),
+                bucket: 9,
+                entries: vec![
+                    BinaryData::new(vec![0xab; 24]),
+                    BinaryData::new(vec![0xcd; 24]),
+                ],
+                actions: vec![fixture_action()],
+                value_balance: 131_000_007,
+                anchor: [0x77; 32],
+                proof: vec![0x88; 192],
+                binding_signature: [0x99; 64],
+            },
+        )
+    }
+
+    #[test]
+    fn should_round_trip_version_1_through_json() {
+        use crate::serialization::JsonConvertible;
+        let original = fixture_in_bucket();
+        let json = original.to_json().expect("to_json");
+        assert_eq!(json["$formatVersion"], "1");
+        assert_eq!(json["bucket"], 9);
         let recovered =
             PrivateDocumentCreateFromShieldedPoolTransition::from_json(json).expect("from_json");
         assert_eq!(original, recovered);

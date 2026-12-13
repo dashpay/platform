@@ -5,7 +5,7 @@ pub mod v0;
 
 use crate::state_transition_action::address_funds::address_funds_transfer::v0::AddressFundsTransferTransitionActionV0;
 use derive_more::From;
-use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
+use dpp::address_funds::{AddressFundsFeeStrategy, AddressPublicKey, PlatformAddress};
 use dpp::fee::Credits;
 use dpp::prelude::{AddressNonce, UserFeeIncrease};
 use std::collections::BTreeMap;
@@ -18,6 +18,14 @@ pub enum AddressFundsTransferTransitionAction {
 }
 
 impl AddressFundsTransferTransitionAction {
+    /// The public keys to store for input addresses, by address
+    pub fn input_public_keys_to_store(&self) -> &BTreeMap<PlatformAddress, AddressPublicKey> {
+        match self {
+            AddressFundsTransferTransitionAction::V0(transition) => {
+                &transition.input_public_keys_to_store
+            }
+        }
+    }
     /// Get inputs
     pub fn inputs_with_remaining_balance(
         &self,
@@ -80,6 +88,7 @@ mod tests {
 
         let v0 = AddressFundsTransferTransitionActionV0 {
             inputs_with_remaining_balance: inputs,
+            input_public_keys_to_store: BTreeMap::new(),
             outputs,
             fee_strategy,
             user_fee_increase: 10,

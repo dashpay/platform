@@ -20,47 +20,36 @@ class RegistrationKeySet(
 }
 
 /**
- * The canonical DPP-role layout for a freshly-registered identity's keys —
- * the Kotlin source of truth that replaces the retired Rust
- * `role_for_registration_key_id`. Since the registration wire format now
- * carries each key's full role (see [IdentityPubkeyCodec]) instead of
- * reconstructing it positionally on the Rust side, the layout is stamped here
- * and shipped over the boundary.
+ * What the registration rows add after a new identity's own keys: the
+ * optional DashPay ENCRYPTION + DECRYPTION pair. The identity's own keys
+ * (how many, and each key's type, purpose and security level) are Rust's,
+ * decided from the network's protocol version
+ * ([IdentityRegistration.newIdentityKeys]); their rows are registered as they
+ * come and nothing here stamps or counts them.
  *
- * Byte-for-byte identical to the iOS reference (SwiftExampleApp's
- * `CreateIdentityView.defaultKeyCount` role table + `makeDashpayKeyPair`):
+ * The DashPay pair, mirroring the iOS reference
+ * (`IdentityRegistrationKeys.makeDashpayKeyPair` in SwiftExampleApp):
  *
- * | keyId | keyType         | purpose        | securityLevel | bounds                    |
- * |-------|-----------------|----------------|---------------|---------------------------|
- * | 0     | ECDSA_SECP256K1 | AUTHENTICATION | MASTER        | —                         |
- * | 1     | ECDSA_SECP256K1 | AUTHENTICATION | CRITICAL      | —                         |
- * | 2     | ECDSA_SECP256K1 | AUTHENTICATION | HIGH          | —                         |
- * | 3     | ECDSA_SECP256K1 | TRANSFER       | CRITICAL      | —                         |
- * | 4     | ECDSA_SECP256K1 | ENCRYPTION     | MEDIUM        | DashPay / contactRequest  |
- * | 5     | ECDSA_SECP256K1 | DECRYPTION     | MEDIUM        | DashPay / contactRequest  |
+ * | keyId        | keyType         | purpose    | securityLevel | bounds                   |
+ * |--------------|-----------------|------------|---------------|--------------------------|
+ * | own keys     | Rust's          | Rust's     | Rust's        | none                     |
+ * | count        | ECDSA_SECP256K1 | ENCRYPTION | MEDIUM        | DashPay / contactRequest |
+ * | count + 1    | ECDSA_SECP256K1 | DECRYPTION | MEDIUM        | DashPay / contactRequest |
  *
- * - keyId 0 (MASTER/AUTH) signs the IdentityCreate / IdentityUpdate transition.
- * - keyId 1 (CRITICAL/AUTH) signs token state transitions — without it the
- *   identity can't mint / burn / freeze tokens.
- * - keyId 2 (HIGH/AUTH) signs general document / DPNS / contract transitions.
- * - keyId 3 (TRANSFER/CRITICAL) signs IdentityCreditTransfer / …Withdrawal —
- *   without it those broadcasts are rejected on-chain with "no transfer public
- *   key".
- * - keyId 4 (ENCRYPTION) + keyId 5 (DECRYPTION), bound to DashPay's
- *   `contactRequest` document type, let the new identity send / receive
- *   contact requests. Without them the app's own Add Contact flow rejects the
- *   identity: `select_own_encryption_key` requires an enabled ECDSA
- *   ENCRYPTION key. These two are appended only on fresh-funding registration,
- *   not on asset-lock resume (which never grows past the key set it originally
- *   committed to on-chain).
+ * Bound to DashPay's `contactRequest` document type, the pair lets the new
+ * identity send and receive contact requests: without an enabled ECDSA
+ * ENCRYPTION key the Add Contact flow rejects the identity
+ * (`select_own_encryption_key`). The pair's keys are derived on the ECDSA
+ * identity path at their key ids ([DASHPAY_KEY_TYPE] at
+ * `(identityIndex, keyId)`).
  */
 object RegistrationKeys {
 
-    /** Base auth/transfer key count (keyIds 0..3), every registration path. */
-    const val BASE_KEY_COUNT: Int = 4
-
-    /** Extra DashPay ENCRYPTION + DECRYPTION keys (keyIds 4..5). */
+    /** The number of keys in the DashPay pair: one ENCRYPTION key, one DECRYPTION key. */
     const val DASHPAY_KEY_COUNT: Int = 2
+
+    /** The key type of both DashPay keys. */
+    val DASHPAY_KEY_TYPE: KeyType = KeyType.ECDSA_SECP256K1
 
     /** Immutable backing bytes for [DASHPAY_CONTRACT_ID] — never handed out directly. */
     private val DASHPAY_CONTRACT_ID_BYTES: ByteArray = byteArrayOf(
@@ -91,85 +80,58 @@ object RegistrationKeys {
      */
     const val DASHPAY_CONTACT_REQUEST_DOCUMENT_TYPE: String = "contactRequest"
 
-    /** Total keys a registration derives for the given DashPay choice. */
-    fun keyCount(includeDashPayKeys: Boolean): Int =
-        BASE_KEY_COUNT + if (includeDashPayKeys) DASHPAY_KEY_COUNT else 0
+    /**
+     * The key id the DashPay pair starts at after [ownRows], the rows of the
+     * new identity's own keys: their count. Rust numbers those keys from 0 in
+     * key id order, so the next free id is their count, whatever set the
+     * network's protocol version gave (iOS
+     * `IdentityRegistrationKeys.dashpayFirstKeyId(after:)`).
+     */
+    fun dashPayFirstKeyId(ownRows: List<IdentityPubkey>): Int = ownRows.size
 
     /**
-     * Stamp the canonical DPP roles onto [publicKeys], producing the rich
-     * [IdentityPubkey] rows the registration wire format carries. [publicKeys]
-     * must be exactly [keyCount] entries in keyId order (index i → keyId i);
-     * each is the on-chain public payload for that slot (the derived
-     * compressed pubkey, already persisted to the Keystore by the caller). No
-     * private material is touched here.
+     * The registration rows: [ownRows] (the new identity's own keys, from
+     * [NewIdentityKeySet.registrationRows]) unchanged, then the DashPay pair
+     * when [dashPayPublicKeys] holds its two public keys, ENCRYPTION first,
+     * at the key ids from [dashPayFirstKeyId]. An empty [dashPayPublicKeys]
+     * registers the own keys only. No private material is touched here.
      *
-     * @throws IllegalArgumentException if the count doesn't match the policy.
+     * @throws IllegalArgumentException when [ownRows] is empty,
+     *   [dashPayPublicKeys] holds neither none nor [DASHPAY_KEY_COUNT] keys,
+     *   or an own key already uses one of the pair's key ids.
      */
     fun buildRegistrationRows(
-        publicKeys: List<ByteArray>,
-        includeDashPayKeys: Boolean,
+        ownRows: List<IdentityPubkey>,
+        dashPayPublicKeys: List<ByteArray> = emptyList(),
     ): List<IdentityPubkey> {
-        val expected = keyCount(includeDashPayKeys)
-        require(publicKeys.size == expected) {
-            "expected $expected registration public keys, got ${publicKeys.size}"
+        require(ownRows.isNotEmpty()) { "a new identity registers at least one key of its own" }
+        require(dashPayPublicKeys.isEmpty() || dashPayPublicKeys.size == DASHPAY_KEY_COUNT) {
+            "expected 0 or $DASHPAY_KEY_COUNT DashPay public keys, got ${dashPayPublicKeys.size}"
         }
-        return publicKeys.mapIndexed { keyId, pubkey -> rowFor(keyId, pubkey) }
+        if (dashPayPublicKeys.isEmpty()) return ownRows.toList()
+        val firstKeyId = dashPayFirstKeyId(ownRows)
+        val pairKeyIds = firstKeyId until firstKeyId + DASHPAY_KEY_COUNT
+        require(ownRows.none { it.keyId in pairKeyIds }) {
+            "the new identity's own keys already use key id $firstKeyId or ${firstKeyId + 1}"
+        }
+        return ownRows + listOf(
+            dashPayRow(firstKeyId, KeyPurpose.ENCRYPTION, dashPayPublicKeys[0]),
+            dashPayRow(firstKeyId + 1, KeyPurpose.DECRYPTION, dashPayPublicKeys[1]),
+        )
     }
 
-    /** The DashPay contact-request contract-document bounds for the enc/dec keys. */
-    private fun dashPayBounds(): ContractBounds =
-        ContractBounds.SingleContractDocumentType(
-            // The accessor already returns a fresh copy the bounds object owns.
-            contractId = DASHPAY_CONTRACT_ID,
-            documentTypeName = DASHPAY_CONTACT_REQUEST_DOCUMENT_TYPE,
-        )
-
-    private fun rowFor(keyId: Int, pubkey: ByteArray): IdentityPubkey = when (keyId) {
-        0 -> IdentityPubkey(
-            keyId = 0,
-            keyType = KeyType.ECDSA_SECP256K1,
-            purpose = KeyPurpose.AUTHENTICATION,
-            securityLevel = SecurityLevel.MASTER,
-            pubkeyBytes = pubkey,
-        )
-        1 -> IdentityPubkey(
-            keyId = 1,
-            keyType = KeyType.ECDSA_SECP256K1,
-            purpose = KeyPurpose.AUTHENTICATION,
-            securityLevel = SecurityLevel.CRITICAL,
-            pubkeyBytes = pubkey,
-        )
-        2 -> IdentityPubkey(
-            keyId = 2,
-            keyType = KeyType.ECDSA_SECP256K1,
-            purpose = KeyPurpose.AUTHENTICATION,
-            securityLevel = SecurityLevel.HIGH,
-            pubkeyBytes = pubkey,
-        )
-        3 -> IdentityPubkey(
-            keyId = 3,
-            keyType = KeyType.ECDSA_SECP256K1,
-            purpose = KeyPurpose.TRANSFER,
-            securityLevel = SecurityLevel.CRITICAL,
-            pubkeyBytes = pubkey,
-        )
-        4 -> IdentityPubkey(
-            keyId = 4,
-            keyType = KeyType.ECDSA_SECP256K1,
-            purpose = KeyPurpose.ENCRYPTION,
+    /** One DashPay key's row, bound to the contact-request document type. */
+    private fun dashPayRow(keyId: Int, purpose: KeyPurpose, publicKey: ByteArray): IdentityPubkey =
+        IdentityPubkey(
+            keyId = keyId,
+            keyType = DASHPAY_KEY_TYPE,
+            purpose = purpose,
             securityLevel = SecurityLevel.MEDIUM,
-            pubkeyBytes = pubkey,
-            contractBounds = dashPayBounds(),
+            pubkeyBytes = publicKey.copyOf(),
+            contractBounds = ContractBounds.SingleContractDocumentType(
+                // The accessor already returns a fresh copy the bounds object owns.
+                contractId = DASHPAY_CONTRACT_ID,
+                documentTypeName = DASHPAY_CONTACT_REQUEST_DOCUMENT_TYPE,
+            ),
         )
-        5 -> IdentityPubkey(
-            keyId = 5,
-            keyType = KeyType.ECDSA_SECP256K1,
-            purpose = KeyPurpose.DECRYPTION,
-            securityLevel = SecurityLevel.MEDIUM,
-            pubkeyBytes = pubkey,
-            contractBounds = dashPayBounds(),
-        )
-        // Unreachable: buildRegistrationRows caps the count at keyCount(true) = 6.
-        else -> error("no registration role defined for keyId $keyId")
-    }
 }

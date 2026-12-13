@@ -104,9 +104,12 @@
 //! stored schema whenever the contract is loaded.
 
 mod aggregate;
+mod permission_condition;
 #[cfg(test)]
 mod tests;
 pub(in crate::data_contract::document_type) mod typed;
+
+pub(in crate::data_contract) use permission_condition::parse_permission_condition;
 
 use crate::block::block_info::BlockInfo;
 use crate::consensus::basic::document::PropertyConstraintViolation;
@@ -3339,7 +3342,7 @@ fn side_kinds(
 
 /// Whether `name` can name a rule: 1 to 64 letters, digits or underscores, as
 /// a property name.
-fn is_rule_name(name: &str) -> bool {
+pub(in crate::data_contract) fn is_rule_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
             .bytes()

@@ -156,10 +156,10 @@ impl TokenConfiguration {
     }
 
     /// A tradeable token (`marketplaceRules.tradeMode` `Tradeable`) is admitted from protocol
-    /// version 16 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`): below it the mode is
+    /// version 18 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`): below it the mode is
     /// refused as not active. Software that predates protocol version 15 gives that refusal by
-    /// failing to decode the mode; protocol version 15 decodes it and refuses it here, as it has
-    /// no way to trade a token. A tradeable token must also be transferable, since filling a
+    /// failing to decode the mode; protocol versions 15, 16 and 17 decode it and refuse it here, as
+    /// they have no way to trade a token. A tradeable token must also be transferable, since filling a
     /// listing or an offer moves the token from one identity to another. Checked on contract
     /// create and update.
     pub fn validate_marketplace_rules(
@@ -1232,9 +1232,10 @@ mod marketplace_rules_tests {
     }
 
     /// The protocol version that admits a tradeable token.
+    /// No protocol version of this release admits one: the mock version with the marketplace
+    /// does.
     fn protocol_version_admitting_tradeable() -> &'static PlatformVersion {
-        PlatformVersion::get(TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION)
-            .expect("expected a version that admits a tradeable token")
+        &platform_version::version::mocks::v6_test::TEST_PLATFORM_V6
     }
 
     #[test]
@@ -1245,13 +1246,20 @@ mod marketplace_rules_tests {
         }
     }
 
-    /// Protocol version 15 decodes the mode, creates the marketplace's state and still refuses
-    /// the mode: every version below the one that admits it does.
+    /// Protocol versions 15, 16 and 17 decode the mode and still refuse it: every version below the
+    /// one that admits it does.
     #[test]
-    fn should_refuse_a_tradeable_token_as_not_active_before_protocol_version_16() {
+    fn should_refuse_a_tradeable_token_as_not_active_before_protocol_version_18() {
         let configurations = BTreeMap::from([(1, tradeable())]);
         let protocol_version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
-        for platform_version in [protocol_version_14(), protocol_version_15] {
+        let protocol_version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+        let protocol_version_17 = PlatformVersion::get(17).expect("expected protocol version 17");
+        for platform_version in [
+            protocol_version_14(),
+            protocol_version_15,
+            protocol_version_16,
+            protocol_version_17,
+        ] {
             let result = validate_token_configurations(&configurations, platform_version);
             match result.errors.as_slice() {
                 [error @ ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(
@@ -1266,7 +1274,7 @@ mod marketplace_rules_tests {
                         inner.required_protocol_version(),
                         TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION
                     );
-                    assert_eq!(inner.required_protocol_version(), 16);
+                    assert_eq!(inner.required_protocol_version(), 18);
                     assert_eq!(error.code(), 10603);
                 }
                 other => panic!("expected StateTransitionNotActiveError, got {other:?}"),
@@ -1275,7 +1283,7 @@ mod marketplace_rules_tests {
     }
 
     #[test]
-    fn should_accept_a_tradeable_transferable_token_from_protocol_version_16() {
+    fn should_accept_a_tradeable_transferable_token_from_protocol_version_18() {
         let configurations = BTreeMap::from([(0, tradeable())]);
         assert!(validate_token_configurations(
             &configurations,

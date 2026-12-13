@@ -179,6 +179,9 @@ pub(super) fn orchard_action_count(
         StateTransition::PrivateDocumentCreateFromShieldedPool(
             PrivateDocumentCreateFromShieldedPoolTransition::V0(v0),
         ) => bundle(v0.actions.len()),
+        StateTransition::PrivateDocumentCreateFromShieldedPool(
+            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1),
+        ) => bundle(v1.actions.len()),
         // A token pool transition carries two bundles, one against the token's
         // pool and one paying the fee from the credit shielded pool; Drive
         // verifies both.

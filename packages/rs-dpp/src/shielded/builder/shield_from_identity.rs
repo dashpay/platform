@@ -76,7 +76,9 @@ mod tests {
     use super::*;
     use crate::address_funds::AddressWitness;
     use crate::identity::accessors::IdentityGettersV0;
-    use crate::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use crate::identity::identity_public_key::accessors::v0::{
+        IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
+    };
     use crate::identity::{KeyType, Purpose, SecurityLevel};
     use crate::shielded::builder::test_helpers::{test_orchard_address, TestProver};
     use crate::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
@@ -185,9 +187,53 @@ mod tests {
                 Purpose::TRANSFER,
                 SecurityLevel::full_range().into(),
                 KeyType::all_key_types().into(),
-                true,
+                false,
             )
             .expect("transfer key");
         assert_eq!(t.signature_public_key_id(), key.id());
+    }
+
+    /// Platform refuses a shield signed with a disabled key at every protocol version, so the
+    /// automatic choice passes over one.
+    #[tokio::test]
+    async fn should_sign_with_an_enabled_transfer_key_when_a_lower_one_is_disabled() {
+        let platform_version = PlatformVersion::latest();
+        let mut identity = identity_with_transfer_key();
+        identity
+            .public_keys_mut()
+            .get_mut(&0)
+            .expect("key 0")
+            .set_disabled_at(1);
+        let (enabled, _) = IdentityPublicKey::random_key_with_known_attributes(
+            1,
+            &mut StdRng::seed_from_u64(43),
+            Purpose::TRANSFER,
+            SecurityLevel::CRITICAL,
+            KeyType::ECDSA_SECP256K1,
+            None,
+            platform_version,
+        )
+        .expect("transfer key");
+        identity.add_public_key(enabled);
+
+        let st = build_shield_from_identity_transition(
+            &identity,
+            &test_orchard_address(),
+            50_000,
+            7,
+            &DummySigner,
+            None,
+            3,
+            &TestProver,
+            [0u8; 36],
+            None,
+            platform_version,
+        )
+        .await
+        .expect("the enabled key signs");
+        let StateTransition::ShieldFromIdentity(t) = st else {
+            panic!("expected ShieldFromIdentity, got {st:?}");
+        };
+        assert_eq!(t.signature_public_key_id(), 1);
     }
 }

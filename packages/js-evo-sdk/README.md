@@ -133,7 +133,7 @@ The SDK organises its API into domain-specific facades, each accessible as a pro
 
 | Facade | Description |
 |--------|-------------|
-| [`sdk.addresses`](src/addresses/facade.ts) | Query balances, transfer credits, withdraw to L1 |
+| [`sdk.addresses`](src/addresses/facade.ts) | Query balances and stored public keys, transfer credits, withdraw to L1 |
 | [`sdk.identities`](src/identities/facade.ts) | Fetch, create, update, and top up identities |
 | [`sdk.documents`](src/documents/facade.ts) | Query, create, replace, delete, and transfer documents; aggregate `count` / `sum` / `average` over indexed fields; `ranked` top-K and `having` range queries over ranked indexes |
 | [`sdk.contracts`](src/contracts/facade.ts) | Fetch, publish, and update data contracts |
@@ -151,7 +151,7 @@ The SDK organises its API into domain-specific facades, each accessible as a pro
 | [`sdk.decisionProposals`](src/decision-proposals/facade.ts) | Build, edit, list and read decision proposals; read their polls and vote on them as a masternode |
 | [`sdk.decisionProposals.multipleChoice`](src/decision-proposals/multiple-choice-facade.ts) | Build, edit, list and read multiple choice proposals and their choices; read the vote among the choices and vote in it as a masternode |
 
-A `wallet` namespace is also exported with utilities for BIP39 mnemonic generation and validation, BIP44/DIP9/DIP13 key derivation (path helpers included), extended-key conversion (`xprvToXpub`, `deriveChildPublicKey`), key-pair generation and import (`generateKeyPair`, `keyPairFromWif`, `keyPairFromHex`), public-key-to-address conversion, address validation, message signing, and Dashpay contact-key derivation. See [`src/wallet/functions.ts`](src/wallet/functions.ts) for the full list.
+A `wallet` namespace is also exported with utilities for BIP39 mnemonic generation and validation, BIP44/DIP9/DIP13 key derivation (path helpers included), extended-key conversion (`xprvToXpub`, `deriveChildPublicKey`), key-pair generation and import (`generateKeyPair`, `keyPairFromWif`, `keyPairFromHex`), public-key-to-address conversion, address validation, message signing, Dashpay contact-key derivation, and post-quantum identity keys from a BIP39 seed or mnemonic (`deriveIdentityKey`, `newIdentityKeys` for the four `ML_DSA_65` keys a new identity registers, and `identitySignerFromSeed`; `identities.checkCreateKeys` and `identities.findFromSeed` check those keys at the network's protocol version and find the identities a seed registered). See [`src/wallet/functions.ts`](src/wallet/functions.ts) for the full list.
 
 ## Document queries that need protocol version 14
 

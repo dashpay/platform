@@ -207,6 +207,10 @@ extension KeyType {
         case "MLKEM1024": self = .mlKem1024
         case "SLHDSASHA2128S": self = .slhDsaSha2128s
         case "MLDSA65HASH256": self = .mlDsa65Hash256
+        case "ECDSAP384": self = .ecdsaP384
+        case "MLDSA65ECDSAP384": self = .mlDsa65EcdsaP384
+        case "MLDSA44": self = .mlDsa44
+        case "MLKEM768ECDHP384": self = .mlKem768EcdhP384
         default: return nil
         }
     }

@@ -595,13 +595,14 @@ mod tests {
 }
 
 #[cfg(all(test, feature = "state-transitions"))]
-mod batched_transition_tests {
+pub(crate) mod batched_transition_tests {
     use super::{BatchedTransitionBoundsCheck, ContractBounds};
     use crate::contract_group::ContractGroupMember;
     use crate::identifier::Identifier;
     use crate::state_transition::batch_transition::batched_transition::{
         document_create_transition::DocumentCreateTransitionV0,
         document_delete_transition::DocumentDeleteTransitionV0,
+        document_erase_transition::DocumentEraseTransitionV0,
         document_index_only_delete_transition::DocumentIndexOnlyDeleteTransitionV0,
         document_purchase_transition::DocumentPurchaseTransitionV0,
         document_replace_transition::DocumentReplaceTransitionV0,
@@ -610,9 +611,11 @@ mod batched_transition_tests {
         token_transfer_transition::TokenTransferTransitionV0, BatchedTransitionRef,
         DocumentTransition, TokenTransition,
     };
+    use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionTypeGetter;
+    use std::collections::BTreeSet;
 
     // Default transitions target contract [0; 32] and the empty document type name.
-    fn documents() -> Vec<DocumentTransition> {
+    pub(crate) fn documents() -> Vec<DocumentTransition> {
         vec![
             DocumentTransition::Create(DocumentCreateTransitionV0::default().into()),
             DocumentTransition::Replace(DocumentReplaceTransitionV0::default().into()),
@@ -623,10 +626,12 @@ mod batched_transition_tests {
             DocumentTransition::Transfer(DocumentTransferTransitionV0::default().into()),
             DocumentTransition::UpdatePrice(DocumentUpdatePriceTransitionV0::default().into()),
             DocumentTransition::Purchase(DocumentPurchaseTransitionV0::default().into()),
+            DocumentTransition::Erase(DocumentEraseTransitionV0::default().into()),
         ]
     }
 
-    fn tokens() -> Vec<TokenTransition> {
+    /// One transition per token action; `should_list_every_token_action` keeps it complete.
+    pub(crate) fn tokens() -> Vec<TokenTransition> {
         vec![
             TokenTransition::Burn(Default::default()),
             TokenTransition::Mint(Default::default()),
@@ -639,6 +644,13 @@ mod batched_transition_tests {
             TokenTransition::ConfigUpdate(Default::default()),
             TokenTransition::DirectPurchase(Default::default()),
             TokenTransition::SetPriceForDirectPurchase(Default::default()),
+            TokenTransition::Shield(Default::default()),
+            TokenTransition::Unshield(Default::default()),
+            TokenTransition::ShieldedTransfer(Default::default()),
+            TokenTransition::MintToPool(Default::default()),
+            TokenTransition::BurnFromPool(Default::default()),
+            TokenTransition::ClaimToPool(Default::default()),
+            TokenTransition::DirectPurchaseToPool(Default::default()),
         ]
     }
 
@@ -739,5 +751,14 @@ mod batched_transition_tests {
                 "{token:?}"
             );
         }
+    }
+
+    #[test]
+    fn should_list_every_token_action() {
+        let actions: BTreeSet<String> = tokens()
+            .iter()
+            .map(|token| token.action_type().to_string())
+            .collect();
+        assert_eq!(actions.len(), 18, "{actions:?}");
     }
 }

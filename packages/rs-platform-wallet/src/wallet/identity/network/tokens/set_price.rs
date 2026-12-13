@@ -25,11 +25,14 @@ use dpp::group::GroupStateTransitionInfoStatus;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
+use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 
+use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
 
 /// The schedule the flat-price form stands for: `0` clears the schedule,
@@ -54,6 +57,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         group_info: Option<GroupStateTransitionInfoStatus>,
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<SetPriceResult, dash_sdk::Error> {
+        check_token_signing_key(
+            signing_key,
+            signer,
+            &data_contract,
+            token_position,
+            TokenTransitionActionType::SetPriceForDirectPurchase,
+        )?;
+
         let mut builder = TokenChangeDirectPurchasePriceTransitionBuilder::new(
             data_contract,
             token_position,
@@ -97,25 +108,42 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signer: &S,
     ) -> Result<SetPriceResult, PlatformWalletError> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
-        let signing_key = self
-            .token_resolve_signing_key(&identity_id, token_contract_id, token_position, signer)
-            .await?;
-
-        self.token_set_price_with_signer(
-            data_contract,
-            token_position,
-            identity_id,
-            pricing_schedule,
-            &signing_key,
-            signer,
-            public_note,
-            group_info,
-            None,
-        )
-        .await
-        // Keeps the SDK error, so a consensus rejection reaches the FFI
-        // boundary with its code instead of as rendered text.
-        .map_err(|e| PlatformWalletError::token_operation_failed("set price", e))
+        // A key the signer reports unavailable when asked to sign is passed over and the
+        // next eligible key signs: nothing was sent with the first.
+        let signer = &SigningAttempts::new(signer);
+        let (data_contract, pricing_schedule, public_note, group_info) =
+            (&data_contract, &pricing_schedule, &public_note, &group_info);
+        signer
+            .sign_with_a_usable_key(
+                || {
+                    self.token_resolve_signing_key(
+                        &identity_id,
+                        token_contract_id,
+                        token_position,
+                        signer,
+                        TokenTransitionActionType::SetPriceForDirectPurchase,
+                    )
+                },
+                |signing_key| async move {
+                    let signer = &KeyCheckWitness::new(signer);
+                    self.token_set_price_with_signer(
+                        Arc::clone(data_contract),
+                        token_position,
+                        identity_id,
+                        pricing_schedule.clone(),
+                        &signing_key,
+                        signer,
+                        public_note.clone(),
+                        *group_info,
+                        None,
+                    )
+                    .await
+                    // Keeps the SDK error, so a consensus rejection reaches the FFI
+                    // boundary with its code instead of as rendered text.
+                    .map_err(|e| signer.failure("set price", e))
+                },
+            )
+            .await
     }
 
     /// Set a flat price with an external signer. Contract fetched

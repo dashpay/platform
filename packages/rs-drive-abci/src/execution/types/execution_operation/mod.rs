@@ -79,6 +79,9 @@ pub enum ValidationOperation {
     RetrieveIdentity(RetrieveIdentityInfo),
     RetrievePrefundedSpecializedBalance,
     RetrieveAddressNonceAndBalance(u16),
+    /// Reading the public keys stored for this many platform addresses, to verify the
+    /// witnesses that leave their key out (protocol version 16).
+    RetrieveAddressPublicKeys(u16),
     PerformNetworkThresholdSigning,
     SingleSha256(HashBlockCount),
     DoubleSha256(HashBlockCount),
@@ -267,6 +270,20 @@ impl ValidationOperation {
                         .fee_version
                         .processing
                         .fetch_key_with_type_nonce_and_balance_cost
+                        * *key_count as u64;
+
+                    fee_result.processing_fee = fee_result
+                        .processing_fee
+                        .checked_add(operation_cost)
+                        .ok_or(ExecutionError::Overflow(
+                            "execution processing fee overflow error",
+                        ))?;
+                }
+                ValidationOperation::RetrieveAddressPublicKeys(key_count) => {
+                    let operation_cost = platform_version
+                        .fee_version
+                        .processing
+                        .fetch_address_public_key_processing_cost
                         * *key_count as u64;
 
                     fee_result.processing_fee = fee_result

@@ -20,6 +20,13 @@ use rs_sdk_ffi::{
 
 /// Derive a single ECDSA identity-authentication keypair at
 /// `(identity_index, key_index)` from a BIP-39 mnemonic.
+///
+/// ECDSA only: it derives the secp256k1 key on DIP-9's ECDSA identity path
+/// whatever key a slot belongs to, and checks it against no identity key. Do
+/// not use it to re-derive the key of a stored breadcrumb, which names a slot
+/// for a key of the row's type: derive that key by its type, with its data as
+/// the expected data, through
+/// [`crate::derive_identity_key_of_type::dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`].
 #[no_mangle]
 pub unsafe extern "C" fn dash_sdk_derive_identity_key_at_slot(
     mnemonic_cstr: *const std::os::raw::c_char,
@@ -130,6 +137,12 @@ unsafe fn derive_at_slot_inner(
 }
 
 /// Resolver-based variant of [`dash_sdk_derive_identity_key_at_slot`].
+///
+/// ECDSA only, like it: the key on DIP-9's ECDSA identity path at the slot,
+/// unchecked. A stored breadcrumb of a key of another type (a post-quantum key)
+/// names a slot this does not derive that key at; re-derive a breadcrumb's key
+/// by the row's type, with its data as the expected data, through
+/// [`crate::derive_identity_key_of_type::dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`].
 #[no_mangle]
 pub unsafe extern "C" fn dash_sdk_derive_identity_key_at_slot_with_resolver(
     network: FFINetwork,

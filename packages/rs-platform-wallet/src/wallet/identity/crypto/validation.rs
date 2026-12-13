@@ -358,33 +358,39 @@ pub(crate) fn validate_recipient_key(
     validation
 }
 
-/// Decide whether a derived compressed secp256k1 public key binds to the
-/// caller's known on-chain key data — the sign-time / verify-time
-/// public-key-binding policy, shared by every ECDSA key path so it cannot
-/// drift from the discovery-time ownership decision.
+/// Legacy: whether a derived compressed secp256k1 public key binds to the on-chain key data
+/// `expected_key_data`, decided from its length alone. Kept unchanged for Rust callers that hold
+/// only the derived public key; nothing in the workspace calls it any more, and it is not the
+/// rule the wallet applies now.
 ///
-/// `derived_pubkey` is the 33-byte compressed pubkey re-derived at a
-/// breadcrumb path (`ExtendedPubKey::from_priv(..).public_key.to_compressed()`).
-/// `expected_key_data` is the on-chain key's `data`, discriminated by length:
+/// `derived_pubkey` is the 33-byte compressed pubkey re-derived at a breadcrumb path
+/// (`ExtendedPubKey::from_priv(..).public_key.to_compressed()`). `expected_key_data` is
+/// discriminated by length:
 ///
-/// - **33 bytes** → the on-chain key is an `ECDSA_SECP256K1` key whose `data`
-///   is the compressed pubkey; binds iff the two byte strings are equal.
-/// - **20 bytes** → the on-chain key is an `ECDSA_HASH160` key whose `data` is
-///   `ripemd160_sha256` of the compressed pubkey; binds iff that hash equals
-///   the expected bytes.
-/// - **any other length** → fails closed (`false`), never binds.
+/// - **33 bytes** (an `ECDSA_SECP256K1` key stored compressed): binds iff the two byte strings
+///   are equal;
+/// - **20 bytes** (an `ECDSA_HASH160` key): binds iff `ripemd160_sha256` of the compressed
+///   pubkey equals them;
+/// - **any other length**, including an `ECDSA_SECP256K1` key stored uncompressed (65 bytes),
+///   which dpp's ownership checks accept: `false`.
 ///
-/// This is byte-for-byte the same decision
-/// `IdentityPublicKey::validate_private_key_bytes` makes from the secret
-/// scalar: for `ECDSA_SECP256K1` it compares `data` to the compressed pubkey,
-/// and for `ECDSA_HASH160` it compares `data` to `ripemd160_sha256` of that
-/// same compressed pubkey (`identity_public_key/v0/methods/mod.rs`). Length is
-/// the wire discriminator here because the caller (the FFI resolver-signing
-/// binding, `sign_with_mnemonic_resolver.rs`) holds raw expected bytes rather
-/// than a typed `IdentityPublicKey`; the 33/20 split is exactly the ECDSA
-/// arms' two representations, so the policies stay aligned. The
-/// `pubkey_reproduces` / `validate_private_key_bytes` equivalence is pinned in
-/// `discovery.rs::pubkey_verify_matches_scalar_verify_for_every_key`.
+/// Migrating, by the on-chain key's type:
+///
+/// - with the private key, for either type:
+///   `KeyType::private_key_matches_public_key_data`, the rule the resolver's binding applies;
+/// - with only the public point, for `ECDSA_SECP256K1`:
+///   `dpp::identity::identity_public_key::ecdsa_secp256k1_point_matches_key_data`, which also
+///   accepts the uncompressed encoding;
+/// - with only the public point, for `ECDSA_HASH160`: compare `expected_key_data` with
+///   `dpp::util::hash::ripemd160_sha256` of the compressed pubkey, as this function does.
+#[deprecated(
+    since = "5.2.0",
+    note = "decides from the length of `expected_key_data` alone, without the key type, and \
+            refuses an uncompressed (65-byte) ECDSA_SECP256K1 key; use \
+            `KeyType::private_key_matches_public_key_data` with the private key, or, with the \
+            public point, `dpp::identity::identity_public_key::ecdsa_secp256k1_point_matches_key_data` \
+            for ECDSA_SECP256K1 and `ripemd160_sha256` of the compressed point for ECDSA_HASH160"
+)]
 pub fn pubkey_binds_expected_key_data(derived_pubkey: &[u8; 33], expected_key_data: &[u8]) -> bool {
     use dpp::util::hash::ripemd160_sha256;
     match expected_key_data.len() {
@@ -840,13 +846,15 @@ mod tests {
         assert!(a.hard_error);
         assert!(!a.is_purpose_only());
     }
+}
 
-    // -----------------------------------------------------------------------
-    // Pubkey-binding policy (`pubkey_binds_expected_key_data`). The 33/20 split
-    // is the sign-time / verify-time binding shared by the FFI resolver path;
-    // these pin that it matches AND fails closed on the wrong bytes, and that
-    // it is byte-for-byte identical to `validate_private_key_bytes`.
-    // -----------------------------------------------------------------------
+#[cfg(test)]
+#[allow(deprecated)]
+mod pubkey_binding_tests {
+    use super::*;
+    use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
 
     /// Derive the compressed secp256k1 pubkey (`[u8; 33]`) for a fixed
     /// in-range scalar — the shape a breadcrumb re-derivation produces.

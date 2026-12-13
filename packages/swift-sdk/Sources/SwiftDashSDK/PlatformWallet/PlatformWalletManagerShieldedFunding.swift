@@ -119,9 +119,10 @@ extension PlatformWalletManager {
     ///     empty or multi-recipient lists). Each recipient's
     ///     `credits` becomes the Orchard `value_balance` for that
     ///     output.
-    ///   - surplusOutput: Optional platform address (raw 21-byte
-    ///     `PlatformAddress` storage bytes: 1-byte variant tag +
-    ///     20-byte hash) to receive the asset-lock surplus
+    ///   - surplusOutput: Optional platform address (raw
+    ///     `PlatformAddress` storage bytes: the variant tag and the
+    ///     hash, 21 bytes for a P2PKH or P2SH address and 33 for a
+    ///     P2PQKH or P2PQSH one) to receive the asset-lock surplus
     ///     (`lock_value − shield_amount − pool_fee`). Pass `nil` for
     ///     none. In today's single-recipient "remainder" flow the
     ///     surplus is structurally zero (the recipient receives
@@ -132,6 +133,10 @@ extension PlatformWalletManager {
     ///     lock's outpoint (`AssetLockBuiltOutPoint`), before
     ///     the lock's row is persisted or the lock is broadcast. See
     ///     `AssetLockBuiltHandler`.
+    ///   - maxFeeDuffs: Highest Core miner fee the asset lock may pay, the
+    ///     fee the user approved; `nil` for none. A lock that would pay more
+    ///     is refused before anything is sent, with
+    ///     `PlatformWalletError.assetLockFeeAboveCeiling` carrying its fee.
     ///
     /// Deliberately not admitted as a native operation: it can wait for a
     /// ChainLock with no deadline and `shutdown()` cannot cancel a native
@@ -143,7 +148,8 @@ extension PlatformWalletManager {
         amountDuffs: UInt64,
         recipients: [ShieldedFundFromAssetLockRecipient],
         surplusOutput: Data? = nil,
-        onAssetLockBuilt: AssetLockBuiltHandler? = nil
+        onAssetLockBuilt: AssetLockBuiltHandler? = nil,
+        maxFeeDuffs: UInt64? = nil
     ) async throws {
         try shieldedFundFromAssetLockPreflight(
             walletId: walletId,
@@ -187,6 +193,8 @@ extension PlatformWalletManager {
                                     widPtr,
                                     fundingAccountIndex,
                                     amountDuffs,
+                                    // UInt64.max sets no fee ceiling.
+                                    maxFeeDuffs ?? .max,
                                     recipientPtr,
                                     surplusPtr,
                                     surplusLen,
@@ -556,9 +564,9 @@ extension PlatformWalletManager {
     /// surplus output". A non-nil value is pinned for the call via
     /// `withUnsafeBytes` so the pointer is valid for the duration of
     /// `body`. The FFI expects raw `PlatformAddress` storage bytes
-    /// (1-byte variant tag + 20-byte hash); it validates the encoding
-    /// and returns an error for malformed input, so no length check is
-    /// duplicated here.
+    /// (the variant tag and the hash, 21 or 33 bytes); it decodes them
+    /// exactly and returns an error for malformed input, so no length
+    /// check is duplicated here.
     ///
     /// `nonisolated` because `PlatformWalletManager` is
     /// `@MainActor`-isolated by default and the call sites run inside

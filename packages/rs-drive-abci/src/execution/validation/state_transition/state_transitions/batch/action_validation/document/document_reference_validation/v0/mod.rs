@@ -425,7 +425,8 @@ fn validate_document_type_references_v0(
                             owner_id,
                             document_data,
                             execution_context,
-                        ) else {
+                        )?
+                        else {
                             return preimage_invalid();
                         };
                         (billed_key.digest(), Some(billed_key))
@@ -1596,7 +1597,7 @@ fn validate_reference_target_v0(
                         referenced_property,
                     );
                     let Ok(bound) =
-                        where_bound_value(condition, document_data, owner_id, referring_system)
+                        where_bound_value(condition, document_data, owner_id, referring_system)?
                     else {
                         return Ok(condition_mismatch(path, condition, referenced_property));
                     };
@@ -2163,24 +2164,35 @@ fn bill_where_list_elements(
 /// is no object, which the caller refuses as a mismatch, as an equality's
 /// unreadable side is, never as absence: a `containsAll` would read an absent
 /// list as empty and hold.
+/// An internal error, outside that inner result, where the bound reads the
+/// actor, which this generation is never handed.
 fn where_bound_value<'a>(
     condition: &WhereCondition,
     document_data: &'a BTreeMap<String, Value>,
     owner_id: Identifier,
     referring_system: &DocumentSystemValues,
-) -> Result<Option<Cow<'a, Value>>, ValueError> {
+) -> Result<Result<Option<Cow<'a, Value>>, ValueError>, Error> {
     let Some(bound_read) = condition.bound_read() else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
-    Ok(match bound_read {
-        WhereBoundRead::Property(path) => {
-            document_data.get_optional_at_path(path)?.map(Cow::Borrowed)
-        }
+    Ok(Ok(match bound_read {
+        WhereBoundRead::Property(path) => match document_data.get_optional_at_path(path) {
+            Ok(value) => value.map(Cow::Borrowed),
+            Err(error) => return Ok(Err(error)),
+        },
         WhereBoundRead::Writer => Some(Cow::Owned(Value::Identifier(owner_id.to_buffer()))),
+        // Only `apply_property_reference` 2 parses the actor, and this generation is handed
+        // the writer alone: it never reads the actor as the writer
+        WhereBoundRead::Actor => {
+            return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                "the actor is read only by `apply_property_reference` 2, and this generation is \
+                 handed the writer alone",
+            )))
+        }
         WhereBoundRead::System(property) => referring_system
             .value(property)
             .map(|value| Cow::Owned(Value::I128(value))),
-    })
+    }))
 }
 
 /// What a removal record holds of the document a moderator removed, read field
@@ -2365,7 +2377,7 @@ fn validate_pairs_against_removal(
             return Ok(removed(referenced_property));
         };
         let kind = WhereLiteralKind::of_referenced(referenced_document_type, referenced_property);
-        let Ok(bound) = where_bound_value(condition, document_data, owner_id, referring_system)
+        let Ok(bound) = where_bound_value(condition, document_data, owner_id, referring_system)?
         else {
             return Ok(condition_mismatch(path, condition, referenced_property));
         };

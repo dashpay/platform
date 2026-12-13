@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use futures::executor::block_on;
 use tokio::sync::{Notify, RwLock};
 use tokio::task::{JoinError, JoinHandle};
 
@@ -893,6 +894,21 @@ impl SpvRuntime {
             .map(|list| list.summaries)
     }
 
+    /// Blocking twin of [`Self::current_masternode_list_summaries`] for FFI
+    /// threads. Fails with
+    /// [`PlatformWalletError::MasternodeListUnavailable`] while the list does
+    /// not follow the chain.
+    ///
+    /// dash-spv has no blocking read of its sync progress, so this drives
+    /// [`Self::current_masternode_list`] to completion on the calling thread
+    /// instead of repeating its readiness rule. Never call it from the async
+    /// runtime: it would block a worker for as long as the read waits.
+    pub(crate) fn current_masternode_list_summaries_blocking(
+        &self,
+    ) -> Result<Vec<MasternodeListSummary>, PlatformWalletError> {
+        block_on(self.current_masternode_list()).map(|list| list.summaries)
+    }
+
     /// The masternode list with its height, only while it follows the chain
     /// ([`Self::is_ready`]). Fails with
     /// [`PlatformWalletError::MasternodeListUnavailable`] otherwise, or when
@@ -1205,11 +1221,18 @@ impl std::fmt::Debug for SpvRuntime {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use dash_spv::error::{NetworkError, SpvError};
-    use dashcore::Network;
+    use dashcore::bls_sig_utils::BLSPublicKey;
+    use dashcore::sml::masternode_list::MasternodeList;
+    use dashcore::sml::masternode_list_entry::{
+        EntryMasternodeType, MasternodeListEntry, MasternodeNetInfo,
+    };
+    use dashcore::{BlockHash, Network, ProTxHash, PubkeyHash};
     use key_wallet_manager::WalletManager;
     use tokio::sync::RwLock;
 
@@ -1220,7 +1243,10 @@ mod tests {
     use crate::broadcaster::BroadcastError;
     use crate::error::PlatformWalletError;
     use crate::events::{EventHandler, PlatformEventHandler, PlatformEventManager};
+    use crate::masternode::live_provider_key_candidates_blocking;
+    use crate::test_support::{sync_test_platform_wallet, test_platform_wallet_manager};
     use crate::wallet::platform_wallet::PlatformWalletInfo;
+    use crate::wallet::provider_key_at_index::ProviderKeyKind;
     use dash_spv::{
         BlockHeadersProgress, ClientConfig, MasternodesProgress, SyncProgress, SyncState,
     };
@@ -2496,6 +2522,128 @@ mod tests {
             matches!(read, Err(PlatformWalletError::MasternodeListUnavailable)),
             "expected MasternodeListUnavailable, got {read:?}"
         );
+    }
+
+    /// The blocking twin is gated like the async read it drives.
+    #[test]
+    fn should_have_no_current_masternode_list_through_the_blocking_read_while_not_running() {
+        let read = unstarted_runtime().current_masternode_list_summaries_blocking();
+
+        assert!(
+            matches!(read, Err(PlatformWalletError::MasternodeListUnavailable)),
+            "expected MasternodeListUnavailable, got {read:?}"
+        );
+    }
+
+    /// Make the offline runtime's engine hold a one-masternode list, as a
+    /// client that restored its list from disk does before sync catches up.
+    /// Returns that masternode's proTxHash as the summaries carry it.
+    async fn hold_restored_list(runtime: &SpvRuntime) -> [u8; 32] {
+        const RESTORED_HEIGHT: u32 = 1_000;
+
+        let pro_tx_hash = ProTxHash::from_byte_array([7; 32]);
+        let entry = MasternodeListEntry {
+            version: 1,
+            pro_reg_tx_hash: pro_tx_hash,
+            confirmed_hash: None,
+            service_address: MasternodeNetInfo::Legacy(SocketAddr::V4(SocketAddrV4::new(
+                Ipv4Addr::new(10, 0, 0, 7),
+                9999,
+            ))),
+            operator_public_key: BLSPublicKey::from([0u8; 48]),
+            key_id_voting: PubkeyHash::from_byte_array([7; 20]),
+            is_valid: true,
+            mn_type: EntryMasternodeType::Regular,
+        };
+        let list = MasternodeList::build(
+            BTreeMap::from([(pro_tx_hash, Arc::new(entry.into()))]),
+            BTreeMap::new(),
+            BlockHash::from_byte_array([3; 32]),
+            RESTORED_HEIGHT,
+        )
+        .build();
+        let engine = {
+            let client = runtime.client.read().await;
+            dash_spv::test_utils::masternode_list_engine(client.as_ref().unwrap()).unwrap()
+        };
+        engine
+            .write()
+            .await
+            .masternode_lists
+            .insert(RESTORED_HEIGHT, list);
+
+        let summaries = runtime.masternode_list_summaries().await.unwrap();
+        assert_eq!(summaries.len(), 1, "the plain read sees the restored list");
+        summaries[0].pro_tx_hash
+    }
+
+    fn blocking_test_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    /// A list the engine already holds (as one restored from disk) while
+    /// sync catches up is refused by the gated blocking read and by the
+    /// provider key candidates, although the plain reads hand it out:
+    /// otherwise a key a node still uses comes back as unused.
+    #[test]
+    fn should_refuse_a_list_restored_from_disk_while_sync_catches_up() {
+        let wallet = sync_test_platform_wallet();
+        let rt = blocking_test_runtime();
+        let (runtime, _storage) = rt.block_on(offline_runtime());
+        rt.block_on(run_offline(&runtime));
+        rt.block_on(hold_restored_list(&runtime));
+
+        assert_eq!(
+            runtime
+                .masternode_list_summaries_blocking()
+                .map(|summaries| summaries.len()),
+            Some(1),
+            "the plain blocking read sees the restored list"
+        );
+
+        let read = runtime.current_masternode_list_summaries_blocking();
+        assert!(
+            matches!(read, Err(PlatformWalletError::MasternodeListUnavailable)),
+            "expected MasternodeListUnavailable, got {read:?}"
+        );
+        for kind in [ProviderKeyKind::Operator, ProviderKeyKind::Voting] {
+            let candidates = live_provider_key_candidates_blocking(&wallet, &runtime, kind, 3);
+            assert!(
+                matches!(
+                    candidates,
+                    Err(PlatformWalletError::MasternodeListUnavailable)
+                ),
+                "{kind:?}: expected MasternodeListUnavailable, got {candidates:?}"
+            );
+        }
+
+        rt.block_on(runtime.stop()).unwrap();
+    }
+
+    /// Key verification must not take a node's keys from a list restored
+    /// from disk while sync catches up: the node may have replaced them
+    /// since. A node only that list knows is reported as "list unavailable",
+    /// not as absent, so the host retries.
+    #[test]
+    fn should_not_take_key_references_from_a_list_restored_from_disk() {
+        let rt = blocking_test_runtime();
+        let storage = tempfile::tempdir().unwrap();
+        let (manager, _wallet_id) = rt.block_on(test_platform_wallet_manager());
+        let runtime = manager.spv_arc();
+        rt.block_on(runtime.start(offline_config(&storage)))
+            .unwrap();
+        rt.block_on(run_offline(&runtime));
+        let listed = rt.block_on(hold_restored_list(&runtime));
+
+        assert!(matches!(
+            manager.masternode_key_reference_blocking(&listed),
+            Err(PlatformWalletError::MasternodeListUnavailable)
+        ));
+
+        rt.block_on(runtime.stop()).unwrap();
     }
 
     /// dash-spv raises `NotConnected` from its zero-peer check before the

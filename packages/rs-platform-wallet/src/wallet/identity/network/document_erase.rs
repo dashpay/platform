@@ -9,6 +9,7 @@ use dash_sdk::drive::query::document_history_drive_query::{
 };
 use dash_sdk::platform::documents::document_history_query::DocumentHistoryQuery;
 use dash_sdk::platform::documents::transitions::DocumentEraseTransitionBuilder;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::DocumentHistory;
 use dash_sdk::Error as SdkError;
@@ -16,12 +17,14 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
 use dpp::data_contract::document_type::DocumentType;
 use dpp::document::DocumentV0Getters;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey};
+use dpp::identity::{Identity, IdentityPublicKey, Purpose};
 use dpp::prelude::{DataContract, Identifier};
 
-use super::document::SignerRef;
-use super::{usable_authentication_key, IdentityWallet, SIGNING_KEY_TYPES};
+use super::document::{document_signing_key, SignerRef};
+use super::signing_key::SigningAttempts;
+use super::{IdentityWallet, SigningScope, WALLET_SIGNING_KEY_TYPES};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 
 /// A proved lifecycle, or a read that could not establish one.
@@ -127,22 +130,22 @@ fn select_erase_key(
     document_type: &DocumentType,
     contract_id: Identifier,
     signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
 ) -> Result<IdentityPublicKey, PlatformWalletError> {
-    usable_authentication_key(
-        identity,
-        signer,
+    let requirement = document_type.security_level_requirement();
+    let scope = SigningScope::DocumentType {
         contract_id,
-        document_type.name(),
-        &document_type
-            .security_level_requirement()
-            .document_signing_levels(),
-        &SIGNING_KEY_TYPES,
-    )
-    .map_err(PlatformWalletError::Sdk)?
-    .cloned()
-    .ok_or_else(|| {
-        PlatformWalletError::InvalidIdentityData("No eligible document erase signing key".into())
-    })
+        document_type_name: document_type.name(),
+    };
+    document_signing_key(identity, signer, requirement, scope, stopped)?
+        .cloned()
+        .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
+            identity_id: identity.id(),
+            purposes: vec![Purpose::AUTHENTICATION],
+            security_levels: requirement.document_signing_levels(),
+            key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+            transition: format!("a {} document transition", document_type.name()),
+        })
 }
 
 fn observation(history: Option<&DocumentHistory>) -> DocumentLifecycleObservation {
@@ -189,12 +192,17 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
+        // A key the signer reports unavailable when asked to sign is passed over and the next
+        // eligible key signs: the SDK signs the erase before it broadcasts it, so nothing was
+        // submitted with a key passed over, and the erase is still submitted at most once.
+        let attempts = SigningAttempts::new(signer);
+        let attempts = &attempts;
         self.erase_and_observe_with_submit(
             submitting_identity_id,
             contract_id,
             document_type_name,
             document_id,
-            signer,
+            attempts,
             |contract, key| async move {
                 let builder = DocumentEraseTransitionBuilder::new(
                     contract,
@@ -203,7 +211,7 @@ impl IdentityWallet {
                     *submitting_identity_id,
                 );
                 self.sdk
-                    .document_erase(builder, &key, &SignerRef(signer))
+                    .document_erase(builder, &key, &SignerRef(attempts))
                     .await
                     .map(|_| ())
             },
@@ -221,6 +229,10 @@ impl IdentityWallet {
         }
     }
 
+    /// The body of [`Self::erase_document_and_observe_with_signer`]. `submit` builds, signs
+    /// (through `signer`) and submits the erase with the key it is given. It runs again with
+    /// the next eligible key only when `signer` reports the key unavailable before it signed
+    /// anything ([`SigningAttempts`]), so the erase is submitted at most once.
     #[allow(clippy::too_many_arguments)]
     async fn erase_and_observe_with_submit<S, F, Fut>(
         &self,
@@ -228,12 +240,12 @@ impl IdentityWallet {
         contract_id: &Identifier,
         document_type_name: &str,
         document_id: &Identifier,
-        signer: &S,
+        signer: &SigningAttempts<'_, S>,
         submit: F,
     ) -> Result<DocumentEraseOutcome, PlatformWalletError>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
-        F: FnOnce(Arc<DataContract>, IdentityPublicKey) -> Fut,
+        F: Fn(Arc<DataContract>, IdentityPublicKey) -> Fut,
         Fut: Future<Output = Result<(), SdkError>>,
     {
         let _guard = self.document_erase_gate.enter(*contract_id, *document_id)?;
@@ -290,27 +302,42 @@ impl IdentityWallet {
         {
             return Ok(DocumentEraseOutcome::NotSubmitted { reason, before });
         }
-        let identity = {
-            let manager = self.wallet_manager.read().await;
-            let info = manager
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-            info.identity_manager
-                .identity(submitting_identity_id)
-                .map(|managed| managed.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(
-                    *submitting_identity_id,
-                ))?
+        // Each key is chosen from the identity as the wallet holds it then, so a key disabled
+        // while the host refused the previous one is not chosen. Signer callbacks may re-enter
+        // the wallet; the manager lock is released before the signer is asked.
+        let select_key = || async {
+            let identity = {
+                let manager = self.wallet_manager.read().await;
+                // This handle's wallet generation only: a wallet removed and imported again
+                // while the host signed supplies no key.
+                let info = self.current_wallet_info(&manager)?;
+                info.identity_manager
+                    .identity(submitting_identity_id)
+                    .map(|managed| managed.identity.clone())
+                    .ok_or(PlatformWalletError::IdentityNotFound(
+                        *submitting_identity_id,
+                    ))?
+            };
+            select_erase_key(
+                &identity,
+                &document_type,
+                *contract_id,
+                signer,
+                &self.sdk.stopped_key_types(),
+            )
         };
-        // Signer callbacks may re-enter the wallet; the manager lock is released.
-        let key = select_erase_key(&identity, &document_type, *contract_id, signer)?;
-        submit(contract, key).await.map_err(|error| {
-            preserve_signer_key_unavailable_or(error, |error| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to erase document: {error}"
-                ))
+        let (contract, submit) = (&contract, &submit);
+        signer
+            .sign_with_a_usable_key_after(select_key().await?, select_key, |key| async move {
+                submit(Arc::clone(contract), key).await.map_err(|error| {
+                    preserve_signer_key_unavailable_or(error, |error| {
+                        PlatformWalletError::InvalidIdentityData(format!(
+                            "Failed to erase document: {error}"
+                        ))
+                    })
+                })
             })
-        })?;
+            .await?;
         let after = observation(self.read_erase_history(query).await.as_ref());
         Ok(DocumentEraseOutcome::Submitted { before, after })
     }
@@ -506,9 +533,15 @@ mod tests {
         }
         let signer = available(&[0, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(
-            select_erase_key(&identity, &document_type, contract.id(), &signer)
-                .unwrap()
-                .id(),
+            select_erase_key(
+                &identity,
+                &document_type,
+                contract.id(),
+                &signer,
+                &StoppedKeyTypes::none()
+            )
+            .unwrap()
+            .id(),
             7
         );
         let error = select_erase_key(
@@ -516,15 +549,51 @@ mod tests {
             &document_type,
             contract.id(),
             &available(&[0, 1, 2, 3, 4, 5]),
+            &StoppedKeyTypes::none(),
         )
         .unwrap_err();
         assert!(error.to_string().contains(SIGNER_KEY_UNAVAILABLE_PREFIX));
         identity.set_public_keys(Default::default());
         identity.add_public_key(key(0, SecurityLevel::MASTER));
         assert!(matches!(
-            select_erase_key(&identity, &document_type, contract.id(), &signer),
-            Err(PlatformWalletError::InvalidIdentityData(_))
+            select_erase_key(&identity, &document_type, contract.id(), &signer, &StoppedKeyTypes::none()),
+            Err(PlatformWalletError::NoUsableSigningKey {
+                purposes,
+                ..
+            }) if purposes == [Purpose::AUTHENTICATION]
         ));
+    }
+
+    #[test]
+    fn should_select_an_ecdsa_hash160_erase_key() {
+        use super::super::signing_key::tests::available;
+        use dpp::identity::{Identity, SecurityLevel};
+        let contract = contract();
+        let document_type = contract.document_type_cloned_for_name("note").unwrap();
+        let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
+        identity.add_public_key(
+            dpp::identity::identity_public_key::v0::IdentityPublicKeyV0 {
+                id: 1,
+                purpose: dpp::identity::Purpose::AUTHENTICATION,
+                security_level: SecurityLevel::HIGH,
+                key_type: KeyType::ECDSA_HASH160,
+                data: vec![1; 20].into(),
+                ..Default::default()
+            }
+            .into(),
+        );
+        assert_eq!(
+            select_erase_key(
+                &identity,
+                &document_type,
+                contract.id(),
+                &available(&[1]),
+                &StoppedKeyTypes::none()
+            )
+            .unwrap()
+            .id(),
+            1
+        );
     }
 
     #[derive(Default)]
@@ -673,7 +742,7 @@ mod tests {
                 &contract.id(),
                 "note",
                 &Identifier::from([2; 32]),
-                &available(&[]),
+                &SigningAttempts::new(&available(&[])),
                 |_, _| async { panic!("ACTIVE must not submit") },
             )
             .await
@@ -732,7 +801,7 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let mut control = sdk.clone();
+            let control = sdk.clone();
             let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
             let calls = std::sync::atomic::AtomicUsize::new(0);
             let outcome = wallet
@@ -742,24 +811,27 @@ mod tests {
                     &contract.id(),
                     "note",
                     &Identifier::from([2; 32]),
-                    &available(&[1]),
-                    |_, _| async {
-                        calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                        control
-                            .mock()
-                            .remove_fetch_expectation::<DocumentHistory, _>(query.clone())
-                            .await;
-                        if let Some(state) = closing_state {
+                    &SigningAttempts::new(&available(&[1])),
+                    |_, _| {
+                        let (mut control, query, calls) = (control.clone(), query.clone(), &calls);
+                        async move {
+                            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             control
                                 .mock()
-                                .expect_fetch(
-                                    query,
-                                    Some(history(state, Identifier::from([9; 32]), true)),
-                                )
-                                .await
-                                .unwrap();
+                                .remove_fetch_expectation::<DocumentHistory, _>(query.clone())
+                                .await;
+                            if let Some(state) = closing_state {
+                                control
+                                    .mock()
+                                    .expect_fetch(
+                                        query,
+                                        Some(history(state, Identifier::from([9; 32]), true)),
+                                    )
+                                    .await
+                                    .unwrap();
+                            }
+                            Ok(())
                         }
-                        Ok(())
                     },
                 )
                 .await
@@ -863,7 +935,7 @@ mod tests {
                     &contract.id(),
                     "note",
                     &Identifier::from([2; 32]),
-                    &available(&[]),
+                    &SigningAttempts::new(&available(&[])),
                     |_, _| async { panic!("ineligible preflight must not submit") },
                 )
                 .await
@@ -918,7 +990,7 @@ mod tests {
                 &contract.id(),
                 "note",
                 &Identifier::from([2; 32]),
-                &available(&[1]),
+                &SigningAttempts::new(&available(&[1])),
                 |_, _| async {
                     calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Ok(())
@@ -977,9 +1049,15 @@ mod tests {
             );
             subject.add_public_key(candidate);
             assert_eq!(
-                select_erase_key(&subject, &document_type, contract.id(), &available(&[1, 2]))
-                    .unwrap()
-                    .id(),
+                select_erase_key(
+                    &subject,
+                    &document_type,
+                    contract.id(),
+                    &available(&[1, 2]),
+                    &StoppedKeyTypes::none()
+                )
+                .unwrap()
+                .id(),
                 2
             );
         }
@@ -1062,7 +1140,7 @@ mod tests {
                     &contract.id(),
                     "note",
                     &Identifier::from([2; 32]),
-                    &available(&[]),
+                    &SigningAttempts::new(&available(&[])),
                     |_, _| async { panic!("contract refusal must not submit") },
                 )
                 .await;
@@ -1129,7 +1207,7 @@ mod tests {
                         &contract.id(),
                         "note",
                         &Identifier::from([2; 32]),
-                        &signer,
+                        &SigningAttempts::new(&signer),
                         |_, _| async { panic!("unavailable key must not submit") },
                     )
                     .await
@@ -1143,7 +1221,7 @@ mod tests {
                         &contract.id(),
                         "note",
                         &Identifier::from([2; 32]),
-                        &available(&[1]),
+                        &SigningAttempts::new(&available(&[1])),
                         |_, _| async { Ok(()) },
                     )
                     .await
@@ -1173,7 +1251,7 @@ mod tests {
                 &contract.id(),
                 "note",
                 &Identifier::from([2; 32]),
-                &available(&[]),
+                &SigningAttempts::new(&available(&[])),
                 |_, _| async { panic!("unread preflight must not submit") },
             )
             .await
@@ -1199,9 +1277,15 @@ mod tests {
         );
         subject.add_public_key(key(1, SecurityLevel::HIGH).with_limits(None, Some(1)));
         assert_eq!(
-            select_erase_key(&subject, &document_type, contract.id(), &available(&[1, 2]))
-                .unwrap()
-                .id(),
+            select_erase_key(
+                &subject,
+                &document_type,
+                contract.id(),
+                &available(&[1, 2]),
+                &StoppedKeyTypes::none()
+            )
+            .unwrap()
+            .id(),
             2
         );
     }
@@ -1219,9 +1303,15 @@ mod tests {
         );
         subject.add_public_key(key(1, SecurityLevel::HIGH).with_limits(Some(100), None));
         assert_eq!(
-            select_erase_key(&subject, &document_type, contract.id(), &available(&[1, 2]))
-                .unwrap()
-                .id(),
+            select_erase_key(
+                &subject,
+                &document_type,
+                contract.id(),
+                &available(&[1, 2]),
+                &StoppedKeyTypes::none()
+            )
+            .unwrap()
+            .id(),
             2
         );
     }
@@ -1254,7 +1344,8 @@ mod tests {
                     &subject,
                     &document_type,
                     contract.id(),
-                    &available(&[0, 1, 2, 3])
+                    &available(&[0, 1, 2, 3]),
+                    &StoppedKeyTypes::none()
                 )
                 .unwrap()
                 .id(),
@@ -1299,13 +1390,14 @@ mod tests {
         let contract_id = contract.id();
         let document_id = Identifier::from([2; 32]);
         let signer = available(&[1]);
+        let first_attempts = SigningAttempts::new(&signer);
         let entered = tokio::sync::Notify::new();
         let mut first = Box::pin(wallet.identity().erase_and_observe_with_submit(
             &submitter,
             &contract_id,
             "note",
             &document_id,
-            &signer,
+            &first_attempts,
             |_, _| async {
                 entered.notify_one();
                 std::future::pending::<Result<(), SdkError>>().await
@@ -1322,7 +1414,7 @@ mod tests {
                 &contract_id,
                 "note",
                 &document_id,
-                &signer,
+                &SigningAttempts::new(&signer),
                 |_, _| async { panic!("concurrent operation must not submit") },
             )
             .await;
@@ -1341,13 +1433,14 @@ mod tests {
         let contract_id = contract.id();
         let document_id = Identifier::from([2; 32]);
         let signer = available(&[1]);
+        let first_attempts = SigningAttempts::new(&signer);
         let entered = tokio::sync::Notify::new();
         let mut first = Box::pin(wallet.identity().erase_and_observe_with_submit(
             &submitter,
             &contract_id,
             "note",
             &document_id,
-            &signer,
+            &first_attempts,
             |_, _| async {
                 entered.notify_one();
                 std::future::pending::<Result<(), SdkError>>().await
@@ -1366,7 +1459,7 @@ mod tests {
                 &contract_id,
                 "note",
                 &document_id,
-                &signer,
+                &SigningAttempts::new(&signer),
                 |_, _| async {
                     calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Ok(())
@@ -1422,7 +1515,7 @@ mod tests {
                 &contract.id(),
                 "note",
                 &Identifier::from([2; 32]),
-                &available(&[1]),
+                &SigningAttempts::new(&available(&[1])),
                 |_, _| async {
                     calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Ok(())
@@ -1450,6 +1543,97 @@ mod tests {
         assert_eq!(
             history_reads(&mut control, &contract, DocumentHistoryFilter::Revision(3)).await,
             1
+        );
+    }
+
+    /// An erase whose first signing key the host reports unavailable when asked to sign is
+    /// signed with the next eligible key (#6588): one transition is signed, so the erase is
+    /// still submitted at most once (see `assert_sent_once_with_the_next_key`).
+    #[tokio::test]
+    async fn should_erase_with_the_next_key_the_signer_holds() {
+        use super::super::signing_key::tests::{
+            assert_sent_once_with_the_next_key, MismatchedStoredKeys,
+        };
+        use dash_sdk::query_types::IdentityContractNonceFetcher;
+
+        let (wallet, contract) = erasing_wallet().await;
+        let mut sdk = (*wallet.identity().sdk).clone();
+        sdk.mock()
+            .expect_fetch(
+                (Identifier::default(), contract.id()),
+                Some(IdentityContractNonceFetcher(3)),
+            )
+            .await
+            .expect("expects the nonce read");
+        let signer = MismatchedStoredKeys::new(&[1]);
+
+        let error = wallet
+            .identity()
+            .erase_document_and_observe_with_signer(
+                &Identifier::default(),
+                &contract.id(),
+                "note",
+                &Identifier::from([2; 32]),
+                &signer,
+            )
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
+    }
+
+    /// The next key is chosen from the identity as the wallet holds it then: key 2, disabled
+    /// while the host refused key 1, is not asked, and key 3 signs the one erase submitted.
+    #[tokio::test]
+    async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
+        use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
+        use dash_sdk::query_types::IdentityContractNonceFetcher;
+
+        let contract = contract();
+        let mut sdk = dash_sdk::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(contract.id(), Some(contract.clone()))
+            .await
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(
+                history_query(&contract, DocumentHistoryFilter::StartAtTime(0)),
+                Some(history(
+                    DocumentHistoryState::Erasing,
+                    Identifier::from([9; 32]),
+                    false,
+                )),
+            )
+            .await
+            .unwrap();
+        sdk.mock()
+            .expect_fetch(
+                (Identifier::default(), contract.id()),
+                Some(IdentityContractNonceFetcher(3)),
+            )
+            .await
+            .expect("expects the nonce read");
+        let (wallet, signer) = wallet_and_signer_disabling_key_2(sdk).await;
+
+        let error = wallet
+            .identity()
+            .erase_document_and_observe_with_signer(
+                &Identifier::default(),
+                &contract.id(),
+                "note",
+                &Identifier::from([2; 32]),
+                &signer,
+            )
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_eq!(*signer.asked.lock().unwrap(), vec![1, 3], "{error:?}");
+        assert!(
+            format!("{error:?}").contains("BroadcastStateTransitionRequest"),
+            "expected the mock's refusal of the one broadcast, got {error:?}"
         );
     }
 }

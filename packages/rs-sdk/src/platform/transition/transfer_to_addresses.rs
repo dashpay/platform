@@ -95,24 +95,30 @@ impl TransferToAddressesWithMetadata for Identity {
             ));
         }
 
-        let new_identity_nonce = sdk.get_identity_nonce(self.id(), true, settings).await?;
         let user_fee_increase = settings
             .as_ref()
             .and_then(|settings| settings.user_fee_increase)
             .unwrap_or_default();
 
-        let state_transition = IdentityCreditTransferToAddressesTransition::try_from_identity(
-            self,
-            recipient_addresses.clone(),
-            user_fee_increase,
-            signer,
-            signing_transfer_key_to_use,
-            new_identity_nonce,
-            sdk.version(),
-            None,
-        )
-        .await?;
-        ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+        let recipients = &recipient_addresses;
+        let state_transition = sdk
+            .sign_with_identity_nonce(self.id(), settings, |new_identity_nonce| async move {
+                let state_transition =
+                    IdentityCreditTransferToAddressesTransition::try_from_identity(
+                        self,
+                        recipients.clone(),
+                        user_fee_increase,
+                        signer,
+                        signing_transfer_key_to_use,
+                        new_identity_nonce,
+                        sdk.version(),
+                        None,
+                    )
+                    .await?;
+                ensure_valid_state_transition_structure(&state_transition, sdk.version())?;
+                Ok(state_transition)
+            })
+            .await?;
 
         let expected_addresses: BTreeSet<PlatformAddress> =
             recipient_addresses.keys().copied().collect();

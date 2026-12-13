@@ -148,6 +148,9 @@ pub fn touched_domains(cs: &PlatformWalletChangeSet) -> Vec<Domain> {
         // dashpay_backfill` on the load side): the record rides the FFI
         // hosts' wallet row only, so it touches no domain here.
         dashpay_backfill: _,
+        // Not acted on by this backend yet: the stored pool rows of a rebuilt
+        // outbound account are kept, as before the field existed.
+        account_pool_resets: _,
         #[cfg(feature = "shielded")]
         shielded,
         #[cfg(not(feature = "shielded"))]

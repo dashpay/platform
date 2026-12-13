@@ -1,0 +1,60 @@
+[package]
+name = "dpp-default-features-tests"
+version.workspace = true
+edition = "2021"
+rust-version.workspace = true
+authors = ["Dash Core Group <dev@dash.org>"]
+license = "MIT"
+publish = false
+description = "Tests of dpp as a client builds it: on its default features, without `validation`, and with `validation` without `legacy-schema-validation`"
+
+[dev-dependencies]
+# dpp's default features only, as a client gets them. Their `state-transitions` turns on
+# `json-conversion`, which a test needs to write a contract in format version 3 (typed
+# definitions); none of them turns on `validation`.
+dpp = { path = "../rs-dpp" }
+# The version dpp derives `KeyType`'s iterator with
+strum = "0.28"
+# The mock version exercising document permissions, which selects the role compiler
+platform-version = { path = "../rs-platform-version", features = ["mock-versions"] }
+
+[lib]
+test = false
+doctest = false
+
+# Cargo builds dpp once for every crate in a build, with the features any of them asks for, so
+# under `cargo test --workspace` or `cargo clippy --workspace --all-targets` the other members
+# would give this target a dpp with `validation`. `test = false` keeps it out of those builds;
+# it runs alone, where nothing else turns the feature on:
+#   cargo test -p dpp-default-features-tests --test untrusted_decoder --test role_shape
+# and refuses to compile if dpp has `validation` all the same.
+[[test]]
+name = "untrusted_decoder"
+path = "tests/untrusted_decoder.rs"
+test = false
+
+[[test]]
+name = "role_shape"
+path = "tests/role_shape.rs"
+test = false
+
+# dpp as an SDK builds it: with `validation`, and without `legacy-schema-validation`, which only
+# a node asks for. Kept out of the workspace builds the same way, and run alone:
+#   cargo test -p dpp-default-features-tests --features client-validation --test client_validation
+# It refuses to compile if dpp has `legacy-schema-validation` all the same.
+[[test]]
+name = "client_validation"
+path = "tests/client_validation.rs"
+test = false
+required-features = ["client-validation"]
+
+[features]
+# `factories` builds a contract as an application does, and the two system contracts are
+# loaded as an SDK loads them
+client-validation = [
+  "dpp/validation",
+  "dpp/factories",
+  "dpp/system_contracts",
+  "dpp/dpns-contract",
+  "dpp/dashpay-contract",
+]

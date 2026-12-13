@@ -286,9 +286,19 @@ export default class DockerCompose {
   async stop(config, options = {}) {
     await this.throwErrorIfNotInstalled();
 
+    const { beforeStop, ...composeOptions } = options;
+    beforeStop?.();
+
     try {
-      await this.#removeDisabledTor(config, options);
-      await dockerCompose.stop(this.#createOptions(config, options));
+      await this.#removeDisabledTor(config, composeOptions);
+    } catch (e) {
+      throw new DockerComposeError(e);
+    }
+
+    beforeStop?.();
+
+    try {
+      await dockerCompose.stop(this.#createOptions(config, composeOptions));
     } catch (e) {
       throw new DockerComposeError(e);
     }

@@ -1,31 +1,7 @@
 # wasm-drive-verify
 
-WASM bindings for Drive verification functions with ES module support.
-
-## Overview
-
-This package provides WebAssembly bindings for all the verification functions available in the rs-drive crate. It enables JavaScript/TypeScript applications to verify proofs from the Dash Platform.
-
-### Key Features
-
-- **ES Modules Support**: Import only what you need, reducing bundle size by up to 84%
-- **Tree-Shaking**: Modern bundlers can eliminate unused code
-- **TypeScript Support**: Full type definitions for all functions
-- **Modular Architecture**: Organized into logical verification categories
-
-## Modules
-
-The package is organized into the following modules:
-
-- **contract** - Verify data contracts and contract history
-- **document** - Verify documents and document queries
-- **identity** - Verify identities, balances, keys, and related data
-- **single_document** - Verify single document proofs
-- **system** - Verify system elements, epochs, and upgrade states
-- **group** - Verify group actions and signers
-- **state_transition** - Verify state transition execution
-- **tokens** - Verify token balances, info, and statuses
-- **voting** - Verify voting polls, contests, and votes
+WASM bindings for the proof verification functions of the rs-drive crate, for JavaScript and
+TypeScript applications that verify proofs from Dash Platform.
 
 ## Installation
 
@@ -33,34 +9,80 @@ The package is organized into the following modules:
 npm install wasm-drive-verify
 ```
 
+The package is an ES module. It runs in Node.js 22 or later and in browsers. The wasm is inlined
+in the package's JavaScript, so a bundler needs no wasm configuration.
+
+## Entry points
+
+| Import | Holds |
+|---|---|
+| `wasm-drive-verify` | every function below, and `init` |
+| `wasm-drive-verify/identity` | identities, balances, keys, nonces and public key hash lookups |
+| `wasm-drive-verify/document` | document queries and single documents |
+| `wasm-drive-verify/contract` | data contracts, contract history and contract ranges |
+| `wasm-drive-verify/tokens` | token balances, infos, statuses, prices and distributions |
+| `wasm-drive-verify/governance` | groups, voting, epochs, upgrades and system values |
+| `wasm-drive-verify/transitions` | state transition execution, and the queries it builds on |
+| `wasm-drive-verify/raw` | the wasm-bindgen bindings, synchronous, with every class they return |
+
+Every function of the first seven is `async`: its first call loads the wasm, once for all of
+them, and each call then runs the binding of the same name with the same arguments. Each has
+its binding's TypeScript signature, with the result wrapped in a `Promise`. The entry points
+organize the API; they share one wasm module, so importing fewer of them does not make it
+smaller.
+
 ## Usage
 
-### ES Modules (Recommended)
-
-Import only the functions you need for optimal bundle size:
-
 ```javascript
-// Import specific functions from specific modules
 import { verifyFullIdentityByIdentityId } from 'wasm-drive-verify/identity';
 import { verifyContract } from 'wasm-drive-verify/contract';
 
-// Use the functions
-const identityResult = await verifyFullIdentityByIdentityId(proof, identityId, platformVersion);
-const contractResult = await verifyContract(proof, contractId, platformVersion);
+const identityResult = await verifyFullIdentityByIdentityId(
+  proofBytes,
+  false, // is_proof_subset
+  identityIdBytes,
+  platformVersion,
+);
+
+const contractResult = await verifyContract(
+  proofBytes,
+  undefined, // contract_known_keeps_history
+  false, // is_proof_subset
+  false, // in_multiple_contract_proof_form
+  contractIdBytes,
+  platformVersion,
+);
+console.log('Root hash:', contractResult.root_hash);
 ```
+
+### Synchronous calls
+
+`wasm-drive-verify/raw` exports the bindings themselves. They run once the wasm is loaded, by
+`init` or by the first call of an `async` function, as both share one instance:
+
+```javascript
+import { init } from 'wasm-drive-verify';
+import { verifyContract } from 'wasm-drive-verify/raw';
+
+await init();
+const result = verifyContract(proofBytes, undefined, false, false, contractIdBytes, platformVersion);
+```
+
+`init()` loads the inlined wasm. `init({ module_or_path })` loads `module_or_path` instead: a
+URL, a `Response`, bytes or a compiled `WebAssembly.Module`. For an application that serves the
+wasm file separately, it is `wasm-drive-verify/raw/wasm_drive_verify_bg.wasm`.
 
 ### Non-unique public key hash lookup
 
 ```javascript
-// Use the generated web binding at the path where your build serves pkg/.
-import init, { verifyFullIdentityByNonUniquePublicKeyHash } from './pkg/wasm_drive_verify.js';
-await init();
-const result = verifyFullIdentityByNonUniquePublicKeyHash(
+import { verifyFullIdentityByNonUniquePublicKeyHash } from 'wasm-drive-verify/identity';
+
+const result = await verifyFullIdentityByNonUniquePublicKeyHash(
   proofBytes, publicKeyHashBytes, startAfterBytes, producerProtocolVersion, verificationProtocolVersion,
 );
 ```
 
-This direct verifier accepts one complete GroveDB proof blob: the standard `Proof`
+This verifier accepts one complete GroveDB proof blob: the standard `Proof`
 of a V1 answer. It proves the first matching identity after the exclusive cursor,
 including its keys, balance and revision, or complete absence. It does not accept
 a V0 answer, which carries separate index and identity proofs. The SDK sends V0
@@ -74,15 +96,6 @@ metadata against a trusted signed block separately; this
 standalone function does not verify the quorum signature. High-level SDK proof
 verification also authenticates the root and metadata.
 
-The package identity facade still has unrelated imports that do not match the
-generated binding names. Use the directly built binding for this API; the
-package exports do not expose a `pkg` subpath.
-
-The targeted identity-wrapper test runs locally with
-`node --test packages/wasm-drive-verify/tests/identity-wrapper.test.mjs` from the
-repository root, or `node --test tests/identity-wrapper.test.mjs` from this package.
-It mocks unrelated bindings and does not validate the whole facade.
-
 ### Contracts: check the root before a contract is built
 
 `verifyContract`, `verifyContractHistory` and `verifyContractsByRange` build each contract a
@@ -91,10 +104,9 @@ signed block. These functions do not check the quorum signature. To build a cont
 from a proof the network signed, verify for the bytes first:
 
 ```javascript
-import init, { verifyContractBytes, dataContractFromProvedBytes } from './pkg/wasm_drive_verify.js';
-await init();
+import { verifyContractBytes, dataContractFromProvedBytes } from 'wasm-drive-verify/contract';
 
-const { root_hash, contract_bytes } = verifyContractBytes(
+const { root_hash, contract_bytes } = await verifyContractBytes(
   proofBytes,
   undefined, // contract_known_keeps_history
   false, // is_proof_subset
@@ -107,7 +119,7 @@ const { root_hash, contract_bytes } = verifyContractBytes(
 
 const contract = contract_bytes === undefined
   ? null
-  : dataContractFromProvedBytes(contract_bytes, platformVersion);
+  : await dataContractFromProvedBytes(contract_bytes, platformVersion);
 ```
 
 Build with the platform version the bytes were verified with. It decides the formats a
@@ -123,123 +135,40 @@ under, as `verifyContractsByRange` does.
 
 The proof of a contract create or update carries the contract too. Before
 `verifyStateTransitionWasExecutedWithProof`, call
-`verifyStateTransitionProofRootBeforeContractBuild(stateTransition, proofBytes, platformVersion)`:
-it gives the root hash with nothing built, or `undefined` for a transition of another kind.
-Check that root hash, then verify the proof.
+`verifyStateTransitionProofRootBeforeContractBuild(stateTransition, proofBytes, platformVersion)`
+from `wasm-drive-verify/transitions`: it gives the root hash with nothing built, or `undefined`
+for a transition of another kind. Check that root hash, then verify the proof.
 
-### Dynamic Imports
+### Vec and Map variants
 
-Load modules on-demand for code splitting:
+Functions that return several entries come in two variants:
 
-```javascript
-// Load module only when needed
-const { verifyProof } = await import('wasm-drive-verify/document');
-const result = await verifyProof(proof, contractId, documentType, query, platformVersion);
-```
-
-### Legacy Usage (Imports Everything)
+- **Vec**: an array of `[key, value]` pairs
+- **Map**: an object keyed by the hex or string form of each key
 
 ```javascript
-import init, { verifyContract } from './pkg/wasm_drive_verify.js';
+import {
+  verifyFullIdentitiesByPublicKeyHashesVec,
+  verifyFullIdentitiesByPublicKeyHashesMap,
+} from 'wasm-drive-verify/identity';
 
-await init();
+// [[publicKeyHash, identity], ...]
+const vecResult = await verifyFullIdentitiesByPublicKeyHashesVec(proofBytes, hashes, platformVersion);
 
-const result = verifyContract(
-  proofBytes,
-  false, // contract_known_keeps_history
-  false, // is_proof_subset
-  false, // in_multiple_contract_proof_form
-  contractIdBytes,
-  1 // platform_version
-);
-
-console.log('Root hash:', result.root_hash);
-console.log('Contract:', result.contract);
+// { "hex_key": identity, ... }
+const mapResult = await verifyFullIdentitiesByPublicKeyHashesMap(proofBytes, hashes, platformVersion);
 ```
 
-## Building from Source
+## Building from source
 
 ```bash
-# Build with ES modules support
-npm run build:modules
-
-# Build standard WASM
-npm run build
+yarn build # the wasm (./build.sh), then the package's dist/ (scripts/bundle.cjs)
+yarn test  # the bundler's checks, and the packed package where dist/ is built
 ```
 
-## Generic Functions
-
-Many verification functions support generic return types. These functions have two variants:
-
-- **Vec variant** - Returns results as JavaScript arrays of tuples
-- **Map variant** - Returns results as JavaScript objects with hex/string keys
-
-Example:
-```javascript
-// Vec variant - returns [[publicKeyHash, identity], ...]
-const vecResult = verifyFullIdentitiesByPublicKeyHashesVec(proof, hashes, version);
-
-// Map variant - returns { "hex_key": identity, ... }
-const mapResult = verifyFullIdentitiesByPublicKeyHashesMap(proof, hashes, version);
-```
-
-## Bundle Size Benefits
-
-Using ES modules can significantly reduce your bundle size:
-
-| Import Method | Bundle Size | Reduction |
-|--------------|------------|-----------|
-| Full Import | ~2.5MB | Baseline |
-| Identity Only | ~400KB | 84% |
-| Document Only | ~350KB | 86% |
-| Multiple Modules | ~600KB | 76% |
-
-## Bundler Configuration
-
-### Webpack
-```javascript
-module.exports = {
-  experiments: {
-    asyncWebAssembly: true,
-  },
-  module: {
-    rules: [
-      {
-        test: /\.wasm$/,
-        type: 'webassembly/async',
-      },
-    ],
-  },
-};
-```
-
-### Vite
-```javascript
-export default {
-  optimizeDeps: {
-    exclude: ['wasm-drive-verify'],
-  },
-};
-```
-
-### Next.js
-```javascript
-module.exports = {
-  webpack: (config) => {
-    config.experiments = {
-      ...config.experiments,
-      asyncWebAssembly: true,
-    };
-    return config;
-  },
-};
-```
-
-## Documentation
-
-- [Migration Guide](./MIGRATION_GUIDE.md) - Migrate from monolithic to modular imports
-- [Bundle Size Analysis](./BUNDLE_SIZE_ANALYSIS.md) - Detailed analysis of bundle size improvements
-- [ES Modules Plan](./ES_MODULES_PLAN.md) - Implementation strategy and technical details
+`scripts/bundle.cjs` writes each entry point from the functions the bindings export, by the
+source directory that binds them. A function that no entry point holds stops the build: add
+its source directory to `MODULES` in that script.
 
 ## License
 

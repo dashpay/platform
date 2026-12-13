@@ -20,6 +20,7 @@ pub use fee::{
 pub use generation::WalletGeneration;
 pub(crate) use generation::{InBroadcastFences, InBroadcastPin};
 pub use spend_observer::SpendObservationHandler;
+pub(crate) use transaction::funds_awaiting_finality;
 pub(crate) use transaction::resolve_source_accounts;
 #[cfg(feature = "shielded")]
 pub(crate) use transaction::resolved_funding_accounts;

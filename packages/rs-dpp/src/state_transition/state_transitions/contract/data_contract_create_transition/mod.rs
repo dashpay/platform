@@ -226,7 +226,8 @@ mod test {
     }
 
     pub(crate) fn get_test_data() -> TestData {
-        let created_data_contract = get_data_contract_fixture(None, 0, 1);
+        let created_data_contract =
+            get_data_contract_fixture(None, 0, LATEST_PLATFORM_VERSION.protocol_version);
 
         let state_transition = DataContractCreateTransition::try_from_platform_versioned(
             created_data_contract.clone(),
@@ -339,7 +340,8 @@ mod test {
 
     #[test]
     fn should_create_from_created_data_contract() {
-        let created_data_contract = get_data_contract_fixture(None, 0, 1);
+        let created_data_contract =
+            get_data_contract_fixture(None, 0, LATEST_PLATFORM_VERSION.protocol_version);
 
         let transition = DataContractCreateTransition::try_from_platform_versioned(
             created_data_contract.clone(),
@@ -355,7 +357,8 @@ mod test {
 
     #[test]
     fn should_create_state_transition_from_created_data_contract() {
-        let created_data_contract = get_data_contract_fixture(None, 0, 1);
+        let created_data_contract =
+            get_data_contract_fixture(None, 0, LATEST_PLATFORM_VERSION.protocol_version);
 
         let st = StateTransition::try_from_platform_versioned(
             created_data_contract,
@@ -375,7 +378,8 @@ mod test {
 
     #[test]
     fn v0_should_create_from_created_data_contract() {
-        let created_data_contract = get_data_contract_fixture(None, 5, 1);
+        let created_data_contract =
+            get_data_contract_fixture(None, 5, LATEST_PLATFORM_VERSION.protocol_version);
 
         let v0 = DataContractCreateTransitionV0::try_from_platform_versioned(
             created_data_contract,

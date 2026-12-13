@@ -96,14 +96,15 @@ fn should_answer_every_reader_from_definitions_as_from_the_schemas_they_write_ba
         tally.add(&answers);
     }
     // No contract of the network declares moderation, `requiredSince` or action fees: the
-    // tests below reach those readers' answers
+    // tests below reach those readers' answers. The system contracts are those of the latest
+    // protocol version, which has no token market contract
     assert_eq!(
         tally,
         Tally {
-            contracts: 761,
+            contracts: 760,
             required_since: 0,
             moderator_abilities: 0,
-            moderation_refusals: vec![761, 8, 761, 761, 761, 761],
+            moderation_refusals: vec![760, 8, 760, 760, 760, 760],
             charging_moderators: 0,
             member_position_order: 2,
             pattern_refusals: vec![0, 0, 0],
@@ -714,11 +715,15 @@ fn registered(
 }
 
 /// `contract` as an update at the latest protocol version carries it, in format version 3, and
-/// as it is built from that.
+/// as it is built from that. Written by the writer of that format, which the conversion for a
+/// transition delegates to: the conversion also refuses, for a client, a config generation a
+/// network does not register, which many contracts of the corpus hold and which is not what
+/// is judged here.
 fn through_definitions(contract: &DataContract) -> Result<DataContract, ProtocolError> {
     let latest = PlatformVersion::latest();
-    let format =
-        DataContractInSerializationFormat::try_from_data_contract_for_transition(contract, latest)?;
+    let format = DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+        contract, latest,
+    )?;
     assert!(matches!(format, DataContractInSerializationFormat::V3(_)));
     DataContract::try_from_platform_versioned(format, true, &mut vec![], latest)
 }
@@ -750,7 +755,7 @@ fn shorthand_contract() -> (JsonValue, JsonValue) {
                     },
                     "additionalProperties": false
                 },
-                "count": { "type": "integer", "minimum": 0, "maximum": 100, "position": 3 },
+                "count": { "type": "u8", "minimum": 0, "maximum": 100, "position": 3 },
                 "digest": { "type": "bytes", "size": 32, "position": 4 }
             },
             "required": ["author", "title", "$createdAt"],
@@ -786,7 +791,7 @@ fn should_judge_an_update_carrying_definitions_as_one_carrying_schemas() {
     shorter["note"]["properties"]["meta"]["properties"]["lang"]["maxLength"] = json!(7);
     let mut retyped = schemas.clone();
     retyped["note"]["properties"]["meta"]["properties"]["lang"] =
-        json!({ "type": "integer", "position": 0 });
+        json!({ "type": "i64", "position": 0 });
     let mut removed = schemas.clone();
     removed["note"]["properties"]
         .as_object_mut()
@@ -794,10 +799,19 @@ fn should_judge_an_update_carrying_definitions_as_one_carrying_schemas() {
         .remove("digest");
     let mut changed_def = defs.clone();
     changed_def["tag"]["maxLength"] = json!(15);
+    // A contract registered at 15 says `"type": "integer"` and leaves the type to its bounds,
+    // which give the type the updates name
+    let mut schemas_of_15 = schemas.clone();
+    schemas_of_15["note"]["properties"]["count"]["type"] = json!("integer");
     for (registered_at, carried_as_definitions) in
         [(fifteen, false), (latest, false), (latest, true)]
     {
-        let old = registered(&schemas, &defs, 1, registered_at).unwrap_or_else(|error| {
+        let registered_schemas = if registered_at.protocol_version == 15 {
+            &schemas_of_15
+        } else {
+            &schemas
+        };
+        let old = registered(registered_schemas, &defs, 1, registered_at).unwrap_or_else(|error| {
             panic!(
                 "expected the contract to register at {}: {error}",
                 registered_at.protocol_version
@@ -884,7 +898,7 @@ fn should_judge_every_contract_updated_through_definitions_as_through_schemas() 
         differences.len(),
         differences.join("\n")
     );
-    assert_eq!(judged, 753, "updates judged");
+    assert_eq!(judged, 752, "updates judged");
 }
 
 /// The schemas the check_tx depth check reads: the raw schemas and `$defs` of format version 1

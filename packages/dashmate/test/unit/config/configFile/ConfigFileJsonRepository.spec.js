@@ -368,6 +368,8 @@ describe('ConfigFileJsonRepository', () => {
     it('should re-render a 5.1.1 Tenderdash config with the transaction size of protocol version 16', () => {
       const data = JSON.parse(seedConfigFile());
       data.configFormatVersion = '5.1.1';
+      // The byte budget a node configured by 5.1.1 holds.
+      data.configs.base.platform.drive.tenderdash.mempool.maxTxsBytes = 1073741824;
       fs.writeFileSync(configFilePath, JSON.stringify(data));
 
       const repository = createMigratingRepository();
@@ -377,10 +379,14 @@ describe('ConfigFileJsonRepository', () => {
         rendered = render(config)['platform/drive/tenderdash/config.toml'];
       });
 
-      // No stored option changes, so only the migration entry makes dashmate write
-      // the service configs again.
+      // `max-tx-bytes` is no stored option: the migration entry of 5.2.0-dev.1 is
+      // what makes dashmate write the service configs again.
       expect(rendered?.split('\n')).to.include('max-tx-bytes = 65535');
-      expect(semver.gte(configFile.getConfigFormatVersion(), '5.2.0-dev.1')).to.equal(true);
+      // The mempool's byte budget is one, and the entry of 5.2.0-dev.2 lowers it.
+      expect(rendered?.split('\n')).to.include('max-txs-bytes = 104857600');
+      expect(semver.gte(configFile.getConfigFormatVersion(), '5.2.0-dev.2')).to.equal(true);
+      const saved = JSON.parse(fs.readFileSync(configFilePath, 'utf8'));
+      expect(saved.configs.base.platform.drive.tenderdash.mempool.maxTxsBytes).to.equal(104857600);
     });
 
     it('should render a migrated config without seeds on a forced hard reset', () => {

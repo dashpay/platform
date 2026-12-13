@@ -42,7 +42,7 @@ Any `meta_*` row whose parent object does not exist — because it was never cre
 
 A future garbage-collection pass is expected to reap orphan metadata — rows with no live parent object older than approximately one week — but no such GC is implemented yet. Callers should not rely on orphan metadata persisting forever, nor assume it will be cleaned up promptly. `meta_global` is intentionally parentless and always survives.
 
-The tables are split into five domain diagrams below. `WALLETS` is the root anchor and appears in each diagram. The diagrams cover 21 of V001's 23 tables; `pending_contact_crypto` and `ignored_senders` appear in the [Tables](#tables) section but are not diagrammed. They show the V001 tables as amended in place by every later migration that changes one of them (the current `core_utxos`, `core_transactions`, `platform_addresses`, and `asset_locks` shapes). Twelve tables added by later migrations are not yet diagrammed here: `core_address_pool`, `meta_data_versions`, and `meta_store_generation` (V009, plus its V010–V011 `core_address_pool` columns), `invitations` (V003), `shielded_viewing_keys` (V013), `dpns_name_states` (V005), `tracked_masternodes` (V006), the `identity_scan_states` / `identity_scan_failed_indices` pair (V017), `core_transaction_inputs` / `core_transaction_record_originals` (V022), and `core_locked_outpoints` (V023) — see the [Migrations](#migrations) log for what each adds in the meantime.
+The tables are split into five domain diagrams below. `WALLETS` is the root anchor and appears in each diagram. The diagrams cover 21 of V001's 23 tables; `pending_contact_crypto` and `ignored_senders` appear in the [Tables](#tables) section but are not diagrammed. They show the V001 tables as amended in place by every later migration that changes one of them (the current `core_utxos`, `core_transactions`, `platform_addresses`, and `asset_locks` shapes). Thirteen tables added by later migrations are not yet diagrammed here: `core_address_pool`, `meta_data_versions`, and `meta_store_generation` (V009, plus its V010–V011 `core_address_pool` columns), `invitations` (V003), `shielded_viewing_keys` (V013), `dpns_name_states` (V005), `tracked_masternodes` (V006), the `identity_scan_states` / `identity_scan_failed_indices` pair (V017), `core_transaction_inputs` / `core_transaction_record_originals` (V022), `core_locked_outpoints` (V023), and `platform_p2pqkh_addresses` (V025) — see the [Migrations](#migrations) log for what each adds in the meantime.
 
 ## Diagram 1 — Core / L1 (Bitcoin/Dash layer)
 
@@ -420,6 +420,38 @@ row.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
 - Index: `idx_core_transactions_height(wallet_id, height)`.
 
+### `core_address_pool`
+
+A live reservation (`used = 0` and `reserved_at IS NOT NULL`) on a
+`standard_bip44` or `standard_bip32` receive or change address must have
+`key_class = 0`. Strict refuses the file if a standard reservation has another
+class. Recovery skips the affected wallet. The check runs when at least one
+account of the wallet is restored; without one, nothing can hand the address
+out. A release writes to the class-zero primary key,
+so restoring a reservation from another class in memory would leave the
+original claim on disk.
+
+For an external DashPay payment account, both policies compare each stored
+address with the child at its index under the contact's current extended
+public key. An address known at a different index in the same pool fails
+validation, as does a typed row whose public key does not produce its script.
+For a stale contact address, the row stays on disk and the wallet issues
+addresses from the current key. Its coins and used marks go through the
+bounded funds-account search, so a reciprocal receiving account still claims
+them. The loader withholds the unspent outputs no funds account reaches. Load
+diagnostics count mismatched rows and withheld outputs per contact using a
+wallet-scoped contact tag.
+
+**Known limitation.** This exclusion lasts only while the stale row survives.
+The load derives the contact pool through its highest stored index, so the next
+payment to that contact persists the whole pool and overwrites every stale row
+within the derivation budget. On the next load, if no funds account derives the
+old address within the bounded search, `fallback_account`
+places its coin in the first funds account and the loader reports
+`UnresolvedUtxoAddress`. The balance then includes a coin the wallet cannot
+sign for. The contact-account lifecycle writer work tracks this overwrite.
+[#6264](https://github.com/dashpay/platform/pull/6264)
+
 ### `core_utxos`
 
 One row per UTXO, spent or unspent. Owning-account identity is derived from
@@ -663,6 +695,38 @@ supersedes them.
 
 - PK: `(wallet_id, address)`.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
+
+### `platform_p2pqkh_addresses`
+
+The post-quantum `P2pqkh` platform addresses a wallet owns (V025), one row
+per derived address. A row is keyed by where the address's key is derived:
+the platform payment account, the key class, the key type (Platform's
+number for it) and the index, every one a hardened level of the path
+`m/9'/coin_type'/17'/account'/key_class'/key_type'/index'`. `address` is the
+32-byte hash.
+
+No extended public key derives such an address, so a stored wallet cannot
+derive one by itself: the row is what lets it show the address and record
+its balance, and it is kept when the address holds nothing.
+
+`balance`, `nonce` and `as_of_height` are what Platform is proven to hold
+for the address, with the same height pin as `platform_addresses`. All
+three are NULL until a proof has spoken for the address; a CHECK keeps them
+NULL together. That tells an address no proof has spoken for from one
+proven to hold nothing. A write without
+a proven state leaves a stored one as it is.
+
+`used` (0 or 1) says the address is known to have held credits at some time.
+It is only ever set. An address that was paid and then emptied reads, in the
+three columns above, like one that was never paid; the marker keeps the
+wallet from offering it again and from forgetting how far its addresses are
+in use.
+
+- PK: `(wallet_id, account_index, key_class, key_type, address_index)`.
+- UNIQUE: `(wallet_id, address)`.
+- FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
+- A slot's address never changes: a write naming another address for a
+  stored slot is refused (`WalletStorageError::P2pqkhAddressConflict`).
 
 ### `platform_address_sync`
 
@@ -949,3 +1013,4 @@ table-rebuild migration, as V004 does.
 | V022 | `V022__core_transaction_accounting.rs` | Adds the raw-input index and original-record archive. Backfills all decodable history and repairs accounting from retained TXOs, preserving coins, claims, checkpoints and unrelated wallet state. |
 | V023 | `V023__core_locked_outpoints.rs` | Adds `core_locked_outpoints`, one row per `(wallet_id, outpoint)` the wallet keeps out of coin selection: the collateral of a registered masternode, or an outpoint locked by hand. A table of its own rather than a `core_utxos` column, because a lock can exist before its coin and outlives the coin's spend. Deleting the row unlocks the outpoint. Purely additive; an upgraded database starts with no locks. |
 | V024 | `V024__contact_request_columns.rs` | Adds one nullable column per `ContactRequest` field for each of a row's two requests (`contacts.outgoing_<field>`, `contacts.incoming_<field>`; 22 columns), including `encrypted_shielded_address` (the DashPay v3 `encryptedShieldedAddress` of a contact request), which no stored request has. A typed step (`sqlite::migrations::v024`) then moves each bincode record in `outgoing_request` / `incoming_request` into the columns and sets the record column NULL. A record that does not decode fails the migration under `Strict`; under `Recovery` it is skipped and stays in its record column, and that side of the row reads as having no request. The two record columns are retired, not dropped. |
+| V025 | `V025__platform_p2pqkh_addresses.rs` | Adds `platform_p2pqkh_addresses`, one row per `P2pqkh` platform address a wallet derived, keyed by `(wallet_id, account_index, key_class, key_type, address_index)` with the 32-byte address hash and the address's proven `balance` / `nonce` / `as_of_height` (all NULL until a proof has spoken for it), and a `used` marker that is only ever set. A table of its own rather than rows of `platform_addresses`, whose address is a 20-byte HASH160 and whose index is one of the account's BIP32 pool. Purely additive; an upgraded database starts with no such address. |

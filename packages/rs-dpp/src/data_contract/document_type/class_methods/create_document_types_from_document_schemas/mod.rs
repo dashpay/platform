@@ -2,8 +2,12 @@ mod v0;
 mod v1;
 
 use crate::data_contract::config::DataContractConfig;
+#[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
+use crate::data_contract::document_type::schema::legacy_schema_check_not_built;
 use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
 use crate::data_contract::document_type::DocumentType;
+#[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
+use crate::data_contract::leaves_out_the_schema_checks_of;
 use crate::data_contract::{DocumentName, TokenConfiguration, TokenContractPosition};
 use crate::validation::operations::ProtocolValidationOperation;
 use crate::version::PlatformVersion;
@@ -86,6 +90,21 @@ impl DocumentType {
         validation_operations: &mut Vec<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<BTreeMap<String, DocumentType>, ProtocolError> {
+        // A build without the schema checks of protocol versions 1 to 14, as a client's is,
+        // refuses the full validation of a document type there, and refuses it before any
+        // check of the document types runs: a check of those versions that ran first would
+        // refuse a draft the network, at a later version, admits, and the caller could not
+        // tell that refusal from the network's. A contract with no document type is checked
+        // as before. A node's build has the checks and refuses nothing here.
+        #[cfg(all(feature = "validation", not(feature = "legacy-schema-validation")))]
+        if full_validation
+            && !document_schemas.is_empty()
+            && leaves_out_the_schema_checks_of(platform_version)
+        {
+            return Err(legacy_schema_check_not_built(
+                "the full validation of a contract's document types",
+            ));
+        }
         match platform_version
             .dpp
             .contract_versions

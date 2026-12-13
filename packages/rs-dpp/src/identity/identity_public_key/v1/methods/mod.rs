@@ -20,7 +20,7 @@ impl IdentityPublicKeyHashMethodsV0 for IdentityPublicKeyV1 {
     ) -> Result<bool, ProtocolError> {
         validate_private_key_bytes_for_key_data(
             self.key_type,
-            &self.data,
+            self.data.as_slice(),
             private_key_bytes,
             network,
         )
@@ -31,6 +31,11 @@ impl IdentityPublicKeyHashMethodsV0 for IdentityPublicKeyV1 {
         private_key: &[u8],
         network: Network,
     ) -> Result<bool, ProtocolError> {
-        validate_private_key_slice_for_key_data(self.key_type, &self.data, private_key, network)
+        validate_private_key_slice_for_key_data(
+            self.key_type,
+            self.data.as_slice(),
+            private_key,
+            network,
+        )
     }
 }

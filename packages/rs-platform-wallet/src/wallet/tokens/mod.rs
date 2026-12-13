@@ -19,6 +19,7 @@ pub use group_queries::{
     GroupActionParams, GroupActionSignerEntry,
 };
 pub use history::{
-    token_history_by_date, TokenHistoryEntry, TokenHistoryKind, TokenHistoryPage,
-    TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION,
+    token_config_update_history, token_emergency_action_history, token_history_by_date,
+    token_history_by_identity, TokenHistoryEntry, TokenHistoryKind, TokenHistoryPage,
+    TokenHistoryRole, TOKEN_HISTORY_INITIAL_PROTOCOL_VERSION,
 };
