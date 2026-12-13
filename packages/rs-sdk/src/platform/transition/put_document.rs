@@ -66,6 +66,9 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
     /// document's owner after the write, which the proof carries next to the
     /// document from protocol version 14 (a snapshot at the proof's block;
     /// `None` for a proof made at an earlier version).
+    ///
+    /// The default implementation expects a legacy-form broadcast from
+    /// [`put_to_platform`](Self::put_to_platform).
     #[allow(clippy::too_many_arguments)]
     async fn put_to_platform_and_wait_for_response_with_owner_balance(
         &self,

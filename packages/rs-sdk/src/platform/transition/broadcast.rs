@@ -765,6 +765,7 @@ mod tests {
     use dpp::state_transition::batch_transition::document_replace_transition::DocumentReplaceTransitionV0;
     use dpp::state_transition::batch_transition::BatchTransition;
     use dpp::state_transition::batch_transition::BatchTransitionV0;
+    #[cfg(feature = "mocks")]
     use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
     use rs_dapi_client::transport::TransportError;
