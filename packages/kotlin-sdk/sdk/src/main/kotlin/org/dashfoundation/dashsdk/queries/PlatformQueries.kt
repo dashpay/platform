@@ -45,6 +45,39 @@ class Identities internal constructor(private val sdk: Sdk) {
         mapNativeErrors { QueriesNative.identityFetchPublicKeys(sdk.handle, identityId) }
     }
 
+    /**
+     * Read the public keys of [identityId] (32 bytes) from Platform, with the Platform time they
+     * were proved at and whether each key had expired then — port of Swift
+     * `SDK.fetchIdentityPublicKeys(identityId:)` (`SDK+IdentityPublicKeys.swift`), over
+     * `platform_wallet_fetch_identity_public_keys`.
+     *
+     * A read-only, proved query: it loads, reloads and changes no managed identity. Every key is
+     * returned, disabled ones included, with its usage limits where it carries them. [fetchPublicKeys]
+     * runs the same query and answers JSON without the block time.
+     *
+     * [FetchedIdentityPublicKeys.blockTimeMs] is a lower bound on Platform's current time, not
+     * the current time: the SDK accepts a proof up to its time tolerance (31 minutes) old.
+     * [FetchedIdentityPublicKey.expiredAtProofTime] is Rust's decision at that time, not the
+     * key's validity now: a key may since have expired or had its expiry extended.
+     *
+     * An identity always holds at least one key, so Platform answering with no keys means it has
+     * no such identity: [FetchedIdentityPublicKeys.keys] is then null, and the block time is still
+     * the proof's.
+     *
+     * Throws [DashSdkError.InvalidParameter] for an id that is not 32 bytes, before anything is
+     * sent; the SDK's error for a failed query; and [DashSdkError.SerializationError] for a key
+     * whose purpose, security level or type this SDK does not know, rather than returning the
+     * other keys without it.
+     */
+    suspend fun fetchPublicKeysWithBlockTime(identityId: ByteArray): FetchedIdentityPublicKeys =
+        sdk.queryGate.op {
+            decodeFetchedIdentityPublicKeys(
+                mapNativeErrors {
+                    QueriesNative.identityFetchPublicKeysWithBlockTime(sdk.handle, identityId)
+                },
+            )
+        }
+
     /** Fetch an identity's balance + revision as a JSON object, or null. */
     suspend fun fetchBalanceAndRevision(identityId: String): String? =
         sdk.queryGate.op {

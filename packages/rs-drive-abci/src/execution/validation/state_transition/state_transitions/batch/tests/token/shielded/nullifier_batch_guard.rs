@@ -2273,18 +2273,23 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // again, and so every settled hash, and no validation hash.
         // DashPay v4, the contract a chain born at protocol version 16 stores at genesis,
         // moved every root again, and so every settled hash, and no validation hash.
+        // From protocol version 16 a document type stored compiled is in form 1, which holds its
+        // permissions. The payment cases' contract, held as schemas, is stored one byte longer
+        // for its one document type: that moved the roots of the payment cases, and the
+        // validation hash of the case that fetches it covers the bytes the fetch loads (3,668
+        // for 3,667). With that count put back in the text it is the hash pinned before.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
                 "e4aba93b4e20097dc7d1646b873a27c449e9efe121f01879be4bb2ebcd3e6c42",
             ),
             "valid-payment" => (
-                "83ae5b969711414e9effc878eb3e74fd3b860c459f00acf934e6dd0120b88bb7",
-                "7df9d8e67ef6d29d434ec8818b30958b0938eb0eba3395f8461c6d9f878a7438",
+                "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
+                "7760f4f948cc8b519572eafaff0353483061be0a10b22635f71c66b904552d96",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "f30f59361fadd67745301aa585f897414a60eb852c1e78827cc17073cf0f9a54",
+                "c48517f53f28bb30f3ac2a75552bfebdded2bc06c9d94f373bf4f19a0af362f8",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",

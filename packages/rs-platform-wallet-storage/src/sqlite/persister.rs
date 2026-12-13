@@ -1,6 +1,6 @@
 //! [`SqlitePersister`] — the canonical `PlatformWalletPersistence` impl.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -2433,12 +2433,19 @@ fn apply_changeset_to_tx(
     }
     // Asset-lock lifecycle rows land before core so history repair sees
     // same-changeset credit ownership evidence when no pool row exists.
-    if let Some(locks) = cs.asset_locks.as_ref() {
-        schema::asset_locks::apply(tx, wallet_id, locks)?;
-    }
+    let mut accepted_lock_txids = if let Some(locks) = cs.asset_locks.as_ref() {
+        schema::asset_locks::apply_returning_accepted_txids(tx, wallet_id, locks)?
+    } else {
+        BTreeSet::new()
+    };
     if let Some(core) = cs.core.as_ref() {
         schema::core_state::apply(tx, wallet_id, core)?;
+        for record in &core.records {
+            accepted_lock_txids.remove(&record.txid);
+        }
     }
+    let repaired_core_history =
+        schema::core_history::repair_txids(tx, wallet_id, &accepted_lock_txids)?;
     #[cfg(feature = "shielded")]
     if let Some(shielded) = cs.shielded.as_ref() {
         schema::shielded_viewing_keys::apply(tx, wallet_id, shielded)?;
@@ -2485,6 +2492,11 @@ fn apply_changeset_to_tx(
     // Bump each touched domain's version inside this same tx so a domain's
     // cache-invalidation marker commits atomically with its data.
     schema::versions::bump_touched_domains(tx, wallet_id, cs)?;
+    if repaired_core_history
+        && !schema::versions::touched_domains(cs).contains(&schema::versions::Domain::Core)
+    {
+        schema::versions::bump_domain(tx, wallet_id, schema::versions::Domain::Core)?;
+    }
     Ok(())
 }
 

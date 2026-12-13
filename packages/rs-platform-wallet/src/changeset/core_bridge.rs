@@ -63,15 +63,19 @@ use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
+use crate::changeset::changeset::fold_same_txid_records;
 use crate::changeset::changeset::{
-    coalesce_account_records, fold_same_txid_records, merge_payment_overlays, AssetLockChangeSet,
-    CoreChangeSet, HighestUsedIndexes, PaymentOverlay, PlatformWalletChangeSet, SweepBatch,
-    UtxoCreditVerdict,
+    coalesce_account_records, fold_same_txid_records_with_tracked_credits, merge_payment_overlays,
+    AssetLockChangeSet, CoreChangeSet, HighestUsedIndexes, PaymentOverlay, PlatformWalletChangeSet,
+    SweepBatch, UtxoCreditVerdict,
 };
 use crate::changeset::merge::Merge;
 use crate::changeset::persistence_capabilities::PersistenceCapabilities;
 use crate::changeset::traits::PlatformWalletPersistence;
-use crate::changeset::wallet_accounting::asset_lock_credit_outputs;
+use crate::changeset::wallet_accounting::{
+    asset_lock_credit_outputs, tracked_asset_lock_matches_credit,
+};
 use crate::wallet::asset_lock::sync::reconstruction;
 use crate::wallet::identity::network::sent_payment_status_for_record;
 use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
@@ -1632,7 +1636,11 @@ async fn instant_lock_changeset(
         .collect();
     cs.records = cs.account_records.clone();
     let credits = credit_ownership(info, &cs.records);
-    fold_same_txid_records(&mut cs.records, &credits.scripts);
+    fold_same_txid_records_with_tracked_credits(
+        &mut cs.records,
+        &credits.scripts,
+        &credits.tracked_credits,
+    );
     cs.addresses_marked_used = credits.used;
     cs.reserved_credit_keys = credits.reserved;
     cs.credit_key_evidence = credits.evidence;
@@ -1734,7 +1742,11 @@ async fn build_core_changeset(
             let mut addresses_derived = addresses_derived.clone();
             addresses_derived.extend(credits.derived);
             let mut folded = owned.clone();
-            fold_same_txid_records(&mut folded, &credits.scripts);
+            fold_same_txid_records_with_tracked_credits(
+                &mut folded,
+                &credits.scripts,
+                &credits.tracked_credits,
+            );
             CoreChangeSet {
                 // New UTXOs from the owned slices only (a watch-only
                 // chain's outputs are the contact's coins); spends
@@ -1823,7 +1835,11 @@ async fn build_core_changeset(
             .await;
             cs.records = records;
             cs.utxo_credit_verdicts = verdicts;
-            fold_same_txid_records(&mut cs.records, &credits.scripts);
+            fold_same_txid_records_with_tracked_credits(
+                &mut cs.records,
+                &credits.scripts,
+                &credits.tracked_credits,
+            );
             // A block also credits coins to records the wallet already had:
             // a filter rescan delivers it again for addresses a later block
             // derived, and a mempool record confirming here can own outputs
@@ -2652,6 +2668,11 @@ struct CreditOwnership {
     /// Full address info for every owned credit key, including script-only
     /// keys whose optional public key is absent.
     evidence: Vec<DerivedAddressInfo>,
+    /// Per-`(txid, credit_index)` asset-lock credit outpoints vouched for by
+    /// `info.tracked_asset_locks` when their script is absent from every
+    /// non-contact address pool. Scoped to the exact transaction and credit
+    /// index so identical scripts cannot leak across credits or transactions.
+    tracked_credits: BTreeSet<OutPoint>,
     /// The owning addresses already used, as `addresses_marked_used` entries.
     used: Vec<DerivedAddressInfo>,
     /// The owning addresses reserved but not used, with their reservation,
@@ -2664,8 +2685,10 @@ struct CreditOwnership {
 
 /// Credit ownership of `records`' asset-lock payloads, read from the same
 /// wallet snapshot as the records. A contact's watch-only chain never makes
-/// a credit the wallet's own; every other pool entry in `all_accounts()`
-/// counts, including script-only addresses with no public key.
+/// a credit the wallet's own; pool ownership is global by script across
+/// every non-contact pool entry in `all_accounts()` (including script-only
+/// addresses with no public key), while tracked asset locks vouch only for
+/// their exact `(txid, credit_index)` without synthesizing pool rows.
 fn credit_ownership(info: &PlatformWalletInfo, records: &[TransactionRecord]) -> CreditOwnership {
     let scripts: BTreeSet<_> = records
         .iter()
@@ -2718,6 +2741,42 @@ fn credit_ownership(info: &PlatformWalletInfo, records: &[TransactionRecord]) ->
                     });
                 }
                 evidence.scripts.insert((*script).clone());
+            }
+        }
+    }
+    if !info.tracked_asset_locks.is_empty() {
+        let mut checked_txids = HashSet::new();
+        for record in records {
+            if is_contact_watch_only(record) {
+                continue;
+            }
+            let credits = asset_lock_credit_outputs(&record.transaction);
+            if credits.is_empty() || !checked_txids.insert(record.txid) {
+                continue;
+            }
+            let mut verified_txid = None;
+            for (credit_index, output) in credits.iter().enumerate() {
+                if evidence.scripts.contains(&output.script_pubkey) {
+                    continue;
+                }
+                let Ok(vout) = u32::try_from(credit_index) else {
+                    break;
+                };
+                let out_point = OutPoint::new(record.txid, vout);
+                let Some(tracked) = info.tracked_asset_locks.get(&out_point) else {
+                    break;
+                };
+                let canonical_txid =
+                    *verified_txid.get_or_insert_with(|| record.transaction.txid());
+                if canonical_txid != record.txid {
+                    break;
+                }
+                if tracked_asset_lock_matches_credit(tracked, canonical_txid, credits, credit_index)
+                {
+                    evidence.tracked_credits.insert(out_point);
+                } else {
+                    break;
+                }
             }
         }
     }
@@ -3710,6 +3769,7 @@ mod contact_watch_only_projection_tests {
     //! for the coin that landed on the contact's chain.
 
     use super::*;
+    use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
     use crate::wallet::core::WalletGeneration;
     use crate::wallet::identity::IdentityManager;
     use dashcore::bls_sig_utils::BLSSignature;
@@ -3718,6 +3778,8 @@ mod contact_watch_only_projection_tests {
     use dashcore::transaction::TransactionPayload;
     use dashcore::{Address as DashAddress, BlockHash, Txid};
     use dashcore::{OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Witness};
+    use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+    use dpp::prelude::AssetLockProof;
     use key_wallet::account::{Account, AccountType, StandardAccountType};
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
@@ -3727,6 +3789,7 @@ mod contact_watch_only_projection_tests {
     use key_wallet::test_utils::TestWalletContext;
     use key_wallet::transaction_checking::transaction_router::TransactionType;
     use key_wallet::transaction_checking::BlockInfo;
+    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use key_wallet::wallet::managed_wallet_info::{ManagedAccountOperations, ManagedWalletInfo};
     use key_wallet::{ChildIndex, Network, Wallet, WalletCoreBalance};
@@ -4853,6 +4916,210 @@ mod contact_watch_only_projection_tests {
                     "{case}/{event_index}"
                 );
                 assert_eq!(record.direction, expected, "{case}/{event_index}");
+            }
+        }
+    }
+
+    /// A wallet's tracked self asset lock whose credit key is absent from every
+    /// address pool still projects as `Internal`, while a second lock sharing
+    /// the same credit script (distinct txid and credit indices, with index 0
+    /// untracked) stays `Outgoing` in the same batch and across live events.
+    #[tokio::test]
+    async fn should_project_tracked_self_credit_absent_in_pool_without_leaking_across_txid_or_index(
+    ) {
+        let (mut ctx, funding_a) = single_coin_wallet().await;
+        let funding_b = Transaction::dummy(&ctx.receive_address, 1..2, &[FUNDING]);
+        assert!(
+            ctx.check_transaction(&funding_b, in_chain_locked_block(1))
+                .await
+                .is_relevant
+        );
+
+        let shared_credit = contact_address();
+        let change_script = ctx.receive_address.script_pubkey();
+        let half_credit = LOCK_CREDIT / 2;
+        let make_lock = |funding: &Transaction, credit_values: &[u64]| {
+            let total_credit: u64 = credit_values.iter().sum();
+            let mut tx = spend_of(
+                funding,
+                vec![
+                    TxOut {
+                        value: total_credit,
+                        script_pubkey: ScriptBuf::new_op_return(&[]),
+                    },
+                    TxOut {
+                        value: FUNDING - total_credit - LOCK_FEE,
+                        script_pubkey: change_script.clone(),
+                    },
+                ],
+            );
+            tx.version = 3;
+            tx.special_transaction_payload = Some(TransactionPayload::AssetLockPayloadType(
+                AssetLockPayload::new(
+                    credit_values
+                        .iter()
+                        .map(|&value| TxOut {
+                            value,
+                            script_pubkey: shared_credit.script_pubkey(),
+                        })
+                        .collect(),
+                ),
+            ));
+            tx
+        };
+
+        let tx_a = make_lock(&funding_a, &[half_credit]);
+        let tx_b = make_lock(&funding_b, &[half_credit, half_credit]);
+        assert_ne!(tx_a.txid(), tx_b.txid());
+
+        let checked_a = ctx
+            .check_transaction(&tx_a, TransactionContext::Mempool)
+            .await;
+        let checked_b = ctx
+            .check_transaction(&tx_b, TransactionContext::Mempool)
+            .await;
+        assert!(checked_a.is_relevant && checked_b.is_relevant);
+
+        let mut info = platform_info(ctx.managed_wallet);
+        assert!(
+            !info
+                .core_wallet
+                .accounts
+                .all_accounts()
+                .iter()
+                .any(|account| account
+                    .managed_account_type()
+                    .contains_script_pub_key(&shared_credit.script_pubkey())),
+            "shared credit script must be absent from every address pool"
+        );
+        for (tx, vout) in [(&tx_a, 0u32), (&tx_b, 1u32)] {
+            let out_point = OutPoint::new(tx.txid(), vout);
+            info.tracked_asset_locks.insert(
+                out_point,
+                TrackedAssetLock {
+                    operation_id: None,
+                    out_point,
+                    transaction: tx.clone(),
+                    account_index: 0,
+                    funding_type: AssetLockFundingType::IdentityRegistration,
+                    identity_index: 0,
+                    amount: half_credit,
+                    status: AssetLockStatus::RecoveredFromChain,
+                    proof: Some(AssetLockProof::Chain(ChainAssetLockProof {
+                        core_chain_locked_height: 100,
+                        out_point,
+                    })),
+                    shielded_recipient: None,
+                },
+            );
+        }
+
+        let mut wm = WalletManager::new(Network::Testnet);
+        let wallet_id = wm.insert_wallet(ctx.wallet, info).unwrap();
+        let manager = Arc::new(RwLock::new(wm));
+
+        let expected_a = (
+            TransactionDirection::Internal,
+            -((half_credit + LOCK_FEE) as i64),
+        );
+        let expected_b = (
+            TransactionDirection::Outgoing,
+            -((LOCK_CREDIT + LOCK_FEE) as i64),
+        );
+
+        let block_event = WalletEvent::BlockProcessed {
+            wallet_id,
+            height: 101,
+            chain_lock: None,
+            inserted: checked_a
+                .new_records
+                .iter()
+                .chain(checked_b.new_records.iter())
+                .cloned()
+                .collect(),
+            updated: vec![],
+            matured: vec![],
+            balance: Default::default(),
+            account_balances: Default::default(),
+            addresses_derived: vec![],
+            locked_outpoints: Default::default(),
+        };
+        let block_cs = build_core_changeset(&manager, &block_event).await;
+        assert!(
+            !block_cs
+                .addresses_derived
+                .iter()
+                .any(|entry| entry.address == shared_credit),
+            "tracked-lock fallback must not synthesize pool derivation entries"
+        );
+        assert!(
+            !block_cs
+                .credit_key_evidence
+                .iter()
+                .any(|entry| entry.info.address == shared_credit),
+            "tracked-lock fallback must not synthesize credit-key evidence entries"
+        );
+        for (label, txid, expected) in [
+            ("block tracked self credit", tx_a.txid(), expected_a),
+            (
+                "block shared-script distinct txid/index",
+                tx_b.txid(),
+                expected_b,
+            ),
+        ] {
+            let row = block_cs
+                .records
+                .iter()
+                .find(|record| record.txid == txid)
+                .unwrap();
+            assert_eq!((row.direction, row.net_amount), expected, "{label}");
+        }
+
+        for (label, tx, slice, expected) in [
+            ("tracked self", &tx_a, &checked_a.new_records[0], expected_a),
+            (
+                "shared-script untracked index 0",
+                &tx_b,
+                &checked_b.new_records[0],
+                expected_b,
+            ),
+        ] {
+            for (kind, event) in [
+                (
+                    "detected",
+                    WalletEvent::TransactionDetected {
+                        wallet_id,
+                        record: Box::new(slice.clone()),
+                        balance: Default::default(),
+                        account_balances: Default::default(),
+                        addresses_derived: vec![],
+                        locked_outpoints: Default::default(),
+                    },
+                ),
+                (
+                    "instant_locked",
+                    WalletEvent::TransactionInstantLocked {
+                        wallet_id,
+                        txid: tx.txid(),
+                        instant_lock: InstantLock {
+                            version: 1,
+                            txid: tx.txid(),
+                            inputs: tx.input.iter().map(|input| input.previous_output).collect(),
+                            cyclehash: BlockHash::all_zeros(),
+                            signature: BLSSignature::from([0; 96]),
+                        },
+                        balance: Default::default(),
+                        account_balances: Default::default(),
+                    },
+                ),
+            ] {
+                let cs = build_core_changeset(&manager, &event).await;
+                let row = cs
+                    .records
+                    .iter()
+                    .find(|record| record.txid == tx.txid())
+                    .unwrap();
+                assert_eq!((row.direction, row.net_amount), expected, "{label}/{kind}");
             }
         }
     }

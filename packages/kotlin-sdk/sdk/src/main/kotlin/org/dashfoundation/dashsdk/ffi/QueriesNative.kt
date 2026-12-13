@@ -243,6 +243,14 @@ internal object QueriesNative {
     /** Identity public keys as a JSON array, or null. */
     external fun identityFetchPublicKeys(sdk: Long, identityId: String): String?
 
+    /**
+     * An identity's public keys with the block time of the proof they were read with
+     * (`platform_wallet_fetch_identity_public_keys`), as the BLOB
+     * `rs-unified-sdk-jni/src/identity_public_keys.rs` documents. Throws for an [identityId]
+     * that is not 32 bytes, a null [sdk] and a failed query; never returns null.
+     */
+    external fun identityFetchPublicKeysWithBlockTime(sdk: Long, identityId: ByteArray): ByteArray
+
     /** Identity balance + revision as a JSON object, or null. */
     external fun identityFetchBalanceAndRevision(sdk: Long, identityId: String): String?
 
