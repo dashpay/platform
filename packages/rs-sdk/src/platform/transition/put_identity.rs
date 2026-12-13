@@ -166,9 +166,9 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
             settings,
         )
         .await?;
-        TransitionSubmission::from_request(&state_transition, request)
-            .send(sdk, settings)
-            .await?;
+        let (_, broadcast) =
+            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
+        broadcast?;
         Ok(state_transition)
     }
 
@@ -189,8 +189,8 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
             settings,
         )
         .await?;
-        let submission = TransitionSubmission::from_request(&state_transition, request);
-        let broadcast = submission.send(sdk, settings).await;
+        let (submission, broadcast) =
+            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
         broadcast_then_wait(broadcast, submission, |submission| async move {
             submission.wait_for_identity(sdk, settings).await
         })
@@ -220,9 +220,9 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
             settings,
         )
         .await?;
-        TransitionSubmission::from_request(&state_transition, request)
-            .send(sdk, settings)
-            .await?;
+        let (_, broadcast) =
+            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
+        broadcast?;
         Ok(state_transition)
     }
 
@@ -249,8 +249,8 @@ impl<IS: Signer<IdentityPublicKey>> PutIdentity<IS> for Identity {
             settings,
         )
         .await?;
-        let submission = TransitionSubmission::from_request(&state_transition, request);
-        let broadcast = submission.send(sdk, settings).await;
+        let (submission, broadcast) =
+            TransitionSubmission::submit_request(&state_transition, request, sdk, settings).await?;
         broadcast_then_wait(broadcast, submission, |submission| async move {
             submission.wait_for_identity(sdk, settings).await
         })

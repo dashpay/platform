@@ -369,8 +369,27 @@ impl<'a> TransitionSubmission<'a> {
         Ok((submission, result))
     }
 
-    /// Send a checked request. The caller has already handled any required network preflight.
-    pub(super) async fn send(&self, sdk: &Sdk, settings: Option<PutSettings>) -> Result<(), Error> {
+    /// Send a request built elsewhere, after the same network check [`Self::submit`] runs.
+    /// Keep the submission available when the relay response leaves its acceptance uncertain.
+    pub(super) async fn submit_request(
+        transition: &'a StateTransition,
+        request: BroadcastStateTransitionRequest,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+    ) -> Result<(Self, Result<(), Error>), Error> {
+        sdk.ensure_network_serves(
+            transition_protocol_requirement(transition),
+            settings.map(|settings| settings.request_settings),
+        )
+        .await?;
+        let submission = Self::from_request(transition, request);
+        let result = submission.send(sdk, settings).await;
+        Ok((submission, result))
+    }
+
+    /// Send a checked request. Only `submit` and `submit_request` call it, after the network
+    /// check.
+    async fn send(&self, sdk: &Sdk, settings: Option<PutSettings>) -> Result<(), Error> {
         let request_settings = settings.map_or(sdk.dapi_client_settings, |settings| {
             sdk.dapi_client_settings
                 .override_by(settings.request_settings)
@@ -614,7 +633,7 @@ impl WaitForOutcome for StateTransition {
 impl TransitionSubmission<'_> {
     /// Verify the result using the exact broadcast request, including when
     /// the wait is retried or verification needs to fetch a quorum key.
-    pub(super) async fn wait_for_outcome(
+    pub(crate) async fn wait_for_outcome(
         &self,
         sdk: &Sdk,
         settings: Option<PutSettings>,
@@ -1218,11 +1237,17 @@ mod tests {
 #[cfg(test)]
 mod transition_protocol_requirement_tests {
     use super::*;
+    #[cfg(feature = "mocks")]
+    use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+    #[cfg(feature = "mocks")]
+    use crate::SdkBuilder;
     use dpp::platform_value::{BinaryData, Identifier};
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+    #[cfg(feature = "mocks")]
+    use dpp::version::PlatformVersion;
 
     fn action() -> SerializedAction {
         SerializedAction {
@@ -1276,6 +1301,63 @@ mod transition_protocol_requirement_tests {
         assert_eq!(
             transition_protocol_requirement(&v1).map(|requirement| requirement.protocol_version),
             Some(16)
+        );
+    }
+
+    /// A request built outside `submit`, as identity create builds its own, still passes the
+    /// network gate: on a network that does not serve the kind it is refused before any node
+    /// is asked.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_check_the_network_before_sending_a_prepared_request() {
+        let transition = StateTransition::PrivateDocumentCreateFromShieldedPool(
+            PrivateDocumentCreateFromShieldedPoolTransition::V0(
+                PrivateDocumentCreateFromShieldedPoolTransitionV0 {
+                    data_contract_id: Identifier::from([2; 32]),
+                    document_type_name: "secret".to_string(),
+                    entries: vec![BinaryData::new(vec![7; 64])],
+                    actions: vec![action()],
+                    value_balance: 1_000,
+                    anchor: [8; 32],
+                    proof: vec![9; 100],
+                    binding_signature: [10; 64],
+                },
+            ),
+        );
+        let request = transition
+            .broadcast_request_for_state_transition()
+            .expect("a request");
+        let sdk: Sdk = SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(14).expect("protocol version 14"))
+            .build()
+            .expect("a mock sdk")
+            .with_protocol_gate_enforced();
+
+        let error =
+            match TransitionSubmission::submit_request(&transition, request.clone(), &sdk, None)
+                .await
+            {
+                Ok((_, broadcast)) => {
+                    panic!("expected a refusal before sending, got {broadcast:?}")
+                }
+                Err(error) => error,
+            };
+
+        assert!(
+            matches!(
+                &error,
+                Error::ProtocolVersionNotActive {
+                    method: BROADCAST_STATE_TRANSITION_METHOD,
+                    required: 15,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            sdk.mock_dapi().lock().await.request_count(&request),
+            0,
+            "nothing is sent"
         );
     }
 }
