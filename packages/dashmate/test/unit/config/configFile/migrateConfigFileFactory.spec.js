@@ -542,7 +542,7 @@ describe('migrateConfigFileFactory', () => {
     for (const [name, options] of Object.entries(migrated.configs)) {
       // Existing nodes must opt in, with a password of their own ready to use.
       expect(options.core.tor.enabled, `Tor silently enabled for ${name}`).to.equal(false);
-      expect(options.core.tor.docker).to.deep.equal(baseConfig.get('core.tor.docker'));
+      expect(options.core.tor.docker).to.deep.equal(baseConfig.getStored('core.tor.docker'));
       expect(options.core.tor.control.password).to.match(/^[A-Za-z0-9]{12}$/);
       expect(options.core.tor.control.password).to.not.equal(baseConfig.get('core.tor.control.password'));
       passwords.add(options.core.tor.control.password);
@@ -569,12 +569,12 @@ describe('migrateConfigFileFactory', () => {
 
     expect(migrated.configs.testnet.core.tor).to.deep.equal({
       enabled: false,
-      docker: baseConfig.get('core.tor.docker'),
+      docker: baseConfig.getStored('core.tor.docker'),
       control: { password: 'operator-chosen' },
     });
     expect(migrated.configs.mainnet.core.tor).to.deep.equal({
       enabled: true,
-      docker: baseConfig.get('core.tor.docker'),
+      docker: baseConfig.getStored('core.tor.docker'),
       control: { password: 'operator-enabled' },
     });
   });

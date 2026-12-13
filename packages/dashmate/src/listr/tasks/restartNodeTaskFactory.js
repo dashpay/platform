@@ -49,11 +49,13 @@ export default function restartNodeTaskFactory(
         title: 'Pull missing images',
         enabled: () => !skipPullMissingImages,
         task: (ctx, task) => {
+          ctx.imagePins ??= new Map();
           // Pull only what the following start is going to create
           const profiles = ctx.platformOnly ? selectPlatformProfiles(config) : [];
 
           return dockerCompose.pullMissingImages(config, {
             profiles,
+            prepared: ctx.imagePins,
             ...(ctx.dkgSignal ? { signal: ctx.dkgSignal } : {}),
             onProgress: (message) => {
               // eslint-disable-next-line no-param-reassign

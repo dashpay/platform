@@ -1,4 +1,3 @@
-/* eslint-disable no-console */
 import { Listr } from 'listr2';
 import isOneOffContainer from '../../docker/isOneOffContainer.js';
 import waitForDKGWindowPass from '../../core/quorum/waitForDKGWindowPass.js';
@@ -204,7 +203,7 @@ export default function stopNodeTaskFactory(
             ? selectPlatformProfiles(config, { includeAll: true })
             : [];
 
-          beforeStop?.({ stage: 'pre-cleanup' });
+          await beforeStop?.({ stage: 'pre-cleanup' });
           await dockerCompose.stop(config, {
             profiles,
             ...(sidecarServices ? { serviceNames: sidecarServices } : {}),

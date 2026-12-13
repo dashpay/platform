@@ -14,6 +14,7 @@ const RESERVED_HOME_ENTRIES = new Set([
 ]);
 
 const RESERVED_CONFIG_FILES = new Set([
+  'image-pins.json',
   'dynamic-compose.yml',
   'service.env',
   'core/dash.conf',

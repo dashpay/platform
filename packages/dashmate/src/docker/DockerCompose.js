@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import lockfile from 'proper-lockfile';
 import { execFile } from 'node:child_process';
 import { Observable } from 'rxjs';
 
@@ -8,12 +11,17 @@ import hasbin from 'hasbin';
 import { load as parseYaml } from 'js-yaml';
 import util from 'node:util';
 import semver from 'semver';
+import { readImageState, readRecordedImages, commitImageState } from '../update/images/state.js';
+import { loadImageLock } from '../update/images/lock.js';
+import { resolveServiceImages, splitReference } from '../update/images/resolve.js';
+import pullMutableImagesFactory from '../update/images/pullMutableImagesFactory.js';
 
 import { PACKAGE_ROOT_DIR } from '../constants.js';
 import withAbort from '../util/withAbort.js';
 import sanitizeRemoteText from '../util/sanitizeRemoteText.js';
 import inspectDockerImage from './inspectDockerImage.js';
 import { formatImagePlatform, getInspectedImagePlatform, parseImagePlatform } from './imagePlatform.js';
+import { runningImageId } from '../update/pinnedImage.js';
 import ContainerIsNotPresentError from './errors/ContainerIsNotPresentError.js';
 import DockerComposeError from './errors/DockerComposeError.js';
 import ServiceAlreadyRunningError from './errors/ServiceAlreadyRunningError.js';
@@ -111,6 +119,7 @@ export default class DockerCompose {
       throw new ServiceAlreadyRunningError(serviceName);
     }
 
+    const { pins } = await this.prepareImages(config, { serviceNames: [serviceName] });
     let containerName;
 
     try {
@@ -118,7 +127,7 @@ export default class DockerCompose {
         serviceName,
         command,
         {
-          ...this.#createOptions(config),
+          ...this.#createOptions(config, { pins }),
           commandOptions: options,
         },
       );
@@ -130,7 +139,12 @@ export default class DockerCompose {
 
     this.#startedContainers.addContainer(containerName);
 
-    return this.#docker.getContainer(containerName);
+    const container = this.#docker.getContainer(containerName);
+    const target = pins[serviceName].imageId;
+    if (runningImageId(await container.inspect(), target) !== target) {
+      throw new Error(`One-off ${serviceName} started with a different image from its prepared target`);
+    }
+    return container;
   }
 
   /**
@@ -220,9 +234,10 @@ export default class DockerCompose {
     await this.throwErrorIfNotInstalled();
 
     try {
+      const { pins } = options?.pins ? options : await this.prepareImages(config, options);
       await this.#removeDisabledTor(config, options);
       await dockerCompose.upAll({
-        ...this.#createOptions(config, options),
+        ...this.#createOptions(config, { ...options, pins }),
         commandOptions: ['--no-build'],
       });
     } catch (e) {
@@ -239,7 +254,6 @@ export default class DockerCompose {
    * @return {Observable<{string}>}
    */
 
-  // eslint-disable-next-line no-unused-vars
   async build(config, options = {}) {
     const envs = this.#generateEnvs(config);
 
@@ -255,7 +269,6 @@ export default class DockerCompose {
    * @return {Observable<{string}>}
    */
 
-  // eslint-disable-next-line no-unused-vars
   async buildWithEnvs(envs, options = {}) {
     try {
       return new Observable(async (observer) => {
@@ -301,7 +314,7 @@ export default class DockerCompose {
     }
     await this.throwErrorIfNotInstalled(signal);
 
-    beforeStop?.({ stage: 'pre-cleanup' });
+    await beforeStop?.({ stage: 'pre-cleanup' });
 
     try {
       if (!serviceNames) {
@@ -312,7 +325,7 @@ export default class DockerCompose {
       throw new DockerComposeError(e);
     }
 
-    beforeStop?.({ stage: 'stop' });
+    await beforeStop?.({ stage: 'stop' });
 
     try {
       const commandOptions = this.#createOptions(config, composeOptions);
@@ -810,7 +823,90 @@ export default class DockerCompose {
    * @param {function} [options.onProgress] - Called with pull progress messages
    * @return {Promise<string[]>} images that have been pulled
    */
-  async pullMissingImages(configOrGroup, { profiles = [], onProgress = undefined, signal } = {}) {
+  imageState(config, { lock } = loadImageLock()) {
+    const file = this.#homeDir.joinPath(config.getName(), 'image-pins.json');
+    return lock.flavor === 'helper' ? readRecordedImages(file) : readImageState(file);
+  }
+
+  async lockImageState(config) {
+    const file = this.#homeDir.joinPath(config.getName(), 'image-pins.json');
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    return lockfile.lock(file, { realpath: false, retries: 0 });
+  }
+
+  async prepareImages(config, options = {}) {
+    const { profiles = [], serviceNames, discover = 'start', signal, localOnly } = options;
+    const services = this.#getServiceList(config, { allProfiles: Boolean(serviceNames) }).filter((service) => (
+      (!serviceNames || serviceNames.includes(service.name)) && (!profiles.length
+      || !service.profiles.length || service.profiles.some((profile) => profiles.includes(profile)))
+    ));
+    if (serviceNames?.some((name) => !services.some((service) => service.name === name))) {
+      throw new Error('Cannot prepare an unknown Compose service');
+    }
+    const file = this.#homeDir.joinPath(config.getName(), 'image-pins.json');
+    const release = options.lockHeld ? null : await this.lockImageState(config);
+    try {
+      const state = readImageState(file);
+      const pins = await resolveServiceImages(config, { services, state, discover });
+      const prepared = {};
+      const rows = [];
+      let daemon;
+      for (const service of [...services].sort((a, b) => Number(b.isBuiltLocally) - Number(a.isBuiltLocally))) {
+        const pin = pins[service.name];
+        let target = service.platform ?? process.env.DOCKER_DEFAULT_PLATFORM;
+        if (!target) {
+          daemon ??= await withAbort(signal, () => this.#docker.info());
+          target = `${daemon.OSType}/${daemon.Architecture}`;
+        }
+        const platform = parseImagePlatform(target);
+        if (!localOnly && discover === 'update' && pin.authority === 'unverified') {
+          const pull = pullMutableImagesFactory(() => [{ ...service, image: pin.pullRef }], this.#docker);
+          const [result] = await pull(config, { signal, platform: formatImagePlatform(platform) });
+          if (result.updated === 'error') { throw new Error(result.error); }
+        }
+        if (!localOnly) {
+          await this.pullMissingImages(config, {
+            ...options,
+            profiles: [],
+            platform,
+            services: [{ ...service, image: pin.pullRef }],
+          });
+        }
+        const metadata = await inspectDockerImage(this.#docker, pin.pullRef, { signal, platform });
+        const actual = getInspectedImagePlatform(metadata);
+        if (!metadata.Id || !actual || formatImagePlatform(actual) !== formatImagePlatform(platform)) {
+          throw new Error(`Missing prepared image ${pin.pullRef} for ${target}`);
+        }
+        const held = state.pins[service.name];
+        if (localOnly && (held?.imageId !== metadata.Id || held.displayRef !== pin.displayRef
+          || held.platform !== formatImagePlatform(platform))) {
+          throw new Error(`The prepared image for ${service.name} changed before stop`);
+        }
+        // A helper renewing a certificate can reuse the registry digest observed on
+        // the host even when the operator deliberately runs a mutable gateway tag.
+        const observedRef = !pin.digest && service.name === 'gateway' && metadata.RepoDigests?.find((ref) => (
+          splitReference(ref).repository === pin.repository
+        ));
+        prepared[service.name] = Object.freeze({
+          ...pin, ...(observedRef && { observedRef }), platform: formatImagePlatform(platform), imageId: metadata.Id,
+        });
+        const changed = state.pins[service.name]?.imageId !== metadata.Id;
+        const updated = changed ? 'updated' : 'up to date';
+        rows.push({
+          name: service.name, title: service.title, image: pin.displayRef, updated, note: pin.note,
+        });
+      }
+      signal?.throwIfAborted();
+      if (!localOnly) { commitImageState(file, state, prepared); }
+      return { pins: Object.freeze(prepared), rows };
+    } finally {
+      await release?.();
+    }
+  }
+
+  async pullMissingImages(configOrGroup, {
+    profiles = [], onProgress = undefined, signal, services, platform: effectivePlatform, prepared,
+  } = {}) {
     await this.throwErrorIfNotInstalled(signal);
 
     const defaultPlatform = process.env.DOCKER_DEFAULT_PLATFORM;
@@ -820,15 +916,34 @@ export default class DockerCompose {
         + `to ${COMPOSE_MIN_VERSION_FOR_DEFAULT_PLATFORM} or higher so container creation honors the requested platform.`);
     }
 
-    const platform = parseImagePlatform(defaultPlatform);
+    const platform = effectivePlatform ?? parseImagePlatform(defaultPlatform);
     const configs = Array.isArray(configOrGroup) ? configOrGroup : [configOrGroup];
-    let serviceList = configs.flatMap((config) => this.#getServiceList(config));
+    let serviceList = services ?? configs.flatMap((config) => this.#getServiceList(config));
 
     if (profiles.length > 0) {
       // Compose creates a service when one of its profiles is enabled, and
       // always creates a service that declares no profiles at all
       serviceList = serviceList.filter((service) => service.profiles.length === 0
         || service.profiles.some((profile) => profiles.includes(profile)));
+    }
+
+    if (prepared) {
+      // Protect every build in the group before a remote service may pull the same tag.
+      const builds = serviceList.filter((service) => service.isBuiltLocally);
+      for (const build of builds) {
+        let target = build.platform || defaultPlatform;
+        if (!target) {
+          const daemon = await this.#docker.info();
+          target = `${daemon.OSType}/${daemon.Architecture}`;
+        }
+        const reason = await this.#imageUnavailableReason(build.localBuildImage, parseImagePlatform(target), signal);
+        if (reason) { throw new Error(`Locally built image ${build.localBuildImage} ${reason}`); }
+      }
+      for (const config of configs) {
+        const { pins } = await this.prepareImages(config, { profiles, onProgress, signal });
+        prepared.set(config.getName(), pins);
+      }
+      return prepared;
     }
 
     const localImages = new Set();
@@ -1053,7 +1168,7 @@ export default class DockerCompose {
       } else {
         ({ out: version } = await dockerCompose.version());
       }
-    } catch (e) {
+    } catch {
       signal?.throwIfAborted();
       throw new Error(`Docker Compose V2 is not available in your system. Please follow instructions ${dockerComposeInstallLink}`);
     }
@@ -1093,7 +1208,7 @@ export default class DockerCompose {
    * @return {{cwd: string, env: Object}}
    */
   #createOptions(config, options = {}) {
-    const envs = this.#generateEnvs(config);
+    const envs = this.#generateEnvs(config, options.pins);
 
     return this.#createOptionsWithEnvs(envs, options);
   }

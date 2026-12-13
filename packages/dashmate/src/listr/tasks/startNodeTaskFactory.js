@@ -175,7 +175,8 @@ export default function startNodeTaskFactory(
 
           const profiles = ctx.platformOnly ? selectPlatformProfiles(config) : [];
 
-          await dockerCompose.up(config, { profiles });
+          const pins = ctx.imagePins?.get(config.getName());
+          await dockerCompose.up(config, { profiles, ...(pins && { pins }) });
         },
       },
       {

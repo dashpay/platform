@@ -13,6 +13,8 @@ import { PACKAGE_ROOT_DIR } from '../../../src/constants.js';
  * the image the node will run. So the allowlist is asserted rather than trusted.
  */
 const ALLOWED_RAW_READERS = {
+  // Only a stored null selects the packaged Drive or DAPI digest.
+  'src/update/images/resolve.js': 1,
   // persistence: writing a resolved value back would defeat the whole design
   'src/config/configFile/ConfigFile.js': 2,
   // completing an identity must preserve unset version-derived defaults when saving

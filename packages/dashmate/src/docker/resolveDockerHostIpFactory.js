@@ -1,5 +1,6 @@
 import os from 'os';
 import { WritableStream } from 'memory-streams';
+import { utilityImage } from '../update/images/direct.js';
 import isWSL from '../util/isWSL.js';
 
 /**
@@ -13,7 +14,8 @@ export default function resolveDockerHostIpFactory(docker, dockerPull) {
    * @return {Promise<string>}
    */
   async function resolveDockerHostIp() {
-    await dockerPull('alpine');
+    const image = utilityImage('utility');
+    await dockerPull(image);
 
     const platform = os.platform();
 
@@ -28,7 +30,7 @@ export default function resolveDockerHostIpFactory(docker, dockerPull) {
     const writableStream = new WritableStream();
 
     const [result] = await docker.run(
-      'alpine',
+      image,
       [],
       writableStream,
       {

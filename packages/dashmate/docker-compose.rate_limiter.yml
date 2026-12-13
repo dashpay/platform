@@ -15,6 +15,7 @@ services:
 
   gateway_rate_limiter:
     image: ${PLATFORM_GATEWAY_RATE_LIMITER_DOCKER_IMAGE:?err}
+    pull_policy: never
     labels:
       org.dashmate.service.title: "Gateway rate limiter"
     restart: unless-stopped
@@ -57,7 +58,8 @@ services:
       org.dashmate.service.title: "Gateway rate limiter storage"
     restart: unless-stopped
     logging: *default-logging
-    image: redis:alpine
+    image: ${PLATFORM_GATEWAY_RATE_LIMITER_REDIS_DOCKER_IMAGE:?err}
+    pull_policy: never
     expose:
       - 6379
     networks:

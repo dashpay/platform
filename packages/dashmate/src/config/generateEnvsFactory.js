@@ -1,5 +1,6 @@
 import os from 'os';
 import path from 'path';
+import { imageEnvs, serviceKey } from '../update/images/services.js';
 import { DASHMATE_HELPER_DOCKER_IMAGE, NETWORK_LOCAL } from '../constants.js';
 import convertObjectToEnvs from './convertObjectToEnvs.js';
 
@@ -38,7 +39,7 @@ export default function generateEnvsFactory(configFile, homeDir, getConfigProfil
    * COMPOSE_PATH_SEPARATOR: string,
    * }}
    */
-  function generateEnvs(config) {
+  function generateEnvs(config, pins = {}) {
     const dynamicComposePath = homeDir.joinPath(
       config.getName(),
       'dynamic-compose.yml',
@@ -102,11 +103,16 @@ export default function generateEnvsFactory(configFile, homeDir, getConfigProfil
       DOCKER_BUILDKIT: 1,
       COMPOSE_DOCKER_CLI_BUILD: 1,
       DASHMATE_HELPER_DOCKER_IMAGE,
+      PLATFORM_GATEWAY_RATE_LIMITER_REDIS_DOCKER_IMAGE: 'redis:alpine',
       PLATFORM_GATEWAY_RATE_LIMITER_METRICS_DISABLED: !config.get('platform.gateway.rateLimiter.metrics.enabled'),
       PLATFORM_DRIVE_ABCI_METRICS_URL: driveAbciMetricsUrl,
       DASH_CORE_NETWORK: getDashCoreNetwork(config.get('network')),
       ...convertObjectToEnvs(config.getOptions()),
     };
+
+    for (const [service, pin] of Object.entries(pins)) {
+      envs[imageEnvs[serviceKey(service, config)]] = pin.displayRef;
+    }
 
     // NOTE: per-image docker `build.args` (`…docker.build.buildArgs`) are NOT
     // forwarded as env vars here. They are rendered directly into the per-config

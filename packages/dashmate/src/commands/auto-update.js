@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Flags } from '@oclif/core';
 import { asValue } from 'awilix';
 import lockfile from 'proper-lockfile';
+import { runningImageId } from '../update/pinnedImage.js';
 import { debVersionToApplicationVersion } from '../update/debVersion.js';
 
 import BaseCommand from '../oclif/command/BaseCommand.js';
@@ -136,6 +137,18 @@ export default class AutoUpdateCommand extends BaseCommand {
           : await container.resolve('dockerCompose').getServiceReplicas(config, { signal });
         const services = running.map(({ Labels }) => ({ Service: Labels?.['com.docker.compose.service'] }));
         assertRunningReplicas(services, replicas);
+        const { pins } = container.resolve('dockerCompose').imageState(config);
+        for (const instance of running) {
+          const name = instance.Labels?.['com.docker.compose.service'];
+          if (!replicas[name]) { continue; }
+          const target = pins[name]?.imageId;
+          if (!target) { return false; }
+          if (runningImageId(instance, target) !== target) {
+            const containerInfo = docker.getContainer(instance.Id);
+            const info = await withAbort(signal, () => containerInfo.inspect({ abortSignal: signal }));
+            if (runningImageId(info, target) !== target) { return false; }
+          }
+        }
         return true;
       },
     };

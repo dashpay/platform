@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { PassThrough } from 'stream';
+import { utilityImage } from '../../../../update/images/direct.js';
 
 import { ERRORS } from '../../../../ssl/letsencrypt/validateLetsEncryptCertificateFactory.js';
 import LegoCertificate from '../../../../ssl/letsencrypt/LegoCertificate.js';
@@ -12,8 +13,6 @@ import LegoDidNotStartError from '../../../../ssl/errors/LegoDidNotStartError.js
 import LegoResultNotObservedError from '../../../../ssl/errors/LegoResultNotObservedError.js';
 import promptOrThrow from '../../../../util/promptOrThrow.js';
 import renderConfigFlag from '../../../../util/renderConfigFlag.js';
-
-const LEGO_IMAGE = 'goacme/lego:v4.31.0';
 
 /**
  * How long to wait for a container's output after it has already exited.
@@ -498,10 +497,11 @@ export default function obtainLetsEncryptCertificateTaskFactory(
         },
       },
       {
-        title: `Pull lego Docker image (${LEGO_IMAGE})`,
+        title: 'Pull lego Docker image',
         skip: (ctx) => ctx.certificateValid,
-        task: async () => {
-          await dockerPull(LEGO_IMAGE);
+        task: async (ctx) => {
+          ctx.legoImage = utilityImage('lego');
+          await dockerPull(ctx.legoImage);
         },
       },
       {
@@ -592,7 +592,7 @@ export default function obtainLetsEncryptCertificateTaskFactory(
             const container = await startLegoContainer(
               {
               name: containerName,
-              Image: LEGO_IMAGE,
+              Image: ctx.legoImage,
               Cmd: legoArgs,
               Env: env,
               User: `${uid}:${gid}`,

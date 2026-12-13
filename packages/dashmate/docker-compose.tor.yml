@@ -15,6 +15,7 @@ services:
   # port until Tor is up, so no depends_on is needed (and one would be a cycle).
   core_tor:
     image: ${CORE_TOR_DOCKER_IMAGE:?err}
+    pull_policy: never
     labels:
       org.dashmate.service.title: "Core Tor"
     restart: unless-stopped

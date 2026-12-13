@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { fetchRelease } from '../release/fetchRelease.js';
 import { DIGEST, MAX_PAIRS, PAYLOAD_LIMIT, VERSION } from './verify.js';
 import { SCOPED_REPOSITORIES } from './scopes.js';
 
@@ -92,6 +91,7 @@ export async function publisherSignatures(repository, digest, version, scopes = 
     return [{ payload, signature: signature.toString('utf8').replace(/\n$/, '') }];
   }
   if (!VERSION.test(version)) { throw new Error('Invalid release version'); }
+  const { fetchRelease } = await import('../release/fetchRelease.js');
   const asset = `https://github.com/dashpay/platform/releases/download/v${version}/image-${repository.split('/')[1]}`;
   const payload = await fetchRelease(`${asset}.payload`, { cap: PAYLOAD_LIMIT });
   const pairs = [];

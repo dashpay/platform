@@ -1,6 +1,6 @@
 import { promises as fsPromises } from 'fs';
 import semver from 'semver';
-import { pinnedImage, samePinnedImage } from './pinnedImage.js';
+import { pinnedImage, samePinnedImage, runningImageId } from './pinnedImage.js';
 
 import getConfigFormatVersion from '../config/configFile/getConfigFormatVersion.js';
 import { DASHMATE_HELPER_DOCKER_IMAGE, DASHMATE_VERSION } from '../constants.js';
@@ -220,7 +220,7 @@ async function classifyRunningHelper(container, { expectedHelperImage, docker, g
 
   const expectedId = await getExpectedImageId();
   if (isNonEmptyString(inspected?.Image) && isNonEmptyString(expectedId)) {
-    if (inspected.Image === expectedId) {
+    if (runningImageId(inspected, expectedId) === expectedId) {
       return { kind: 'match', runningImage: expectedHelperImage };
     }
     const mismatchImage = configuredImage !== null
@@ -435,7 +435,8 @@ export async function probeHelperRestarted(config, options) {
     const {
       dockerCompose,
       docker,
-      expectedHelperImage = DASHMATE_HELPER_DOCKER_IMAGE,
+      expectedHelperImage = dockerCompose?.imageState?.(config)?.pins?.dashmate_helper?.displayRef
+        ?? DASHMATE_HELPER_DOCKER_IMAGE,
     } = options ?? {};
 
     if (isNonEmptyString(expectedHelperImage)) {
@@ -494,6 +495,8 @@ export async function probeHelperRestarted(config, options) {
     let expectedImageIdPromise;
     const getExpectedImageId = () => {
       if (expectedImageIdPromise === undefined) {
+        const pin = dockerCompose.imageState?.(config)?.pins?.dashmate_helper;
+        if (pin?.imageId && pin.displayRef === expectedHelperImage) { return Promise.resolve(pin.imageId); }
         expectedImageIdPromise = Promise.resolve()
           .then(() => docker.getImage(expectedHelperImage).inspect())
           .then((info) => (isNonEmptyString(info?.Id) ? info.Id : null))

@@ -68,9 +68,13 @@ export function verifyImage(repository, digest, sources, scopes = SCOPED_REPOSIT
   const candidates = [];
   for (const { payload, signatures } of groups.values()) {
     const ids = new Set();
+    const proofs = new Set();
     for (const signature of signatures) {
       for (const { id, key } of scope.trusted) {
-        if (verify('sha256', payload, key, decodeSignature(signature))) { ids.add(id); }
+        if (!ids.has(id) && verify('sha256', payload, key, decodeSignature(signature))) {
+          ids.add(id);
+          proofs.add(signature);
+        }
       }
     }
     if (ids.size >= scope.threshold) {
@@ -78,10 +82,10 @@ export function verifyImage(repository, digest, sources, scopes = SCOPED_REPOSIT
         const version = parsePayload(payload, repository, digest);
         candidates.push({
           repository,
-digest,
-version,
-signers: [...ids],
-          evidence: [...signatures].map((signature) => ({ payload: payload.toString('base64'), signature })),
+          digest,
+          version,
+          signers: [...ids],
+          evidence: [...proofs].map((signature) => ({ payload: payload.toString('base64'), signature })),
         });
       } catch (error) { errors.push(error.message); }
     }

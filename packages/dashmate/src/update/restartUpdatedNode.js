@@ -1,6 +1,6 @@
 import { Listr } from 'listr2';
 import lockfile from 'proper-lockfile';
-import { pinnedImage, samePinnedImage } from './pinnedImage.js';
+import { pinnedImage, samePinnedImage, runningImageId } from './pinnedImage.js';
 import inspectDockerImage from '../docker/inspectDockerImage.js';
 import isOneOffContainer from '../docker/isOneOffContainer.js';
 import withAbort from '../util/withAbort.js';
@@ -45,6 +45,8 @@ function stoppedExpected(containers, expected) {
  * @return {Promise<Object>} Containers, running containers, and the reason to skip, if any
  */
 async function probeNode(config, docker, dockerCompose, expectedImage, signal) {
+  const pins = dockerCompose.imageState?.(config)?.pins;
+  const helperImage = pins?.dashmate_helper?.displayRef ?? expectedImage;
   const options = signal ? { all: true, signal } : { all: true };
   const containers = (await withAbort(signal, () => dockerCompose.getContainersList(config, options)))
     .filter((container) => !isOneOffContainer(container));
@@ -68,9 +70,9 @@ async function probeNode(config, docker, dockerCompose, expectedImage, signal) {
 
   const { Image: image } = helper;
   const inspectOptions = signal ? [{ abortSignal: signal }] : [];
-  const bothPinned = pinnedImage(image) && pinnedImage(expectedImage);
+  const bothPinned = pinnedImage(image) && pinnedImage(helperImage);
   const inspectId = !image || IMAGE_ID.test(image)
-    || (!bothPinned && (pinnedImage(image) || pinnedImage(expectedImage)));
+    || (!bothPinned && (pinnedImage(image) || pinnedImage(helperImage)));
   const inspected = inspectId
     ? await withAbort(signal, () => docker.getContainer(helper.ID).inspect(...inspectOptions))
     : null;
@@ -84,19 +86,32 @@ async function probeNode(config, docker, dockerCompose, expectedImage, signal) {
 
   // A tag name recorded at container creation can now point to a different
   // image. When Compose omits the name or shows an ID, compare image content.
-  let current = image === expectedImage || samePinnedImage(image, expectedImage);
+  let current = image === helperImage || samePinnedImage(image, helperImage);
   if (inspected) {
-    const { Id: expectedId } = await inspectDockerImage(docker, expectedImage, { signal });
+    const expectedId = pins?.dashmate_helper?.imageId ?? (await inspectDockerImage(docker, helperImage, { signal })).Id;
     if (!inspected.Image || !expectedId) {
       throw new Error('Docker did not report the Dashmate helper image IDs.');
     }
-    current = inspected.Image === expectedId;
+    current = runningImageId(inspected, expectedId) === expectedId;
+  }
+  if (current && pins) {
+    const replicas = await dockerCompose.getServiceReplicas(config, { signal });
+    for (const [name, count] of Object.entries(replicas)) {
+      if (!count) { continue; }
+      const target = pins[name]?.imageId;
+      const instances = running.filter((container) => container.Service === name);
+      if (!target || instances.length < count) { current = false; break; }
+      for (const container of instances) {
+        const metadata = await withAbort(signal, () => docker.getContainer(container.ID).inspect(...inspectOptions));
+        if (runningImageId(metadata, target) !== target) { current = false; break; }
+      }
+    }
   }
   if (current) {
     return {
       containers,
       running,
-      status: { state: 'up-to-date', message: 'The running helper already matches this dashmate version.' },
+      status: { state: 'up-to-date', message: 'The running images match the prepared release.' },
     };
   }
 
@@ -227,6 +242,7 @@ export default async function restartUpdatedNode(config, {
     throw e;
   }
 
+  let releasePins;
   const lockLost = 'Lost the dashmate update restart guard.';
   try {
     // Another update may have finished between the probe and acquisition.
@@ -245,17 +261,26 @@ export default async function restartUpdatedNode(config, {
       await withAbort(dkgSignal, () => assertLiveCoreIsFullnode(config, dockerCompose, dkgSignal));
     }
 
+    const imagePins = new Map();
     const isVerbose = flags.verbose;
     const tasks = new Listr(
       [{
         title: `Restarting ${config.getName()} node`,
         task: () => restartNodeTask(config, {
           ...(flags['auto-update'] ? { noFollow: true } : {}),
-          beforeStop: (boundary) => {
+          skipPullMissingImages: true,
+          beforeStop: async (boundary) => {
             if (compromised) {
               throw new Error(lockLost);
             }
             checkConfigBeforeStop();
+            if (dockerCompose.prepareImages) {
+              releasePins ??= await dockerCompose.lockImageState(config);
+              const { pins } = await dockerCompose.prepareImages(config, {
+                discover: 'apply', localOnly: true, lockHeld: true, signal: dkgSignal,
+              });
+              imagePins.set(config.getName(), pins);
+            }
             assertGatewayCanStart({ beforeStop: true });
             onBeforeStop?.(boundary, expected);
           },
@@ -275,6 +300,7 @@ export default async function restartUpdatedNode(config, {
     );
 
     await tasks.run({
+      imagePins,
       isVerbose,
       isSafe: true,
       ...(dkgTimeoutMs === undefined ? {} : { dkgTimeoutMs, dkgSignal }),
@@ -284,7 +310,7 @@ export default async function restartUpdatedNode(config, {
 
     const verified = await probeNode(config, docker, dockerCompose, expectedImage);
     if (verified.status?.state !== 'up-to-date') {
-      throw new Error(`The helper is not running ${expectedImage} after the restart. Check dashmate status.`);
+      throw new Error(`Some required containers are missing or running a different image after restart. Run dashmate status and dashmate restart.`);
     }
     assertRunningReplicas(verified.running, expected);
     if (compromised) {
@@ -293,6 +319,7 @@ export default async function restartUpdatedNode(config, {
 
     return { state: 'restarted', message: null };
   } finally {
+    await releasePins?.();
     if (!compromised) {
       await release();
     }

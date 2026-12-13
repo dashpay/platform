@@ -516,7 +516,7 @@ parsedFlags: { format: 'json' },
       const file = homeDir.joinPath('config.json');
       fs.writeFileSync(file, JSON.stringify(defaults));
       const { configFile } = container.resolve('configFileRepository').readAndMigrate();
-      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.3');
+      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.4');
       expect(configFile.getAllConfigs().map((config) => config.get('dashmate.autoUpdate.mode')))
         .to.deep.equal(Object.keys(defaults.configs).map(() => 'off'));
     } finally {
@@ -539,7 +539,7 @@ parsedFlags: { format: 'json' },
       }
       fs.writeFileSync(homeDir.joinPath('config.json'), JSON.stringify(defaults));
       const { configFile } = container.resolve('configFileRepository').readAndMigrate();
-      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.3');
+      expect(configFile.getConfigFormatVersion()).to.equal('5.2.0-dev.4');
       expect(configFile.getConfig(chosen).get('dashmate.autoUpdate.mode')).to.equal('patch');
       expect(unenrolled.map((name) => configFile.getConfig(name).get('dashmate.autoUpdate.mode')))
         .to.deep.equal(unenrolled.map(() => 'off'));

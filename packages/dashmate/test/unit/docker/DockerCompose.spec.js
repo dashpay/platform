@@ -51,6 +51,7 @@ describe('DockerCompose Tor lifecycle', () => {
       COMPOSE_PROJECT_NAME: 'dashmate_project_node',
     }));
     sandbox.stub(dockerCompose, 'throwErrorIfNotInstalled').resolves();
+    sandbox.stub(dockerCompose, 'prepareImages').resolves({ pins: {} });
     sandbox.stub(compose, 'upAll').resolves();
     sandbox.stub(compose, 'stop').resolves();
   });

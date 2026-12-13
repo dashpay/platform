@@ -19,7 +19,7 @@ import HomeDir from '../../../src/config/HomeDir.js';
 import DockerComposeError from '../../../src/docker/errors/DockerComposeError.js';
 import RenewalRecordRepository from '../../../src/ssl/renewalRecord/RenewalRecordRepository.js';
 import getBaseConfigFactory from '../../../configs/defaults/getBaseConfigFactory.js';
-import updateNodeFactory from '../../../src/update/updateNodeFactory.js';
+import pullMutableImagesFactory from '../../../src/update/images/pullMutableImagesFactory.js';
 import CertificateUnresolvedError from '../../../src/ssl/errors/CertificateUnresolvedError.js';
 import { CERTIFICATE_STATUS } from '../../../src/ssl/checkGatewayCertificateFactory.js';
 import MuteOneLineError from '../../../src/oclif/errors/MuteOneLineError.js';
@@ -115,7 +115,7 @@ describe('Update command', () => {
       parsedFlags,
       mockDocker,
       config,
-      updateNode ?? updateNodeFactory(mockGetServicesList, mockDocker),
+      updateNode ?? pullMutableImagesFactory(mockGetServicesList, mockDocker),
       checkGatewayCertificate,
       dockerCompose,
       new RenewalRecordRepository(homeDir),
@@ -348,9 +348,9 @@ describe('Update command', () => {
         getConnectionHost: async () => '127.0.0.1',
         createRpcClient: () => ({ callWithParams: masternodeStatus }),
         restartNodeTask: this.sinon.stub().callsFake((_, { beforeStop } = {}) => new Listr([{
-          task: (ctx) => {
+          task: async (ctx) => {
             duringDkgWait(ctx);
-            beforeStop?.();
+            await beforeStop?.();
             stop();
           },
         }])),
@@ -1994,7 +1994,7 @@ describe('Update command', () => {
           : cb(false, createPullStream([mockDockerResponse])))),
     };
 
-    await runUpdate({ updateNode: updateNodeFactory(mockGetServicesList, mockDocker) });
+    await runUpdate({ updateNode: pullMutableImagesFactory(mockGetServicesList, mockDocker) });
 
     expect(mockGetServicesList).to.have.been.calledOnceWithExactly(config);
     expect(mockDocker.pull.firstCall.firstArg).to.equal(mockServicesList[0].image);
@@ -2160,7 +2160,7 @@ describe('Update command', () => {
       };
       this.sinon.stub(console, 'log');
 
-      await expect(runUpdate({ updateNode: updateNodeFactory(mockGetServicesList, mockDocker) }))
+      await expect(runUpdate({ updateNode: pullMutableImagesFactory(mockGetServicesList, mockDocker) }))
         .to.not.be.rejected();
 
       expect(process.exitCode).to.equal(1);
@@ -2259,7 +2259,7 @@ describe('Update command', () => {
       };
       this.sinon.stub(console, 'log');
 
-      await runUnresolved({ updateNode: updateNodeFactory(mockGetServicesList, mockDocker) });
+      await runUnresolved({ updateNode: pullMutableImagesFactory(mockGetServicesList, mockDocker) });
 
       expect(stderr).to.contain('1 of 2 failed');
     });
@@ -2888,7 +2888,7 @@ describe('Update command', () => {
         createPullStream([line.slice(0, 20), `${line.slice(20)}\n`]),
       ));
 
-      const [updateInfo] = await updateNodeFactory(mockGetServicesList, mockDocker)(config);
+      const [updateInfo] = await pullMutableImagesFactory(mockGetServicesList, mockDocker)(config);
 
       expect(updateInfo.updated).to.equal('error');
       expect(updateInfo.error).to.equal(rateLimitMessage);
@@ -2906,7 +2906,7 @@ describe('Update command', () => {
       mockDocker.pull = this.sinon.stub()
         .callsFake((image, cb) => cb(false, createPullStream([chunk])));
 
-      const [updateInfo] = await updateNodeFactory(mockGetServicesList, mockDocker)(config);
+      const [updateInfo] = await pullMutableImagesFactory(mockGetServicesList, mockDocker)(config);
 
       expect(updateInfo.updated).to.equal('error');
       expect(updateInfo.error).to.equal(rateLimitMessage);

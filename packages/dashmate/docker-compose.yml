@@ -9,6 +9,7 @@ x-default-logging: &default-logging
 services:
   dashmate_helper:
     image: ${DASHMATE_HELPER_DOCKER_IMAGE:?err}
+    pull_policy: never
     labels:
       org.dashmate.service.title: "Dashmate Helper"
     restart: unless-stopped
@@ -28,6 +29,7 @@ services:
 
   core:
     image: ${CORE_DOCKER_IMAGE:?err}
+    pull_policy: never
     labels:
       org.dashmate.service.title: "Core"
     restart: unless-stopped
@@ -52,6 +54,7 @@ services:
 
   drive_abci:
     image: ${PLATFORM_DRIVE_ABCI_DOCKER_IMAGE:?err}
+    pull_policy: never
     labels:
       org.dashmate.service.title: "Drive ABCI"
       org.dashmate.config.name: "${CONFIG_NAME:?err}"
@@ -113,6 +116,7 @@ services:
 
   drive_tenderdash:
     image: ${PLATFORM_DRIVE_TENDERDASH_DOCKER_IMAGE:?err}
+    pull_policy: never
     labels:
       org.dashmate.service.title: "Drive Tenderdash"
       org.dashmate.config.name: "${CONFIG_NAME:?err}"
@@ -139,6 +143,7 @@ services:
   # rs-dapi service
   rs_dapi:
     image: ${PLATFORM_DAPI_RS_DAPI_DOCKER_IMAGE:?err}
+    pull_policy: never
     labels:
       org.dashmate.service.title: "rs-dapi (Rust DAPI)"
       org.dashmate.config.name: "${CONFIG_NAME:?err}"
@@ -180,6 +185,7 @@ services:
 
   gateway:
     image: ${PLATFORM_GATEWAY_DOCKER_IMAGE:?err}
+    pull_policy: never
     labels:
       org.dashmate.service.title: "Gateway"
       org.dashmate.config.name: "${CONFIG_NAME:?err}"
@@ -214,6 +220,7 @@ services:
 
   quorum_list:
     image: ${PLATFORM_QUORUM_LIST_DOCKER_IMAGE:?err}
+    pull_policy: never
     labels:
       org.dashmate.service.title: "Quorum List"
       org.dashmate.config.name: "${CONFIG_NAME:?err}"

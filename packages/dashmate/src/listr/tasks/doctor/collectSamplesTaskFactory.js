@@ -3,6 +3,7 @@ import { Listr } from 'listr2';
 import path from 'path';
 import process from 'process';
 import si from 'systeminformation';
+import { runningImageId } from '../../../update/pinnedImage.js';
 import detectInstallMethod from '../../../update/detectInstallMethod.js';
 import obfuscateConfig, { REDACTED_VALUE } from '../../../config/obfuscateConfig.js';
 import createSecretScrubber from '../../../doctor/createSecretScrubber.js';
@@ -805,7 +806,8 @@ export default function collectSamplesTaskFactory(
         {
           title: 'Docker containers info',
           task: async (ctx) => {
-            const services = await getServiceList(config);
+            const imageState = dockerCompose.imageState?.(config);
+            const services = await getServiceList(config, { pins: imageState?.pins });
 
             await Promise.all(
               services.map(async (service) => {
@@ -843,6 +845,19 @@ export default function collectSamplesTaskFactory(
                 // Hide username & external ip from inspect
                 obfuscateOperatorName(inspect, serviceScrub);
 
+                const pin = imageState?.pins[service.name];
+                if (pin) {
+                  ctx.samples.setServiceInfo(service.name, 'imageVerification', {
+                    reference: pin.displayRef,
+                    digest: pin.digest,
+                    authority: pin.authority,
+                    floor: imageState.floors[`${pin.repository}:${pin.version?.split('-')[1]?.split('.')[0] ?? 'final'}`],
+                    prepared: pin.imageId,
+                    running: runningImageId(inspect, pin.imageId),
+                    note: pin.note,
+                    allowUnverifiedUnneeded: pin.allowUnverifiedUnneeded,
+                  });
+                }
                 ctx.samples.setServiceInfo(service.name, 'stdOut', logs?.out);
                 ctx.samples.setServiceInfo(service.name, 'stdErr', logs?.err);
                 ctx.samples.setServiceInfo(service.name, 'dockerInspect', inspect);

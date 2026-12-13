@@ -1,4 +1,8 @@
 import { Args } from '@oclif/core';
+import { servicePaths } from '../../update/images/services.js';
+import { appliesOverride, isLockDefault, splitReference } from '../../update/images/resolve.js';
+import { loadImageLock } from '../../update/images/lock.js';
+import { SCOPED_REPOSITORIES } from '../../update/images/scopes.js';
 import ConfigBaseCommand from '../../oclif/command/ConfigBaseCommand.js';
 import Config from '../../config/Config.js';
 import InvalidOptionPathError from '../../config/errors/InvalidOptionPathError.js';
@@ -97,6 +101,31 @@ Sets a configuration option in the default config
       // Enabling platform on a fullnode, or leaving masternode mode, needs a
       // node identity saved before the service files are rendered.
       ensureTenderdashNodeKey(freshConfig);
+      const service = Object.entries(servicePaths).find(([, base]) => optionPath === `${base}.docker.image`);
+      if (service) {
+        const [key, base] = service;
+        const image = freshConfig.get(optionPath);
+        const { lock } = loadImageLock();
+        const track = splitReference(image);
+        if (!track.digest) { track.tag ??= 'latest'; }
+        let requirement;
+        if (freshConfig.get(`${base}.docker`).build?.enabled) {
+          requirement = 'the service uses its local build';
+        } else if (isLockDefault(key, value, image, lock.images[key])) {
+          requirement = 'the package image lock supplies the digest';
+        } else if (track.repository === 'dashpay/dashd' && appliesOverride(track, lock.images.core.override)) {
+          requirement = 'the package Core override supplies the digest';
+        } else if (SCOPED_REPOSITORIES.has(track.repository)) {
+          requirement = 'a verified image matching this reference is required';
+          if (freshConfig.get(`${base}.docker.allowUnverified`)) {
+            requirement += '; an unsigned image is allowed only if no verified pin exists';
+          }
+        } else {
+          requirement = freshConfig.get(`${base}.docker.allowUnverified`) ? 'the custom image will run unverified'
+            : 'allowUnverified must be enabled for this custom image';
+        }
+        process.stderr.write(`Next update for ${key}: ${requirement}.\n`);
+      }
     }, {
       // Rendered after saving and inside the lock, so two commands changing the
       // same config cannot save in one order and render in the other.

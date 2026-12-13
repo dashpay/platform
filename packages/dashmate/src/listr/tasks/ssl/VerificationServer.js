@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import dots from 'dot';
 import os from 'os';
+import { verificationServerImage } from '../../../update/images/direct.js';
 import { TEMPLATES_DIR } from '../../../constants.js';
 import wait from '../../../util/wait.js';
 
@@ -84,7 +85,7 @@ export default class VerificationServer {
       return false;
     }
 
-    const image = this.config.get('platform.gateway.docker.image');
+    const image = await verificationServerImage(this.config, this.homeDir);
 
     const name = 'dashmate-zerossl-validation';
 
@@ -183,7 +184,7 @@ export default class VerificationServer {
         if (response.ok) {
           return true;
         }
-      } catch (e) {
+      } catch {
         // Ignore errors and continue retrying
       }
 

@@ -12,3 +12,10 @@ export function samePinnedImage(left, right) {
   const b = pinnedImage(right);
   return Boolean(a && b && a.repository === b.repository && a.digest === b.digest);
 }
+
+// The classic store reports the config ID in Image. The containerd store may report
+// the index there and the selected platform's local image ID in ImageManifestDescriptor.
+export function runningImageId(container, expected) {
+  const id = container?.ImageID ?? container?.Image;
+  return id && id === expected ? id : container?.ImageManifestDescriptor?.digest ?? id;
+}
