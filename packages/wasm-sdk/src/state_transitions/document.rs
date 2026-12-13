@@ -17,7 +17,9 @@ use dash_sdk::platform::documents::transitions::{
     DocumentDeleteTransitionBuilder, DocumentEraseTransitionBuilder,
 };
 use dash_sdk::platform::transition::purchase_document::PurchaseDocument;
-use dash_sdk::platform::transition::put_document::PutDocument;
+use dash_sdk::platform::transition::put_document::{
+    ensure_a_replace_keeps_its_signer, PutDocument,
+};
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::transfer_document::TransferDocument;
 use dash_sdk::platform::transition::update_price_of_document::UpdatePriceOfDocument;
@@ -400,9 +402,10 @@ export interface DocumentReplaceOptions {
    * it, so increase it yourself: a document fetched from Platform carries the
    * stored revision. Passing the stored revision is refused with
    * "Document ... has invalid revision Some(n). The desired revision is n".
-   * A document still at revision 1 is sent as a create instead: the create
-   * derives a new document ID, so it can succeed and leave the original
-   * unchanged.
+   * Signed by the document's owner, a document still at revision 1 is sent as
+   * a create instead: the create derives a new document ID, so it can succeed
+   * and leave the original unchanged. Signed by another identity
+   * (`signerIdentityId`), it is refused instead.
    *
    * @example
    * const document = await sdk.getDocument(contractId, 'card', documentId);
@@ -418,7 +421,10 @@ export interface DocumentReplaceOptions {
    * the document type's `permissions` grant the action (protocol version 16).
    * `identityKey` and `signer` are then that identity's, its identity contract
    * nonce is consumed, and the document keeps its owner. Defaults to the
-   * document's owner.
+   * document's owner. When it names an identity other than the document's
+   * owner, the document must carry the stored revision + 1: one still at
+   * revision 1, or without a revision, is refused with an `InvalidArgument`
+   * error before anything is fetched or signed.
    */
   signerIdentityId?: IdentifierLike;
 
@@ -501,6 +507,15 @@ impl WasmSdk {
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
         apply_action_fee_agreement_option(&options, &mut settings)?;
         apply_signer_identity_option(&options, &mut settings)?;
+        // A grantee's replace of a document still at the initial revision would be put as a
+        // create its owner signs: rs-sdk refuses it, as an invalid argument
+        ensure_a_replace_keeps_its_signer(
+            &document,
+            settings
+                .as_ref()
+                .and_then(|settings| settings.state_transition_creation_options.as_ref())
+                .and_then(|creation_options| creation_options.signer_identity_id),
+        )?;
         let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
 
         // Fetch the data contract (using cache)

@@ -23,20 +23,23 @@ mod document_permissions_tests {
     use super::super::gas_sponsorship::gas_sponsorship_tests::IDENTITY_INSUFFICIENT_BALANCE;
     use super::super::reference_test_setup::{
         assert_successful, create_document, create_transition, process_and_commit,
+        process_and_commit_at,
     };
     use super::*;
     use crate::execution::check_tx::CheckTxLevel;
     use crate::execution::types::state_transition_execution_context::{
         StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
     };
-    use crate::execution::validation::state_transition::batch::action_validation::document::document_permissions::judge_asset_action;
+    use crate::execution::validation::state_transition::batch::action_validation::document::document_permissions::{
+        judge_asset_action, ActedOnVersions, DocumentPermissionResolver,
+    };
     use crate::execution::types::execution_operation::ValidationOperation;
     use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::{
         role_leaf_holds, RoleLeafReads,
     };
     use crate::platform_types::platform::{PlatformRef, PlatformStateRef};
     use dpp::data_contract::document_type::permissions::{
-        DocumentAction, DocumentTypePermissionsGetters, RoleTarget,
+        DocumentAction, DocumentTypePermissionsGetters, RoleTarget, SubjectResolver,
     };
     use drive::query::document_history_drive_query::{
         DocumentHistoryDriveQuery, DocumentHistoryFilter,
@@ -411,6 +414,12 @@ mod document_permissions_tests {
         /// A platform at the latest protocol version, the wiki registered by its owner, and the
         /// editor enrolled.
         async fn new() -> Self {
+            Self::with_contract(wiki_contract()).await
+        }
+
+        /// [`Setup::new`] with `contract_json`, a contract keeping the wiki's `editor`
+        /// membership, registered in place of the wiki.
+        async fn with_contract(contract_json: serde_json::Value) -> Self {
             let platform_version = PlatformVersion::latest();
             let mut platform = TestPlatformBuilder::new()
                 .build_with_mock_rpc()
@@ -430,7 +439,7 @@ mod document_permissions_tests {
             let author = member(9602);
             let editor = member(9603);
             let stranger = member(9604);
-            let value = to_value(wiki_contract()).expect("the contract converts");
+            let value = to_value(contract_json).expect("the contract converts");
             let mut contract = DataContract::from_value(value, true, platform_version)
                 .unwrap_or_else(|error| panic!("expected the wiki to register: {error}"));
             contract.set_owner_id(contract_owner.id);
@@ -503,38 +512,6 @@ mod document_permissions_tests {
                 PlatformVersion::latest(),
             )
             .await
-        }
-
-        /// Signs `build`'s transition as `who`, naming it the signer, and processes it.
-        async fn act<'s, F, Fut>(
-            &'s mut self,
-            who: Who,
-            build: F,
-        ) -> StateTransitionsProcessingResult
-        where
-            F: FnOnce(
-                &'s DataContract,
-                &'s IdentityPublicKey,
-                u64,
-                &'s SimpleSigner,
-                StateTransitionCreationOptions,
-            ) -> Fut,
-            Fut: std::future::Future<Output = StateTransition>,
-        {
-            let member = match who {
-                Who::ContractOwner => &mut self.contract_owner,
-                Who::Author => &mut self.author,
-                Who::Editor => &mut self.editor,
-                Who::Stranger => &mut self.stranger,
-            };
-            let nonce = member.next_nonce();
-            let options = StateTransitionCreationOptions {
-                signer_identity_id: Some(member.id),
-                ..Default::default()
-            };
-            let transition =
-                build(&self.contract, &member.key, nonce, &member.signer, options).await;
-            process(&self.platform, &self.platform_state, &transition)
         }
 
         /// Signs `build`'s transition as `who`, naming it the signer, at its next nonce.
@@ -619,9 +596,19 @@ mod document_permissions_tests {
             type_name: &str,
             document: &Document,
         ) -> StateTransitionsProcessingResult {
+            let transition = self.delete_transition(who, type_name, document).await;
+            process(&self.platform, &self.platform_state, &transition)
+        }
+
+        async fn delete_transition(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+        ) -> StateTransition {
             let document = document.clone();
             let type_name = type_name.to_string();
-            self.act(
+            self.sign(
                 who,
                 move |contract, key, nonce, signer, options| async move {
                     BatchTransition::new_document_deletion_transition_from_document(
@@ -719,6 +706,19 @@ mod document_permissions_tests {
             document: &Document,
             recipient: Who,
         ) -> StateTransitionsProcessingResult {
+            let transition = self
+                .transfer_transition(who, type_name, document, recipient)
+                .await;
+            process(&self.platform, &self.platform_state, &transition)
+        }
+
+        async fn transfer_transition(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            recipient: Who,
+        ) -> StateTransition {
             let recipient_id = self.member(recipient).id;
             let type_name = type_name.to_string();
             let mut transferred = document.clone();
@@ -726,7 +726,7 @@ mod document_permissions_tests {
             transferred
                 .increment_revision()
                 .expect("revision increments");
-            self.act(
+            self.sign(
                 who,
                 move |contract, key, nonce, signer, options| async move {
                     BatchTransition::new_document_transfer_transition_from_document(
@@ -758,11 +758,24 @@ mod document_permissions_tests {
             document: &Document,
             price: Credits,
         ) -> StateTransitionsProcessingResult {
+            let transition = self
+                .purchase_transition(who, type_name, document, price)
+                .await;
+            process(&self.platform, &self.platform_state, &transition)
+        }
+
+        async fn purchase_transition(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            price: Credits,
+        ) -> StateTransition {
             let buyer_id = self.member(who).id;
             let mut bought = document.clone();
             bought.increment_revision().expect("revision increments");
             let type_name = type_name.to_string();
-            self.act(
+            self.sign(
                 who,
                 move |contract, key, nonce, signer, options| async move {
                     BatchTransition::new_document_purchase_transition_from_document(
@@ -2601,6 +2614,954 @@ mod document_permissions_tests {
             collections(&twice),
             1,
             "a second check against the same list is a set lookup"
+        );
+    }
+
+    /// How long a `guestPass` lasts.
+    const GUEST_PASS_TTL_MS: u64 = 3_600_000;
+
+    /// The wiki with a `guests` role held by a `guestPass` that expires an hour after it is
+    /// issued, a `board` whose text guests fix, a `guestNote` naming a pass by a reference of its
+    /// own, and a `passBoard` whose owner edits its text only while holding the pass it names by
+    /// id: a pass that expires may leave the role, so the role is open and its rule carries the
+    /// owner check.
+    fn wiki_with_guest_passes() -> serde_json::Value {
+        let mut contract = wiki_contract();
+        contract["config"]["roles"]["guests"] = versioned_role(find_by_identity("guestPass"));
+        contract["config"]["roles"]["passHolder"] = versioned_role(json!({
+            "documentType": "guestPass",
+            "findBy": { "$id": "passId" },
+            "where": { "identityId": "$actorId" }
+        }));
+        let mut guest_pass = membership_type(
+            json!({}),
+            json!({
+                "ownerIssues": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+            }),
+        );
+        guest_pass["ttl"] = json!(GUEST_PASS_TTL_MS / 1_000);
+        guest_pass["required"] = json!(["identityId", "$createdAt"]);
+        let schemas = &mut contract["documentSchemas"];
+        schemas["guestPass"] = guest_pass;
+        schemas["board"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "properties": {
+                "text": { "type": "string", "maxLength": 64, "position": 0 }
+            },
+            "required": ["text"],
+            "additionalProperties": false,
+            "permissions": {
+                "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "guestsFixText": { "roles": "@guests", "actions": ["replace"], "fields": ["text"] }
+            }
+        });
+        schemas["passBoard"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "immutable": ["passId"],
+            "properties": {
+                "passId": { "type": "identifier", "position": 0 },
+                "text": { "type": "string", "maxLength": 64, "position": 1 }
+            },
+            "required": ["passId", "text"],
+            "additionalProperties": false,
+            "permissions": {
+                "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "passHolderEditsOwn": {
+                    "roles": "@passHolder",
+                    "actions": ["replace"],
+                    "fields": ["text"],
+                    "when": { "equal": ["$actorId", "$old.$ownerId"] }
+                }
+            }
+        });
+        schemas["guestNote"] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": {
+                "passId": {
+                    "type": "identifier",
+                    "position": 0,
+                    "refersTo": { "type": "deletableDocument", "documentType": "guestPass" }
+                }
+            },
+            "required": ["passId"],
+            "additionalProperties": false
+        });
+        contract
+    }
+
+    /// The wiki with guest passes, a `guestPass` the contract owner issued the stranger in the
+    /// block at time 0, and the author's `board`.
+    async fn guest_pass_setup() -> (Setup, Document, Document) {
+        let mut setup = Setup::with_contract(wiki_with_guest_passes()).await;
+        let guest_id = setup.stranger.id;
+        let (pass, result) = setup
+            .create(
+                Who::ContractOwner,
+                "guestPass",
+                &[("identityId", Value::Identifier(guest_id.to_buffer()))],
+            )
+            .await;
+        assert_successful(
+            &result,
+            "the contract owner issues the stranger a guest pass",
+        );
+        let (board, result) = setup
+            .create(Who::Author, "board", &[("text", "draft".into())])
+            .await;
+        assert_successful(&result, "anyone writes a board");
+        (setup, pass, board)
+    }
+
+    fn block_at(time_ms: u64) -> BlockInfo {
+        BlockInfo {
+            time_ms,
+            ..Default::default()
+        }
+    }
+
+    /// A guest fixes the text of the author's board in the block at `time_ms`.
+    async fn guest_fixes_the_board(
+        setup: &mut Setup,
+        board: &Document,
+        time_ms: u64,
+    ) -> StateTransitionsProcessingResult {
+        let transition = setup
+            .replace_transition(Who::Stranger, "board", board, &[("text", "fixed".into())])
+            .await;
+        process_and_commit_at(
+            &setup.platform,
+            &setup.platform_state,
+            &transition,
+            &block_at(time_ms),
+            PlatformVersion::latest(),
+        )
+    }
+
+    /// A membership past its `ttl` no longer holds the role, as an expired document is already
+    /// refused for writes and skipped by `chooseFirst`: in the block whose time reaches the
+    /// guest pass's expiry, which the block-end cleanup has not removed yet, the guest's fix is
+    /// refused once the role is read.
+    #[tokio::test]
+    async fn should_not_hold_a_role_by_a_membership_past_its_ttl_before_the_cleanup_removes_it() {
+        let (mut setup, pass, board) = guest_pass_setup().await;
+
+        let result = guest_fixes_the_board(&mut setup, &board, GUEST_PASS_TTL_MS).await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "the guest's pass has expired, so the guest holds no guests role",
+        );
+        assert!(
+            setup.stored("guestPass", pass.id()).is_some(),
+            "the expired pass is still in state: no block-end cleanup has run"
+        );
+        assert_eq!(
+            setup
+                .stored("board", board.id())
+                .expect("the board stays")
+                .get("text"),
+            Some(&Value::from("draft"))
+        );
+    }
+
+    /// The same guest, one millisecond before the pass expires, holds the role and fixes the
+    /// author's board.
+    #[tokio::test]
+    async fn should_hold_a_role_by_a_membership_until_its_ttl_passes() {
+        let (mut setup, _, board) = guest_pass_setup().await;
+
+        let result = guest_fixes_the_board(&mut setup, &board, GUEST_PASS_TTL_MS - 1).await;
+        assert_successful(&result, "the guest's pass has not expired yet");
+        assert_eq!(
+            setup
+                .stored("board", board.id())
+                .expect("the board stays")
+                .get("text"),
+            Some(&Value::from("fixed"))
+        );
+    }
+
+    /// A role leaf finding its document by id expires with it: the guest's `passBoard` names its
+    /// pass, and the guest edits the board one millisecond before the pass expires and is
+    /// refused from the block whose time reaches the expiry, the pass still in state.
+    #[tokio::test]
+    async fn should_not_hold_a_by_id_role_leaf_by_a_document_past_its_ttl() {
+        for (time_ms, held) in [(GUEST_PASS_TTL_MS - 1, true), (GUEST_PASS_TTL_MS, false)] {
+            let (mut setup, pass, _) = guest_pass_setup().await;
+            let (pass_board, result) = setup
+                .create(
+                    Who::Stranger,
+                    "passBoard",
+                    &[
+                        ("passId", Value::Identifier(pass.id().to_buffer())),
+                        ("text", "draft".into()),
+                    ],
+                )
+                .await;
+            assert_successful(&result, "anyone writes a pass board");
+            let transition = setup
+                .replace_transition(
+                    Who::Stranger,
+                    "passBoard",
+                    &pass_board,
+                    &[("text", "fixed".into())],
+                )
+                .await;
+            let result = process_and_commit_at(
+                &setup.platform,
+                &setup.platform_state,
+                &transition,
+                &block_at(time_ms),
+                PlatformVersion::latest(),
+            );
+            if held {
+                assert_successful(&result, "the guest still holds the pass its board names");
+            } else {
+                assert_not_permitted(
+                    &result,
+                    DocumentActionRefusal::NotPermitted,
+                    "the pass the board names has expired",
+                );
+                assert!(
+                    setup.stored("guestPass", pass.id()).is_some(),
+                    "the expired pass is still in state: no block-end cleanup has run"
+                );
+            }
+        }
+    }
+
+    /// A write's ordinary reference is an existence check, whatever the referenced document's `ttl`:
+    /// a note naming the guest pass after it expired, and before the cleanup removed it, is
+    /// written as before.
+    #[tokio::test]
+    async fn should_still_find_an_expired_document_not_yet_removed_for_a_writes_own_reference() {
+        let (mut setup, pass, _) = guest_pass_setup().await;
+
+        let author = &mut setup.author;
+        let nonce = author.next_nonce();
+        let (_, note) = create_transition(
+            &setup.contract,
+            "guestNote",
+            &[("passId", Value::Identifier(pass.id().to_buffer()))],
+            author.id,
+            &author.key,
+            nonce,
+            &author.signer,
+            &mut setup.rng,
+            PlatformVersion::latest(),
+        )
+        .await;
+        let result = process_and_commit_at(
+            &setup.platform,
+            &setup.platform_state,
+            &note,
+            &block_at(GUEST_PASS_TTL_MS),
+            PlatformVersion::latest(),
+        );
+        assert_successful(
+            &result,
+            "the expired pass is still in state, which is all the note's reference asks",
+        );
+    }
+
+    /// The bar the contract's moderation set on the identity a result was refused for.
+    fn assert_banned(result: &StateTransitionsProcessingResult, because: &str) {
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::StateError(StateError::ContractUserBannedError(_)),
+                ..
+            }] => {}
+            other => panic!("{because}: expected the ban to refuse it, got {other:?}"),
+        }
+    }
+
+    /// The wiki with a `post` its author can not delete, only retract by setting `deleted`,
+    /// which an editor may also do to anyone's post.
+    fn wiki_with_retractable_posts() -> serde_json::Value {
+        let mut contract = wiki_contract();
+        contract["documentSchemas"]["post"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": false,
+            "properties": {
+                "text": { "type": "string", "maxLength": 64, "position": 0 },
+                "deleted": { "type": "boolean", "position": 1 }
+            },
+            "additionalProperties": false,
+            "retractedWhen": { "present": "deleted" },
+            "permissions": {
+                "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "authorEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
+                "editorsRetract": { "roles": "@editors", "actions": ["replace"], "fields": ["deleted"] }
+            }
+        });
+        contract
+    }
+
+    /// A bar lets a retraction through only on the barred identity's own document: an editor
+    /// retracts the author's post, and once banned is refused with the ban retracting another;
+    /// the banned author may still retract its own post, but not otherwise edit it.
+    #[tokio::test]
+    async fn should_let_a_barred_identity_retract_only_its_own_document() {
+        let mut setup = Setup::with_contract(wiki_with_retractable_posts()).await;
+        let (first, result) = setup
+            .create(Who::Author, "post", &[("text", "first".into())])
+            .await;
+        assert_successful(&result, "the author writes a post");
+        let (second, result) = setup
+            .create(Who::Author, "post", &[("text", "second".into())])
+            .await;
+        assert_successful(&result, "the author writes another post");
+
+        let result = setup
+            .replace(Who::Editor, "post", &first, &[("deleted", true.into())])
+            .await;
+        assert_successful(&result, "editorsRetract grants the editor a retraction");
+
+        setup.ban(Who::Editor);
+        let result = setup
+            .replace(Who::Editor, "post", &second, &[("deleted", true.into())])
+            .await;
+        assert_banned(
+            &result,
+            "a banned editor retracts no post it does not own, whatever its rules grant",
+        );
+
+        setup.ban(Who::Author);
+        let result = setup
+            .replace(Who::Author, "post", &second, &[("text", "edited".into())])
+            .await;
+        assert_banned(&result, "a banned author's replace that retracts nothing");
+        let result = setup
+            .replace(Who::Author, "post", &second, &[("deleted", true.into())])
+            .await;
+        assert_successful(&result, "a banned author still retracts its own post");
+        assert_eq!(
+            setup
+                .stored("post", second.id())
+                .expect("the post stays")
+                .get("deleted"),
+            Some(&Value::Bool(true))
+        );
+    }
+
+    /// The wiki with a `thread` its author closes whenever it likes, and the contract owner
+    /// only while no `reply` points at it: its delete rule reads `$actorId` and a total.
+    fn wiki_with_threads() -> serde_json::Value {
+        let mut contract = wiki_contract();
+        let schemas = &mut contract["documentSchemas"];
+        schemas["thread"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "properties": {
+                "title": { "type": "string", "maxLength": 64, "position": 0 }
+            },
+            "required": ["title"],
+            "additionalProperties": false,
+            "deleteConstraints": {
+                "quietUnlessTheAuthor": { "anyOf": [
+                    { "equal": ["$actorId", "$ownerId"] },
+                    { "equal": [{ "countOf": ["reply", { "threadId": "$id" }] }, 0] }
+                ] }
+            },
+            "permissions": {
+                "anyoneOpens": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "authorCloses": { "roles": "$owner", "actions": ["delete"] },
+                "contractOwnerCloses": { "roles": "$contractOwner", "actions": ["delete"] }
+            }
+        });
+        schemas["reply"] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": {
+                "threadId": {
+                    "type": "identifier",
+                    "position": 0,
+                    "refersTo": { "type": "deletableDocument", "documentType": "thread" }
+                }
+            },
+            "required": ["threadId"],
+            "indices": [
+                { "name": "byThread", "properties": [{ "threadId": "asc" }], "countable": "countable" }
+            ],
+            "additionalProperties": false
+        });
+        contract
+    }
+
+    /// The delete was refused, paid, by the delete rule `rule`.
+    fn assert_delete_constraint_broken(
+        result: &StateTransitionsProcessingResult,
+        rule: &str,
+        because: &str,
+    ) {
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error:
+                    ConsensusError::StateError(StateError::DocumentDeleteConstraintViolatedError(error)),
+                ..
+            }] => assert_eq!(error.constraint(), rule, "{because}"),
+            other => panic!("{because}: expected a paid 40147 refusal, got {other:?}"),
+        }
+    }
+
+    /// A type's delete rules bind every delete its permissions allow, not only the owner's, and
+    /// read `$actorId` as the identity deleting: the contract owner may close the author's
+    /// thread only once its reply is gone, while the author closes its own with a reply.
+    #[tokio::test]
+    async fn should_hold_a_deleter_other_than_the_owner_to_the_delete_rules() {
+        let mut setup = Setup::with_contract(wiki_with_threads()).await;
+        let (thread, result) = setup
+            .create(Who::Author, "thread", &[("title", "Hello".into())])
+            .await;
+        assert_successful(&result, "the author opens a thread");
+        let (other_thread, result) = setup
+            .create(Who::Author, "thread", &[("title", "Again".into())])
+            .await;
+        assert_successful(&result, "the author opens another thread");
+        let mut replies = Vec::new();
+        for replied in [&thread, &other_thread] {
+            let (reply, result) = setup
+                .create(
+                    Who::Stranger,
+                    "reply",
+                    &[("threadId", Value::Identifier(replied.id().to_buffer()))],
+                )
+                .await;
+            assert_successful(&result, "the stranger replies");
+            replies.push(reply);
+        }
+
+        let result = setup.delete(Who::ContractOwner, "thread", &thread).await;
+        assert_delete_constraint_broken(
+            &result,
+            "quietUnlessTheAuthor",
+            "the contract owner is not the author, and the thread has a reply",
+        );
+        assert!(setup.stored("thread", thread.id()).is_some());
+
+        let result = setup.delete(Who::Stranger, "reply", &replies[0]).await;
+        assert_successful(&result, "the stranger deletes its reply");
+        let result = setup.delete(Who::ContractOwner, "thread", &thread).await;
+        assert_successful(&result, "the thread has no reply left");
+        assert!(setup.stored("thread", thread.id()).is_none());
+
+        let result = setup.delete(Who::Author, "thread", &other_thread).await;
+        assert_successful(&result, "the author closes its own thread, reply or not");
+    }
+
+    /// The shared roles of the resolver test: a `member` and an `admin` membership the contract
+    /// owner keeps, `staff`, either of them, and `board`, an admin who is also a member.
+    fn staffed_contract() -> serde_json::Value {
+        let issued = json!({
+            "ownerIssues": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+        });
+        contract_json(
+            json!({
+                "staff": versioned_role(json!({
+                    "anyOf": [find_by_identity("member"), find_by_identity("admin")]
+                })),
+                "board": versioned_role(json!({
+                    "allOf": [find_by_identity("admin"), find_by_identity("member")]
+                }))
+            }),
+            serde_json::Value::Null,
+            json!({
+                "member": membership_type(json!({}), issued.clone()),
+                "admin": membership_type(json!({}), issued),
+                "note": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "text": { "type": "string", "maxLength": 64, "position": 0 }
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "staffEdits": { "roles": "@staff", "actions": ["replace"], "fields": ["text"] },
+                        "boardDeletes": { "roles": "@board", "actions": ["delete"] }
+                    }
+                }
+            }),
+        )
+    }
+
+    /// A role expression is walked in declared order and stops as soon as it is decided, each
+    /// leaf billed as it is reached and once per decision: `staff` (`anyOf[member, admin]`)
+    /// holds a member after one lookup and an admin after two; `board`
+    /// (`allOf[admin, member]`) refuses a member after its first lookup and holds a director, who
+    /// is both, after two; and judged after `staff` in the same decision, it reads nothing again.
+    #[tokio::test]
+    async fn should_walk_a_role_expression_in_order_and_read_each_leaf_once() {
+        let platform_version = PlatformVersion::latest();
+        let mut platform = TestPlatformBuilder::new()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let platform_state = platform.state.load_full();
+        let (keeper, keeper_signer, keeper_key) =
+            setup_identity(&mut platform, 9901, dash_to_credits!(1.0));
+        let (member, _, _) = setup_identity(&mut platform, 9902, dash_to_credits!(1.0));
+        let (admin, _, _) = setup_identity(&mut platform, 9903, dash_to_credits!(1.0));
+        let (director, _, _) = setup_identity(&mut platform, 9904, dash_to_credits!(1.0));
+        let mut rng = StdRng::seed_from_u64(9900);
+
+        let mut contract = DataContract::from_value(
+            to_value(staffed_contract()).expect("the contract converts"),
+            true,
+            platform_version,
+        )
+        .expect("expected the contract to register");
+        contract.set_owner_id(keeper.id());
+        platform
+            .drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                platform_version,
+            )
+            .expect("expected to apply the contract");
+        // The director holds both memberships
+        for (nonce, (membership, holder)) in [
+            ("member", member.id()),
+            ("admin", admin.id()),
+            ("member", director.id()),
+            ("admin", director.id()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (_, result) = create_document(
+                &platform,
+                &platform_state,
+                &contract,
+                membership,
+                &[("identityId", Value::Identifier(holder.to_buffer()))],
+                keeper.id(),
+                &keeper_key,
+                nonce as u64 + 2,
+                &keeper_signer,
+                &mut rng,
+                platform_version,
+            )
+            .await;
+            assert_successful(&result, "the contract owner issues the membership");
+        }
+
+        let note = contract
+            .document_type_for_name("note")
+            .expect("the note type");
+        let role = |name: &str| -> RoleTarget {
+            note.permissions()
+                .and_then(|permissions| permissions.roles.get(name))
+                .cloned()
+                .unwrap_or_else(|| panic!("expected the {name} role"))
+        };
+        let (staff, board) = (role("staff"), role("board"));
+        let RoleTarget::AnyOf(staff_operands) = &staff else {
+            panic!("expected staff to be an anyOf");
+        };
+        let [RoleTarget::Lookup(member_leaf), RoleTarget::Lookup(admin_leaf)] =
+            staff_operands.operands()
+        else {
+            panic!("expected staff's two lookups");
+        };
+        let acted_on = BTreeMap::from([("text".to_string(), Value::from("hello"))]);
+        let system = DocumentSystemValues::default();
+        let state = platform.state.load();
+        let platform_ref = PlatformStateRef {
+            drive: &platform.drive,
+            state: &state,
+            config: &platform.config,
+        };
+        let block_info = BlockInfo::default();
+        let new_context = || {
+            StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                .expect("expected an execution context")
+        };
+        // What resolving one leaf alone for `actor` bills
+        let leaf_alone = |leaf, actor: Identifier| {
+            let mut execution_context = new_context();
+            role_leaf_holds(
+                &contract,
+                note,
+                &acted_on,
+                keeper.id(),
+                actor,
+                &system,
+                leaf,
+                actor.to_buffer(),
+                "staff",
+                &mut RoleLeafReads::default(),
+                &platform_ref,
+                &block_info,
+                None,
+                &mut execution_context,
+                platform_version,
+            )
+            .expect("expected the leaf to resolve");
+            let billed = execution_context.operations_slice().to_vec();
+            // Each lookup is billed, found or not: the comparisons below would hold vacuously
+            // if no lookup were
+            let paid = billed
+                .iter()
+                .filter(|operation| {
+                    let mut fee = FeeResult::default();
+                    ValidationOperation::add_many_to_fee_result(
+                        std::slice::from_ref(*operation),
+                        &mut fee,
+                        platform_version,
+                    )
+                    .expect("expected a processing cost");
+                    fee.processing_fee > 0
+                })
+                .count();
+            assert_eq!(paid, 1, "one paid lookup for the leaf, held or not");
+            billed
+        };
+        // Whether `actor` holds each of `roles` in turn, all in one decision, and what the
+        // decision bills
+        let decide = |roles: &[(&str, &RoleTarget)], actor: Identifier| {
+            let mut execution_context = new_context();
+            let mut resolver = DocumentPermissionResolver::new(
+                &platform_ref,
+                &block_info,
+                &contract,
+                note,
+                &system,
+                ActedOnVersions {
+                    written: None,
+                    stored: None,
+                },
+                &mut execution_context,
+                None,
+                platform_version,
+            );
+            let held: Vec<bool> = roles
+                .iter()
+                .map(|(name, role)| {
+                    resolver
+                        .holds_role(name, role, &acted_on, actor, keeper.id())
+                        .expect("expected the role to resolve")
+                })
+                .collect();
+            drop(resolver);
+            (held, execution_context.operations_slice().to_vec())
+        };
+
+        let (held, billed) = decide(&[("staff", &staff)], member.id());
+        assert_eq!(held, vec![true], "a member is staff");
+        assert_eq!(
+            billed,
+            leaf_alone(member_leaf, member.id()),
+            "the member leaf decides the anyOf: the admin leaf is not read"
+        );
+
+        let (held, admin_billed) = decide(&[("staff", &staff)], admin.id());
+        assert_eq!(held, vec![true], "an admin is staff");
+        assert_eq!(
+            admin_billed,
+            [
+                leaf_alone(member_leaf, admin.id()),
+                leaf_alone(admin_leaf, admin.id())
+            ]
+            .concat(),
+            "the admin is no member: both leaves are read, in declared order"
+        );
+
+        let (held, billed) = decide(&[("board", &board)], member.id());
+        assert_eq!(
+            held,
+            vec![false],
+            "a member who is no admin is not on the board"
+        );
+        assert_eq!(
+            billed,
+            leaf_alone(admin_leaf, member.id()),
+            "the admin leaf decides the allOf: the member leaf is not read"
+        );
+
+        let (held, billed) = decide(&[("board", &board)], director.id());
+        assert_eq!(
+            held,
+            vec![true],
+            "an admin who is also a member is on the board"
+        );
+        assert_eq!(
+            billed,
+            [
+                leaf_alone(admin_leaf, director.id()),
+                leaf_alone(member_leaf, director.id())
+            ]
+            .concat(),
+            "both leaves of the allOf are read, in declared order"
+        );
+
+        let (held, billed) = decide(&[("staff", &staff), ("board", &board)], admin.id());
+        assert_eq!(held, vec![true, false], "the admin is staff, and no member");
+        assert_eq!(
+            billed, admin_billed,
+            "board's leaves were read for staff in the same decision: nothing is read again"
+        );
+    }
+
+    /// The wiki with an `heirloom` only its owner hands on.
+    fn wiki_with_heirlooms() -> serde_json::Value {
+        let mut contract = wiki_contract();
+        contract["documentSchemas"]["heirloom"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "transferable": 1,
+            "properties": {
+                "name": { "type": "string", "maxLength": 63, "position": 0 }
+            },
+            "required": ["name"],
+            "additionalProperties": false,
+            "permissions": {
+                "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "ownerGives": { "roles": "$owner", "actions": ["transfer"] }
+            }
+        });
+        contract
+    }
+
+    /// Check tx refuses, before permission lookups, a transfer, a price update or a purchase no
+    /// rule could permit: only the owner hands on an heirloom (`ownerGives`) and reprices an item
+    /// (`ownerPrices`), and no rule grants a purchase of an item.
+    #[tokio::test]
+    async fn should_keep_out_of_the_mempool_an_asset_action_no_rule_could_permit() {
+        let mut setup = Setup::with_contract(wiki_with_heirlooms()).await;
+        let (heirloom, result) = setup
+            .create(Who::Author, "heirloom", &[("name", "Ring".into())])
+            .await;
+        assert_successful(&result, "anyone mints an heirloom");
+        let giving = setup
+            .transfer_transition(Who::Stranger, "heirloom", &heirloom, Who::Editor)
+            .await;
+        let (errors, fees) = setup.check_tx(&giving);
+        assert_eq!(
+            errors,
+            vec![40156],
+            "only the owner hands it on: refused before permission lookups"
+        );
+        assert_eq!(fees, None, "a refusal in check tx is not paid");
+
+        let (item, result) = setup
+            .create(
+                Who::Author,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "a".into())],
+            )
+            .await;
+        assert_successful(&result, "anyone lists an item");
+        let result = setup.update_price(Who::Author, &item, 500).await;
+        assert_successful(&result, "ownerPrices lets the author list the item");
+        let listed = setup.stored("item", item.id()).expect("the item");
+
+        let repricing = setup
+            .update_price_transition(Who::Stranger, "item", &listed, 1)
+            .await;
+        let (errors, fees) = setup.check_tx(&repricing);
+        assert_eq!(
+            errors,
+            vec![40156],
+            "only the owner reprices: refused before permission lookups"
+        );
+        assert_eq!(fees, None, "a refusal in check tx is not paid");
+
+        let buying = setup
+            .purchase_transition(Who::Editor, "item", &listed, 500)
+            .await;
+        let (errors, fees) = setup.check_tx(&buying);
+        assert_eq!(
+            errors,
+            vec![40156],
+            "no rule grants a purchase: refused before permission lookups"
+        );
+        assert_eq!(fees, None, "a refusal in check tx is not paid");
+    }
+
+    /// The wiki with a `vault` whose rules for each asset action read a different number of
+    /// role leaves and totals, a `ledger` whose erase rule reads more, and a `plainLedger`
+    /// without permissions, the ledger's twin.
+    fn wiki_with_vaults() -> serde_json::Value {
+        let mut contract = wiki_contract();
+        // A condition reading one total of each of `types`
+        let while_few = |types: &[&str]| {
+            let mut conditions: Vec<serde_json::Value> = types
+                .iter()
+                .map(|counted| json!({ "lessThan": [{ "countOf": [counted] }, 100] }))
+                .collect();
+            if conditions.len() == 1 {
+                conditions.remove(0)
+            } else {
+                json!({ "allOf": conditions })
+            }
+        };
+        let schemas = &mut contract["documentSchemas"];
+        schemas["vault"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "documentsCountable": true,
+            "transferable": 1,
+            "tradeMode": 1,
+            "properties": {
+                "name": { "type": "string", "maxLength": 63, "position": 0 }
+            },
+            "required": ["name"],
+            "additionalProperties": false,
+            "permissions": {
+                "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "ownerPrices": { "roles": "$owner", "actions": ["update_price"] },
+                "editorsMove": { "roles": "@editors", "actions": ["transfer"] },
+                "editorsBuyWhileFew": {
+                    "roles": "@editors",
+                    "actions": ["purchase"],
+                    "when": while_few(&["vault"])
+                },
+                "editorsClearWhileFew": {
+                    "roles": "@editors",
+                    "actions": ["delete"],
+                    "when": while_few(&["vault", "memo"])
+                }
+            }
+        });
+        let ledger = |permissions: serde_json::Value| {
+            let mut ledger = json!({
+                "type": "object",
+                "documentsKeepHistory": true,
+                "documentsMutable": true,
+                "canBeDeleted": true,
+                "canBeErased": true,
+                "properties": {
+                    "entry": { "type": "string", "maxLength": 63, "position": 0 }
+                },
+                "required": ["entry"],
+                "additionalProperties": false
+            });
+            if !permissions.is_null() {
+                ledger["permissions"] = permissions;
+            }
+            ledger
+        };
+        schemas["ledger"] = ledger(json!({
+            "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+            "authorDeletes": { "roles": "$owner", "actions": ["delete"] },
+            "editorsEraseWhileFew": {
+                "roles": "@editors",
+                "actions": ["erase"],
+                "when": while_few(&["vault", "memo", "ticket"])
+            }
+        }));
+        schemas["plainLedger"] = ledger(serde_json::Value::Null);
+        contract
+    }
+
+    /// Check tx reserves for each action the reads of the rules granting that action: on a
+    /// `vault` an editor's transfer one role leaf, its purchase a leaf and a total, its delete a
+    /// leaf and two totals; on a `ledger` an editor's erase a leaf and three totals beyond what
+    /// an erase of a `plainLedger` reserves. A transition read as another action would
+    /// reserve another number.
+    #[tokio::test]
+    async fn should_reserve_for_each_asset_action_the_reads_of_its_own_rules() {
+        let mut setup = Setup::with_contract(wiki_with_vaults()).await;
+        let allowance = PlatformVersion::latest()
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+        let (vault, result) = setup
+            .create(Who::Author, "vault", &[("name", "Gold".into())])
+            .await;
+        assert_successful(&result, "anyone mints a vault");
+        let reserved = |setup: &Setup, transition: &StateTransition, action: &str| {
+            let (errors, fees) = setup.check_tx(transition);
+            assert_eq!(errors, Vec::<u32>::new(), "check tx admits the {action}");
+            fees.unwrap_or_else(|| panic!("expected an estimated fee for the {action}"))
+                .1
+        };
+
+        let moving = setup
+            .transfer_transition(Who::Editor, "vault", &vault, Who::Stranger)
+            .await;
+        assert_eq!(
+            reserved(&setup, &moving, "transfer"),
+            allowance,
+            "the transfer reserves the leaf of @editors"
+        );
+
+        let deleting = setup.delete_transition(Who::Editor, "vault", &vault).await;
+        assert_eq!(
+            reserved(&setup, &deleting, "delete"),
+            3 * allowance,
+            "the delete reserves the leaf of @editors and two totals"
+        );
+
+        let result = setup
+            .update_price_of(Who::Author, "vault", &vault, 500)
+            .await;
+        assert_successful(&result, "ownerPrices lets the author list the vault");
+        let listed = setup.stored("vault", vault.id()).expect("the vault");
+        let buying = setup
+            .purchase_transition(Who::Editor, "vault", &listed, 500)
+            .await;
+        assert_eq!(
+            reserved(&setup, &buying, "purchase"),
+            2 * allowance,
+            "the purchase reserves the leaf of @editors and a total"
+        );
+
+        let mut erasures = Vec::new();
+        // The editor erases the ledger's entry, which a rule grants it; the author, its owner,
+        // the plain ledger's
+        for (type_name, eraser) in [("ledger", Who::Editor), ("plainLedger", Who::Author)] {
+            let (entry, result) = setup
+                .create(Who::Author, type_name, &[("entry", "opened".into())])
+                .await;
+            assert_successful(&result, "the author writes a ledger entry");
+            let result = setup.delete(Who::Author, type_name, &entry).await;
+            assert_successful(&result, "the author deletes its entry");
+            let type_name = type_name.to_string();
+            let erasing = setup
+                .sign(
+                    eraser,
+                    move |contract, key, nonce, signer, options| async move {
+                        BatchTransition::new_document_erase_transition_from_document(
+                            entry,
+                            contract
+                                .document_type_for_name(&type_name)
+                                .expect("the type"),
+                            key,
+                            nonce,
+                            0,
+                            signer,
+                            PlatformVersion::latest(),
+                            Some(options),
+                        )
+                        .await
+                        .expect("expected the erase transition")
+                    },
+                )
+                .await;
+            erasures.push(erasing);
+        }
+        assert_eq!(
+            reserved(&setup, &erasures[0], "erase") - reserved(&setup, &erasures[1], "erase"),
+            4 * allowance,
+            "the erase reserves the leaf of @editors and three totals"
         );
     }
 }

@@ -51,7 +51,8 @@ use super::{
 ///   `$ownerId` reads the owner as generation 1 reads the writer. It also bills the elements
 ///   of a list an `inList` reference or role leaf collects, `where_list_credits_per_element`
 ///   each, once per list for a write's references and once for a decision's role leaves,
-///   before the value is checked, which generation 1 does not.
+///   before the value is checked, which generation 1 does not. A role leaf finding a document
+///   past its `ttl` does not hold, whether or not the block-end cleanup has removed it.
 /// - the batch `transform_into_action`, 3 rather than 2: each document transition is transformed
 ///   by the per-document generation 1. On a document type with `permissions` a replace is not
 ///   held to the stored owner: it is written in the stored owner's name, its storage with
