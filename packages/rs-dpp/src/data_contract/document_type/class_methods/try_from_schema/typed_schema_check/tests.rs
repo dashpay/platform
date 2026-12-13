@@ -3574,9 +3574,10 @@ fn owner_replaces() -> JsonValue {
     json!({ "roles": "$owner", "actions": ["replace"] })
 }
 
-/// The protocol version 16 reads neither `permissions` nor the writer `$actorId`: generation 1
-/// of the schema check refuses the keyword, and a reference naming the actor is refused
-/// wherever it may name `$ownerId`. A definition is refused as the schema it writes back to.
+/// Generation 1 of the schema check, and this module's check of that generation, read neither
+/// `permissions` nor the writer `$actorId`: the keyword is refused, and a reference naming the
+/// actor is refused wherever it may name `$ownerId`. A definition is refused as the schema it
+/// writes back to.
 #[test]
 fn should_refuse_permissions_and_the_actor_where_the_version_reads_neither() {
     let mut cases = vec![(
@@ -3591,13 +3592,12 @@ fn should_refuse_permissions_and_the_actor_where_the_version_reads_neither() {
     judged(cases);
 }
 
-/// [`checked_both_ways`] at the mock version exercising document permissions, whose schema
+/// [`checked_both_ways`] at the latest protocol version, whose schema
 /// check is generation 3 (`check_document_type_schema` 3) and whose references read the actor
 /// (`apply_property_reference` 2): this module's check of that generation checks the
 /// definition, and the schema check of that generation the schema it writes back to.
 fn checked_both_ways_admitting_permissions(schema: JsonValue) -> Verdict {
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
-    let platform_version = &TEST_PLATFORM_V5;
+    let platform_version = PlatformVersion::latest();
     let definition =
         DocumentTypeDefinition::try_from_schema(&Value::from(schema), platform_version)
             .expect("expected the schema to read as a definition");
@@ -3718,12 +3718,14 @@ fn should_hold_permissions_and_actor_reads_to_the_schema_check_admitting_them() 
 /// Whether a reference of a definition may name the writer `$actorId` is a constant of the
 /// generation of the check, set by its entry point, whatever reference parse the version
 /// selects: the check of `check_document_type_schema` 1 refuses it, that of 3 admits it, at
-/// protocol version 16 and at the mock alike.
+/// the latest protocol version and at its tables holding the generations before document
+/// permissions alike.
 #[test]
 fn should_admit_the_actor_in_a_definition_as_a_constant_of_the_check_generation() {
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
-    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
-    for platform_version in [version_16, &TEST_PLATFORM_V5] {
+    use crate::tests::fixtures::document_permissions::without_document_permissions;
+    let latest = PlatformVersion::latest();
+    let previous = without_document_permissions(latest);
+    for platform_version in [&previous, latest] {
         let definition = |writer: &str| {
             let DocumentTypeDefinition::V0(definition) = DocumentTypeDefinition::try_from_schema(
                 &Value::from(reading_the_writer("find", writer)),

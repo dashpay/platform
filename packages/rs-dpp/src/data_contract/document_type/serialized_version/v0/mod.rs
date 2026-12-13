@@ -23,6 +23,7 @@ mod validation_schema;
 
 use crate::data_contract::config::moderation::SettledDeletionRule;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::property::{DocumentProperty, GeneratedFrom};
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
@@ -355,12 +356,19 @@ impl DocumentTypeInSerializationFormatV0 {
     /// `contract_definitions`, compiles to at `platform_version`: the same stored form, what
     /// its documents are checked against included. A build without `validation`, which cannot
     /// compile a type, compares the type this form reads back as with `document_type`.
+    ///
+    /// This form holds no permissions, so it is the stored form of no type declaring some,
+    /// whatever the rest compiles to. Only a parse of protocol version 16 or later gives a type
+    /// permissions, so at every earlier version the comparison is the one it was.
     pub(super) fn is_compiled_from(
         &self,
         document_type: DocumentTypeRef,
         contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<bool, ProtocolError> {
+        if document_type.permissions().is_some() {
+            return Ok(false);
+        }
         #[cfg(feature = "validation")]
         {
             Ok(*self
