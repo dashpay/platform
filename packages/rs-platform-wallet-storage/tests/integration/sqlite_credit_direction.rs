@@ -21,7 +21,9 @@ use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::{
     InputDetail, OutputDetail, OutputRole, TransactionDirection, TransactionRecord,
 };
-use key_wallet::transaction_checking::{DerivedAddressInfo, TransactionContext, TransactionType};
+use key_wallet::transaction_checking::{
+    BlockInfo, DerivedAddressInfo, TransactionContext, TransactionType,
+};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::wallet::managed_wallet_info::{ManagedAccountOperations, ManagedWalletInfo};
@@ -399,21 +401,37 @@ async fn should_keep_a_lock_internal_when_its_credit_key_is_past_the_persisted_p
     drop(persister);
     let persister = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
     let loaded = persister.load().unwrap();
-    let Some(TransactionPayload::AssetLockPayloadType(payload)) =
-        &transaction.special_transaction_payload
-    else {
-        panic!("asset lock fixture")
-    };
-    assert!(
-        loaded.wallets[&wallet_id]
-            .wallet_info
-            .accounts
-            .all_accounts()
-            .iter()
-            .any(|account| account
-                .managed_account_type()
-                .contains_script_pub_key(&payload.credit_outputs[0].script_pubkey)),
-        "the deep credit key is restored into the real managed wallet"
+    assert!(!persister.last_load_degradation().degraded);
+    let deep_index: u32 = persister
+        .lock_conn_for_test()
+        .query_row(
+            "SELECT MAX(address_index) FROM core_credit_key_evidence \
+             WHERE wallet_id = ?1 AND account_type = 'identity_registration' AND state = 2",
+            params![wallet_id.as_slice()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(deep_index >= 5, "fixture must persist a deep sparse key");
+    let slice = &loaded.wallets[&wallet_id];
+    let reg_pool = &slice
+        .wallet_info
+        .accounts
+        .identity_registration
+        .as_ref()
+        .unwrap()
+        .managed_account_type()
+        .address_pools()[0];
+    assert_eq!(
+        reg_pool.highest_generated(),
+        Some(4),
+        "unconfirmed sparse credit evidence must not derive intermediate keys into the issuance pool"
+    );
+    assert_eq!(
+        slice
+            .funding_issuance_floors
+            .get(&AccountType::IdentityRegistration),
+        Some(&deep_index),
+        "unreached sparse used key must guard issuance up through its index"
     );
     let row = persister
         .get_core_tx_record(wallet_id, &transaction.txid())
@@ -1161,7 +1179,58 @@ fn should_preserve_used_and_reserved_credit_key_state_across_reopen() {
 
     let persister = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
     let loaded = persister.load().unwrap();
-    let restored = &loaded.wallets[&wallet_id]
+    let slice = &loaded.wallets[&wallet_id];
+    let restored = &slice
+        .wallet_info
+        .accounts
+        .identity_registration
+        .as_ref()
+        .unwrap()
+        .managed_account_type()
+        .address_pools()[0];
+    assert_eq!(
+        restored.highest_generated(),
+        Some(4),
+        "unconfirmed sparse V027 rows at 25..=26 must not materialize unseen keys 5..=24"
+    );
+    assert_eq!(
+        slice
+            .funding_issuance_floors
+            .get(&AccountType::IdentityRegistration),
+        Some(&26),
+        "unreached sparse V027 Used/Reserved rows must guard issuance through index 26"
+    );
+
+    // Once confirmed on-chain credits reach frontier 26 (0->5->10->15->20->21->26),
+    // the deferred V027 Used/Reserved states overlay onto the live pool.
+    let reach_26_tx = {
+        let mut rec = legacy_internal_multi_credit_lock_record(
+            43,
+            [0u32, 5, 10, 15, 20, 21]
+                .into_iter()
+                .map(|idx| pay(10_000, &reg_pool.addresses()[&idx].address))
+                .collect(),
+            None,
+        );
+        rec.context = TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 100));
+        rec
+    };
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    records: vec![reach_26_tx],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let loaded = persister.load().unwrap();
+    let slice = &loaded.wallets[&wallet_id];
+    assert!(slice.funding_issuance_floors.is_empty());
+    let restored = &slice
         .wallet_info
         .accounts
         .identity_registration
@@ -1570,7 +1639,57 @@ fn should_produce_same_credit_key_state_for_merged_and_separate_changesets() {
 
         let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
         let loaded = reopened.load().unwrap();
-        let restored = &loaded.wallets[&wallet_id]
+        let slice = &loaded.wallets[&wallet_id];
+        let restored = &slice
+            .wallet_info
+            .accounts
+            .identity_registration
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        assert_eq!(
+            restored.highest_generated(),
+            Some(4),
+            "{label}: unconfirmed sparse V027 rows must stay off the live issuance pool"
+        );
+        assert_eq!(
+            slice
+                .funding_issuance_floors
+                .get(&AccountType::IdentityRegistration),
+            Some(&26),
+            "{label}: unreached sparse V027 rows must propagate floor 26"
+        );
+
+        let reach_26_tx = {
+            let mut rec = legacy_internal_multi_credit_lock_record(
+                44,
+                [0u32, 5, 10, 15, 20, 21]
+                    .into_iter()
+                    .map(|idx| pay(10_000, &reg_pool.addresses()[&idx].address))
+                    .collect(),
+                None,
+            );
+            rec.context =
+                TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 100));
+            rec
+        };
+        reopened
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        records: vec![reach_26_tx],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let loaded = reopened.load().unwrap();
+        let slice = &loaded.wallets[&wallet_id];
+        assert!(slice.funding_issuance_floors.is_empty(), "{label}");
+        let restored = &slice
             .wallet_info
             .accounts
             .identity_registration
@@ -3835,14 +3954,18 @@ fn should_apply_matching_lifecycle_flip_when_conflicting_candidate_is_staged_for
 
     let mut scratch = ManagedWalletInfo::from_wallet(&wallet, 0);
     let key_account = scratch.accounts.identity_registration.as_mut().unwrap();
-    let (pool_type, key_7) = {
+    let (pool_type, key_2, key_7) = {
         let mut pools = key_account.managed_account_type_mut().address_pools_mut();
         let pool = &mut pools[0];
         if pool.addresses().len() < 9 {
             pool.generate_addresses(9, &wallet.key_source_for_account(account_type))
                 .unwrap();
         }
-        (pool.pool_type(), pool.addresses()[&7].clone())
+        (
+            pool.pool_type(),
+            pool.addresses()[&2].clone(),
+            pool.addresses()[&7].clone(),
+        )
     };
     let with_state = |info: &AddressInfo, state: AddressState| {
         let mut copy = info.clone();
@@ -3979,10 +4102,50 @@ fn should_apply_matching_lifecycle_flip_when_conflicting_candidate_is_staged_for
         .unwrap();
     assert_eq!(pool_seq(&persister), seq_used);
 
-    // Reopen and confirm index 7 restores as Used.
+    // Reopen: without confirmed credits reaching index 7, the sparse V027 Used
+    // row guards issuance with floor 7 without deriving unseen keys 5..=6; once
+    // a confirmed credit at index 2 extends the frontier to 7, index 7 restores
+    // as Used in the live pool.
     drop(persister);
     let reopened = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
     let loaded = reopened.load().unwrap();
+    let slice = &loaded.wallets[&wallet_id];
+    assert_eq!(
+        slice
+            .wallet_info
+            .accounts
+            .identity_registration
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0]
+            .highest_generated(),
+        Some(4)
+    );
+    assert_eq!(
+        slice
+            .funding_issuance_floors
+            .get(&AccountType::IdentityRegistration),
+        Some(&7)
+    );
+    let mut reach_7 = legacy_internal_asset_lock_record(83, &key_2.address);
+    reach_7.context = TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 100));
+    reopened
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    records: vec![reach_7],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let loaded = reopened.load().unwrap();
+    assert!(loaded.wallets[&wallet_id]
+        .funding_issuance_floors
+        .is_empty());
     let restored = &loaded.wallets[&wallet_id]
         .wallet_info
         .accounts
@@ -4385,6 +4548,397 @@ async fn should_select_next_asset_lock_address_topup_key_after_confirmed_scan_an
         payload6.credit_outputs[0].script_pubkey,
         expected_topup_addresses[6].script_pubkey()
     );
+}
+
+/// An old DB with occupied initial keys plus sparse high `Used`/`Reserved`
+/// rows must not issue any index beyond the recovery window via either the
+/// public builder or direct no-key-source routes, while explicitly
+/// authoritative contiguous snapshot entries are preserved and rescanning with
+/// genuine confirmations repairs state without re-issuing unknown gaps or
+/// sparse `Used`/`Reserved` keys.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_issue_beyond_recovery_window_from_sparse_funding_rows_and_repair_on_confirmed_scan(
+) {
+    let (persister, _dir, path) = common::fresh_persister();
+    let persister = Arc::new(persister);
+
+    let (manager, wallet_id, _generation, signer) =
+        funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[10_000]).await;
+    let mut events = manager.write().await.take_persistence_receiver().unwrap();
+
+    let derive_infos = |wallet: &Wallet,
+                        info: &PlatformWalletInfo,
+                        account_type: AccountType,
+                        count: u32|
+     -> Vec<AddressInfo> {
+        let mut pool = info
+            .core_wallet
+            .accounts
+            .all_accounts()
+            .into_iter()
+            .find(|a| a.managed_account_type().to_account_type() == account_type)
+            .expect("account present")
+            .managed_account_type()
+            .address_pools()[0]
+            .clone();
+        let existing = pool.addresses().len() as u32;
+        if count > existing {
+            let key_source = wallet.key_source_for_account(account_type);
+            pool.generate_addresses(count - existing, &key_source)
+                .unwrap();
+        }
+        (0..count)
+            .map(|idx| pool.addresses()[&idx].clone())
+            .collect()
+    };
+    let with_state = |info: &AddressInfo, state: AddressState| {
+        let mut copy = info.clone();
+        copy.state = state;
+        copy
+    };
+
+    let (bip44_address, topup_infos, reg_infos, invite_infos) = {
+        let mut wm = manager.write().await;
+        let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
+        let bip44_xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
+        let bip44_address = info
+            .core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap()
+            .next_receive_address(Some(&bip44_xpub))
+            .unwrap();
+
+        let topup_infos = derive_infos(wallet, info, AccountType::AssetLockAddressTopUp, 11);
+        let reg_infos = derive_infos(wallet, info, AccountType::IdentityRegistration, 13);
+        let invite_infos = derive_infos(wallet, info, AccountType::IdentityInvitation, 6);
+
+        let mut pools: Vec<AccountAddressPoolEntry> = snapshot_pools(info)
+            .into_iter()
+            .filter(|entry| {
+                !matches!(
+                    entry.account_type,
+                    AccountType::AssetLockAddressTopUp
+                        | AccountType::IdentityRegistration
+                        | AccountType::IdentityInvitation
+                )
+            })
+            .collect();
+        // Old DB: 0..=4 occupied + sparse Used at 8 (no 5..=7, no chain evidence).
+        pools.push(AccountAddressPoolEntry {
+            account_type: AccountType::AssetLockAddressTopUp,
+            pool_type: AddressPoolType::Absent,
+            addresses: vec![
+                with_state(&topup_infos[0], AddressState::Used),
+                with_state(&topup_infos[1], AddressState::Used),
+                with_state(&topup_infos[2], AddressState::Used),
+                with_state(&topup_infos[3], AddressState::Reserved { at: 10_003 }),
+                with_state(&topup_infos[4], AddressState::Reserved { at: 10_004 }),
+                with_state(&topup_infos[8], AddressState::Used),
+            ],
+        });
+        // Old DB: 0..=4 occupied + sparse Reserved at 10 (no 5..=9, no chain evidence).
+        pools.push(AccountAddressPoolEntry {
+            account_type: AccountType::IdentityRegistration,
+            pool_type: AddressPoolType::Absent,
+            addresses: vec![
+                with_state(&reg_infos[0], AddressState::Used),
+                with_state(&reg_infos[1], AddressState::Used),
+                with_state(&reg_infos[2], AddressState::Used),
+                with_state(&reg_infos[3], AddressState::Used),
+                with_state(&reg_infos[4], AddressState::Used),
+                with_state(&reg_infos[10], AddressState::Reserved { at: 20_000 }),
+            ],
+        });
+        // Authoritative contiguous snapshot 0..=5 with explicit Available at index 5.
+        pools.push(AccountAddressPoolEntry {
+            account_type: AccountType::IdentityInvitation,
+            pool_type: AddressPoolType::Absent,
+            addresses: vec![
+                with_state(&invite_infos[0], AddressState::Used),
+                with_state(&invite_infos[1], AddressState::Used),
+                with_state(&invite_infos[2], AddressState::Used),
+                with_state(&invite_infos[3], AddressState::Used),
+                with_state(&invite_infos[4], AddressState::Used),
+                with_state(&invite_infos[5], AddressState::Available),
+            ],
+        });
+
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 0,
+                    }),
+                    account_registrations: wallet
+                        .accounts
+                        .all_accounts()
+                        .into_iter()
+                        .map(|account| AccountRegistrationEntry {
+                            account_type: account.account_type,
+                            account_xpub: account.account_xpub,
+                        })
+                        .collect(),
+                    account_address_pools: pools,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        (bip44_address, topup_infos, reg_infos, invite_infos)
+    };
+
+    let funding = spend_of(&[outside(61)], vec![pay(2_000_000, &bip44_address)]);
+    mine(&manager, wallet_id, funding, 200).await;
+    persist_events(&manager, &persister, &mut events).await;
+    drop(events);
+    drop(manager);
+    drop(persister);
+
+    let external_lock = |seed: u8, credit_addr: &Address| {
+        let mut tx = spend_of(
+            &[outside(seed)],
+            vec![TxOut {
+                value: 60_000,
+                script_pubkey: ScriptBuf::new_op_return(&[]),
+            }],
+        );
+        tx.version = 3;
+        tx.special_transaction_payload = Some(TransactionPayload::AssetLockPayloadType(
+            AssetLockPayload::new(vec![pay(60_000, credit_addr)]),
+        ));
+        tx
+    };
+
+    // 1. No chain evidence: sparse Used (8) and sparse Reserved (10) must not
+    //    extend issuance pools past 0..=4; authoritative snapshot (5) stays usable.
+    let reopened = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    let restarted = hydrated_manager(Arc::clone(&reopened)).await;
+    assert!(
+        !reopened.last_load_degradation().degraded,
+        "sparse one-time rows guarded by issuance floor must load clean: {:?}",
+        reopened.last_load_degradation().by_site
+    );
+    {
+        let wm_arc = restarted.wallet_manager_arc();
+        let mut wm = wm_arc.write().await;
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let topup_acct = info
+            .core_wallet
+            .accounts
+            .asset_lock_address_topup
+            .as_mut()
+            .unwrap();
+        assert_eq!(
+            topup_acct.managed_account_type().address_pools()[0].highest_generated(),
+            Some(4)
+        );
+        assert!(topup_acct.next_address(None).is_err());
+
+        let reg_acct = info
+            .core_wallet
+            .accounts
+            .identity_registration
+            .as_mut()
+            .unwrap();
+        assert_eq!(
+            reg_acct.managed_account_type().address_pools()[0].highest_generated(),
+            Some(4)
+        );
+        assert!(reg_acct.next_address(None).is_err());
+    }
+    {
+        let pw = restarted.get_wallet(&wallet_id).await.unwrap();
+        for (label, funding_type) in [
+            (
+                "sparse Used row at 8 must not unlock index 5",
+                AssetLockFundingType::AssetLockAddressTopUp,
+            ),
+            (
+                "sparse Reserved row at 10 must not unlock index 5",
+                AssetLockFundingType::IdentityRegistration,
+            ),
+        ] {
+            let err = pw
+                .asset_locks()
+                .build_asset_lock_transaction(60_000, 0, funding_type, 0, &signer)
+                .await
+                .expect_err(label);
+            assert!(
+                err.to_string().contains("No unused addresses available"),
+                "{label}: unexpected error {err}"
+            );
+        }
+        let (_inv_tx, inv_path) = pw
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::IdentityInvitation,
+                0,
+                &signer,
+            )
+            .await
+            .expect("explicit contiguous snapshot entry at index 5 must remain issuable");
+        assert_eq!(credit_path_index(&inv_path), 5);
+        assert_eq!(invite_infos[5].index, 5);
+    }
+
+    // 2. Rescan genuine confirmed blocks for 0..=4 on both sparse accounts.
+    {
+        let wm_arc = restarted.wallet_manager_arc();
+        for (idx, info) in topup_infos.iter().take(5).enumerate() {
+            mine(
+                &wm_arc,
+                wallet_id,
+                external_lock(100 + idx as u8, &info.address),
+                210 + idx as u32,
+            )
+            .await;
+        }
+        for (idx, info) in reg_infos.iter().take(5).enumerate() {
+            mine(
+                &wm_arc,
+                wallet_id,
+                external_lock(110 + idx as u8, &info.address),
+                215 + idx as u32,
+            )
+            .await;
+        }
+    }
+    assert!(restarted.shutdown().await.all_clean());
+    drop(restarted);
+    drop(reopened);
+
+    let reopened2 = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    let restarted2 = hydrated_manager(Arc::clone(&reopened2)).await;
+    assert!(!reopened2.last_load_degradation().degraded);
+    {
+        let pw2 = restarted2.get_wallet(&wallet_id).await.unwrap();
+        // IdentityRegistration confirmed frontier is 9 < sparse Reserved 10:
+        // unknown indices 5..=9 must stay blocked by the issuance floor.
+        let reg_err = pw2
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("unknown gaps 5..=9 below unreached sparse Reserved 10 must stay refused");
+        assert!(
+            reg_err
+                .to_string()
+                .contains("up to index 10 may already be handed out"),
+            "unexpected floor error: {reg_err}"
+        );
+
+        // AssetLockAddressTopUp confirmed frontier reached 9 >= sparse Used 8:
+        // unknown 5..=7 are closed as Used, sparse 8 stays Used, and index 9 is issued.
+        let (topup_tx9, topup_path9) = pw2
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::AssetLockAddressTopUp,
+                0,
+                &signer,
+            )
+            .await
+            .expect("confirmed frontier 9 reaching sparse Used 8 must issue index 9");
+        assert_eq!(credit_path_index(&topup_path9), 9);
+        let Some(TransactionPayload::AssetLockPayloadType(payload9)) =
+            &topup_tx9.special_transaction_payload
+        else {
+            panic!("expected asset lock payload");
+        };
+        assert_eq!(
+            payload9.credit_outputs[0].script_pubkey,
+            topup_infos[9].address.script_pubkey()
+        );
+    }
+
+    // 3. Confirm IdentityRegistration[5..=6] (frontier 11 > sparse Reserved 10) ->
+    //    restart repairs state, preserves Reserved 10, closes unknown 7..=9, issues 11.
+    {
+        let wm_arc = restarted2.wallet_manager_arc();
+        mine(
+            &wm_arc,
+            wallet_id,
+            external_lock(125, &reg_infos[5].address),
+            220,
+        )
+        .await;
+        mine(
+            &wm_arc,
+            wallet_id,
+            external_lock(126, &reg_infos[6].address),
+            221,
+        )
+        .await;
+    }
+    assert!(restarted2.shutdown().await.all_clean());
+    drop(restarted2);
+    drop(reopened2);
+
+    let reopened3 = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    let restarted3 = hydrated_manager(Arc::clone(&reopened3)).await;
+    assert!(!reopened3.last_load_degradation().degraded);
+    {
+        let wm_arc = restarted3.wallet_manager_arc();
+        let wm = wm_arc.read().await;
+        let reg_pool = &wm
+            .get_wallet_info(&wallet_id)
+            .unwrap()
+            .core_wallet
+            .accounts
+            .identity_registration
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        for idx in 7..=9u32 {
+            assert!(
+                reg_pool.addresses()[&idx].is_used(),
+                "unknown gap index {idx} below sparse Reserved 10 must be closed"
+            );
+        }
+        assert_eq!(
+            reg_pool.addresses()[&10].state,
+            AddressState::Reserved { at: 20_000 },
+            "sparse Reserved row 10 must be preserved once confirmed frontier reaches it"
+        );
+    }
+    {
+        let pw3 = restarted3.get_wallet(&wallet_id).await.unwrap();
+        let (reg_tx11, reg_path11) = pw3
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            )
+            .await
+            .expect("confirmed frontier 11 past sparse Reserved 10 must issue index 11");
+        assert_eq!(credit_path_index(&reg_path11), 11);
+        let Some(TransactionPayload::AssetLockPayloadType(payload11)) =
+            &reg_tx11.special_transaction_payload
+        else {
+            panic!("expected asset lock payload");
+        };
+        assert_eq!(
+            payload11.credit_outputs[0].script_pubkey,
+            reg_infos[11].address.script_pubkey()
+        );
+    }
 }
 
 /// Five local `Used`/`Reserved` funding rows without confirmed matching credit

@@ -490,26 +490,32 @@ one-time-funding-key restoration invariants.
 - Excluded accounts (`dashpay_external` and `platform_payment`) are filtered
   before folding or upgrading evidence candidates so an excluded account can
   never occupy the evidence row of a wallet-owned script.
-- On load (`restore_pools`), entries whose `address_index` falls within the
-  pool's shared per-pool derivation ceiling (computed once across
-  `core_address_pool` and `core_credit_key_evidence`) overlay their `Used` /
-  `Reserved` state onto the derived pool entry (preserving the reuse guard).
-  Entries beyond that ceiling (or belonging to an unregistered one-time funding
-  account, including a wallet with an empty account manifest) are skipped
-  without unbounded derivation and without failing wallet
-  load while remaining available for SQLite credit-ownership checks; for
-  one-time funding accounts (`identity_registration`, `identity_topup`,
-  `identity_topup_unbound`, `identity_invitation`, `asset_lock_address_topup`,
-  `asset_lock_shielded_topup`), the highest skipped `Used` or `Reserved` index
-  is propagated per concrete funding account to
-  `ClientWalletStartState::funding_issuance_floors` so subsequent asset-lock
-  builds refuse to reissue keys at or below that index (`Available`-only rows,
-  non-funding accounts, and materialized in-window rows do not set a floor).
-  After V027 overlay, each healthy one-time funding pool (`beyond_budget == 0`)
-  advances strictly along the connected seed-discovery window proven by
-  confirmed on-chain `AssetLockPayload` credit outputs in `core_transactions`;
-  neither local `core_address_pool` `Used`/`Reserved` rows nor
-  `core_credit_key_evidence` rows alone justify advancing the funding frontier.
+- On load (`restore_pools`), for non-funding pools, entries whose
+  `address_index` falls within the pool's shared per-pool derivation ceiling
+  (computed once across `core_address_pool` and `core_credit_key_evidence`)
+  overlay their `Used` / `Reserved` state onto the derived pool entry
+  (preserving the reuse guard). For one-time funding accounts
+  (`identity_registration`, `identity_topup`, `identity_topup_unbound`,
+  `identity_invitation`, `asset_lock_address_topup`,
+  `asset_lock_shielded_topup`), validation-only derivation stays off the live
+  issuance pool for both `core_address_pool` and `core_credit_key_evidence`:
+  only entries already within the live pool overlay immediately, while
+  validated sparse rows above the justified frontier (as well as
+  `core_credit_key_evidence` entries beyond the per-pool derivation ceiling or
+  belonging to an unregistered one-time funding account, including a wallet
+  with an empty account manifest) are not materialized into the live issuance
+  pool without confirmed on-chain reachability. Each healthy one-time funding
+  pool (`beyond_budget == 0`) advances strictly along the connected
+  address-discovery window proven by confirmed on-chain `AssetLockPayload`
+  credit outputs in `core_transactions` (neither local `core_address_pool`
+  `Used`/`Reserved` rows nor `core_credit_key_evidence` rows alone justify
+  advancing the funding frontier); deferred rows reached by that frontier
+  overlay monotonically (closing unseen gaps below the highest occupied index),
+  while any unreached `Used` or `Reserved` index propagates per concrete
+  funding account to `ClientWalletStartState::funding_issuance_floors` so
+  subsequent asset-lock builds refuse to reissue keys at or below that index
+  (`Available`-only rows, non-funding accounts, and reached/materialized rows
+  do not set a floor).
 - Ownership checks (`owned_credit_evidence`) query the union of
   `core_address_pool` and `core_credit_key_evidence` (probing the latter only
   when V027 has created it, since V022/V026 run earlier), excluding

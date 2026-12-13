@@ -24,7 +24,7 @@ use crate::sqlite::provider_accounts::{insert_platform_node_pool_entry, Platform
 
 use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::accounts::{self, AccountManifest};
-use crate::sqlite::schema::core_pool::{self, OwningAccount, StaleContactAddresses};
+use crate::sqlite::schema::core_pool::{self, OwningAccount, RestoredPools};
 use crate::WalletStorageError;
 
 /// Build a [`Wallet`] that will be provided to the platform-wallet during rehydration.
@@ -313,25 +313,28 @@ pub fn apply_persisted_core_state(
         core,
         utxo_accounts,
         used_pool_addresses,
-        &StaleContactAddresses::new(),
+        &RestoredPools::default(),
         ctx,
     )
 }
 
-/// [`apply_persisted_core_state`] for a wallet with stale external contact
-/// addresses: their coins and used marks go through the bounded funds-account
-/// search, and a coin no funds account reaches is withheld from the balance
-/// instead of falling back.
+/// [`apply_persisted_core_state`] for a wallet with side-channel outputs from
+/// [`core_pool::restore_pools`]: stale external contact addresses route through
+/// the bounded funds-account search (withholding unreachable coins), and
+/// floor-guarded sparse used one-time funding addresses are recognized as
+/// already validated non-funding entries.
 pub(crate) fn apply_persisted_core_state_with_stale_contacts(
     wallet_info: &mut ManagedWalletInfo,
     manifest: &[AccountRegistrationEntry],
     core: &CoreChangeSet,
     utxo_accounts: &std::collections::HashMap<dashcore::OutPoint, OwningAccount>,
     used_pool_addresses: &std::collections::HashMap<key_wallet::Address, Option<OwningAccount>>,
-    stale: &StaleContactAddresses,
+    restored_pools: &RestoredPools,
     ctx: &LoadCtx,
 ) -> Result<(), WalletStorageError> {
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
+
+    let stale = &restored_pools.stale_contacts;
 
     // Captured before the mutable account borrow below so it can flow into
     // pool-extension diagnostics without re-borrowing `wallet_info`.
@@ -457,6 +460,17 @@ pub(crate) fn apply_persisted_core_state_with_stale_contacts(
                 }
             }
         }
+    }
+    for (address, account_type) in &restored_pools.deferred_used_funding_addresses {
+        let owner = owning_account_for(account_type);
+        if account_keys.contains(&owner) {
+            continue;
+        }
+        non_funding_used
+            .entry(address.clone())
+            .or_default()
+            .push(owner);
+        non_funding_only_used.insert(address.clone());
     }
 
     let mut funding = wallet_info.accounts.all_funding_accounts_mut();

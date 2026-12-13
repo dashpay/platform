@@ -26,7 +26,7 @@ use crate::sqlite::rehydrate::{
 };
 use crate::sqlite::reports::{CommitReport, DeleteWalletReport};
 use crate::sqlite::schema;
-use crate::sqlite::schema::core_pool::{RestoredPools, StaleContactAddresses};
+use crate::sqlite::schema::core_pool::StaleContactAddresses;
 use crate::sqlite::util::permissions::{
     apply_secure_permissions, create_owner_only_dirs, precreate_secure,
 };
@@ -2050,10 +2050,7 @@ fn load_wallet_snapshot(
         restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     }
-    let RestoredPools {
-        stale_contacts: excluded,
-        funding_issuance_floors,
-    } = schema::core_pool::restore_pools(
+    let restored_pools = schema::core_pool::restore_pools(
         conn,
         &wallet_id,
         &wallet,
@@ -2062,11 +2059,11 @@ fn load_wallet_snapshot(
         has_evidence_table,
         ctx,
     )?;
-    let used_core_addresses = merge_used(&excluded)?;
+    let used_core_addresses = merge_used(&restored_pools.stale_contacts)?;
     // A stale row cannot identify the owner: the bounded funds-account search places
     // these coins, and one it does not reach is withheld instead of falling back.
     for coin in &core_state.new_utxos {
-        if excluded.contains_key(&coin.address) {
+        if restored_pools.stale_contacts.contains_key(&coin.address) {
             utxo_accounts.remove(&coin.outpoint);
         }
     }
@@ -2078,7 +2075,7 @@ fn load_wallet_snapshot(
         &core_state,
         &utxo_accounts,
         &used_core_addresses,
-        &excluded,
+        &restored_pools,
         ctx,
     )
     .map_err(PersistenceError::from)?;
@@ -2096,11 +2093,11 @@ fn load_wallet_snapshot(
         // FFI hosts' wallet row only. Empty keeps the rescan sweep on its
         // pre-record behaviour here (a rewind per launch, never lossy).
         dashpay_backfill: Default::default(),
-        // `core_pool::restore_pools` fails the wallet on unreachable used or
-        // reserved one-time funding rows in `core_address_pool`, and records
-        // per-account issuance floors for skipped `Used`/`Reserved` one-time
-        // funding rows in `core_credit_key_evidence`.
-        funding_issuance_floors,
+        // Floors for one-time funding accounts whose validated sparse
+        // `core_address_pool` rows or unmaterialized `core_credit_key_evidence`
+        // `Used`/`Reserved` rows sit above their justified issuance frontier
+        // (including beyond-ceiling and unmatched/empty-manifest evidence).
+        funding_issuance_floors: restored_pools.funding_issuance_floors,
         asset_lock_credit_accounting,
     })
 }
