@@ -658,14 +658,16 @@ public class PlatformWalletManager: ObservableObject {
     var modelContainer: ModelContainer?
     var signerNetwork: Network?
 
-    /// The identity document signer for the auto-accept drain, built for the
-    /// network captured at `configure`. Nil without persistence, and nil when
-    /// `configure` was given no network: a signer of a guessed network would
-    /// refuse every identity key whose breadcrumb is another network's path.
-    /// Without a signer the drain skips auto-accept.
-    func autoAcceptIdentitySigner() -> KeychainSigner? {
+    /// The identity document signer for the auto-accept drain of `walletId`,
+    /// built for that wallet's network, or for the network captured at
+    /// `configure` while the wallet is not loaded. Nil without persistence,
+    /// and nil when neither network is known: a signer of a guessed network
+    /// would refuse every identity key whose breadcrumb is another network's
+    /// path. Without a signer the drain skips auto-accept.
+    func autoAcceptIdentitySigner(walletId: Data) -> KeychainSigner? {
         guard let modelContainer else { return nil }
-        guard let signerNetwork else {
+        let walletNetwork = try? wallets[walletId]?.coreWallet().network()
+        guard let network = walletNetwork ?? signerNetwork else {
             SDKLogger.event(
                 "auto_accept_signer_unavailable",
                 category: .lifecycle,
@@ -674,7 +676,7 @@ public class PlatformWalletManager: ObservableObject {
             )
             return nil
         }
-        return KeychainSigner(modelContainer: modelContainer, network: signerNetwork)
+        return KeychainSigner(modelContainer: modelContainer, network: network)
     }
 
     /// Convenience reference; the FFI callback context's lifetime is
@@ -1317,8 +1319,9 @@ public class PlatformWalletManager: ObservableObject {
     }
 
     /// Configure with a raw Sdk pointer (advanced usage). Pass `network`
-    /// together with `modelContainer`: without it the unlock-time DashPay
-    /// drain has no identity signer and skips auto-accept.
+    /// together with `modelContainer`: without it the DashPay drain of a
+    /// wallet that is not loaded yet has no identity signer and skips
+    /// auto-accept.
     public func configure(
         sdkPointer: UnsafeRawPointer,
         modelContainer: ModelContainer? = nil,
@@ -2506,7 +2509,7 @@ public class PlatformWalletManager: ObservableObject {
         // configured → the drain runs provider-only (account build / contactInfo)
         // and skips auto-accept. `KeychainSigner` is `@unchecked Sendable`;
         // captured (with the resolver) in the detached task below.
-        let identitySigner = self.autoAcceptIdentitySigner()
+        let identitySigner = self.autoAcceptIdentitySigner(walletId: walletId)
 
         // Drain deferred contact-crypto in the background — it re-fetches and
         // decrypts over the network, so it must not block the caller. The

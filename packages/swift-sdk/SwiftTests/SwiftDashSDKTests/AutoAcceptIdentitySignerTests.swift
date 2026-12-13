@@ -4,24 +4,25 @@ import XCTest
 @testable import SwiftDashSDK
 
 /// The DashPay auto-accept drain signs with the identity signer the manager
-/// builds from what `configure` captured: never for a network it was not given.
+/// builds for the drained wallet's network, or the network `configure`
+/// captured while the wallet is not loaded: never for a guessed network.
 @MainActor
 final class AutoAcceptIdentitySignerTests: XCTestCase {
 
     func testNoSignerWithoutPersistence() {
         let manager = PlatformWalletManager()
         manager.signerNetwork = .mainnet
-        XCTAssertNil(manager.autoAcceptIdentitySigner())
+        XCTAssertNil(manager.autoAcceptIdentitySigner(walletId: Data(repeating: 0x5A, count: 32)))
     }
 
-    func testASignerWithPersistenceAndANetwork() throws {
+    func testASignerWithPersistenceAndTheConfiguredNetworkForAWalletNotLoaded() throws {
         let manager = PlatformWalletManager()
         manager.modelContainer = try DashModelContainer.createInMemory()
         manager.signerNetwork = .mainnet
-        XCTAssertNotNil(manager.autoAcceptIdentitySigner())
+        XCTAssertNotNil(manager.autoAcceptIdentitySigner(walletId: Data(repeating: 0x5A, count: 32)))
     }
 
-    func testNoSignerWithoutANetworkAndTheSkipIsLogged() throws {
+    func testNoSignerWithoutAnyNetworkAndTheSkipIsLogged() throws {
         let sessionDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("auto-accept-signer-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: sessionDirectory) }
@@ -30,7 +31,7 @@ final class AutoAcceptIdentitySignerTests: XCTestCase {
 
         let manager = PlatformWalletManager()
         manager.modelContainer = try DashModelContainer.createInMemory()
-        XCTAssertNil(manager.autoAcceptIdentitySigner())
+        XCTAssertNil(manager.autoAcceptIdentitySigner(walletId: Data(repeating: 0x5A, count: 32)))
 
         SDKLogger.flush()
         let logURL = sessionDirectory.appendingPathComponent("swift").appendingPathComponent("run.log")
