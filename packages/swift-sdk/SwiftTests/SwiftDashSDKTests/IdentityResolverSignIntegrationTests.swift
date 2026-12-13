@@ -254,7 +254,9 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
         let log = try String(
             contentsOf: sessionDirectory.appendingPathComponent("swift/run.log"), encoding: .utf8)
         let lines = log.split(separator: "\n").map(String.init).filter { $0.contains("event=identity_sign_") }
-        XCTAssertEqual(lines.count, 2, log)
+        guard lines.count == 2 else {
+            return XCTFail("expected the breadcrumb and stored-key events, got \(lines.count): \(log)")
+        }
         XCTAssertTrue(lines[0].contains("event=identity_sign_breadcrumb_failed"), lines[0])
         XCTAssertTrue(lines[0].contains("reason=\"derivedKeyNotTheKey\""), lines[0])
         XCTAssertTrue(lines[0].contains("derivation_path=\"m/9'/1'/5'/0'/0'/0'/1'\""), lines[0])
