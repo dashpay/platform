@@ -8,6 +8,7 @@ use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
 use crate::data_contract::document_type::class_methods::try_from_definition::refusal_of_the_contract;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::try_from_definition::{
@@ -106,7 +107,8 @@ impl DocumentType {
 
         // A contract without document types holds its `$defs` to what a document type would
         // hold them to, so the update adding its first document type is never refused over a
-        // definition registration admitted. Each document type below checks them otherwise.
+        // definition registration admitted. Otherwise the first type checks them and
+        // later types reuse only the successful checks independent of their own schemas.
         // This differs from a contract registered from schemas, whose `$defs` are not checked
         // where it has no document type. An empty `$defs` is left unchecked, as schemas leave
         // it: one is stored on mainnet in a contract of tokens alone, an update cannot remove
@@ -133,6 +135,9 @@ impl DocumentType {
         }
         let mut roles = RoleCompilations::default();
 
+        // Only typed builds (from protocol version 16) enter this loop. No check
+        // runs until the first type reaches it in its own parse.
+        let mut shared = definitions.map(SharedValidation::new);
         for (name, definition) in document_definitions {
             let document_type = match platform_version
                 .dpp
@@ -146,7 +151,7 @@ impl DocumentType {
                     contract_config_version,
                     name,
                     definition,
-                    definitions,
+                    shared.as_mut(),
                     token_configurations,
                     data_contact_config,
                     &mut roles,
