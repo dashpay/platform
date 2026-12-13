@@ -594,7 +594,6 @@ impl PoolLogContext<'_> {
 struct PoolRowOverlay {
     state: AddressState,
     stored_reservation: bool,
-    preserved_public_key: Option<PublicKeyType>,
 }
 
 fn overlaid_address_state(used: bool, reserved: Option<u64>) -> AddressState {
@@ -643,11 +642,9 @@ fn prepare_pool_row_overlay(
     // Chain-derived usage takes precedence over an older pool snapshot.
     let used = used_stored || previous.is_some_and(|info| info.is_used());
     let state = overlaid_address_state(used, reserved);
-    let preserved_public_key = previous.and_then(|info| info.public_key.clone());
     Ok(PoolRowOverlay {
         state,
         stored_reservation,
-        preserved_public_key,
     })
 }
 
@@ -1447,7 +1444,11 @@ pub(crate) fn restore_pools(
                 )?;
                 let info = key_wallet::AddressInfo {
                     address,
-                    public_key: public_key.or(overlay.preserved_public_key),
+                    public_key: public_key.or_else(|| {
+                        pool.addresses()
+                            .get(&index)
+                            .and_then(|existing| existing.public_key.clone())
+                    }),
                     index,
                     path,
                     state: overlay.state,
@@ -2312,7 +2313,7 @@ mod tests {
 
         // SQL NULL length(script) surfaces directly as a SQLite InvalidColumnType error.
         let mut null_stmt = conn
-            .prepare(
+            .prepare_cached(
                 "SELECT 0, NULL AS \"length(script)\", NULL AS script, NULL, NULL, NULL, 0, NULL",
             )
             .unwrap();
