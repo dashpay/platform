@@ -18,6 +18,7 @@ impl IdentityManager {
         use dpp::identity::accessors::IdentitySettersV0;
 
         let id = entry.id;
+        self.unsaved_removals.remove(&id);
 
         // Observed first and taken into the wallet later: the later row says where it belongs.
         if let (Some(IdentityLocation::OutOfWallet), Some(wallet_id), Some(identity_index)) = (

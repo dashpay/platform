@@ -7,6 +7,7 @@ mod identity_ops;
 mod key_exchanges;
 mod requests_read;
 mod sync;
+mod unsaved;
 
 #[cfg(feature = "shielded")]
 pub(crate) use contact_requests::same_request;
@@ -93,6 +94,8 @@ pub struct ManagedIdentity {
     /// buckets and the exchanges it opened. Module-private like `dashpay`: reads go through
     /// [`Self::key_exchanges`].
     key_exchanges: KeyExchangeBook,
+
+    unsaved: unsaved::Unsaved,
 }
 
 impl ManagedIdentity {
