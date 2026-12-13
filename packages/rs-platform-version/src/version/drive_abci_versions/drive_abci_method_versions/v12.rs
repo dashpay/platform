@@ -1,12 +1,14 @@
 use super::v11::DRIVE_ABCI_METHOD_VERSIONS_V11;
 use super::{
     DriveAbciIdentityCreditWithdrawalMethodVersions, DriveAbciMethodVersions,
-    DriveAbciVotingMethodVersions,
+    DriveAbciStateTransitionProcessingMethodVersions, DriveAbciVotingMethodVersions,
 };
 
 /// Drive ABCI method versions 12, introduced in protocol version 16 with the emergency
 /// switches. Differs from v11 in:
 ///
+/// - `state_transition_processing.decode_raw_state_transitions` 2 checks contract creates and
+///   updates against their own wire limit before decoding.
 /// - `voting.evaluate_emergency_switches`, `Some(0)` rather than `None`: once per block, before
 ///   the block's withdrawal steps and state transitions, every emergency switch is advanced
 ///   from the share of the evonodes that flipped it.
@@ -23,6 +25,10 @@ use super::{
 ///   where version 2 stops at the first that does not fit: protocol version 16 lets a
 ///   withdrawal be larger than the Core-anchored limit of a small credit pool ever gets.
 pub const DRIVE_ABCI_METHOD_VERSIONS_V12: DriveAbciMethodVersions = DriveAbciMethodVersions {
+    state_transition_processing: DriveAbciStateTransitionProcessingMethodVersions {
+        decode_raw_state_transitions: 2,
+        ..DRIVE_ABCI_METHOD_VERSIONS_V11.state_transition_processing
+    },
     voting: DriveAbciVotingMethodVersions {
         evaluate_emergency_switches: Some(0),
         ..DRIVE_ABCI_METHOD_VERSIONS_V11.voting

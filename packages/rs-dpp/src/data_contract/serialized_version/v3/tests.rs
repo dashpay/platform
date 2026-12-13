@@ -945,7 +945,7 @@ fn should_refuse_private_types_of_more_stores_than_a_contract_may_hold_in_a_vali
 /// A contract built from schemas with full validation is held to the same total: each private
 /// type of one bucket is one store, so 1,024 of them build and 1,025 are refused, as they are
 /// from definitions. The 1,025 types fit every size limit: their definitions encode to about
-/// 31 kB, under the 65,000 bytes of `max_serialized_size`.
+/// 31 kB, under `max_serialized_size`.
 #[test]
 fn should_refuse_more_single_store_private_types_than_a_contract_may_hold_from_schemas_too() {
     let platform_version = PlatformVersion::latest();
