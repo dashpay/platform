@@ -95,6 +95,25 @@ internal object SignerNative {
     ): ByteArray?
 
     /**
+     * A signer of one raw secp256k1 [privateKey] (32 bytes):
+     * `dash_sdk_signer_create_from_private_key`, as Swift `RawKeySigner.sign`
+     * (`KeyWallet/KeyManager.swift`) makes it. Free the handle with
+     * [destroySigner]. Rust copies the key; the caller zeroes [privateKey].
+     * @throws DashSDKException `InvalidParameter` (1) for a key that is not a
+     *   32-byte secp256k1 scalar.
+     */
+    external fun signerCreateFromPrivateKey(privateKey: ByteArray, network: Int): Long
+
+    /**
+     * Sign [data] with a signer from [signerCreateFromPrivateKey]:
+     * `dash_sdk_signer_sign`, which hashes [data] with SHA256d and returns the
+     * compact recoverable ECDSA signature, as Swift `RawKeySigner.sign` does.
+     * @throws DashSDKException [DashSDKException.CODE_CRYPTO_ERROR] when
+     *   signing failed.
+     */
+    external fun signerSign(handle: Long, data: ByteArray): ByteArray?
+
+    /**
      * One-shot derive-then-sign for platform-address keys (the
      * `keyType == 0xFF` branch). Derives an ECDSA secp256k1 key from
      * `(mnemonicUtf8, derivationPath)`, signs [data], returns the signature —

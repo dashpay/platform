@@ -372,7 +372,7 @@ class IdentityKeySignersTest {
      * WalletStorage facts only), [KeystoreSigner.forIdentityKeys] is called by
      * [IdentityKeySigners] alone, and the manager builds its own signer, the
      * unlock drain's, the startup's and the one-call signer of
-     * `withAdditionalSigningKeys` through `identityKeySigners.newSigner()`.
+     * `withAdditionalSigningKeys` (made in `withAdditionalSigningKeysSigner`) through `identityKeySigners.newSigner()`.
      */
     @Test
     fun shouldBuildEveryIdentitySignerOfTheManagerThroughTheOneFactory() {
@@ -397,7 +397,7 @@ class IdentityKeySignersTest {
             4,
             Regex("""identityKeySigners\.newSigner\(\)""").findAll(manager).count(),
         )
-        for (function in listOf("unlockWalletFromKeystore", "startWalletSubsystems", "withAdditionalSigningKeys")) {
+        for (function in listOf("unlockWalletFromKeystore", "startWalletSubsystems", "withAdditionalSigningKeysSigner")) {
             val start = Regex("""fun (<[^>]+> )?$function\(""").find(manager)?.range?.first ?: -1
             assertTrue("$function not found", start >= 0)
             val end = manager.indexOf("\n    /**", start).let { if (it < 0) manager.length else it }
@@ -540,6 +540,9 @@ class IdentityKeySignersTest {
             }
             return data + byteArrayOf(keyType.toByte())
         }
+
+        override fun signWithRawPrivateKey(privateKey: ByteArray, network: Int, data: ByteArray): ByteArray? =
+            throw AssertionError("no scoped key signs here")
     }
 
     private companion object {

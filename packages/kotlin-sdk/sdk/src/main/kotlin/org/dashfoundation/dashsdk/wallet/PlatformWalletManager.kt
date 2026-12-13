@@ -734,14 +734,28 @@ class PlatformWalletManager(
      * The keys are copied; zeroing [keys]' arrays is the caller's. The manager's teardown waits
      * for the whole call.
      *
+     * [block]'s result is returned even when the caller is cancelled after [block] completed,
+     * as a paid call's is (`opReturningCompletedResult`), so a confirmed update is not mistaken
+     * for one that never happened and retried. The caller is still cancelled, so it must take
+     * the result before suspending again.
+     *
      * @throws IllegalStateException once the manager is closing; and whatever [block] throws.
      */
     suspend fun <T> withAdditionalSigningKeys(
         keys: List<AdditionalSigningKey>,
         block: suspend (signerHandle: Long) -> T,
-    ): T = teardownGate.withOp {
+    ): T = withAdditionalSigningKeysSigner(keys) { dedicated -> block(dedicated.nativeHandle) }
+
+    /**
+     * [withAdditionalSigningKeys], handing [block] the signer made for the call rather than its
+     * handle, so a test can sign through it and see it freed afterwards.
+     */
+    internal suspend fun <T> withAdditionalSigningKeysSigner(
+        keys: List<AdditionalSigningKey>,
+        block: suspend (signer: KeystoreSigner) -> T,
+    ): T = teardownGate.opReturningCompletedResult {
         identityKeySigners.newSigner().use { dedicated ->
-            dedicated.withAdditionalSigningKeys(keys) { block(dedicated.nativeHandle) }
+            dedicated.withAdditionalSigningKeys(keys) { block(dedicated) }
         }
     }
 

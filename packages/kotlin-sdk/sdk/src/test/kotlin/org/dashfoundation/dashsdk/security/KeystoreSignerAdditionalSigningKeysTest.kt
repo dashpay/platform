@@ -211,6 +211,56 @@ class KeystoreSignerAdditionalSigningKeysTest {
         }
     }
 
+    @Test
+    fun shouldRefuseToStartAScopeOnAClosedSigner() = runBlocking<Unit> {
+        val signer = identitySigner()
+        signer.close()
+        var ran = false
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                signer.withAdditionalSigningKeys(listOf(AdditionalSigningKey(appKey, appPrivateKey))) { ran = true }
+            }
+        }
+        assertFalse("the block did not run", ran)
+        assertFalse(signer.canSignWith(appKey, ECDSA_SECP256K1))
+        val refused = signer.signWithStoredKeyForTesting(appKey, ECDSA_SECP256K1, payload)
+        assertNull(refused.signature)
+        assertNull("no copied key reached Rust", native.lastPrivateKey)
+    }
+
+    @Test
+    fun shouldSignAPlatformAddressRequestWithAKeyHeldUnderItsHashOnlyInsideItsScope() = runBlocking<Unit> {
+        val addressHash = ByteArray(20) { 0x61 }
+        identitySigner().use { signer ->
+            assertFalse(signer.canSignWith(addressHash, PLATFORM_ADDRESS))
+            signer.withAdditionalSigningKeys(listOf(AdditionalSigningKey(addressHash, appPrivateKey))) {
+                assertTrue(signer.canSignWith(addressHash, PLATFORM_ADDRESS))
+                val signed = signer.signWithStoredKeyForTesting(addressHash, PLATFORM_ADDRESS, payload)
+                assertNull(signed.message, signed.message)
+                assertArrayEquals(payload + appPrivateKey.copyOf(1), signed.signature)
+                assertNull("the identity-key check is not asked", native.lastPrivateKey)
+            }
+            assertTrue("the copy is zeroed when the scope ends", native.lastRawPrivateKey!!.all { it == 0.toByte() })
+            assertFalse(signer.canSignWith(addressHash, PLATFORM_ADDRESS))
+            // Out of scope the request goes to the wallet's addresses, where nothing matches.
+            val unserved = signer.signWithStoredKeyForTesting(addressHash, PLATFORM_ADDRESS, payload)
+            assertNull(unserved.signature)
+        }
+        assertTrue("nothing recorded", bookkeeping.calls.isEmpty())
+    }
+
+    @Test
+    fun shouldCompleteAPlatformAddressRequestGenericWhenTheHeldKeyCannotSign() = runBlocking<Unit> {
+        val addressHash = ByteArray(20) { 0x62 }
+        identitySigner().use { signer ->
+            signer.withAdditionalSigningKeys(listOf(AdditionalSigningKey(addressHash, ByteArray(31) { 1 }))) {
+                val refused = signer.signWithStoredKeyForTesting(addressHash, PLATFORM_ADDRESS, payload)
+                assertNull(refused.signature)
+                assertEquals(SignerNative.SIGNER_ERROR_CODE_GENERIC, refused.code)
+            }
+        }
+    }
+
     /** Rust's signing calls: a private key signs only for the key [privateKeys] holds it for. */
     private class FakeSignerNative : KeystoreSignerNative {
         val privateKeys = HashMap<Pair<Int, String>, ByteArray>()
@@ -241,6 +291,17 @@ class KeystoreSignerAdditionalSigningKeysTest {
                 throw DashSDKException(DashSDKException.CODE_NOT_FOUND, "not this key's private key")
             }
             return data + byteArrayOf(keyType.toByte())
+        }
+
+        /** The array the last raw signature was made with (the signer's own buffer). */
+        var lastRawPrivateKey: ByteArray? = null
+
+        override fun signWithRawPrivateKey(privateKey: ByteArray, network: Int, data: ByteArray): ByteArray? {
+            lastRawPrivateKey = privateKey
+            if (privateKey.size != 32) {
+                throw DashSDKException(1, "Private key must be 32 bytes")
+            }
+            return data + privateKey.copyOf(1)
         }
     }
 
@@ -273,6 +334,9 @@ class KeystoreSignerAdditionalSigningKeysTest {
     private companion object {
         const val ECDSA_SECP256K1 = 0
         const val BLS12_381 = 1
+
+        /** The signer vtable's platform-address tag. */
+        const val PLATFORM_ADDRESS = 0xFF
 
         /** The key types Rust signs from a stored private key. */
         val SIGNING_TYPES = setOf(0, 2, 5, 8, 9, 12)
