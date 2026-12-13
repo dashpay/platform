@@ -99,7 +99,7 @@ class ShieldedTokenPurchaseActivityPersistenceTest {
     }
 
     @Test
-    fun shouldRetireOnlyTheSupersededScanRowInACommittedRound() = runTest {
+    fun shouldRetireOnlyTheNamedRowInACommittedRound() = runTest {
         val handler = handler()
         val dao = db.shieldedDao()
         val otherWallet = ByteArray(32) { 2 }
@@ -112,7 +112,6 @@ class ShieldedTokenPurchaseActivityPersistenceTest {
 
         for (commit in listOf(false, true)) {
             assertEquals(0, handler.onChangesetBegin(walletId))
-            assertEquals(0, handler.onRemoveShieldedActivity(walletId, 0, entryId))
             assertEquals(0, handler.onRemoveShieldedActivity(walletId, 1, entryId))
             val inserted = handler.onPersistShieldedActivity(
                 walletId = walletId, noteWalletId = walletId, accountIndex = 1, entryId = receiptId,

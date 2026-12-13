@@ -11,8 +11,7 @@ final class ShieldedActivityPersistenceTests: XCTestCase {
     private let corrected = [UInt8](repeating: 0xB2, count: 32)
 
     private func upsert(
-        _ callbacks: PersistenceCallbacks, wallet: [UInt8], account: UInt32, entry: [UInt8],
-        createdAtMs: UInt64 = 0
+        _ callbacks: PersistenceCallbacks, wallet: [UInt8], account: UInt32, entry: [UInt8]
     ) throws -> Int32 {
         let persist = try XCTUnwrap(callbacks.on_persist_shielded_activity_fn)
         var row = ShieldedActivityFFI()
@@ -21,7 +20,6 @@ final class ShieldedActivityPersistenceTests: XCTestCase {
         row.account_index = account
         row.status = 1
         row.kind_tag = entry == aggregate ? 3 : 2
-        row.created_at_ms = createdAtMs
         return persist(callbacks.context, wallet, &row, 1)
     }
 
@@ -59,24 +57,6 @@ final class ShieldedActivityPersistenceTests: XCTestCase {
             let targeted = row.walletId == Data(wallet) && row.accountIndex == 7
             XCTAssertEqual(row.entryId, Data(targeted ? corrected : aggregate))
         }
-    }
-
-    func testShouldKeepALiveUpgradeAcrossStaleScanCallbacks() throws {
-        let container = try DashModelContainer.createInMemory()
-        let handler = PlatformWalletPersistenceHandler(modelContainer: container, network: .testnet)
-        let callbacks = handler.makeCallbacks()
-        defer { callbacks.release_fn?(callbacks.context) }
-        let remove = try XCTUnwrap(handler.makePersistenceCallbacksExtension().on_remove_shielded_activity_fn)
-        handler.beginChangeset(walletId: Data(wallet))
-        XCTAssertEqual(try upsert(callbacks, wallet: wallet, account: 7, entry: aggregate), 0)
-        XCTAssertTrue(handler.endChangeset(walletId: Data(wallet), success: true))
-
-        handler.beginChangeset(walletId: Data(wallet))
-        XCTAssertEqual(try upsert(callbacks, wallet: wallet, account: 7, entry: aggregate, createdAtMs: 123), 0)
-        XCTAssertEqual(try upsert(callbacks, wallet: wallet, account: 7, entry: aggregate), 0)
-        XCTAssertEqual(remove(callbacks.context, wallet, 7, aggregate), 0)
-        XCTAssertTrue(handler.endChangeset(walletId: Data(wallet), success: true))
-        XCTAssertEqual(try stored(container).map(\.createdAtMs), [123])
     }
 
     func testShouldRollBackBothChangesWhenEitherLookupFails() throws {

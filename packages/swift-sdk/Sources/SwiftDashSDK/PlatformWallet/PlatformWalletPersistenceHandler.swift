@@ -6565,7 +6565,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             }
             guard let row = try fetchShieldedActivity(
                 walletId: walletId, accountIndex: accountIndex, entryId: entryId
-            ), row.createdAtMs == 0, !row.hasBlockHeight, row.status == 1 else { return }
+            ) else { return }
             backgroundContext.delete(row)
         }
     }
@@ -6581,7 +6581,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 if let existing = try fetchShieldedActivity(
                     walletId: snap.walletId, accountIndex: snap.accountIndex, entryId: snap.entryId
                 ) {
-                    if existing.createdAtMs != 0 && snap.createdAtMs == 0 { continue }
                     existing.kindTag = snap.kindTag
                     existing.direction = snap.direction
                     existing.status = snap.status

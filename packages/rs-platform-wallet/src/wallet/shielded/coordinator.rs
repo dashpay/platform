@@ -304,6 +304,11 @@ pub struct NetworkShieldedCoordinator {
     /// account set.
     hydrated: RwLock<std::collections::BTreeSet<WalletId>>,
 
+    /// Wallets whose last restore corrections the host refused. A re-bind
+    /// with this set restores again instead of taking the fast path, so
+    /// the corrections are rebuilt from the host's own rows.
+    undelivered_corrections: RwLock<std::collections::BTreeSet<WalletId>>,
+
     /// Counts completed [`clear`](Self::clear) calls, so a bind can tell
     /// that the host snapshot it loaded predates a wipe.
     ///
@@ -616,14 +621,56 @@ impl ShieldedInstall<'_> {
             .await
     }
 
-    pub async fn publish_corrections(self, corrections: ShieldedChangeSet) {
-        if corrections.is_empty() {
-            return;
-        }
+    /// Whether the host refused this wallet's last restore corrections.
+    pub async fn corrections_undelivered(&self) -> bool {
+        self.coordinator
+            .undelivered_corrections
+            .read()
+            .await
+            .contains(&self.wallet_id)
+    }
+
+    /// Queue restore corrections after releasing the install lock. Live
+    /// writes save to the store before they reach the host, so holding the
+    /// store's read lock from this check through delivery drops any
+    /// correction a live write overtook. A host that refuses the round is
+    /// recorded, so the next bind rebuilds the corrections from the host's
+    /// own rows.
+    pub async fn publish_corrections(self, mut corrections: ShieldedChangeSet) {
         let coordinator = self.coordinator;
+        let wallet_id = self.wallet_id;
         let epoch = coordinator.store_epoch.watch();
         drop(self);
-        coordinator.queue_pass_changeset(&epoch, corrections).await;
+        let delivered = {
+            let _fan_out = coordinator.fan_out.lock().await;
+            let persisters = coordinator.persisters.read().await;
+            let store = coordinator.store.read().await;
+            let current =
+                |id: SubwalletId, entry_id: &[u8; 32]| store.get_activity_by_entry_id(id, entry_id);
+            corrections.retain_subwallets(|id| epoch.state_kept(id));
+            for (id, removed) in &mut corrections.removed_activity_ids {
+                removed.retain(|entry_id| matches!(current(*id, entry_id), Ok(None)));
+            }
+            corrections
+                .removed_activity_ids
+                .retain(|_, removed| !removed.is_empty());
+            for (id, rows) in &mut corrections.activity_entries {
+                rows.retain(
+                    |row| matches!(current(*id, &row.id), Ok(Some(stored)) if stored == *row),
+                );
+            }
+            corrections
+                .activity_entries
+                .retain(|_, rows| !rows.is_empty());
+            Merge::is_empty(&corrections)
+                || NetworkShieldedCoordinator::deliver(&persisters, corrections)
+        };
+        let mut undelivered = coordinator.undelivered_corrections.write().await;
+        if delivered {
+            undelivered.remove(&wallet_id);
+        } else {
+            undelivered.insert(wallet_id);
+        }
     }
 
     /// See [`is_hydrated`](NetworkShieldedCoordinator::is_hydrated).
@@ -672,6 +719,7 @@ impl NetworkShieldedCoordinator {
             operation_admission: RwLock::new(()),
             clear_admission_held: AtomicBool::new(false),
             hydrated: RwLock::new(std::collections::BTreeSet::new()),
+            undelivered_corrections: RwLock::new(std::collections::BTreeSet::new()),
             clear_generation: std::sync::atomic::AtomicU64::new(0),
             balance_change,
             store_epoch: StoreEpoch::default(),
@@ -1407,6 +1455,10 @@ impl NetworkShieldedCoordinator {
         };
         self.persisters.write().await.remove(&wallet_id);
         self.hydrated.write().await.remove(&wallet_id);
+        self.undelivered_corrections
+            .write()
+            .await
+            .remove(&wallet_id);
         self.signal_balance_change();
         let mut store = self.store.write().await;
         self.store_epoch.bump_wallet(&mut store, wallet_id);
@@ -2597,14 +2649,19 @@ impl NetworkShieldedCoordinator {
     }
 
     /// Split `changeset` per wallet and queue each slice on that wallet's
-    /// persister.
-    fn deliver(persisters: &BTreeMap<WalletId, WalletPersister>, changeset: ShieldedChangeSet) {
+    /// persister. Returns whether every slice was queued.
+    fn deliver(
+        persisters: &BTreeMap<WalletId, WalletPersister>,
+        changeset: ShieldedChangeSet,
+    ) -> bool {
+        let mut delivered = true;
         for (wallet_id, cs) in changeset.split_by_wallet_id() {
             let Some(persister) = persisters.get(&wallet_id) else {
                 tracing::warn!(
                     wallet_id = %hex::encode(wallet_id),
                     "Shielded sync changeset dropped: no persister registered (host inconsistency)"
                 );
+                delivered = false;
                 continue;
             };
             let full = PlatformWalletChangeSet {
@@ -2612,6 +2669,7 @@ impl NetworkShieldedCoordinator {
                 ..Default::default()
             };
             if let Err(e) = persister.store(full) {
+                delivered = false;
                 tracing::warn!(
                     wallet_id = %hex::encode(wallet_id),
                     error = %e,
@@ -2619,6 +2677,7 @@ impl NetworkShieldedCoordinator {
                 );
             }
         }
+        delivered
     }
 
     /// The empty summary of a pass whose scan was cut short, for `reason`
@@ -6346,6 +6405,156 @@ mod tests {
                     .retain(|row| row.id != aggregate.id);
             }
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn should_rebuild_restore_corrections_on_the_next_bind_after_the_host_refuses_them() {
+        #[derive(Default)]
+        struct RefusesFirst(
+            std::sync::atomic::AtomicBool,
+            std::sync::Mutex<Vec<ShieldedChangeSet>>,
+        );
+        impl PlatformWalletPersistence for RefusesFirst {
+            fn store(
+                &self,
+                _wallet_id: WalletId,
+                changeset: PlatformWalletChangeSet,
+            ) -> Result<(), PersistenceError> {
+                if !self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    return Err(PersistenceError::backend("rolled back"));
+                }
+                self.1
+                    .lock()
+                    .unwrap()
+                    .push(changeset.shielded.unwrap_or_default());
+                Ok(())
+            }
+            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+                Ok(())
+            }
+            fn load(&self) -> Result<ClientStartState, PersistenceError> {
+                Ok(Default::default())
+            }
+        }
+
+        let dir = temp_dir("refused_corrections");
+        let (id, snapshot, aggregate) = legacy_aggregate_snapshot();
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        let host = Arc::new(RefusesFirst::default());
+        coordinator.persisters.write().await.insert(
+            id.wallet_id,
+            WalletPersister::new(id.wallet_id, host.clone()),
+        );
+
+        for bind in 0..2 {
+            let install = coordinator.begin_install(id.wallet_id).await;
+            let corrections = install.restore(&snapshot).await.unwrap();
+            assert_eq!(
+                corrections.removed_activity_ids[&id],
+                BTreeSet::from([aggregate.id])
+            );
+            assert_eq!(corrections.activity_entries[&id].len(), 2);
+            install.mark_hydrated(true).await;
+            install.publish_corrections(corrections).await;
+            let install = coordinator.begin_install(id.wallet_id).await;
+            assert!(install.is_hydrated().await);
+            assert_eq!(install.corrections_undelivered().await, bind == 0);
+        }
+        let delivered = host.1.lock().unwrap();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(
+            delivered[0].removed_activity_ids[&id],
+            BTreeSet::from([aggregate.id])
+        );
+        assert_eq!(delivered[0].activity_entries[&id].len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A legacy scan row folding a receipt into a send, with the notes
+    /// that split it.
+    fn legacy_aggregate_snapshot() -> (SubwalletId, ShieldedSyncStartState, ShieldedActivityEntry) {
+        let id = SubwalletId::new([0x11; 32], 0);
+        let receipt = test_note([1; 32], 0, false);
+        let send = ShieldedOutgoingNote {
+            cmx: [2; 32],
+            recipient: vec![3; 43],
+            value: 500,
+            memo: vec![0; 36],
+            block_height: receipt.block_height,
+        };
+        let cmxs = vec![receipt.cmx, send.cmx];
+        let aggregate = ShieldedActivityEntry {
+            id: compute_activity_id(&cmxs),
+            kind: ShieldedActivityKind::Sent,
+            direction: ShieldedDirection::Out,
+            amount: send.value,
+            fee: None,
+            counterparty: Some(send.recipient.clone()),
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: 0,
+            min_note_position: Some(0),
+            note_cmxs: cmxs,
+            spent_nullifiers: vec![],
+        };
+        let mut snapshot = ShieldedSyncStartState::default();
+        snapshot.per_subwallet.insert(
+            id,
+            ShieldedSubwalletStartState {
+                notes: vec![receipt],
+                outgoing_notes: vec![send],
+                activity: vec![aggregate.clone()],
+                ..Default::default()
+            },
+        );
+        (id, snapshot, aggregate)
+    }
+
+    #[tokio::test]
+    async fn should_not_publish_restore_corrections_a_live_write_overtook() {
+        let dir = temp_dir("overtaken_corrections");
+        let (id, snapshot, aggregate) = legacy_aggregate_snapshot();
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        let host = Arc::new(RecordingPersistence::default());
+        coordinator.persisters.write().await.insert(
+            id.wallet_id,
+            WalletPersister::new(id.wallet_id, host.clone()),
+        );
+
+        let install = coordinator.begin_install(id.wallet_id).await;
+        let corrections = install.restore(&snapshot).await.unwrap();
+        let replacements = &corrections.activity_entries[&id];
+        assert_eq!(replacements.len(), 2);
+        let sent = replacements
+            .iter()
+            .find(|row| row.kind == ShieldedActivityKind::Sent)
+            .unwrap();
+        let received = replacements
+            .iter()
+            .find(|row| row.kind == ShieldedActivityKind::Received)
+            .unwrap()
+            .clone();
+        {
+            let mut store = coordinator.store().write().await;
+            for live in [&aggregate, sent] {
+                let live = ShieldedActivityEntry {
+                    created_at_ms: 123,
+                    fee: Some(42),
+                    ..live.clone()
+                };
+                store.save_activity(id, &live).unwrap();
+            }
+        }
+        install.mark_hydrated(true).await;
+        install.publish_corrections(corrections).await;
+
+        assert!(coordinator.is_hydrated(id.wallet_id).await);
+        let delivered = host.0.lock().unwrap();
+        assert_eq!(delivered.len(), 1);
+        assert!(delivered[0].removed_activity_ids.is_empty());
+        assert_eq!(delivered[0].activity_entries[&id], [received]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

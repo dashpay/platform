@@ -4520,8 +4520,7 @@ class PlatformWalletPersistenceHandler(
         checkNotNull(openRound(walletId))
         stage(walletId) { db ->
             val dao = db.shieldedDao()
-            val row = dao.getActivity(walletId, accountIndex, entryId) ?: return@stage
-            if (row.createdAtMs == 0L && !row.hasBlockHeight && row.status == 1) dao.deleteActivity(row)
+            dao.getActivity(walletId, accountIndex, entryId)?.let { dao.deleteActivity(it) }
         }
         0
     }
@@ -4548,12 +4547,7 @@ class PlatformWalletPersistenceHandler(
         spentNullifiers: ByteArray,
     ): Int = guarded {
         stage(walletId) { db ->
-            val dao = db.shieldedDao()
-            if (createdAtMs == 0L) {
-                val existing = dao.getActivity(noteWalletId, accountIndex, entryId)
-                if (existing != null && existing.createdAtMs != 0L) return@stage
-            }
-            dao.upsertActivity(
+            db.shieldedDao().upsertActivity(
                 ShieldedActivityEntity(
                     walletId = noteWalletId,
                     accountIndex = accountIndex,

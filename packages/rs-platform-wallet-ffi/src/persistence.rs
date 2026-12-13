@@ -594,9 +594,10 @@ pub type LoadWalletP2pqkhAddressesFn = unsafe extern "C" fn(
 pub type FreeWalletP2pqkhAddressesFn =
     unsafe extern "C" fn(context: *mut c_void, entries: *const P2pqkhAddressEntryFFI, count: usize);
 
-/// Retire a superseded scan row by wallet and entry id (32 bytes each)
-/// and account. A missing row or a live recording is a no-op. Nonzero
-/// rolls back the round, including the replacement activity upserts.
+/// Delete the activity row stored under wallet and entry id (32 bytes
+/// each) and account. The wallet decides which rows to retire; a missing
+/// row is a no-op. Nonzero rolls back the round, including the
+/// replacement activity upserts.
 pub type RemoveShieldedActivityFn = unsafe extern "C" fn(
     context: *mut c_void,
     wallet_id: *const u8,

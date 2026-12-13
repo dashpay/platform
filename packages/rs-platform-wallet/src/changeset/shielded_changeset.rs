@@ -69,7 +69,7 @@ pub struct ShieldedChangeSet {
     /// legitimately changes).
     pub viewing_keys: BTreeMap<SubwalletId, Vec<u8>>,
     /// Superseded scan rows to retire atomically with their replacements
-    /// in `activity_entries`. Never delete a live recording of the same id.
+    /// in `activity_entries`. Hosts delete these rows as given.
     #[cfg_attr(feature = "serde", serde(default))]
     pub removed_activity_ids: BTreeMap<SubwalletId, BTreeSet<[u8; 32]>>,
 }
