@@ -12,7 +12,8 @@ use crate::identity::KeyType;
 use crate::serialization::Signable;
 use crate::state_transition::identity_create_transition::IdentityCreateTransition;
 use crate::state_transition::{
-    decode_state_transition_content_prefix_untrusted_in_version, validate_state_transition_size,
+    decode_state_transition_content_prefix_untrusted_in_version,
+    decode_state_transition_content_untrusted_in_version, validate_state_transition_size,
     StateTransition, StateTransitionSignable,
 };
 use crate::util::hash::hash_single;
@@ -38,9 +39,19 @@ fn check_sizes(
     Ok(())
 }
 
-fn body(transition: &StateTransition, slots: &[SlotDeclaration]) -> Result<Vec<u8>, ProtocolError> {
+fn body(
+    transition: &StateTransition,
+    slots: &[SlotDeclaration],
+    platform_version: &PlatformVersion,
+) -> Result<Vec<u8>, ProtocolError> {
+    let content = transition.signable_bytes()?;
+    // The in-memory model can contain values deeper than this protocol can decode.
+    decode_state_transition_content_untrusted_in_version::<StateTransitionSignable>(
+        &content,
+        platform_version,
+    )?;
     let mut body = vec![SPLIT_FORM_VERSION];
-    body.extend(transition.signable_bytes()?);
+    body.extend(content);
     put_varint(&mut body, slots.len() as u64)?;
     for slot in slots {
         slot.encode(&mut body)?;
@@ -54,13 +65,14 @@ fn signed_part(body: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// Bytes to sign, also available before signatures have been produced.
+/// Bytes to sign, also available before signatures have been produced. An identity signer
+/// must set the signing key ID on the transition first: its declaration is part of these bytes.
 pub fn split_signed_part(
     transition: &StateTransition,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<u8>, ProtocolError> {
     let slots = declarations(transition, platform_version)?;
-    let body = body(transition, &slots)?;
+    let body = body(transition, &slots, platform_version)?;
     let transaction_len = ENVELOPE_LEN
         .checked_add(body.len())
         .ok_or_else(|| invalid("transaction size overflow"))?;
@@ -88,7 +100,7 @@ impl RawStateTransition {
         }
         let mut transaction = vec![ENVELOPE_MARKER, ENVELOPE_VERSION];
         transaction.extend(hash_single(&witness));
-        transaction.extend(body(transition, &slots)?);
+        transaction.extend(body(transition, &slots, platform_version)?);
         check_sizes(transaction.len(), witness.len(), platform_version)?;
         Ok(Self {
             transaction,
@@ -96,7 +108,10 @@ impl RawStateTransition {
         })
     }
 
-    /// Decode a complete pair or a pruned transaction. Only an absent sidecar denotes pruning.
+    /// Decode a pair or a pruned transaction. Only an absent sidecar denotes pruning.
+    /// With `signing_key_type: None`, an identity witness entry may have any supported
+    /// identity entry length. Pass the resolved key type to check its exact length before
+    /// treating the pair as complete. Signature verification is a separate step.
     pub fn decode(
         &self,
         signing_key_type: Option<KeyType>,

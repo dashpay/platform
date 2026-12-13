@@ -105,15 +105,11 @@ impl PlatformVersion {
                 if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
                     let test_version = version - (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES);
 
-                    // Init default set of test versions
-                    let versions = PLATFORM_TEST_VERSIONS
-                        .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
-
-                    return versions.get(test_version as usize - 2).ok_or(
+                    return Self::get_optional(version).ok_or_else(|| {
                         PlatformVersionError::UnknownVersionError(format!(
                             "no test platform version {test_version}"
-                        )),
-                    );
+                        ))
+                    });
                 }
             }
             PLATFORM_VERSIONS.get(version as usize - 1).ok_or_else(|| {
@@ -131,13 +127,10 @@ impl PlatformVersion {
             #[cfg(feature = "mock-versions")]
             {
                 if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
-                    let test_version = version - (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES);
-
-                    // Init default set of test versions
-                    let versions = PLATFORM_TEST_VERSIONS
-                        .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
-
-                    return versions.get(test_version as usize - 2);
+                    return PLATFORM_TEST_VERSIONS
+                        .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS))
+                        .iter()
+                        .find(|mock| mock.protocol_version == version);
                 }
             }
             PLATFORM_VERSIONS.get(version as usize - 1)
@@ -149,36 +142,9 @@ impl PlatformVersion {
     pub fn get_version_or_latest<'a>(
         version: Option<ProtocolVersion>,
     ) -> Result<&'a Self, PlatformVersionError> {
-        if let Some(version) = version {
-            if version > 0 {
-                #[cfg(feature = "mock-versions")]
-                {
-                    if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
-                        let test_version = version - (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES);
-
-                        // Init default set of test versions
-                        let versions = PLATFORM_TEST_VERSIONS
-                            .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
-
-                        return versions.get(test_version as usize - 2).ok_or(
-                            PlatformVersionError::UnknownVersionError(format!(
-                                "no test platform version {test_version}"
-                            )),
-                        );
-                    }
-                }
-                PLATFORM_VERSIONS.get(version as usize - 1).ok_or(
-                    PlatformVersionError::UnknownVersionError(format!(
-                        "no platform version {version}"
-                    )),
-                )
-            } else {
-                Err(PlatformVersionError::UnknownVersionError(format!(
-                    "no platform version {version}"
-                )))
-            }
-        } else {
-            Ok(Self::latest())
+        match version {
+            Some(version) => Self::get(version),
+            None => Ok(Self::latest()),
         }
     }
 

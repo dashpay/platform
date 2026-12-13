@@ -1,6 +1,9 @@
 use super::*;
 use crate::identity::KeyType;
 use crate::serialization::{PlatformSerializable, Signable};
+use crate::state_transition::batch_transition::batched_transition::document_create_transition::{
+    json_convertible_tests as create_fixtures, DocumentCreateTransition,
+};
 use crate::state_transition::batch_transition::batched_transition::document_delete_transition::{
     json_convertible_tests as delete_fixtures, DocumentDeleteTransition,
 };
@@ -10,7 +13,7 @@ use crate::state_transition::batch_transition::batched_transition::BatchedTransi
 use crate::state_transition::batch_transition::document_base_transition::{
     v1::DocumentBaseTransitionV1, DocumentBaseTransition,
 };
-use crate::state_transition::batch_transition::BatchTransition;
+use crate::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
 use crate::state_transition::identity_create_transition::IdentityCreateTransition;
 use crate::state_transition::identity_credit_transfer_transition::json_convertible_tests as transfers;
 use crate::state_transition::identity_update_transition::IdentityUpdateTransition;
@@ -25,14 +28,23 @@ use crate::tokens::token_payment_info::{
 };
 use crate::util::hash::hash_single;
 use crate::util::witness_signature::identity_entry_len;
-use platform_version::version::{mocks::v8_test::TEST_PLATFORM_V8, PLATFORM_VERSIONS};
+use platform_value::Value;
+use platform_version::version::{
+    mocks::v8_test::{TEST_PLATFORM_V8, TEST_PROTOCOL_VERSION_8},
+    PlatformVersion, PLATFORM_VERSIONS,
+};
 
 fn transfer() -> StateTransition {
     transfers::fixture().into()
 }
 
 fn split(st: &StateTransition) -> RawStateTransition {
-    RawStateTransition::split(st, None, &TEST_PLATFORM_V8).unwrap()
+    RawStateTransition::split(
+        st,
+        None,
+        PlatformVersion::get(TEST_PROTOCOL_VERSION_8).unwrap(),
+    )
+    .unwrap()
 }
 
 fn decoded(raw: &RawStateTransition) -> SplitStateTransitionV0 {
@@ -486,4 +498,39 @@ fn should_refuse_a_short_asset_lock_signature_or_a_missing_proof() {
     assert_refused(&st, declarations, Some(witness[..66].to_vec()));
     let swapped = [&witness[..66], &witness[132..], &witness[66..132]].concat();
     assert_refused(&st, declarations, Some(swapped));
+}
+
+#[test]
+fn should_apply_the_decode_depth_bound_before_signing_or_splitting() {
+    let mut version = TEST_PLATFORM_V8;
+    version.system_limits.max_document_value_depth = Some(4);
+    let mut permissive = version.clone();
+    permissive.system_limits.max_document_value_depth = Some(5);
+
+    for depth in [4, 5] {
+        let nested = (0..depth).fold(Value::Null, |value, _| Value::Array(vec![value]));
+        let DocumentCreateTransition::V0(mut create) = create_fixtures::fixture();
+        create.data.insert("nested".into(), nested);
+        let st = StateTransition::Batch(BatchTransition::V0(BatchTransitionV0 {
+            transitions: vec![DocumentTransition::Create(DocumentCreateTransition::V0(
+                create,
+            ))],
+            signature: vec![0xab; 65].into(),
+            ..Default::default()
+        }));
+        let raw = RawStateTransition::split(&st, None, &permissive).unwrap();
+        let decoded = raw.decode(None, &version);
+        let signed_part = split_signed_part(&st, &version);
+        let split = RawStateTransition::split(&st, None, &version);
+        if depth == 4 {
+            assert!(decoded.is_ok());
+            assert!(signed_part.is_ok());
+            assert_eq!(split.unwrap(), raw);
+        } else {
+            let error = decoded.unwrap_err().to_string();
+            assert!(error.contains("value nesting depth 5 exceeds maximum 4"));
+            assert_eq!(signed_part.unwrap_err().to_string(), error);
+            assert_eq!(split.unwrap_err().to_string(), error);
+        }
+    }
 }
