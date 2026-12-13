@@ -67,12 +67,15 @@ mod emergency_switches;
 mod platform_addresses;
 pub mod proof_result;
 mod serialization;
+mod signable_content;
 pub mod state_transitions;
 mod traits;
 #[cfg(feature = "state-transition-validation")]
 mod verify_identity_signed_signature;
 
 // pub mod state_transition_fee;
+
+pub use signable_content::decode_state_transition_content_untrusted_in_version;
 
 use crate::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
 #[cfg(feature = "state-transition-validation")]

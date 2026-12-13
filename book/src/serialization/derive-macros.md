@@ -336,6 +336,29 @@ impl Signable for StateTransition {
 }
 ```
 
+### Decoding signable bytes
+
+The derive also reads a signable struct or enum back. Each generated `...Signable` type
+implements `bincode::DecodeUntrusted` (struct fields in the order they are encoded, each
+decoded owned into its `Cow`; an enum's variant index as the varint its derived `Encode`
+writes, which for any index below 2^16 is the same bytes as the `u16` that `signable_bytes`
+writes) and the marker trait `SignableContent`. `SignableContent` decodes bytes from outside
+the node with the untrusted decoder, refuses bytes left over, and refuses the bytes unless
+the decoded value encodes back to them byte for byte: the platform bincode configuration also
+reads an integer, a length or a variant index from a longer varint than the one it writes.
+
+```rust
+let content: StateTransitionSignable<'static> =
+    decode_state_transition_content_untrusted_in_version(&bytes, platform_version)?;
+assert_eq!(content.signable_content_bytes()?, bytes);
+```
+
+`decode_state_transition_content_untrusted_in_version` adds the bounds of the protocol
+version: bytes longer than `max_state_transition_size` are refused before decoding, and
+values nested in the content are held to `max_document_value_depth`. It takes any
+`SignableContent`, so a type that leaves out other fields than `exclude_from_sig_hash` marks
+decodes through it the same way.
+
 ### `PlatformSignable` attributes
 
 - `exclude_from_sig_hash` -- marks a field to be excluded from the signable struct
