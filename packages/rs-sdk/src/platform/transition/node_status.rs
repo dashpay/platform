@@ -114,7 +114,10 @@ impl Sdk {
         node_view_from_response(response)
     }
 
-    /// [`Sdk::recent_state_transition_status`] for `transition`, by its hash.
+    /// [`Sdk::recent_state_transition_status`] for the hash of a legacy-form transition.
+    ///
+    /// If you retained the id of a submission, pass it to
+    /// [`Sdk::recent_state_transition_status`] directly.
     pub async fn recent_state_transition_status_of(
         &self,
         transition: &StateTransition,
