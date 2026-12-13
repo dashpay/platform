@@ -2440,12 +2440,15 @@ fn apply_changeset_to_tx(
     } else {
         BTreeSet::new()
     };
-    if let Some(core) = cs.core.as_ref() {
-        schema::core_state::apply(tx, wallet_id, core)?;
+    let core_mutated_pool = if let Some(core) = cs.core.as_ref() {
+        let mutated_pool = schema::core_state::apply_reporting_pool_changes(tx, wallet_id, core)?;
         for record in &core.records {
             accepted_lock_txids.remove(&record.txid);
         }
-    }
+        mutated_pool
+    } else {
+        false
+    };
     let repaired_core_history =
         schema::core_history::repair_txids(tx, wallet_id, &accepted_lock_txids)?;
     #[cfg(feature = "shielded")]
@@ -2494,10 +2497,18 @@ fn apply_changeset_to_tx(
     // Bump each touched domain's version inside this same tx so a domain's
     // cache-invalidation marker commits atomically with its data.
     schema::versions::bump_touched_domains(tx, wallet_id, cs)?;
-    if repaired_core_history
-        && !schema::versions::touched_domains(cs).contains(&schema::versions::Domain::Core)
-    {
-        schema::versions::bump_domain(tx, wallet_id, schema::versions::Domain::Core)?;
+    if repaired_core_history || core_mutated_pool {
+        let touched = schema::versions::touched_domains(cs);
+        if repaired_core_history && !touched.contains(&schema::versions::Domain::Core) {
+            schema::versions::bump_domain(tx, wallet_id, schema::versions::Domain::Core)?;
+        }
+        if core_mutated_pool && !touched.contains(&schema::versions::Domain::CoreAddressPool) {
+            schema::versions::bump_domain(
+                tx,
+                wallet_id,
+                schema::versions::Domain::CoreAddressPool,
+            )?;
+        }
     }
     Ok(())
 }
