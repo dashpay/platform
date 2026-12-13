@@ -868,9 +868,23 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       of fields and a restore are decided by moderation's own authority, so no such rule is
 ///       judged on them. A `retractedWhen` condition, an indexOnly type's rules and a read
 ///       through `$old.` do not read it.
+///     - `authorize_document_action` `Some(0)` (`CONTRACT_VERSIONS_V8`) is the decision whether
+///       a document type's permissions permit one document action by one identity, and its
+///       read-free part.
+///     - `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6` (`DRIVE_VERSION_V11`): the replace and the
+///       price update conversions write in the name of the stored document's owner, its
+///       storage flags naming whoever holds its storage, and bump the signer's nonce. A write
+///       by the owner is written as before.
+///     - `verify_state_transition_was_executed_with_proof` 2 (`DRIVE_VERIFY_METHOD_VERSIONS_V5`)
+///       checks a replace on a document type with permissions against the owner and the price
+///       of the proved document, refuses a document older than the revision a transfer, a price
+///       update or a purchase gave it, or still listed at it after a transfer or a purchase, and
+///       reports every write there but a create as the affected state: the proof does not say
+///       which identity signed it. Generations 0 and 1 apply the same rules to a proof whose
+///       producer writes in the owner's name.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name (note 28)
     drive_abci: DriveAbciVersion {
         methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing (note 28)
@@ -878,7 +892,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, and parse_property_constraints Some(2) reads the actor in a rule (note 28)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28)
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28)

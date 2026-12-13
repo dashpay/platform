@@ -1,5 +1,6 @@
 use crate::error::Error;
 use crate::state_transition_action::action_convert_to_operations::batch::DriveHighLevelBatchOperationConverter;
+use crate::state_transition_action::action_convert_to_operations::in_the_owners_name::written_in_the_owners_name;
 use crate::util::batch::DriveOperation::{DocumentOperation, IdentityOperation};
 use crate::util::batch::{DocumentOperationType, DriveOperation, IdentityOperationType};
 use crate::util::object_size_info::DocumentInfo::DocumentOwnedInfo;
@@ -141,11 +142,79 @@ impl DriveHighLevelBatchOperationConverter for DocumentUpdatePriceTransitionActi
 
                 Ok(ops)
             }
+            2 => {
+                // Protocol version 16: generation 1 written in the document owner's name, which
+                // document permissions let another identity reprice. The owner keys the
+                // document's `$ownerId` index paths, its storage stays with whoever holds it,
+                // and the signer, `owner_id`, pays: its nonce is bumped, any token cost is its
+                // own, and it owns and pays for a pricing history record. A price update by the
+                // owner writes what generation 1 writes.
+                let data_contract_id = self.base().data_contract_id();
+                let document_type_name = self.base().document_type_name().clone();
+                let identity_contract_nonce = self.base().identity_contract_nonce();
+                let fetch_info = self.base().data_contract_fetch_info();
+                let storage_holder_id = self.storage_holder_id();
+                let document_update_price_token_cost_operations =
+                    self.base().token_cost_operations(owner_id);
+
+                let document = self.document_owned();
+
+                let document_history_operation = if fetch_info
+                    .contract
+                    .document_type_for_name(document_type_name.as_str())
+                    .map(|document_type| document_type.documents_keep_pricing_history())
+                    .unwrap_or(false)
+                {
+                    // The transformer stamped the new asking price onto the
+                    // document's $price field; a price update without a price
+                    // must never be recorded as a free listing
+                    let price: Credits = document
+                        .properties()
+                        .get_integer(PRICE)
+                        .map_err(Error::Value)?;
+
+                    Some(DocumentOperation(DocumentOperationType::DocumentHistory {
+                        source_data_contract_id: data_contract_id,
+                        source_document_type_name: document_type_name.clone(),
+                        source_document_id: document.id(),
+                        owner_id,
+                        nonce: identity_contract_nonce,
+                        event: DocumentEvent::PriceUpdate { price },
+                    }))
+                } else {
+                    None
+                };
+
+                let mut ops = vec![
+                    IdentityOperation(IdentityOperationType::UpdateIdentityContractNonce {
+                        identity_id: owner_id.into_buffer(),
+                        contract_id: data_contract_id.into_buffer(),
+                        nonce: identity_contract_nonce,
+                    }),
+                    DocumentOperation(DocumentOperationType::UpdateDocument {
+                        owned_document_info: written_in_the_owners_name(
+                            document,
+                            storage_holder_id,
+                            epoch,
+                        ),
+                        contract_info: DataContractInfo::DataContractFetchInfo(fetch_info),
+                        document_type_info: DocumentTypeInfo::DocumentTypeName(document_type_name),
+                    }),
+                ];
+
+                if let Some(document_history_operation) = document_history_operation {
+                    ops.push(document_history_operation);
+                }
+
+                ops.extend(document_update_price_token_cost_operations);
+
+                Ok(ops)
+            }
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method:
                     "DocumentUpdatePriceTransitionAction::into_high_level_document_drive_operations"
                         .to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }

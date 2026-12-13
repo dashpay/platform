@@ -199,6 +199,31 @@ impl DocumentReplaceTransitionActionAccessorsV0 for DocumentReplaceTransitionAct
             }
         }
     }
+
+    fn stored_owner_id(&self) -> Option<Identifier> {
+        match self {
+            DocumentReplaceTransitionAction::V0(v0) => v0.stored_owner_id,
+        }
+    }
+
+    fn storage_holder_id(&self) -> Option<Identifier> {
+        match self {
+            DocumentReplaceTransitionAction::V0(v0) => v0.storage_holder_id,
+        }
+    }
+
+    fn set_written_in_the_name_of(
+        &mut self,
+        stored_owner_id: Identifier,
+        storage_holder_id: Option<Identifier>,
+    ) {
+        match self {
+            DocumentReplaceTransitionAction::V0(v0) => {
+                v0.stored_owner_id = Some(stored_owner_id);
+                v0.storage_holder_id = storage_holder_id;
+            }
+        }
+    }
 }
 
 /// document from replace transition

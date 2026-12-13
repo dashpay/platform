@@ -29,8 +29,9 @@ pub enum DocumentEvent {
         /// The price paid in credits
         price: Credits,
     },
-    /// The document's asking price was updated by its owner.
-    /// The history document is owned by the seller.
+    /// The document's asking price was updated by the identity signing the update: its
+    /// owner, or an identity the document type's permissions let reprice it.
+    /// The history document is owned by that identity.
     PriceUpdate {
         /// The new asking price in credits
         price: Credits,

@@ -1,5 +1,6 @@
 use crate::error::Error;
 use crate::state_transition_action::action_convert_to_operations::batch::DriveHighLevelBatchOperationConverter;
+use crate::state_transition_action::action_convert_to_operations::in_the_owners_name::written_in_the_owners_name;
 use crate::util::batch::DriveOperation::{DocumentOperation, IdentityOperation};
 use crate::util::batch::{DocumentOperationType, DriveOperation, IdentityOperationType};
 use crate::util::object_size_info::DocumentInfo::DocumentOwnedInfo;
@@ -69,11 +70,54 @@ impl DriveHighLevelBatchOperationConverter for DocumentReplaceTransitionAction {
 
                 Ok(ops)
             }
+            1 => {
+                // Protocol version 16: written in the name of the stored document's owner,
+                // which document permissions let another identity replace. The owner keeps the
+                // document and keys its `$ownerId` index paths, its storage stays with whoever
+                // holds it, and the signer, `owner_id`, pays: its nonce is bumped and any token
+                // cost is its own. A replace by the owner carries no other owner and writes
+                // what generation 0 writes.
+                let data_contract_id = self.base().data_contract_id();
+                let document_type_name = self.base().document_type_name().clone();
+                let identity_contract_nonce = self.base().identity_contract_nonce();
+                let contract_fetch_info = self.base().data_contract_fetch_info();
+                let document_owner_id = self.stored_owner_id().unwrap_or(owner_id);
+                let storage_holder_id = self.storage_holder_id();
+
+                let document_replacement_token_cost_operations =
+                    self.base().token_cost_operations(owner_id);
+                let document = Document::try_from_owned_replace_transition_action(
+                    self,
+                    document_owner_id,
+                    platform_version,
+                )?;
+
+                let mut ops = vec![
+                    IdentityOperation(IdentityOperationType::UpdateIdentityContractNonce {
+                        identity_id: owner_id.into_buffer(),
+                        contract_id: data_contract_id.into_buffer(),
+                        nonce: identity_contract_nonce,
+                    }),
+                    DocumentOperation(DocumentOperationType::UpdateDocument {
+                        owned_document_info: written_in_the_owners_name(
+                            document,
+                            storage_holder_id,
+                            epoch,
+                        ),
+                        contract_info: DataContractInfo::DataContractFetchInfo(contract_fetch_info),
+                        document_type_info: DocumentTypeInfo::DocumentTypeName(document_type_name),
+                    }),
+                ];
+
+                ops.extend(document_replacement_token_cost_operations);
+
+                Ok(ops)
+            }
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method:
                     "DocumentReplaceTransitionAction::into_high_level_document_drive_operations"
                         .to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

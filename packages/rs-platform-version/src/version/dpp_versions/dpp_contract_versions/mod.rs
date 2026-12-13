@@ -202,6 +202,11 @@ pub struct DocumentTypeMethodVersions {
     /// keyword: the method returns an empty result there, so the shipped
     /// `DataContract::validate_document_properties` 0 that calls it is inert.
     pub validate_generated_from: OptionalFeatureVersion,
+    /// `DocumentPermissions::authorize` and `refusal_before_reads`: whether a document type's
+    /// `permissions` permit one document action by one identity. `None` on versions without
+    /// document permissions, where no document type holds any; 0 (protocol version 16) decides
+    /// in the order the method describes.
+    pub authorize_document_action: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]

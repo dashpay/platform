@@ -244,6 +244,10 @@ impl DocumentReplaceTransitionActionV0 {
                     moderated_at: original_moderated_at,
                     moderated_by: original_moderated_by,
                     property_constraint_reads: Default::default(),
+                    // Written in the signer's own name until document permissions name another
+                    // owner for it
+                    stored_owner_id: None,
+                    storage_holder_id: None,
                 }
                 .into(),
             ))

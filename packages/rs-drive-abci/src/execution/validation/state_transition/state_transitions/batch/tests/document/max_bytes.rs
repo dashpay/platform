@@ -398,6 +398,8 @@ mod max_bytes_tests {
                 moderated_at: None,
                 moderated_by: None,
                 property_constraint_reads: Default::default(),
+                stored_owner_id: None,
+                storage_holder_id: None,
             })
         };
         let platform_version_13 =
