@@ -566,11 +566,13 @@ impl PendingCorrection {
     }
 
     /// Whether the host's activity rows already reflect this correction.
+    /// A snapshot without activity rows shows nothing either way.
     fn applied(
         &self,
         activity: &[crate::wallet::shielded::activity::ShieldedActivityEntry],
     ) -> bool {
-        self.rows.iter().all(|row| activity.contains(row))
+        !activity.is_empty()
+            && self.rows.iter().all(|row| activity.contains(row))
             && !activity.iter().any(|row| self.removed.contains(&row.id))
     }
 }
@@ -6574,34 +6576,6 @@ mod tests {
 
     #[tokio::test]
     async fn should_rebuild_restore_corrections_on_the_next_bind_after_the_host_refuses_them() {
-        #[derive(Default)]
-        struct RefusesFirst(
-            std::sync::atomic::AtomicBool,
-            std::sync::Mutex<Vec<ShieldedChangeSet>>,
-        );
-        impl PlatformWalletPersistence for RefusesFirst {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                if !self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                    return Err(PersistenceError::backend("rolled back"));
-                }
-                self.1
-                    .lock()
-                    .unwrap()
-                    .push(changeset.shielded.unwrap_or_default());
-                Ok(())
-            }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(Default::default())
-            }
-        }
-
         let dir = temp_dir("refused_corrections");
         let (id, snapshot, aggregate) = legacy_aggregate_snapshot();
         let coordinator = coordinator_with_one_wallet(&dir).await;
@@ -6695,6 +6669,83 @@ mod tests {
         let install = coordinator.begin_install(id.wallet_id).await;
         assert!(install.restore_outstanding(&snapshot).await);
         drop(install);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Refuses the first changeset it is handed and records the rest.
+    #[derive(Default)]
+    struct RefusesFirst(
+        std::sync::atomic::AtomicBool,
+        std::sync::Mutex<Vec<ShieldedChangeSet>>,
+    );
+    impl PlatformWalletPersistence for RefusesFirst {
+        fn store(
+            &self,
+            _wallet_id: WalletId,
+            changeset: PlatformWalletChangeSet,
+        ) -> Result<(), PersistenceError> {
+            if !self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return Err(PersistenceError::backend("rolled back"));
+            }
+            self.1
+                .lock()
+                .unwrap()
+                .push(changeset.shielded.unwrap_or_default());
+            Ok(())
+        }
+        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+        fn load(&self) -> Result<ClientStartState, PersistenceError> {
+            Ok(Default::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn should_keep_a_refused_removal_only_correction_across_a_notes_only_restore() {
+        let dir = temp_dir("removal_only_correction");
+        let (id, mut snapshot, aggregate) = legacy_aggregate_snapshot();
+        let live = |cmx: [u8; 32]| ShieldedActivityEntry {
+            id: compute_activity_id(&[cmx]),
+            note_cmxs: vec![cmx],
+            created_at_ms: 123,
+            ..aggregate.clone()
+        };
+        let sub = snapshot.per_subwallet.get_mut(&id).unwrap();
+        sub.activity
+            .extend(aggregate.note_cmxs.iter().map(|cmx| live(*cmx)));
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        let host = Arc::new(RefusesFirst::default());
+        coordinator.persisters.write().await.insert(
+            id.wallet_id,
+            WalletPersister::new(id.wallet_id, host.clone()),
+        );
+        let mut notes_only = ShieldedSyncStartState::default();
+        let mut sub = snapshot.per_subwallet[&id].clone();
+        sub.activity.clear();
+        notes_only.per_subwallet.insert(id, sub);
+
+        let install = coordinator.begin_install(id.wallet_id).await;
+        let corrections = install.restore(&snapshot).await.unwrap();
+        assert_eq!(
+            corrections.removed_activity_ids[&id],
+            BTreeSet::from([aggregate.id])
+        );
+        assert!(corrections.activity_entries.is_empty());
+        install.publish_corrections(corrections).await;
+
+        let install = coordinator.begin_install(id.wallet_id).await;
+        let again = install.restore(&notes_only).await.unwrap();
+        assert_eq!(
+            again.removed_activity_ids[&id],
+            BTreeSet::from([aggregate.id])
+        );
+        assert!(install.restore_outstanding(&notes_only).await);
+        install.publish_corrections(again).await;
+        let install = coordinator.begin_install(id.wallet_id).await;
+        assert!(!install.restore_outstanding(&notes_only).await);
+        drop(install);
+        assert_eq!(host.1.lock().unwrap().len(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
