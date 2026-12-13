@@ -1,7 +1,7 @@
 //! Synchronization and block time management for ManagedIdentity
 
 use super::ManagedIdentity;
-use crate::changeset::{IdentityKeysChangeSet, PersistenceError, PlatformWalletChangeSet};
+use crate::changeset::{IdentityKeysChangeSet, PersistenceError};
 use crate::error::PlatformWalletError;
 use crate::wallet::persister::{NotDurable, WalletPersister};
 use crate::BlockTime;
@@ -81,6 +81,7 @@ impl ManagedIdentity {
         self.identity.set_balance(balance);
         self.last_updated_balance_block_time = block_time;
         self.pending_balance_snapshot = None;
+        self.unsaved.record_stored();
         Ok(())
     }
 
@@ -98,11 +99,7 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) -> Result<(), PersistenceError> {
         let (balance, block_time) = self.balance_snapshot_for_persistence();
-        persister.store(PlatformWalletChangeSet {
-            identities: Some(self.snapshot_changeset()),
-            identity_keys: Some(keys_cs),
-            ..Default::default()
-        })?;
+        self.save(Some(keys_cs), persister)?;
         if self.pending_balance_snapshot.is_some() && persister.store_commits_inline() {
             self.identity.set_balance(balance);
             self.last_updated_balance_block_time = block_time;
@@ -155,10 +152,7 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) {
         self.last_updated_balance_block_time = Some(block_time);
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Update the last keys sync block time.
@@ -170,10 +164,7 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) {
         self.last_synced_keys_block_time = Some(block_time);
-        let cs = self.snapshot_changeset();
-        if let Err(e) = persister.store(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
+        self.save_or_log(persister);
     }
 
     /// Check if balance needs updating based on time elapsed

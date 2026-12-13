@@ -4,7 +4,7 @@ use crate::WalletResult;
 use std::collections::BTreeSet;
 
 use super::{IdentityLocation, IdentityManager};
-use crate::changeset::{IdentityChangeSet, IdentityEntry, PlatformWalletChangeSet};
+use crate::changeset::{IdentityChangeSet, PersistenceError};
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
 use crate::wallet::identity::state::managed_identity::ManagedIdentity;
@@ -79,24 +79,14 @@ impl IdentityManager {
             .managed_identity_mut(&identity_id)
             .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
 
-        let entry = IdentityEntry::from_managed(managed_identity);
         let keys_cs = managed_identity.keys_snapshot_changeset();
-
-        let mut id_cs = IdentityChangeSet::default();
-        id_cs.identities.insert(identity_id, entry);
-
-        let cs = PlatformWalletChangeSet {
-            identities: Some(id_cs),
-            identity_keys: if keys_cs.upserts.is_empty() {
-                None
-            } else {
-                Some(keys_cs)
-            },
-            ..Default::default()
-        };
-
-        if let Err(e) = persister.store(cs) {
-            tracing::error!("Failed to persist changeset: {}", e);
+        let keys_cs = (!keys_cs.upserts.is_empty()).then_some(keys_cs);
+        if let Err(error) = managed_identity.save(keys_cs, persister) {
+            tracing::error!(
+                identity = %identity_id,
+                %error,
+                "Failed to persist changeset; the identity is kept and stored again later"
+            );
         }
 
         Ok(())
@@ -177,6 +167,7 @@ impl IdentityManager {
             )));
         }
 
+        self.unsaved_removals.remove(&identity_id);
         let mut managed_identity = ManagedIdentity::new(identity, identity_index);
         managed_identity.wallet_id = Some(wallet_id);
         if self.retained_private_payment_markers.remove(&identity_id) {
@@ -226,17 +217,17 @@ impl IdentityManager {
             return Ok(());
         }
 
-        let managed = ManagedIdentity::new_out_of_wallet(identity);
-        let entry = IdentityEntry::from_managed(&managed);
+        let mut managed = ManagedIdentity::new_out_of_wallet(identity);
+        if let Err(error) = managed.save(None, persister) {
+            tracing::error!(
+                identity = %identity_id,
+                %error,
+                "Failed to persist changeset; the identity is kept and stored again later"
+            );
+        }
+        self.unsaved_removals.remove(&identity_id);
         self.out_of_wallet_identities.insert(identity_id, managed);
         self.location_index_insert(identity_id, IdentityLocation::OutOfWallet);
-
-        let mut id_cs = IdentityChangeSet::default();
-        id_cs.identities.insert(identity_id, entry);
-
-        if let Err(e) = persister.store(id_cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
-        }
 
         Ok(())
     }
@@ -326,12 +317,59 @@ impl IdentityManager {
         Ok(())
     }
 
-    fn persist_removal(&self, identity_id: Identifier, persister: &WalletPersister) {
-        let mut cs = IdentityChangeSet::default();
-        cs.removed.insert(identity_id);
-        if let Err(e) = persister.store(cs.into()) {
-            tracing::error!("Failed to persist changeset: {}", e);
+    fn persist_removal(&mut self, identity_id: Identifier, persister: &WalletPersister) {
+        self.unsaved_removals.insert(identity_id);
+        if let Err(error) = self.save_owed_removals(persister) {
+            tracing::error!(
+                identity = %identity_id,
+                %error,
+                "Failed to persist changeset; the removal is kept and stored again later"
+            );
         }
+    }
+
+    /// Store the removal of every identity whose removal the store has not taken.
+    fn save_owed_removals(&mut self, persister: &WalletPersister) -> Result<(), PersistenceError> {
+        if self.unsaved_removals.is_empty() {
+            return Ok(());
+        }
+        let cs = IdentityChangeSet {
+            removed: self.unsaved_removals.clone(),
+            ..Default::default()
+        };
+        persister.store(cs.into())?;
+        self.unsaved_removals.clear();
+        Ok(())
+    }
+
+    /// Whether the store holds less than the wallet does of any identity, or still holds one the
+    /// wallet removed.
+    pub(crate) fn owes_the_store(&self) -> bool {
+        !self.unsaved_removals.is_empty()
+            || self
+                .managed_identities()
+                .any(ManagedIdentity::has_unsaved_changes)
+    }
+
+    /// Store what earlier saves were refused: the record of each identity that has one owed
+    /// ([`ManagedIdentity::save_owed`]) and the removals still owed. Each is tried on its own, so
+    /// one the store keeps refusing does not hold back the rest. Answers how many are still owed.
+    pub(crate) fn save_owed(&mut self, persister: &WalletPersister) -> usize {
+        let mut still_owed = 0;
+        if self.save_owed_removals(persister).is_err() {
+            still_owed += self.unsaved_removals.len();
+        }
+        let managed = self.out_of_wallet_identities.values_mut().chain(
+            self.wallet_identities
+                .values_mut()
+                .flat_map(|slots| slots.values_mut()),
+        );
+        for identity in managed {
+            if identity.save_owed(persister).is_err() {
+                still_owed += 1;
+            }
+        }
+        still_owed
     }
 }
 

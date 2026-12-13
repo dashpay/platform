@@ -149,6 +149,7 @@ impl DashPaySyncManager {
     async fn sync_wallet_dashpay(wallet: &PlatformWallet) -> WalletResult<()> {
         let dashpay = wallet.identity().dashpay();
         let wallet_id = wallet.wallet_id();
+        wallet.identity().save_owed_identity_records().await;
 
         let contact_result = dashpay.sync_contact_requests().await;
         if let Err(e) = &contact_result {
