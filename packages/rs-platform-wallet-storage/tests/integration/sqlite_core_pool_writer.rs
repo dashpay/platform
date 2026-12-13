@@ -25,6 +25,7 @@ use platform_wallet::wallet::provider_key_at_index::{
     derive_platform_node_public_keys, populate_platform_node_pool,
 };
 use platform_wallet_storage::sqlite::schema::{core_pool, core_state};
+use platform_wallet_storage::sqlite::util::safe_cast::SafeCastTarget;
 use platform_wallet_storage::{
     LoadPolicy, LoadSite, SqlitePersister, SqlitePersisterConfig, WalletStorageError,
     SIZE_LIMIT_BYTES,
@@ -3506,4 +3507,208 @@ fn should_recover_large_unreadable_keyless_platform_node_scripts_and_preserve_or
             Some("blob_decode")
         );
     }
+}
+
+#[test]
+fn should_preserve_platform_node_max_index_and_pool_type_priority() {
+    fn run_case(
+        seed: u8,
+        corrupt: impl FnOnce(&rusqlite::Connection, &WalletId),
+        expected_kind: &'static str,
+        check_err: impl FnOnce(&WalletStorageError),
+    ) {
+        let sick_wallet = Wallet::from_seed_bytes(
+            [seed; 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("sick wallet");
+        let healthy_wallet = Wallet::from_seed_bytes(
+            [seed.wrapping_add(1); 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("healthy wallet");
+        let sick_id = sick_wallet.wallet_id;
+        let healthy_id = healthy_wallet.wallet_id;
+        let row0 = typed_platform_node_info(seed, 0, seed.wrapping_add(0x10));
+        let row1 = typed_platform_node_info(seed, 1, seed.wrapping_add(0x11));
+        let (persister, _tmp, path) = fresh_persister();
+        for (id, wallet, pools) in [
+            (
+                sick_id,
+                &sick_wallet,
+                vec![provider_platform_pool_entry(vec![row0, row1])],
+            ),
+            (healthy_id, &healthy_wallet, Vec::new()),
+        ] {
+            persister
+                .store(
+                    id,
+                    PlatformWalletChangeSet {
+                        wallet_metadata: Some(WalletMetadataEntry {
+                            network: Network::Testnet,
+                            wallet_group_id: [0; 32],
+                            birth_height: 1,
+                        }),
+                        provider_key_account_registrations: vec![provider_platform_registration(
+                            wallet,
+                        )],
+                        account_address_pools: pools,
+                        ..Default::default()
+                    },
+                )
+                .expect("store wallet");
+        }
+        {
+            let conn = persister.lock_conn_for_test();
+            corrupt(&conn, &sick_id);
+        }
+        drop(persister);
+
+        let strict = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("open strict");
+        let err = wallet_storage_error(strict.load().expect_err("Strict must reject"));
+        assert_eq!(err.error_kind_str(), expected_kind);
+        check_err(&err);
+        drop(strict);
+
+        let recovery = SqlitePersister::open(
+            SqlitePersisterConfig::new(&path).with_load_policy(LoadPolicy::Recovery),
+        )
+        .expect("open recovery");
+        let state = recovery.load().expect("Recovery isolates sick wallet");
+        assert!(!state.wallets.contains_key(&sick_id));
+        assert!(state.wallets.contains_key(&healthy_id));
+        let deg = recovery.last_load_degradation();
+        assert_eq!(
+            deg.wallets_degraded.get(&sick_id).copied(),
+            Some(expected_kind)
+        );
+        assert_eq!(deg.by_site.get(&LoadSite::UndecodableAddressScript), None);
+    }
+
+    let out_of_range = i64::from(u32::MAX) + 1;
+
+    // 1. Simultaneous keyless errors: MAX(address_index) beats keyless unreadable script.
+    run_case(
+        0xD0,
+        |conn, sick_id| {
+            assert_eq!(
+                conn.execute(
+                    "UPDATE core_address_pool \
+                     SET script = X'6A', public_key = NULL, key_type = NULL \
+                     WHERE wallet_id = ?1 AND address_index = 0",
+                    rusqlite::params![sick_id.as_slice()],
+                )
+                .expect("corrupt row 0 to unreadable keyless script"),
+                1
+            );
+            assert_eq!(
+                conn.execute(
+                    "UPDATE core_address_pool \
+                     SET address_index = ?1, public_key = NULL, key_type = NULL \
+                     WHERE wallet_id = ?2 AND address_index = 1",
+                    rusqlite::params![out_of_range, sick_id.as_slice()],
+                )
+                .expect("corrupt row 1 to keyless row above u32::MAX"),
+                1
+            );
+        },
+        "integer_overflow",
+        |err| {
+            assert!(
+                matches!(
+                    err,
+                    WalletStorageError::IntegerOverflow {
+                        field: "core_address_pool.address_index",
+                        value,
+                        target: SafeCastTarget::U32,
+                    } if *value == out_of_range as u64
+                ),
+                "expected address_index overflow before keyless script error, got {err:?}"
+            );
+        },
+    );
+
+    // 2. Typed wrong-curve error beats invalid provider pool_type.
+    run_case(
+        0xD2,
+        |conn, sick_id| {
+            assert_eq!(
+                conn.execute(
+                    "UPDATE core_address_pool SET key_type = 0, public_key = zeroblob(33) \
+                     WHERE wallet_id = ?1 AND address_index = 0",
+                    rusqlite::params![sick_id.as_slice()],
+                )
+                .expect("corrupt row 0 to ECDSA"),
+                1
+            );
+            assert_eq!(
+                conn.execute(
+                    "UPDATE core_address_pool \
+                     SET pool_type = 0, public_key = NULL, key_type = NULL \
+                     WHERE wallet_id = ?1 AND address_index = 1",
+                    rusqlite::params![sick_id.as_slice()],
+                )
+                .expect("corrupt row 1 to invalid pool_type 0"),
+                1
+            );
+        },
+        "blob_decode",
+        |err| {
+            assert!(
+                matches!(
+                    err,
+                    WalletStorageError::BlobDecode {
+                        reason: "provider platform pool row does not carry an EdDSA public key"
+                    }
+                ),
+                "expected typed wrong-curve error before invalid pool_type, got {err:?}"
+            );
+        },
+    );
+
+    // 3. Valid typed row + keyless MAX(address_index) overflow + invalid provider pool_type:
+    //    invalid pool_type beats MAX(address_index) once typed validation passes.
+    run_case(
+        0xD4,
+        |conn, sick_id| {
+            assert_eq!(
+                conn.execute(
+                    "UPDATE core_address_pool \
+                     SET address_index = ?1, public_key = NULL, key_type = NULL \
+                     WHERE wallet_id = ?2 AND address_index = 1",
+                    rusqlite::params![out_of_range, sick_id.as_slice()],
+                )
+                .expect("corrupt row 1 to keyless row above u32::MAX"),
+                1
+            );
+            assert_eq!(
+                conn.execute(
+                    "INSERT INTO core_address_pool \
+                        (wallet_id, account_type, account_index, key_class, pool_type, \
+                         address_index, script, public_key, key_type, used) \
+                     SELECT wallet_id, account_type, account_index, key_class, 0, \
+                            0, script, NULL, NULL, 0 \
+                     FROM core_address_pool \
+                     WHERE wallet_id = ?1 AND address_index = 0",
+                    rusqlite::params![sick_id.as_slice()],
+                )
+                .expect("insert invalid pool_type 0 row"),
+                1
+            );
+        },
+        "blob_decode",
+        |err| {
+            assert!(
+                matches!(
+                    err,
+                    WalletStorageError::BlobDecode {
+                        reason: "core pool row names a pool its account does not have"
+                    }
+                ),
+                "expected invalid pool_type before MAX(address_index), got {err:?}"
+            );
+        },
+    );
 }
