@@ -6,22 +6,44 @@
 
 use crate::common;
 
-use common::{ensure_wallet_meta, fresh_persister, wid};
+use common::{ensure_wallet_meta, fresh_persister, fresh_recovery_persister, wid};
 use dashcore::{OutPoint, Transaction, Txid};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use platform_wallet::changeset::{
-    AssetLockChangeSet, AssetLockEntry, PlatformWalletPersistence, ShieldedRecipientRaw,
-    SHIELDED_RECIPIENT_SIZE,
+    AssetLockChangeSet, AssetLockEntry, PersistenceError, PlatformWalletChangeSet,
+    PlatformWalletPersistence, ShieldedRecipientRaw, SHIELDED_RECIPIENT_SIZE,
 };
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
+use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet_storage::sqlite::error::WalletStorageError;
-use platform_wallet_storage::sqlite::schema::asset_locks;
+use platform_wallet_storage::sqlite::schema::{asset_locks, blob};
+use platform_wallet_storage::{LoadCtx, LoadSite, SqlitePersister, SqlitePersisterConfig};
 
-fn reopen(path: &std::path::Path) -> platform_wallet_storage::SqlitePersister {
-    platform_wallet_storage::SqlitePersister::open(
-        platform_wallet_storage::SqlitePersisterConfig::new(path),
-    )
-    .expect("reopen")
+fn reopen(path: &std::path::Path) -> SqlitePersister {
+    SqlitePersister::open(SqlitePersisterConfig::new(path)).expect("reopen")
+}
+
+fn load_startup_locks(
+    persister: &SqlitePersister,
+    wallet_id: &WalletId,
+) -> asset_locks::AssetLocksByAccount {
+    persister
+        .load()
+        .expect("public SQLite startup load")
+        .wallets
+        .remove(wallet_id)
+        .expect("wallet present in startup state")
+        .unused_asset_locks
+}
+
+#[track_caller]
+fn typed(err: PersistenceError) -> WalletStorageError {
+    let PersistenceError::Backend { source, .. } = err else {
+        panic!("expected a typed backend error, got {err:?}");
+    };
+    *source
+        .downcast::<WalletStorageError>()
+        .expect("backend source must be a WalletStorageError")
 }
 
 fn entry(op: OutPoint, status: AssetLockStatus) -> AssetLockEntry {
@@ -83,43 +105,46 @@ fn rt4_consumed_excluded_from_rehydration_feed() {
     drop(persister);
 
     let p2 = reopen(&path);
-    let conn = p2.lock_conn_for_test();
+    let legacy_feed = {
+        let conn = p2.lock_conn_for_test();
 
-    // (a) the Consumed row is still physically on disk.
-    let consumed_rows: i64 = conn
-        .query_row(
-            "SELECT COUNT(*) FROM asset_locks WHERE wallet_id = ?1 AND status = 'consumed'",
-            rusqlite::params![w.as_slice()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(consumed_rows, 1, "Consumed row must persist on disk");
+        // (a) the Consumed row is still physically on disk.
+        let consumed_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM asset_locks WHERE wallet_id = ?1 AND status = 'consumed'",
+                rusqlite::params![w.as_slice()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(consumed_rows, 1, "Consumed row must persist on disk");
 
-    // Unfiltered reader still returns the Consumed entry...
-    let unfiltered =
-        asset_locks::load_state(&conn, &w, &platform_wallet_storage::LoadCtx::strict()).unwrap();
-    let all_ops: Vec<_> = unfiltered
-        .values()
-        .flat_map(|m| m.keys().copied())
-        .collect();
-    assert!(
-        all_ops.contains(&op_consumed),
-        "unfiltered load_state must still see Consumed (historical)"
-    );
+        // Unfiltered reader still returns the Consumed entry...
+        let unfiltered = asset_locks::load_state(&conn, &w, &LoadCtx::strict()).unwrap();
+        let all_ops: Vec<_> = unfiltered
+            .values()
+            .flat_map(|m| m.keys().copied())
+            .collect();
+        assert!(
+            all_ops.contains(&op_consumed),
+            "unfiltered load_state must still see Consumed (historical)"
+        );
 
-    // (b)+(c) the filtered rehydration feed excludes Consumed, keeps
-    // the rest.
-    let feed = asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
-        .unwrap();
-    drop(conn);
-    let feed_ops: Vec<_> = feed.values().flat_map(|m| m.keys().copied()).collect();
-    assert!(
-        !feed_ops.contains(&op_consumed),
-        "Consumed must NOT resurrect in the rehydration feed"
-    );
-    assert!(feed_ops.contains(&op_built), "Built must survive");
-    assert!(feed_ops.contains(&op_cl), "ChainLocked must survive");
-    assert_eq!(feed_ops.len(), 2);
+        asset_locks::load_unconsumed(&conn, &w, &LoadCtx::strict()).unwrap()
+    };
+
+    // (b)+(c) the public startup path (`load_unconsumed_with_credit_accounting`)
+    // and legacy `load_unconsumed` reader both exclude Consumed and keep the rest.
+    let startup_feed = load_startup_locks(&p2, &w);
+    for feed in [&startup_feed, &legacy_feed] {
+        let feed_ops: Vec<_> = feed.values().flat_map(|m| m.keys().copied()).collect();
+        assert!(
+            !feed_ops.contains(&op_consumed),
+            "Consumed must NOT resurrect in the rehydration feed"
+        );
+        assert!(feed_ops.contains(&op_built), "Built must survive");
+        assert!(feed_ops.contains(&op_cl), "ChainLocked must survive");
+        assert_eq!(feed_ops.len(), 2);
+    }
 }
 
 /// An all-consumed wallet yields an empty rehydration feed, no error.
@@ -135,7 +160,7 @@ fn a2_all_consumed_yields_empty_feed() {
     persister
         .store(
             w,
-            platform_wallet::changeset::PlatformWalletChangeSet {
+            PlatformWalletChangeSet {
                 asset_locks: Some(cs),
                 ..Default::default()
             },
@@ -143,31 +168,36 @@ fn a2_all_consumed_yields_empty_feed() {
         .unwrap();
     drop(persister);
     let p2 = reopen(&path);
+    let startup_feed = load_startup_locks(&p2, &w);
+    assert!(
+        startup_feed.is_empty(),
+        "all-consumed wallet → empty startup feed"
+    );
     let conn = p2.lock_conn_for_test();
-    let feed = asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
-        .unwrap();
+    let legacy_feed = asset_locks::load_unconsumed(&conn, &w, &LoadCtx::strict()).unwrap();
     drop(conn);
-    assert!(feed.is_empty(), "all-consumed wallet → empty feed");
+    assert!(legacy_feed.is_empty(), "all-consumed wallet → empty feed");
 }
 
-/// A completed drain must remain discoverable by UUID after restart, without
-/// making legacy consumed locks actionable again.
+/// Completed drains (`Consumed` and `DrainCompleted` with an operation ID) must
+/// remain discoverable by UUID after restart through the public SQLite startup
+/// path, without making legacy consumed locks actionable again.
 #[test]
 fn should_restore_consumed_drain_operation_tombstones() {
     let (persister, _tmp, path) = fresh_persister();
     let w = wid(0xA6);
     ensure_wallet_meta(&persister, &w);
-    let outpoint = op(0x30);
-    let operation_id = [0xC5; 16];
+    let consumed_outpoint = op(0x30);
+    let consumed_operation_id = [0xC5; 16];
     for status in [AssetLockStatus::Built, AssetLockStatus::Consumed] {
-        let mut row = entry(outpoint, status);
-        row.operation_id = Some(operation_id);
+        let mut row = entry(consumed_outpoint, status);
+        row.operation_id = Some(consumed_operation_id);
         persister
             .store(
                 w,
-                platform_wallet::changeset::PlatformWalletChangeSet {
+                PlatformWalletChangeSet {
                     asset_locks: Some(AssetLockChangeSet {
-                        asset_locks: [(outpoint, row)].into_iter().collect(),
+                        asset_locks: [(consumed_outpoint, row)].into_iter().collect(),
                         ..Default::default()
                     }),
                     ..Default::default()
@@ -176,15 +206,166 @@ fn should_restore_consumed_drain_operation_tombstones() {
             .unwrap();
         persister.flush(w).unwrap();
     }
+    let drain_completed_outpoint = op(0x37);
+    let drain_completed_operation_id = [0xC6; 16];
+    let mut drain_completed = entry(drain_completed_outpoint, AssetLockStatus::DrainCompleted);
+    drain_completed.operation_id = Some(drain_completed_operation_id);
+    let legacy_consumed_outpoint = op(0x38);
+    let legacy_consumed = entry(legacy_consumed_outpoint, AssetLockStatus::Consumed);
+    persister
+        .store(
+            w,
+            PlatformWalletChangeSet {
+                asset_locks: Some(AssetLockChangeSet {
+                    asset_locks: [
+                        (drain_completed_outpoint, drain_completed),
+                        (legacy_consumed_outpoint, legacy_consumed),
+                    ]
+                    .into_iter()
+                    .collect(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    persister.flush(w).unwrap();
     drop(persister);
+
     let reopened = reopen(&path);
-    let conn = reopened.lock_conn_for_test();
-    let locks =
-        asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
-            .unwrap();
-    let restored = &locks[&0][&outpoint];
-    assert_eq!(restored.operation_id, Some(operation_id));
-    assert_eq!(restored.status, AssetLockStatus::Consumed);
+    let startup_locks = load_startup_locks(&reopened, &w);
+    assert!(!reopened.last_load_degradation().degraded);
+    let legacy_locks = {
+        let conn = reopened.lock_conn_for_test();
+        asset_locks::load_unconsumed(&conn, &w, &LoadCtx::strict()).unwrap()
+    };
+
+    for locks in [&startup_locks, &legacy_locks] {
+        let restored_consumed = &locks[&0][&consumed_outpoint];
+        assert_eq!(restored_consumed.operation_id, Some(consumed_operation_id));
+        assert_eq!(restored_consumed.status, AssetLockStatus::Consumed);
+
+        let restored_drain = &locks[&0][&drain_completed_outpoint];
+        assert_eq!(
+            restored_drain.operation_id,
+            Some(drain_completed_operation_id)
+        );
+        assert_eq!(restored_drain.status, AssetLockStatus::DrainCompleted);
+
+        assert!(
+            !locks[&0].contains_key(&legacy_consumed_outpoint),
+            "legacy consumed lock without operation_id must stay excluded"
+        );
+        assert_eq!(locks[&0].len(), 2);
+    }
+}
+
+/// Status drift on consumed drain-operation tombstones (`operation_id IS NOT NULL`)
+/// must follow the load policy through the public SQLite startup path: Strict
+/// rejects it, while Recovery records `AssetLockStatusDrift`, keeps consumption
+/// sticky (preserving `DrainCompleted`), retains the UUID tombstone, and excludes
+/// the drifted row from credit accounting.
+#[test]
+fn should_follow_the_load_policy_when_a_consumed_drain_tombstone_meets_status_drift() {
+    let w = wid(0xAC);
+    let consumed_col_drifted = op(0x43);
+    let consumed_op_id = [0xD1; 16];
+    let drain_blob_drifted = op(0x44);
+    let drain_op_id = [0xD2; 16];
+
+    let seed = |persister: &SqlitePersister| {
+        plant_drifted_drain_tombstone(
+            persister,
+            &w,
+            consumed_col_drifted,
+            "consumed",
+            AssetLockStatus::Built,
+            consumed_op_id,
+        );
+        plant_drifted_drain_tombstone(
+            persister,
+            &w,
+            drain_blob_drifted,
+            "built",
+            AssetLockStatus::DrainCompleted,
+            drain_op_id,
+        );
+    };
+
+    let (strict, _tmp, _path) = fresh_persister();
+    seed(&strict);
+    let err = strict
+        .load()
+        .expect_err("strict must reject drifted drain tombstone");
+    assert!(matches!(
+        typed(err),
+        WalletStorageError::AssetLockStatusMismatch { .. }
+    ));
+    {
+        let conn = strict.lock_conn_for_test();
+        assert!(matches!(
+            asset_locks::load_unconsumed(&conn, &w, &LoadCtx::strict()),
+            Err(WalletStorageError::AssetLockStatusMismatch { .. })
+        ));
+    }
+
+    let (recovery, _tmp, _path) = fresh_recovery_persister(seed);
+    let state = recovery
+        .load()
+        .expect("recovery tolerates status drift on drain tombstones");
+    let wallet_state = &state.wallets[&w];
+    let startup_locks = &wallet_state.unused_asset_locks;
+
+    let degradation = recovery.last_load_degradation();
+    assert!(degradation.degraded);
+    assert_eq!(
+        degradation
+            .by_site
+            .get(&LoadSite::AssetLockStatusDrift)
+            .copied(),
+        Some(2),
+        "{:?}",
+        degradation.by_site
+    );
+    assert_eq!(degradation.total, 2);
+
+    assert!(wallet_state
+        .asset_lock_credit_accounting
+        .excluded_restored_locks
+        .contains(&consumed_col_drifted));
+    assert!(wallet_state
+        .asset_lock_credit_accounting
+        .excluded_restored_locks
+        .contains(&drain_blob_drifted));
+    assert!(wallet_state
+        .asset_lock_credit_accounting
+        .historic_owned_credits
+        .is_empty());
+
+    let legacy_ctx = LoadCtx::recovery();
+    let legacy_locks = {
+        let conn = recovery.lock_conn_for_test();
+        asset_locks::load_unconsumed(&conn, &w, &legacy_ctx).unwrap()
+    };
+    assert_eq!(
+        legacy_ctx
+            .degradation()
+            .by_site
+            .get(&LoadSite::AssetLockStatusDrift)
+            .copied(),
+        Some(2)
+    );
+
+    for locks in [startup_locks, &legacy_locks] {
+        let sticky_consumed = &locks[&0][&consumed_col_drifted];
+        assert_eq!(sticky_consumed.status, AssetLockStatus::Consumed);
+        assert_eq!(sticky_consumed.operation_id, Some(consumed_op_id));
+
+        let preserved_drain = &locks[&0][&drain_blob_drifted];
+        assert_eq!(preserved_drain.status, AssetLockStatus::DrainCompleted);
+        assert_eq!(preserved_drain.operation_id, Some(drain_op_id));
+        assert_eq!(locks[&0].len(), 2);
+    }
 }
 
 #[test]
@@ -199,7 +380,7 @@ fn should_preserve_operation_id_when_legacy_snapshot_lacks_it() {
         persister
             .store(
                 w,
-                platform_wallet::changeset::PlatformWalletChangeSet {
+                PlatformWalletChangeSet {
                     asset_locks: Some(AssetLockChangeSet {
                         asset_locks: [(outpoint, row)].into_iter().collect(),
                         ..Default::default()
@@ -209,36 +390,46 @@ fn should_preserve_operation_id_when_legacy_snapshot_lacks_it() {
             )
             .unwrap();
     }
+    let startup_locks = load_startup_locks(&persister, &w);
+    assert_eq!(startup_locks[&0][&outpoint].operation_id, Some([7; 16]));
     let conn = persister.lock_conn_for_test();
-    let locks =
-        asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
-            .unwrap();
-    assert_eq!(locks[&0][&outpoint].operation_id, Some([7; 16]));
+    let legacy_locks = asset_locks::load_unconsumed(&conn, &w, &LoadCtx::strict()).unwrap();
+    assert_eq!(legacy_locks[&0][&outpoint].operation_id, Some([7; 16]));
 }
 
 #[test]
 fn should_migrate_legacy_blob_without_reencoding_and_reject_invalid_operation_ids() {
     use platform_wallet_storage::sqlite::migrations;
-    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
-    migrations::runner()
-        .set_target(refinery::Target::Version(18))
-        .run(&mut conn)
-        .unwrap();
+    let tmp = common::secure_tempdir().unwrap();
+    let path = tmp.path().join("legacy_v18.db");
     let w = wid(0xA8);
-    conn.execute(
-        "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
-        rusqlite::params![w.as_slice()],
-    )
-    .unwrap();
     let outpoint = op(0x32);
     let legacy = entry(outpoint, AssetLockStatus::Built);
     let bytes = asset_locks::encode_entry_for_test(&legacy).unwrap();
-    let outpoint_bytes =
-        platform_wallet_storage::sqlite::schema::blob::encode_outpoint(&outpoint).unwrap();
-    conn.execute("INSERT INTO asset_locks (wallet_id, outpoint, status, account_index, identity_index, amount_duffs, lifecycle_blob)
-                  VALUES (?1, ?2, 'built', 0, 0, 1000, ?3)",
-                 rusqlite::params![w.as_slice(), outpoint_bytes, bytes]).unwrap();
-    migrations::run(&mut conn).unwrap();
+    let outpoint_bytes = blob::encode_outpoint(&outpoint).unwrap();
+    {
+        let mut conn = rusqlite::Connection::open(&path).unwrap();
+        migrations::runner()
+            .set_target(refinery::Target::Version(18))
+            .run(&mut conn)
+            .unwrap();
+        conn.execute(
+            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+            rusqlite::params![w.as_slice()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO asset_locks (wallet_id, outpoint, status, account_index, identity_index, amount_duffs, lifecycle_blob)
+             VALUES (?1, ?2, 'built', 0, 0, 1000, ?3)",
+            rusqlite::params![w.as_slice(), outpoint_bytes, bytes],
+        )
+        .unwrap();
+    }
+    let persister = reopen(&path);
+    let startup_locks = load_startup_locks(&persister, &w);
+    assert_eq!(startup_locks[&0][&outpoint].operation_id, None);
+
+    let conn = persister.lock_conn_for_test();
     let (after, id): (Vec<u8>, Option<Vec<u8>>) = conn
         .query_row(
             "SELECT lifecycle_blob, operation_id FROM asset_locks",
@@ -248,9 +439,7 @@ fn should_migrate_legacy_blob_without_reencoding_and_reject_invalid_operation_id
         .unwrap();
     assert_eq!(after, bytes, "published lifecycle blobs must not change");
     assert!(id.is_none());
-    let locks =
-        asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
-            .unwrap();
+    let locks = asset_locks::load_unconsumed(&conn, &w, &LoadCtx::strict()).unwrap();
     assert_eq!(locks[&0][&outpoint].operation_id, None);
     assert!(conn
         .execute("UPDATE asset_locks SET operation_id = ?1", [vec![1_u8; 15]])
@@ -375,13 +564,16 @@ fn should_preserve_shielded_recipient_when_later_snapshot_lacks_it_and_reject_a_
     drop(persister);
 
     let persister = reopen(&path);
-    let conn = persister.lock_conn_for_test();
-    let locks =
-        asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
-            .unwrap();
-    let restored = &locks[&0][&outpoint];
+    let startup_locks = load_startup_locks(&persister, &w);
+    let restored = &startup_locks[&0][&outpoint];
     assert_eq!(restored.shielded_recipient, Some(recipient));
     assert_eq!(restored.status, AssetLockStatus::Broadcast);
+
+    let conn = persister.lock_conn_for_test();
+    let legacy_locks = asset_locks::load_unconsumed(&conn, &w, &LoadCtx::strict()).unwrap();
+    let legacy_restored = &legacy_locks[&0][&outpoint];
+    assert_eq!(legacy_restored.shielded_recipient, Some(recipient));
+    assert_eq!(legacy_restored.status, AssetLockStatus::Broadcast);
     // The column refuses any length but 43 and never changes once set.
     assert!(conn
         .execute(
@@ -406,7 +598,7 @@ fn should_fail_the_load_when_a_stored_shielded_recipient_has_the_wrong_length() 
     persister
         .store(
             w,
-            platform_wallet::changeset::PlatformWalletChangeSet {
+            PlatformWalletChangeSet {
                 asset_locks: Some(AssetLockChangeSet {
                     asset_locks: [(outpoint, entry(outpoint, AssetLockStatus::Built))]
                         .into_iter()
@@ -417,23 +609,26 @@ fn should_fail_the_load_when_a_stored_shielded_recipient_has_the_wrong_length() 
             },
         )
         .unwrap();
-    let conn = persister.lock_conn_for_test();
-    // The CHECK constraint stops this at the SQL layer; bypass it to prove
-    // the reader fails closed on its own rather than yielding a row with
-    // no recipient (which a resume would pay to whatever the caller names).
-    conn.execute_batch("PRAGMA ignore_check_constraints = ON")
+    {
+        let conn = persister.lock_conn_for_test();
+        // The CHECK constraint stops this at the SQL layer; bypass it to prove
+        // the reader fails closed on its own rather than yielding a row with
+        // no recipient (which a resume would pay to whatever the caller names).
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON")
+            .unwrap();
+        conn.execute(
+            "UPDATE asset_locks SET shielded_recipient = ?1",
+            [vec![0xff_u8; SHIELDED_RECIPIENT_SIZE - 1]],
+        )
         .unwrap();
-    conn.execute(
-        "UPDATE asset_locks SET shielded_recipient = ?1",
-        [vec![0xff_u8; SHIELDED_RECIPIENT_SIZE - 1]],
-    )
-    .unwrap();
-    conn.execute_batch("PRAGMA ignore_check_constraints = OFF")
-        .unwrap();
-    assert!(
-        asset_locks::load_unconsumed(&conn, &w, &platform_wallet_storage::LoadCtx::strict())
-            .is_err()
-    );
+        conn.execute_batch("PRAGMA ignore_check_constraints = OFF")
+            .unwrap();
+        assert!(asset_locks::load_unconsumed(&conn, &w, &LoadCtx::strict()).is_err());
+    }
+    let err = persister
+        .load()
+        .expect_err("public startup load must fail closed on invalid shielded_recipient");
+    assert!(matches!(typed(err), WalletStorageError::BlobDecode { .. }));
 }
 
 #[test]
@@ -501,11 +696,10 @@ fn should_read_an_asset_locks_status_by_outpoint_including_consumed_after_reopen
 /// Plant a row whose typed status says `consumed` while its lifecycle blob
 /// says `Built`.
 fn plant_consumed_column_over_built_blob(
-    persister: &platform_wallet_storage::SqlitePersister,
-    w: &platform_wallet::wallet::platform_wallet::WalletId,
+    persister: &SqlitePersister,
+    w: &WalletId,
     outpoint: OutPoint,
 ) {
-    use platform_wallet_storage::sqlite::schema::blob;
     ensure_wallet_meta(persister, w);
     let conn = persister.lock_conn_for_test();
     conn.execute(
@@ -521,12 +715,39 @@ fn plant_consumed_column_over_built_blob(
     .expect("plant asset-lock status drift");
 }
 
+/// Plant a drain-operation tombstone (`operation_id IS NOT NULL`) whose typed
+/// `status` column disagrees with its `lifecycle_blob`.
+fn plant_drifted_drain_tombstone(
+    persister: &SqlitePersister,
+    w: &WalletId,
+    outpoint: OutPoint,
+    typed_status: &str,
+    blob_status: AssetLockStatus,
+    operation_id: [u8; 16],
+) {
+    ensure_wallet_meta(persister, w);
+    let conn = persister.lock_conn_for_test();
+    conn.execute(
+        "INSERT INTO asset_locks \
+            (wallet_id, outpoint, status, account_index, identity_index, amount_duffs, \
+             lifecycle_blob, operation_id) \
+         VALUES (?1, ?2, ?3, 0, 0, 1000, ?4, ?5)",
+        rusqlite::params![
+            w.as_slice(),
+            blob::encode_outpoint(&outpoint).unwrap(),
+            typed_status,
+            asset_locks::encode_entry_for_test(&entry(outpoint, blob_status)).unwrap(),
+            operation_id.as_slice(),
+        ],
+    )
+    .expect("plant drifted drain tombstone");
+}
+
 /// Status drift through the point read: Strict refuses it with the named
 /// error; Recovery returns the sticky `Consumed` and adds one drift per
 /// read to the degradation snapshot.
 #[test]
 fn should_follow_the_load_policy_when_a_point_read_meets_status_drift() {
-    use platform_wallet_storage::LoadSite;
     let w = wid(0xA8);
     let drifted = op(0x40);
 
@@ -538,7 +759,7 @@ fn should_follow_the_load_policy_when_a_point_read_meets_status_drift() {
     ));
     assert!(!strict.last_load_degradation().degraded);
 
-    let (recovery, _tmp, _path) = common::fresh_recovery_persister(|strict| {
+    let (recovery, _tmp, _path) = fresh_recovery_persister(|strict| {
         plant_consumed_column_over_built_blob(strict, &w, drifted);
     });
     for reads in 1..=2 {
