@@ -4,6 +4,7 @@ pub mod asset_lock;
 pub mod core;
 pub mod core_address_key;
 pub mod identity;
+pub(crate) mod ledger;
 pub mod masternode_vote;
 pub mod masternode_withdrawal;
 pub mod mnemonic;

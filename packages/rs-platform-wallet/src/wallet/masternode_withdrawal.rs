@@ -143,10 +143,7 @@ impl PlatformWallet {
         });
 
         let (owner_scan_max, transfer_key) = {
-            let wm = self.wallet_manager().blocking_read();
-            let info = wm.get_wallet_info(&self.wallet_id()).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id()))
-            })?;
+            let info = self.ledger().blocking_read()?;
 
             let owner_scan_max = info
                 .core_wallet

@@ -319,13 +319,11 @@ impl IdentityWallet {
     }
 
     async fn is_current_generation(&self) -> bool {
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_and_info(&wm).is_some()
+        self.core.ledger().is_current().await
     }
 
     async fn holds_identity(&self, identity_id: &Identifier) -> bool {
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_and_info(&wm).is_some_and(|(_, info)| {
+        self.core.ledger().read().await.is_ok_and(|info| {
             let manager = &info.identity_manager;
             manager.identity_index(identity_id).is_some()
                 && manager
@@ -371,9 +369,8 @@ impl IdentityWallet {
         {
             // Only into the wallet this handle was taken for: one removed, or
             // re-created under its id, while the claim ran must not receive it.
-            let mut wm = self.core.wallet_manager.write().await;
-            match self.current_wallet_info_mut(&mut wm) {
-                Ok(info) => info.identity_manager.record_new_identity(
+            match self.core.ledger().write().await {
+                Ok(mut info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
                     self.core.wallet_id,

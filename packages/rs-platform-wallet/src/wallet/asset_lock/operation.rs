@@ -158,10 +158,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> WalletResult<()> {
         self.require_wallet_drain_persistence()?;
         {
-            let mut manager = self.core.wallet_manager.write().await;
-            let lock = manager
-                .get_wallet_info_mut(&self.core.wallet_id)
-                .and_then(|info| info.tracked_asset_locks.get_mut(&out_point))
+            let mut info = self
+                .core
+                .write_info()
+                .await
+                .map_err(|_| PlatformWalletError::AssetLockNotTracked(out_point))?;
+            let lock = info
+                .tracked_asset_locks
+                .get_mut(&out_point)
                 .filter(|lock| lock.operation_id == Some(operation_id))
                 .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
             if lock.status != AssetLockStatus::DrainCompleted {
@@ -335,9 +339,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .get(&operation_id)
             .cloned();
         {
-            let manager = self.core.wallet_manager.read().await;
-            if manager
-                .get_wallet_info(&self.core.wallet_id)
+            let info = self.core.read_info().await.ok();
+            if info
+                .as_ref()
                 .and_then(|info| info.tracked_asset_locks.get(&out_point))
                 .is_some_and(|lock| lock.operation_id == Some(operation_id))
             {

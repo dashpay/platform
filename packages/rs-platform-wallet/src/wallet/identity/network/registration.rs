@@ -293,9 +293,8 @@ impl IdentityWallet {
         // re-sync; see `IdentityManager::record_new_identity`. This mirrors
         // `register_from_addresses` Step 3.
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.core.wallet_id) {
-                Some(info) => info.identity_manager.record_new_identity(
+            match self.core.ledger().write().await {
+                Ok(mut info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
                     self.core.wallet_id,
@@ -303,7 +302,7 @@ impl IdentityWallet {
                     "register_identity_with_funding",
                     &self.persister,
                 ),
-                None => {
+                Err(_) => {
                     tracing::warn!(
                         identity_id = %identity.id(),
                         "register_identity_with_funding: identity registered on \
@@ -423,8 +422,7 @@ impl IdentityWallet {
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
         let (identity, identity_index) = {
-            let wm = self.core.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+            let info = self.core.ledger().read().await.map_err(|_| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -520,9 +518,8 @@ impl IdentityWallet {
         // The stale local balance self-heals on the next identity
         // re-sync. Same posture as register's Step 4.
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.core.wallet_id) {
-                Some(info) => {
+            match self.core.ledger().write().await {
+                Ok(mut info) => {
                     if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                         new_balance = managed.persist_confirmed_balance(
                             new_balance,
@@ -531,7 +528,7 @@ impl IdentityWallet {
                         );
                     }
                 }
-                None => {
+                Err(_) => {
                     tracing::warn!(
                         identity = %identity_id,
                         "top_up_identity_with_funding: top-up accepted on Platform \

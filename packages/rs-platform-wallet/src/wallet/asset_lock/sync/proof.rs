@@ -669,12 +669,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     async fn wallet_chain_lock_state(&self) -> (Option<u32>, bool) {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
-        let wm = self.core.wallet_manager.read().await;
-        let info = self.core.registered_info(&wm);
+        let info = self.core.read_info().await.ok();
         let wallet_cl_height = info
+            .as_ref()
             .and_then(|i| i.core_wallet.metadata.last_applied_chain_lock.as_ref())
             .map(|cl| cl.block_height);
-        let networks_match = info.is_some_and(|i| i.network() == self.core.sdk.network);
+        let networks_match = info
+            .as_ref()
+            .is_some_and(|i| i.network() == self.core.sdk.network);
         (wallet_cl_height, networks_match)
     }
 

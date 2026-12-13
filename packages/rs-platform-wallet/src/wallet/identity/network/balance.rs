@@ -21,14 +21,11 @@ impl IdentityWallet {
         &self,
         identity_id: &Identifier,
     ) -> WalletResult<Identity> {
-        let manager = self.core.wallet_manager.read().await;
-        let info = manager
-            .get_wallet_info(&self.core.wallet_id)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
+        let info = self.core.ledger().read().await.map_err(|_| {
+            PlatformWalletError::WalletNotFound(
+                "Wallet info not found in wallet manager".to_string(),
+            )
+        })?;
         info.identity_manager
             .identity(identity_id)
             .map(|managed| managed.identity.clone())
@@ -41,14 +38,11 @@ impl IdentityWallet {
         balance: Credits,
         metadata: ResponseMetadata,
     ) -> WalletResult<Credits> {
-        let mut manager = self.core.wallet_manager.write().await;
-        let info = manager
-            .get_wallet_info_mut(&self.core.wallet_id)
-            .ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
+        let mut info = self.core.ledger().write().await.map_err(|_| {
+            PlatformWalletError::WalletNotFound(
+                "Wallet info not found in wallet manager".to_string(),
+            )
+        })?;
         Ok(match info.identity_manager.identity_mut(identity_id) {
             Some(managed) => managed.persist_confirmed_balance(
                 balance,
@@ -62,8 +56,7 @@ impl IdentityWallet {
     /// Fetch the balance directly from Platform and persist it for this wallet.
     pub async fn refresh_identity_balance(&self, identity_id: &Identifier) -> WalletResult<u64> {
         {
-            let wm = self.core.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+            let info = self.core.ledger().read().await.map_err(|_| {
                 PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
             })?;
             if info
@@ -82,12 +75,9 @@ impl IdentityWallet {
         ))?;
 
         let current_balance = {
-            let mut wm = self.core.wallet_manager.write().await;
-            let info = wm
-                .get_wallet_info_mut(&self.core.wallet_id)
-                .ok_or_else(|| {
-                    PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
-                })?;
+            let mut info = self.core.ledger().write().await.map_err(|_| {
+                PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
+            })?;
             let managed = info
                 .identity_manager
                 .wallet_identity_mut(&self.core.wallet_id, identity_id)
@@ -128,14 +118,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let Some(balance) = owner_balance else {
             return;
         };
-        let mut wm = self.core.wallet_manager.write().await;
-        let Some(managed) = wm
-            .get_wallet_info_mut(&self.core.wallet_id)
-            .and_then(|info| {
-                info.identity_manager
-                    .wallet_identity_mut(&self.core.wallet_id, owner_id)
-            })
-        else {
+        let mut state = self.core.ledger().write().await;
+        let Some(managed) = state.as_mut().ok().and_then(|info| {
+            info.identity_manager
+                .wallet_identity_mut(&self.core.wallet_id, owner_id)
+        }) else {
             tracing::debug!(identity = %owner_id,
                 "Proven owner balance ignored: identity is not owned by this wallet");
             return;

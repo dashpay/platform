@@ -187,8 +187,7 @@ impl PlatformWallet {
     ) -> PrivatePaymentRestore {
         let retry: PrivatePaymentRestoreRetry = {
             let coordinator = Arc::downgrade(coordinator);
-            let wallet_manager = Arc::clone(self.wallet_manager());
-            let generation = Arc::clone(self.generation());
+            let ledger = Arc::clone(self.ledger());
             let restores = Arc::clone(&self.shielded().restores);
             let (wallet_id, network) = (self.wallet_id(), self.sdk().network);
             Arc::new(move |persister: WalletPersister| {
@@ -196,9 +195,8 @@ impl PlatformWallet {
                     .upgrade()
                     .map(|coordinator| PrivatePaymentRestore {
                         coordinator,
-                        wallet_manager: Arc::clone(&wallet_manager),
+                        ledger: Arc::clone(&ledger),
                         persister,
-                        generation: Arc::clone(&generation),
                         restores: Arc::clone(&restores),
                         wallet_id,
                         network,
@@ -221,9 +219,8 @@ impl PlatformWallet {
         self.persister().set_private_payment_restore_retry(retry);
         PrivatePaymentRestore {
             coordinator: Arc::clone(coordinator),
-            wallet_manager: Arc::clone(self.wallet_manager()),
+            ledger: Arc::clone(self.ledger()),
             persister: self.persister().clone(),
-            generation: Arc::clone(self.generation()),
             restores: Arc::clone(&self.shielded().restores),
             wallet_id: self.wallet_id(),
             network: self.sdk().network,

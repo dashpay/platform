@@ -163,8 +163,7 @@ impl IdentityWallet {
         &self,
         identity_id: &Identifier,
     ) -> WalletResult<(Identity, Option<TimestampMillis>)> {
-        let wm = self.core.wallet_manager.read().await;
-        let info = self.current_wallet_info(&wm)?;
+        let info = self.core.ledger().read().await?;
         info.identity_manager
             .identity(identity_id)
             .map(|m| {
@@ -329,8 +328,7 @@ impl IdentityWallet {
             })?;
 
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            let info = self.current_wallet_info_mut(&mut wm)?;
+            let mut info = self.core.ledger().write().await?;
             let managed = info
                 .identity_manager
                 .managed_identity_mut(identity_id)
