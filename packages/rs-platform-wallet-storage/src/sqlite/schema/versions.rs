@@ -16,7 +16,6 @@ use platform_wallet::changeset::{Merge, PlatformWalletChangeSet};
 use platform_wallet::wallet::platform_wallet::WalletId;
 
 use crate::sqlite::error::WalletStorageError;
-use crate::sqlite::schema::core_pool;
 
 /// A wallet-state family whose durable version `seq` is bumped when the
 /// matching changeset field is flushed. One variant per persisted
@@ -201,13 +200,7 @@ pub fn touched_domains(cs: &PlatformWalletChangeSet) -> Vec<Domain> {
     if !account_registrations.is_empty() || !provider_key_account_registrations.is_empty() {
         out.push(Domain::AccountRegistrations);
     }
-    // Credit-key evidence overlays restored pool state on load, so flushing
-    // it invalidates the pool domain as well as `Domain::Core`.
-    if !account_address_pools.is_empty()
-        || core
-            .as_ref()
-            .is_some_and(core_pool::has_credit_key_evidence)
-    {
+    if !account_address_pools.is_empty() {
         out.push(Domain::CoreAddressPool);
     }
     if !pending_contact_crypto_added.is_empty() || !pending_contact_crypto_cleared.is_empty() {

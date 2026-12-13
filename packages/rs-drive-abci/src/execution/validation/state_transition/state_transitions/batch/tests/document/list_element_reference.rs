@@ -881,6 +881,7 @@ mod list_element_reference_tests {
                 .validate_document_references(
                     &data,
                     founder,
+                    founder,
                     // The resignation type records no creator ids
                     None,
                     &DocumentSystemValues::default(),

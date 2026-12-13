@@ -1,6 +1,6 @@
 use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use super::validation::ensure_valid_state_transition_structure;
-use super::waitable::Waitable;
+use super::waitable::{proof_binds_document_write, wait_for_document_and_owner_balance, Waitable};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
@@ -86,6 +86,7 @@ impl<S: Signer<IdentityPublicKey>> TransferDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
+        let proves_execution = proof_binds_document_write(document_type.as_ref(), true);
         let state_transition = prepare_transfer_state_transition(
             self,
             recipient_id,
@@ -100,6 +101,14 @@ impl<S: Signer<IdentityPublicKey>> TransferDocument<S> for Document {
 
         let broadcast = state_transition.broadcast(sdk, settings).await;
         wait_after_broadcast(broadcast, async move {
+            // On a type with permissions another identity may transfer the document, leaving
+            // the same document, so the proof shows the state the transfer leaves, not that this
+            // transfer executed: no stronger proof exists for it
+            if !proves_execution {
+                return wait_for_document_and_owner_balance(sdk, state_transition, settings)
+                    .await
+                    .map(|(document, _owner_balance)| document);
+            }
             Self::wait_for_response(sdk, state_transition, settings).await
         })
         .await
@@ -108,7 +117,7 @@ impl<S: Signer<IdentityPublicKey>> TransferDocument<S> for Document {
 
 /// Construct and sign once; dispatch is chosen by the calling API.
 #[allow(clippy::too_many_arguments)]
-async fn prepare_transfer_state_transition<S: Signer<IdentityPublicKey>>(
+pub(crate) async fn prepare_transfer_state_transition<S: Signer<IdentityPublicKey>>(
     document: &Document,
     recipient_id: Identifier,
     sdk: &Sdk,
@@ -126,11 +135,15 @@ async fn prepare_transfer_state_transition<S: Signer<IdentityPublicKey>>(
         creation_options.validate_base_carries_action_fee_agreement(sdk.version())?;
     }
 
-    let (owner_id, contract_id) = (document.owner_id(), document_type.data_contract_id());
     let put_settings = settings.unwrap_or_default();
+    let signer_id = put_settings
+        .state_transition_creation_options
+        .unwrap_or_default()
+        .batch_owner_id(document_type.as_ref(), document.owner_id(), sdk.version())?;
+    let contract_id = document_type.data_contract_id();
     let (document_type, identity_public_key) = (&document_type, &identity_public_key);
     sdk.sign_with_identity_contract_nonce(
-        owner_id,
+        signer_id,
         contract_id,
         settings,
         |new_identity_contract_nonce| async move {

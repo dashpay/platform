@@ -202,6 +202,11 @@ pub struct DocumentTypeMethodVersions {
     /// keyword: the method returns an empty result there, so the shipped
     /// `DataContract::validate_document_properties` 0 that calls it is inert.
     pub validate_generated_from: OptionalFeatureVersion,
+    /// `DocumentPermissions::authorize` and `refusal_before_reads`: whether a document type's
+    /// `permissions` permit one document action by one identity. `None` on versions without
+    /// document permissions, where no document type holds any; 0 (protocol version 16) decides
+    /// in the order the method describes.
+    pub authorize_document_action: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -221,9 +226,10 @@ pub struct DocumentTypeSchemaVersions {
     /// that version, an index property name held to 255 bytes, and the type required to have
     /// a typed validation schema, which its documents are checked against
     /// (`validate_document` 2). 3: the rules of 1, with `permissions`
-    /// among the keys of a document schema and `$actorId` naming the writer wherever a
-    /// reference may name `$ownerId`; every other rule keyed on this choice reads 3 as it
-    /// reads 1 (protocol version 16). (2 was a generation no protocol version selected; 0 now
+    /// among the keys of a document schema, `$actorId` naming the writer wherever a
+    /// reference may name `$ownerId`, and `$actorId` a property a `propertyConstraints` or
+    /// `deleteConstraints` rule reads (never through `$old.`); every other rule keyed on
+    /// this choice reads 3 as it reads 1 (protocol version 16). (2 was a generation no protocol version selected; 0 now
     /// decides what it decided.)
     pub check_document_type_schema: FeatureVersion,
     pub should_add_creator_id: FeatureVersion,
@@ -274,7 +280,10 @@ pub struct DocumentTypeSchemaVersions {
     /// read. `None` on versions that predate the keyword: they ignore it
     /// entirely, exactly as they parsed before it existed. 0 matches the
     /// documents a `countOf` or `sumOf` totals by integer, string or
-    /// identifier keys; 1 (protocol version 15) by byte array keys too.
+    /// identifier keys; 1 (protocol version 15) by byte array keys too; 2
+    /// (protocol version 16) also reads `$actorId`, the identity signing the
+    /// write, as an identifier operand of `propertyConstraints`,
+    /// `deleteConstraints` and `immutable` conditions.
     pub parse_property_constraints: OptionalFeatureVersion,
     /// Builds a document type's typed validation schema and its native validator
     /// (`document_type::schema::validation_schema`), which `validate_document` 2 checks

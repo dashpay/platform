@@ -49,8 +49,9 @@ struct WithdrawPlatformAddressView: View {
     /// Pasted/scanned external Core address (mode == .external).
     @State private var externalAddress: String = ""
     /// Selected Core L1 fee rate (duffs/byte). Constrained by the picker
-    /// to a protocol-valid value (see `validFeeRates`); defaults to 1.
-    @State private var coreFeePerByte: UInt32 = 1
+    /// to a protocol-valid value (see `validFeeRates`); defaults to the
+    /// SDK's `WithdrawalFees.defaultCoreFeePerByte`.
+    @State private var coreFeePerByte: UInt32 = WithdrawalFees.defaultCoreFeePerByte
 
     /// Per-input minimum credit amount (`min_input_amount`) the chain
     /// enforces for address-funds transitions, resolved from the wallet's
@@ -126,13 +127,13 @@ struct WithdrawPlatformAddressView: View {
 
     private static let creditsPerDash: Double = 100_000_000_000.0
 
-    /// Upper bound on the Core L1 fee rate (duffs/byte). The normal rate
-    /// is 1; even heavy congestion rarely exceeds a few hundred. Because a
+    /// Upper bound on the Core L1 fee rate (duffs/byte). The SDK default
+    /// is `WithdrawalFees.defaultCoreFeePerByte` (144). Because a
     /// withdrawal is full-balance with the fee deducted from inputs, a
     /// fat-fingered rate could eat the entire payout, so we cap well above
-    /// any legitimate manual override (10_000 = 10,000× the default) while
-    /// still rejecting obviously destructive values. This is an app-side
-    /// ceiling only — the protocol imposes no upper bound.
+    /// any legitimate manual override (10_000, about 70× the default) while
+    /// still rejecting obviously destructive values. From protocol version
+    /// 14 the protocol also caps the rate (`max_core_fee_per_byte`, 6,765).
     private static let maxFeePerByte: UInt32 = 10_000
 
     /// The Core fee rates the protocol accepts, offered by the picker.
@@ -376,7 +377,7 @@ struct WithdrawPlatformAddressView: View {
         } header: {
             Text("Core Fee Rate")
         } footer: {
-            Text("Fee rate for the eventual L1 payout transaction. The protocol only accepts non-zero Fibonacci rates (1, 2, 3, 5, 8, …), so the picker offers exactly those. Default is 1.")
+            Text("Fee rate for the eventual L1 payout transaction. The protocol only accepts non-zero Fibonacci rates (1, 2, 3, 5, 8, …), so the picker offers exactly those. Default is \(WithdrawalFees.defaultCoreFeePerByte).")
         }
     }
 
@@ -405,16 +406,18 @@ struct WithdrawPlatformAddressView: View {
                 }
                 .accessibilityIdentifier("withdrawPlatform.checkingPreflight")
             } else if let preflight, preflight.canWithdraw {
-                // Rust-owned figures: the net the chain actually pays out and
-                // the transition fee reserved on the fee-source input.
+                // Rust-owned figures: the amount that leaves Platform for Core
+                // and the transition fee reserved on the fee-source input.
+                // From protocol version 14 the Core fee comes out of the
+                // former, so neither is the L1 payout.
                 HStack {
-                    Label("Estimated Fee", systemImage: "minus.circle")
+                    Label("Platform Fee (est.)", systemImage: "minus.circle")
                     Spacer()
                     Text(formatCredits(preflight.estimatedFee))
                         .foregroundColor(.secondary)
                 }
                 HStack {
-                    Label("You Will Withdraw", systemImage: "dollarsign.circle")
+                    Label("Sent to Core", systemImage: "dollarsign.circle")
                     Spacer()
                     Text(formatCredits(preflight.netWithdrawable))
                         .fontWeight(.semibold)
@@ -446,7 +449,7 @@ struct WithdrawPlatformAddressView: View {
         } header: {
             Text("Summary")
         } footer: {
-            Text("The platform-side fee is deducted from these inputs. The remaining balance is converted to Core duffs and paid out on L1 (minus the L1 fee).")
+            Text("The platform-side fee is deducted from these inputs. The amount sent to Core is converted to duffs and paid out on L1; from protocol version 14 the Core fee at \(coreFeePerByte) duffs/byte comes out of it.")
         }
     }
 

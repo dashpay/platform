@@ -475,9 +475,18 @@ one-time-funding-key restoration invariants.
 - Conflict precedence is strictly monotonic: `Used (2)` beats `Reserved (1)`
   beats `Available (0)`. Between two `Reserved` observations, the later
   `reserved_at` wins (`0` never beats a non-zero timestamp) across changeset
-  merge, batch folding, SQL upsert, recordless upgrades, and pool restore. A
-  later `Used` flip clears `reserved_at`; stale observations never downgrade a
-  stored row and never rewrite `core_address_pool`.
+  merge, batch folding, SQL upsert, recordless upgrades, and pool restore.
+  Historical credit-key evidence never inserts into or rewrites
+  `core_address_pool`, and candidates contradicting an existing
+  `core_address_pool` row (script or typed key) are skipped. Authoritative
+  `Used` flips (`addresses_marked_used`) monotonically advance matching
+  existing `core_address_pool` rows (`Available` or `Reserved` to `Used`,
+  clearing `reserved_at` without inserting missing rows or mutating stored key
+  material) as well as matching `core_credit_key_evidence` rows when full
+  coordinates, script, and compatible key material match, even in a later
+  changeset without a transaction record or evidence row.
+  `Domain::CoreAddressPool` bumps only on real pool or effective restored-pool
+  mutations (repeat or stale observations are idempotent).
 - Excluded accounts (`dashpay_external` and `platform_payment`) are filtered
   before folding or upgrading evidence candidates so an excluded account can
   never occupy the evidence row of a wallet-owned script.

@@ -81,12 +81,26 @@ pub fn apply(
     wallet_id: &WalletId,
     cs: &CoreChangeSet,
 ) -> Result<(), WalletStorageError> {
+    apply_reporting_pool_changes(tx, wallet_id, cs).map(|_| ())
+}
+
+/// Apply a `CoreChangeSet` inside a transaction and report whether it mutated
+/// any `core_address_pool` row or effective restored pool state in
+/// `core_credit_key_evidence`.
+pub(crate) fn apply_reporting_pool_changes(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    cs: &CoreChangeSet,
+) -> Result<bool, WalletStorageError> {
     // Before the records: their repair reads credit ownership from the union
-    // of `core_address_pool` and `core_credit_key_evidence`. Other
-    // `addresses_derived` entries are NOT persisted — the pool snapshot
-    // (`account_address_pools`) is the derived-address source used to resolve
-    // UTXO ownership during rehydration.
-    core_pool::apply_credit_key_evidence(tx, wallet_id, cs)?;
+    // of `core_address_pool` and `core_credit_key_evidence`. Authoritative
+    // `Used` entries in `addresses_marked_used` also advance matching existing
+    // `core_address_pool` rows monotonically (even in a record-free changeset
+    // with no evidence row). Other `addresses_derived` entries are NOT
+    // persisted — the pool snapshot (`account_address_pools`) is the
+    // derived-address source used to resolve UTXO ownership during rehydration.
+    let mut pool_mutated = core_pool::apply_credit_key_evidence(tx, wallet_id, cs)?;
+    pool_mutated |= core_pool::apply_used_flips(tx, wallet_id, &cs.addresses_marked_used)?;
     if !cs.records.is_empty() {
         let mut stmt = tx.prepare_cached(
             "INSERT INTO core_transactions \
@@ -254,7 +268,7 @@ pub fn apply(
             collect_finalized_tombstones(tx, wallet_id)?;
         }
         core_history::apply(tx, wallet_id, cs)?;
-        return Ok(());
+        return Ok(pool_mutated);
     }
 
     // The surviving claims are a property of the whole changeset, not of any
@@ -418,7 +432,7 @@ pub fn apply(
         collect_finalized_tombstones(tx, wallet_id)?;
     }
     core_history::apply(tx, wallet_id, cs)?;
-    Ok(())
+    Ok(pool_mutated)
 }
 
 /// The union of every input outpoint claimed by a surviving

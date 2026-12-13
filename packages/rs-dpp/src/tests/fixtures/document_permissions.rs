@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 /// The tables of `platform_version` with the generation that precedes document permissions in
 /// every slot that parses, checks, freezes or stores them, and every other slot as it is: the
-/// parser, the definition build, the native check, the reference parse, the schema diff, the
+/// parser, the definition build, the native check, the reference parse, the rule parse, the schema diff, the
 /// config range, the compiled form, both update validations and the contract reference
 /// validation. A test comparing a permission generation with its predecessor on what both
 /// read runs the two tables side by side.
@@ -28,6 +28,7 @@ pub fn without_document_permissions(platform_version: &PlatformVersion) -> Platf
     let schema = &mut contract_versions.document_type_versions.schema;
     schema.check_document_type_schema = 1;
     schema.apply_property_reference = Some(1);
+    schema.parse_property_constraints = Some(1);
     schema.parse_permission_condition = None;
     schema.validate_permissions = None;
     schema.compile_role = None;

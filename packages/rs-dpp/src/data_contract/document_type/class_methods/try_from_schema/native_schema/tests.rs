@@ -769,7 +769,7 @@ pub(super) fn corpus_cases() -> Vec<Case> {
 
 /// Keys a generated schema gains: every keyword the meta-schema names somewhere, and some
 /// it names nowhere.
-pub(super) const GENERATED_KEYS: [&str; 47] = [
+pub(super) const GENERATED_KEYS: [&str; 48] = [
     "type",
     "properties",
     "additionalProperties",
@@ -815,6 +815,7 @@ pub(super) const GENERATED_KEYS: [&str; 47] = [
     "unique",
     "summableOffCountIndex",
     "rankedSummable",
+    "permissions",
     "unknownKeyword",
     "a-b",
 ];
@@ -869,6 +870,7 @@ pub(super) fn generated_values() -> Vec<JsonValue> {
         json!({ "tokenPosition": 0, "amount": 1 }),
         json!({ "on": "$createdAt", "range": 1, "step": 1 }),
         json!({ "property": "a", "when": { "a": 1 } }),
+        json!({ "edit": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] } }),
     ]
 }
 
@@ -7942,17 +7944,17 @@ fn should_answer_the_readers_of_an_unparsed_contract_from_a_definition_as_from_i
             .join("\n\n")
     );
     assert!(compared > corpus.len() + written.len() + 300, "{compared}");
-    // Two generated cases give an integer property a bound that is no 64-bit integer: such a
-    // property is given no type to name, and its schema reads as no definition
-    assert_eq!(compared, 1854);
+    // A generated case giving an integer property a bound that is no 64-bit integer is not
+    // compared: such a property is given no type to name, and its schema reads as no definition
+    assert_eq!(compared, 1864);
     assert_eq!(
         reached,
         BTreeMap::from([
-            ("charging moderators", 6),
-            ("member order", 5),
-            ("moderator abilities", 16),
-            ("pattern refusal", 2),
-            ("requiredSince", 18),
+            ("charging moderators", 5),
+            ("member order", 3),
+            ("moderator abilities", 11),
+            ("pattern refusal", 1),
+            ("requiredSince", 22),
         ]),
         "the answers reached over {compared} cases"
     );
@@ -8903,6 +8905,61 @@ fn should_admit_the_actor_as_a_constant_of_the_check_generation() {
                 .is_ok(),
             "protocol version {protocol_version}: generation 3 admits the actor"
         );
+    }
+}
+
+/// Whether a rule of `propertyConstraints` or `deleteConstraints` may read `$actorId` is a
+/// constant of the generation of the native check, as for a reference: generation 1 refuses
+/// it, generation 3 admits it, and neither admits it through `$old.`, which no stored version
+/// holds.
+#[test]
+fn should_admit_the_actor_in_a_rule_as_a_constant_of_the_check_generation() {
+    use crate::data_contract::document_type::DocumentType;
+    use crate::tests::fixtures::document_permissions::without_document_permissions;
+    let reading = |keyword: &str, read: &str| {
+        let mut schema = json!({
+            "type": "object",
+            "properties": {
+                "a": { "type": "string", "maxLength": 20, "position": 0 }
+            },
+            "additionalProperties": false
+        });
+        schema[keyword] = json!({ "rule": { "notEqual": [read, "$ownerId"] } });
+        schema
+    };
+    let root = |schema: JsonValue, platform_version: &PlatformVersion| {
+        DocumentType::enrich_with_base_schema(Value::from(schema), None, platform_version)
+            .expect("expected the schema to enrich")
+    };
+    let latest = PlatformVersion::latest();
+    let previous = without_document_permissions(latest);
+    for platform_version in [&previous, latest] {
+        let protocol_version = platform_version.protocol_version;
+        for keyword in ["propertyConstraints", "deleteConstraints"] {
+            let actor = root(reading(keyword, "$actorId"), platform_version);
+            let stored_actor = root(reading(keyword, "$old.$actorId"), platform_version);
+            assert!(
+                super::check_document_type_schema(&actor, platform_version).is_err(),
+                "protocol version {protocol_version}: generation 1 refuses the actor in {keyword}"
+            );
+            assert!(
+                super::check_document_type_schema_admitting_permissions(&actor, platform_version)
+                    .is_ok(),
+                "protocol version {protocol_version}: generation 3 admits the actor in {keyword}"
+            );
+            for check in [
+                super::check_document_type_schema(&stored_actor, platform_version),
+                super::check_document_type_schema_admitting_permissions(
+                    &stored_actor,
+                    platform_version,
+                ),
+            ] {
+                assert!(
+                    check.is_err(),
+                    "protocol version {protocol_version}: no generation admits $old.$actorId"
+                );
+            }
+        }
     }
 }
 

@@ -544,10 +544,11 @@ fn seq_saturates_at_i64_max() {
     );
 }
 
-/// Flushing a `CoreChangeSet` carrying credit-key evidence bumps
+/// Flushing a `CoreChangeSet` carrying new credit-key evidence bumps
 /// `Domain::CoreAddressPool` (alongside `Domain::Core`) even when
-/// `account_address_pools` is empty; an ordinary `CoreChangeSet` without
-/// credit-key evidence does not bump `Domain::CoreAddressPool`.
+/// `account_address_pools` is empty; re-flushing the same evidence or an
+/// ordinary `CoreChangeSet` without pool/evidence mutations does not bump
+/// `Domain::CoreAddressPool`.
 #[test]
 fn should_bump_core_address_pool_domain_on_credit_key_evidence() {
     let (persister, _tmp, _path) = fresh_persister();
@@ -589,15 +590,21 @@ fn should_bump_core_address_pool_domain_on_credit_key_evidence() {
         }),
         ..Default::default()
     };
-    let touched = versions::touched_domains(&cs);
-    assert!(
-        touched.contains(&Domain::Core) && touched.contains(&Domain::CoreAddressPool),
-        "credit-key evidence must touch both Core and CoreAddressPool, got {touched:?}"
-    );
 
-    persister.store(w, cs).unwrap();
+    persister.store(w, cs.clone()).unwrap();
     let conn = persister.lock_conn_for_test();
     assert_eq!(versions::read_seq(&conn, &w, Domain::Core).unwrap(), 1);
+    assert_eq!(
+        versions::read_seq(&conn, &w, Domain::CoreAddressPool).unwrap(),
+        1
+    );
+    drop(conn);
+
+    // Repeat delivery of identical credit-key evidence is idempotent on
+    // `Domain::CoreAddressPool`.
+    persister.store(w, cs).unwrap();
+    let conn = persister.lock_conn_for_test();
+    assert_eq!(versions::read_seq(&conn, &w, Domain::Core).unwrap(), 2);
     assert_eq!(
         versions::read_seq(&conn, &w, Domain::CoreAddressPool).unwrap(),
         1
@@ -609,7 +616,7 @@ fn should_bump_core_address_pool_domain_on_credit_key_evidence() {
         .store(w, single_domain_changeset(Domain::Core))
         .unwrap();
     let conn = persister.lock_conn_for_test();
-    assert_eq!(versions::read_seq(&conn, &w, Domain::Core).unwrap(), 2);
+    assert_eq!(versions::read_seq(&conn, &w, Domain::Core).unwrap(), 3);
     assert_eq!(
         versions::read_seq(&conn, &w, Domain::CoreAddressPool).unwrap(),
         1

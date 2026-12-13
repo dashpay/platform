@@ -85,6 +85,20 @@ impl DocumentTransferTransitionActionAccessorsV0 for DocumentTransferTransitionA
             }
         }
     }
+
+    fn stored_document(&self) -> Option<&Document> {
+        match self {
+            DocumentTransferTransitionAction::V0(v0) => v0.stored_document.as_deref(),
+        }
+    }
+
+    fn set_stored_document(&mut self, stored_document: Document) {
+        match self {
+            DocumentTransferTransitionAction::V0(v0) => {
+                v0.stored_document = Some(Box::new(stored_document))
+            }
+        }
+    }
 }
 
 /// document from transfer transition
