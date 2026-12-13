@@ -9,7 +9,9 @@ use crate::execution::types::state_transition_execution_context::{
 };
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
-    AssetLockSignatureAuthorization, ExecutionInput, IdentitySignatureAuthorization,
+    AddressInputDeclaration, AddressWitnessAuthorization, AssetLockSignatureAuthorization,
+    ExecutionInput, IdentitySignatureAuthorization, ProofOfPossessionAuthorization,
+    StateTransitionAuthorization,
 };
 use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::ValidateStateTransitionIdentitySignature;
 use crate::execution::validation::state_transition::identity_create::StateTransitionActionTransformerForIdentityCreateTransitionV0;
@@ -69,6 +71,8 @@ use dpp::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAsse
 use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
 use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
+use dpp::address_funds::{AddressPublicKey, PlatformAddress};
+use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -78,7 +82,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Authorizes every transition, as a node that executes a transition without its witness
 /// relies on the authorization another step made.
-struct WitnessOmitted;
+pub(super) struct WitnessOmitted;
 
 impl IdentitySignatureAuthorization for WitnessOmitted {
     fn authorize_identity_signature(
@@ -101,6 +105,32 @@ impl AssetLockSignatureAuthorization for WitnessOmitted {
         Ok(SimpleConsensusValidationResult::new())
     }
 }
+
+impl AddressWitnessAuthorization for WitnessOmitted {
+    fn authorize_address_witnesses(
+        &self,
+        _transition: &StateTransition,
+        _declarations: &[AddressInputDeclaration],
+        _signable_bytes: &[u8],
+        _stored_public_keys: &BTreeMap<PlatformAddress, AddressPublicKey>,
+        _platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, Error> {
+        Ok(SimpleConsensusValidationResult::new())
+    }
+}
+
+impl ProofOfPossessionAuthorization for WitnessOmitted {
+    fn authorize_proofs_of_possession(
+        &self,
+        _added_keys: &[IdentityPublicKeyInCreation],
+        _signable_bytes: &[u8],
+        _platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, Error> {
+        Ok(SimpleConsensusValidationResult::new())
+    }
+}
+
+impl StateTransitionAuthorization for WitnessOmitted {}
 
 fn signed<T: Into<StateTransition>>(transition: T) -> StateTransition {
     let mut state_transition = transition.into();
@@ -232,7 +262,8 @@ fn should_take_out_only_the_signature_of_the_transition() {
         .collect::<BTreeSet<_>>();
     assert_eq!(kinds.len(), 15);
     for transition in transitions {
-        let input = ExecutionInput::from_legacy_form(&transition);
+        let input = ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+            .expect("expected the execution input");
         assert_eq!(
             input
                 .state_transition()
@@ -284,7 +315,8 @@ fn should_leave_the_asset_lock_signature_of_a_shield_from_asset_lock() {
             signature: Default::default(),
         },
     ));
-    let input = ExecutionInput::from_legacy_form(&transition);
+    let input = ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+        .expect("expected the execution input");
     assert_eq!(input.state_transition(), &transition);
     assert_eq!(
         input
@@ -295,14 +327,16 @@ fn should_leave_the_asset_lock_signature_of_a_shield_from_asset_lock() {
     );
 }
 
-/// A transition with no signature of its own, here one spent from addresses, is left as it is:
-/// its witnesses are read by the execution check that verifies them.
+/// A transition with no signature of its own, no address witness and no added key is left as
+/// it is.
 #[test]
 fn should_leave_a_transition_without_a_signature_of_its_own_as_it_is() {
     let transition: StateTransition =
         AddressFundsTransferTransition::from(AddressFundsTransferTransitionV0::default()).into();
     assert_eq!(
-        ExecutionInput::from_legacy_form(&transition).state_transition(),
+        ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+            .expect("expected the execution input")
+            .state_transition(),
         &transition
     );
 }
@@ -363,7 +397,8 @@ async fn should_charge_the_identity_signature_check_from_execution_whatever_the_
         &sender.transfer_key,
     )
     .await;
-    let input = ExecutionInput::from_legacy_form(&transition);
+    let input = ExecutionInput::from_legacy_form(&transition, PlatformVersion::latest())
+        .expect("expected the execution input");
 
     let (generation_2, generation_2_context) =
         identity_signed_check(&platform, &transition, &transition, platform_version);
@@ -499,7 +534,8 @@ fn assert_asset_lock_signature_charged_from_execution(
     transition: &StateTransition,
     other_transition: &StateTransition,
 ) {
-    let input = ExecutionInput::from_legacy_form(transition);
+    let input = ExecutionInput::from_legacy_form(transition, PlatformVersion::latest())
+        .expect("expected the execution input");
     let latest_state = state_at(platform, PlatformVersion::latest().protocol_version);
     let split_state = state_at(platform, TEST_PROTOCOL_VERSION_7);
 
