@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from textwrap import dedent
 import unittest
 import runpy
 from unittest.mock import patch
@@ -122,3 +123,32 @@ esac
             module['bundle']('restore', dest, 'v5.2.5', 'commit')
             for name in module['FILES']:
                 self.assertEqual((source / name).read_bytes(), (dest / name).read_bytes())
+
+    def test_e2e_binds_pr_images_and_core_in_the_runner_lock(self):
+        workflow = (ROOT / '.github/workflows/tests-dashmate.yml').read_text()
+        step = workflow.split('      - name: Replace with pre-built images', 1)[1].split('      - name:', 1)[0]
+        script = dedent(step.split('        run: |\n', 1)[1].split('        shell: bash', 1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            package = root / 'packages/dashmate'
+            package.mkdir(parents=True)
+            lock = package / 'image-lock.json'
+            lock.write_bytes((ROOT / 'packages/dashmate/image-lock.json').read_bytes())
+            (package / 'package.json').write_text('{"version":"5.2.0-dev.5"}')
+            docker = root / 'docker'
+            docker.write_text("""#!/bin/sh
+case "$1" in
+  pull) exit 0 ;;
+  image) printf '["%s@sha256:%064d"]' "${5%:*}" 1 ;;
+  *) exit 1 ;;
+esac
+""")
+            docker.chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", REGISTRY='ci.example', GITHUB_SHA='abc')
+            subprocess.run(['bash', '-ec', script], cwd=root, env=env, check=True)
+            data = json.loads(lock.read_bytes())['images']
+            for service, name in [('drive_abci', 'drive'), ('rs_dapi', 'rs-dapi'), ('dashmate_helper', 'dashmate-helper')]:
+                self.assertEqual(data[service]['ref'], 'ci.example/' + name + ':sha-abc')
+                self.assertEqual(data[service]['digest'], 'sha256:' + '0' * 63 + '1')
+            self.assertIn('dashpay/dashmate-helper:5.2.0-dev.5', data['dashmate_helper']['stock'])
+            self.assertEqual(data['core']['override']['version'], '24.0.6')
