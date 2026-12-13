@@ -530,7 +530,7 @@ fn parse_generation_3(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    build: Option<TypedBuild<'_, '_>>,
+    mut build: Option<TypedBuild<'_, '_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool,
@@ -667,7 +667,7 @@ fn parse_generation_3(
         name,
         schema,
         schema_defs,
-        build,
+        build.as_mut(),
         token_configurations,
         data_contact_config,
         full_validation,
@@ -956,7 +956,7 @@ fn parse_generation_3(
     #[cfg(feature = "validation")]
     if full_validation {
         if let Some(validator) =
-            common::require_validation_schema(&v2.schema, schema_defs, typed, platform_version)?
+            common::require_validation_schema(&v2.schema, schema_defs, build, platform_version)?
         {
             keep_native_validator(&v2.json_schema_validator, validator, platform_version)?;
         }

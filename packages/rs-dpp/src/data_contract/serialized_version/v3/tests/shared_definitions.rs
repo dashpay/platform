@@ -5,7 +5,7 @@ use super::{
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::class_methods::shared_validation::testing::{
-    without_reuse, GRAMMAR, PATTERNS, READS, SIZES, WRITE_BACK,
+    without_reuse, GRAMMAR, IDENTIFIERS, PATTERNS, READS, SIZES, WRITE_BACK,
 };
 use crate::data_contract::document_type::schema::definition_walks;
 use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
@@ -44,6 +44,7 @@ fn should_check_shared_definitions_once_but_bill_each_document_type() {
             READS.get(),
             GRAMMAR.get(),
             PATTERNS.get(),
+            IDENTIFIERS.get(),
         ]
     };
     let before = counts();
@@ -55,7 +56,7 @@ fn should_check_shared_definitions_once_but_bill_each_document_type() {
     assert_eq!(
         counts(),
         before.map(|count| count + 1),
-        "write-back, size, depth, grammar, regex"
+        "write-back, size, depth, grammar, regex, identifiers"
     );
     assert_eq!(
         definition_walks() - walks,
@@ -73,6 +74,119 @@ fn should_check_shared_definitions_once_but_bill_each_document_type() {
         .to_string()
         .contains("at most 32 patterns"));
     assert!(operations.is_empty());
+}
+
+#[test]
+fn should_check_shared_identifiers_once_when_compiling_a_cold_contract() {
+    let version = PlatformVersion::latest();
+    let mut contract = contract_of(
+        vec![],
+        Some(vec![(
+            "word",
+            platform_value!({"type":"string", "examples":[{"$id":"word"}]}),
+        )]),
+    );
+    contract.document_schemas = (0..32).map(|i| (format!("t{i}"), note())).collect();
+    let format = definitions_of(&contract);
+    let measure = || {
+        let cold =
+            DataContract::try_from_carried_format_for_mempool(format.clone(), &mut vec![], version)
+                .unwrap();
+        let mut operations = vec![];
+        assert!(cold
+            .validate_compiled_size(&mut operations, version)
+            .unwrap()
+            .is_valid());
+        operations
+    };
+    let before = IDENTIFIERS.get();
+    let expected = without_reuse(measure);
+    assert_eq!(IDENTIFIERS.get() - before, 32);
+    for _ in 0..2 {
+        let before = IDENTIFIERS.get();
+        assert_eq!(measure(), expected);
+        assert_eq!(IDENTIFIERS.get() - before, 1);
+    }
+}
+
+/// A mempool build can retain refused validators while measuring further
+/// types. A failed shared check must never turn into a success for the next type.
+#[test]
+fn should_recheck_refused_shared_identifiers_for_each_cold_validator() {
+    let version = PlatformVersion::latest();
+    let contract = contract_of(
+        vec![("first", note()), ("last", note())],
+        Some(vec![(
+            "word",
+            platform_value!({"type":"string", "examples":[{"$id":"bad/shared"}]}),
+        )]),
+    );
+    let cold = DataContract::try_from_carried_format_for_mempool(
+        definitions_of(&contract),
+        &mut vec![],
+        version,
+    )
+    .unwrap();
+    let before = IDENTIFIERS.get();
+    cold.validate_compiled_size(&mut vec![], version).unwrap();
+    assert_eq!(IDENTIFIERS.get() - before, 2);
+    for name in ["first", "last"] {
+        let error = cold
+            .document_type_validation_schema(name, version)
+            .unwrap_err();
+        assert!(error.to_string().contains("bad/shared"), "{error}");
+    }
+}
+
+#[test]
+fn should_refuse_invalid_shared_identifiers_after_the_first_types_own_identifiers() {
+    let invalid_type = platform_value!({
+        "type":"object", "additionalProperties":false,
+        "properties":{"p":{"type":"string", "position":0, "examples":[{"$id":"bad/local"}]}}
+    });
+    for (first, expected) in [(note(), "bad/shared"), (invalid_type.clone(), "bad/local")] {
+        let contract = contract_of(
+            vec![("last", invalid_type.clone()), ("first", first)],
+            Some(vec![(
+                "word",
+                platform_value!({"type":"string", "examples":[{"$id":"bad/shared"}]}),
+            )]),
+        );
+        let (result, operations) = compare(expected, definitions_of(&contract));
+        let error = result.unwrap_err();
+        assert!(
+            error.to_string().contains(expected) && error.to_string().contains("not a plain name"),
+            "{error}"
+        );
+        assert_eq!(size_operations(&operations).len(), 1);
+    }
+}
+
+#[test]
+fn should_check_later_types_own_identifiers_after_a_shared_success() {
+    let contract = contract_of(
+        vec![
+            ("first", note()),
+            (
+                "last",
+                platform_value!({
+                    "type":"object", "additionalProperties":false,
+                    "properties":{"p":{"type":"string","position":0,"examples":[{"$id":"bad/late"}]}}
+                }),
+            ),
+        ],
+        Some(vec![(
+            "word",
+            platform_value!({"type":"string", "examples":[{"$id":"word"}]}),
+        )]),
+    );
+    let (result, operations) = compare("late identifier", definitions_of(&contract));
+    let error = result.unwrap_err();
+    assert!(
+        error.to_string().contains("bad/late") && error.to_string().contains("not a plain name"),
+        "{error}"
+    );
+    assert_eq!(size_operations(&operations).len(), 2);
 }
 
 /// Compare the public registration path to the same build with no successes reused.

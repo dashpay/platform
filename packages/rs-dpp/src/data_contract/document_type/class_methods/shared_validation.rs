@@ -7,8 +7,9 @@ use crate::data_contract::document_type::schema::DefinitionDepth;
 
 /// The definition map stays fixed for the entire build. Its size is cached only once
 /// it writes back successfully. The depth and grammar checks run later in the parse.
-pub(super) struct SharedValidation<'a> {
-    pub(super) definitions: &'a SchemaDefinitions,
+pub(in crate::data_contract) struct SharedValidation<'a> {
+    pub(in crate::data_contract) identifiers_checked: bool,
+    pub(in crate::data_contract) definitions: &'a SchemaDefinitions,
     pub(super) written_size: Option<u64>,
     #[cfg(feature = "validation")]
     pub(super) depth: DefinitionDepth<'a>,
@@ -17,10 +18,11 @@ pub(super) struct SharedValidation<'a> {
 }
 
 impl<'a> SharedValidation<'a> {
-    pub(super) fn new(definitions: &'a SchemaDefinitions) -> Self {
+    pub(in crate::data_contract) fn new(definitions: &'a SchemaDefinitions) -> Self {
         Self {
             definitions,
             written_size: None,
+            identifiers_checked: false,
             #[cfg(feature = "validation")]
             depth: DefinitionDepth::default(),
             #[cfg(feature = "validation")]
@@ -46,6 +48,7 @@ pub(in crate::data_contract) mod testing {
         pub(crate) static SIZES: Cell<usize> = const { Cell::new(0) };
         pub(crate) static READS: Cell<usize> = const { Cell::new(0) };
         pub(crate) static GRAMMAR: Cell<usize> = const { Cell::new(0) };
+        pub(crate) static IDENTIFIERS: Cell<usize> = const { Cell::new(0) };
         pub(crate) static PATTERNS: Cell<usize> = const { Cell::new(0) };
     }
 

@@ -609,7 +609,7 @@ pub(super) fn parse_document_type_core(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    build: Option<TypedBuild<'_, '_>>,
+    build: Option<&mut TypedBuild<'_, '_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool, // we don't need to validate if loaded from state
@@ -667,7 +667,9 @@ pub(super) fn parse_document_type_core(
             (Some(definition), _) => validate_document_type_definition(
                 &ctx,
                 definition,
-                build.and_then(|build| build.shared),
+                build
+                    .and_then(|build| build.shared.as_mut())
+                    .map(|(shared, size)| (&mut **shared, *size)),
                 validation_operations,
             )?,
             (None, Some(root_schema)) => validate_document_type_schema(
@@ -1105,7 +1107,7 @@ fn check_document_type_schema(
 pub(super) fn require_validation_schema(
     schema: &Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    typed: Option<TypedSource<'_>>,
+    build: Option<TypedBuild<'_, '_>>,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentSchemaValidator>, ProtocolError> {
     match platform_version
@@ -1117,10 +1119,11 @@ pub(super) fn require_validation_schema(
     {
         // Generation 3 requires what generation 1 does
         0 => Ok(None),
-        1 | 3 => match typed {
-            Some(typed) => native_schema::check_definition_validation_schema(
-                typed.definition,
-                typed.definitions,
+        1 | 3 => match build {
+            Some(build) => native_schema::check_definition_validation_schema(
+                build.source.definition,
+                build.source.definitions,
+                build.shared.map(|(shared, _)| shared),
                 platform_version,
             )
             .map(Some),
