@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { generateKeyPairSync, sign } from 'node:crypto';
-import { compareVersion, checkEntries, payloadFor, predecessor, seedTrack, selectSeed, verifyPredecessorSeed } from '../../../scripts/release/image_lock.mjs';
+import { compareVersion, checkEntries, payloadFor, predecessor, resolveReleaseSeed, seedTrack, selectSeed, verifyPredecessorSeed } from '../../../scripts/release/image_lock.mjs';
 import { images, reconcile } from '../../../scripts/release/image_approvals.mjs';
 
 const repository = 'dashpay/drive';
@@ -31,6 +31,24 @@ test('patch and backport select the predecessor Core minor while a new minor fol
   }
   assert.ok(compareVersion('24.1.0', '24.1.0-rc.1') > 0);
   assert.throws(() => selectSeed([], '24', '24.0.6'), /No versioned/);
+});
+
+test('a restored seed must still satisfy the release line, predecessor floor, protocol and exact tag', async () => {
+  const previous = { previous: '5.2.4', prior: { version: '24.0.7', digest: `sha256:${'7'.repeat(64)}` } };
+  const lock = { images: { core: { minimum: '24.0.6' } } };
+  const deps = {
+    history: () => previous,
+protocolFor: () => 16,
+    registry: async () => ({ manifest: async () => ({
+      digest, document: { manifests: ['amd64', 'arm64'].map((architecture) => ({ platform: { os: 'linux', architecture } })) },
+    }) }),
+  };
+  const restore = (v, d = digest) => resolveReleaseSeed('5.2.5', lock, { version: v, digest: d }, deps);
+  assert.equal((await restore('24.0.8')).digest, digest);
+  for (const v of ['24.1.0', '24.0.5', '24.0.6', '24.0.8-rc.1']) { await assert.rejects(restore(v), /versioned Core/); }
+  await assert.rejects(restore('24.0.8', previous.prior.digest), /exact tag/);
+  deps.protocolFor = (v) => (v === '5.2.5' ? 17 : 16);
+  await assert.rejects(restore('24.0.8'), /protocol/);
 });
 
 test('checksum verification fails when a tag changes after the lock', async () => {

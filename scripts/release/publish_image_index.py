@@ -14,8 +14,15 @@ def out(*cmd):
     return subprocess.check_output(cmd)
 
 
-def index_digest(ref):
-    data = out("docker", "buildx", "imagetools", "inspect", "--raw", ref)
+def index_digest(ref, *, allow_missing=False):
+    result = subprocess.run(["docker", "buildx", "imagetools", "inspect", "--raw", ref], capture_output=True)
+    if result.returncode:
+        # Buildx reports missing manifests and authentication or transport errors with the same exit code.
+        if allow_missing and result.stderr.decode().strip() in (f"ERROR: {ref}: not found",
+                                                                f"ERROR: docker.io/{ref}: not found"):
+            return None
+        raise RuntimeError(f"Cannot inspect {ref}: {result.stderr.decode().strip()}")
+    data = result.stdout
     validate_index(json.loads(data))
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
@@ -75,6 +82,9 @@ def publish(env):
         if repo + ":" + tag[1:] not in tags or any(not t.startswith(repo + ":") for t in tags):
             raise ValueError("Unexpected release tags")
         check_ref()
+        exact = repo + ":" + tag[1:]
+        if index_digest(exact, allow_missing=True) not in (None, digest):
+            raise ValueError(f"Existing index differs for {exact}; refusing to move release tags")
         out("docker", "buildx", "imagetools", "create", *(s for t in tags for s in ("-t", t)), selected)
         if index_digest(repo + ":" + tag[1:]) != digest:
             raise ValueError("Published index failed readback")

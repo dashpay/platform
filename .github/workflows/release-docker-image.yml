@@ -103,6 +103,9 @@ jobs:
           retention-days: 1
 
   publish-manifest:
+    concurrency:
+      group: docker-tags-${{ inputs.image_org }}-${{ inputs.image_name }}-${{ inputs.tag }}
+      cancel-in-progress: false
     outputs:
       digest: ${{ steps.merge.outputs.digest }}
     name: Publish image tags

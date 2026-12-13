@@ -72,6 +72,40 @@ esac
                 publish(env)
         self.assertFalse(any(c[0] == 'docker' for c in calls))
 
+    def test_partial_publish_cannot_move_an_exact_tag_before_the_lock_exists(self):
+        with patch.object(sys, 'path', [str(ROOT / 'scripts/release'), *sys.path]):
+            publish = runpy.run_path(str(ROOT / 'scripts/release/publish_image_index.py'))['publish']
+        digest = 'sha256:' + '3' * 64
+        written = []
+
+        def call(*cmd):
+            if cmd[:3] == ('gh', 'api', '--paginate'):
+                return b''
+            if 'releases/tags/' in cmd[-1]:
+                return b'{"id":1}'
+            if cmd[:2] == ('gh', 'api'):
+                return b'abc'
+            if '--metadata-file' in cmd:
+                Path(cmd[cmd.index('--metadata-file') + 1]).write_text(json.dumps({'containerimage.descriptor': {'digest': digest}}))
+                return b''
+            if cmd[:4] == ('docker', 'buildx', 'imagetools', 'create'):
+                written.append(cmd)
+                return b''
+            raise AssertionError(cmd)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for n in ('1', '2'):
+                (Path(tmp) / (n * 64)).touch()
+            repo = 'dashpay/drive'
+            env = dict(RELEASE_TAG='v5.2.5', IMAGE_REPO=repo, CARGO_PROFILE='release',
+                       GITHUB_REF='refs/tags/v5.2.5', GITHUB_REPOSITORY='test/repo', GITHUB_SHA='abc',
+                       DIGEST_DIR_PATH=tmp, GITHUB_RUN_ID='10', GITHUB_RUN_ATTEMPT='2',
+                       DOCKER_METADATA_OUTPUT_JSON=json.dumps({'tags': [repo + ':5.2.5']}))
+            with patch.dict(publish.__globals__, out=call, index_digest=lambda ref, **kw: digest if '@' in ref else 'sha256:' + 'f' * 64):
+                with self.assertRaisesRegex(ValueError, 'refusing to move'):
+                    publish(env)
+            self.assertFalse(written)
+
     def test_interrupted_metadata_upload_restores_exact_lock_seed_and_payloads(self):
         module = runpy.run_path(str(ROOT / 'scripts/release/image_lock_bundle.py'))
         with tempfile.TemporaryDirectory() as tmp:

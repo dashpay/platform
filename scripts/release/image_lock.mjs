@@ -128,7 +128,7 @@ async function optionalSource(promise) {
   try { return await promise; } catch (error) { if (error.status === 404) { return []; } throw error; }
 }
 
-async function discoverSeed(version, lock) {
+function releaseHistory(version) {
   const releases = listReleases(process.env.GITHUB_REPOSITORY);
   const previous = predecessor(version, releases.map((r) => r.tag_name.slice(1)));
   const priorRelease = releases.find((r) => r.tag_name === `v${previous}`);
@@ -136,14 +136,10 @@ async function discoverSeed(version, lock) {
   if (priorRelease) {
     priorRelease.assets = JSON.parse(gh('api', '--paginate', '--slurp', new URL(priorRelease.assets_url).pathname.slice(1))).flat();
   }
-  const prior = previousSeed(priorRelease);
-  const isPatch = previous && line(previous) === line(version);
-  if (isPatch && protocol(previous) !== protocol(version)) { throw new Error('Platform patch changes protocol version'); }
-  const track = seedTrack(version, previous, prior, defaultCoreImage.split(':')[1]);
-  const { minimum, override } = lock.images.core;
-  if (override && (compareVersion(override.version, minimum) < 0
-    || (isPatch && prior && line(override.version) !== line(prior.version)))) { throw new Error('Invalid release override'); }
-  const { manifest, signatures } = await registryClient(core);
+  return { previous, prior: previousSeed(priorRelease) };
+}
+
+async function discoverSeedCandidates(track, minimum, prior, manifest, signatures) {
   const versions = listReleases('dashpay/dash').map((r) => r.tag_name.slice(1))
     .filter((v) => final(v) && v.startsWith(`${track}.`) && compareVersion(v, minimum) >= 0
       && (!prior || compareVersion(v, prior.version) >= 0)).sort((a, b) => compareVersion(b, a));
@@ -163,7 +159,25 @@ async function discoverSeed(version, lock) {
       if (signed.length) { break; }
     }
   }
+  return candidates;
+}
+
+export async function resolveReleaseSeed(version, lock, recorded, {
+  history = releaseHistory, protocolFor = protocol, registry = registryClient,
+} = {}) {
+  const { previous, prior } = history(version);
+  const isPatch = previous && line(previous) === line(version);
+  if (isPatch && protocolFor(previous) !== protocolFor(version)) { throw new Error('Platform patch changes protocol version'); }
+  const track = seedTrack(version, previous, prior, defaultCoreImage.split(':')[1]);
+  const { minimum, override } = lock.images.core;
+  if (override && (compareVersion(override.version, minimum) < 0
+    || (isPatch && prior && line(override.version) !== line(prior.version)))) { throw new Error('Invalid release override'); }
+  const { manifest, signatures } = await registry(core);
+  const candidates = recorded ? [recorded] : await discoverSeedCandidates(track, minimum, prior, manifest, signatures);
   const seed = selectSeed(candidates, track, minimum, prior);
+  if (prior?.eligible && prior.version === seed.version && prior.digest !== seed.digest) {
+    throw new Error('Core seed conflicts with the signed predecessor');
+  }
   const index = await manifest(seed.version);
   checkPlatforms(index.document, true);
   if (index.digest !== seed.digest) { throw new Error('Core exact tag changed'); }
@@ -193,9 +207,9 @@ async function generate(version, directory, digests) {
   const lockBytes = Buffer.from(`${JSON.stringify(lock, null, 2)}\n`);
   if (fs.existsSync(target('image-lock.json'))) {
     if (!fs.readFileSync(target('image-lock.json')).equals(lockBytes)) { throw new Error('Release lock changed on re-entry'); }
-    expandSeed(directory);
+    await resolveReleaseSeed(version, lock, expandSeed(directory).seed);
   } else {
-    const seed = await discoverSeed(version, lock);
+    const seed = await resolveReleaseSeed(version, lock);
     fs.writeFileSync(target('image-core.digest'), `${seed.digest}\n`);
     fs.writeFileSync(target('image-core.payload'), Buffer.from(seed.evidence[0].payload, 'base64'));
     fs.writeFileSync(target('image-core.cosig'), seed.evidence[0].signature);
