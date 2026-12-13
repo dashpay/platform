@@ -1764,7 +1764,10 @@ impl PlatformWallet {
         // may have failed transiently), and
         // skipping on registration match alone would leave notes and
         // the watermark absent until a full rescan or restart.
-        if identical && install.is_hydrated().await && !install.restore_outstanding().await {
+        if identical
+            && install.is_hydrated().await
+            && !install.restore_outstanding(&start.shielded).await
+        {
             return Ok(());
         }
 

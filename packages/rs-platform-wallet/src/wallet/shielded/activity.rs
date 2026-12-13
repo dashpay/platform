@@ -605,7 +605,7 @@ fn split_legacy_rows(
         return affected;
     }
 
-    let mut clusters = cluster_events(&state.notes, &state.outgoing_notes);
+    let clusters = cluster_events(&state.notes, &state.outgoing_notes);
     let by_cmx: BTreeMap<_, _> = clusters
         .iter()
         .flat_map(|(key, cluster)| cluster.commitments().map(|cmx| (cmx, *key)))
@@ -616,7 +616,7 @@ fn split_legacy_rows(
             owners.entry(*cmx).or_default().insert(row.id);
         }
     }
-    let mut rebuild = BTreeSet::new();
+    let mut rebuild = BTreeMap::new();
     rows.retain(|_, row| {
         if !candidate(row) {
             return true;
@@ -647,37 +647,51 @@ fn split_legacy_rows(
         let mut recorded = row.spent_nullifiers.clone();
         linked.sort_unstable();
         recorded.sort_unstable();
+        if commitments != expected || linked != recorded {
+            changes.deferred = true;
+            return true;
+        }
         // Another row owning only part of a cluster would suppress the
         // whole replacement and lose the rest of it.
         let partly_owned = keys.iter().any(|key| {
             let owned: Vec<bool> = clusters[key]
                 .commitments()
-                .map(|cmx| owners[&cmx].iter().any(|owner| *owner != row.id))
+                .map(|cmx| {
+                    owners
+                        .get(&cmx)
+                        .is_some_and(|ids| ids.iter().any(|owner| *owner != row.id))
+                })
                 .collect();
             owned.contains(&true) && owned.contains(&false)
         });
-        if commitments != expected || linked != recorded {
-            changes.deferred = true;
-            return true;
-        }
         if partly_owned || compute_activity_id(&commitments) != row.id {
             return true;
         }
-        rebuild.extend(keys);
+        // One aggregate covers one batch, so its kind records how the old
+        // classifier read an unlinked self-payment: income only while the
+        // wallet had never spent. The split keeps that reading rather than
+        // the store's spend evidence, which may have lost a spent note.
+        let had_spent =
+            !(row.kind == ShieldedActivityKind::Received && row.direction == ShieldedDirection::In);
+        rebuild.extend(keys.into_iter().map(|key| (key, had_spent)));
         changes.removed.insert(row.id);
         affected.extend(commitments);
         false
     });
     if !rebuild.is_empty() {
-        clusters.retain(|key, _| rebuild.contains(key));
         let owners = rows
             .values()
             .flat_map(|row| row.note_cmxs.iter().map(|cmx| (*cmx, row.id)))
             .collect();
-        // A legacy row may outlive the spent note that made its own output
-        // change, so a split never reads a self-payment as income.
-        let derived = derive_clusters(clusters, true, is_own, &owners);
-        rows.extend(derived.new_entries.into_iter().map(|row| (row.id, row)));
+        for had_spent in [false, true] {
+            let batch: BTreeMap<_, _> = clusters
+                .iter()
+                .filter(|(key, _)| rebuild.get(*key) == Some(&had_spent))
+                .map(|(key, cluster)| (*key, cluster.clone()))
+                .collect();
+            let derived = derive_clusters(batch, had_spent, &is_own, &owners);
+            rows.extend(derived.new_entries.into_iter().map(|row| (row.id, row)));
+        }
     }
     affected
 }
@@ -1439,6 +1453,72 @@ mod tests {
             .expect("change row");
         assert_eq!(own.kind, ShieldedActivityKind::ShieldedSpend);
         assert_eq!(own.direction, ShieldedDirection::SelfTransfer);
+    }
+
+    #[test]
+    fn should_keep_a_self_shield_as_income_when_the_legacy_row_read_it_so() {
+        let receipt = own_note(1, 11, 100, 7000, false);
+        let shield = own_note(2, 12, 100, 3000, false);
+        let cmxs = vec![receipt.cmx, shield.cmx, shield.cmx];
+        let aggregate = ShieldedActivityEntry {
+            id: compute_activity_id(&cmxs),
+            kind: ShieldedActivityKind::Received,
+            direction: ShieldedDirection::In,
+            amount: receipt.value + shield.value,
+            fee: None,
+            counterparty: None,
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: 0,
+            min_note_position: Some(0),
+            note_cmxs: cmxs,
+            spent_nullifiers: vec![],
+        };
+        let mut state = SubwalletState::default();
+        state.save_note(&receipt);
+        state.save_note(&shield);
+        state.save_note(&own_note(3, 13, 101, 500, true));
+        state.record_outgoing_note(&outgoing(2, addr(1), 100, shield.value, vec![]));
+        let changes = restore_activity(&mut state, std::slice::from_ref(&aggregate), |_| true);
+        assert_eq!(changes.removed, BTreeSet::from([aggregate.id]));
+        let mut received: Vec<_> = state
+            .activity
+            .values()
+            .filter(|row| row.kind == ShieldedActivityKind::Received)
+            .map(|row| row.amount)
+            .collect();
+        received.sort_unstable();
+        assert_eq!(received, [shield.value, receipt.value]);
+    }
+
+    #[test]
+    fn should_defer_an_aggregate_when_a_recovered_send_has_no_row() {
+        let receipt = own_note(1, 11, 100, 7000, false);
+        let first = outgoing(2, addr(1), 100, 500, vec![]);
+        let cmxs = vec![receipt.cmx, first.cmx];
+        let aggregate = ShieldedActivityEntry {
+            id: compute_activity_id(&cmxs),
+            kind: ShieldedActivityKind::Sent,
+            direction: ShieldedDirection::Out,
+            amount: first.value,
+            fee: None,
+            counterparty: Some(addr(1)),
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: 0,
+            min_note_position: Some(0),
+            note_cmxs: cmxs,
+            spent_nullifiers: vec![],
+        };
+        let mut state = SubwalletState::default();
+        state.save_note(&receipt);
+        state.record_outgoing_note(&first);
+        state.record_outgoing_note(&outgoing(3, addr(2), 100, 600, vec![]));
+        let changes = restore_activity(&mut state, std::slice::from_ref(&aggregate), |_| false);
+        assert!(changes.removed.is_empty() && changes.upserts.is_empty() && changes.deferred);
+        assert_eq!(state.activity[&aggregate.id], aggregate);
     }
 
     #[test]

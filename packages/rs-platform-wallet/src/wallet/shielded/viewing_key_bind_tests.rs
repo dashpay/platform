@@ -664,14 +664,26 @@ async fn should_finish_a_deferred_split_when_an_identical_bind_finds_its_notes()
     let wallet = platform_wallet_with(Arc::clone(&persister)).await;
     let coordinator = coordinator_at(&temp_dir("deferred_split_bind"));
     let (id, partial, aggregate) = legacy_aggregate_rows(wallet.wallet_id(), false);
-    persister.serve_subwallets(BTreeMap::from([(id, partial)]));
+    persister.serve_subwallets(BTreeMap::from([(id, partial.clone())]));
     wallet
         .bind_shielded(&BIND_SEED, &[0], &coordinator)
         .await
         .expect("bind");
     assert!(persister.corrections().is_empty());
 
+    // The same incomplete snapshot is no reason to restore again; one that
+    // changed is.
     let (_, complete, _) = legacy_aggregate_rows(wallet.wallet_id(), true);
+    let snapshot = |sub: &ShieldedSubwalletStartState| {
+        let mut start = crate::changeset::ShieldedSyncStartState::default();
+        start.per_subwallet.insert(id, sub.clone());
+        start
+    };
+    {
+        let install = coordinator.begin_install(wallet.wallet_id()).await;
+        assert!(!install.restore_outstanding(&snapshot(&partial)).await);
+        assert!(install.restore_outstanding(&snapshot(&complete)).await);
+    }
     persister.serve_subwallets(BTreeMap::from([(id, complete)]));
     for _ in 0..2 {
         wallet

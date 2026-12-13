@@ -527,6 +527,60 @@ impl ShieldedClearAdmission<'_> {
 /// mid-download, so more than one retry in a row is already unusual.
 const MAX_SUPERSEDED_SYNC_RETRIES: usize = 2;
 
+/// Per-subwallet restore work a re-bind must not skip; see
+/// `NetworkShieldedCoordinator::restore_outstanding`.
+#[derive(Default)]
+struct RestoreOutstanding {
+    /// Corrections the host has not accepted, by the restore generation
+    /// that produced them.
+    undelivered: BTreeMap<SubwalletId, u64>,
+    /// Aggregates kept for missing notes, by a fingerprint of the host
+    /// snapshot that lacked them.
+    deferred: BTreeMap<SubwalletId, u64>,
+    generation: u64,
+}
+
+impl RestoreOutstanding {
+    /// Whether a bind loading `snapshot` must restore again: corrections
+    /// are outstanding, or a deferred subwallet's snapshot has changed.
+    fn needs_restore(
+        &self,
+        wallet_id: WalletId,
+        snapshot: &crate::changeset::ShieldedSyncStartState,
+    ) -> bool {
+        self.undelivered.keys().any(|id| id.wallet_id == wallet_id)
+            || self.deferred.iter().any(|(id, fingerprint)| {
+                id.wallet_id == wallet_id
+                    && snapshot.per_subwallet.get(id).map(snapshot_fingerprint)
+                        != Some(*fingerprint)
+            })
+    }
+
+    fn forget(&mut self, wallet_id: WalletId) {
+        self.undelivered.retain(|id, _| id.wallet_id != wallet_id);
+        self.deferred.retain(|id, _| id.wallet_id != wallet_id);
+    }
+}
+
+/// Identifies the notes, recovered sends and activity rows a host snapshot
+/// holds for one subwallet.
+fn snapshot_fingerprint(sub: &crate::changeset::ShieldedSubwalletStartState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut notes: Vec<_> = sub
+        .notes
+        .iter()
+        .map(|note| (note.cmx, note.nullifier, note.is_spent))
+        .collect();
+    let mut outgoing: Vec<_> = sub.outgoing_notes.iter().map(|note| note.cmx).collect();
+    let mut activity: Vec<_> = sub.activity.iter().map(|row| row.id).collect();
+    notes.sort_unstable();
+    outgoing.sort_unstable();
+    activity.sort_unstable();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (notes, outgoing, activity).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// Exclusive handle on one wallet's shielded install transaction,
 /// returned by
 /// [`begin_install`](NetworkShieldedCoordinator::begin_install).
@@ -550,28 +604,6 @@ const MAX_SUPERSEDED_SYNC_RETRIES: usize = 2;
 /// [`begin_install`](NetworkShieldedCoordinator::begin_install) inside
 /// the crate confines that hazard to code reviewed alongside the
 /// coordinator.
-/// Per-subwallet restore work a re-bind must not skip; see
-/// `NetworkShieldedCoordinator::restore_outstanding`.
-#[derive(Default)]
-struct RestoreOutstanding {
-    undelivered: BTreeSet<SubwalletId>,
-    deferred: BTreeSet<SubwalletId>,
-}
-
-impl RestoreOutstanding {
-    fn any(&self, wallet_id: WalletId) -> bool {
-        self.undelivered
-            .iter()
-            .chain(&self.deferred)
-            .any(|id| id.wallet_id == wallet_id)
-    }
-
-    fn forget(&mut self, wallet_id: WalletId) {
-        self.undelivered.retain(|id| id.wallet_id != wallet_id);
-        self.deferred.retain(|id| id.wallet_id != wallet_id);
-    }
-}
-
 pub(crate) struct ShieldedInstall<'a> {
     coordinator: &'a NetworkShieldedCoordinator,
     wallet_id: WalletId,
@@ -645,13 +677,17 @@ impl ShieldedInstall<'_> {
             .await
     }
 
-    /// Whether a restore of this wallet left work outstanding.
-    pub async fn restore_outstanding(&self) -> bool {
+    /// Whether a bind that loaded `snapshot` must restore again although
+    /// its registration is unchanged and the wallet is hydrated.
+    pub async fn restore_outstanding(
+        &self,
+        snapshot: &crate::changeset::ShieldedSyncStartState,
+    ) -> bool {
         self.coordinator
             .restore_outstanding
             .read()
             .await
-            .any(self.wallet_id)
+            .needs_restore(self.wallet_id, snapshot)
     }
 
     /// Queue restore corrections after releasing the install lock. Live
@@ -665,13 +701,18 @@ impl ShieldedInstall<'_> {
         }
         let coordinator = self.coordinator;
         let epoch = coordinator.store_epoch.watch();
+        // The generations this publish answers for, read while the install
+        // lock still keeps a newer restore out.
+        let published: Vec<(SubwalletId, Option<u64>)> = {
+            let outstanding = coordinator.restore_outstanding.read().await;
+            corrections
+                .removed_activity_ids
+                .keys()
+                .chain(corrections.activity_entries.keys())
+                .map(|id| (*id, outstanding.undelivered.get(id).copied()))
+                .collect()
+        };
         drop(self);
-        let published: Vec<SubwalletId> = corrections
-            .removed_activity_ids
-            .keys()
-            .chain(corrections.activity_entries.keys())
-            .copied()
-            .collect();
         let delivered = {
             let _fan_out = coordinator.fan_out.lock().await;
             let persisters = coordinator.persisters.read().await;
@@ -696,12 +737,17 @@ impl ShieldedInstall<'_> {
             Merge::is_empty(&corrections)
                 || NetworkShieldedCoordinator::deliver(&persisters, corrections)
         };
-        let mut outstanding = coordinator.restore_outstanding.write().await;
-        for id in published {
-            if delivered {
+        let mut guard = coordinator.restore_outstanding.write().await;
+        let outstanding = &mut *guard;
+        for (id, generation) in published {
+            if !delivered {
+                outstanding.generation += 1;
+                outstanding
+                    .undelivered
+                    .entry(id)
+                    .or_insert(outstanding.generation);
+            } else if outstanding.undelivered.get(&id).copied() == generation {
                 outstanding.undelivered.remove(&id);
-            } else {
-                outstanding.undelivered.insert(id);
             }
         }
     }
@@ -1963,7 +2009,7 @@ impl NetworkShieldedCoordinator {
             });
             reconciled.push((
                 *id,
-                restored.deferred,
+                restored.deferred.then(|| snapshot_fingerprint(sub)),
                 !restored.removed.is_empty() || !restored.upserts.is_empty(),
             ));
             if !restored.removed.is_empty() {
@@ -1998,15 +2044,15 @@ impl NetworkShieldedCoordinator {
         let mut guard = self.restore_outstanding.write().await;
         let outstanding = &mut *guard;
         for (id, deferred, corrected) in reconciled {
-            for (set, mark) in [
-                (&mut outstanding.deferred, deferred),
-                (&mut outstanding.undelivered, corrected),
-            ] {
-                if mark {
-                    set.insert(id);
-                } else {
-                    set.remove(&id);
-                }
+            match deferred {
+                Some(fingerprint) => outstanding.deferred.insert(id, fingerprint),
+                None => outstanding.deferred.remove(&id),
+            };
+            if corrected {
+                outstanding.generation += 1;
+                outstanding.undelivered.insert(id, outstanding.generation);
+            } else {
+                outstanding.undelivered.remove(&id);
             }
         }
         drop(guard);
@@ -6519,7 +6565,7 @@ mod tests {
                 .unwrap();
             let install = coordinator.begin_install(id.wallet_id).await;
             assert!(install.is_hydrated().await);
-            assert_eq!(install.restore_outstanding().await, bind == 0);
+            assert_eq!(install.restore_outstanding(&snapshot).await, bind == 0);
         }
         let delivered = host.1.lock().unwrap();
         assert_eq!(delivered.len(), 1);
@@ -6541,13 +6587,35 @@ mod tests {
         install.mark_hydrated(true).await;
         drop(install);
         let install = coordinator.begin_install(id.wallet_id).await;
-        assert!(install.restore_outstanding().await);
+        assert!(install.restore_outstanding(&snapshot).await);
 
         let activity = &mut snapshot.per_subwallet.get_mut(&id).unwrap().activity;
         activity.retain(|row| row.id != aggregate.id);
         activity.extend(corrections.activity_entries[&id].iter().cloned());
         assert!(install.restore(&snapshot).await.unwrap().is_empty());
-        assert!(!install.restore_outstanding().await);
+        assert!(!install.restore_outstanding(&snapshot).await);
+        drop(install);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn should_keep_a_newer_restore_s_mark_when_an_older_publish_lands() {
+        let dir = temp_dir("older_publish");
+        let (id, snapshot, _) = legacy_aggregate_snapshot();
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        let install = coordinator.begin_install(id.wallet_id).await;
+        let older = install.restore(&snapshot).await.unwrap();
+        let fan_out = coordinator.fan_out.lock().await;
+        let mut publish = Box::pin(install.publish_corrections(older));
+        assert!(futures::poll!(&mut publish).is_pending());
+
+        let install = coordinator.begin_install(id.wallet_id).await;
+        assert!(!install.restore(&snapshot).await.unwrap().is_empty());
+        drop(install);
+        drop(fan_out);
+        publish.await;
+        let install = coordinator.begin_install(id.wallet_id).await;
+        assert!(install.restore_outstanding(&snapshot).await);
         drop(install);
         std::fs::remove_dir_all(dir).unwrap();
     }
