@@ -526,30 +526,32 @@ describe('probeActivationState', () => {
       expect(probe.reason).to.equal(ACTIVATION_REASON.HELPER_IMAGE_MATCHES);
     });
 
-    it('should report pending when an inspected image ID differs from the expected helper image', async function itFn() {
-      const docker = {
-        getContainer: this.sinon.stub().withArgs('helper-4').returns({
-          inspect: this.sinon.stub().resolves({
-            Image: 'sha256:1111111111111111111111111111111111111111111111111111111111111111',
-            Config: { Image: OLD_HELPER_IMAGE },
+    [OLD_HELPER_IMAGE, `${OLD_HELPER_IMAGE}@sha256:${'a'.repeat(64)}`].forEach((reference) => {
+      it(`should retain ${reference} when the inspected image ID differs`, async function itFn() {
+        const docker = {
+          getContainer: this.sinon.stub().withArgs('helper-4').returns({
+            inspect: this.sinon.stub().resolves({
+              Image: 'sha256:1111111111111111111111111111111111111111111111111111111111111111',
+              Config: { Image: reference },
+            }),
           }),
-        }),
-        getImage: this.sinon.stub().withArgs(HELPER_IMAGE).returns({
-          inspect: this.sinon.stub().resolves({
-            Id: 'sha256:2222222222222222222222222222222222222222222222222222222222222222',
+          getImage: this.sinon.stub().withArgs(HELPER_IMAGE).returns({
+            inspect: this.sinon.stub().resolves({
+              Id: 'sha256:2222222222222222222222222222222222222222222222222222222222222222',
+            }),
           }),
-        }),
-      };
+        };
 
-      dockerCompose.getContainersList.resolves([
-        { ...helperContainer('111111111111'), ID: 'helper-4' },
-      ]);
+        dockerCompose.getContainersList.resolves([
+          { ...helperContainer('111111111111'), ID: 'helper-4' },
+        ]);
 
-      const probe = await probeHelper({ docker });
+        const probe = await probeHelper({ docker });
 
-      expect(probe.state).to.equal(ACTIVATION_STATE.PENDING);
-      expect(probe.reason).to.equal(ACTIVATION_REASON.HELPER_IMAGE_MISMATCH);
-      expect(probe.runningImage).to.equal(OLD_HELPER_IMAGE);
+        expect(probe.state).to.equal(ACTIVATION_STATE.PENDING);
+        expect(probe.reason).to.equal(ACTIVATION_REASON.HELPER_IMAGE_MISMATCH);
+        expect(probe.runningImage).to.equal(reference);
+      });
     });
 
     it('should report locally built when an inspected image ID belongs to dashmate-helper:local', async function itFn() {

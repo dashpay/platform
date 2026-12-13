@@ -225,7 +225,7 @@ async function classifyRunningHelper(container, { expectedHelperImage, docker, g
     }
     const mismatchImage = configuredImage !== null
       && configuredImage !== expectedHelperImage
-      && !isOpaqueImageRef(configuredImage)
+      && (!isOpaqueImageRef(configuredImage) || readHelperImageVersion(configuredImage))
       ? configuredImage
       : (rawImage ?? inspected.Image);
     return { kind: 'mismatch', runningImage: mismatchImage };
@@ -233,7 +233,7 @@ async function classifyRunningHelper(container, { expectedHelperImage, docker, g
 
   if (configuredImage !== null
     && configuredImage !== expectedHelperImage
-    && !isOpaqueImageRef(configuredImage)) {
+    && (!isOpaqueImageRef(configuredImage) || readHelperImageVersion(configuredImage))) {
     return { kind: 'mismatch', runningImage: configuredImage };
   }
 
