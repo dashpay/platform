@@ -271,16 +271,12 @@ async fn wallet_with_one_funded_address(
     .into_iter()
     .collect();
     sdk.mock()
-        .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(
-            query,
-            Some(response),
-        )
+        .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(query, Some(response))
         .await
         .expect("set fetch_many expectation");
 
-    let mut wm = WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(
-        Network::Testnet,
-    );
+    let mut wm =
+        WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm
         .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
         .expect("create wallet");

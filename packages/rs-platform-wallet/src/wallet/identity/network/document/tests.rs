@@ -619,14 +619,7 @@ async fn should_sign_a_write_of_another_identitys_document_where_permissions_dec
             signer
         ));
     assert_signed_as_the_wallet_identity!("set price", |wallet, signer| wallet
-        .set_document_price_with_signer(
-            &owner(),
-            &contract.id(),
-            "note",
-            &note_id,
-            1_000,
-            signer
-        ));
+        .set_document_price_with_signer(&owner(), &contract.id(), "note", &note_id, 1_000, signer));
 }
 
 /// No document write names a key: the wallet signs with the first
