@@ -34,8 +34,8 @@ impl SignatureScheme {
         })
     }
 
-    /// Length of a full public key, compressed for elliptic curves. In a P2SH redeem script
-    /// secp256k1 keys can also use the uncompressed SEC1 encoding.
+    /// Length of a full public key, compressed for elliptic curves. The secp256k1 verifier
+    /// also accepts a known key in the 65-byte uncompressed SEC1 encoding.
     pub const fn public_key_len(self) -> usize {
         match self {
             Self::Secp256k1 => ECDSA_PK_LEN,
@@ -66,9 +66,21 @@ impl SignatureScheme {
 pub const fn identity_entry_len(key_type: KeyType) -> Option<usize> {
     match key_type {
         KeyType::ML_DSA_65_HASH256 => Some(ml_dsa_65::SIGNATURE_WITH_PUBLIC_KEY_SIZE),
-        _ => match SignatureScheme::for_key_type(key_type) {
+        KeyType::ECDSA_SECP256K1
+        | KeyType::ECDSA_HASH160
+        | KeyType::BLS12_381
+        | KeyType::ECDSA_P384
+        | KeyType::ML_DSA_44
+        | KeyType::ML_DSA_65
+        | KeyType::SLH_DSA_SHA2_128S
+        | KeyType::ML_DSA_65_ECDSA_P384 => match SignatureScheme::for_key_type(key_type) {
             Some(scheme) => Some(scheme.signature_len()),
             None => None,
         },
+        KeyType::BIP13_SCRIPT_HASH
+        | KeyType::EDDSA_25519_HASH160
+        | KeyType::ML_KEM_768
+        | KeyType::ML_KEM_1024
+        | KeyType::ML_KEM_768_ECDH_P384 => None,
     }
 }

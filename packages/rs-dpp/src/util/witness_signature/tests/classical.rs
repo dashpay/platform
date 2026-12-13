@@ -4,6 +4,7 @@ use crate::util::ecdsa_p384::{self, EcdsaP384Error};
 use crate::util::hash::ripemd160_sha256;
 use crate::util::witness_signature::{verify_ecdsa_p384, verify_secp256k1, Secp256k1Signer};
 use dashcore_crypto::ecdsa::EcdsaSecretKey;
+use secp256k1::constants::CURVE_ORDER;
 
 #[test]
 fn should_accept_only_the_header_that_recovers_the_named_key_in_its_encoding() {
@@ -73,6 +74,34 @@ fn should_refuse_high_s_wrong_lengths_and_unrelated_signers_on_secp256k1() {
         Secp256k1Signer::PublicKeyHash(&uncompressed_hash)
     )
     .is_err());
+}
+
+#[test]
+fn should_refuse_zero_and_out_of_range_secp256k1_scalars() {
+    let digest = [23; 32];
+    let sk = EcdsaSecretKey::from_bytes(&[7; 32]).expect("test scalar");
+    let key = sk.public_key().to_compressed();
+    let hash = ripemd160_sha256(&key);
+    let signed = sk.sign_recoverable(&digest);
+    for (name, range) in [("r", 1..33), ("s", 33..65)] {
+        for (case, scalar) in [
+            ("zero", [0; 32]),
+            ("order", CURVE_ORDER),
+            ("maximum", [0xff; 32]),
+        ] {
+            let mut invalid = *signed.as_bytes();
+            invalid[range.clone()].copy_from_slice(&scalar);
+            for signer in [
+                Secp256k1Signer::PublicKey(&key),
+                Secp256k1Signer::PublicKeyHash(&hash),
+            ] {
+                assert!(
+                    verify_secp256k1(&digest, &invalid, signer).is_err(),
+                    "{name} at {case}"
+                );
+            }
+        }
+    }
 }
 
 pub(super) fn negate_p384_s(signature: &mut [u8]) {
@@ -153,4 +182,8 @@ fn should_require_a_canonical_nonidentity_subgroup_signature_for_bls() {
         assert!(verify_bls(message, &invalid, &key).is_err());
     }
     assert!(verify_bls(message, &infinity, &key).is_err());
+    let mut identity_key = [0; 48];
+    identity_key[0] = 0xc0;
+    assert!(verify_bls(message, &signature, &identity_key).is_err());
+    assert!(verify_bls(message, &infinity, &identity_key).is_err());
 }
