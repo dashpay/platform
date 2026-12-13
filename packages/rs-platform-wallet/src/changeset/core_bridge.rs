@@ -1644,6 +1644,7 @@ async fn instant_lock_changeset(
     cs.addresses_marked_used = credits.used;
     cs.reserved_credit_keys = credits.reserved;
     cs.addresses_derived = credits.derived;
+    retain_unfloored_derived_addresses(&mut cs.addresses_derived, &info.funding_issuance_floors);
     cs.utxo_credit_verdicts = verdicts;
     cs
 }
@@ -1735,11 +1736,16 @@ async fn build_core_changeset(
                 .filter(|r| !is_contact_watch_only(r))
                 .cloned()
                 .collect();
-            let (mut addresses_marked_used, account_highest_used) =
-                collect_usage_deltas(wallet_manager, wallet_id, vec![&**record]).await;
-            addresses_marked_used.extend(credits.used);
             let mut addresses_derived = addresses_derived.clone();
             addresses_derived.extend(credits.derived);
+            let (mut addresses_marked_used, account_highest_used) = collect_usage_deltas(
+                wallet_manager,
+                wallet_id,
+                vec![&**record],
+                &mut addresses_derived,
+            )
+            .await;
+            addresses_marked_used.extend(credits.used);
             let mut folded = owned.clone();
             fold_same_txid_records_with_tracked_credits(
                 &mut folded,
@@ -1869,8 +1875,13 @@ async fn build_core_changeset(
                 .chain(updated.iter())
                 .chain(matured.iter())
                 .collect();
-            let (addresses_marked_used, account_highest_used) =
-                collect_usage_deltas(wallet_manager, wallet_id, records).await;
+            let (addresses_marked_used, account_highest_used) = collect_usage_deltas(
+                wallet_manager,
+                wallet_id,
+                records,
+                &mut cs.addresses_derived,
+            )
+            .await;
             cs.addresses_marked_used = addresses_marked_used;
             cs.addresses_marked_used.extend(credits.used);
             cs.reserved_credit_keys = credits.reserved;
@@ -2263,21 +2274,43 @@ fn verdict_for(
 /// Returns empty deltas when the wallet is unknown (raced a removal)
 /// — the next sync round re-emits. See
 /// [`collect_usage_deltas_from_accounts`] for the derivation itself.
+/// Drop derived `Available` addresses at or below a funding account's active
+/// runtime issuance floor so partial scans cannot persist unproven holes or
+/// overwrite deferred reservations on backends that store `addresses_derived`.
+fn retain_unfloored_derived_addresses(
+    addresses_derived: &mut Vec<DerivedAddress>,
+    floors: &BTreeMap<AccountType, u32>,
+) {
+    if floors.is_empty() {
+        return;
+    }
+    addresses_derived.retain(|derived| {
+        floors
+            .get(&derived.account_type)
+            .is_none_or(|&floor| derived.derivation_index > floor)
+    });
+}
+
 async fn collect_usage_deltas(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,
     records: Vec<&TransactionRecord>,
+    addresses_derived: &mut Vec<DerivedAddress>,
 ) -> (
     Vec<DerivedAddressInfo>,
     BTreeMap<AccountType, HighestUsedIndexes>,
 ) {
-    if records.is_empty() {
+    if records.is_empty() && addresses_derived.is_empty() {
         return (Vec::new(), BTreeMap::new());
     }
     let guard = wallet_manager.read().await;
     let Some(info) = guard.get_wallet_info(wallet_id) else {
         return (Vec::new(), BTreeMap::new());
     };
+    retain_unfloored_derived_addresses(addresses_derived, &info.funding_issuance_floors);
+    if records.is_empty() {
+        return (Vec::new(), BTreeMap::new());
+    }
     collect_usage_deltas_from_accounts(&info.core_wallet.accounts, &records)
 }
 
