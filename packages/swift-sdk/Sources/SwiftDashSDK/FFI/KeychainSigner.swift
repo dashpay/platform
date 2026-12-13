@@ -286,10 +286,9 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
 
     private let modelContainer: ModelContainer
     private let keychain: KeychainManager
-    /// Network passed to the Rust sign calls (the stored-key check and the
-    /// mnemonic resolver's derivation); it does not change a signature.
-    /// Stored here so the trampoline doesn't have to plumb it.
-    /// The network this signer signs identity-key breadcrumbs for.
+    /// The network this signer signs identity-key breadcrumbs for, passed to
+    /// the Rust sign calls (the stored-key check and the mnemonic resolver's
+    /// derivation).
     let network: Network
     /// Background `ModelContext` pinned to this signer. Created lazily
     /// per-trampoline-call (see `lookupPrivateKey`) — SwiftData
@@ -311,7 +310,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// and sign always answer from the same store — constructing a
     /// fresh `WalletStorage()` there would desync the two when an
     /// alternative storage is injected.
-    private let mnemonicStorage: WalletStorage
+    let mnemonicStorage: WalletStorage
 
     /// Raw pointer to the FFI signer handle. Boxed by Rust and freed
     /// in `deinit`.
@@ -327,9 +326,10 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     ///     trampoline callbacks.
     ///   - network: the network of the wallets whose keys this signer
     ///     signs with. An identity key's derivation breadcrumb signs only
-    ///     when its path is that network's identity path, so a signer of
-    ///     another network cannot sign with a key it has no stored private
-    ///     key for.
+    ///     when its path is that network's identity path. Mainnet has its
+    ///     own identity path and testnet, devnet and regtest share one, so a
+    ///     mainnet signer cannot sign a key of the others (or the reverse)
+    ///     when it has no stored private key for it.
     ///   - keychain: defaults to `KeychainManager.shared`.
     ///   - storage: mnemonic source for the resolver-based signing
     ///     paths. Defaults to a fresh `WalletStorage()` — overridable

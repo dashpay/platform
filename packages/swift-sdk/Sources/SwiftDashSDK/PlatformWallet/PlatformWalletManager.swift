@@ -659,9 +659,29 @@ public class PlatformWalletManager: ObservableObject {
     var signerNetwork: Network?
 
     /// The identity document signer for the auto-accept drain of `wallet`,
-    /// built for that wallet's network.
-    func autoAcceptIdentitySigner(for wallet: ManagedPlatformWallet) -> KeychainSigner? {
-        autoAcceptIdentitySigner(walletNetwork: try? wallet.coreWallet().network())
+    /// over `storage` (the mnemonic source the drain verified). Built for
+    /// the network the wallet's Rust side runs on, which is the network the
+    /// drain derives its DashPay keys and new identities their key paths
+    /// on, so the drain and its signer agree. A wallet whose network cannot
+    /// be read is logged and signs on the configured network.
+    func autoAcceptIdentitySigner(
+        for wallet: ManagedPlatformWallet,
+        storage: WalletStorage = WalletStorage()
+    ) -> KeychainSigner? {
+        let walletNetwork: Network?
+        do {
+            walletNetwork = try wallet.coreWallet().network()
+        } catch {
+            SDKLogger.event(
+                "auto_accept_wallet_network_unreadable",
+                category: .lifecycle,
+                severity: .warning,
+                fields: ["wallet_reference": .reference(wallet.walletId)],
+                error: error
+            )
+            walletNetwork = nil
+        }
+        return autoAcceptIdentitySigner(walletNetwork: walletNetwork, storage: storage)
     }
 
     /// The identity document signer for a drain of a wallet on
@@ -670,7 +690,10 @@ public class PlatformWalletManager: ObservableObject {
     /// when neither network is known: a signer of a guessed network would
     /// refuse every identity key whose breadcrumb is another network's path.
     /// Without a signer the drain skips auto-accept.
-    func autoAcceptIdentitySigner(walletNetwork: Network?) -> KeychainSigner? {
+    func autoAcceptIdentitySigner(
+        walletNetwork: Network?,
+        storage: WalletStorage = WalletStorage()
+    ) -> KeychainSigner? {
         guard let modelContainer else { return nil }
         guard let network = walletNetwork ?? signerNetwork else {
             SDKLogger.event(
@@ -681,7 +704,7 @@ public class PlatformWalletManager: ObservableObject {
             )
             return nil
         }
-        return KeychainSigner(modelContainer: modelContainer, network: network)
+        return KeychainSigner(modelContainer: modelContainer, network: network, storage: storage)
     }
 
     /// Convenience reference; the FFI callback context's lifetime is
