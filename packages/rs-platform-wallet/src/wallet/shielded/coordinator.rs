@@ -562,22 +562,30 @@ impl RestoreOutstanding {
     }
 }
 
-/// Identifies the notes, recovered sends and activity rows a host snapshot
-/// holds for one subwallet.
+/// Identifies everything a restore reads from one subwallet's host
+/// snapshot: every field of its notes, recovered sends and activity rows,
+/// whatever order the host returns them in.
 fn snapshot_fingerprint(sub: &crate::changeset::ShieldedSubwalletStartState) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut notes: Vec<_> = sub
-        .notes
-        .iter()
-        .map(|note| (note.cmx, note.nullifier, note.is_spent))
-        .collect();
-    let mut outgoing: Vec<_> = sub.outgoing_notes.iter().map(|note| note.cmx).collect();
-    let mut activity: Vec<_> = sub.activity.iter().map(|row| row.id).collect();
-    notes.sort_unstable();
-    outgoing.sort_unstable();
-    activity.sort_unstable();
+    fn hashes<T: Hash>(items: &[T]) -> Vec<u64> {
+        let mut out: Vec<u64> = items
+            .iter()
+            .map(|item| {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                item.hash(&mut hasher);
+                hasher.finish()
+            })
+            .collect();
+        out.sort_unstable();
+        out
+    }
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (notes, outgoing, activity).hash(&mut hasher);
+    (
+        hashes(&sub.notes),
+        hashes(&sub.outgoing_notes),
+        hashes(&sub.activity),
+    )
+        .hash(&mut hasher);
     hasher.finish()
 }
 

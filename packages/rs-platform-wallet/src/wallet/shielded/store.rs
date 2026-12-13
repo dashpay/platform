@@ -59,7 +59,7 @@ impl SubwalletId {
 /// pulling the orchard crate into this trait. The actual
 /// `orchard::Note` is in `note_data` as 115 bytes
 /// (`recipient(43) || value(8 LE) || rho(32) || rseed(32)`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShieldedNote {
     /// Global position in the commitment tree.
@@ -101,7 +101,7 @@ pub struct ShieldedNote {
 /// Keyed by `cmx` (the recovered output note's commitment), which is
 /// globally unique on-chain, so recording the same recovered note
 /// twice (a re-scan of the same chunk) is idempotent.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShieldedOutgoingNote {
     /// Extracted note commitment (32 bytes) of the note that was sent.

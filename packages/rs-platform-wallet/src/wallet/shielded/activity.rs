@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::wallet::shielded::store::{ShieldedNote, ShieldedOutgoingNote, SubwalletState};
 
 /// How an entry's net direction reads relative to the wallet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ShieldedDirection {
     /// Value entered the wallet's shielded pool (Shield / Received).
@@ -58,7 +58,7 @@ pub enum ShieldedDirection {
 }
 
 /// Confirmation status of a recorded activity entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ShieldedActivityStatus {
     /// Built + broadcast, not yet confirmed on chain.
@@ -94,7 +94,7 @@ pub enum ShieldedActivityStatus {
 ///
 /// The enum is not `non_exhaustive`: an exhaustive `match` outside this
 /// crate needs an arm for every kind added.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ShieldedActivityKind {
     /// Type 15: transparent platform addresses → shielded pool.
@@ -241,7 +241,7 @@ impl ShieldedActivityKind {
 ///
 /// See the module docs for the [`Self::id`] dedupe contract and the
 /// live-vs-scan recording split.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ShieldedActivityEntry {
     /// `sha256(sorted visible output cmxs)` — the dedupe key shared by

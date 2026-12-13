@@ -683,6 +683,14 @@ async fn should_finish_a_deferred_split_when_an_identical_bind_finds_its_notes()
         let install = coordinator.begin_install(wallet.wallet_id()).await;
         assert!(!install.restore_outstanding(&snapshot(&partial)).await);
         assert!(install.restore_outstanding(&snapshot(&complete)).await);
+        let mut reordered = partial.clone();
+        reordered.notes.reverse();
+        reordered.activity.reverse();
+        assert!(!install.restore_outstanding(&snapshot(&reordered)).await);
+        // A revision of the same activity row is new evidence too.
+        let mut revised = partial.clone();
+        revised.activity[0].spent_nullifiers.push([9; 32]);
+        assert!(install.restore_outstanding(&snapshot(&revised)).await);
     }
     persister.serve_subwallets(BTreeMap::from([(id, complete)]));
     for _ in 0..2 {
