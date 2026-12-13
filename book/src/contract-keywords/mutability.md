@@ -1,12 +1,12 @@
 # Mutability
 
-These two keywords decide what a replace may change once a document exists. A replace is the transition an owner sends to overwrite a document with a new version of it. `documentsMutable` turns replaces on or off for the whole document type. `immutable` freezes chosen properties while the rest of the document stays editable: from the moment the document is created, or only while a condition holds, such as five minutes after creation, once the document is published, or once a value has been filled in.
+These two keywords decide what a replace may change once a document exists. A replace is the transition that overwrites a document with a new version of it, sent by its owner, or on a type with [`permissions`](permissions.md) by whoever its rules grant it. `documentsMutable` turns replaces on or off for the whole document type. `immutable` freezes chosen properties while the rest of the document stays editable: from the moment the document is created, or only while a condition holds, such as five minutes after creation, once the document is published, or once a value has been filled in.
 
 Neither governs deletion, transfers or trading: see [Deletion](deletion.md) and [Creation, Transfers and Trading](ownership-and-trading.md).
 
 ## `documentsMutable`
 
-Whether the owner of a document may replace it. Set it to `false` for records that must never change after they are written: votes, receipts, name registrations.
+Whether a document may be replaced. Set it to `false` for records that must never change after they are written: votes, receipts, name registrations.
 
 | | |
 |---|---|
@@ -37,7 +37,7 @@ A vote is cast once and stays as cast: no replace is accepted, and with `canBeDe
 
 ### How it works
 
-- With `true`, the document's owner may replace it, and on a type with [`permissions`](permissions.md) whoever its rules grant `replace`. The replace carries the whole new document, which is validated against the schema as a create is, and a `$revision` one higher than the stored one (`InvalidDocumentRevisionError`, 40106). On a type without permissions anyone other than the owner is refused (`DocumentOwnerIdMismatchError`, 40102). When the type lists `$updatedAt` in `required`, the replace sets it to the block's time, and likewise `$updatedAtBlockHeight` and `$updatedAtCoreBlockHeight` to the block heights.
+- With `true`, a document may be replaced: by its owner on a type without permissions, and on a type with [`permissions`](permissions.md) by whoever its rules grant `replace`, the owner included only when a rule names them. The replace carries the whole new document, which is validated against the schema as a create is, and a `$revision` one higher than the stored one (`InvalidDocumentRevisionError`, 40106). On a type without permissions anyone other than the owner is refused (`DocumentOwnerIdMismatchError`, 40102). When the type lists `$updatedAt` in `required`, the replace sets it to the block's time, and likewise `$updatedAtBlockHeight` and `$updatedAtCoreBlockHeight` to the block heights.
 - With `false`, every replace is refused (`InvalidDocumentTransitionActionError`, 10404).
 - A type whose documents cannot be replaced may still let them be transferred or sold (`transferable`, `tradeMode`). Such a document changes owner and price, but its owner can never edit its properties. The DPNS `domain` type works this way.
 - A document stores a `$revision` when its type allows a replace, a transfer or trading, or keeps fields its moderators write ([`moderatorAbilities.changeFields`](moderator-abilities.md#changefields)), whose changes raise it even on a type whose documents cannot be replaced. A type that allows none of them stores none. See [System Properties](system-properties.md).

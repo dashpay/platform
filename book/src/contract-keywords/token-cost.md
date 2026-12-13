@@ -19,7 +19,7 @@ The keys of each cost object:
 | `amount` | integer, 1 to 281474976710655 | required | How many tokens the action costs |
 | `contractId` | identifier (32 bytes) | this contract | The contract whose token is charged, when it is not this one |
 | `effect` | `0` transfer to the contract owner, `1` burn | `0` | What happens to the tokens paid |
-| `gasFeesPaidBy` | `0` document owner (the signer, see the table below), `1` contract owner, `2` prefer contract owner | `0` | Who the contract owner offers to have pay the gas of this action (acted on from protocol version 14) |
+| `gasFeesPaidBy` | `0` document owner (the signer, see [Who pays the gas](#who-pays-the-gas-gasfeespaidby)), `1` contract owner, `2` prefer contract owner | `0` | Who the contract owner offers to have pay the gas of this action (acted on from protocol version 14) |
 | `optional` | boolean | `false` | `true` lets a transition skip the token and pay the gas in credits instead (protocol version 14) |
 
 ## Example
