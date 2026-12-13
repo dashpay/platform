@@ -943,8 +943,8 @@ fn should_refuse_private_types_of_more_stores_than_a_contract_may_hold_in_a_vali
 }
 
 /// At protocol version 16, full validation accepts 1,024 single-store private types and
-/// refuses 1,025 from both schemas and definitions. The 1,025 definitions encode to about
-/// 31 kB, under `max_serialized_size`.
+/// refuses 1,025 from both schemas and definitions. Check that the encoded definitions
+/// fit under `max_serialized_size` so the refusal isolates the store limit.
 ///
 /// Protocol versions 15 and 16 share generation 1 of the schema builder. Version 15 sets
 /// no store limit, so the shared finish step skips the count there and the same 1,025
