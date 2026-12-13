@@ -15,7 +15,7 @@ use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProo
 use dpp::prelude::AssetLockProof;
 use key_wallet::account::derivation::AccountDerivation;
 use key_wallet::account::{AccountType, StandardAccountType};
-use key_wallet::bip32::{ChildIndex, ChildNumber};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState, PublicKeyType};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::{
@@ -43,8 +43,10 @@ use platform_wallet::{PlatformEventHandler, PlatformWalletError, PlatformWalletM
 use platform_wallet_storage::sqlite::migrations;
 use platform_wallet_storage::sqlite::schema::versions::{self, Domain};
 use platform_wallet_storage::sqlite::schema::{asset_locks, blob, core_state};
-use platform_wallet_storage::{LoadCtx, LoadPolicy, SqlitePersister, SqlitePersisterConfig};
-use rusqlite::{params, Connection};
+use platform_wallet_storage::{
+    FlushMode, LoadCtx, LoadPolicy, SqlitePersister, SqlitePersisterConfig,
+};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -3497,5 +3499,547 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
         restored_account.next_address(Some(&xpub)).unwrap(),
         key_next.address,
         "reopened wallet must skip every Used and Reserved funding key"
+    );
+}
+
+/// Buffered `PendingWrites` merges (`FlushMode::Manual`) must match separate
+/// `FlushMode::Immediate` stores when divergent scripts or contradictory typed
+/// keys arrive at the same pool coordinates, in either order, and an earlier
+/// contradictory `addresses_marked_used` entry must never discard a later
+/// authoritative `Used` flip.
+#[test]
+fn should_match_separate_stores_when_buffered_merge_sees_contradictory_evidence() {
+    let wallet = Wallet::from_seed_bytes(
+        [0x61; 64],
+        Network::Testnet,
+        WalletAccountCreationOptions::Default,
+    )
+    .unwrap();
+    let account_type = AccountType::IdentityRegistration;
+
+    let mut scratch = ManagedWalletInfo::from_wallet(&wallet, 0);
+    let key_account = scratch.accounts.identity_registration.as_mut().unwrap();
+    let (pool_type, key_a, key_b) = {
+        let mut pools = key_account.managed_account_type_mut().address_pools_mut();
+        let pool = &mut pools[0];
+        if pool.addresses().len() < 2 {
+            pool.generate_addresses(2, &wallet.key_source_for_account(account_type))
+                .unwrap();
+        }
+        (
+            pool.pool_type(),
+            pool.addresses()[&0].clone(),
+            pool.addresses()[&1].clone(),
+        )
+    };
+
+    let with_state = |info: &AddressInfo, state: AddressState| {
+        let mut copy = info.clone();
+        copy.state = state;
+        copy
+    };
+    let make_entry = |info: AddressInfo| DerivedAddressInfo {
+        account_type,
+        pool_type,
+        info,
+    };
+
+    let run = |mode: FlushMode, batches: &[CoreChangeSet]| {
+        let (persister, _dir, path) = common::fresh_persister_with_mode(mode);
+        let wallet_id = register_empty_wallet(&persister, &wallet);
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    account_address_pools: vec![AccountAddressPoolEntry {
+                        account_type,
+                        pool_type,
+                        addresses: vec![with_state(&key_a, AddressState::Available)],
+                    }],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        persister.flush(wallet_id).unwrap();
+
+        for core in batches {
+            persister
+                .store(
+                    wallet_id,
+                    PlatformWalletChangeSet {
+                        core: Some(core.clone()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        persister.flush(wallet_id).unwrap();
+
+        let evidence: Option<(i64, Option<i64>)> = persister
+            .lock_conn_for_test()
+            .query_row(
+                "SELECT state, reserved_at FROM core_credit_key_evidence \
+                 WHERE wallet_id = ?1 AND script_pubkey = ?2",
+                params![
+                    wallet_id.as_slice(),
+                    key_a.address.script_pubkey().as_bytes()
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .unwrap();
+        let pool_used: bool = persister
+            .lock_conn_for_test()
+            .query_row(
+                "SELECT used FROM core_address_pool \
+                 WHERE wallet_id = ?1 AND account_type = 'identity_registration' \
+                   AND address_index = 0",
+                params![wallet_id.as_slice()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        drop(persister);
+
+        let reopened = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+        let loaded = reopened.load().unwrap();
+        let restored_state = loaded.wallets[&wallet_id]
+            .wallet_info
+            .accounts
+            .identity_registration
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0]
+            .addresses()[&0]
+            .state;
+        (evidence, pool_used, restored_state)
+    };
+
+    let a_avail = make_entry(with_state(&key_a, AddressState::Available));
+    let mut wrong_script_used = with_state(&key_a, AddressState::Used);
+    wrong_script_used.address = key_b.address.clone();
+    wrong_script_used.public_key = key_b.public_key.clone();
+    let wrong_script_used = make_entry(wrong_script_used);
+
+    let mut wrong_key_used = with_state(&key_a, AddressState::Used);
+    wrong_key_used.public_key = key_b.public_key.clone();
+    let wrong_key_used = make_entry(wrong_key_used);
+
+    let a_reserved_10 = make_entry(with_state(&key_a, AddressState::Reserved { at: 10 }));
+    let mut wrong_script_reserved = with_state(&key_a, AddressState::Reserved { at: 999 });
+    wrong_script_reserved.address = key_b.address.clone();
+    wrong_script_reserved.public_key = key_b.public_key.clone();
+    let wrong_script_reserved = make_entry(wrong_script_reserved);
+
+    // 1. Divergent scripts and contradictory typed keys at the same index must
+    //    produce identical durable + restored state under buffered merge vs
+    //    separate stores in both orders.
+    let divergence_cases = [
+        (
+            "different_script_used",
+            CoreChangeSet {
+                credit_key_evidence: vec![a_avail.clone()],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                credit_key_evidence: vec![wrong_script_used.clone()],
+                ..Default::default()
+            },
+            (Some((0, None)), false, AddressState::Available),
+        ),
+        (
+            "contradictory_typed_key_used",
+            CoreChangeSet {
+                credit_key_evidence: vec![a_avail.clone()],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                credit_key_evidence: vec![wrong_key_used.clone()],
+                ..Default::default()
+            },
+            (Some((0, None)), false, AddressState::Available),
+        ),
+        (
+            "different_script_reserved",
+            CoreChangeSet {
+                credit_key_evidence: vec![a_avail],
+                reserved_credit_keys: vec![a_reserved_10],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                reserved_credit_keys: vec![wrong_script_reserved],
+                ..Default::default()
+            },
+            (
+                Some((1, Some(10))),
+                false,
+                AddressState::Reserved { at: 10 },
+            ),
+        ),
+    ];
+    for (label, first, second, expected) in divergence_cases {
+        for (order, batches) in [
+            ("valid_then_bad", [first.clone(), second.clone()]),
+            ("bad_then_valid", [second, first]),
+        ] {
+            let separate = run(FlushMode::Immediate, &batches);
+            let buffered = run(FlushMode::Manual, &batches);
+            assert_eq!(
+                buffered, separate,
+                "{label}/{order}: buffered merge must match separate stores"
+            );
+            assert_eq!(
+                buffered, expected,
+                "{label}/{order}: valid key A must keep its own lifecycle state"
+            );
+        }
+    }
+
+    // 2. A contradictory addresses_marked_used entry must not discard a later
+    //    authoritative Used flip for the same coordinates during buffered merge.
+    let authoritative_used = make_entry(with_state(&key_a, AddressState::Used));
+    for (label, contradictory) in [
+        ("wrong_script", wrong_script_used),
+        ("wrong_key", wrong_key_used),
+        (
+            "non_used_state",
+            make_entry(with_state(&key_a, AddressState::Available)),
+        ),
+    ] {
+        let batches = [
+            CoreChangeSet {
+                addresses_marked_used: vec![contradictory],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                addresses_marked_used: vec![authoritative_used.clone()],
+                ..Default::default()
+            },
+        ];
+        let separate = run(FlushMode::Immediate, &batches);
+        let buffered = run(FlushMode::Manual, &batches);
+        assert_eq!(
+            buffered, separate,
+            "addresses_marked_used/{label}: buffered merge must match separate stores"
+        );
+        assert_eq!(
+            buffered,
+            (None, true, AddressState::Used),
+            "addresses_marked_used/{label}: authoritative Used flip must apply"
+        );
+    }
+}
+
+/// An evidence-only `Available` row (no `core_address_pool` row) must still
+/// receive matching `Reserved` and `Used` lifecycle updates even when the same
+/// batch also stages a conflicting `credit_key_evidence` candidate for the same
+/// script at a different index, while keeping revisions idempotent on repeat.
+#[test]
+fn should_apply_matching_lifecycle_flip_when_conflicting_candidate_is_staged_for_same_script() {
+    let (persister, _dir, path) = common::fresh_persister();
+    let wallet = Wallet::from_seed_bytes(
+        [0x62; 64],
+        Network::Testnet,
+        WalletAccountCreationOptions::Default,
+    )
+    .unwrap();
+    let wallet_id = register_empty_wallet(&persister, &wallet);
+    let account_type = AccountType::IdentityRegistration;
+
+    let mut scratch = ManagedWalletInfo::from_wallet(&wallet, 0);
+    let key_account = scratch.accounts.identity_registration.as_mut().unwrap();
+    let (pool_type, key_7) = {
+        let mut pools = key_account.managed_account_type_mut().address_pools_mut();
+        let pool = &mut pools[0];
+        if pool.addresses().len() < 9 {
+            pool.generate_addresses(9, &wallet.key_source_for_account(account_type))
+                .unwrap();
+        }
+        (pool.pool_type(), pool.addresses()[&7].clone())
+    };
+    let with_state = |info: &AddressInfo, state: AddressState| {
+        let mut copy = info.clone();
+        copy.state = state;
+        copy
+    };
+    let pool_seq = |store: &SqlitePersister| {
+        versions::read_seq(
+            &store.lock_conn_for_test(),
+            &wallet_id,
+            Domain::CoreAddressPool,
+        )
+        .unwrap()
+    };
+    let read_evidence = |store: &SqlitePersister| -> (i64, i64, Option<i64>) {
+        store
+            .lock_conn_for_test()
+            .query_row(
+                "SELECT address_index, state, reserved_at FROM core_credit_key_evidence \
+                 WHERE wallet_id = ?1 AND script_pubkey = ?2",
+                params![
+                    wallet_id.as_slice(),
+                    key_7.address.script_pubkey().as_bytes()
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+    };
+
+    // Seed an evidence-only Available row at index 7 without a pool row.
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    credit_key_evidence: vec![DerivedAddressInfo {
+                        account_type,
+                        pool_type,
+                        info: with_state(&key_7, AddressState::Available),
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(pool_rows(&persister), 0);
+    assert_eq!(read_evidence(&persister), (7, 0, None));
+    let seq_seeded = pool_seq(&persister);
+
+    let mut wrong_slot_8 = with_state(&key_7, AddressState::Available);
+    wrong_slot_8.index = 8;
+    let conflicting_candidate = DerivedAddressInfo {
+        account_type,
+        pool_type,
+        info: wrong_slot_8,
+    };
+
+    // Conflicting staged index 8 + valid Reserved flip at index 7.
+    let reserve_batch = CoreChangeSet {
+        credit_key_evidence: vec![conflicting_candidate.clone()],
+        reserved_credit_keys: vec![DerivedAddressInfo {
+            account_type,
+            pool_type,
+            info: with_state(&key_7, AddressState::Reserved { at: 500 }),
+        }],
+        ..Default::default()
+    };
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(reserve_batch.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(read_evidence(&persister), (7, 1, Some(500)));
+    let seq_reserved = pool_seq(&persister);
+    assert_eq!(
+        seq_reserved,
+        seq_seeded + 1,
+        "matching Reserved flip behind conflicting staged candidate must bump CoreAddressPool"
+    );
+
+    // Repeating the same batch must be idempotent on revision.
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(reserve_batch),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(pool_seq(&persister), seq_reserved);
+
+    // Conflicting staged index 8 + valid Used flip at index 7.
+    let used_batch = CoreChangeSet {
+        credit_key_evidence: vec![conflicting_candidate],
+        addresses_marked_used: vec![DerivedAddressInfo {
+            account_type,
+            pool_type,
+            info: with_state(&key_7, AddressState::Used),
+        }],
+        ..Default::default()
+    };
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(used_batch.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(read_evidence(&persister), (7, 2, None));
+    let seq_used = pool_seq(&persister);
+    assert_eq!(
+        seq_used,
+        seq_reserved + 1,
+        "matching Used flip behind conflicting staged candidate must bump CoreAddressPool"
+    );
+
+    // Repeating the Used batch must also be idempotent on revision.
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(used_batch),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(pool_seq(&persister), seq_used);
+
+    // Reopen and confirm index 7 restores as Used.
+    drop(persister);
+    let reopened = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+    let loaded = reopened.load().unwrap();
+    let restored = &loaded.wallets[&wallet_id]
+        .wallet_info
+        .accounts
+        .identity_registration
+        .as_ref()
+        .unwrap()
+        .managed_account_type()
+        .address_pools()[0]
+        .addresses()[&7];
+    assert_eq!(restored.state, AddressState::Used);
+}
+
+/// Public `SqlitePersister::load` for a wallet with an empty account manifest
+/// must preserve legacy empty-floor behavior when no `Used`/`Reserved`
+/// one-time funding evidence exists, and propagate per-account issuance floors
+/// for persisted `Used` or `Reserved` `IdentityTopUp` evidence so a lazily
+/// registered account cannot reissue those keys.
+#[test]
+fn should_propagate_topup_issuance_floor_on_load_with_empty_account_manifest() {
+    let (persister, _dir, path) = common::fresh_persister();
+    let wallet_id = [0x63u8; 32];
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                wallet_metadata: Some(WalletMetadataEntry {
+                    network: Network::Testnet,
+                    wallet_group_id: [0; 32],
+                    birth_height: 0,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let topup_used_acct = AccountType::IdentityTopUp {
+        registration_index: ChildIndex::new_const(3),
+    };
+    let topup_reserved_acct = AccountType::IdentityTopUp {
+        registration_index: ChildIndex::new_const(5),
+    };
+    let make_evidence =
+        |account_type: AccountType, pool_type: AddressPoolType, tag: u8, index: u32, state| {
+            DerivedAddressInfo {
+                account_type,
+                pool_type,
+                info: AddressInfo {
+                    address: foreign_address(tag),
+                    public_key: None,
+                    index,
+                    path: DerivationPath::master(),
+                    state,
+                },
+            }
+        };
+
+    // Control: empty manifest with only Available one-time evidence and Used
+    // non-funding evidence preserves empty floors.
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    credit_key_evidence: vec![
+                        make_evidence(
+                            topup_used_acct,
+                            AddressPoolType::Absent,
+                            10,
+                            9,
+                            AddressState::Available,
+                        ),
+                        make_evidence(
+                            AccountType::Standard {
+                                index: ChildIndex::ZERO,
+                                standard_account_type: StandardAccountType::BIP44Account,
+                            },
+                            AddressPoolType::External,
+                            11,
+                            14,
+                            AddressState::Used,
+                        ),
+                    ],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let control = persister.load().unwrap();
+    let control_wallet = &control.wallets[&wallet_id];
+    assert!(control_wallet.wallet.accounts.all_accounts().is_empty());
+    assert!(
+        control_wallet.funding_issuance_floors.is_empty(),
+        "Available one-time evidence and non-funding evidence must not set an issuance floor"
+    );
+
+    // Persisted Used and Reserved IdentityTopUp evidence must propagate
+    // account-specific max floors across reopen + public load.
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    credit_key_evidence: vec![
+                        make_evidence(
+                            topup_used_acct,
+                            AddressPoolType::Absent,
+                            12,
+                            11,
+                            AddressState::Used,
+                        ),
+                        make_evidence(
+                            topup_reserved_acct,
+                            AddressPoolType::Absent,
+                            13,
+                            4,
+                            AddressState::Used,
+                        ),
+                        make_evidence(
+                            topup_reserved_acct,
+                            AddressPoolType::Absent,
+                            14,
+                            19,
+                            AddressState::Reserved { at: 4242 },
+                        ),
+                    ],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    drop(persister);
+
+    let reopened = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+    let loaded = reopened.load().unwrap();
+    let slice = &loaded.wallets[&wallet_id];
+    assert!(
+        slice.wallet.accounts.all_accounts().is_empty(),
+        "empty account manifest must still load as an empty placeholder wallet"
+    );
+    assert_eq!(
+        slice.funding_issuance_floors,
+        BTreeMap::from([(topup_used_acct, 11), (topup_reserved_acct, 19)]),
+        "empty-manifest load must preserve per-account floors from Used and Reserved top-up evidence"
     );
 }

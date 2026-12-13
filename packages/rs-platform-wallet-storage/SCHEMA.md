@@ -495,7 +495,8 @@ one-time-funding-key restoration invariants.
   `core_address_pool` and `core_credit_key_evidence`) overlay their `Used` /
   `Reserved` state onto the derived pool entry (preserving the reuse guard).
   Entries beyond that ceiling (or belonging to an unregistered one-time funding
-  account) are skipped without unbounded derivation and without failing wallet
+  account, including a wallet with an empty account manifest) are skipped
+  without unbounded derivation and without failing wallet
   load while remaining available for SQLite credit-ownership checks; for
   one-time funding accounts (`identity_registration`, `identity_topup`,
   `identity_topup_unbound`, `identity_invitation`, `asset_lock_address_topup`,

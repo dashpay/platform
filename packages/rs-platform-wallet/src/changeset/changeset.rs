@@ -19,7 +19,7 @@
 //! changeset's `core` slot — so every domain, core included, shares one
 //! merge / apply shape downstream consumers can rely on.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use dashcore::blockdata::transaction::{OutPoint, Transaction};
 use dashcore::ephemerealdata::chain_lock::ChainLock;
@@ -30,7 +30,9 @@ use dash_sdk::platform::address_sync::AddressFunds;
 use dpp::prelude::AssetLockProof;
 use key_wallet::account::AccountType;
 use key_wallet::bip32::ExtendedPubKey;
-use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, AddressState};
+use key_wallet::managed_account::address_pool::{
+    AddressPool, AddressPoolType, AddressState, PublicKeyType,
+};
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::DerivedAddressInfo;
 use key_wallet::{AddressInfo, Network, PlatformP2PKHAddress, Utxo};
@@ -220,9 +222,11 @@ pub struct CoreChangeSet {
     /// voting key) updates only the in-memory pool and every store
     /// keeps `is_used = false` forever.
     ///
-    /// De-duplicated on merge by `(account_type, pool_type, index)`,
-    /// same key discipline as [`Self::addresses_derived`]. Re-emitting
-    /// an already-used address is idempotent on the persister side.
+    /// De-duplicated on merge by exact identity and state
+    /// `(account_type, pool_type, index, script, public_key, state)` so a
+    /// contradictory observation at the same coordinates cannot discard an
+    /// authoritative `Used` match. Re-emitting an already-used address is
+    /// idempotent on the persister side.
     ///
     /// `#[serde(skip)]`: same rationale as `addresses_derived` — the
     /// breadcrumb targets typed persister tables, not the serialized
@@ -234,9 +238,11 @@ pub struct CoreChangeSet {
     /// this batch pays — ownership evidence for a persister's history
     /// repair, carrying each key's reservation. Kept apart from
     /// [`Self::addresses_marked_used`], whose entries are all used.
-    /// Merged monotonically by `(account_type, pool_type, index)` using
-    /// [`merge_credit_key_state`]: the later `reserved_at` wins (so clockless
-    /// `0` never beats a non-zero timestamp).
+    /// Merged monotonically per matching key identity
+    /// `(account_type, pool_type, index, script)` with compatible public key
+    /// using [`merge_credit_key_state`]: the later `reserved_at` wins (so
+    /// clockless `0` never beats a non-zero timestamp). Incompatible
+    /// observations at the same coordinates are preserved for storage checks.
     ///
     /// `#[serde(skip)]`: same rationale as `addresses_derived`.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -247,10 +253,12 @@ pub struct CoreChangeSet {
     /// public key and `Available` / `Reserved` / `Used` state) for dedicated
     /// credit-key ownership-evidence persistence.
     ///
-    /// Merged monotonically per `(account_type, pool_type, index)` via
-    /// [`merge_credit_key_state`]: `Used` beats `Reserved` beats `Available`,
-    /// and between two `Reserved` states the later `reserved_at` wins (`0`
-    /// never beats a non-zero timestamp).
+    /// Merged monotonically per matching key identity
+    /// `(account_type, pool_type, index, script)` with compatible public key
+    /// via [`merge_credit_key_state`]: `Used` beats `Reserved` beats
+    /// `Available`, and between two `Reserved` states the later `reserved_at`
+    /// wins (`0` never beats a non-zero timestamp). Incompatible observations
+    /// at the same coordinates are preserved for storage checks.
     ///
     /// `#[serde(skip)]`: same rationale as `addresses_derived`.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -747,26 +755,53 @@ fn context_rank(context: &key_wallet::transaction_checking::TransactionContext) 
     }
 }
 
-/// Append `other`'s entries to `into`, first-seen-wins on
-/// `(account_type, pool_type, index)`.
-fn merge_address_infos(
-    into: &mut Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
-    other: Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
-) {
+type AddressIdentityKey = (AccountType, AddressPoolType, u32, Vec<u8>);
+
+fn address_identity_key(entry: &DerivedAddressInfo) -> AddressIdentityKey {
+    (
+        entry.account_type,
+        entry.pool_type,
+        entry.info.index,
+        entry.info.address.script_pubkey().into_bytes(),
+    )
+}
+
+fn public_keys_compatible(
+    existing: Option<&PublicKeyType>,
+    incoming: Option<&PublicKeyType>,
+) -> bool {
+    match (existing, incoming) {
+        (None, _) | (Some(_), None) => true,
+        (Some(a), Some(b)) => a == b,
+    }
+}
+
+/// Append `other`'s entries to `into`, deduplicating only exact matches on
+/// `(account_type, pool_type, index, script, public_key, state)` so a
+/// contradictory observation at the same coordinates cannot discard an
+/// authoritative match.
+fn merge_address_infos(into: &mut Vec<DerivedAddressInfo>, other: Vec<DerivedAddressInfo>) {
     if other.is_empty() {
         return;
     }
-    let mut seen: std::collections::HashSet<(
-        key_wallet::account::AccountType,
-        key_wallet::managed_account::address_pool::AddressPoolType,
-        u32,
-    )> = into
-        .iter()
-        .map(|d| (d.account_type, d.pool_type, d.info.index))
-        .collect();
-    for d in other {
-        if seen.insert((d.account_type, d.pool_type, d.info.index)) {
-            into.push(d);
+    let mut positions_by_key: HashMap<AddressIdentityKey, Vec<usize>> = HashMap::new();
+    for (pos, entry) in into.iter().enumerate() {
+        positions_by_key
+            .entry(address_identity_key(entry))
+            .or_default()
+            .push(pos);
+    }
+    for entry in other {
+        let key = address_identity_key(&entry);
+        let duplicate = positions_by_key.get(&key).is_some_and(|positions| {
+            positions.iter().any(|&pos| {
+                into[pos].info.public_key == entry.info.public_key
+                    && into[pos].info.state == entry.info.state
+            })
+        });
+        if !duplicate {
+            positions_by_key.entry(key).or_default().push(into.len());
+            into.push(entry);
         }
     }
 }
@@ -791,25 +826,44 @@ fn merge_credit_key_evidence(into: &mut Vec<DerivedAddressInfo>, other: Vec<Deri
     if other.is_empty() {
         return;
     }
-    let mut index_by_key: std::collections::HashMap<(AccountType, AddressPoolType, u32), usize> =
-        into.iter()
-            .enumerate()
-            .map(|(pos, d)| ((d.account_type, d.pool_type, d.info.index), pos))
-            .collect();
+    let mut positions_by_key: HashMap<AddressIdentityKey, Vec<usize>> = HashMap::new();
+    for (pos, entry) in into.iter().enumerate() {
+        positions_by_key
+            .entry(address_identity_key(entry))
+            .or_default()
+            .push(pos);
+    }
     for incoming in other {
-        let key = (
-            incoming.account_type,
-            incoming.pool_type,
-            incoming.info.index,
-        );
-        if let Some(&pos) = index_by_key.get(&key) {
+        let key = address_identity_key(&incoming);
+        let merge_pos = positions_by_key.get(&key).and_then(|positions| {
+            if let Some(&exact) = positions
+                .iter()
+                .find(|&&pos| into[pos].info.public_key == incoming.info.public_key)
+            {
+                return Some(exact);
+            }
+            // Fold an untyped observation into a typed one (or enrich an
+            // untyped one) only when no competing incompatible key exists at
+            // the same `(coords, script)` so storage checks remain decisive.
+            if positions.len() == 1 {
+                let pos = positions[0];
+                if public_keys_compatible(
+                    into[pos].info.public_key.as_ref(),
+                    incoming.info.public_key.as_ref(),
+                ) {
+                    return Some(pos);
+                }
+            }
+            None
+        });
+        if let Some(pos) = merge_pos {
             let existing = &mut into[pos];
             existing.info.state = merge_credit_key_state(existing.info.state, incoming.info.state);
             if existing.info.public_key.is_none() && incoming.info.public_key.is_some() {
                 existing.info.public_key = incoming.info.public_key;
             }
         } else {
-            index_by_key.insert(key, into.len());
+            positions_by_key.entry(key).or_default().push(into.len());
             into.push(incoming);
         }
     }
@@ -981,10 +1035,10 @@ impl Merge for CoreChangeSet {
             }
         }
 
-        // Marked-used dedup: same `(account_type, pool_type, index)`
-        // key as the derived-address dedup above. Re-emitting a used
-        // flip is idempotent at the persister, so first-seen-wins is
-        // purely a payload-size optimization.
+        // Marked-used dedup: exact identity and state match so a contradictory
+        // entry at the same coordinates cannot discard an authoritative Used
+        // observation. Re-emitting an already-used address is idempotent at the
+        // persister.
         merge_address_infos(&mut self.addresses_marked_used, other.addresses_marked_used);
         merge_credit_key_evidence(&mut self.reserved_credit_keys, other.reserved_credit_keys);
         merge_credit_key_evidence(&mut self.credit_key_evidence, other.credit_key_evidence);
@@ -4552,6 +4606,201 @@ mod credit_key_evidence_merge_tests {
                 AddressState::Reserved { at: expected },
                 "reserved_credit_keys merge ({first}, {second})"
             );
+        }
+    }
+
+    #[test]
+    fn should_preserve_incompatible_credit_key_evidence_and_enrich_matching_identity() {
+        let addr_a = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x11; 20])),
+        );
+        let addr_b = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x22; 20])),
+        );
+        let key_a = PublicKeyType::ECDSA(vec![0x02; 33]);
+        let key_b = PublicKeyType::ECDSA(vec![0x03; 33]);
+        let make = |address: &Address, public_key: Option<PublicKeyType>, state: AddressState| {
+            DerivedAddressInfo {
+                account_type: AccountType::IdentityRegistration,
+                pool_type: AddressPoolType::Absent,
+                info: AddressInfo {
+                    address: address.clone(),
+                    public_key,
+                    index: 5,
+                    path: DerivationPath::master(),
+                    state,
+                },
+            }
+        };
+
+        // Different scripts at the same coordinates must never fold together
+        // or carry Used/Reserved onto the other script, in either order.
+        let a_avail = make(&addr_a, Some(key_a.clone()), AddressState::Available);
+        let b_used = make(&addr_b, Some(key_b.clone()), AddressState::Used);
+        for (first, second) in [
+            (a_avail.clone(), b_used.clone()),
+            (b_used.clone(), a_avail.clone()),
+        ] {
+            let mut merged = CoreChangeSet {
+                credit_key_evidence: vec![first],
+                ..Default::default()
+            };
+            merged.merge(CoreChangeSet {
+                credit_key_evidence: vec![second],
+                ..Default::default()
+            });
+            assert_eq!(merged.credit_key_evidence.len(), 2);
+            let got_a = merged
+                .credit_key_evidence
+                .iter()
+                .find(|entry| entry.info.address == addr_a)
+                .expect("script A entry preserved");
+            let got_b = merged
+                .credit_key_evidence
+                .iter()
+                .find(|entry| entry.info.address == addr_b)
+                .expect("script B entry preserved");
+            assert_eq!(got_a.info.state, AddressState::Available);
+            assert_eq!(got_a.info.public_key.as_ref(), Some(&key_a));
+            assert_eq!(got_b.info.state, AddressState::Used);
+            assert_eq!(got_b.info.public_key.as_ref(), Some(&key_b));
+        }
+
+        // Contradictory typed keys for the same script and coordinates must
+        // stay distinct across both credit_key_evidence and reserved_credit_keys.
+        let a_wrong_key_used = make(&addr_a, Some(key_b.clone()), AddressState::Used);
+        for (first, second) in [
+            (a_avail.clone(), a_wrong_key_used.clone()),
+            (a_wrong_key_used.clone(), a_avail.clone()),
+        ] {
+            let mut merged = CoreChangeSet {
+                credit_key_evidence: vec![first],
+                ..Default::default()
+            };
+            merged.merge(CoreChangeSet {
+                credit_key_evidence: vec![second],
+                ..Default::default()
+            });
+            assert_eq!(merged.credit_key_evidence.len(), 2);
+            let got_a = merged
+                .credit_key_evidence
+                .iter()
+                .find(|entry| entry.info.public_key.as_ref() == Some(&key_a))
+                .expect("key A entry preserved");
+            let got_b = merged
+                .credit_key_evidence
+                .iter()
+                .find(|entry| entry.info.public_key.as_ref() == Some(&key_b))
+                .expect("key B entry preserved");
+            assert_eq!(got_a.info.state, AddressState::Available);
+            assert_eq!(got_b.info.state, AddressState::Used);
+        }
+
+        let a_res = make(
+            &addr_a,
+            Some(key_a.clone()),
+            AddressState::Reserved { at: 10 },
+        );
+        let b_res = make(
+            &addr_b,
+            Some(key_b.clone()),
+            AddressState::Reserved { at: 20 },
+        );
+        let mut merged_reserved = CoreChangeSet {
+            reserved_credit_keys: vec![a_res],
+            ..Default::default()
+        };
+        merged_reserved.merge(CoreChangeSet {
+            reserved_credit_keys: vec![b_res],
+            ..Default::default()
+        });
+        assert_eq!(merged_reserved.reserved_credit_keys.len(), 2);
+        assert_eq!(
+            merged_reserved
+                .reserved_credit_keys
+                .iter()
+                .find(|entry| entry.info.address == addr_a)
+                .unwrap()
+                .info
+                .state,
+            AddressState::Reserved { at: 10 }
+        );
+
+        // Matching script with one untyped and one typed key still folds
+        // monotonically and enriches public_key in either order.
+        let a_untyped_reserved = make(&addr_a, None, AddressState::Reserved { at: 50 });
+        for (first, second) in [
+            (a_untyped_reserved.clone(), a_avail.clone()),
+            (a_avail, a_untyped_reserved),
+        ] {
+            let mut merged = CoreChangeSet {
+                credit_key_evidence: vec![first],
+                ..Default::default()
+            };
+            merged.merge(CoreChangeSet {
+                credit_key_evidence: vec![second],
+                ..Default::default()
+            });
+            assert_eq!(merged.credit_key_evidence.len(), 1);
+            assert_eq!(
+                merged.credit_key_evidence[0].info.state,
+                AddressState::Reserved { at: 50 }
+            );
+            assert_eq!(
+                merged.credit_key_evidence[0].info.public_key.as_ref(),
+                Some(&key_a)
+            );
+        }
+    }
+
+    #[test]
+    fn should_not_discard_authoritative_used_flip_behind_contradictory_entry() {
+        let addr_a = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x11; 20])),
+        );
+        let addr_b = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x22; 20])),
+        );
+        let key_a = PublicKeyType::ECDSA(vec![0x02; 33]);
+        let key_b = PublicKeyType::ECDSA(vec![0x03; 33]);
+        let make = |address: &Address, public_key: Option<PublicKeyType>, state: AddressState| {
+            DerivedAddressInfo {
+                account_type: AccountType::IdentityRegistration,
+                pool_type: AddressPoolType::Absent,
+                info: AddressInfo {
+                    address: address.clone(),
+                    public_key,
+                    index: 5,
+                    path: DerivationPath::master(),
+                    state,
+                },
+            }
+        };
+
+        let authoritative = make(&addr_a, Some(key_a.clone()), AddressState::Used);
+        for contradictory in [
+            make(&addr_b, Some(key_b.clone()), AddressState::Used),
+            make(&addr_a, Some(key_b.clone()), AddressState::Used),
+            make(&addr_a, Some(key_a.clone()), AddressState::Available),
+        ] {
+            let mut merged = CoreChangeSet {
+                addresses_marked_used: vec![contradictory],
+                ..Default::default()
+            };
+            merged.merge(CoreChangeSet {
+                addresses_marked_used: vec![authoritative.clone(), authoritative.clone()],
+                ..Default::default()
+            });
+            assert_eq!(merged.addresses_marked_used.len(), 2);
+            assert!(merged.addresses_marked_used.iter().any(|entry| {
+                entry.info.address == addr_a
+                    && entry.info.public_key.as_ref() == Some(&key_a)
+                    && entry.info.state == AddressState::Used
+            }));
         }
     }
 }
