@@ -5,7 +5,7 @@
 //! identity-manager snapshot, and still-unused asset locks bucketed by
 //! account index.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::changeset::dashpay_backfill::DashPayBackfillRecord;
 use crate::changeset::identity_manager_start_state::IdentityManagerStartState;
@@ -14,6 +14,62 @@ use dashcore::{OutPoint, Transaction};
 use key_wallet::account::AccountType;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet::Wallet;
+
+/// Accounting-only credit ownership evidence produced alongside
+/// [`ClientWalletStartState::unused_asset_locks`].
+///
+/// Separates historical credit accounting from active asset-lock restoration:
+/// consumed locks stay absent from `unused_asset_locks` while retaining
+/// validated `(txid, vout)` ownership for history rescanning, and unconsumed
+/// locks tolerated for active recovery despite typed-column or status drift
+/// are explicitly excluded from accounting until removed or superseded by a
+/// fresh live entry.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct AssetLockCreditAccountingState {
+    /// Validated historical owned credit outpoints (`(txid, vout)`) that are
+    /// absent from `unused_asset_locks` (e.g. terminal `Consumed` rows without
+    /// an operation ID) so they never resurrect into active tracking yet still
+    /// vouch for credit ownership on rescan.
+    pub historic_owned_credits: BTreeSet<OutPoint>,
+    /// Outpoints restored into `unused_asset_locks` for active recovery even
+    /// though their persisted row failed strict accounting validation (corrupt
+    /// typed `identity_index` / `amount_duffs` or recovery-tolerated status
+    /// drift), so live accounting excludes them until removed or superseded by
+    /// a fresh live entry.
+    pub excluded_restored_locks: BTreeSet<OutPoint>,
+}
+
+impl AssetLockCreditAccountingState {
+    /// Whether neither historic owned credits nor restored-lock exclusions are
+    /// present.
+    pub fn is_empty(&self) -> bool {
+        self.historic_owned_credits.is_empty() && self.excluded_restored_locks.is_empty()
+    }
+
+    /// Whether a restored active lock at `out_point` is excluded from live
+    /// credit ownership accounting.
+    pub(crate) fn is_excluded_restored_lock(&self, out_point: &OutPoint) -> bool {
+        self.excluded_restored_locks.contains(out_point)
+    }
+
+    /// Whether `out_point` has validated accounting-only historic credit
+    /// ownership evidence.
+    pub(crate) fn has_historic_owned_credit(&self, out_point: &OutPoint) -> bool {
+        self.historic_owned_credits.contains(out_point)
+    }
+
+    /// Clear any load-time exclusion when a fresh live tracked entry replaces
+    /// or supersedes `out_point`.
+    pub(crate) fn note_live_entry(&mut self, out_point: &OutPoint) {
+        self.excluded_restored_locks.remove(out_point);
+    }
+
+    /// Clear any load-time exclusion when `out_point` is removed from active
+    /// tracking so no stale exclusion survives removal.
+    pub(crate) fn note_untracked(&mut self, out_point: &OutPoint) {
+        self.excluded_restored_locks.remove(out_point);
+    }
+}
 
 /// Per-wallet slice of the startup snapshot.
 ///
@@ -79,4 +135,8 @@ pub struct ClientWalletStartState {
     /// empty map drops that guard. Leave it empty only when the restore
     /// reported no floors or no address rows were restored.
     pub funding_issuance_floors: BTreeMap<AccountType, u32>,
+    /// Accounting-only asset-lock credit ownership evidence produced alongside
+    /// [`Self::unused_asset_locks`]. Backends that do not perform strict
+    /// per-row credit accounting validation leave this empty.
+    pub asset_lock_credit_accounting: AssetLockCreditAccountingState,
 }
