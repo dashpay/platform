@@ -538,6 +538,10 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                 })
                 .collect();
 
+            for field in fields {
+                refuse_unknown_field_keys(field);
+            }
+
             for field in &filtered_fields {
                 let ident = &field.ident;
                 let ty = &field.ty;
@@ -611,6 +615,15 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                     if let syn::Type::Path(type_path) = &into_ty {
                         if let Some(segment) = type_path.path.segments.first() {
                             if segment.ident == "Vec" {
+                                // The field is decoded as the vector of its signable items, so a
+                                // `decode_as` would not be read.
+                                if decode_as.is_some() {
+                                    panic!(
+                                        "#[platform_signable(decode_as = ...)] cannot be combined \
+                                         with into = \"Vec<..>\" on field `{}`",
+                                        quote! { #ident }
+                                    );
+                                }
                                 if let syn::PathArguments::AngleBracketed(angle_bracketed) =
                                     &segment.arguments
                                 {
@@ -965,6 +978,38 @@ fn cow_decoder(
     }
 }
 
+/// Refuses a key of a field's `#[platform_signable(...)]` attribute that this derive does not
+/// read, so a misspelt key fails to compile instead of being ignored: `exclude_from_sig_hash`
+/// decides what a signature covers and `decode_as` narrows what untrusted bytes may decode to.
+fn refuse_unknown_field_keys(field: &syn::Field) {
+    for attr in field
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("platform_signable"))
+    {
+        let meta: Meta = attr
+            .parse_args()
+            .expect("Failed to parse 'platform_signable' attribute arguments");
+        let unknown = match &meta {
+            Meta::Path(path) => (!path.is_ident("exclude_from_sig_hash")).then_some(path),
+            Meta::NameValue(name_value) => (!name_value.path.is_ident("into")
+                && !name_value.path.is_ident("decode_as"))
+            .then_some(&name_value.path),
+            Meta::List(_) => None,
+        };
+        if let Some(path) = unknown {
+            panic!(
+                "unknown key `{}` in #[platform_signable(...)] on field `{}`",
+                quote! { #path },
+                field
+                    .ident
+                    .as_ref()
+                    .map_or_else(String::new, ToString::to_string)
+            );
+        }
+    }
+}
+
 /// The type of a field's `#[platform_signable(decode_as = "Type")]` attribute, if it has one.
 /// It changes only how the generated signable type decodes the field, never how it encodes it.
 fn decode_as_type(field: &syn::Field) -> Option<syn::Type> {
@@ -989,4 +1034,48 @@ fn decode_as_type(field: &syn::Field) -> Option<syn::Type> {
             _ => None,
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refuse_unknown_field_keys;
+    use syn::{parse_quote, Field, FieldsNamed};
+
+    fn field(fields: FieldsNamed) -> Field {
+        fields.named.into_iter().next().expect("one field")
+    }
+
+    #[test]
+    fn should_accept_the_keys_the_derive_reads() {
+        refuse_unknown_field_keys(&field(parse_quote!({
+            #[platform_signable(exclude_from_sig_hash)]
+            signature: Vec<u8>
+        })));
+        refuse_unknown_field_keys(&field(parse_quote!({
+            #[platform_signable(decode_as = "Narrow")]
+            value: Wide
+        })));
+        refuse_unknown_field_keys(&field(parse_quote!({
+            #[platform_signable(into = "Vec<KeySignable>")]
+            keys: Vec<Key>
+        })));
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown key `decode_az`")]
+    fn should_refuse_a_misspelt_decode_as() {
+        refuse_unknown_field_keys(&field(parse_quote!({
+            #[platform_signable(decode_az = "Narrow")]
+            value: Wide
+        })));
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown key `exclude_from_sighash`")]
+    fn should_refuse_a_misspelt_exclusion() {
+        refuse_unknown_field_keys(&field(parse_quote!({
+            #[platform_signable(exclude_from_sighash)]
+            signature: Vec<u8>
+        })));
+    }
 }

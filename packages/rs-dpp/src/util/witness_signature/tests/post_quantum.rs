@@ -1,13 +1,13 @@
 use super::classical::negate_p384_s;
 use super::wrong_lengths;
 use crate::util::ecdsa_p384::EcdsaP384Error;
+use crate::util::ml_dsa_44::{self, MlDsa44Error};
 use crate::util::ml_dsa_65::{self, MlDsa65Error};
 use crate::util::ml_dsa_65_ecdsa_p384::{KeyPair, MlDsa65EcdsaP384Error};
 use crate::util::witness_signature::{
     verify_ml_dsa_44, verify_ml_dsa_65, verify_ml_dsa_65_ecdsa_p384, verify_ml_dsa_65_hash256,
     verify_slh_dsa_sha2_128s,
 };
-use dashcore_crypto::ml_dsa::MlDsa44Error;
 use std::fmt::Debug;
 
 // Public fields of NIST ACVP-Server sigVer external/pure vectors, revision
@@ -91,6 +91,49 @@ fn should_verify_nist_ml_dsa_65_only_with_exact_inputs() {
 #[test]
 fn should_verify_nist_slh_dsa_sha2_128s_only_with_exact_inputs() {
     check_known_answer(Vector::read(SLH128S), verify_slh_dsa_sha2_128s);
+}
+
+/// An SLH-DSA-SHA2-128s signature is `R` (16 bytes), the FORS signature (2,912 bytes) and the
+/// hypertree signature (from byte 2,928). A changed byte in any of the three is refused, as in
+/// NIST's negative categories "modified signature - R", "- SIGFORS" and "- SIGHT".
+#[test]
+fn should_refuse_a_changed_byte_in_each_part_of_an_slh_dsa_signature() {
+    let v = Vector::read(SLH128S);
+    verify_slh_dsa_sha2_128s(&v.message, &v.signature, &v.key, &v.context).expect("valid control");
+    for (part, offset) in [("R", 0), ("FORS", 16), ("hypertree", 2928)] {
+        let mut corrupt = v.signature.clone();
+        corrupt[offset] ^= 1;
+        assert!(
+            verify_slh_dsa_sha2_128s(&v.message, &corrupt, &v.key, &v.context).is_err(),
+            "{part}"
+        );
+    }
+}
+
+/// ML-DSA-44 witness entries are refused with dpp's own errors, as every other post-quantum
+/// verifier here refuses: both sizes are checked before the key is expanded, the key's first,
+/// and a context string the scheme cannot take is a failure to verify.
+#[test]
+fn should_refuse_ml_dsa_44_entries_with_dpp_errors() {
+    let v = Vector::read(ML44);
+    let short_key = &v.key[..v.key.len() - 1];
+    let short_signature = &v.signature[..v.signature.len() - 1];
+    assert_eq!(
+        verify_ml_dsa_44(&v.message, short_signature, short_key, &v.context),
+        Err(MlDsa44Error::InvalidPublicKeySize(
+            ml_dsa_44::PUBLIC_KEY_SIZE - 1
+        ))
+    );
+    assert_eq!(
+        verify_ml_dsa_44(&v.message, short_signature, &v.key, &v.context),
+        Err(MlDsa44Error::InvalidSignatureSize(
+            ml_dsa_44::SIGNATURE_SIZE - 1
+        ))
+    );
+    assert_eq!(
+        verify_ml_dsa_44(&v.message, &v.signature, &v.key, &[0; 256]),
+        Err(MlDsa44Error::VerifyFailed)
+    );
 }
 
 fn check_hint_unpack<E: PartialEq + Debug>(
@@ -205,7 +248,7 @@ fn should_enforce_the_strict_z_norm_bound_for_ml_dsa_44() {
         78,
         |s| verify_ml_dsa_44(&v.message, s, &v.key, &v.context),
         MlDsa44Error::MalformedSignature,
-        MlDsa44Error::VerificationFailed,
+        MlDsa44Error::VerifyFailed,
     );
 }
 

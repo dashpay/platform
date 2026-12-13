@@ -1,6 +1,8 @@
 //! Real DAPI and SDK retry loops over an in-memory transport, without sockets.
 
 use super::super::broadcast_request::BroadcastRequestForStateTransition;
+#[cfg(feature = "mocks")]
+use super::tests::document_create;
 use super::*;
 use crate::platform::transition::validation::ensure_valid_state_transition_structure;
 #[cfg(feature = "mocks")]
@@ -774,7 +776,7 @@ async fn should_wait_for_the_hash_of_the_broadcast_bytes(
 #[cfg(feature = "mocks")]
 #[tokio::test(start_paused = true)]
 async fn should_wait_for_the_hash_of_every_dpns_retry() {
-    let transition = super::tests::document_create(SystemDataContract::DPNS.id(), "preorder");
+    let transition = document_create(SystemDataContract::DPNS.id(), "preorder");
     // Exercise the request as the source of truth even when the signed bytes differ
     // from a fresh serialization of the transition used for dispatch metadata.
     let mut signed = transition.clone();

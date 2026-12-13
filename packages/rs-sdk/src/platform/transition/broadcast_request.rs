@@ -97,7 +97,7 @@ pub(crate) struct TransitionSubmission<'a> {
 }
 
 impl<'a> TransitionSubmission<'a> {
-    pub(super) fn from_request(
+    pub(crate) fn from_request(
         transition: &'a StateTransition,
         request: BroadcastStateTransitionRequest,
     ) -> Self {

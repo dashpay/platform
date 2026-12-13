@@ -3,6 +3,8 @@ use crate::tests::utils::high_s_twin;
 use crate::util::ecdsa_p384::{self, EcdsaP384Error};
 use crate::util::hash::ripemd160_sha256;
 use crate::util::witness_signature::{verify_ecdsa_p384, verify_secp256k1, Secp256k1Signer};
+#[cfg(feature = "bls-signatures")]
+use blst::min_pk::Signature as BlstSignature;
 use dashcore_crypto::ecdsa::EcdsaSecretKey;
 use secp256k1::constants::CURVE_ORDER;
 
@@ -67,13 +69,23 @@ fn should_refuse_high_s_wrong_lengths_and_unrelated_signers_on_secp256k1() {
             verify_secp256k1(&digest, signature, Secp256k1Signer::PublicKey(&invalid)).is_err()
         );
     }
+    // A key hash names the compressed key whatever the header says: the hash of the
+    // uncompressed key is refused under the compressed header and under the uncompressed one.
     let uncompressed_hash = ripemd160_sha256(&sk.public_key().to_uncompressed());
-    assert!(verify_secp256k1(
-        &digest,
-        signature,
-        Secp256k1Signer::PublicKeyHash(&uncompressed_hash)
-    )
-    .is_err());
+    let mut uncompressed_header = signature.to_vec();
+    uncompressed_header[0] -= 4;
+    for header in [signature.as_slice(), uncompressed_header.as_slice()] {
+        assert!(
+            verify_secp256k1(
+                &digest,
+                header,
+                Secp256k1Signer::PublicKeyHash(&uncompressed_hash)
+            )
+            .is_err(),
+            "header {}",
+            header[0]
+        );
+    }
 }
 
 #[test]
@@ -172,6 +184,10 @@ fn should_require_a_canonical_nonidentity_subgroup_signature_for_bls() {
     let mut out_of_field = signature;
     out_of_field[..48].fill(0xff);
     out_of_field[0] = 0x9f;
+    // The fixture decodes to a point on the curve outside the prime-order subgroup, so its
+    // refusal below is the subgroup check, not a failure to read a point.
+    let point = BlstSignature::from_bytes(&off_subgroup).expect("a point on the curve");
+    assert!(!point.subgroup_check());
     for invalid in [
         off_subgroup,
         missing_compression,

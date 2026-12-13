@@ -39,9 +39,11 @@ pub fn decode_state_transition_content_untrusted_in_version<C: SignableContent>(
     bytes: &[u8],
     platform_version: &PlatformVersion,
 ) -> Result<C, ProtocolError> {
-    in_content_bounds(bytes, platform_version, || {
-        C::decode_signable_content_untrusted(bytes)
-    })
+    in_content_bounds(
+        bytes,
+        || C::decode_signable_content_untrusted(bytes),
+        platform_version,
+    )
 }
 
 /// [`decode_state_transition_content_untrusted_in_version`] on content at the start of
@@ -52,17 +54,19 @@ pub fn decode_state_transition_content_prefix_untrusted_in_version<C: SignableCo
     bytes: &[u8],
     platform_version: &PlatformVersion,
 ) -> Result<(C, usize), ProtocolError> {
-    in_content_bounds(bytes, platform_version, || {
-        C::decode_signable_content_prefix_untrusted(bytes)
-    })
+    in_content_bounds(
+        bytes,
+        || C::decode_signable_content_prefix_untrusted(bytes),
+        platform_version,
+    )
 }
 
 /// Refuses `bytes` longer than a state transition may be, then runs `decode` with values
 /// bounded in nesting.
 fn in_content_bounds<T>(
     bytes: &[u8],
-    platform_version: &PlatformVersion,
     decode: impl FnOnce() -> Result<T, ProtocolError>,
+    platform_version: &PlatformVersion,
 ) -> Result<T, ProtocolError> {
     let size_bytes = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     validate_state_transition_size(size_bytes, platform_version)

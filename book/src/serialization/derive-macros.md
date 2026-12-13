@@ -374,6 +374,10 @@ the prefix ones that also refuse bytes left over.
 - `decode_as = "TypePath"` -- decodes a field of the signable struct as another type and converts it with `From`, without changing its encoding (contract transitions read their contract as `TransitionContractFormat`, which refuses the stored format, as their own decoders do)
 - `derive_bincode_with_borrowed_vec` -- manually implements `bincode::Encode` for the signable struct instead of deriving it (needed when fields contain borrowed `Vec` types)
 
+On a field, any other key fails to compile, so a misspelt `exclude_from_sig_hash` or
+`decode_as` is not ignored. `decode_as` cannot be combined with `into = "Vec<..>"`, which
+decodes the field as the vector of its signable items.
+
 ## The relationship between Encode/Decode and PlatformSerialize/PlatformDeserialize
 
 This is a common source of confusion. Here is how the pieces fit together:
