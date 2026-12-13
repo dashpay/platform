@@ -2008,3 +2008,614 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
         "reopened wallet must skip every Used and Reserved funding key"
     );
 }
+
+fn credit_path_index(path: &key_wallet::bip32::DerivationPath) -> u32 {
+    use key_wallet::bip32::ChildNumber;
+    match path.into_iter().last().copied() {
+        Some(cn @ ChildNumber::Normal(_)) => u32::from(cn),
+        other => panic!("expected normal child index for credit output path, got {other:?}"),
+    }
+}
+
+fn make_signed_asset_lock(
+    wallet: &Wallet,
+    core_wallet: &ManagedWalletInfo,
+    funding: (OutPoint, u64),
+    lock_amount: u64,
+    change_address: &Address,
+    credit_address: &Address,
+) -> Transaction {
+    const FEE: u64 = 1_000;
+    let (funding_outpoint, funding_value) = funding;
+    let change_value = funding_value - lock_amount - FEE;
+    let mut tx = spend_of(
+        &[funding_outpoint],
+        vec![
+            TxOut {
+                value: lock_amount,
+                script_pubkey: ScriptBuf::new_op_return(&[]),
+            },
+            pay(change_value, change_address),
+        ],
+    );
+    tx.version = 3;
+    tx.special_transaction_payload = Some(TransactionPayload::AssetLockPayloadType(
+        AssetLockPayload::new(vec![pay(lock_amount, credit_address)]),
+    ));
+    authorize_funding_spend(wallet, core_wallet, change_address, &mut tx);
+    tx
+}
+
+fn snapshot_initial_pools(info: &PlatformWalletInfo) -> Vec<AccountAddressPoolEntry> {
+    info.core_wallet
+        .accounts
+        .all_accounts()
+        .into_iter()
+        .flat_map(|account| {
+            let account_type = account.managed_account_type().to_account_type();
+            account
+                .managed_account_type()
+                .address_pools()
+                .into_iter()
+                .map(move |pool| AccountAddressPoolEntry {
+                    account_type,
+                    pool_type: pool.pool_type(),
+                    addresses: pool.addresses().values().cloned().collect(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn derive_probe_addresses(
+    wallet: &Wallet,
+    info: &PlatformWalletInfo,
+    account_type: AccountType,
+    count: u32,
+) -> Vec<Address> {
+    let mut pool = info
+        .core_wallet
+        .accounts
+        .all_accounts()
+        .into_iter()
+        .find(|a| a.managed_account_type().to_account_type() == account_type)
+        .expect("account present")
+        .managed_account_type()
+        .address_pools()[0]
+        .clone();
+    let existing = pool.addresses().len() as u32;
+    if count > existing {
+        let key_source = wallet.key_source_for_account(account_type);
+        pool.generate_addresses(count - existing, &key_source)
+            .unwrap();
+    }
+    (0..count)
+        .map(|idx| pool.addresses()[&idx].address.clone())
+        .collect()
+}
+
+/// Live-scanning all five initial confirmed `AssetLockAddressTopUp` funding
+/// credits and restarting from SQLite must allow the public build path (which
+/// uses `next_address(None)`) to select index 5, and after mining tx5 and
+/// restarting again, select index 6.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_select_next_asset_lock_address_topup_key_after_confirmed_scan_and_restart() {
+    use platform_wallet::test_support::funded_wallet_manager_with_outputs;
+
+    let (persister, _dir, path) = common::fresh_persister();
+    let persister = Arc::new(persister);
+
+    let (manager, wallet_id, _generation, signer) =
+        funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[10_000]).await;
+    let mut events = manager.write().await.take_persistence_receiver().unwrap();
+
+    let (wallet, bip44_address, expected_topup_addresses) = {
+        let mut wm = manager.write().await;
+        let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
+        let wallet_clone = wallet.clone();
+        let bip44_xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
+        let bip44_address = info
+            .core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap()
+            .next_receive_address(Some(&bip44_xpub))
+            .unwrap();
+
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 0,
+                    }),
+                    account_registrations: wallet
+                        .accounts
+                        .all_accounts()
+                        .into_iter()
+                        .map(|account| AccountRegistrationEntry {
+                            account_type: account.account_type,
+                            account_xpub: account.account_xpub,
+                        })
+                        .collect(),
+                    account_address_pools: snapshot_initial_pools(info),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let addrs = derive_probe_addresses(wallet, info, AccountType::AssetLockAddressTopUp, 7);
+        (wallet_clone, bip44_address, addrs)
+    };
+
+    // Mine a clean BIP44 funding UTXO (1_000_000 duffs) through the live scan.
+    let funding = spend_of(&[outside(41)], vec![pay(1_000_000, &bip44_address)]);
+    mine(&manager, wallet_id, funding.clone(), 100).await;
+    persist_events(&manager, &persister, &mut events).await;
+
+    // Live-scan five confirmed asset locks consuming all five initial AssetLockAddressTopUp keys (0..=4).
+    let mut prev_outpoint = OutPoint::new(funding.txid(), 0);
+    let mut prev_value = 1_000_000u64;
+    let lock_amount = 60_000u64;
+    let mut scanned_txids = Vec::new();
+    for (idx, credit_address) in expected_topup_addresses[..5].iter().enumerate() {
+        let lock_tx = {
+            let wm = manager.read().await;
+            make_signed_asset_lock(
+                &wallet,
+                &wm.get_wallet_info(&wallet_id).unwrap().core_wallet,
+                (prev_outpoint, prev_value),
+                lock_amount,
+                &bip44_address,
+                credit_address,
+            )
+        };
+        let txid = lock_tx.txid();
+        let change_value = lock_tx.output[1].value;
+        mine(&manager, wallet_id, lock_tx, 101 + idx as u32).await;
+        persist_events(&manager, &persister, &mut events).await;
+        scanned_txids.push(txid);
+        prev_outpoint = OutPoint::new(txid, 1);
+        prev_value = change_value;
+    }
+    let expected_remaining_balance = prev_value;
+    assert_eq!(expected_remaining_balance, 695_000);
+
+    // Durable pool must have only indices 0..=4 (all Used), and all 5 locks Internal.
+    {
+        let conn = persister.lock_conn_for_test();
+        let mut stmt = conn
+            .prepare(
+                "SELECT address_index, used, reserved_at FROM core_address_pool \
+                 WHERE wallet_id = ?1 AND account_type = 'asset_lock_address_topup' \
+                 ORDER BY address_index",
+            )
+            .unwrap();
+        let rows: Vec<(u32, bool, Option<i64>)> = stmt
+            .query_map(params![wallet_id.as_slice()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows, (0..5u32).map(|i| (i, true, None)).collect::<Vec<_>>());
+    }
+    for txid in &scanned_txids {
+        let row = persister
+            .get_core_tx_record(wallet_id, txid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (row.direction, row.net_amount),
+            (TransactionDirection::Internal, -61_000)
+        );
+    }
+
+    // Restart from SQLite through the production PlatformWalletManager load path.
+    drop(events);
+    drop(manager);
+    drop(persister);
+
+    let reopened = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    let restarted_manager = hydrated_manager(Arc::clone(&reopened)).await;
+    assert!(
+        !reopened.last_load_degradation().degraded,
+        "restart after confirmed scan must load clean: {:?}",
+        reopened.last_load_degradation().by_site
+    );
+
+    let platform_wallet = restarted_manager.get_wallet(&wallet_id).await.unwrap();
+    assert_eq!(
+        platform_wallet.balance().confirmed(),
+        expected_remaining_balance
+    );
+    assert_eq!(
+        platform_wallet.balance().total(),
+        expected_remaining_balance
+    );
+
+    // Public build selects index 5 with no key source.
+    let (built_tx5, built_path5) = platform_wallet
+        .asset_locks()
+        .build_asset_lock_transaction(
+            lock_amount,
+            0,
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+            &signer,
+        )
+        .await
+        .expect("public AssetLockAddressTopUp build must select index 5 after confirmed scan and restart");
+    assert_eq!(credit_path_index(&built_path5), 5);
+    let Some(TransactionPayload::AssetLockPayloadType(payload5)) =
+        &built_tx5.special_transaction_payload
+    else {
+        panic!("expected asset lock payload");
+    };
+    assert_eq!(
+        payload5.credit_outputs[0].script_pubkey,
+        expected_topup_addresses[5].script_pubkey()
+    );
+
+    // Mine tx5 through the restarted manager, restart again, and confirm index 6 is selected.
+    let tx5_id = built_tx5.txid();
+    let expected_after_tx5 = built_tx5.output[1].value;
+    mine(
+        &restarted_manager.wallet_manager_arc(),
+        wallet_id,
+        built_tx5,
+        106,
+    )
+    .await;
+    assert!(restarted_manager.shutdown().await.all_clean());
+    drop(platform_wallet);
+    drop(restarted_manager);
+    drop(reopened);
+
+    let reopened2 = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    let restarted_manager2 = hydrated_manager(Arc::clone(&reopened2)).await;
+    assert!(!reopened2.last_load_degradation().degraded);
+    assert_eq!(
+        reopened2
+            .get_core_tx_record(wallet_id, &tx5_id)
+            .unwrap()
+            .unwrap()
+            .direction,
+        TransactionDirection::Internal
+    );
+    let platform_wallet2 = restarted_manager2.get_wallet(&wallet_id).await.unwrap();
+    assert_eq!(platform_wallet2.balance().confirmed(), expected_after_tx5);
+    let (built_tx6, built_path6) = platform_wallet2
+        .asset_locks()
+        .build_asset_lock_transaction(
+            lock_amount,
+            0,
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+            &signer,
+        )
+        .await
+        .expect("subsequent post-restart build must select index 6 without a key source");
+    assert_eq!(credit_path_index(&built_path6), 6);
+    let Some(TransactionPayload::AssetLockPayloadType(payload6)) =
+        &built_tx6.special_transaction_payload
+    else {
+        panic!("expected asset lock payload");
+    };
+    assert_eq!(
+        payload6.credit_outputs[0].script_pubkey,
+        expected_topup_addresses[6].script_pubkey()
+    );
+}
+
+/// Five local `Used`/`Reserved` funding rows without confirmed matching credit
+/// evidence must fail closed across restart, and mempool, wrong-account,
+/// non-asset-lock, or sparse unconnected confirmed credits must not advance the
+/// gap; replaying the confirmed blocks on a normal scan heals a legacy DB even
+/// when all five initial keys are already `Used`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_not_extend_asset_lock_funding_gap_without_confirmed_matching_credits_and_heal_on_scan(
+) {
+    use platform_wallet::test_support::funded_wallet_manager_with_outputs;
+
+    let (persister, _dir, path) = common::fresh_persister();
+    let persister = Arc::new(persister);
+
+    let (manager, wallet_id, _generation, signer) =
+        funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[10_000]).await;
+    let mut events = manager.write().await.take_persistence_receiver().unwrap();
+
+    let (wallet, bip44_address, topup_addrs, reg_addrs) = {
+        let mut wm = manager.write().await;
+        let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
+        let wallet_clone = wallet.clone();
+        let bip44_xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
+        let bip44_address = info
+            .core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap()
+            .next_receive_address(Some(&bip44_xpub))
+            .unwrap();
+
+        // Persist initial pools, marking AssetLockAddressTopUp 0..=2 Used and 3..=4 Reserved
+        // locally with NO on-chain credit transactions.
+        let mut initial_pools = snapshot_initial_pools(info);
+        for entry in &mut initial_pools {
+            if entry.account_type == AccountType::AssetLockAddressTopUp {
+                for addr in &mut entry.addresses {
+                    addr.state = if addr.index < 3 {
+                        AddressState::Used
+                    } else {
+                        AddressState::Reserved {
+                            at: 10_000 + u64::from(addr.index),
+                        }
+                    };
+                }
+            }
+        }
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 0,
+                    }),
+                    account_registrations: wallet
+                        .accounts
+                        .all_accounts()
+                        .into_iter()
+                        .map(|account| AccountRegistrationEntry {
+                            account_type: account.account_type,
+                            account_xpub: account.account_xpub,
+                        })
+                        .collect(),
+                    account_address_pools: initial_pools,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let topup_addrs =
+            derive_probe_addresses(wallet, info, AccountType::AssetLockAddressTopUp, 13);
+        let reg_addrs = derive_probe_addresses(wallet, info, AccountType::IdentityRegistration, 6);
+        (wallet_clone, bip44_address, topup_addrs, reg_addrs)
+    };
+
+    // Fund the wallet with a clean confirmed UTXO so build failures come strictly from
+    // exhausted funding keys, not insufficient balance.
+    let funding = spend_of(&[outside(51)], vec![pay(2_000_000, &bip44_address)]);
+    mine(&manager, wallet_id, funding.clone(), 200).await;
+    persist_events(&manager, &persister, &mut events).await;
+
+    // 1. Local Used (0..=2) + Reserved (3..=4) alone must fail closed on restart.
+    drop(events);
+    drop(manager);
+    drop(persister);
+
+    let reopen_and_check_topup_fails = |case: &'static str| {
+        let path = path.clone();
+        let signer = signer.clone();
+        async move {
+            let reopened =
+                Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+            let restarted = hydrated_manager(Arc::clone(&reopened)).await;
+            assert!(!reopened.last_load_degradation().degraded, "{case}");
+            let pw = restarted.get_wallet(&wallet_id).await.unwrap();
+            let err = pw
+                .asset_locks()
+                .build_asset_lock_transaction(
+                    60_000,
+                    0,
+                    AssetLockFundingType::AssetLockAddressTopUp,
+                    0,
+                    &signer,
+                )
+                .await
+                .expect_err(case);
+            assert!(
+                err.to_string().contains("No unused addresses available"),
+                "{case}: unexpected error {err}"
+            );
+            (reopened, restarted)
+        }
+    };
+
+    let (reopened, restarted) =
+        reopen_and_check_topup_fails("local Used/Reserved alone must never unlock index 5").await;
+
+    // 2. Unconfirmed mempool asset locks paying AssetLockAddressTopUp[0..=4] must not unlock index 5.
+    {
+        let wm_arc = restarted.wallet_manager_arc();
+        let mut prev_outpoint = OutPoint::new(funding.txid(), 0);
+        let mut prev_value = 2_000_000u64;
+        for credit_addr in &topup_addrs[..5] {
+            let mempool_lock = {
+                let wm = wm_arc.read().await;
+                make_signed_asset_lock(
+                    &wallet,
+                    &wm.get_wallet_info(&wallet_id).unwrap().core_wallet,
+                    (prev_outpoint, prev_value),
+                    60_000,
+                    &bip44_address,
+                    credit_addr,
+                )
+            };
+            prev_outpoint = OutPoint::new(mempool_lock.txid(), 1);
+            prev_value = mempool_lock.output[1].value;
+            assert!(
+                wm_arc
+                    .write()
+                    .await
+                    .process_mempool_transaction(&mempool_lock, None)
+                    .await
+                    .is_relevant
+            );
+        }
+    }
+    assert!(restarted.shutdown().await.all_clean());
+    drop(restarted);
+    drop(reopened);
+
+    let (reopened, restarted) = reopen_and_check_topup_fails(
+        "mempool asset locks paying 0..=4 must not unlock index 5 after restart",
+    )
+    .await;
+
+    // 3. Wrong-provenance confirmed transactions must not advance AssetLockAddressTopUp:
+    //    - 5 confirmed asset locks paying IdentityRegistration[0..=4] (wrong account),
+    //    - 1 confirmed non-asset-lock tx paying AssetLockAddressTopUp[0] as a normal vout,
+    //    - 1 confirmed asset lock paying sparse unconnected AssetLockAddressTopUp[12].
+    //    Also mark AssetLockAddressTopUp 0..=4 all Used (legacy DB with no confirmed proof).
+    {
+        let wm_arc = restarted.wallet_manager_arc();
+        let mut prev_outpoint = OutPoint::new(funding.txid(), 0);
+        let mut prev_value = 2_000_000u64;
+        for (idx, reg_addr) in reg_addrs[..5].iter().enumerate() {
+            let reg_lock = {
+                let wm = wm_arc.read().await;
+                make_signed_asset_lock(
+                    &wallet,
+                    &wm.get_wallet_info(&wallet_id).unwrap().core_wallet,
+                    (prev_outpoint, prev_value),
+                    60_000,
+                    &bip44_address,
+                    reg_addr,
+                )
+            };
+            prev_outpoint = OutPoint::new(reg_lock.txid(), 1);
+            prev_value = reg_lock.output[1].value;
+            mine(&wm_arc, wallet_id, reg_lock, 201 + idx as u32).await;
+        }
+        // Regular confirmed payment (not an AssetLockPayload) to AssetLockAddressTopUp[0].
+        let regular_pay = {
+            let wm = wm_arc.read().await;
+            let mut tx = spend_of(
+                &[prev_outpoint],
+                vec![
+                    pay(10_000, &topup_addrs[0]),
+                    pay(prev_value - 11_000, &bip44_address),
+                ],
+            );
+            authorize_funding_spend(
+                &wallet,
+                &wm.get_wallet_info(&wallet_id).unwrap().core_wallet,
+                &bip44_address,
+                &mut tx,
+            );
+            tx
+        };
+        prev_outpoint = OutPoint::new(regular_pay.txid(), 1);
+        prev_value = regular_pay.output[1].value;
+        mine(&wm_arc, wallet_id, regular_pay, 206).await;
+
+        // Confirmed asset lock paying sparse unconnected index 12 of AssetLockAddressTopUp.
+        let sparse_lock = {
+            let wm = wm_arc.read().await;
+            make_signed_asset_lock(
+                &wallet,
+                &wm.get_wallet_info(&wallet_id).unwrap().core_wallet,
+                (prev_outpoint, prev_value),
+                60_000,
+                &bip44_address,
+                &topup_addrs[12],
+            )
+        };
+        mine(&wm_arc, wallet_id, sparse_lock, 207).await;
+    }
+    assert!(restarted.shutdown().await.all_clean());
+    // Ensure all 5 initial AssetLockAddressTopUp rows are Used (simulating legacy DB).
+    {
+        let conn = reopened.lock_conn_for_test();
+        conn.execute(
+            "UPDATE core_address_pool SET used = 1, reserved_at = NULL \
+             WHERE wallet_id = ?1 AND account_type = 'asset_lock_address_topup' \
+               AND address_index < 5",
+            params![wallet_id.as_slice()],
+        )
+        .unwrap();
+    }
+    drop(restarted);
+    drop(reopened);
+
+    let (reopened, restarted) = reopen_and_check_topup_fails(
+        "wrong-account, non-asset-lock, and sparse unconnected confirmed credits must not unlock AssetLockAddressTopUp[5]",
+    )
+    .await;
+
+    // Confirm strict per-account provenance: IdentityRegistration (whose own 0..=4 confirmed)
+    // DOES select index 5, while AssetLockAddressTopUp stayed closed above.
+    {
+        let pw = restarted.get_wallet(&wallet_id).await.unwrap();
+        let (_tx, reg_path) = pw
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            )
+            .await
+            .expect("IdentityRegistration with 5 confirmed credits must advance to index 5");
+        assert_eq!(credit_path_index(&reg_path), 5);
+    }
+
+    // 4. Legacy DB healing: normal scan replays confirmed blocks paying already-Used
+    //    AssetLockAddressTopUp[0..=4] (funded externally so only the funding account
+    //    matches) -> restart -> public build now selects index 5.
+    {
+        let wm_arc = restarted.wallet_manager_arc();
+        for (idx, credit_addr) in topup_addrs[..5].iter().enumerate() {
+            let mut external_lock = spend_of(
+                &[outside(80 + idx as u8)],
+                vec![TxOut {
+                    value: 60_000,
+                    script_pubkey: ScriptBuf::new_op_return(&[]),
+                }],
+            );
+            external_lock.version = 3;
+            external_lock.special_transaction_payload =
+                Some(TransactionPayload::AssetLockPayloadType(
+                    AssetLockPayload::new(vec![pay(60_000, credit_addr)]),
+                ));
+            mine(&wm_arc, wallet_id, external_lock, 210 + idx as u32).await;
+        }
+    }
+    assert!(restarted.shutdown().await.all_clean());
+    drop(restarted);
+    drop(reopened);
+
+    let reopened_healed =
+        Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    let restarted_healed = hydrated_manager(Arc::clone(&reopened_healed)).await;
+    assert!(!reopened_healed.last_load_degradation().degraded);
+    let pw_healed = restarted_healed.get_wallet(&wallet_id).await.unwrap();
+    let (healed_tx5, healed_path5) = pw_healed
+        .asset_locks()
+        .build_asset_lock_transaction(
+            60_000,
+            0,
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+            &signer,
+        )
+        .await
+        .expect("normal confirmed scan over already-Used keys must heal legacy DB after restart");
+    assert_eq!(credit_path_index(&healed_path5), 5);
+    let Some(TransactionPayload::AssetLockPayloadType(payload5)) =
+        &healed_tx5.special_transaction_payload
+    else {
+        panic!("expected asset lock payload");
+    };
+    assert_eq!(
+        payload5.credit_outputs[0].script_pubkey,
+        topup_addrs[5].script_pubkey()
+    );
+}

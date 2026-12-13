@@ -14,6 +14,8 @@
 use std::collections::BTreeSet;
 
 use key_wallet::account::{derivation::AccountDerivation, AccountType};
+use key_wallet::bip32::ChildIndex;
+use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::transaction_checking::DerivedAddressInfo;
 use key_wallet::AddressInfo;
 use rusqlite::{params, Connection, Transaction};
@@ -785,6 +787,92 @@ fn refuse_pool_row(
     WalletStorageError::blob_decode(reason)
 }
 
+/// Collect confirmed on-chain asset-lock credit output scripts from restored
+/// transaction records.
+///
+/// Only block-confirmed non-contact records whose canonical transaction hash
+/// matches their stored txid contribute, and only `AssetLockPayload` credit
+/// outputs are read; mempool / InstantSend records and regular transaction
+/// outputs are excluded.
+fn confirmed_credit_scripts(records: &[TransactionRecord]) -> BTreeSet<&dashcore::Script> {
+    records
+        .iter()
+        .filter(|record| {
+            record.block_info().is_some()
+                && !matches!(
+                    record.account_type,
+                    AccountType::DashpayExternalAccount { .. }
+                )
+                && record.txid == record.transaction.txid()
+        })
+        .flat_map(|record| asset_lock_credit_outputs(&record.transaction))
+        .map(|output| output.script_pubkey.as_script())
+        .collect()
+}
+
+/// Advance a one-time asset-lock funding pool strictly along the seed-discovery
+/// window proven by confirmed on-chain asset-lock credit outputs.
+///
+/// Starting from the initial window `0..gap_limit`, an index within the
+/// connected confirmed frontier whose derived script appears in
+/// `confirmed_scripts` advances the frontier to `index + gap_limit` (the exact
+/// rule seed-only discovery applies) and marks that index `Used`. Local `Used`
+/// or `Reserved` rows alone never advance the frontier, and sparse confirmed
+/// indices beyond the connected frontier are never reached.
+fn extend_funding_pool_from_confirmed_credits(
+    pool: &mut AddressPool,
+    key_source: &KeySource,
+    confirmed_scripts: &BTreeSet<&dashcore::Script>,
+) -> Result<(), WalletStorageError> {
+    if confirmed_scripts.is_empty() || pool.pool_type() == AddressPoolType::AbsentHardened {
+        return Ok(());
+    }
+    let gap = pool.gap_limit();
+    if gap == 0 {
+        return Ok(());
+    }
+    let mut frontier = gap - 1;
+    let mut index = 0u32;
+    let mut matched = 0usize;
+    while index <= frontier {
+        let Some(address) = pool.address_at_index(index) else {
+            break;
+        };
+        if confirmed_scripts.contains(address.script_pubkey().as_script()) {
+            // Confirming a credit output proves this one-time key is spent on
+            // chain even if its stored pool row lagged behind as Available or
+            // Reserved.
+            pool.mark_used(&address);
+            matched += 1;
+            let Some(next_frontier) = index.checked_add(gap) else {
+                break;
+            };
+            if ChildIndex::new(next_frontier).is_err() {
+                break;
+            }
+            if next_frontier > frontier {
+                let derived = pool
+                    .highest_generated()
+                    .map_or(0, |highest| highest.saturating_add(1));
+                if next_frontier >= derived {
+                    let needed = next_frontier - derived + 1;
+                    pool.generate_addresses(needed, key_source)
+                        .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
+                }
+                frontier = next_frontier;
+            }
+            if matched == confirmed_scripts.len() {
+                break;
+            }
+        }
+        let Some(next_index) = index.checked_add(1) else {
+            break;
+        };
+        index = next_index;
+    }
+    Ok(())
+}
+
 pub(crate) type StaleContactAddresses = std::collections::HashMap<dashcore::Address, AccountType>;
 
 /// Restore every persisted Core pool, including handed-out and pre-derived keys.
@@ -809,7 +897,11 @@ pub(crate) type StaleContactAddresses = std::collections::HashMap<dashcore::Addr
 /// takes back — its coordinates match no account, it lies above the budget,
 /// or its script cannot be read — fails the wallet: loading without it would
 /// hand the same key out again. A row that is gone altogether leaves nothing
-/// to notice, and a wallet that rebuilds no account is not asked.
+/// to notice, and a wallet that rebuilds no account is not asked. After
+/// restoring stored rows, each healthy one-time funding pool is extended
+/// strictly along the connected seed-discovery window proven by confirmed
+/// asset-lock credit outputs in `core_records`, never from local `Used` or
+/// `Reserved` flags alone.
 ///
 /// `AbsentHardened` pools are the exception. A hardened child cannot be
 /// derived from public key material, and a watch-only load holds nothing
@@ -822,6 +914,7 @@ pub(crate) fn restore_pools(
     wallet_id: &WalletId,
     wallet: &key_wallet::wallet::Wallet,
     wallet_info: &mut key_wallet::wallet::ManagedWalletInfo,
+    core_records: &[TransactionRecord],
     ctx: &LoadCtx,
 ) -> Result<StaleContactAddresses, WalletStorageError> {
     let mut stale = StaleContactAddresses::new();
@@ -832,6 +925,7 @@ pub(crate) fn restore_pools(
     if accounts.is_empty() {
         return Ok(stale);
     }
+    let confirmed_credits = confirmed_credit_scripts(core_records);
     // Prepared once, and cached like every repeated-shape statement in this
     // module: every account and pool below binds the same three shapes.
     let mut stored_pool_types = conn.prepare_cached(
@@ -1170,6 +1264,15 @@ pub(crate) fn restore_pools(
                     .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
                 restored_reservations += i64::from(stored_reservation);
             }
+            if one_time && beyond_budget == 0 {
+                if let Some(key_source) = key_source {
+                    extend_funding_pool_from_confirmed_credits(
+                        pool,
+                        key_source,
+                        &confirmed_credits,
+                    )?;
+                }
+            }
             if stale_rows > 0 {
                 ctx.note_degraded(
                     LoadSite::StaleContactPoolRow,
@@ -1504,7 +1607,7 @@ mod tests {
 
         let ctx = LoadCtx::strict();
         for round in 1..=2 {
-            restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &ctx).unwrap();
+            restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &[], &ctx).unwrap();
             with_pool_of(&mut info, &address, |pool, index| {
                 assert!(pool.addresses()[&index].is_used(), "restore round {round}");
                 assert_eq!(pool.highest_used(), Some(index), "restore round {round}");
@@ -1538,7 +1641,7 @@ mod tests {
         assert_eq!(moved, 1);
 
         let ctx = LoadCtx::strict();
-        restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &ctx)
+        restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &[], &ctx)
             .expect("an unreachable row must not fail the wallet");
         assert_eq!(
             ctx.degradation()
@@ -1612,6 +1715,7 @@ mod tests {
             &wallet.wallet_id,
             &wallet,
             &mut info,
+            &[],
             &LoadCtx::strict(),
         )
         .expect_err("a row that contradicts its derivation is refused");
@@ -1696,6 +1800,7 @@ mod tests {
             &wallet.wallet_id,
             &wallet,
             &mut info,
+            &[],
             &LoadCtx::strict()
         )
         .is_err());
@@ -1828,5 +1933,51 @@ mod tests {
         let key_discriminants: BTreeSet<_> = key_variants.iter().map(key_type_to_i64).collect();
         assert_eq!(key_discriminants, BTreeSet::from([0, 1, 2]));
         assert_eq!(key_discriminants.len(), key_variants.len());
+    }
+
+    #[test]
+    fn should_advance_funding_frontier_only_for_connected_confirmed_credits() {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+        use key_wallet::wallet::{
+            initialization::WalletAccountCreationOptions, ManagedWalletInfo, Wallet,
+        };
+
+        let wallet = Wallet::from_seed_bytes(
+            [0x42; 64],
+            dashcore::Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .unwrap();
+        let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let key_source = wallet.key_source_for_account(AccountType::AssetLockAddressTopUp);
+        let account = info.accounts.asset_lock_address_topup.as_mut().unwrap();
+        let pool = &mut account.managed_account_type_mut().address_pools_mut()[0];
+
+        // Mark indices 1..=4 locally Used while leaving index 0 Available (stale).
+        // Confirming only index 0 must mark index 0 Used and unlock index 5 ONLY
+        // (not 6..=9 from local Used 1..=4). A sparse unconnected credit at index 12
+        // must not be reached.
+        let mut probe = pool.clone();
+        probe.generate_addresses(8, &key_source).unwrap();
+        let script0 = probe.addresses()[&0].address.script_pubkey();
+        let script12 = probe.addresses()[&12].address.script_pubkey();
+        for idx in 1..5u32 {
+            let addr = pool.addresses()[&idx].address.clone();
+            assert!(pool.mark_used(&addr));
+        }
+
+        let confirmed = BTreeSet::from([script0.as_script(), script12.as_script()]);
+        extend_funding_pool_from_confirmed_credits(pool, &key_source, &confirmed).unwrap();
+
+        assert!(
+            pool.addresses()[&0].is_used(),
+            "confirmed index 0 must be marked Used"
+        );
+        assert_eq!(
+            pool.highest_generated(),
+            Some(5),
+            "only index 0 confirmed => frontier is 0 + 5 = 5, never extended by local Used 1..=4 or sparse 12"
+        );
+        assert!(pool.addresses()[&5].is_available());
     }
 }

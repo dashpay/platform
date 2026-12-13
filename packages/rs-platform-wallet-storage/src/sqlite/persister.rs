@@ -2046,8 +2046,14 @@ fn load_wallet_snapshot(
         restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     }
-    let excluded =
-        schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
+    let excluded = schema::core_pool::restore_pools(
+        conn,
+        &wallet_id,
+        &wallet,
+        &mut wallet_info,
+        &core_state.records,
+        ctx,
+    )?;
     let used_core_addresses = merge_used(&excluded)?;
     // A stale row cannot identify the owner: the bounded funds-account search places
     // these coins, and one it does not reach is withheld instead of falling back.
