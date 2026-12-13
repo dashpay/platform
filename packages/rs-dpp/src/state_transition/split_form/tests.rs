@@ -28,10 +28,11 @@ use crate::tokens::token_payment_info::{
 };
 use crate::util::hash::hash_single;
 use crate::util::witness_signature::identity_entry_len;
+use crate::ProtocolError;
 use platform_value::Value;
 use platform_version::version::{
     mocks::v8_test::{TEST_PLATFORM_V8, TEST_PROTOCOL_VERSION_8},
-    PlatformVersion, PLATFORM_VERSIONS,
+    FeatureVersionBounds, PlatformVersion, PLATFORM_VERSIONS,
 };
 
 fn transfer() -> StateTransition {
@@ -70,6 +71,14 @@ fn raw_with_declarations(
         transaction,
         witness,
     }
+}
+
+#[track_caller]
+fn assert_write_error<T>(result: Result<T, ProtocolError>) {
+    assert!(matches!(
+        result,
+        Err(ProtocolError::PlatformSerializationError(_))
+    ));
 }
 
 fn assert_refused(st: &StateTransition, declarations: &[u8], witness: Option<Vec<u8>>) {
@@ -292,6 +301,52 @@ fn should_preserve_legacy_bytes_and_refuse_an_attached_witness() {
 }
 
 #[test]
+fn should_allow_trailing_legacy_bytes_only_with_the_permissive_decoder() {
+    let st = transfer();
+    let mut raw = RawStateTransition {
+        transaction: st.serialize_to_bytes().unwrap(),
+        witness: None,
+    };
+    let pv13 = PlatformVersion::get(13).unwrap();
+    let pv14 = PlatformVersion::get(14).unwrap();
+    assert!(raw.decode(None, pv14).is_ok());
+    raw.transaction.push(0);
+    assert!(matches!(
+        raw.decode(None, pv13),
+        Ok(DecodedStateTransition::Legacy(decoded)) if decoded == st
+    ));
+    assert!(raw.decode(None, pv14).is_err());
+
+    let mut version = TEST_PLATFORM_V8;
+    version
+        .drive_abci
+        .methods
+        .state_transition_processing
+        .decode_raw_state_transitions = 0;
+    let mut padded = split(&st);
+    padded.transaction.push(0);
+    assert!(padded.decode(None, &version).is_err());
+}
+
+#[test]
+fn should_refuse_unknown_legacy_decoders_even_for_exact_bytes() {
+    let raw = RawStateTransition {
+        transaction: transfer().serialize_to_bytes().unwrap(),
+        witness: None,
+    };
+    let mut version = TEST_PLATFORM_V8;
+    version
+        .drive_abci
+        .methods
+        .state_transition_processing
+        .decode_raw_state_transitions = 2;
+    assert!(matches!(
+        raw.decode(None, &version),
+        Err(ProtocolError::UnknownVersionMismatch { received: 2, .. })
+    ));
+}
+
+#[test]
 fn should_refuse_reserved_slot_kinds_and_noncanonical_declarations_without_a_witness() {
     let st = transfer();
     for kind in 1..=255 {
@@ -362,7 +417,7 @@ fn should_use_the_identity_key_type_when_available() {
                 .decode(Some(KeyType::ML_KEM_768), &TEST_PLATFORM_V8)
                 .is_err());
             st.set_signature(vec![5; size - 1].into());
-            assert!(RawStateTransition::split(&st, Some(ty), &TEST_PLATFORM_V8).is_err());
+            assert_write_error(RawStateTransition::split(&st, Some(ty), &TEST_PLATFORM_V8));
         }
     }
 }
@@ -378,17 +433,40 @@ fn should_enforce_both_size_limits_at_the_byte_boundary() {
     assert!(raw.decode(None, &version).is_ok());
     assert!(RawStateTransition::split(&st, None, &version).is_ok());
     version.system_limits.max_witness_size = Some(size - 1);
-    assert!(raw.decode(None, &version).is_err());
-    assert!(RawStateTransition::split(&st, None, &version).is_err());
+    assert!(matches!(
+        raw.decode(None, &version),
+        Err(ProtocolError::PlatformDeserializationError(_))
+    ));
+    assert_write_error(RawStateTransition::split(&st, None, &version));
     version.system_limits.max_witness_size = None;
     version.system_limits.max_state_transition_size -= 1;
     assert!(raw.decode(None, &version).is_err());
-    assert!(RawStateTransition::split(&st, None, &version).is_err());
+    assert_write_error(RawStateTransition::split(&st, None, &version));
     let mut pruned = raw;
     pruned.witness = None;
     assert!(pruned.decode(None, &version).is_ok());
     version.system_limits.max_state_transition_size = pruned.transaction.len() as u64 - 1;
     assert!(pruned.decode(None, &version).is_err());
+    assert_write_error(split_signed_part(&st, &version));
+}
+
+#[test]
+fn should_read_v0_but_never_write_it_in_place_of_an_unsupported_default() {
+    let st = transfer();
+    let raw = split(&st);
+    for (min_version, max_version, default_current_version) in [(0, 1, 1), (1, 1, 0), (0, 256, 256)]
+    {
+        let mut version = TEST_PLATFORM_V8;
+        let serialization = &mut version.dpp.state_transition_serialization_versions;
+        serialization.split_form = Some(FeatureVersionBounds {
+            min_version,
+            max_version,
+            default_current_version,
+        });
+        assert_eq!(raw.decode(None, &version).is_ok(), min_version == 0);
+        assert_write_error(split_signed_part(&st, &version));
+        assert_write_error(RawStateTransition::split(&st, None, &version));
+    }
 }
 
 #[test]
@@ -466,7 +544,8 @@ fn should_reject_an_inconsistent_identity_id_before_splitting() {
         panic!("expected identity create")
     };
     create.identity_id = Default::default();
-    assert!(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).is_err());
+    assert_write_error(split_signed_part(&st, &TEST_PLATFORM_V8));
+    assert_write_error(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8));
 }
 
 #[test]
@@ -479,7 +558,7 @@ fn should_check_the_active_generation_of_split_content() {
     let mut version = TEST_PLATFORM_V8;
     version.protocol_version = 13;
     assert!(raw.decode(None, &version).is_err());
-    assert!(split_signed_part(&st, &version).is_err());
+    assert_write_error(split_signed_part(&st, &version));
 }
 
 #[test]
@@ -527,10 +606,15 @@ fn should_apply_the_decode_depth_bound_before_signing_or_splitting() {
             assert!(signed_part.is_ok());
             assert_eq!(split.unwrap(), raw);
         } else {
-            let error = decoded.unwrap_err().to_string();
+            let ProtocolError::PlatformDeserializationError(error) = decoded.unwrap_err() else {
+                panic!("expected a decoding error");
+            };
             assert!(error.contains("value nesting depth 5 exceeds maximum 4"));
-            assert_eq!(signed_part.unwrap_err().to_string(), error);
-            assert_eq!(split.unwrap_err().to_string(), error);
+            for failure in [signed_part.unwrap_err(), split.unwrap_err()] {
+                assert!(
+                    matches!(failure, ProtocolError::PlatformSerializationError(message) if message == error)
+                );
+            }
         }
     }
 }

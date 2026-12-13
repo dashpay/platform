@@ -705,6 +705,8 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                 }
 
                 impl<'a> #intermediate_name<'a> {
+                    /// Excluded fields start at `Default::default()`. Callers must restore or
+                    /// derive signatures, signing key IDs and identity IDs before use as a complete value.
                     pub(crate) fn into_unsigned_fields(self) -> #name {
                         #name { #( #restored_fields, )* }
                     }
@@ -886,6 +888,8 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                 }
 
                 impl<'a> #intermediate_name<'a> {
+                    /// Excluded fields start at `Default::default()`. Callers must restore or
+                    /// derive signatures, signing key IDs and identity IDs before use as a complete value.
                     pub(crate) fn into_unsigned_fields(self) -> #name {
                         match self { #( #restored_variants, )* }
                     }

@@ -1,15 +1,16 @@
-use super::slots::{declarations, require_split_version, SlotDeclaration};
+use super::slots::{declarations, split_version, SlotDeclaration};
 use super::types::{
     DecodedStateTransition, RawStateTransition, SplitStateTransition, SplitStateTransitionV0,
     StateTransitionForm,
 };
 use super::wire::{
-    byte, invalid, put_varint, take, varint, ENVELOPE_LEN, ENVELOPE_MARKER, ENVELOPE_VERSION,
-    SPLIT_FORM_VERSION,
+    byte, invalid, invalid_write, put_varint, take, varint, write_error, ENVELOPE_LEN,
+    ENVELOPE_MARKER, ENVELOPE_VERSION,
 };
-use crate::consensus::ConsensusError;
+use crate::identifier::Identifier;
 use crate::identity::KeyType;
 use crate::serialization::Signable;
+use crate::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use crate::state_transition::identity_create_transition::IdentityCreateTransition;
 use crate::state_transition::{
     decode_state_transition_content_prefix_untrusted_in_version,
@@ -28,7 +29,8 @@ fn check_sizes(
     let total = transaction_len
         .checked_add(witness_len)
         .ok_or_else(|| invalid("transition size overflow"))?;
-    validate_state_transition_size(total as u64, platform_version).map_err(ConsensusError::from)?;
+    validate_state_transition_size(total as u64, platform_version)
+        .map_err(|e| ProtocolError::PlatformDeserializationError(e.to_string()))?;
     if platform_version
         .system_limits
         .max_witness_size
@@ -39,24 +41,39 @@ fn check_sizes(
     Ok(())
 }
 
-fn body(
+fn derived_identity_id(create: &IdentityCreateTransition) -> Result<Identifier, ProtocolError> {
+    match create {
+        IdentityCreateTransition::V0(st) => st.asset_lock_proof.create_identifier(),
+    }
+}
+
+fn encode_body(
     transition: &StateTransition,
-    slots: &[SlotDeclaration],
     platform_version: &PlatformVersion,
-) -> Result<Vec<u8>, ProtocolError> {
+) -> Result<(Vec<u8>, Vec<SlotDeclaration>), ProtocolError> {
+    let version = split_version(None, platform_version).map_err(write_error)?;
+    let slots = declarations(transition, platform_version).map_err(write_error)?;
+    if let StateTransition::IdentityCreate(create) = transition {
+        if derived_identity_id(create).map_err(write_error)? != create.identity_id() {
+            return Err(invalid_write(
+                "identity id differs from its asset lock proof",
+            ));
+        }
+    }
     let content = transition.signable_bytes()?;
     // The in-memory model can contain values deeper than this protocol can decode.
     decode_state_transition_content_untrusted_in_version::<StateTransitionSignable>(
         &content,
         platform_version,
-    )?;
-    let mut body = vec![SPLIT_FORM_VERSION];
+    )
+    .map_err(write_error)?;
+    let mut body = vec![version];
     body.extend(content);
     put_varint(&mut body, slots.len() as u64)?;
-    for slot in slots {
+    for slot in &slots {
         slot.encode(&mut body)?;
     }
-    Ok(body)
+    Ok((body, slots))
 }
 
 fn signed_part(body: &[u8]) -> Vec<u8> {
@@ -71,12 +88,11 @@ pub fn split_signed_part(
     transition: &StateTransition,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<u8>, ProtocolError> {
-    let slots = declarations(transition, platform_version)?;
-    let body = body(transition, &slots, platform_version)?;
+    let (body, _) = encode_body(transition, platform_version)?;
     let transaction_len = ENVELOPE_LEN
         .checked_add(body.len())
-        .ok_or_else(|| invalid("transaction size overflow"))?;
-    check_sizes(transaction_len, 0, platform_version)?;
+        .ok_or_else(|| invalid_write("transaction size overflow"))?;
+    check_sizes(transaction_len, 0, platform_version).map_err(write_error)?;
     Ok(signed_part(&body))
 }
 
@@ -88,20 +104,15 @@ impl RawStateTransition {
         signing_key_type: Option<KeyType>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
-        let slots = declarations(transition, platform_version)?;
-        if let StateTransition::IdentityCreate(IdentityCreateTransition::V0(st)) = transition {
-            if st.asset_lock_proof.create_identifier()? != st.identity_id {
-                return Err(invalid("identity id differs from its asset lock proof"));
-            }
-        }
+        let (body, slots) = encode_body(transition, platform_version)?;
         let mut witness = Vec::new();
         for slot in &slots {
             slot.write_entry(transition, signing_key_type, &mut witness)?;
         }
         let mut transaction = vec![ENVELOPE_MARKER, ENVELOPE_VERSION];
         transaction.extend(hash_single(&witness));
-        transaction.extend(body(transition, &slots, platform_version)?);
-        check_sizes(transaction.len(), witness.len(), platform_version)?;
+        transaction.extend(body);
+        check_sizes(transaction.len(), witness.len(), platform_version).map_err(write_error)?;
         Ok(Self {
             transaction,
             witness: Some(witness),
@@ -127,11 +138,23 @@ impl RawStateTransition {
             if witness.is_some_and(|bytes| !bytes.is_empty()) {
                 return Err(invalid("legacy transaction has a witness"));
             }
-            return StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
-                &self.transaction,
-                platform_version,
-            )
-            .map(DecodedStateTransition::Legacy);
+            let decode = match platform_version
+                .drive_abci
+                .methods
+                .state_transition_processing
+                .decode_raw_state_transitions
+            {
+                0 => StateTransition::deserialize_from_bytes_untrusted_in_version,
+                1 => StateTransition::deserialize_from_bytes_untrusted_exact_in_version,
+                version => {
+                    return Err(ProtocolError::UnknownVersionMismatch {
+                        method: "RawStateTransition::decode".to_string(),
+                        known_versions: vec![0, 1],
+                        received: version,
+                    })
+                }
+            };
+            return decode(&self.transaction, platform_version).map(DecodedStateTransition::Legacy);
         }
         let mut input = self.transaction.as_slice();
         if take(&mut input, 2)? != [ENVELOPE_MARKER, ENVELOPE_VERSION] {
@@ -144,7 +167,7 @@ impl RawStateTransition {
             }
         }
         let signed_body = input;
-        require_split_version(byte(&mut input)?, platform_version)?;
+        split_version(Some(byte(&mut input)?), platform_version)?;
         let (content, consumed) = decode_state_transition_content_prefix_untrusted_in_version::<
             StateTransitionSignable<'static>,
         >(input, platform_version)?;
@@ -164,8 +187,11 @@ impl RawStateTransition {
         if !input.is_empty() {
             return Err(invalid("trailing declaration bytes"));
         }
-        if let StateTransition::IdentityCreate(IdentityCreateTransition::V0(st)) = &mut transition {
-            st.identity_id = st.asset_lock_proof.create_identifier()?;
+        if let StateTransition::IdentityCreate(create) = &mut transition {
+            let id = derived_identity_id(create)
+                .map_err(|e| ProtocolError::PlatformDeserializationError(e.to_string()))?;
+            let IdentityCreateTransition::V0(st) = create;
+            st.identity_id = id;
         }
         let mut entries = witness;
         for slot in &slots {

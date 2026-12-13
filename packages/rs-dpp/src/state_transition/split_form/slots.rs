@@ -1,8 +1,9 @@
-use super::wire::{byte, invalid, put_varint, take, varint, SPLIT_FORM_VERSION};
+use super::wire::{
+    byte, invalid, invalid_write, put_varint, take, varint, write_error, SPLIT_FORM_VERSION,
+};
 use crate::identity::{KeyID, KeyType};
-use crate::state_transition::identity_create_transition::IdentityCreateTransition;
-use crate::state_transition::identity_topup_transition::IdentityTopUpTransition;
-use crate::state_transition::identity_update_transition::IdentityUpdateTransition;
+use crate::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
+use crate::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
 use crate::state_transition::public_key_in_creation::accessors::{
     IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
 };
@@ -89,9 +90,10 @@ impl SlotDeclaration {
                 .map(|k| k.signature()),
         };
         let sig = sig
-            .ok_or_else(|| invalid("missing signature field"))?
+            .ok_or_else(|| invalid_write("missing signature field"))?
             .as_slice();
-        self.validate_entry(content, sig.len(), signing_key_type)?;
+        self.validate_entry(content, sig.len(), signing_key_type)
+            .map_err(write_error)?;
         put_varint(output, sig.len() as u64)?;
         output.extend_from_slice(sig);
         Ok(())
@@ -112,28 +114,15 @@ impl SlotDeclaration {
         self.validate_entry(content, len, signing_key_type)?;
         let signature = take(reader, len)?.to_vec().into();
         match self {
-            Self::IdentityKey { .. } => {
+            Self::IdentityKey { .. } | Self::AssetLockKey => {
                 if !content.set_signature(signature) {
-                    return Err(invalid("missing identity signature field"));
+                    return Err(invalid("missing signature field"));
                 }
             }
-            Self::AssetLockKey => match content {
-                StateTransition::IdentityCreate(IdentityCreateTransition::V0(st)) => {
-                    st.signature = signature
-                }
-                StateTransition::IdentityTopUp(IdentityTopUpTransition::V0(st)) => {
-                    st.signature = signature
-                }
-                _ => return Err(invalid("missing asset lock signature field")),
-            },
             Self::ProofOfPossession { key_index } => {
                 let keys = match content {
-                    StateTransition::IdentityCreate(IdentityCreateTransition::V0(st)) => {
-                        &mut st.public_keys
-                    }
-                    StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(st)) => {
-                        &mut st.add_public_keys
-                    }
+                    StateTransition::IdentityCreate(st) => st.public_keys_mut().as_mut_slice(),
+                    StateTransition::IdentityUpdate(st) => st.public_keys_to_add_mut(),
                     _ => return Err(invalid("missing keys in creation")),
                 };
                 keys.get_mut(key_index)
@@ -145,26 +134,27 @@ impl SlotDeclaration {
     }
 }
 
-pub(super) fn require_split_version(
-    wire_version: u8,
+/// Readers select the version on the wire. Writers must use the configured default.
+pub(super) fn split_version(
+    wire_version: Option<u8>,
     platform_version: &PlatformVersion,
-) -> Result<(), ProtocolError> {
-    if wire_version != SPLIT_FORM_VERSION {
-        return Err(invalid("unknown split form version"));
-    }
-    let version = wire_version.into();
-    if !platform_version
+) -> Result<u8, ProtocolError> {
+    let bounds = platform_version
         .dpp
         .state_transition_serialization_versions
         .split_form
         .as_ref()
-        .is_some_and(|b| (b.min_version..=b.max_version).contains(&version))
-    {
+        .ok_or_else(|| invalid("split form is unavailable at this protocol version"))?;
+    let version = wire_version.map_or(bounds.default_current_version, u16::from);
+    if version != u16::from(SPLIT_FORM_VERSION) {
+        return Err(invalid("unknown split form version"));
+    }
+    if !(bounds.min_version..=bounds.max_version).contains(&version) {
         return Err(invalid(
             "split form is unavailable at this protocol version",
         ));
     }
-    Ok(())
+    Ok(SPLIT_FORM_VERSION)
 }
 
 /// Decide eligibility and derive the required sequence using the decoded wire variants.
@@ -172,7 +162,6 @@ pub(super) fn declarations(
     content: &StateTransition,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<SlotDeclaration>, ProtocolError> {
-    require_split_version(SPLIT_FORM_VERSION, platform_version)?;
     content.check_active_version(platform_version)?;
     if matches!(content, StateTransition::Batch(_)) && content.carries_a_shielded_bundle() {
         return Err(invalid("split form cannot carry a shielded bundle"));
