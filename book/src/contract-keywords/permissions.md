@@ -141,7 +141,7 @@ A role is declared once, in the contract's config, and every document type of th
 | **Value** | An object of at most 16 roles (`max_contract_roles`) by name (a letter, then up to 63 letters, digits, `_` or `-`). Each role is a declaration in the grammar of an `ownerRefersTo`, with its own `"$formatVersion": "0"` |
 | **Default** | Absent: no roles |
 | **Since** | protocol version 16 |
-| **On update** | Fixed: adding, removing or changing a role is refused (`DataContractConfigUpdateError`, 40002). Roles are compared as written, key order and number forms included, so leave `roles` out of an update's config: the contract keeps its own. |
+| **On update** | Fixed: adding, removing or changing a role is refused (`DataContractConfigUpdateError`, 40002). An update's config is the whole new config, and one without `roles` declares none, which removes them, so an update resends every role unchanged in a config of version 3. A role's keywords may come in any order and an integer in any width, but the entries of its `findBy` and its `where` keep the order they were registered in: resent in another order they are a changed role. |
 | **Errors** | At registration `InvalidContractStructure` (10231), and for a role reading another contract the reference errors of [`findBy`](refers-to-lookup.md) and [`inList`](refers-to-list-element.md) (40121, 40126, 40137, 40138) |
 
 A role holds the actor when its lookup finds a document for them:
