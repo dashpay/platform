@@ -53,6 +53,8 @@ pub(crate) struct CapturingPersistence {
     /// gated call itself instead of polling a counter against the clock.
     gated_load_entered: tokio::sync::Notify,
     fail_next_load: Mutex<bool>,
+    /// Refuses the next round that retires activity rows.
+    refuse_next_correction: std::sync::atomic::AtomicBool,
 }
 
 impl CapturingPersistence {
@@ -91,6 +93,17 @@ impl CapturingPersistence {
         self.stored.lock().expect("stored lock").len()
     }
 
+    /// The stored rounds that retire activity rows.
+    fn corrections(&self) -> Vec<crate::changeset::ShieldedChangeSet> {
+        self.stored
+            .lock()
+            .expect("stored lock")
+            .iter()
+            .filter_map(|cs| cs.shielded.clone())
+            .filter(|shielded| !shielded.removed_activity_ids.is_empty())
+            .collect()
+    }
+
     /// Make the next `load()` block until the returned sender fires.
     fn gate_next_load(&self) -> std::sync::mpsc::Sender<()> {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -120,6 +133,17 @@ impl PlatformWalletPersistence for CapturingPersistence {
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
         self.durability_events.lock().unwrap().push("store");
+        let correction = changeset
+            .shielded
+            .as_ref()
+            .is_some_and(|shielded| !shielded.removed_activity_ids.is_empty());
+        if correction
+            && self
+                .refuse_next_correction
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(PersistenceError::backend("injected correction rollback"));
+        }
         self.stored.lock().expect("stored lock").push(changeset);
         Ok(())
     }
@@ -536,6 +560,131 @@ async fn local_balance_bind_load_error_surfaces_and_retry_hydrates() {
         snapshot.accounts[&0].source,
         ShieldedBalanceSource::NoHistory
     );
+}
+
+/// A legacy scan row folding a receipt into a send, for account 0 of
+/// `wallet_id`, with the notes that split it (the send's recovery only
+/// when `with_send`).
+fn legacy_aggregate_rows(
+    wallet_id: WalletId,
+    with_send: bool,
+) -> (SubwalletId, ShieldedSubwalletStartState, [u8; 32]) {
+    use crate::wallet::shielded::activity::{
+        compute_activity_id, ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus,
+        ShieldedDirection,
+    };
+    use crate::wallet::shielded::ShieldedOutgoingNote;
+    let receipt = ShieldedNote {
+        position: 0,
+        cmx: [1; 32],
+        nullifier: [1; 32],
+        value: 7_000,
+        block_height: 12,
+        is_spent: false,
+        note_data: vec![0; 115],
+    };
+    let send = ShieldedOutgoingNote {
+        cmx: [2; 32],
+        recipient: vec![3; 43],
+        value: 500,
+        memo: vec![0; 36],
+        block_height: 12,
+    };
+    let cmxs = vec![receipt.cmx, send.cmx];
+    let aggregate = ShieldedActivityEntry {
+        id: compute_activity_id(&cmxs),
+        kind: ShieldedActivityKind::Sent,
+        direction: ShieldedDirection::Out,
+        amount: send.value,
+        fee: None,
+        counterparty: Some(send.recipient.clone()),
+        memo: None,
+        block_height: None,
+        status: ShieldedActivityStatus::Confirmed,
+        created_at_ms: 0,
+        min_note_position: Some(0),
+        note_cmxs: cmxs,
+        spent_nullifiers: vec![],
+    };
+    let id = aggregate.id;
+    (
+        SubwalletId::new(wallet_id, 0),
+        ShieldedSubwalletStartState {
+            notes: vec![receipt],
+            outgoing_notes: if with_send { vec![send] } else { Vec::new() },
+            activity: vec![aggregate],
+            has_sync_state: true,
+            last_synced_index: 1,
+        },
+        id,
+    )
+}
+
+#[tokio::test]
+async fn should_retry_a_refused_restore_correction_on_the_next_identical_bind() {
+    let persister = Arc::new(CapturingPersistence::default());
+    let wallet = platform_wallet_with(Arc::clone(&persister)).await;
+    let coordinator = coordinator_at(&temp_dir("refused_correction_bind"));
+    let (id, rows, aggregate) = legacy_aggregate_rows(wallet.wallet_id(), true);
+    persister.serve_subwallets(BTreeMap::from([(id, rows)]));
+    persister
+        .refuse_next_correction
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    for expected in [0, 1, 1] {
+        wallet
+            .bind_shielded(&BIND_SEED, &[0, 1], &coordinator)
+            .await
+            .expect("bind");
+        let corrections = persister.corrections();
+        assert_eq!(corrections.len(), expected);
+        // Reconciling only the other account leaves account 0's work
+        // outstanding.
+        let mut other = crate::changeset::ShieldedSyncStartState::default();
+        other.per_subwallet.insert(
+            SubwalletId::new(wallet.wallet_id(), 1),
+            ShieldedSubwalletStartState::default(),
+        );
+        coordinator
+            .restore_for_wallet(wallet.wallet_id(), &other)
+            .await
+            .expect("restore");
+    }
+    let correction = &persister.corrections()[0];
+    assert_eq!(
+        correction.removed_activity_ids[&id],
+        std::collections::BTreeSet::from([aggregate])
+    );
+    assert_eq!(correction.activity_entries[&id].len(), 2);
+}
+
+#[tokio::test]
+async fn should_finish_a_deferred_split_when_an_identical_bind_finds_its_notes() {
+    let persister = Arc::new(CapturingPersistence::default());
+    let wallet = platform_wallet_with(Arc::clone(&persister)).await;
+    let coordinator = coordinator_at(&temp_dir("deferred_split_bind"));
+    let (id, partial, aggregate) = legacy_aggregate_rows(wallet.wallet_id(), false);
+    persister.serve_subwallets(BTreeMap::from([(id, partial)]));
+    wallet
+        .bind_shielded(&BIND_SEED, &[0], &coordinator)
+        .await
+        .expect("bind");
+    assert!(persister.corrections().is_empty());
+
+    let (_, complete, _) = legacy_aggregate_rows(wallet.wallet_id(), true);
+    persister.serve_subwallets(BTreeMap::from([(id, complete)]));
+    for _ in 0..2 {
+        wallet
+            .bind_shielded(&BIND_SEED, &[0], &coordinator)
+            .await
+            .expect("bind");
+        let corrections = persister.corrections();
+        assert_eq!(corrections.len(), 1);
+        assert_eq!(
+            corrections[0].removed_activity_ids[&id],
+            std::collections::BTreeSet::from([aggregate])
+        );
+    }
 }
 
 /// The full launch contract in one pass:

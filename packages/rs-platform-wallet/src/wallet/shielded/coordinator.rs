@@ -304,11 +304,12 @@ pub struct NetworkShieldedCoordinator {
     /// account set.
     hydrated: RwLock<std::collections::BTreeSet<WalletId>>,
 
-    /// Wallets whose last restore produced corrections the host has not
-    /// accepted yet (refused, or the publish never ran). A re-bind with
-    /// this set restores again instead of taking the fast path, so the
-    /// corrections are rebuilt from the host's own rows.
-    undelivered_corrections: RwLock<std::collections::BTreeSet<WalletId>>,
+    /// Subwallets whose last restore left work outstanding: corrections
+    /// the host has not accepted (refused, or never published), or a
+    /// legacy aggregate kept until its missing notes arrive. A re-bind of
+    /// a wallet with any restores again instead of taking the fast path,
+    /// rebuilding the work from the host's own rows.
+    restore_outstanding: RwLock<RestoreOutstanding>,
 
     /// Counts completed [`clear`](Self::clear) calls, so a bind can tell
     /// that the host snapshot it loaded predates a wipe.
@@ -549,6 +550,28 @@ const MAX_SUPERSEDED_SYNC_RETRIES: usize = 2;
 /// [`begin_install`](NetworkShieldedCoordinator::begin_install) inside
 /// the crate confines that hazard to code reviewed alongside the
 /// coordinator.
+/// Per-subwallet restore work a re-bind must not skip; see
+/// `NetworkShieldedCoordinator::restore_outstanding`.
+#[derive(Default)]
+struct RestoreOutstanding {
+    undelivered: BTreeSet<SubwalletId>,
+    deferred: BTreeSet<SubwalletId>,
+}
+
+impl RestoreOutstanding {
+    fn any(&self, wallet_id: WalletId) -> bool {
+        self.undelivered
+            .iter()
+            .chain(&self.deferred)
+            .any(|id| id.wallet_id == wallet_id)
+    }
+
+    fn forget(&mut self, wallet_id: WalletId) {
+        self.undelivered.retain(|id| id.wallet_id != wallet_id);
+        self.deferred.retain(|id| id.wallet_id != wallet_id);
+    }
+}
+
 pub(crate) struct ShieldedInstall<'a> {
     coordinator: &'a NetworkShieldedCoordinator,
     wallet_id: WalletId,
@@ -622,13 +645,13 @@ impl ShieldedInstall<'_> {
             .await
     }
 
-    /// Whether this wallet's last restore corrections are still unaccepted.
-    pub async fn corrections_undelivered(&self) -> bool {
+    /// Whether a restore of this wallet left work outstanding.
+    pub async fn restore_outstanding(&self) -> bool {
         self.coordinator
-            .undelivered_corrections
+            .restore_outstanding
             .read()
             .await
-            .contains(&self.wallet_id)
+            .any(self.wallet_id)
     }
 
     /// Queue restore corrections after releasing the install lock. Live
@@ -641,9 +664,14 @@ impl ShieldedInstall<'_> {
             return;
         }
         let coordinator = self.coordinator;
-        let wallet_id = self.wallet_id;
         let epoch = coordinator.store_epoch.watch();
         drop(self);
+        let published: Vec<SubwalletId> = corrections
+            .removed_activity_ids
+            .keys()
+            .chain(corrections.activity_entries.keys())
+            .copied()
+            .collect();
         let delivered = {
             let _fan_out = coordinator.fan_out.lock().await;
             let persisters = coordinator.persisters.read().await;
@@ -668,11 +696,13 @@ impl ShieldedInstall<'_> {
             Merge::is_empty(&corrections)
                 || NetworkShieldedCoordinator::deliver(&persisters, corrections)
         };
-        let mut undelivered = coordinator.undelivered_corrections.write().await;
-        if delivered {
-            undelivered.remove(&wallet_id);
-        } else {
-            undelivered.insert(wallet_id);
+        let mut outstanding = coordinator.restore_outstanding.write().await;
+        for id in published {
+            if delivered {
+                outstanding.undelivered.remove(&id);
+            } else {
+                outstanding.undelivered.insert(id);
+            }
         }
     }
 
@@ -722,7 +752,7 @@ impl NetworkShieldedCoordinator {
             operation_admission: RwLock::new(()),
             clear_admission_held: AtomicBool::new(false),
             hydrated: RwLock::new(std::collections::BTreeSet::new()),
-            undelivered_corrections: RwLock::new(std::collections::BTreeSet::new()),
+            restore_outstanding: RwLock::new(RestoreOutstanding::default()),
             clear_generation: std::sync::atomic::AtomicU64::new(0),
             balance_change,
             store_epoch: StoreEpoch::default(),
@@ -1273,6 +1303,7 @@ impl NetworkShieldedCoordinator {
         // added account may have host-persisted state waiting).
         if shape_changed {
             self.hydrated.write().await.remove(&wallet_id);
+            self.restore_outstanding.write().await.forget(wallet_id);
         }
         self.signal_balance_change();
 
@@ -1458,10 +1489,7 @@ impl NetworkShieldedCoordinator {
         };
         self.persisters.write().await.remove(&wallet_id);
         self.hydrated.write().await.remove(&wallet_id);
-        self.undelivered_corrections
-            .write()
-            .await
-            .remove(&wallet_id);
+        self.restore_outstanding.write().await.forget(wallet_id);
         self.signal_balance_change();
         let mut store = self.store.write().await;
         self.store_epoch.bump_wallet(&mut store, wallet_id);
@@ -1860,7 +1888,7 @@ impl NetworkShieldedCoordinator {
         }
 
         let mut store = self.store.write().await;
-        let mut reconciled = false;
+        let mut reconciled = Vec::new();
         for (id, sub) in &snapshot.per_subwallet {
             // Only restore subwallets that are registered on this
             // coordinator — `registered` holds `wallet_id`'s alone, so
@@ -1884,7 +1912,6 @@ impl NetworkShieldedCoordinator {
                     continue;
                 }
             }
-            reconciled = true;
             // This restore writes state an in-flight pass over the wallet
             // may have snapshotted (or be about to overwrite).
             self.store_epoch.bump_wallet(&mut store, wallet_id);
@@ -1934,6 +1961,11 @@ impl NetworkShieldedCoordinator {
             let restored = store.restore_activity(*id, &sub.activity, |recipient| {
                 views.is_own_recipient(recipient)
             });
+            reconciled.push((
+                *id,
+                restored.deferred,
+                !restored.removed.is_empty() || !restored.upserts.is_empty(),
+            ));
             if !restored.removed.is_empty() {
                 corrections
                     .removed_activity_ids
@@ -1961,16 +1993,23 @@ impl NetworkShieldedCoordinator {
         }
         drop(store);
         // Mark before the caller can suspend on publishing, so a dropped
-        // bind still restores again. A restore that reconciled this
-        // wallet's rows and found nothing to correct settles the mark.
-        if reconciled {
-            let mut undelivered = self.undelivered_corrections.write().await;
-            if corrections.is_empty() {
-                undelivered.remove(&wallet_id);
-            } else {
-                undelivered.insert(wallet_id);
+        // bind still restores again. Only a subwallet this restore
+        // reconciled settles its own mark.
+        let mut guard = self.restore_outstanding.write().await;
+        let outstanding = &mut *guard;
+        for (id, deferred, corrected) in reconciled {
+            for (set, mark) in [
+                (&mut outstanding.deferred, deferred),
+                (&mut outstanding.undelivered, corrected),
+            ] {
+                if mark {
+                    set.insert(id);
+                } else {
+                    set.remove(&id);
+                }
             }
         }
+        drop(guard);
         Ok(corrections)
     }
 
@@ -6480,7 +6519,7 @@ mod tests {
                 .unwrap();
             let install = coordinator.begin_install(id.wallet_id).await;
             assert!(install.is_hydrated().await);
-            assert_eq!(install.corrections_undelivered().await, bind == 0);
+            assert_eq!(install.restore_outstanding().await, bind == 0);
         }
         let delivered = host.1.lock().unwrap();
         assert_eq!(delivered.len(), 1);
@@ -6502,13 +6541,13 @@ mod tests {
         install.mark_hydrated(true).await;
         drop(install);
         let install = coordinator.begin_install(id.wallet_id).await;
-        assert!(install.corrections_undelivered().await);
+        assert!(install.restore_outstanding().await);
 
         let activity = &mut snapshot.per_subwallet.get_mut(&id).unwrap().activity;
         activity.retain(|row| row.id != aggregate.id);
         activity.extend(corrections.activity_entries[&id].iter().cloned());
         assert!(install.restore(&snapshot).await.unwrap().is_empty());
-        assert!(!install.corrections_undelivered().await);
+        assert!(!install.restore_outstanding().await);
         drop(install);
         std::fs::remove_dir_all(dir).unwrap();
     }
