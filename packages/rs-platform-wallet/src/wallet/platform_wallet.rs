@@ -83,7 +83,8 @@ use {
         token_shield_from_identity, TokenPoolDepositor,
     },
     super::shielded::token_pool_identity_spend::{
-        token_shielded_transfer_from_identity, TokenPoolIdentitySpender,
+        token_shielded_transfer_from_identity, token_unshield_from_identity,
+        TokenPoolIdentitySpender,
     },
     super::shielded::{
         is_shielded_identity_account, AccountViewingKeys, FileBackedShieldedStore,
@@ -3064,6 +3065,100 @@ impl PlatformWallet {
             &keyset,
             &signing_key,
             recipient,
+            amount,
+            signer,
+            &prover,
+        )
+        .await
+    }
+
+    /// Move `amount` of the token at `token_contract_position` of
+    /// `data_contract_id` from `account`'s notes in the token's shielded pool
+    /// into `recipient_id`'s token balance, with a batch `identity_id` signs
+    /// and pays for in credits (`TokenTransition::Unshield`). `seed` supplies
+    /// the transient spend authority over the notes, as it does for
+    /// [`Self::shielded_token_unshield`]; `identity_id` must be an identity
+    /// this wallet manages, and `signer` signs with its AUTHENTICATION key at
+    /// CRITICAL level, as its other token transitions do. `recipient_id` is
+    /// any identity, the paying one or another. No note of the credit pool is
+    /// spent.
+    ///
+    /// The refusals before anything is reserved or proved are those of
+    /// [`Self::shielded_token_transfer_from_identity`], and an amount above
+    /// the most one transition moves out of a token pool. Every such refusal
+    /// is reported as not sent and holds no note. Platform decides whether
+    /// `recipient_id` exists: an unshield to one that does not is refused
+    /// there after the paying identity was charged, and reads as
+    /// [`PlatformWalletError::ShieldedSpendUnconfirmed`].
+    ///
+    /// An accepted unshield stays pending
+    /// ([`ShieldedTokenSpendOutcome::Submitted`]): the proof it comes back
+    /// with shows the recipient's token balance, which does not bind this
+    /// unshield. Its notes stay reserved until a shielded sync has seen them
+    /// spent or has shown that the unshield can no longer execute. No
+    /// shielded activity entry is written.
+    ///
+    /// The lifecycle gate, the coordinator's operation guard and the
+    /// configuration lock are held as
+    /// [`Self::shielded_token_transfer_from_identity`] holds them.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_unshield_from_identity<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        recipient_id: &Identifier,
+        amount: TokenAmount,
+        signer: &S,
+        prover: P,
+    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let _lifecycle = self.core().generation_payment_guard().await;
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
+        // Held through the result, so a Clear is refused meanwhile instead of
+        // purging the store the unshield reserves in and records itself in.
+        let _operation = coordinator.operation_guard().await;
+        let _config = self.shielded_config_lock.lock().await;
+        self.ensure_shielded_bound_on(coordinator)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let keyset = self
+            .derive_spend_keyset(seed, account)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let (_views, signing_key) = self
+            .token_pool_deposit_keys(
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                TokenTransitionActionType::Unshield,
+                signer,
+            )
+            .await?;
+        token_unshield_from_identity(
+            &self.sdk,
+            coordinator.store(),
+            &TokenPoolIdentitySpender {
+                wallet_id: self.wallet_id,
+                account,
+                identity_id: *identity_id,
+                data_contract_id: *data_contract_id,
+                token_contract_position,
+            },
+            &keyset,
+            &signing_key,
+            *recipient_id,
             amount,
             signer,
             &prover,

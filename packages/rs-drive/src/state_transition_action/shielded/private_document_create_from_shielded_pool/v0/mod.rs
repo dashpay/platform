@@ -13,9 +13,12 @@ pub struct PrivateDocumentCreateFromShieldedPoolTransitionActionV0 {
     pub data_contract: Arc<DataContractFetchInfo>,
     /// The private document type the entries are appended to
     pub document_type_name: String,
+    /// The bucket of the type whose store takes the entries: the one the transition names, 0
+    /// for a transition of version 0
+    pub bucket: u16,
     /// The entries, in the order they are appended, each the type's `entrySize`
     pub entries: Vec<Vec<u8>>,
-    /// The chunk power the type's store committed, read at transform time
+    /// The chunk power the bucket's store committed, read at transform time
     pub store_chunk_power: u8,
     /// Notes built 1:1 from the on-wire Orchard actions
     pub notes: Vec<ShieldedActionNote>,

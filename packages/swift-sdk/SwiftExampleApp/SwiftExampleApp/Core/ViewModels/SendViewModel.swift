@@ -999,8 +999,7 @@ class SendViewModel: ObservableObject {
                     resolver: MnemonicResolver(),
                     account: 0,
                     toCoreAddress: trimmed,
-                    amount: amountCredits,
-                    coreFeePerByte: 1
+                    amount: amountCredits
                 )
                 successMessage = "Withdrawal submitted"
 

@@ -33,6 +33,7 @@ use crate::data_contract::document_type::index::{
     reads_through_reference, Index, IndexGrammarAdmissions, IntegerRangeKeyType,
 };
 use crate::data_contract::document_type::index_level::IndexLevel;
+use crate::data_contract::document_type::permissions::ACTOR_ID;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::property::array::TypedArrayProperty;
 use crate::data_contract::document_type::property::DocumentProperty;
@@ -63,6 +64,7 @@ use crate::data_contract::document_type::token_costs::TokenCosts;
 use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::DocumentTypeRef;
+use crate::data_contract::document_type::MAX_DOCUMENT_TYPE_NAME_LENGTH;
 use crate::data_contract::document_type::{property_names, ContestedPatterns, DocumentType};
 use crate::data_contract::document_type::{PrivateDocumentConfig, PRIVATE_DOCUMENT_TYPE_KEYWORDS};
 use crate::data_contract::errors::DataContractError;
@@ -327,7 +329,7 @@ pub(super) fn validate_document_type_name(name: &str) -> Result<(), ProtocolErro
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         || name.is_empty()
-        || name.len() > 64
+        || name.len() > MAX_DOCUMENT_TYPE_NAME_LENGTH
     {
         return Err(ProtocolError::ConsensusError(Box::new(
             InvalidDocumentTypeNameError::new(name.to_string()).into(),
@@ -4385,6 +4387,7 @@ pub(super) fn apply_private_document(
 
     if full_validation {
         private_document.ensure_entry_size_within_limit(name, platform_version)?;
+        private_document.ensure_buckets_within_limit(name, platform_version)?;
     }
 
     document_type.private_document = Some(private_document);
@@ -5043,6 +5046,7 @@ fn parse_replace_condition(
         true,
         false,
         &condition_error,
+        platform_version,
     )
     .map_err(consensus_or_protocol_data_contract_error)?;
     if !condition.aggregate_reads().is_empty() {
@@ -5151,6 +5155,15 @@ pub(super) fn apply_retracted_when(
         full_validation,
         platform_version,
     )?;
+    // The condition says what a retracted document holds, whoever writes it, so it reads no
+    // actor. Only `parse_property_constraints` 2 reads the actor, so this refuses nothing under
+    // an earlier generation
+    if condition.reads_actor() {
+        return Err(structure_error(format!(
+            "document type \"{name}\" {keyword} reads {ACTOR_ID}: it says what a retracted \
+             document holds, whoever writes it"
+        )));
+    }
     document_type.retracted_when = Some(condition);
     Ok(())
 }

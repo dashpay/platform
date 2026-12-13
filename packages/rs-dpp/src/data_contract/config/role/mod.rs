@@ -197,7 +197,7 @@ mod json_convertible_tests {
         use crate::data_contract::document_type::permissions::RoleLeaf;
         use platform_value::string_encoding::Encoding;
         use platform_value::Identifier;
-        use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+        use platform_version::version::PlatformVersion;
 
         let other = Identifier::new([0xc4; 32]);
         for written in [
@@ -223,7 +223,7 @@ mod json_convertible_tests {
                 role
             );
             // The other contract, whichever form its id is written in
-            let compiled = compile_role(role.declaration(), &TEST_PLATFORM_V5)
+            let compiled = compile_role(role.declaration(), PlatformVersion::latest())
                 .expect("the table compiles roles")
                 .expect("the role compiles");
             let leaves = compiled.leaves_with_paths();

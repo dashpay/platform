@@ -8,9 +8,10 @@ use crate::execution::validation::state_transition::state_transitions::data_cont
     assert_paid_contract_structure_error_in_block, assert_paid_ref_cycle_error,
     assert_refused_unpaid_as_not_active, assert_unpaid_internal_error, check_and_process,
     edit_carried_schemas, expiring_summed_schema, max_private_entry_size, one_pattern_too_many, patterned_schema, private_schema,
+    private_schema_in_buckets,
     resign_with_contract, summed_u64_schema, terminal_without_index_only_schema,
     transient_summed_schema, Outcome,
-    EXPIRING_UNBOUNDED_SUM_MESSAGE, PRIVATE_ENTRY_SIZE_OVER_CAP_MESSAGE, SMALL_PATTERN, SUMMED_U64_MESSAGE,
+    EXPIRING_UNBOUNDED_SUM_MESSAGE, PRIVATE_BUCKETS_OVER_CAP_MESSAGE, PRIVATE_ENTRY_SIZE_OVER_CAP_MESSAGE, SMALL_PATTERN, SUMMED_U64_MESSAGE,
     TERMINAL_WITHOUT_INDEX_ONLY_MESSAGE, TOO_MANY_PATTERNS_MESSAGE, TRANSIENT_SUMMED_MESSAGE,
 };
 use crate::execution::validation::state_transition::state_transitions::tests::setup_identity;
@@ -452,6 +453,20 @@ async fn should_keep_applying_an_update_adding_patterns_over_the_bound_at_protoc
             .await;
 
     assert_kept_out_of_the_mempool_and_executed_in_block(&outcome, TOO_MANY_PATTERNS_MESSAGE);
+}
+
+/// An update adding a private type of more buckets than the cap is refused by `check_tx` with
+/// the error the block charges for, not the internal error its fee estimate would meet past
+/// bucket 255.
+#[tokio::test]
+async fn should_refuse_an_update_adding_private_buckets_over_the_cap_in_check_tx_as_the_block_does()
+{
+    let outcome = update_contract_adding_schema(
+        private_schema_in_buckets(257),
+        PlatformVersion::latest().protocol_version,
+    )
+    .await;
+    assert_paid_contract_structure_error(&outcome, PRIVATE_BUCKETS_OVER_CAP_MESSAGE, UPDATE_NONCE);
 }
 
 /// An update adding a private type is parsed without validation in `check_tx` too, and its fee
