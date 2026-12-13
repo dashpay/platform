@@ -239,10 +239,12 @@ pub struct CoreChangeSet {
     /// repair, carrying each key's reservation. Kept apart from
     /// [`Self::addresses_marked_used`], whose entries are all used.
     /// Merged monotonically per matching key identity
-    /// `(account_type, pool_type, index, script)` with compatible public key
-    /// using [`merge_credit_key_state`]: the later `reserved_at` wins (so
-    /// clockless `0` never beats a non-zero timestamp). Incompatible
-    /// observations at the same coordinates are preserved for storage checks.
+    /// `(account_type, pool_type, index, script)` with identical optional
+    /// public key (including type and bytes) using [`merge_credit_key_state`]:
+    /// the later `reserved_at` wins (so clockless `0` never beats a non-zero
+    /// timestamp). Distinct observations at the same coordinates (including
+    /// `None` vs `Some` or differing script/key type/bytes) are preserved for
+    /// storage checks.
     ///
     /// `#[serde(skip)]`: same rationale as `addresses_derived`.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -254,11 +256,13 @@ pub struct CoreChangeSet {
     /// credit-key ownership-evidence persistence.
     ///
     /// Merged monotonically per matching key identity
-    /// `(account_type, pool_type, index, script)` with compatible public key
-    /// via [`merge_credit_key_state`]: `Used` beats `Reserved` beats
-    /// `Available`, and between two `Reserved` states the later `reserved_at`
-    /// wins (`0` never beats a non-zero timestamp). Incompatible observations
-    /// at the same coordinates are preserved for storage checks.
+    /// `(account_type, pool_type, index, script)` with identical optional
+    /// public key (including type and bytes) via [`merge_credit_key_state`]:
+    /// `Used` beats `Reserved` beats `Available`, and between two `Reserved`
+    /// states the later `reserved_at` wins (`0` never beats a non-zero
+    /// timestamp). Distinct observations at the same coordinates (including
+    /// `None` vs `Some` or differing script/key type/bytes) are preserved for
+    /// storage checks.
     ///
     /// `#[serde(skip)]`: same rationale as `addresses_derived`.
     #[cfg_attr(feature = "serde", serde(skip))]

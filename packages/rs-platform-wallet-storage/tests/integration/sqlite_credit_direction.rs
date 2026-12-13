@@ -3511,6 +3511,8 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
 /// `Used` flip.
 #[test]
 fn should_match_separate_stores_when_buffered_merge_sees_contradictory_evidence() {
+    type CreditKeyEvidenceRow = (i64, Option<i64>, Option<Vec<u8>>, Option<i64>);
+
     let wallet = Wallet::from_seed_bytes(
         [0x61; 64],
         Network::Testnet,
@@ -3571,7 +3573,7 @@ fn should_match_separate_stores_when_buffered_merge_sees_contradictory_evidence(
             }
             persister.flush(wallet_id).unwrap();
 
-            let evidence: Option<(i64, Option<i64>, Option<Vec<u8>>, Option<i64>)> = persister
+            let evidence: Option<CreditKeyEvidenceRow> = persister
             .lock_conn_for_test()
             .query_row(
                 "SELECT state, reserved_at, public_key, key_type FROM core_credit_key_evidence \
