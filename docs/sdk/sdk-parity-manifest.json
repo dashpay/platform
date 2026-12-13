@@ -203,9 +203,7 @@
     "dash_sdk_decode_platform_address": "packages/rs-sdk-ffi/src/address/mod.rs",
     "dash_sdk_contract_group_get_info": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
     "platform_wallet_fetch_identity_public_keys": "packages/rs-platform-wallet-ffi/src/managed_identity.rs",
-    "dash_sdk_sign_with_identity_private_key": "packages/rs-sdk-ffi/src/signer_simple.rs",
-    "dash_sdk_signer_create_from_private_key": "packages/rs-sdk-ffi/src/signer_simple.rs",
-    "dash_sdk_signer_sign": "packages/rs-sdk-ffi/src/signer_simple.rs"
+    "dash_sdk_sign_with_identity_private_key": "packages/rs-sdk-ffi/src/signer_simple.rs"
   },
   "capabilities": [
     {
@@ -4395,9 +4393,7 @@
       "title": "Sign one operation with keys it is adding, held by the signer for that operation only",
       "area": "correctness",
       "shared_apis": [
-        "dash_sdk_sign_with_identity_private_key",
-        "dash_sdk_signer_create_from_private_key",
-        "dash_sdk_signer_sign"
+        "dash_sdk_sign_with_identity_private_key"
       ],
       "required_persistence_capabilities": [],
       "hosts": {
@@ -4408,10 +4404,10 @@
           "reason": null
         },
         "kotlin": {
-          "sdk": "supported",
+          "sdk": "partial",
           "example_app": "not-applicable",
           "restart": "not_applicable",
-          "reason": null
+          "reason": "PlatformWalletManager.withAdditionalSigningKeys holds the keys for one block on a signer made for that call only (the signer-level scope is internal, so no shared signer offers them), and signs an identity-key request for exactly their public-key bytes through dash_sdk_sign_with_identity_private_key, which refuses a private key that is not the key's. Unlike Swift, a held key does not answer a platform-address request (tag 0xFF): that is still derived from the wallet's mnemonic, because the Kotlin SDK has no raw-key signature over JNI. DashConnect's app keys are identity keys, so its login does not need it. Neither example app uses the scope; dashwallet-ios's DashConnect does, and dash-wallet's will. The keys are held in memory for one operation, so there is nothing to resume after a restart."
         }
       },
       "verification": [
@@ -4492,22 +4488,6 @@
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/WithAdditionalSigningKeysTest.kt",
           "id": "shouldFreeTheCallsSignerWhenTheBlockThrows",
-          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
-          "covers_restart": false
-        },
-        {
-          "host": "kotlin",
-          "kind": "unit",
-          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerAdditionalSigningKeysTest.kt",
-          "id": "shouldSignAPlatformAddressRequestWithAKeyHeldUnderItsHashOnlyInsideItsScope",
-          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeystoreSignerAdditionalSigningKeysTest'",
-          "covers_restart": false
-        },
-        {
-          "host": "kotlin",
-          "kind": "device",
-          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/WithAdditionalSigningKeysTest.kt",
-          "id": "shouldSignAPlatformAddressRequestWithAKeyHeldUnderItsHash",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }

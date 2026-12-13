@@ -19,7 +19,7 @@
 //!
 //! `can_sign_with` stays synchronous: a fast Kotlin lookup.
 
-use crate::results::{unwrap_handle, unwrap_signature};
+use crate::results::unwrap_signature;
 use crate::support::{
     guard, net_from_ord, read_jcstring, read_jstring, throw_sdk_exception, JCStringError, JVM,
 };
@@ -29,8 +29,7 @@ use jni::JNIEnv;
 use platform_wallet_ffi::{dash_sdk_identity_private_key_match, IdentityPrivateKeyMatchFFI};
 use rs_sdk_ffi::{
     dash_sdk_identity_private_key_signs_key_type, dash_sdk_sign_with_identity_private_key,
-    dash_sdk_sign_with_mnemonic_and_path, dash_sdk_signer_create_from_private_key,
-    dash_sdk_signer_create_with_ctx, dash_sdk_signer_destroy, dash_sdk_signer_sign,
+    dash_sdk_sign_with_mnemonic_and_path, dash_sdk_signer_create_with_ctx, dash_sdk_signer_destroy,
     DashSDKErrorCode, SignCompletionCallback, SignerHandle, SIGN_WITH_MNEMONIC_OK,
 };
 use std::ffi::{c_void, CString};
@@ -417,73 +416,6 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signWith
         // Rust read the key in place and kept no copy; zero this one now.
         drop(private_key);
 
-        unsafe { unwrap_signature(env, signed) }
-            .map(|arr| arr.into_raw())
-            .unwrap_or(ptr::null_mut())
-    })
-}
-
-/// A signer of one raw secp256k1 private key: `dash_sdk_signer_create_from_private_key`, the
-/// first of the three calls `RawKeySigner.sign` (`KeyWallet/KeyManager.swift`) makes. Returns
-/// the handle, which the caller frees with `destroySigner` (`dash_sdk_signer_destroy`).
-///
-/// Throws `DashSDKException` with the FFI error code: `InvalidParameter` for a key that is not
-/// 32 bytes or not a valid secp256k1 scalar. The private key is copied into a buffer zeroed as
-/// soon as the call returns (Rust keeps its own zeroizing copy in the signer); the caller zeroes
-/// its array.
-#[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signerCreateFromPrivateKey(
-    mut env: JNIEnv,
-    _class: JClass,
-    private_key: JByteArray,
-    network: jint,
-) -> jlong {
-    guard(&mut env, 0, |env| {
-        let Ok(private_key) = env.convert_byte_array(&private_key).map(Zeroizing::new) else {
-            let _ = env.exception_clear();
-            throw_sdk_exception(
-                env,
-                DashSDKErrorCode::InvalidParameter as i32,
-                "invalid signer arguments",
-            );
-            return 0;
-        };
-        let created = unsafe {
-            dash_sdk_signer_create_from_private_key(
-                private_key.as_ptr(),
-                private_key.len(),
-                net_from_ord(network),
-            )
-        };
-        drop(private_key);
-        unsafe { unwrap_handle(env, created) }
-    })
-}
-
-/// Sign `data` with a signer made by `signerCreateFromPrivateKey`: `dash_sdk_signer_sign`, the
-/// second call `RawKeySigner.sign` makes (Rust hashes `data` with SHA256d and returns the
-/// compact recoverable ECDSA signature). Throws `DashSDKException` with the FFI error code:
-/// `InvalidParameter` for a null handle, `CryptoError` when signing failed.
-#[no_mangle]
-pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_SignerNative_signerSign(
-    mut env: JNIEnv,
-    _class: JClass,
-    handle: jlong,
-    data: JByteArray,
-) -> jbyteArray {
-    guard(&mut env, ptr::null_mut(), |env| {
-        let Ok(payload) = env.convert_byte_array(&data) else {
-            let _ = env.exception_clear();
-            throw_sdk_exception(
-                env,
-                DashSDKErrorCode::InvalidParameter as i32,
-                "invalid signer arguments",
-            );
-            return ptr::null_mut();
-        };
-        let signed = unsafe {
-            dash_sdk_signer_sign(handle as *mut SignerHandle, payload.as_ptr(), payload.len())
-        };
         unsafe { unwrap_signature(env, signed) }
             .map(|arr| arr.into_raw())
             .unwrap_or(ptr::null_mut())

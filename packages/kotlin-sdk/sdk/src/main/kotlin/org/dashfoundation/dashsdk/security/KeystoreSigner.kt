@@ -195,9 +195,9 @@ class KeystoreSigner private constructor(
      * key's: one that is not completes as key unavailable. Nothing is recorded about a scoped
      * key, neither next to a stored entry nor on any identity key's row. A key of a type Rust
      * does not sign with a private key is refused as before, scoped or not. A platform-address
-     * request (key type `0xFF`) for a scoped key's bytes (an address hash) is signed ECDSA with
-     * that key, unchecked, as Swift's is (`RawKeySigner.sign`); any other platform-address
-     * request is derived from the wallet's mnemonic as before.
+     * request (key type `0xFF`) never reaches a scoped key: it is derived from the wallet's
+     * mnemonic as before. (Swift also signs it with a scoped key, unchecked; this SDK has no
+     * raw-key signature over JNI.)
      *
      * The keys are copied when the scope starts: [keys]' arrays are not kept, and zeroing them
      * is the caller's. The copies are zeroed when [block] returns or throws, and when the signer
@@ -252,7 +252,6 @@ class KeystoreSigner private constructor(
     private fun signWithScopedKey(pubkeyBytes: ByteArray, keyType: Int, data: ByteArray): SignCompletion? =
         synchronized(scopedKeysLock) {
             val entry = scopedKeys[pubkeyBytes.toLowerHex()]?.lastOrNull() ?: return null
-            if (keyType == PLATFORM_ADDRESS_HASH_KEY_TYPE) return signPlatformAddressWithScopedKey(entry, data)
             try {
                 val signature = native.signWithIdentityPrivateKey(
                     keyType,
@@ -282,24 +281,6 @@ class KeystoreSigner private constructor(
                 )
             }
         }
-
-    /**
-     * A platform-address request (`0xFF`) a scoped key answers: an ECDSA signature with the
-     * key, unchecked, as Swift's scoped entry makes it (`RawKeySigner.sign`): the platform
-     * address tag is no identity key type, so Rust's identity-key check does not apply. Called
-     * under [scopedKeysLock]. Any failure completes generic, as Swift's `ffiSignerCreationFailed`
-     * and `ffiSignFailed` do.
-     */
-    private fun signPlatformAddressWithScopedKey(entry: ScopedKey, data: ByteArray): SignCompletion = try {
-        val signature = native.signWithRawPrivateKey(entry.privateKey, network.ffiValue, data)
-        if (signature != null) {
-            SignCompletion(signature, SignerNative.SIGNER_ERROR_CODE_GENERIC, null)
-        } else {
-            SignCompletion(null, SignerNative.SIGNER_ERROR_CODE_GENERIC, "signing returned no data")
-        }
-    } catch (e: DashSDKException) {
-        SignCompletion(null, SignerNative.SIGNER_ERROR_CODE_GENERIC, e.message ?: "signing failed")
-    }
 
     /**
      * The one key a bound signer serves: requests for exactly [pubkeyBytes] with
@@ -393,11 +374,6 @@ class KeystoreSigner private constructor(
         // Platform-payment addresses (0xFF) have no stored private
         // key: derive on demand from (mnemonic, derivationPath).
         if (keyType == PLATFORM_ADDRESS_HASH_KEY_TYPE) {
-            // A scoped key held under the address hash answers first, as in Swift.
-            signWithScopedKey(pubkeyBytes, keyType, data)?.let { completion ->
-                complete(completion.signature, completion.code, completion.message)
-                return
-            }
             signPlatformAddressOnDemand(pubkeyBytes, data, complete)
             return
         }
@@ -792,9 +768,6 @@ class KeystoreSigner private constructor(
     override fun canSignWith(pubkeyBytes: ByteArray, keyType: Int): Boolean = try {
         if (!serves(pubkeyBytes, keyType)) {
             false
-        } else if (keyType == PLATFORM_ADDRESS_HASH_KEY_TYPE && holdsScopedKey(pubkeyBytes)) {
-            // A scoped key held under the address hash signs it (see [signWithScopedKey]).
-            true
         } else if (keyType == PLATFORM_ADDRESS_HASH_KEY_TYPE) {
             // Prerequisites for the derive-and-sign path: a row with a
             // non-empty derivation path plus a stored wallet mnemonic.
@@ -1088,12 +1061,6 @@ internal interface KeystoreSignerNative {
         data: ByteArray,
     ): ByteArray?
 
-    /**
-     * An unchecked ECDSA signature of [data] with the raw secp256k1 [privateKey], for a
-     * platform-address request a scoped key answers; the caller zeroes [privateKey].
-     */
-    fun signWithRawPrivateKey(privateKey: ByteArray, network: Int, data: ByteArray): ByteArray?
-
     /** The JNI bindings. */
     object Jni : KeystoreSignerNative {
         override fun createSigner(bridge: NativeSignerBridge): Long = SignerNative.createSigner(bridge)
@@ -1113,19 +1080,6 @@ internal interface KeystoreSignerNative {
             network: Int,
             data: ByteArray,
         ): ByteArray? = SignerNative.signWithIdentityPrivateKey(keyType, publicKey, privateKey, network, data)
-
-        /**
-         * Port of Swift `RawKeySigner.sign` (`KeyWallet/KeyManager.swift`): make a signer of
-         * the one key, sign, and free the signer on every exit.
-         */
-        override fun signWithRawPrivateKey(privateKey: ByteArray, network: Int, data: ByteArray): ByteArray? {
-            val handle = SignerNative.signerCreateFromPrivateKey(privateKey, network)
-            try {
-                return SignerNative.signerSign(handle, data)
-            } finally {
-                SignerNative.destroySigner(handle)
-            }
-        }
     }
 }
 

@@ -45,9 +45,6 @@ class WithAdditionalSigningKeysTest {
     /** DPP `KeyType::ECDSA_SECP256K1`. */
     private val ecdsaSecp256k1 = 0
 
-    /** The signer vtable's platform-address tag. */
-    private val platformAddressKeyType = 0xFF
-
     private lateinit var database: DashDatabase
     private lateinit var storage: WalletStorage
     private lateinit var sdk: Sdk
@@ -108,37 +105,6 @@ class WithAdditionalSigningKeysTest {
         }
         // The call's signer was freed with its call.
         assertThrows(IllegalStateException::class.java) { escaped!!.nativeHandle }
-    }
-
-    /**
-     * A platform-address request (`0xFF`) for a held key's bytes is signed with that key through
-     * Rust's single-key signer, unchecked, as Swift's `RawKeySigner.sign` does; the signature is
-     * the one Rust makes from the same secret for an ECDSA_SECP256K1 identity key (both are
-     * `dashcore::signer::sign` over the data). The manager's signer does not answer for the hash.
-     */
-    @Test
-    fun shouldSignAPlatformAddressRequestWithAKeyHeldUnderItsHash() = runBlocking<Unit> {
-        val addressHash = ByteArray(20) { 0x61 }
-        val expected = SignerNative.signWithIdentityPrivateKey(
-            ecdsaSecp256k1,
-            appPublicKey,
-            appPrivateKey,
-            Network.TESTNET.ffiValue,
-            payload,
-        )
-        assertNotNull(expected)
-        PlatformWalletManager(sdk, Network.TESTNET, database, storage).use { manager ->
-            val managerSigner = manager.signerForTesting
-            val keys = listOf(AdditionalSigningKey(addressHash, appPrivateKey))
-            manager.withAdditionalSigningKeysSigner(keys) { dedicated ->
-                assertTrue(dedicated.canSignWith(addressHash, platformAddressKeyType))
-                assertFalse(managerSigner.canSignWith(addressHash, platformAddressKeyType))
-                val completion =
-                    dedicated.signWithStoredKeyForTesting(addressHash, platformAddressKeyType, payload)
-                assertNull(completion.message, completion.message)
-                assertArrayEquals(expected, completion.signature)
-            }
-        }
     }
 
     @Test

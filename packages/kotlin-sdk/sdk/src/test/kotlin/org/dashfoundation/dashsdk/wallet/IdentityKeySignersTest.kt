@@ -540,9 +540,6 @@ class IdentityKeySignersTest {
             }
             return data + byteArrayOf(keyType.toByte())
         }
-
-        override fun signWithRawPrivateKey(privateKey: ByteArray, network: Int, data: ByteArray): ByteArray? =
-            throw AssertionError("no scoped key signs here")
     }
 
     private companion object {
