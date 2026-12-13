@@ -225,8 +225,10 @@ impl IdentityWallet {
     {
         let required_level = document_type.security_level_requirement();
         let identity = {
-            let wm = self.core.wallet_manager.read().await;
-            self.current_wallet_info(&wm)?
+            self.core
+                .ledger()
+                .read()
+                .await?
                 .identity_manager
                 .wallet_identity(&self.core.wallet_id, signing_identity_id)
                 .map(|managed| managed.identity.clone())
@@ -396,8 +398,7 @@ impl IdentityWallet {
                 .before_dispatch()
             })?
             .security_level_requirement();
-        let wm = self.core.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+        let info = self.core.ledger().read().await.map_err(|_| {
             PlatformWalletError::WalletNotFound(
                 "Wallet info not found in wallet manager".to_string(),
             )
@@ -408,7 +409,7 @@ impl IdentityWallet {
             .identity(owner_identity_id)
             .map(|m| m.identity.clone())
             .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?;
-        drop(wm);
+        drop(info);
         let key = identity
             .get_public_key_by_id(signing_key_id)
             .ok_or_else(|| {

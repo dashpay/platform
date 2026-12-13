@@ -131,17 +131,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signer: &impl Signer<IdentityPublicKey>,
         action: TokenTransitionActionType,
     ) -> WalletResult<IdentityPublicKey> {
-        let wm = self.core.wallet_manager.read().await;
-        let info = wm
-            .get_wallet_info(&self.core.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
+        let info = self.core.ledger().read().await?;
 
         let identity = info
             .identity_manager
             .identity(identity_id)
             .map(|m| m.identity.clone())
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-        drop(wm);
+        drop(info);
 
         let stopped = self.core.sdk.stopped_key_types();
         let working_key_types: Vec<KeyType> = WALLET_SIGNING_KEY_TYPES

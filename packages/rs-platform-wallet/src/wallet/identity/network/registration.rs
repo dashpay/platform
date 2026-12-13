@@ -361,9 +361,8 @@ impl IdentityWallet {
         // re-sync; see `IdentityManager::record_new_identity`. This mirrors
         // `register_from_addresses` Step 3.
         {
-            let mut wm = self.core.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.core.wallet_id) {
-                Some(info) => info.identity_manager.record_new_identity(
+            match self.core.ledger().write().await {
+                Ok(mut info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
                     self.core.wallet_id,
@@ -371,7 +370,7 @@ impl IdentityWallet {
                     "register_identity_with_funding",
                     &self.persister,
                 ),
-                None => {
+                Err(_) => {
                     tracing::warn!(
                         identity_id = %identity.id(),
                         "register_identity_with_funding: identity registered on \
@@ -514,9 +513,11 @@ impl IdentityWallet {
     {
         let funding = apply_top_up_minimum(funding)?;
         let looked_up = {
-            let wm = self.core.wallet_manager.read().await;
-            wm.get_wallet_info(&self.core.wallet_id)
-                .ok_or_else(|| {
+            self.core
+                .ledger()
+                .read()
+                .await
+                .map_err(|_| {
                     PlatformWalletError::WalletNotFound(
                         "Wallet info not found in wallet manager".to_string(),
                     )
@@ -788,10 +789,8 @@ impl IdentityWallet {
             return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
         }
         let (identity_id, managed) = {
-            let wm = self.core.wallet_manager.read().await;
-            let identities = wm
-                .get_wallet_info(&self.core.wallet_id)
-                .map(|info| &info.identity_manager);
+            let state = self.core.ledger().read().await.ok();
+            let identities = state.as_ref().map(|info| &info.identity_manager);
             match lock.funding_type {
                 AssetLockFundingType::IdentityTopUp => {
                     let identity_id = identities
@@ -877,9 +876,8 @@ impl IdentityWallet {
         new_balance: u64,
         metadata: ResponseMetadata,
     ) -> u64 {
-        let mut wm = self.core.wallet_manager.write().await;
-        match wm.get_wallet_info_mut(&self.core.wallet_id) {
-            Some(info) => info
+        match self.core.ledger().write().await {
+            Ok(mut info) => info
                 .identity_manager
                 .managed_identity_mut(identity_id)
                 .map_or(new_balance, |managed| {
@@ -889,7 +887,7 @@ impl IdentityWallet {
                         &self.persister,
                     )
                 }),
-            None => {
+            Err(_) => {
                 tracing::warn!(
                     identity = %identity_id,
                     "identity top-up accepted on Platform but wallet info was not found \

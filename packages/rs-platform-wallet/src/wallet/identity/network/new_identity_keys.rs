@@ -653,10 +653,13 @@ impl IdentityWallet {
         let network_version = network_protocol_version_now(&self.core.sdk).await?;
         let has_key_exchanges = network_has_key_exchanges_at(network_version)?;
         let identity_index = {
-            let wm = self.core.wallet_manager.read().await;
-            self.current_wallet_info(&wm)
-                .map_err(PlatformWalletError::before_dispatch)?
-                .identity_manager
+            let info = self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            info.identity_manager
                 .managed_identity(identity_id)
                 .ok_or_else(|| {
                     PlatformWalletError::IdentityNotFound(*identity_id).before_dispatch()
@@ -759,10 +762,13 @@ impl IdentityWallet {
             .before_dispatch());
         }
         {
-            let wm = self.core.wallet_manager.read().await;
-            let held_index = self
-                .current_wallet_info(&wm)
-                .map_err(PlatformWalletError::before_dispatch)?
+            let info = self
+                .core
+                .ledger()
+                .read()
+                .await
+                .map_err(PlatformWalletError::before_dispatch)?;
+            let held_index = info
                 .identity_manager
                 .managed_identity(&slot.identity_id)
                 .ok_or_else(|| {
@@ -905,8 +911,7 @@ impl IdentityWallet {
     /// its id, since the handle was taken. For a caller about to hand a new identity's keys to
     /// the host's store, which must not receive the keys of a wallet that is gone.
     pub async fn refuse_if_wallet_replaced(&self) -> WalletResult<()> {
-        let wm = self.core.wallet_manager.read().await;
-        self.current_wallet_info(&wm).map(|_| ()).map_err(|_| {
+        self.core.ledger().read().await.map(|_| ()).map_err(|_| {
             PlatformWalletError::WalletRemovedBeforeKeysStored(hex::encode(self.core.wallet_id))
         })
     }

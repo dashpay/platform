@@ -127,8 +127,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///
     /// Returns a flat list; each element includes the contact's identity ID.
     pub async fn established_contacts(&self) -> Vec<EstablishedContact> {
-        let wm = self.core.wallet_manager.read().await;
-        let Some(info) = self.core.registered_info(&wm) else {
+        let Ok(info) = self.core.ledger().read().await else {
             return Vec::new();
         };
         let mut out: Vec<EstablishedContact> = info
@@ -168,17 +167,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             friend_identity_id: contact_identity_id.to_buffer(),
         };
 
-        let mut wm = self.core.wallet_manager.write().await;
+        let mut state = self.core.ledger().write().await?;
 
         {
             use key_wallet::account::account_collection::DashpayAccountKey;
-            let info = self.current_wallet_info_mut(&mut wm)?;
             let key = DashpayAccountKey {
                 index: account_index,
                 user_identity_id: our_identity_id.to_buffer(),
                 friend_identity_id: contact_identity_id.to_buffer(),
             };
-            if info
+            if state
                 .core_wallet
                 .accounts
                 .dashpay_receival_accounts
@@ -188,9 +186,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         }
 
-        let wallet = wm
-            .get_wallet(&self.core.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
+        let wallet = state.wallet();
 
         let account = key_wallet::Account {
             parent_wallet_id: Some(wallet.wallet_id),
@@ -216,7 +212,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 "Failed to persist contact account registration",
             ))?;
 
-        let (wallet, info) = self.current_wallet_and_info_mut(&mut wm)?;
+        let (wallet, info) = state.wallet_mut_and_info_mut();
 
         wallet
             .add_account(account_type, Some(account_xpub))
@@ -249,9 +245,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         address: &dashcore::Address,
     ) -> Option<DashpayAddressMatch> {
-        let wm = self.core.wallet_manager.read().await;
-        let info = self.core.registered_info(&wm)?;
-        Self::match_in_collection(info, address)
+        let info = self.core.ledger().read().await.ok()?;
+        Self::match_in_collection(&info, address)
     }
 
     /// Blocking variant of [`match_incoming_dashpay_address`] for sync callers (SPV
@@ -261,9 +256,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         address: &dashcore::Address,
     ) -> Option<DashpayAddressMatch> {
-        let wm = self.core.wallet_manager.blocking_read();
-        let info = self.core.registered_info(&wm)?;
-        Self::match_in_collection(info, address)
+        let info = self.core.ledger().blocking_read().ok()?;
+        Self::match_in_collection(&info, address)
     }
 
     /// Non-blocking variant of [`match_incoming_dashpay_address`]. Returns `Err(())` if the
@@ -275,11 +269,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         address: &dashcore::Address,
     ) -> Result<Option<DashpayAddressMatch>, ()> {
-        let wm = self.core.wallet_manager.try_read().map_err(|_| ())?;
-        let Some(info) = self.core.registered_info(&wm) else {
+        let state = self.core.ledger().try_read().ok_or(())?;
+        let Ok(info) = state else {
             return Ok(None);
         };
-        Ok(Self::match_in_collection(info, address))
+        Ok(Self::match_in_collection(&info, address))
     }
 
     pub(super) fn match_in_collection(
@@ -349,8 +343,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let contact_identity_id = contact_identity.id();
 
         {
-            let wm = self.core.wallet_manager.read().await;
-            let info = self.current_wallet_info(&wm).map_err(Transient)?;
+            let info = self.core.ledger().read().await.map_err(Transient)?;
             use key_wallet::account::account_collection::DashpayAccountKey;
             let key = DashpayAccountKey {
                 index: account_index,
@@ -444,10 +437,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         #[cfg(test)]
         registration_rendezvous::wait(&contact_identity_id).await;
         let _payment_guard = self.persister.lock_contact_payments().await;
-        let mut wm = self.core.wallet_manager.write().await;
-        let (wallet, info) = self
-            .current_wallet_and_info_mut(&mut wm)
-            .map_err(Transient)?;
+        let mut state = self.core.ledger().write().await.map_err(Transient)?;
+        let (wallet, info) = state.wallet_mut_and_info_mut();
 
         let key = key_wallet::account::account_collection::DashpayAccountKey {
             index: account_index,

@@ -33,6 +33,7 @@ use crate::changeset::{
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::core::{InBroadcastPin, WalletGeneration, CORE_FEE_RATE_DUFFS_PER_KB};
+use crate::wallet::ledger::Refusal;
 use crate::wallet::persister::NotDurable;
 use crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
@@ -416,11 +417,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             ));
         }
 
-        let mut wm = self.core.wallet_manager.write().await;
-        let (wallet, info) = wm
-            .get_wallet_mut_and_info_mut(&self.core.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
-
         // Only on the generation this manager was created for. A caller can
         // await (an identity lookup, a quote) between taking its handle and
         // building, and the wallet can be removed and re-created under the
@@ -430,11 +426,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // spend the replacement's funds. Checked before anything is derived,
         // reserved or signed, under the write guard the pin is created under,
         // so the generation cannot change in between.
-        if !self.core.owns(info) {
-            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.core.wallet_id,
-            )));
-        }
+        let mut state = self
+            .core
+            .ledger()
+            .write_or_refusal()
+            .await
+            .map_err(|refusal| {
+                let wallet_id = hex::encode(self.core.wallet_id);
+                match refusal {
+                    Refusal::Removed => PlatformWalletError::WalletNotFound(wallet_id),
+                    Refusal::Replaced => PlatformWalletError::WalletRemovedBeforeSend(wallet_id),
+                }
+            })?;
+        let (wallet, info) = state.wallet_mut_and_info_mut();
 
         if funding_type == AssetLockFundingType::IdentityTopUp {
             self.ensure_identity_topup_account(wallet, info, identity_index, signer)
@@ -1291,8 +1295,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) {
         in_broadcast_pin.settle_released_on_drop();
         crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-            &self.core.wallet_manager,
-            &self.core.wallet_id,
+            self.core.ledger(),
             funding_accounts,
             tx,
             reservation_token,
@@ -1328,8 +1331,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if funding_type == AssetLockFundingType::IdentityInvitation {
             return;
         }
-        let mut wm = self.core.wallet_manager.write().await;
-        if let Some((_, info)) = wm.get_wallet_mut_and_info_mut(&self.core.wallet_id) {
+        if let Ok(mut info) = self.core.write_info().await {
             if in_broadcast_pin.is_on(&info.generation) {
                 let released = Self::release_discarded_funding_index(
                     &mut info.core_wallet,
@@ -1556,27 +1558,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 let mut in_broadcast_pin = in_broadcast_pin;
                 in_broadcast_pin.settle_released_on_drop();
                 crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-                    &self.core.wallet_manager,
-                    &self.core.wallet_id,
+                    self.core.ledger(),
                     &funding_accounts,
                     &tx,
                     reservation_token,
                 )
                 .await;
-                {
-                    let mut wm = self.core.wallet_manager.write().await;
-                    if let Some((_, info)) = wm
-                        .get_wallet_mut_and_info_mut(&self.core.wallet_id)
-                        .filter(|(_, info)| self.core.owns(info))
-                    {
-                        if in_broadcast_pin.is_on(&info.generation) {
-                            Self::release_discarded_funding_index(
-                                &mut info.core_wallet,
-                                funding_type,
-                                identity_index,
-                                &path,
-                            );
-                        }
+                if let Ok(mut info) = self.core.write_info().await {
+                    if in_broadcast_pin.is_on(&info.generation) {
+                        Self::release_discarded_funding_index(
+                            &mut info.core_wallet,
+                            funding_type,
+                            identity_index,
+                            &path,
+                        );
                     }
                 }
                 // The build→persist gate is held until the index is handed
@@ -2002,8 +1997,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     let mut in_broadcast_pin = in_broadcast_pin;
                     in_broadcast_pin.settle_released_on_drop();
                     crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-                        &self.core.wallet_manager,
-                        &self.core.wallet_id,
+                        self.core.ledger(),
                         &funding_accounts,
                         &tx,
                         reservation_token,
@@ -2373,11 +2367,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let still_current = removal_durable
                 && manager
                     .core
-                    .wallet_manager
-                    .read()
+                    .read_info()
                     .await
-                    .get_wallet_info(&manager.core.wallet_id)
-                    .is_some_and(|info| pin.is_on(&info.generation));
+                    .is_ok_and(|info| pin.is_on(&info.generation));
             if still_current {
                 pin.settle_released_on_drop();
                 manager
