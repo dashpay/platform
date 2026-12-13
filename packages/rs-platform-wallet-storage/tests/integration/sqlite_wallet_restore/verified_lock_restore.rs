@@ -21,6 +21,7 @@ use platform_wallet::changeset::{
     AssetLockChangeSet, AssetLockEntry, IdentityChangeSet, IdentityEntry,
 };
 use platform_wallet::key_wallet_manager::WalletInterface;
+use platform_wallet::wallet::asset_lock::manager::test_support::with_header;
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
 use platform_wallet::wallet::identity::{ManagedIdentity, PaymentEntry, PaymentStatus};
 use platform_wallet::PlatformWalletError;
@@ -402,4 +403,71 @@ async fn should_keep_lock_first_observations_proofless_until_resume_or_chain_loc
     assert!(
         matches!(&lock.proof, Some(AssetLockProof::Chain(proof)) if proof.out_point == observation && proof.core_chain_locked_height == 10)
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_resume_a_mined_observation_when_the_chain_lock_arrives_after_reopen() {
+    let (wallet, info, tx) = registration_funding();
+    let w = wallet.wallet_id;
+    let op = OutPoint::new(tx.txid(), 0);
+    let mut block = genesis_block(Network::Testnet);
+    block.txdata = vec![tx.clone()];
+    let hash = block.block_hash();
+    let (store, _tmp, path) = common::fresh_persister();
+    store.store(w, registration(&wallet, &info)).unwrap();
+    {
+        let first = manager(store).await;
+        let wm = first.wallet_manager_arc();
+        {
+            let mut guard = wm.write().await;
+            guard
+                .process_mempool_transaction(&tx, Some(lock_for(&tx)))
+                .await;
+            guard
+                .process_block_for_wallets(&block, hash, 10, &BTreeSet::from([w]))
+                .await;
+            guard.update_wallet_synced_height(&w, 10);
+        }
+        assert!(first.shutdown().await.all_clean());
+    }
+
+    let store = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+    assert!(matches!(
+        store
+            .get_core_tx_record(w, &op.txid)
+            .unwrap()
+            .unwrap()
+            .context,
+        TransactionContext::InBlock(_)
+    ));
+    let second = manager(store).await;
+    let wm = second.wallet_manager_arc();
+    {
+        let mut guard = wm.write().await;
+        assert_eq!(guard.wallet_synced_height(&w), 10);
+        guard.apply_chain_lock(ChainLock {
+            block_height: 10,
+            block_hash: hash,
+            signature: [0; 96].into(),
+        });
+        // The committed block is not rescanned and the empty in-memory
+        // transaction index cannot supply a per-transaction promotion.
+        let lock = &guard.get_wallet_info(&w).unwrap().tracked_asset_locks[&op];
+        assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
+        assert!(lock.proof.is_none());
+    }
+    let handle = second.get_wallet(&w).await.unwrap();
+    let mismatch = with_header(handle.asset_locks(), 10, BlockHash::all_zeros());
+    let error = mismatch
+        .resume_asset_lock(&op, Some(Duration::from_millis(50)))
+        .await
+        .unwrap_err();
+    assert_eq!(error.instant_lock_timeout(), Some(op));
+    let (proof, _) = with_header(handle.asset_locks(), 10, hash)
+        .resume_asset_lock(&op, Some(Duration::from_secs(2)))
+        .await
+        .unwrap();
+    assert!(matches!(proof, AssetLockProof::Chain(chain)
+        if chain.out_point == op && chain.core_chain_locked_height == 10));
+    assert!(second.shutdown().await.all_clean());
 }

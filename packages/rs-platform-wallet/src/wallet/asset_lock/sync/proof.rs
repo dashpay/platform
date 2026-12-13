@@ -13,9 +13,11 @@ use crate::changeset::PersistenceError;
 use crate::error::PlatformWalletError;
 use crate::wallet::persister::{TransientMissTally, WalletPersister};
 
+use super::super::funding_account::funding_family;
 use super::super::manager::AssetLockManager;
 use super::super::tracked::AssetLockStatus;
 use super::locate::{chain_proof_height_from_lookup, HeaderLookup, Located};
+use super::reconstruction::is_reconstruction_candidate;
 
 /// Least time between two mined-height lookups of the same transaction while a
 /// ChainLock-proof wait is parked. Lock events arrive every block and per
@@ -291,14 +293,30 @@ pub(super) fn record_or_persister_tolerating_transient(
 /// four families are therefore checked: the standard pair and CoinJoin at
 /// `account_index`, then the DashPay receiving accounts, which span their own
 /// indices and so are searched by txid alone. BIP44 stays first — it holds
-/// every historical lock.
+/// every historical lock. A scan can also see just a credit output when
+/// another wallet paid for the lock. Check the funding-key accounts last.
 pub(in crate::wallet::asset_lock) fn funding_tx_record(
     accounts: &key_wallet::account::ManagedAccountCollection,
     account_index: u32,
     txid: &Txid,
 ) -> Option<TransactionRecord> {
     let mut record = funding_accounts(accounts, account_index)
-        .find_map(|account| account.transactions().get(txid).cloned())?;
+        .find_map(|account| account.transactions().get(txid).cloned())
+        .or_else(|| {
+            accounts.all_accounts().into_iter().find_map(|account| {
+                let record = account.transactions().get(txid)?;
+                // A mempool-only observation has no proof and must not
+                // hide a mined record in the persister.
+                if !is_reconstruction_candidate(record) || record.txid != *txid {
+                    return None;
+                }
+                match &record.context {
+                    TransactionContext::Mempool => None,
+                    TransactionContext::InstantSend(lock) if lock.txid != *txid => None,
+                    _ => Some(record.clone()),
+                }
+            })
+        })?;
     // An InstantSend lock finalizes the transaction, not one account's record,
     // and a spend with no change can leave the lock only on the credit
     // output's account.
@@ -353,6 +371,10 @@ pub(in crate::wallet::asset_lock) fn funding_tx_is_finalized(
     txid: &Txid,
 ) -> bool {
     funding_accounts(accounts, account_index).any(|account| account.transaction_is_finalized(txid))
+        || accounts.all_accounts().into_iter().any(|account| {
+            account.transaction_is_finalized(txid)
+                && funding_family(&account.managed_account_type().to_account_type()).is_some()
+        })
 }
 
 /// Whether `record` on its own already establishes local finality for a

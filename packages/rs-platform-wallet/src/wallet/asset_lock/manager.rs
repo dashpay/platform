@@ -294,3 +294,41 @@ impl<B: TransactionBroadcaster + ?Sized> std::fmt::Debug for AssetLockManager<B>
             .finish()
     }
 }
+
+/// A deterministic header store for cross-crate restart tests with no SPV client.
+#[cfg(feature = "test-utils")]
+pub mod test_support {
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use dashcore::{BlockHash, Txid};
+
+    use super::{AssetLockManager, MinedHeightLocator, TransactionBroadcaster};
+    use crate::wallet::asset_lock::sync::locate::{HeaderLookup, Located};
+
+    struct SingleHeader(u32, BlockHash);
+
+    #[async_trait]
+    impl MinedHeightLocator for SingleHeader {
+        async fn locate(&self, _: &Txid) -> Located {
+            Located::NotFound
+        }
+
+        async fn header_hash_at(&self, height: u32) -> HeaderLookup {
+            assert_eq!(height, self.0);
+            HeaderLookup::Found(self.1)
+        }
+    }
+
+    /// Keep the wallet's real state and persistence, substituting only the
+    /// header read. A transaction lookup cannot supply a proof on its own.
+    pub fn with_header<B: TransactionBroadcaster + ?Sized>(
+        manager: &AssetLockManager<B>,
+        height: u32,
+        hash: BlockHash,
+    ) -> AssetLockManager<B> {
+        manager
+            .shared_handle()
+            .with_mined_height_locator(Arc::new(SingleHeader(height, hash)))
+    }
+}

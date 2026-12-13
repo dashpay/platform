@@ -512,7 +512,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use dashcore::ephemerealdata::instant_lock::InstantLock;
     use dashcore::{BlockHash, Network, OutPoint, Transaction};
+    use dpp::prelude::AssetLockProof;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
     use key_wallet::bip32::ChildIndex;
@@ -533,6 +535,29 @@ mod tests {
     use crate::wallet::asset_lock::manager::AssetLockManager;
     use crate::wallet::persister::WalletPersister;
 
+    fn manager_without_history(
+        wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+        wallet_id: WalletId,
+    ) -> AssetLockManager<AlwaysRejectedBroadcaster> {
+        let sdk = Arc::new(
+            dash_sdk::SdkBuilder::new_mock()
+                .with_network(Network::Testnet)
+                .build()
+                .expect("mock sdk"),
+        );
+        AssetLockManager::new(
+            sdk,
+            Arc::clone(wallet_manager),
+            wallet_id,
+            Arc::new(Notify::new()),
+            Arc::new(AlwaysRejectedBroadcaster),
+            WalletPersister::new(
+                wallet_id,
+                Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
+            ),
+        )
+    }
+
     /// Build a real asset-lock transaction through the production
     /// builder so its credit output pays a genuine address from the
     /// requested funding account's pool — exactly the shape a restore
@@ -547,23 +572,7 @@ mod tests {
     ) {
         let (wallet_manager, wallet_id, _generation, signer) =
             funded_wallet_manager(StandardAccountType::BIP44Account).await;
-        let sdk = Arc::new(
-            dash_sdk::SdkBuilder::new_mock()
-                .with_network(Network::Testnet)
-                .build()
-                .expect("mock sdk"),
-        );
-        let manager = AssetLockManager::new(
-            sdk,
-            Arc::clone(&wallet_manager),
-            wallet_id,
-            Arc::new(Notify::new()),
-            Arc::new(AlwaysRejectedBroadcaster),
-            WalletPersister::new(
-                wallet_id,
-                Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
-            ),
-        );
+        let manager = manager_without_history(&wallet_manager, wallet_id);
         let (tx, _path) = manager
             .build_asset_lock_transaction(1_000_000, 0, funding_type, identity_index, &signer)
             .await
@@ -1091,6 +1100,43 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn should_resume_from_the_credit_account_alone_without_indexed_history() {
+        let (wallet_manager, wallet_id, tx) =
+            wallet_with_built_asset_lock(AssetLockFundingType::IdentityRegistration, 0).await;
+        let lock = InstantLock {
+            txid: tx.txid(),
+            inputs: tx.input.iter().map(|input| input.previous_output).collect(),
+            ..Default::default()
+        };
+        let record = record_for(
+            &tx,
+            AccountType::IdentityRegistration,
+            TransactionContext::InstantSend(lock.clone()),
+        );
+        reconstruct_tracked_asset_locks(&wallet_manager, &wallet_id, &[&record]).await;
+        {
+            let mut wm = wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+            info.core_wallet
+                .accounts
+                .identity_registration
+                .as_mut()
+                .unwrap()
+                .transactions_mut()
+                .insert(tx.txid(), record);
+        }
+        let manager = manager_without_history(&wallet_manager, wallet_id);
+        let op = OutPoint::new(tx.txid(), 0);
+        let (proof, _) = manager
+            .resume_asset_lock(&op, Some(Duration::ZERO))
+            .await
+            .unwrap();
+        assert!(
+            matches!(proof, AssetLockProof::Instant(p) if p.instant_lock == lock && p.transaction == tx)
+        );
+    }
+
     /// A reconstructed chain-locked lock is explicitly resumable: the
     /// attached proof feeds `resume_asset_lock` without another proof
     /// wait — and the status stays `RecoveredFromChain` on the way out
@@ -1107,23 +1153,7 @@ mod tests {
         );
         let _cs = reconstruct_tracked_asset_locks(&wallet_manager, &wallet_id, &[&record]).await;
 
-        let sdk = Arc::new(
-            dash_sdk::SdkBuilder::new_mock()
-                .with_network(Network::Testnet)
-                .build()
-                .expect("mock sdk"),
-        );
-        let manager = AssetLockManager::new(
-            sdk,
-            Arc::clone(&wallet_manager),
-            wallet_id,
-            Arc::new(Notify::new()),
-            Arc::new(AlwaysRejectedBroadcaster),
-            WalletPersister::new(
-                wallet_id,
-                Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
-            ),
-        );
+        let manager = manager_without_history(&wallet_manager, wallet_id);
         let out_point = OutPoint::new(tx.txid(), 0);
         let (proof, _path) = manager
             .resume_asset_lock(&out_point, Some(Duration::from_secs(1)))
@@ -1192,23 +1222,7 @@ mod tests {
         // The live flow's proof then arrives and its pipeline advances
         // the entry exactly as `build.rs` does — the recovery
         // classification is overwritten, not merged around.
-        let sdk = Arc::new(
-            dash_sdk::SdkBuilder::new_mock()
-                .with_network(Network::Testnet)
-                .build()
-                .expect("mock sdk"),
-        );
-        let manager = AssetLockManager::new(
-            sdk,
-            Arc::clone(&wallet_manager),
-            wallet_id,
-            Arc::new(Notify::new()),
-            Arc::new(AlwaysRejectedBroadcaster),
-            WalletPersister::new(
-                wallet_id,
-                Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
-            ),
-        );
+        let manager = manager_without_history(&wallet_manager, wallet_id);
         let live_proof = dpp::prelude::AssetLockProof::Chain(chain_proof(78, out_point));
         manager
             .advance_asset_lock_status(&out_point, AssetLockStatus::ChainLocked, Some(live_proof))

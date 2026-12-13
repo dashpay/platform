@@ -839,7 +839,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// - **`Broadcast`**: defensively re-broadcasts and waits for a proof.
     /// - **`InstantSendLocked` / `ChainLocked`**: uses the existing proof
     ///   (upgrading a stale IS-lock to a ChainLock proof if necessary).
-    ///   A proof-less InstantSend observation reads the local record on demand.
+    ///   A proof-less InstantSend observation waits for evidence without
+    ///   rebroadcasting.
     ///
     /// After obtaining the proof, advances the tracked lock status and
     /// re-derives the one-time credit-output derivation path from the
@@ -864,11 +865,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ///
     /// `timeout` is `Option<Duration>` and is only consulted when the lock
     /// still needs a proof: `Built` / `Broadcast` rows that the local probe
-    /// did not settle, and the defensive fallback for a `RecoveredFromChain`
-    /// row whose persisted proof was lost. Everywhere else — including a
-    /// `RecoveredFromChain` row that still carries its proof, which is what
-    /// reconstruction assigns that status with — the proof already exists
-    /// and no wait happens, so the value is moot.
+    /// did not settle, a proof-less `InstantSendLocked` observation, or the
+    /// defensive fallback for a `RecoveredFromChain` row that lost its proof.
+    /// A row that already has a proof does not wait.
     ///
     /// `None` does not request an unbounded wait — it declines to name a
     /// bound, and every proof-waiting path then substitutes
@@ -1786,10 +1785,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .await?
             }
             (AssetLockStatus::InstantSendLocked, _) if existing_proof.is_none() => {
-                // A scan observation stays proof-less until an explicit
-                // resume. Probe the current record without rebroadcasting
-                // or relying on the persisted status as evidence.
-                let proof = self.wait_for_proof(out_point, Some(Duration::ZERO)).await?;
+                // A block recorded before restart can be covered by a
+                // later ChainLock without a per-transaction promotion.
+                // Allow the header check to run, without rebroadcasting.
+                let bound = timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT));
+                let proof = self.wait_for_resumed_proof(out_point, bound).await?;
                 self.validate_or_upgrade_proof(proof, account_index, out_point)
                     .await?
             }
