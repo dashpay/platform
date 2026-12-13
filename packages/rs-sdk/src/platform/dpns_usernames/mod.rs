@@ -510,6 +510,7 @@ impl Sdk {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         // Create domain document
@@ -531,6 +532,7 @@ impl Sdk {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let signing_requirement =
@@ -1292,6 +1294,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 
@@ -1613,6 +1616,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 
@@ -2154,6 +2158,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 

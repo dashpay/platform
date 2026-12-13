@@ -26,6 +26,21 @@ private func signerCanSign(_ signer: OpaquePointer, _ key: IdentityPublicKey) ->
     }
 }
 
+/// Calls `body` with state transition creation options naming `signerIdentityId`, the
+/// identity whose key signs, as the identity the transition is signed as: the document's
+/// owner, or an identity the document type's permissions grant the action on a document it
+/// does not own. The options point at the identifier only while `body` runs.
+private func withSignerCreationOptions<T>(
+    signerIdentityId: Identifier,
+    _ body: (UnsafePointer<DashSDKStateTransitionCreationOptions>) -> T
+) -> T {
+    var options = DashSDKStateTransitionCreationOptions()
+    return signerIdentityId.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> T in
+        options.signer_identity_id = raw.bindMemory(to: UInt8.self).baseAddress
+        return withUnsafePointer(to: &options) { body($0) }
+    }
+}
+
 /// Helper to select the appropriate key for signing operations.
 ///
 /// Key-selection *policy* (rank candidates by purpose / security level) runs
@@ -640,6 +655,10 @@ extension SDK {
     }
 
     /// Replace an existing document
+    ///
+    /// `ownerIdentity` is the identity that signs: the document's owner, or an identity the
+    /// document type's permissions grant the replace (protocol version 16), whose key and
+    /// identity contract nonce then sign it while the document keeps its owner.
     public func documentReplace(
         contractId: String,
         documentType: String,
@@ -663,6 +682,10 @@ extension SDK {
         guard let signingKey = selectSigningKey(from: ownerIdentity, operation: "DOCUMENT REPLACE", signer: signer) else {
             throw SDKError.invalidParameter("No public key found")
         }
+        guard ownerIdentity.id.count == 32 else {
+            throw SDKError.invalidParameter("The signing identity's id is not 32 bytes")
+        }
+        let signerIdentityId = ownerIdentity.id
 
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global().async { [weak self] in
@@ -784,8 +807,9 @@ extension SDK {
                 print("🚀 [DOCUMENT REPLACE] Submitting document replace to platform...")
                 let replaceStart = Date()
 
-                let replaceResult = contractId.withCString { contractIdCStr in
-                    documentType.withCString { docTypeCStr in
+                let replaceResult = withSignerCreationOptions(signerIdentityId: signerIdentityId) { optionsPtr in
+                    contractId.withCString { contractIdCStr in
+                        documentType.withCString { docTypeCStr in
                             dash_sdk_document_replace_on_platform_and_wait(
                                 handle,
                                 OpaquePointer(documentHandle),
@@ -795,8 +819,9 @@ extension SDK {
                                 signerBox.p,
                                 nil, // token payment info
                                 nil, // put settings
-                                nil  // state transition options
+                                optionsPtr
                             )
+                        }
                     }
                 }
 
@@ -829,6 +854,10 @@ extension SDK {
     }
 
     /// Delete a document
+    ///
+    /// `ownerIdentity` is the identity that signs: the document's owner, or an identity the
+    /// document type's permissions grant the delete (protocol version 16). A delete names the
+    /// document by its id alone, so the batch is signed as this identity whoever owns it.
     public func documentDelete(
         contractId: String,
         documentType: String,
@@ -919,6 +948,10 @@ extension SDK {
     }
 
     /// Transfer a document to another identity
+    ///
+    /// `fromIdentity` is the identity that signs: the document's owner, or an identity the
+    /// document type's permissions grant the transfer (protocol version 16), whose key and
+    /// identity contract nonce then sign it.
     public func documentTransfer(
         contractId: String,
         documentType: String,
@@ -938,6 +971,10 @@ extension SDK {
         guard let signingKey = selectSigningKey(from: fromIdentity, operation: "DOCUMENT TRANSFER", signer: signer) else {
             throw SDKError.invalidParameter("No suitable key found for signing")
         }
+        guard fromIdentity.id.count == 32 else {
+            throw SDKError.invalidParameter("The signing identity's id is not 32 bytes")
+        }
+        let signerIdentityId = fromIdentity.id
 
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[String: Any], Error>) in
             DispatchQueue.global().async { [weak self] in
@@ -1034,18 +1071,20 @@ extension SDK {
                 let transferStartTime = Date()
 
                 // Signs the transfer once, broadcasts it and waits for the result.
-                let result = dash_sdk_document_transfer_to_identity_and_wait(
-                    handle,
-                    OpaquePointer(documentHandle),
-                    toIdentityCString,
-                    contractIdCString,
-                    documentTypeCString,
-                    keyHandle,
-                    signerBox.p,
-                    nil,  // token_payment_info
-                    nil,  // put_settings
-                    nil   // state_transition_creation_options
-                )
+                let result = withSignerCreationOptions(signerIdentityId: signerIdentityId) { optionsPtr in
+                    dash_sdk_document_transfer_to_identity_and_wait(
+                        handle,
+                        OpaquePointer(documentHandle),
+                        toIdentityCString,
+                        contractIdCString,
+                        documentTypeCString,
+                        keyHandle,
+                        signerBox.p,
+                        nil,  // token_payment_info
+                        nil,  // put_settings
+                        optionsPtr
+                    )
+                }
 
                 let transferTime = Date().timeIntervalSince(transferStartTime)
                 print("🔄 [DOCUMENT TRANSFER] Transfer operation took \(transferTime) seconds")
@@ -1097,6 +1136,10 @@ extension SDK {
     }
 
     /// Update document price
+    ///
+    /// `ownerIdentity` is the identity that signs: the document's owner, or an identity the
+    /// document type's permissions grant the price update (protocol version 16), whose key and
+    /// identity contract nonce then sign it.
     public func documentUpdatePrice(
         contractId: String,
         documentType: String,
@@ -1116,6 +1159,10 @@ extension SDK {
         guard let signingKey = selectSigningKey(from: ownerIdentity, operation: "UPDATE_PRICE", signer: signer) else {
             throw SDKError.invalidParameter("No suitable signing key found")
         }
+        guard ownerIdentity.id.count == 32 else {
+            throw SDKError.invalidParameter("The signing identity's id is not 32 bytes")
+        }
+        let signerIdentityId = ownerIdentity.id
 
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global().async { [weak self] in
@@ -1198,20 +1245,22 @@ extension SDK {
 
                 // Step 4: Update price and wait
                 print("💰 [DOCUMENT UPDATE PRICE] Step 4: Updating price...")
-                let updateResult = contractId.withCString { contractIdCStr in
-                    documentType.withCString { documentTypeCStr in
-                        dash_sdk_document_update_price_of_document_and_wait(
-                            handle,
-                            OpaquePointer(documentHandle),
-                            contractIdCStr,
-                            documentTypeCStr,
-                            newPrice,
-                            keyHandle,
-                            signerBox.p,
-                            nil,  // token_payment_info
-                            nil,  // put_settings
-                            nil   // state_transition_creation_options
-                        )
+                let updateResult = withSignerCreationOptions(signerIdentityId: signerIdentityId) { optionsPtr in
+                    contractId.withCString { contractIdCStr in
+                        documentType.withCString { documentTypeCStr in
+                            dash_sdk_document_update_price_of_document_and_wait(
+                                handle,
+                                OpaquePointer(documentHandle),
+                                contractIdCStr,
+                                documentTypeCStr,
+                                newPrice,
+                                keyHandle,
+                                signerBox.p,
+                                nil,  // token_payment_info
+                                nil,  // put_settings
+                                optionsPtr
+                            )
+                        }
                     }
                 }
 
