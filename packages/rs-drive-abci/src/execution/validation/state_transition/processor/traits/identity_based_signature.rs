@@ -52,6 +52,8 @@ pub(crate) trait StateTransitionIdentityBasedSignatureValidationV0 {
 }
 
 impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
+    /// The transition is in the legacy form and carries its signature, so it is its own
+    /// authorization.
     fn validate_identity_signed_state_transition(
         &self,
         drive: &Drive,
@@ -74,6 +76,7 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
                     drive,
                     true,
                     false,
+                    self,
                     tx,
                     execution_context,
                     platform_version,
@@ -85,6 +88,7 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
                         drive,
                         true,
                         false,
+                        self,
                         tx,
                         execution_context,
                         platform_version,
@@ -108,6 +112,7 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
                     drive,
                     true,
                     true,
+                    self,
                     tx,
                     execution_context,
                     platform_version,
@@ -123,6 +128,7 @@ impl StateTransitionIdentityBasedSignatureValidationV0 for StateTransition {
                     drive,
                     false,
                     false,
+                    self,
                     tx,
                     execution_context,
                     platform_version,
