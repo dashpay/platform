@@ -1,0 +1,12 @@
+//! The permission decision as consensus runs it: the reads a document type's `permissions`
+//! make of state, billed to the transition ([`DocumentPermissionResolver`]), and the decision
+//! on one document action with its refusal ([`judge_document_action`]), and its read-free part,
+//! run where the action is built ([`refusal_before_reads`]).
+
+mod judge;
+mod refusal_before_reads;
+mod resolver;
+
+pub(crate) use judge::judge_document_action;
+pub(crate) use refusal_before_reads::{not_permitted, refusal_before_reads};
+pub(crate) use resolver::{ActedOnVersions, DocumentPermissionResolver};

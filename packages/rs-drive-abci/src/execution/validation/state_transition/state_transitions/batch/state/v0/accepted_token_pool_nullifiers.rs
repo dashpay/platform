@@ -456,11 +456,16 @@ mod tests {
                         consumed_documents: vec![],
                         derived_index_values: None,
                         decision_proposal: None,
+                        change_set: None,
                     }
                     .into(),
                 ),
                 DocumentTransitionAction::DeleteAction(
-                    DocumentDeleteTransitionActionV0 { base: base.clone() }.into(),
+                    DocumentDeleteTransitionActionV0 {
+                        base: base.clone(),
+                        bar: None,
+                    }
+                    .into(),
                 ),
                 DocumentTransitionAction::IndexOnlyDeleteAction(
                     DocumentIndexOnlyDeleteTransitionActionV0 {
@@ -492,6 +497,8 @@ mod tests {
                         property_constraint_reads: None,
                         stored_owner_id: None,
                         storage_holder_id: None,
+                        bar: None,
+                        judged: None,
                     }
                     .into(),
                 ),
@@ -555,6 +562,7 @@ mod tests {
                     DocumentTransitionAction::DeleteAction(
                         DocumentDeleteTransitionActionV0 {
                             base: without_pool.into(),
+                            bar: None,
                         }
                         .into(),
                     ),

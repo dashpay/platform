@@ -51,10 +51,10 @@ impl<'a> DocumentVersion<'a> {
 /// A document version as a total reads it: its id, its properties as one map value, and its
 /// owner.
 #[derive(Clone, Copy)]
-struct VersionData<'a> {
-    id: Identifier,
-    data: &'a Value,
-    owner_id: Identifier,
+pub(crate) struct VersionData<'a> {
+    pub(crate) id: Identifier,
+    pub(crate) data: &'a Value,
+    pub(crate) owner_id: Identifier,
 }
 
 /// Reads the `countOf` and `sumOf` totals the rules judging the write in `result`
@@ -73,7 +73,7 @@ struct VersionData<'a> {
 /// before v3 refuse a condition), so nothing reads the stored version and none is
 /// attached.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn attach_property_constraint_reads(
+pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) fn attach_property_constraint_reads(
     drive: &Drive,
     contract: &DataContract,
     result: &mut ConsensusValidationResult<BatchedTransitionAction>,
@@ -356,14 +356,16 @@ fn read_property_constraint_aggregates(
 }
 
 /// Reads from state the `countOf` and `sumOf` totals the `deleteConstraints` rules of the
-/// document type `document_type_name` read, for its owner's delete of `stored`, whose
+/// document type `document_type_name` read, for a delete of `stored`, whose
 /// properties are `stored_data` (one map value, which the caller judges the rules on too), each
 /// as it will be once the document is gone: the total the count or sum tree keeps now, less
 /// what `stored` adds to it. A filter reads its values (its id, its owner, its properties) from
 /// `stored`. The reads are billed to `execution_context`.
 ///
-/// Only document delete state validation 1 calls it (protocol version 14), after the stored
-/// document is fetched and its owner checked; a type without delete rules reads nothing.
+/// Delete state validation calls it once the stored document is fetched and the delete is
+/// allowed: by the owner check (generation 1, protocol version 14), or by the type's permissions
+/// for whoever deletes (generation 2, protocol version 16). A type without delete rules reads
+/// nothing.
 ///
 /// Delete state validation reads committed state, and the batch's transitions are all
 /// validated before any is applied, so these totals leave out the batch's own earlier writes.
@@ -417,7 +419,7 @@ pub(crate) fn read_delete_constraint_aggregates(
 /// delete. `document_type` is the type declaring the rules. The reads are billed to
 /// `execution_context`.
 #[allow(clippy::too_many_arguments)]
-fn read_aggregates(
+pub(crate) fn read_aggregates(
     drive: &Drive,
     contract: &DataContract,
     document_type: DocumentTypeRef,

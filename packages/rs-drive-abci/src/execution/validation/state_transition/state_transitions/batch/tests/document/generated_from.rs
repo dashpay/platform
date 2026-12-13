@@ -906,6 +906,8 @@ mod generated_from_tests {
                 property_constraint_reads: Default::default(),
                 stored_owner_id: None,
                 storage_holder_id: None,
+                bar: None,
+                judged: None,
             })
         };
 

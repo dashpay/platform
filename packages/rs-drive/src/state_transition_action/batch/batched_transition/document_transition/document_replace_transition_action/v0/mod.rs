@@ -1,3 +1,6 @@
+use dpp::consensus::ConsensusError;
+use dpp::data_contract::document_type::permissions::ChangeSet;
+use dpp::fee::Credits;
 pub mod transformer;
 
 use dpp::data_contract::document_type::property_constraints::{
@@ -81,6 +84,23 @@ pub struct DocumentReplaceTransitionActionV0 {
     /// Whoever holds the stored document's storage, as its storage flags name, when read;
     /// `None` for the owner.
     pub storage_holder_id: Option<Identifier>,
+    /// The bar (a ban or a live suspension) contract moderation let this action through
+    /// under, on a document type with permissions: the action then goes on only for the
+    /// document's owner. `None` when no bar applies.
+    pub bar: Option<ConsensusError>,
+    /// What the replace changes, as a document type's permissions judge it, and the document
+    /// it replaces, which the decision reads: computed where the action is built on a type
+    /// with permissions; `None` on any other type. Boxed, since only such a replace holds them.
+    pub judged: Option<Box<JudgedReplace>>,
+}
+
+/// What a permission decision on a replace reads that the replace does not carry otherwise.
+#[derive(Debug, Clone)]
+pub struct JudgedReplace {
+    /// What the replace changes, as the decision judges it
+    pub change_set: ChangeSet,
+    /// The document the replace replaces, as stored
+    pub stored: Document,
 }
 
 /// document replace transition action accessors v0
@@ -161,6 +181,23 @@ pub trait DocumentReplaceTransitionActionAccessorsV0 {
 
     /// Whoever holds the stored document's storage, `None` for its owner
     fn storage_holder_id(&self) -> Option<Identifier>;
+
+    /// The bar contract moderation let the replace through under, on a document type with
+    /// permissions; `None` when no bar applies
+    fn bar(&self) -> Option<&ConsensusError>;
+
+    /// Records the bar contract moderation let the replace through under
+    fn set_bar(&mut self, bar: ConsensusError);
+
+    /// What a permission decision on the replace reads, on a type with permissions
+    fn judged(&self) -> Option<&JudgedReplace>;
+
+    /// Records what a permission decision on the replace reads
+    fn set_judged(&mut self, judged: JudgedReplace);
+
+    /// Keeps the stored document's listing at `price`: a replace carries only schema
+    /// properties, so without this it writes the document without one
+    fn keep_price(&mut self, price: Credits);
 
     /// Writes the replace in the name of `stored_owner_id`, the stored document's owner, its
     /// storage held by `storage_holder_id`

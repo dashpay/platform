@@ -1,11 +1,14 @@
+use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::property::DocumentProperty;
+use crate::data_contract::document_type::DocumentTypeRef;
 use indexmap::IndexMap;
 use platform_value::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The top-level properties a create sets or a replace changes, as a permission decision
-/// judges them: compared as the document stores them, `$`-keys left out, and a property a
-/// `generatedFrom` function filled in, which the writer did not supply, left out.
+/// judges them: compared as the document stores them, `$`-keys left out, and the properties
+/// whose value the writer does not choose left out: a top-level `generatedFrom` property,
+/// whether the write sends it or not, and any other property the platform filled in.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChangeSet {
     /// The properties a rule granting the action must cover.
@@ -16,10 +19,27 @@ pub struct ChangeSet {
 }
 
 impl ChangeSet {
+    /// The properties of `document_type` a change set leaves out whatever a write sends: every
+    /// top-level property it declares `generatedFrom` on. A value a write sends for one must be
+    /// the one its function generates, so the writer does not choose it. A nested generated
+    /// property is not among them: registration keeps its params inside the same top-level
+    /// object, whose change a rule must cover anyway. A caller adds to these the properties the
+    /// platform filled in for this write, which the type does not tell.
+    pub fn generated_exclusions(document_type: DocumentTypeRef<'_>) -> BTreeSet<String> {
+        document_type
+            .generated_from_fields()
+            .iter()
+            .map(|(path, _)| path)
+            .filter(|path| !path.contains('.'))
+            .cloned()
+            .collect()
+    }
+
     /// What a create writing `written` sets: every top-level property it holds but `$`-keys,
-    /// those a `generatedFrom` function filled in (`filled`) and those its moderation admitted
-    /// (`admitted`), which a create's writer, its owner, sets as a moderator. A create always
-    /// needs a rule, even one setting nothing.
+    /// those whose value the writer does not choose (`filled`: the type's top-level
+    /// `generatedFrom` properties and any other the platform filled in) and those its
+    /// moderation admitted (`admitted`), which a create's writer, its owner, sets as a
+    /// moderator. A create always needs a rule, even one setting nothing.
     pub fn of_create(
         written: &BTreeMap<String, Value>,
         filled: &BTreeSet<String>,
@@ -85,8 +105,9 @@ impl ChangeSet {
     }
 
     /// What a replace changing `changed` ([`Self::stored_changes`]) changes as the decision
-    /// judges it: every property of `changed` but those a `generatedFrom` function filled in
-    /// (`filled`). Those its moderation admitted (`admitted`) are left out only when the writer
+    /// judges it: every property of `changed` but those whose value the writer does not choose
+    /// (`filled`: the type's top-level `generatedFrom` properties and any other the platform
+    /// filled in). Those its moderation admitted (`admitted`) are left out only when the writer
     /// owns the document (`actor_is_owner`); for anyone else no rule covers them. A replace by
     /// the owner changing nothing but admitted properties is moderation's own write
     /// ([`Self::moderator_fields_only`]).

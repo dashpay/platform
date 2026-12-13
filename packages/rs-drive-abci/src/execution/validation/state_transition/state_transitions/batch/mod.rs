@@ -150,7 +150,9 @@ impl StateTransitionSignerAwareActionTransformer for BatchTransition {
             // group, `_v2` also resolves the contract group memberships of the
             // batch's contracts into the action, so the key is judged from the
             // action.
-            2 => self.transform_into_action_v2(
+            // PROTOCOL_VERSION_16+: `_v2`, each document transition transformed by the
+            // per-document generation 1, which a document type's `permissions` change.
+            2 | 3 => self.transform_into_action_v2(
                 &platform.into(),
                 block_info,
                 signer_identity,
@@ -160,7 +162,7 @@ impl StateTransitionSignerAwareActionTransformer for BatchTransition {
             ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "documents batch transition: transform_into_action".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }
@@ -206,7 +208,7 @@ impl BatchTransitionCheckTxStateValidatingTransformer for BatchTransition {
             .batch_state_transition
             .transform_into_action
         {
-            2 => self.transform_into_action_v2(
+            2 | 3 => self.transform_into_action_v2(
                 &platform.into(),
                 block_info,
                 signer_identity,

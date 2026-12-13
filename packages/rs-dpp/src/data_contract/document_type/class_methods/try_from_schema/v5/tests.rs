@@ -594,6 +594,32 @@ fn should_admit_a_consume_only_into_a_type_granting_its_owner_an_unconditional_d
     refused(&contract, "no unconditional delete");
 }
 
+/// A create's decision reads the totals before the documents its consumes delete, so a create
+/// rule may not total the type the create consumes from: it would count the document the
+/// create deletes. A total of another type is read as written.
+#[test]
+fn should_refuse_a_create_rule_totalling_the_type_its_create_consumes() {
+    let registering_while = |counted: &str| {
+        let mut contract = dpns_like();
+        // A contested create is judged before any write, and may total nothing
+        for index in contract["documentSchemas"]["domain"]["indices"]
+            .as_array_mut()
+            .expect("the domain's indices")
+        {
+            index
+                .as_object_mut()
+                .expect("an index is an object")
+                .remove("contested");
+        }
+        contract["documentSchemas"][counted]["documentsCountable"] = json!(true);
+        contract["documentSchemas"]["domain"]["permissions"]["anyoneRegisters"]["when"] =
+            json!({ "lessThan": [{ "countOf": [counted] }, 1000] });
+        contract
+    };
+    refused(&registering_while("preorder"), "consumes");
+    accepted(&registering_while("domain"));
+}
+
 // ---- moderation beside permissions ------------------------------------------------------------
 
 /// Moderators delete only the documents of types others create.

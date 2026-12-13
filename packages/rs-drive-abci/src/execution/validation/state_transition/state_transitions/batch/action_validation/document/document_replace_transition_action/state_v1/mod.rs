@@ -26,9 +26,15 @@ use crate::platform_types::platform::PlatformStateRef;
 
 pub(in crate::execution::validation::state_transition::state_transitions::batch::action_validation) trait DocumentReplaceTransitionActionStateValidationV1
 {
+
+    /// The state validation of a replace signed by `signer_id` of a document owned by
+    /// `owner_id`: what judges the replace reads the owner as `$ownerId` and the signer as
+    /// `$actorId`, and the signer's contract nonce is checked.
+    #[allow(clippy::too_many_arguments)]
     fn validate_state_v1(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -41,6 +47,7 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
     fn validate_state_v1(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -49,6 +56,7 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let validation_result = self.validate_state_v0(
             platform,
+            signer_id,
             owner_id,
             block_info,
             execution_context,
@@ -103,12 +111,10 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
             let mut judged: Option<(Value, DocumentSystemValues)> = None;
             for property in self.changed_data_fields() {
                 if let Some(condition) = conditions.get(property) {
-                    // The writer is the owner and signs the replace: the batch transformer
-                    // refuses a replace by anyone else. A condition reads the actor from
-                    // `parse_property_constraints` 2 (protocol version 16) only, so handing it
-                    // is inert for every earlier version this generation serves
+                    // The document's owner and the identity signing the replace, one identity
+                    // wherever the transformer refuses a replace by anyone else
                     let (data, system) = judged.get_or_insert_with(|| {
-                        self.condition_inputs(owner_id, owner_id, self.stored_system_values())
+                        self.condition_inputs(owner_id, signer_id, self.stored_system_values())
                     });
                     if !condition.holds(data, system).unwrap_or(true) {
                         continue;
@@ -149,15 +155,15 @@ impl DocumentReplaceTransitionActionStateValidationV1 for DocumentReplaceTransit
         // updated in this block, for every time and height a `where` entry reads; and the
         // values the type's rules read of the documents its references point at are
         // collected from those documents, every such reference being checked on every replace
-        let system = self.condition_system_values(owner_id, owner_id, None);
+        let system = self.condition_system_values(owner_id, signer_id, None);
         let mut referenced_documents = BTreeMap::new();
         let reference_result = self.base().validate_document_references(
             self.data(),
             owner_id,
-            // The actor, the identity signing the replace, its owner: read by document reference
+            // The actor, the identity signing the replace: read by document reference
             // validation 2 (protocol version 16) alone, generations 0 and 1, which every
             // earlier protocol version selecting this module runs, not being handed it
-            owner_id,
+            signer_id,
             self.creator_id(),
             &system,
             Some(self.changed_data_fields()),

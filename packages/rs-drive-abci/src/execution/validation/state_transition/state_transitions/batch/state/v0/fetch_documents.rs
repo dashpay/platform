@@ -422,8 +422,10 @@ fn fetch_document_with_id_v1(
 /// stored element, which name who holds its storage: the same query by `$id`, read through
 /// `query_documents_with_flags` and billed the same way.
 ///
-/// Only protocol version 15 code calls it (a moderator's field change, which is written in
-/// the name of whoever holds the document), so it has one generation.
+/// Called by a moderator's field change (protocol version 15), which is written in the name of
+/// whoever holds the document, and by the batch transformer of protocol version 16 for the
+/// replaced documents of a type with permissions, which a grantee writes in the owner's name.
+/// It reads what `fetch_document_with_id` reads, so it has one generation.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fetch_document_with_id_and_storage_flags(
     drive: &Drive,
