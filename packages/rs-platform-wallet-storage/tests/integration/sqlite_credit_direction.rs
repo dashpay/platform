@@ -4692,7 +4692,10 @@ async fn should_not_issue_beyond_recovery_window_from_sparse_funding_rows_and_re
         (bip44_address, topup_infos, reg_infos, invite_infos)
     };
 
-    let funding = spend_of(&[outside(61)], vec![pay(2_000_000, &bip44_address)]);
+    let funding = spend_of(
+        &[outside(61)],
+        vec![pay(2_000_000, &bip44_address), pay(500_000, &bip44_address)],
+    );
     mine(&manager, wallet_id, funding, 200).await;
     persist_events(&manager, &persister, &mut events).await;
     drop(events);
@@ -4810,6 +4813,29 @@ async fn should_not_issue_beyond_recovery_window_from_sparse_funding_rows_and_re
             .await;
         }
     }
+    // Ordinary funded operation on an unrelated family persists its production
+    // pool snapshot while sparse accounts still have unproven in-memory holes.
+    {
+        let pw = restarted.get_wallet(&wallet_id).await.unwrap();
+        let err = pw
+            .asset_locks()
+            .create_funded_asset_lock_proof(
+                60_000,
+                0,
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("mock SPV broadcaster must reject after persisting funding pool snapshot");
+        assert!(
+            matches!(
+                err,
+                platform_wallet::PlatformWalletError::TransactionBroadcast(_)
+            ),
+            "expected broadcast rejection after pool persist, got {err:?}"
+        );
+    }
     assert!(restarted.shutdown().await.all_clean());
     drop(restarted);
     drop(reopened);
@@ -4864,8 +4890,11 @@ async fn should_not_issue_beyond_recovery_window_from_sparse_funding_rows_and_re
         );
     }
 
-    // 3. Confirm IdentityRegistration[5..=6] (frontier 11 > sparse Reserved 10) ->
-    //    restart repairs state, preserves Reserved 10, closes unknown 7..=9, issues 11.
+    // 3a. Confirm only IdentityRegistration[5] (partial scan: frontier 10 == sparse
+    //     Reserved 10, generating index 10 as Available in memory) and persist an
+    //     ordinary funded snapshot for another family before restart -> unproven
+    //     holes 6..=9 stay closed, durable Reserved 10 is preserved, and issuance
+    //     stays refused until full proof arrives.
     {
         let wm_arc = restarted2.wallet_manager_arc();
         mine(
@@ -4875,6 +4904,85 @@ async fn should_not_issue_beyond_recovery_window_from_sparse_funding_rows_and_re
             220,
         )
         .await;
+    }
+    {
+        let pw2 = restarted2.get_wallet(&wallet_id).await.unwrap();
+        let err = pw2
+            .asset_locks()
+            .create_funded_asset_lock_proof(
+                60_000,
+                0,
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("mock SPV broadcaster must reject after persisting funding pool snapshot");
+        assert!(
+            matches!(
+                err,
+                platform_wallet::PlatformWalletError::TransactionBroadcast(_)
+            ),
+            "expected broadcast rejection after pool persist, got {err:?}"
+        );
+    }
+    assert!(restarted2.shutdown().await.all_clean());
+    drop(restarted2);
+    drop(reopened2);
+
+    let reopened2b = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    let restarted2b = hydrated_manager(Arc::clone(&reopened2b)).await;
+    assert!(!reopened2b.last_load_degradation().degraded);
+    {
+        let wm_arc = restarted2b.wallet_manager_arc();
+        let wm = wm_arc.read().await;
+        let reg_pool = &wm
+            .get_wallet_info(&wallet_id)
+            .unwrap()
+            .core_wallet
+            .accounts
+            .identity_registration
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        for idx in 6..=9u32 {
+            assert!(
+                reg_pool.addresses()[&idx].is_used(),
+                "unproven hole index {idx} below sparse Reserved 10 must stay closed after another family persists its snapshot"
+            );
+        }
+        assert_eq!(
+            reg_pool.addresses()[&10].state,
+            AddressState::Reserved { at: 20_000 },
+            "durable sparse Reserved row 10 must not be replaced with Available by another family's snapshot"
+        );
+    }
+    {
+        let pw2b = restarted2b.get_wallet(&wallet_id).await.unwrap();
+        let reg_err = pw2b
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("partial confirmed frontier 10 must not unlock issuance before full proof");
+        assert!(
+            reg_err
+                .to_string()
+                .contains("No unused addresses available"),
+            "unexpected error: {reg_err}"
+        );
+    }
+
+    // 3b. Confirm IdentityRegistration[6] (full proof: frontier 11 > sparse Reserved 10) ->
+    //     restart repairs state, preserves Reserved 10, closes unknown 7..=9, issues 11.
+    {
+        let wm_arc = restarted2b.wallet_manager_arc();
         mine(
             &wm_arc,
             wallet_id,
@@ -4883,9 +4991,9 @@ async fn should_not_issue_beyond_recovery_window_from_sparse_funding_rows_and_re
         )
         .await;
     }
-    assert!(restarted2.shutdown().await.all_clean());
-    drop(restarted2);
-    drop(reopened2);
+    assert!(restarted2b.shutdown().await.all_clean());
+    drop(restarted2b);
+    drop(reopened2b);
 
     let reopened3 = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
     let restarted3 = hydrated_manager(Arc::clone(&reopened3)).await;

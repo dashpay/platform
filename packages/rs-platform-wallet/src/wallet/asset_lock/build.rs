@@ -472,7 +472,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // Capture used funding indices under the build's existing manager guard.
         // The funded path must not reacquire it after reserving inputs: a
         // cancellation there has no durable row from which to recover.
-        let funding_pools = Self::asset_lock_account_pool_entries(info);
+        let funding_pools =
+            Self::asset_lock_account_pool_entries(info, funding_type, identity_index);
         let in_broadcast_pin = info.generation.pin_in_broadcast(&result.transaction);
 
         Ok((
@@ -778,10 +779,17 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .identity_topup
             .get(&identity_index)
         {
-            cs.account_address_pools = crate::changeset::account_address_pool_entries(
+            let mut entries = crate::changeset::account_address_pool_entries(
                 account_type,
                 managed.managed_account_type().address_pools(),
             );
+            if let Some(&floor) = info.funding_issuance_floors.get(&account_type) {
+                for entry in &mut entries {
+                    entry.addresses.retain(|addr| addr.index > floor);
+                }
+                entries.retain(|entry| !entry.addresses.is_empty());
+            }
+            cs.account_address_pools = entries;
         }
         if let Err(e) = self.persister.store(cs) {
             // Roll back whichever sides this call inserted: a resident
@@ -805,8 +813,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(())
     }
 
-    /// Capture the asset-lock funding accounts' address-pool snapshots so a
-    /// consumed `funding_index` survives an app restart.
+    /// Capture the built asset-lock funding account's occupied address-pool
+    /// entries so a consumed `funding_index` survives an app restart.
     ///
     /// The `IdentityRegistration` / `IdentityTopUp` / `IdentityInvitation` /
     /// asset-lock-top-up accounts fund credit outputs that live only in an
@@ -818,35 +826,59 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// across invitations (a bearer-key reuse: one leaked link could then claim
     /// every same-key invite). The pool round-trips through the existing
     /// `account_address_pools` persist path and is rebuilt by
-    /// `restore_address_pool` on load. Funds accounts are skipped — they already
-    /// persist their pools via the normal address-sync path. Best-effort.
+    /// `restore_address_pool` on load.
     ///
-    /// Capture under the build's existing guard. The funded caller holds
-    /// `build_persist_serial` until this snapshot is durably recorded, so
-    /// another funded build cannot persist an older used-index snapshot later.
+    /// Scoped strictly to the account this build consumed, emitting only
+    /// occupied (`Used`/`Reserved`) rows above any active
+    /// `funding_issuance_floors` entry so unrelated families and unproven
+    /// in-memory `Available` entries can never fill sparse holes or overwrite
+    /// durable reservations. Funds accounts are skipped — they already persist
+    /// their pools via the normal address-sync path. Best-effort.
+    ///
+    /// Capture under the build's existing guard (the same lock under which
+    /// `peek_next_funding_address` checked `funding_issuance_floors`). The
+    /// funded caller holds `build_persist_serial` until this snapshot is
+    /// durably recorded, so another funded build cannot persist an older
+    /// used-index snapshot later.
     fn asset_lock_account_pool_entries(
         wallet_info: &PlatformWalletInfo,
+        funding_type: AssetLockFundingType,
+        identity_index: ChildIndex,
     ) -> Vec<AccountAddressPoolEntry> {
+        let target_account = funding_account_type(funding_type, identity_index);
+        let floor = wallet_info
+            .funding_issuance_floors
+            .get(&target_account)
+            .copied();
         wallet_info
             .core_wallet
             .all_managed_accounts()
             .iter()
             .filter(|managed| {
-                matches!(
-                    managed.managed_account_type().to_account_type(),
-                    AccountType::IdentityRegistration
-                        | AccountType::IdentityTopUp { .. }
-                        | AccountType::IdentityTopUpNotBoundToIdentity
-                        | AccountType::IdentityInvitation
-                        | AccountType::AssetLockAddressTopUp
-                        | AccountType::AssetLockShieldedAddressTopUp
-                )
+                let account_type = managed.managed_account_type().to_account_type();
+                account_type == target_account
+                    && matches!(
+                        account_type,
+                        AccountType::IdentityRegistration
+                            | AccountType::IdentityTopUp { .. }
+                            | AccountType::IdentityTopUpNotBoundToIdentity
+                            | AccountType::IdentityInvitation
+                            | AccountType::AssetLockAddressTopUp
+                            | AccountType::AssetLockShieldedAddressTopUp
+                    )
             })
             .flat_map(|managed| {
-                crate::changeset::account_address_pool_entries(
+                let mut entries = crate::changeset::account_address_pool_entries(
                     managed.managed_account_type().to_account_type(),
                     managed.managed_account_type().address_pools(),
-                )
+                );
+                for entry in &mut entries {
+                    entry.addresses.retain(|addr| {
+                        !addr.is_available() && floor.is_none_or(|floor| addr.index > floor)
+                    });
+                }
+                entries.retain(|entry| !entry.addresses.is_empty());
+                entries
             })
             .collect()
     }
@@ -1380,10 +1412,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     }
                 }
                 // The build→persist gate is held until the index is handed
-                // back. Released earlier, a concurrent build could snapshot
-                // every asset-lock funding pool with this index still used and
-                // persist it, and a restart would restore it as used. Lock
-                // order is the one every build takes: this gate, then the
+                // back. Released earlier, a concurrent build for the same
+                // funding family could snapshot its pool with this index still
+                // used and persist it, and a restart would restore it as used.
+                // Lock order is the one every build takes: this gate, then the
                 // manager.
                 drop(build_persist_guard);
                 in_broadcast_pin.settle_released();
@@ -2071,6 +2103,83 @@ mod tests {
             matches!(next, Err(PlatformWalletError::AssetLockTransaction(_))),
             "{next:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn should_snapshot_only_affected_funding_family_occupied_rows_above_runtime_floor() {
+        let (wallet_manager, wallet_id, _, _) =
+            funded_wallet_manager(StandardAccountType::BIP44Account).await;
+        let mut wm = wallet_manager.write().await;
+        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+        info.funding_issuance_floors
+            .insert(AccountType::IdentityRegistration, 2);
+
+        let inv_addr0 = info
+            .core_wallet
+            .accounts
+            .identity_invitation
+            .as_ref()
+            .expect("invitation account")
+            .managed_account_type()
+            .address_pools()[0]
+            .addresses()[&0]
+            .address
+            .clone();
+        info.core_wallet
+            .accounts
+            .identity_invitation
+            .as_mut()
+            .expect("invitation account")
+            .mark_address_used(&inv_addr0);
+
+        let reg_addrs: Vec<_> = {
+            let pool = &info
+                .core_wallet
+                .accounts
+                .identity_registration
+                .as_ref()
+                .expect("registration account")
+                .managed_account_type()
+                .address_pools()[0];
+            (0..=3)
+                .map(|idx| pool.addresses()[&idx].address.clone())
+                .collect()
+        };
+        let reg_account = info
+            .core_wallet
+            .accounts
+            .identity_registration
+            .as_mut()
+            .expect("registration account");
+        for addr in &reg_addrs {
+            reg_account.mark_address_used(addr);
+        }
+
+        let inv_snapshot = AssetLockManager::<AlwaysOkBroadcaster>::asset_lock_account_pool_entries(
+            info,
+            AssetLockFundingType::IdentityInvitation,
+            ChildIndex::ZERO,
+        );
+        assert_eq!(inv_snapshot.len(), 1);
+        assert_eq!(
+            inv_snapshot[0].account_type,
+            AccountType::IdentityInvitation
+        );
+        let inv_indices: Vec<u32> = inv_snapshot[0].addresses.iter().map(|a| a.index).collect();
+        assert_eq!(inv_indices, vec![0]);
+
+        let reg_snapshot = AssetLockManager::<AlwaysOkBroadcaster>::asset_lock_account_pool_entries(
+            info,
+            AssetLockFundingType::IdentityRegistration,
+            ChildIndex::ZERO,
+        );
+        assert_eq!(reg_snapshot.len(), 1);
+        assert_eq!(
+            reg_snapshot[0].account_type,
+            AccountType::IdentityRegistration
+        );
+        let reg_indices: Vec<u32> = reg_snapshot[0].addresses.iter().map(|a| a.index).collect();
+        assert_eq!(reg_indices, vec![3]);
     }
 
     /// The zero-spendable-candidate selection error must surface the SAME
