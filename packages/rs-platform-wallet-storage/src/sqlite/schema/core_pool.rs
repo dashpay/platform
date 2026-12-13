@@ -11,7 +11,7 @@
 //! from the `account_address_pools` changeset snapshots; the UTXO writer reads
 //! it back to attribute an outpoint to its owning account.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use key_wallet::account::{derivation::AccountDerivation, AccountType};
 use key_wallet::bip32;
@@ -459,7 +459,16 @@ fn keys_compatible(stored: Option<&PublicKeyType>, incoming: Option<&PublicKeyTy
     }
 }
 
+type StagedEvidenceKey = (
+    Vec<u8>,
+    AccountType,
+    AddressPoolType,
+    u32,
+    Option<(i64, Vec<u8>)>,
+);
+
 struct EvidenceRow {
+    script: Vec<u8>,
     account_type: AccountType,
     pool_type: AddressPoolType,
     address_index: u32,
@@ -469,8 +478,9 @@ struct EvidenceRow {
 }
 
 impl EvidenceRow {
-    fn from_derived(entry: &DerivedAddressInfo) -> Self {
+    fn from_derived(entry: &DerivedAddressInfo, script: Vec<u8>) -> Self {
         Self {
+            script,
             account_type: entry.account_type,
             pool_type: entry.pool_type,
             address_index: entry.info.index,
@@ -481,22 +491,16 @@ impl EvidenceRow {
     }
 }
 
-fn coords_match(a: &EvidenceRow, b: &EvidenceRow) -> bool {
-    a.account_type == b.account_type
-        && a.pool_type == b.pool_type
-        && a.address_index == b.address_index
-}
-
 fn stage_evidence_candidate(
     probe_stmt: &mut CachedStatement<'_>,
     wallet_id: &WalletId,
-    rows: &mut BTreeMap<Vec<u8>, Vec<EvidenceRow>>,
-    script: Vec<u8>,
+    staged: &mut Vec<EvidenceRow>,
+    staged_index: &mut HashMap<StagedEvidenceKey, usize>,
     mut candidate: EvidenceRow,
     allow_new: bool,
 ) -> Result<(), WalletStorageError> {
     let coords = PoolCoords::from_parts(&candidate.account_type, candidate.pool_type);
-    if script.is_empty() {
+    if candidate.script.is_empty() {
         return Err(WalletStorageError::EmptyPoolAddressScript {
             account_type: coords.account_type,
             address_index: candidate.address_index,
@@ -507,12 +511,30 @@ fn stage_evidence_candidate(
         candidate.public_key.as_ref(),
         "core_credit_key_evidence.public_key has the wrong length for key_type",
     )?;
+    let key: StagedEvidenceKey = (
+        candidate.script.clone(),
+        candidate.account_type,
+        candidate.pool_type,
+        candidate.address_index,
+        encoded_key
+            .1
+            .zip(encoded_key.0)
+            .map(|(kt, pk)| (kt, pk.to_vec())),
+    );
+    if let Some(&pos) = staged_index.get(&key) {
+        let existing = &mut staged[pos];
+        existing.state = merge_credit_key_state(existing.state, candidate.state);
+        return Ok(());
+    }
+    if !allow_new {
+        return Ok(());
+    }
     let probe = probe_pool_row(
         probe_stmt,
         wallet_id,
         &coords,
         candidate.address_index,
-        &script,
+        &candidate.script,
         encoded_key,
     )?;
     if matches!(probe, PoolRowProbe::Conflict) {
@@ -523,47 +545,9 @@ fn stage_evidence_candidate(
         );
         return Ok(());
     }
-    match rows.get_mut(&script) {
-        Some(candidates) => {
-            let merge_pos = if let Some(exact) = candidates.iter().position(|existing| {
-                coords_match(existing, &candidate) && existing.public_key == candidate.public_key
-            }) {
-                Some(exact)
-            } else {
-                let mut matching = candidates
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, existing)| coords_match(existing, &candidate));
-                match (matching.next(), matching.next()) {
-                    (Some((pos, existing)), None)
-                        if keys_compatible(
-                            existing.public_key.as_ref(),
-                            candidate.public_key.as_ref(),
-                        ) =>
-                    {
-                        Some(pos)
-                    }
-                    _ => None,
-                }
-            };
-            if let Some(pos) = merge_pos {
-                let existing = &mut candidates[pos];
-                existing.state = merge_credit_key_state(existing.state, candidate.state);
-                if existing.public_key.is_none() && candidate.public_key.is_some() {
-                    existing.public_key = candidate.public_key;
-                }
-            } else if allow_new {
-                candidate.pool_probe = probe;
-                candidates.push(candidate);
-            }
-        }
-        None => {
-            if allow_new {
-                candidate.pool_probe = probe;
-                rows.insert(script, vec![candidate]);
-            }
-        }
-    }
+    candidate.pool_probe = probe;
+    staged_index.insert(key, staged.len());
+    staged.push(candidate);
     Ok(())
 }
 
@@ -626,11 +610,12 @@ pub(super) fn apply_used_flips(
 /// a single batch and against stored rows; excluded accounts
 /// (`dashpay_external`, `platform_payment`) are filtered before folding or
 /// upgrading, candidates contradicting an existing `core_address_pool` row are
-/// skipped, distinct incompatible candidates for the same script are each
-/// checked against durable SQLite state, and a later `addresses_marked_used` or
-/// `reserved_credit_keys` transition upgrades matching evidence (requiring full
-/// coordinates, script, and compatible key material) even when the asset lock
-/// is not re-emitted or a conflicting candidate was staged for the same script.
+/// skipped, candidates with distinct coordinates or optional public keys
+/// (including `None` vs `Some`) are each checked against durable SQLite state,
+/// and a later `addresses_marked_used` or `reserved_credit_keys` transition
+/// upgrades matching evidence (requiring full coordinates, script, and
+/// compatible key material) even when the asset lock is not re-emitted or a
+/// conflicting candidate was staged for the same script.
 ///
 /// Returns `true` when at least one evidence mutation changes effective
 /// restored pool state (a new row not already covered at an equal-or-stronger
@@ -656,7 +641,8 @@ pub(super) fn apply_credit_key_evidence(
         .collect();
 
     let mut probe_stmt = tx.prepare_cached(PROBE_POOL_ROW_SQL)?;
-    let mut rows: BTreeMap<Vec<u8>, Vec<EvidenceRow>> = BTreeMap::new();
+    let mut staged: Vec<EvidenceRow> = Vec::new();
+    let mut staged_index: HashMap<StagedEvidenceKey, usize> = HashMap::new();
 
     for entry in &cs.credit_key_evidence {
         if is_credit_evidence_account_excluded(&entry.account_type) {
@@ -666,9 +652,9 @@ pub(super) fn apply_credit_key_evidence(
         stage_evidence_candidate(
             &mut probe_stmt,
             wallet_id,
-            &mut rows,
-            script.into_bytes(),
-            EvidenceRow::from_derived(entry),
+            &mut staged,
+            &mut staged_index,
+            EvidenceRow::from_derived(entry, script.into_bytes()),
             true,
         )?;
     }
@@ -685,9 +671,10 @@ pub(super) fn apply_credit_key_evidence(
             stage_evidence_candidate(
                 &mut probe_stmt,
                 wallet_id,
-                &mut rows,
-                script.into_bytes(),
+                &mut staged,
+                &mut staged_index,
                 EvidenceRow {
+                    script: script.into_bytes(),
                     account_type: derived.account_type,
                     pool_type: derived.pool_type,
                     address_index: derived.derivation_index,
@@ -700,10 +687,10 @@ pub(super) fn apply_credit_key_evidence(
         }
     }
 
-    // Fold reserved/used entries into `rows` whenever their script is paid by
-    // an asset lock in this batch OR already matches a staged candidate in
-    // `rows` (so merging a recordless transition with explicit evidence yields
-    // the same state as separate writes).
+    // Fold reserved/used entries into `staged` whenever their script is paid by
+    // an asset lock in this batch OR matches an already-staged candidate with
+    // the exact same optional public-key identity (mixed `None` vs `Some`
+    // transitions are applied below against the durable SQLite row).
     for entry in &cs.reserved_credit_keys {
         if is_credit_evidence_account_excluded(&entry.account_type)
             || entry.info.reserved_at().is_none()
@@ -712,13 +699,13 @@ pub(super) fn apply_credit_key_evidence(
         }
         let script = entry.info.address.script_pubkey();
         let in_credits = credits.contains(&script);
-        if in_credits || rows.contains_key(script.as_bytes()) {
+        if in_credits || !staged.is_empty() {
             stage_evidence_candidate(
                 &mut probe_stmt,
                 wallet_id,
-                &mut rows,
-                script.into_bytes(),
-                EvidenceRow::from_derived(entry),
+                &mut staged,
+                &mut staged_index,
+                EvidenceRow::from_derived(entry, script.into_bytes()),
                 in_credits,
             )?;
         }
@@ -729,47 +716,45 @@ pub(super) fn apply_credit_key_evidence(
         }
         let script = entry.info.address.script_pubkey();
         let in_credits = credits.contains(&script);
-        if in_credits || rows.contains_key(script.as_bytes()) {
+        if in_credits || !staged.is_empty() {
             stage_evidence_candidate(
                 &mut probe_stmt,
                 wallet_id,
-                &mut rows,
-                script.into_bytes(),
-                EvidenceRow::from_derived(entry),
+                &mut staged,
+                &mut staged_index,
+                EvidenceRow::from_derived(entry, script.into_bytes()),
                 in_credits,
             )?;
         }
     }
 
     let mut mutated = false;
-    if !rows.is_empty() {
+    if !staged.is_empty() {
         let mut upsert_stmt = tx.prepare_cached(UPSERT_EVIDENCE_SQL)?;
-        for (script, candidates) in &rows {
-            for row in candidates {
-                let coords = PoolCoords::from_parts(&row.account_type, row.pool_type);
-                let (public_key, key_type) = encode_optional_public_key(
-                    row.public_key.as_ref(),
-                    "core_credit_key_evidence.public_key has the wrong length for key_type",
-                )?;
-                let (state, reserved_at) = encode_evidence_state(row.state)?;
-                let changed = upsert_stmt.execute(params![
-                    wallet_id.as_slice(),
-                    script.as_slice(),
-                    coords.account_type,
-                    coords.account_index,
-                    coords.key_class,
-                    coords.user_identity_id.as_slice(),
-                    coords.friend_identity_id.as_slice(),
-                    coords.pool_type,
-                    i64::from(row.address_index),
-                    public_key,
-                    key_type,
-                    state,
-                    reserved_at,
-                ])?;
-                if changed > 0 && evidence_adds_pool_state(row.pool_probe, row.state) {
-                    mutated = true;
-                }
+        for row in &staged {
+            let coords = PoolCoords::from_parts(&row.account_type, row.pool_type);
+            let (public_key, key_type) = encode_optional_public_key(
+                row.public_key.as_ref(),
+                "core_credit_key_evidence.public_key has the wrong length for key_type",
+            )?;
+            let (state, reserved_at) = encode_evidence_state(row.state)?;
+            let changed = upsert_stmt.execute(params![
+                wallet_id.as_slice(),
+                row.script.as_slice(),
+                coords.account_type,
+                coords.account_index,
+                coords.key_class,
+                coords.user_identity_id.as_slice(),
+                coords.friend_identity_id.as_slice(),
+                coords.pool_type,
+                i64::from(row.address_index),
+                public_key,
+                key_type,
+                state,
+                reserved_at,
+            ])?;
+            if changed > 0 && evidence_adds_pool_state(row.pool_probe, row.state) {
+                mutated = true;
             }
         }
     }
@@ -1332,7 +1317,7 @@ pub(crate) struct RestoredPools {
 /// Whether `core_credit_key_evidence` (V027) exists in this database.
 /// Migrations V022 and V026 (and pre-V027 loads) run before V027 has created
 /// the table.
-pub(super) fn has_credit_key_evidence_table(conn: &Connection) -> Result<bool, WalletStorageError> {
+pub(crate) fn has_credit_key_evidence_table(conn: &Connection) -> Result<bool, WalletStorageError> {
     let mut stmt = conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master \
          WHERE type = 'table' AND name = 'core_credit_key_evidence')",
@@ -1542,11 +1527,11 @@ pub(crate) fn restore_pools(
     wallet_id: &WalletId,
     wallet: &key_wallet::wallet::Wallet,
     wallet_info: &mut key_wallet::wallet::ManagedWalletInfo,
+    has_evidence_table: bool,
     ctx: &LoadCtx,
 ) -> Result<RestoredPools, WalletStorageError> {
     let mut stale = StaleContactAddresses::new();
     let mut funding_issuance_floors = BTreeMap::new();
-    let has_evidence_table = has_credit_key_evidence_table(conn)?;
     let accounts = wallet_info.accounts.all_accounts_mut();
     // No account, no pool: there is nothing to restore into, so
     // `core_address_pool` and its key-class / reservation audits wait for a
@@ -2472,7 +2457,7 @@ mod tests {
 
         let ctx = LoadCtx::strict();
         for round in 1..=2 {
-            restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &ctx).unwrap();
+            restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, true, &ctx).unwrap();
             with_pool_of(&mut info, &address, |pool, index| {
                 assert!(pool.addresses()[&index].is_used(), "restore round {round}");
                 assert_eq!(pool.highest_used(), Some(index), "restore round {round}");
@@ -2506,7 +2491,7 @@ mod tests {
         assert_eq!(moved, 1);
 
         let ctx = LoadCtx::strict();
-        restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &ctx)
+        restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, true, &ctx)
             .expect("an unreachable row must not fail the wallet");
         assert_eq!(
             ctx.degradation()
@@ -2580,6 +2565,7 @@ mod tests {
             &wallet.wallet_id,
             &wallet,
             &mut info,
+            true,
             &LoadCtx::strict(),
         )
         .expect_err("a row that contradicts its derivation is refused");
@@ -2664,6 +2650,7 @@ mod tests {
             &wallet.wallet_id,
             &wallet,
             &mut info,
+            true,
             &LoadCtx::strict()
         )
         .is_err());
@@ -2855,6 +2842,7 @@ mod tests {
             &wallet.wallet_id,
             &wallet,
             &mut info,
+            true,
             &LoadCtx::strict(),
         )
         .unwrap();

@@ -17,6 +17,7 @@ use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{LoadCtx, LoadSite};
 use crate::sqlite::schema::blob;
 use crate::sqlite::schema::blob::impl_persistable_blob;
+use crate::sqlite::util::safe_cast;
 
 // PUBLIC material only: the account-registration xpub manifest reaching
 // the `account_xpub_bytes` blob column.
@@ -379,85 +380,6 @@ fn provider_curve_matches_type(at: &AccountType, key: &ProviderKeyExtendedPubKey
     )
 }
 
-/// Read the provider key-material accounts of one wallet.
-///
-/// Entries are ordered by `account_type`. Decode failures stay fatal;
-/// Recovery skips typed-column drift and wrong-curve rows under distinct
-/// degradation sites.
-pub(crate) fn load_provider_state(
-    conn: &Connection,
-    wallet_id: &WalletId,
-    ctx: &LoadCtx,
-) -> Result<Vec<ProviderKeyAccountEntry>, WalletStorageError> {
-    let mut stmt = conn.prepare(
-        "SELECT account_type, account_index, key_class, \
-                length(user_identity_id), user_identity_id, \
-                length(friend_identity_id), friend_identity_id, \
-                length(account_xpub_bytes), account_xpub_bytes FROM account_registrations \
-         WHERE wallet_id = ?1 AND account_type IN ('provider_operator', 'provider_platform') \
-         ORDER BY account_type",
-    )?;
-    let mut rows = stmt.query(params![wallet_id.as_slice()])?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next()? {
-        let typed_type: String = row.get(0)?;
-        let typed_index: i64 = row.get(1)?;
-        let typed_key_class: i64 = row.get(2)?;
-        blob::check_fixed_width(
-            row.get::<_, i64>(3)?,
-            32,
-            "account_registrations.user_identity_id",
-        )?;
-        let typed_user: Vec<u8> = row.get(4)?;
-        blob::check_fixed_width(
-            row.get::<_, i64>(5)?,
-            32,
-            "account_registrations.friend_identity_id",
-        )?;
-        let typed_friend: Vec<u8> = row.get(6)?;
-        blob::check_size(row.get::<_, i64>(7)?)?;
-        let payload: Vec<u8> = row.get(8)?;
-        let entry = blob::decode::<ProviderKeyAccountEntry>(&payload)?;
-
-        // Same typed-column cross-check the ECDSA reader applies, plus the
-        // curve↔account-type agreement the provider rows add.
-        let (blob_user, blob_friend) = account_dashpay_ids(&entry.account_type);
-        let typed_index = crate::sqlite::util::safe_cast::i64_to_u32(
-            "account_registrations.account_index",
-            typed_index,
-        )?;
-        let typed_key_class = crate::sqlite::util::safe_cast::i64_to_u32(
-            "account_registrations.key_class",
-            typed_key_class,
-        )?;
-        if !db_label_matches_entry(typed_type.as_str(), &entry.account_type)
-            || account_index(&entry.account_type) != typed_index
-            || account_key_class(&entry.account_type) != typed_key_class
-            || blob_user.as_slice() != typed_user.as_slice()
-            || blob_friend.as_slice() != typed_friend.as_slice()
-        {
-            ctx.tolerate(
-                LoadSite::ProviderKeyRegistrationDrift,
-                WalletStorageError::ProviderKeyAccountEntryMismatch,
-            )?;
-            continue;
-        }
-        if !provider_curve_matches_type(&entry.account_type, &entry.extended_public_key) {
-            ctx.tolerate(
-                LoadSite::ProviderKeyCurveMismatch,
-                WalletStorageError::ProviderKeyAccountEntryMismatch,
-            )?;
-            continue;
-        }
-
-        out.push(ProviderKeyAccountEntry {
-            account_type: entry.account_type,
-            extended_public_key: entry.extended_public_key,
-        });
-    }
-    Ok(out)
-}
-
 /// Read every `account_registrations` row for `wallet_id` into a keyless
 /// [`AccountManifest`] — the rehydration account-set oracle (which accounts to
 /// re-derive + the per-account xpubs the wrong-account gate checks). PUBLIC
@@ -473,43 +395,26 @@ pub fn load_state(
     wallet_id: &WalletId,
     ctx: &LoadCtx,
 ) -> Result<AccountManifest, WalletStorageError> {
-    Ok(AccountManifest {
-        ecdsa: load_ecdsa_state(conn, wallet_id, ctx)?,
-        provider: load_provider_state(conn, wallet_id, ctx)?,
-    })
-}
-
-/// The secp256k1 half of [`load_state`]: every row whose blob is an
-/// [`AccountRegistrationEntry`].
-fn load_ecdsa_state(
-    conn: &Connection,
-    wallet_id: &WalletId,
-    ctx: &LoadCtx,
-) -> Result<Vec<AccountRegistrationEntry>, WalletStorageError> {
-    // Select typed columns alongside the blob so we can cross-check them
-    // against the decoded entry — a row whose blob disagrees with its indexed
-    // columns is a sign of corruption or a schema bug and must be rejected
-    // rather than silently mis-bucketed.
-    // `length(account_xpub_bytes)` is read first (O(1) from the row header) so
-    // an oversize blob is caught before the Vec is allocated.
-    // The provider key-material rows are excluded by `account_type`: their
-    // blob is a `ProviderKeyAccountEntry` over a non-secp256k1 curve and
-    // would hard-error this decode.
+    // Select typed columns alongside the blob in one PK-ordered scan so
+    // secp256k1 and provider key-material rows are cross-checked against their
+    // decoded entries without issuing two queries per wallet. `length(...)`
+    // columns are read first (O(1) from the row header) so oversize blobs are
+    // caught before any Vec is allocated.
     let mut stmt = conn.prepare(
         "SELECT account_type, account_index, key_class, \
                 length(user_identity_id), user_identity_id, \
                 length(friend_identity_id), friend_identity_id, \
                 length(account_xpub_bytes), account_xpub_bytes FROM account_registrations \
          WHERE wallet_id = ?1 \
-           AND account_type NOT IN ('provider_operator', 'provider_platform') \
          ORDER BY account_type, account_index, key_class, user_identity_id, friend_identity_id",
     )?;
     let mut rows = stmt.query(params![wallet_id.as_slice()])?;
-    let mut out = Vec::new();
-    // Positions in `out` of rows still carrying the pre-split `standard`
+    let mut ecdsa = Vec::new();
+    let mut provider = Vec::new();
+    // Positions in `ecdsa` of rows still carrying the pre-split `standard`
     // label. `Vec::new` does not allocate until its first push, so a database
     // written after the split pays one label comparison per row and nothing
-    // else — no allocation, and the same `out` it always returned.
+    // else — no allocation, and the same `ecdsa` it always returned.
     let mut legacy_rows: Vec<usize> = Vec::new();
     while let Some(row) = rows.next()? {
         let typed_type: String = row.get(0)?; // account_type TEXT
@@ -529,42 +434,72 @@ fn load_ecdsa_state(
         let typed_friend: Vec<u8> = row.get(6)?; // friend_identity_id BLOB
         blob::check_size(row.get::<_, i64>(7)?)?;
         let payload: Vec<u8> = row.get(8)?; // account_xpub_bytes BLOB
-        let entry = blob::decode::<AccountRegistrationEntry>(&payload)?;
-        // Cross-check every typed PK column vs the decoded blob so a
-        // corruption that passes `PRAGMA integrity_check` is still caught
-        // here rather than feeding a wrong account to the oracle.
-        let blob_index = account_index(&entry.account_type);
-        let blob_key_class = account_key_class(&entry.account_type);
-        let (blob_user, blob_friend) = account_dashpay_ids(&entry.account_type);
-        let typed_index = crate::sqlite::util::safe_cast::i64_to_u32(
-            "account_registrations.account_index",
-            typed_index,
-        )?;
-        let typed_key_class = crate::sqlite::util::safe_cast::i64_to_u32(
-            "account_registrations.key_class",
-            typed_key_class,
-        )?;
-        if !db_label_matches_entry(typed_type.as_str(), &entry.account_type)
-            || blob_index != typed_index
-            || blob_key_class != typed_key_class
-            || blob_user.as_slice() != typed_user.as_slice()
-            || blob_friend.as_slice() != typed_friend.as_slice()
-        {
-            ctx.tolerate(
-                LoadSite::AccountRegistrationDrift,
-                WalletStorageError::AccountRegistrationEntryMismatch,
-            )?;
-            continue;
+        if matches!(
+            typed_type.as_str(),
+            "provider_operator" | "provider_platform"
+        ) {
+            let entry = blob::decode::<ProviderKeyAccountEntry>(&payload)?;
+            // Same typed-column cross-check the ECDSA branch applies, plus the
+            // curve↔account-type agreement the provider rows add.
+            let (blob_user, blob_friend) = account_dashpay_ids(&entry.account_type);
+            let typed_index =
+                safe_cast::i64_to_u32("account_registrations.account_index", typed_index)?;
+            let typed_key_class =
+                safe_cast::i64_to_u32("account_registrations.key_class", typed_key_class)?;
+            if !db_label_matches_entry(typed_type.as_str(), &entry.account_type)
+                || account_index(&entry.account_type) != typed_index
+                || account_key_class(&entry.account_type) != typed_key_class
+                || blob_user.as_slice() != typed_user.as_slice()
+                || blob_friend.as_slice() != typed_friend.as_slice()
+            {
+                ctx.tolerate(
+                    LoadSite::ProviderKeyRegistrationDrift,
+                    WalletStorageError::ProviderKeyAccountEntryMismatch,
+                )?;
+                continue;
+            }
+            if !provider_curve_matches_type(&entry.account_type, &entry.extended_public_key) {
+                ctx.tolerate(
+                    LoadSite::ProviderKeyCurveMismatch,
+                    WalletStorageError::ProviderKeyAccountEntryMismatch,
+                )?;
+                continue;
+            }
+            provider.push(entry);
+        } else {
+            let entry = blob::decode::<AccountRegistrationEntry>(&payload)?;
+            // Cross-check every typed PK column vs the decoded blob so a
+            // corruption that passes `PRAGMA integrity_check` is still caught
+            // here rather than feeding a wrong account to the oracle.
+            let blob_index = account_index(&entry.account_type);
+            let blob_key_class = account_key_class(&entry.account_type);
+            let (blob_user, blob_friend) = account_dashpay_ids(&entry.account_type);
+            let typed_index =
+                safe_cast::i64_to_u32("account_registrations.account_index", typed_index)?;
+            let typed_key_class =
+                safe_cast::i64_to_u32("account_registrations.key_class", typed_key_class)?;
+            if !db_label_matches_entry(typed_type.as_str(), &entry.account_type)
+                || blob_index != typed_index
+                || blob_key_class != typed_key_class
+                || blob_user.as_slice() != typed_user.as_slice()
+                || blob_friend.as_slice() != typed_friend.as_slice()
+            {
+                ctx.tolerate(
+                    LoadSite::AccountRegistrationDrift,
+                    WalletStorageError::AccountRegistrationEntryMismatch,
+                )?;
+                continue;
+            }
+            if typed_type == LEGACY_STANDARD_LABEL {
+                legacy_rows.push(ecdsa.len());
+            }
+            ecdsa.push(entry);
         }
-        if typed_type == LEGACY_STANDARD_LABEL {
-            legacy_rows.push(out.len());
-        }
-        out.push(entry);
     }
-    if legacy_rows.is_empty() {
-        return Ok(out);
+    if !legacy_rows.is_empty() {
+        ecdsa = reconcile_legacy_standard_rows(ecdsa, &legacy_rows, ctx)?;
     }
-    reconcile_legacy_standard_rows(out, &legacy_rows, ctx)
+    Ok(AccountManifest { ecdsa, provider })
 }
 
 /// Collapse each pre-split `standard` row into the precise-labelled row that

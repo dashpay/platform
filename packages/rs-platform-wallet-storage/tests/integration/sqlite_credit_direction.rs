@@ -3503,10 +3503,12 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
 }
 
 /// Buffered `PendingWrites` merges (`FlushMode::Manual`) must match separate
-/// `FlushMode::Immediate` stores when divergent scripts or contradictory typed
-/// keys arrive at the same pool coordinates, in either order, and an earlier
-/// contradictory `addresses_marked_used` entry must never discard a later
-/// authoritative `Used` flip.
+/// `FlushMode::Immediate` stores when divergent scripts, contradictory typed
+/// keys, or mixed untyped/typed observations arrive at the same pool
+/// coordinates, in either order, preserving validated matching public key
+/// material on the durable row; an earlier contradictory
+/// `addresses_marked_used` entry must also never discard a later authoritative
+/// `Used` flip.
 #[test]
 fn should_match_separate_stores_when_buffered_merge_sees_contradictory_evidence() {
     let wallet = Wallet::from_seed_bytes(
@@ -3532,6 +3534,9 @@ fn should_match_separate_stores_when_buffered_merge_sees_contradictory_evidence(
             pool.addresses()[&1].clone(),
         )
     };
+    let Some(PublicKeyType::ECDSA(key_a_bytes)) = key_a.public_key.clone() else {
+        panic!("identity_registration address must carry an ECDSA public key");
+    };
 
     let with_state = |info: &AddressInfo, state: AddressState| {
         let mut copy = info.clone();
@@ -3544,78 +3549,87 @@ fn should_match_separate_stores_when_buffered_merge_sees_contradictory_evidence(
         info,
     };
 
-    let run = |mode: FlushMode, batches: &[CoreChangeSet]| {
-        let (persister, _dir, path) = common::fresh_persister_with_mode(mode);
-        let wallet_id = register_empty_wallet(&persister, &wallet);
-        persister
-            .store(
-                wallet_id,
-                PlatformWalletChangeSet {
-                    account_address_pools: vec![AccountAddressPoolEntry {
-                        account_type,
-                        pool_type,
-                        addresses: vec![with_state(&key_a, AddressState::Available)],
-                    }],
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        persister.flush(wallet_id).unwrap();
+    let run =
+        |mode: FlushMode, seed: Option<&PlatformWalletChangeSet>, batches: &[CoreChangeSet]| {
+            let (persister, _dir, path) = common::fresh_persister_with_mode(mode);
+            let wallet_id = register_empty_wallet(&persister, &wallet);
+            if let Some(seed) = seed {
+                persister.store(wallet_id, seed.clone()).unwrap();
+                persister.flush(wallet_id).unwrap();
+            }
 
-        for core in batches {
-            persister
-                .store(
-                    wallet_id,
-                    PlatformWalletChangeSet {
-                        core: Some(core.clone()),
-                        ..Default::default()
-                    },
-                )
-                .unwrap();
-        }
-        persister.flush(wallet_id).unwrap();
+            for core in batches {
+                persister
+                    .store(
+                        wallet_id,
+                        PlatformWalletChangeSet {
+                            core: Some(core.clone()),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+            persister.flush(wallet_id).unwrap();
 
-        let evidence: Option<(i64, Option<i64>)> = persister
+            let evidence: Option<(i64, Option<i64>, Option<Vec<u8>>, Option<i64>)> = persister
             .lock_conn_for_test()
             .query_row(
-                "SELECT state, reserved_at FROM core_credit_key_evidence \
+                "SELECT state, reserved_at, public_key, key_type FROM core_credit_key_evidence \
                  WHERE wallet_id = ?1 AND script_pubkey = ?2",
                 params![
                     wallet_id.as_slice(),
                     key_a.address.script_pubkey().as_bytes()
                 ],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
             .unwrap();
-        let pool_used: bool = persister
-            .lock_conn_for_test()
-            .query_row(
-                "SELECT used FROM core_address_pool \
+            let pool_used: Option<bool> = persister
+                .lock_conn_for_test()
+                .query_row(
+                    "SELECT used FROM core_address_pool \
                  WHERE wallet_id = ?1 AND account_type = 'identity_registration' \
                    AND address_index = 0",
-                params![wallet_id.as_slice()],
-                |row| row.get(0),
-            )
-            .unwrap();
-        drop(persister);
+                    params![wallet_id.as_slice()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .unwrap();
+            drop(persister);
 
-        let reopened = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
-        let loaded = reopened.load().unwrap();
-        let restored_state = loaded.wallets[&wallet_id]
-            .wallet_info
-            .accounts
-            .identity_registration
-            .as_ref()
-            .unwrap()
-            .managed_account_type()
-            .address_pools()[0]
-            .addresses()[&0]
-            .state;
-        (evidence, pool_used, restored_state)
+            let reopened = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+            let loaded = reopened.load().unwrap();
+            let restored_state = loaded.wallets[&wallet_id]
+                .wallet_info
+                .accounts
+                .identity_registration
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0]
+                .addresses()[&0]
+                .state;
+            (evidence, pool_used, restored_state)
+        };
+
+    let pool_seed = PlatformWalletChangeSet {
+        account_address_pools: vec![AccountAddressPoolEntry {
+            account_type,
+            pool_type,
+            addresses: vec![with_state(&key_a, AddressState::Available)],
+        }],
+        ..Default::default()
     };
 
     let a_avail = make_entry(with_state(&key_a, AddressState::Available));
+    let evidence_seed = PlatformWalletChangeSet {
+        core: Some(CoreChangeSet {
+            credit_key_evidence: vec![a_avail.clone()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
     let mut wrong_script_used = with_state(&key_a, AddressState::Used);
     wrong_script_used.address = key_b.address.clone();
     wrong_script_used.public_key = key_b.public_key.clone();
@@ -3631,12 +3645,22 @@ fn should_match_separate_stores_when_buffered_merge_sees_contradictory_evidence(
     wrong_script_reserved.public_key = key_b.public_key.clone();
     let wrong_script_reserved = make_entry(wrong_script_reserved);
 
-    // 1. Divergent scripts and contradictory typed keys at the same index must
-    //    produce identical durable + restored state under buffered merge vs
-    //    separate stores in both orders.
+    let mut a_untyped_reserved_500 = with_state(&key_a, AddressState::Reserved { at: 500 });
+    a_untyped_reserved_500.public_key = None;
+    let a_untyped_reserved_500 = make_entry(a_untyped_reserved_500);
+
+    let mut wrong_key_reserved_100 = with_state(&key_a, AddressState::Reserved { at: 100 });
+    wrong_key_reserved_100.public_key = key_b.public_key.clone();
+    let wrong_key_reserved_100 = make_entry(wrong_key_reserved_100);
+
+    // 1. Divergent scripts, contradictory typed keys, and mixed untyped/typed
+    //    observations at the same index must produce identical durable +
+    //    restored state under buffered merge vs separate stores in both orders,
+    //    while preserving validated matching public key material.
     let divergence_cases = [
         (
             "different_script_used",
+            Some(&pool_seed),
             CoreChangeSet {
                 credit_key_evidence: vec![a_avail.clone()],
                 ..Default::default()
@@ -3645,10 +3669,15 @@ fn should_match_separate_stores_when_buffered_merge_sees_contradictory_evidence(
                 credit_key_evidence: vec![wrong_script_used.clone()],
                 ..Default::default()
             },
-            (Some((0, None)), false, AddressState::Available),
+            (
+                Some((0, None, Some(key_a_bytes.clone()), Some(0))),
+                Some(false),
+                AddressState::Available,
+            ),
         ),
         (
             "contradictory_typed_key_used",
+            Some(&pool_seed),
             CoreChangeSet {
                 credit_key_evidence: vec![a_avail.clone()],
                 ..Default::default()
@@ -3657,12 +3686,17 @@ fn should_match_separate_stores_when_buffered_merge_sees_contradictory_evidence(
                 credit_key_evidence: vec![wrong_key_used.clone()],
                 ..Default::default()
             },
-            (Some((0, None)), false, AddressState::Available),
+            (
+                Some((0, None, Some(key_a_bytes.clone()), Some(0))),
+                Some(false),
+                AddressState::Available,
+            ),
         ),
         (
             "different_script_reserved",
+            Some(&pool_seed),
             CoreChangeSet {
-                credit_key_evidence: vec![a_avail],
+                credit_key_evidence: vec![a_avail.clone()],
                 reserved_credit_keys: vec![a_reserved_10],
                 ..Default::default()
             },
@@ -3671,26 +3705,77 @@ fn should_match_separate_stores_when_buffered_merge_sees_contradictory_evidence(
                 ..Default::default()
             },
             (
-                Some((1, Some(10))),
-                false,
+                Some((1, Some(10), Some(key_a_bytes.clone()), Some(0))),
+                Some(false),
                 AddressState::Reserved { at: 10 },
             ),
         ),
+        (
+            "evidence_only_untyped_vs_conflicting_key_reserved",
+            Some(&evidence_seed),
+            CoreChangeSet {
+                reserved_credit_keys: vec![a_untyped_reserved_500.clone()],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                reserved_credit_keys: vec![wrong_key_reserved_100.clone()],
+                ..Default::default()
+            },
+            (
+                Some((1, Some(500), Some(key_a_bytes.clone()), Some(0))),
+                None,
+                AddressState::Reserved { at: 500 },
+            ),
+        ),
+        (
+            "evidence_only_untyped_vs_conflicting_key_explicit",
+            Some(&evidence_seed),
+            CoreChangeSet {
+                credit_key_evidence: vec![a_untyped_reserved_500.clone()],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                credit_key_evidence: vec![wrong_key_reserved_100],
+                ..Default::default()
+            },
+            (
+                Some((1, Some(500), Some(key_a_bytes.clone()), Some(0))),
+                None,
+                AddressState::Reserved { at: 500 },
+            ),
+        ),
+        (
+            "untyped_and_matching_typed_explicit_enrichment",
+            None,
+            CoreChangeSet {
+                credit_key_evidence: vec![a_untyped_reserved_500],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                credit_key_evidence: vec![a_avail],
+                ..Default::default()
+            },
+            (
+                Some((1, Some(500), Some(key_a_bytes), Some(0))),
+                None,
+                AddressState::Reserved { at: 500 },
+            ),
+        ),
     ];
-    for (label, first, second, expected) in divergence_cases {
+    for (label, seed, first, second, expected) in divergence_cases {
         for (order, batches) in [
-            ("valid_then_bad", [first.clone(), second.clone()]),
-            ("bad_then_valid", [second, first]),
+            ("valid_then_other", [first.clone(), second.clone()]),
+            ("other_then_valid", [second, first]),
         ] {
-            let separate = run(FlushMode::Immediate, &batches);
-            let buffered = run(FlushMode::Manual, &batches);
+            let separate = run(FlushMode::Immediate, seed, &batches);
+            let buffered = run(FlushMode::Manual, seed, &batches);
             assert_eq!(
                 buffered, separate,
                 "{label}/{order}: buffered merge must match separate stores"
             );
             assert_eq!(
                 buffered, expected,
-                "{label}/{order}: valid key A must keep its own lifecycle state"
+                "{label}/{order}: valid key A must keep its lifecycle state and key material"
             );
         }
     }
@@ -3716,15 +3801,15 @@ fn should_match_separate_stores_when_buffered_merge_sees_contradictory_evidence(
                 ..Default::default()
             },
         ];
-        let separate = run(FlushMode::Immediate, &batches);
-        let buffered = run(FlushMode::Manual, &batches);
+        let separate = run(FlushMode::Immediate, Some(&pool_seed), &batches);
+        let buffered = run(FlushMode::Manual, Some(&pool_seed), &batches);
         assert_eq!(
             buffered, separate,
             "addresses_marked_used/{label}: buffered merge must match separate stores"
         );
         assert_eq!(
             buffered,
-            (None, true, AddressState::Used),
+            (None, Some(true), AddressState::Used),
             "addresses_marked_used/{label}: authoritative Used flip must apply"
         );
     }

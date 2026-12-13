@@ -1748,10 +1748,12 @@ impl PlatformWalletPersistence for SqlitePersister {
 
         // Per-wallet keyless rehydration payload; the manager rebuilds each
         // wallet watch-only and derives signing keys later on demand.
+        let has_evidence_table = schema::core_pool::has_credit_key_evidence_table(&conn)
+            .map_err(PersistenceError::from)?;
         let wallet_ids = schema::wallets::list_ids(&conn).map_err(PersistenceError::from)?;
         let wallets_seen = wallet_ids.len();
         for wallet_id in wallet_ids {
-            match load_one_wallet(&mut conn, wallet_id, &ctx) {
+            match load_one_wallet(&mut conn, wallet_id, has_evidence_table, &ctx) {
                 Ok((wallet_state, (addrs, count))) => {
                     // Publish both halves only after the wallet's transaction succeeds.
                     if count > 0
@@ -1877,6 +1879,7 @@ fn populated_field_count(cs: &PendingWrites) -> usize {
 fn load_one_wallet(
     conn: &mut Connection,
     wallet_id: WalletId,
+    has_evidence_table: bool,
     ctx: &LoadCtx,
 ) -> Result<(ClientWalletStartState, schema::platform_addrs::LoadAllEntry), PersistenceError> {
     let tx = conn
@@ -1885,7 +1888,7 @@ fn load_one_wallet(
         .map_err(PersistenceError::from)?;
     let platform_state =
         schema::platform_addrs::load_entry(&tx, &wallet_id).map_err(PersistenceError::from)?;
-    let state = load_wallet_snapshot(&tx, wallet_id, ctx)?;
+    let state = load_wallet_snapshot(&tx, wallet_id, has_evidence_table, ctx)?;
     tx.commit()
         .map_err(WalletStorageError::from)
         .map_err(PersistenceError::from)?;
@@ -1895,6 +1898,7 @@ fn load_one_wallet(
 fn load_wallet_snapshot(
     conn: &Connection,
     wallet_id: WalletId,
+    has_evidence_table: bool,
     ctx: &LoadCtx,
 ) -> Result<platform_wallet::changeset::ClientWalletStartState, PersistenceError> {
     let (network_str, birth_height) = schema::wallets::fetch(conn, &wallet_id)
@@ -2049,7 +2053,14 @@ fn load_wallet_snapshot(
     let RestoredPools {
         stale_contacts: excluded,
         funding_issuance_floors,
-    } = schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
+    } = schema::core_pool::restore_pools(
+        conn,
+        &wallet_id,
+        &wallet,
+        &mut wallet_info,
+        has_evidence_table,
+        ctx,
+    )?;
     let used_core_addresses = merge_used(&excluded)?;
     // A stale row cannot identify the owner: the bounded funds-account search places
     // these coins, and one it does not reach is withheld instead of falling back.
