@@ -1,8 +1,8 @@
 //! Generation 1 of building a document type from its definition: the build of generation 0
 //! through generation 5 of the schema parser, which also reads `permissions`, the rules
 //! granting a document type's actions, and so admits a definition declaring them. The tables
-//! selecting it register schemas with generation 5 (a test over the tables pins the pairing);
-//! none does yet but the mock version exercising document permissions.
+//! selecting it register schemas with generation 5 (a test over the tables pins the pairing):
+//! protocol version 16.
 
 use super::v0::{held_to_writing_back, DefinitionSizeBilling};
 use crate::data_contract::config::DataContractConfig;

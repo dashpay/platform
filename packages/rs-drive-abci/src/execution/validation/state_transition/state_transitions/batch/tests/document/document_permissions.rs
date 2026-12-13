@@ -1,0 +1,2243 @@
+//! Document permissions enforced through the full ABCI pipeline (protocol version 16): a wiki
+//! whose `page` the author edits and deletes, editors (a shared role, read from the `editor`
+//! membership the contract owner keeps) fix the text of, and the contract owner deletes; a
+//! `notice` only the contract owner posts; a listed `item` an editor annotates and only its
+//! owner reprices; a `gift` its owner gives and an editor passes on to anyone but itself, by
+//! rules reading the actor, the stored owner and the recipient; a `badge`, unique by owner and
+//! name, its owner and the editors transfer and reprice and only editors buy; and a `plain`
+//! type without permissions, owner-only as before.
+//!
+//! A grantee's write is written in the owner's name; a write no rule could permit is refused
+//! before any read, one a role or a condition refuses is refused once the reads are made and
+//! paid for. The contract keeps a banlist: a banned identity acts on its own documents only.
+//!
+//! A `tag`'s `normalizedName` and `normalizedNickname` are generated from its `name` and its
+//! optional `nickname`, so a grant of the sources covers them.
+//! A `memo` is edited while the contract holds few of them, a total its replace rule reads; a
+//! `ticket` is reseated and repriced while few are issued, a total both its rules read.
+
+use super::*;
+
+mod document_permissions_tests {
+    use super::super::gas_sponsorship::gas_sponsorship_tests::IDENTITY_INSUFFICIENT_BALANCE;
+    use super::super::reference_test_setup::{
+        assert_successful, create_document, create_transition, process_and_commit,
+    };
+    use super::*;
+    use crate::execution::check_tx::CheckTxLevel;
+    use crate::execution::types::state_transition_execution_context::{
+        StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+    };
+    use crate::execution::validation::state_transition::batch::action_validation::document::document_permissions::judge_asset_action;
+    use crate::platform_types::platform::{PlatformRef, PlatformStateRef};
+    use dpp::data_contract::document_type::permissions::{
+        DocumentAction, DocumentTypePermissionsGetters,
+    };
+    use dpp::version::DefaultForPlatformVersion;
+    use crate::platform_types::platform_state::PlatformState;
+    use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
+    use dpp::consensus::basic::BasicError;
+    use dpp::consensus::codes::ErrorWithCode;
+    use dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
+    use dpp::data_contract::accessors::v0::DataContractV0Setters;
+    use dpp::data_contract::config::moderation::ContractModerationReason;
+    use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::document::{Document, DocumentV0Setters};
+    use dpp::identifier::Identifier;
+    use dpp::identity::signer::Signer;
+    use dpp::identity::IdentityPublicKey;
+    use dpp::identity::SecurityLevel;
+    use dpp::platform_value::string_encoding::Encoding;
+    use dpp::platform_value::to_value;
+    use dpp::prelude::DataContract;
+    use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+    use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+    use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionMutRef;
+    use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
+    use dpp::state_transition::StateTransition;
+    use dpp::tests::fixtures::document_permissions::{
+        base58, contract_json, find_by_identity, membership_type, versioned_role,
+    };
+    use serde_json::json;
+    use simple_signer::signer::SimpleSigner;
+    use std::sync::Arc;
+
+    /// One identity, its key and signer, and the identity contract nonce it last used.
+    struct Member {
+        id: Identifier,
+        signer: SimpleSigner,
+        key: IdentityPublicKey,
+        nonce: u64,
+    }
+
+    impl Member {
+        fn next_nonce(&mut self) -> u64 {
+            self.nonce += 1;
+            self.nonce
+        }
+    }
+
+    /// The wiki: `editors` hold an `editor` membership the contract owner keeps, and the
+    /// contract owner moderates a banlist.
+    fn wiki_contract() -> serde_json::Value {
+        contract_json(
+            json!({ "editors": versioned_role(find_by_identity("editor")) }),
+            json!({ "moderators": { "$type": "contractOwner" }, "banlist": true }),
+            json!({
+                "editor": membership_type(json!({}), json!({
+                    "ownerAdds": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
+                    "ownerRemoves": { "roles": "$contractOwner", "actions": ["delete"] }
+                })),
+                "roster": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "properties": {
+                        "members": { "type": "array", "maxItems": 4, "items": {
+                            "type": "array",
+                            "byteArray": true,
+                            "minItems": 32,
+                            "maxItems": 32,
+                            "contentMediaType": "application/x.dash.dpp.identifier"
+                        }, "position": 0 }
+                    },
+                    "required": ["members"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] }
+                    }
+                },
+                "pin": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "rosterId": {
+                            "type": "array",
+                            "byteArray": true,
+                            "minItems": 32,
+                            "maxItems": 32,
+                            "contentMediaType": "application/x.dash.dpp.identifier",
+                            "position": 0,
+                            "refersTo": {
+                                "type": "permanentDocument",
+                                "documentType": "roster",
+                                "where": { "members": { "contains": "$actorId" } }
+                            }
+                        },
+                        "label": { "type": "string", "maxLength": 63, "position": 1 }
+                    },
+                    "required": ["rosterId", "label"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "editorsRepin": { "roles": "@editors", "actions": ["replace"], "fields": ["rosterId"] }
+                    }
+                },
+                "pass": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "indices": [{
+                        "name": "byHolderAndHall",
+                        "properties": [{ "holderId": "asc" }, { "hall": "asc" }],
+                        "unique": true
+                    }],
+                    "properties": {
+                        "holderId": { "type": "identifier", "position": 0 },
+                        "hall": { "type": "string", "maxLength": 8, "position": 1 }
+                    },
+                    "required": ["holderId", "hall"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] }
+                    }
+                },
+                "booking": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "hall": {
+                            "type": "string",
+                            "maxLength": 8,
+                            "position": 0,
+                            "refersTo": {
+                                "type": "permanentDocument",
+                                "documentType": "pass",
+                                "findBy": { "holderId": "$actorId", "hall": "." }
+                            }
+                        },
+                        "note": { "type": "string", "maxLength": 63, "position": 1 }
+                    },
+                    "required": ["hall", "note"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneBooks": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "editorsAnnotate": { "roles": "@editors", "actions": ["replace"], "fields": ["note"] }
+                    }
+                },
+                "page": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "title": { "type": "string", "maxLength": 64, "position": 0 },
+                        "text": { "type": "string", "maxLength": 256, "position": 1 }
+                    },
+                    "required": ["title", "text"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "authorEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
+                        "editorsFixText": { "roles": "@editors", "actions": ["replace"], "fields": ["text"] },
+                        "authorDeletes": { "roles": "$owner", "actions": ["delete"] },
+                        "contractOwnerDeletes": { "roles": "$contractOwner", "actions": ["delete"] },
+                        "editorsRemove": { "roles": "@editors", "actions": ["delete"] }
+                    }
+                },
+                "notice": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "text": { "type": "string", "maxLength": 256, "position": 0 }
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "contractOwnerPosts": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+                    }
+                },
+                "item": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "tradeMode": 1,
+                    "properties": {
+                        "name": { "type": "string", "maxLength": 64, "position": 0 },
+                        "notes": { "type": "string", "maxLength": 64, "position": 1 }
+                    },
+                    "required": ["name", "notes"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneLists": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "ownerEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
+                        "ownerPrices": { "roles": "$owner", "actions": ["update_price"] },
+                        "editorsAnnotate": { "roles": "@editors", "actions": ["replace"], "fields": ["notes"] }
+                    }
+                },
+                "gift": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "transferable": 1,
+                    "properties": {
+                        "name": { "type": "string", "maxLength": 63, "position": 0 }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "previousOwnerGives": {
+                            "roles": "$authenticated",
+                            "actions": ["transfer"],
+                            "when": { "equal": ["$actorId", "$old.$ownerId"] }
+                        },
+                        "editorsPassItOn": {
+                            "roles": "@editors",
+                            "actions": ["transfer"],
+                            "when": { "notEqual": ["$ownerId", "$actorId"] }
+                        }
+                    }
+                },
+                "badge": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "transferable": 1,
+                    "tradeMode": 1,
+                    "indices": [
+                        { "name": "byOwnerAndName", "properties": [{ "$ownerId": "asc" }, { "name": "asc" }], "unique": true }
+                    ],
+                    "properties": {
+                        "name": { "type": "string", "maxLength": 63, "position": 0 }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "ownerTrades": { "roles": "$owner", "actions": ["transfer", "update_price"] },
+                        "editorsBroker": { "roles": "@editors", "actions": ["transfer", "update_price"] },
+                        "editorsBuy": { "roles": "@editors", "actions": ["purchase"] }
+                    }
+                },
+                "plain": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "text": { "type": "string", "maxLength": 64, "position": 0 }
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false
+                },
+                "tag": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "name": { "type": "string", "maxLength": 63, "position": 0 },
+                        "normalizedName": {
+                            "type": "string",
+                            "maxLength": 63,
+                            "generatedFrom": {
+                                "function": "sys.stringTransformations.lowercase",
+                                "params": ["name"]
+                            },
+                            "position": 1
+                        },
+                        "nickname": { "type": "string", "maxLength": 63, "position": 2 },
+                        "normalizedNickname": {
+                            "type": "string",
+                            "maxLength": 63,
+                            "generatedFrom": {
+                                "function": "sys.stringTransformations.lowercase",
+                                "params": ["nickname"]
+                            },
+                            "position": 3
+                        }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneNames": {
+                            "roles": "$authenticated",
+                            "actions": ["create", "replace"],
+                            "fields": ["name", "nickname"]
+                        }
+                    }
+                },
+                "memo": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "documentsCountable": true,
+                    "properties": {
+                        "text": { "type": "string", "maxLength": 64, "position": 0 }
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "anyoneEditsWhileFew": {
+                            "roles": "$authenticated",
+                            "actions": ["replace"],
+                            "fields": ["text"],
+                            "when": { "lessThan": [{ "countOf": ["memo"] }, 100] }
+                        }
+                    }
+                },
+                "ticket": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "documentsCountable": true,
+                    "tradeMode": 1,
+                    "properties": {
+                        "seat": { "type": "string", "maxLength": 16, "position": 0 }
+                    },
+                    "required": ["seat"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneIssues": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "anyoneReseatsWhileFew": {
+                            "roles": "$authenticated",
+                            "actions": ["replace"],
+                            "fields": ["seat"],
+                            "when": { "lessThan": [{ "countOf": ["ticket"] }, 100] }
+                        },
+                        "ownerPricesWhileFew": {
+                            "roles": "$owner",
+                            "actions": ["update_price"],
+                            "when": { "lessThan": [{ "countOf": ["ticket"] }, 100] }
+                        }
+                    }
+                }
+            }),
+        )
+    }
+
+    struct Setup {
+        platform: TempPlatform<MockCoreRPCLike>,
+        platform_state: Arc<PlatformState>,
+        contract: DataContract,
+        contract_owner: Member,
+        author: Member,
+        editor: Member,
+        stranger: Member,
+        rng: StdRng,
+    }
+
+    impl Setup {
+        /// A platform at the latest protocol version, the wiki registered by its owner, and the
+        /// editor enrolled.
+        async fn new() -> Self {
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+            let platform_state = platform.state.load_full();
+            let mut member = |seed| {
+                let (identity, signer, key) =
+                    setup_identity(&mut platform, seed, dash_to_credits!(1.0));
+                Member {
+                    id: identity.id(),
+                    signer,
+                    key,
+                    nonce: 1,
+                }
+            };
+            let contract_owner = member(9601);
+            let author = member(9602);
+            let editor = member(9603);
+            let stranger = member(9604);
+            let value = to_value(wiki_contract()).expect("the contract converts");
+            let mut contract = DataContract::from_value(value, true, platform_version)
+                .unwrap_or_else(|error| panic!("expected the wiki to register: {error}"));
+            contract.set_owner_id(contract_owner.id);
+            platform
+                .drive
+                .apply_contract(
+                    &contract,
+                    BlockInfo::default(),
+                    true,
+                    StorageFlags::optional_default_as_cow(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to apply the wiki");
+            let mut setup = Setup {
+                platform,
+                platform_state,
+                contract,
+                contract_owner,
+                author,
+                editor,
+                stranger,
+                rng: StdRng::seed_from_u64(9600),
+            };
+            let editor_id = setup.editor.id;
+            let (_, result) = setup
+                .create(
+                    Who::ContractOwner,
+                    "editor",
+                    &[("identityId", Value::Identifier(editor_id.to_buffer()))],
+                )
+                .await;
+            assert_successful(&result, "the contract owner enrols the editor");
+            setup
+        }
+
+        fn member(&mut self, who: Who) -> &mut Member {
+            match who {
+                Who::ContractOwner => &mut self.contract_owner,
+                Who::Author => &mut self.author,
+                Who::Editor => &mut self.editor,
+                Who::Stranger => &mut self.stranger,
+            }
+        }
+
+        async fn create(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            properties: &[(&str, Value)],
+        ) -> (Document, StateTransitionsProcessingResult) {
+            let member = match who {
+                Who::ContractOwner => &mut self.contract_owner,
+                Who::Author => &mut self.author,
+                Who::Editor => &mut self.editor,
+                Who::Stranger => &mut self.stranger,
+            };
+            let nonce = member.next_nonce();
+            create_document(
+                &self.platform,
+                &self.platform_state,
+                &self.contract,
+                type_name,
+                properties,
+                member.id,
+                &member.key,
+                nonce,
+                &member.signer,
+                &mut self.rng,
+                PlatformVersion::latest(),
+            )
+            .await
+        }
+
+        /// Signs `build`'s transition as `who`, naming it the signer, and processes it.
+        async fn act<'s, F, Fut>(
+            &'s mut self,
+            who: Who,
+            build: F,
+        ) -> StateTransitionsProcessingResult
+        where
+            F: FnOnce(
+                &'s DataContract,
+                &'s IdentityPublicKey,
+                u64,
+                &'s SimpleSigner,
+                StateTransitionCreationOptions,
+            ) -> Fut,
+            Fut: std::future::Future<Output = StateTransition>,
+        {
+            let member = match who {
+                Who::ContractOwner => &mut self.contract_owner,
+                Who::Author => &mut self.author,
+                Who::Editor => &mut self.editor,
+                Who::Stranger => &mut self.stranger,
+            };
+            let nonce = member.next_nonce();
+            let options = StateTransitionCreationOptions {
+                signer_identity_id: Some(member.id),
+                ..Default::default()
+            };
+            let transition =
+                build(&self.contract, &member.key, nonce, &member.signer, options).await;
+            process(&self.platform, &self.platform_state, &transition)
+        }
+
+        /// Signs `build`'s transition as `who`, naming it the signer, at its next nonce.
+        async fn sign<'s, F, Fut>(&'s mut self, who: Who, build: F) -> StateTransition
+        where
+            F: FnOnce(
+                &'s DataContract,
+                &'s IdentityPublicKey,
+                u64,
+                &'s SimpleSigner,
+                StateTransitionCreationOptions,
+            ) -> Fut,
+            Fut: std::future::Future<Output = StateTransition>,
+        {
+            let member = match who {
+                Who::ContractOwner => &mut self.contract_owner,
+                Who::Author => &mut self.author,
+                Who::Editor => &mut self.editor,
+                Who::Stranger => &mut self.stranger,
+            };
+            let nonce = member.next_nonce();
+            let options = StateTransitionCreationOptions {
+                signer_identity_id: Some(member.id),
+                ..Default::default()
+            };
+            build(&self.contract, &member.key, nonce, &member.signer, options).await
+        }
+
+        /// `who` replaces `document` with `changes` set, at its next revision.
+        async fn replace(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            changes: &[(&str, Value)],
+        ) -> StateTransitionsProcessingResult {
+            let transition = self
+                .replace_transition(who, type_name, document, changes)
+                .await;
+            process(&self.platform, &self.platform_state, &transition)
+        }
+
+        async fn replace_transition(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            changes: &[(&str, Value)],
+        ) -> StateTransition {
+            let mut replaced = document.clone();
+            for (property, value) in changes {
+                replaced.set(property, value.clone());
+            }
+            replaced.increment_revision().expect("revision increments");
+            let type_name = type_name.to_string();
+            self.sign(
+                who,
+                move |contract, key, nonce, signer, options| async move {
+                    BatchTransition::new_document_replacement_transition_from_document(
+                        replaced,
+                        contract
+                            .document_type_for_name(&type_name)
+                            .expect("the type"),
+                        key,
+                        nonce,
+                        0,
+                        None,
+                        signer,
+                        PlatformVersion::latest(),
+                        Some(options),
+                    )
+                    .await
+                    .expect("expected the replace transition")
+                },
+            )
+            .await
+        }
+
+        async fn delete(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+        ) -> StateTransitionsProcessingResult {
+            let document = document.clone();
+            let type_name = type_name.to_string();
+            self.act(
+                who,
+                move |contract, key, nonce, signer, options| async move {
+                    BatchTransition::new_document_deletion_transition_from_document(
+                        document,
+                        contract
+                            .document_type_for_name(&type_name)
+                            .expect("the type"),
+                        key,
+                        nonce,
+                        0,
+                        None,
+                        signer,
+                        PlatformVersion::latest(),
+                        Some(options),
+                    )
+                    .await
+                    .expect("expected the delete transition")
+                },
+            )
+            .await
+        }
+
+        async fn update_price(
+            &mut self,
+            who: Who,
+            document: &Document,
+            price: Credits,
+        ) -> StateTransitionsProcessingResult {
+            self.update_price_of(who, "item", document, price).await
+        }
+
+        async fn update_price_of(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            price: Credits,
+        ) -> StateTransitionsProcessingResult {
+            let transition = self
+                .update_price_transition(who, type_name, document, price)
+                .await;
+            process(&self.platform, &self.platform_state, &transition)
+        }
+
+        async fn update_price_transition(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            price: Credits,
+        ) -> StateTransition {
+            let mut priced = document.clone();
+            priced.increment_revision().expect("revision increments");
+            let type_name = type_name.to_string();
+            self.sign(
+                who,
+                move |contract, key, nonce, signer, options| async move {
+                    BatchTransition::new_document_update_price_transition_from_document(
+                        priced,
+                        contract
+                            .document_type_for_name(&type_name)
+                            .expect("the type"),
+                        price,
+                        key,
+                        nonce,
+                        0,
+                        None,
+                        signer,
+                        PlatformVersion::latest(),
+                        Some(options),
+                    )
+                    .await
+                    .expect("expected the price update transition")
+                },
+            )
+            .await
+        }
+
+        /// `who` hands the badge `document` to `recipient`, at its next revision.
+        async fn transfer(
+            &mut self,
+            who: Who,
+            document: &Document,
+            recipient: Who,
+        ) -> StateTransitionsProcessingResult {
+            self.transfer_of(who, "badge", document, recipient).await
+        }
+
+        /// `who` hands the `type_name` document `document` to `recipient`, at its next
+        /// revision.
+        async fn transfer_of(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            recipient: Who,
+        ) -> StateTransitionsProcessingResult {
+            let recipient_id = self.member(recipient).id;
+            let type_name = type_name.to_string();
+            let mut transferred = document.clone();
+            transferred.properties_mut().remove("$price");
+            transferred
+                .increment_revision()
+                .expect("revision increments");
+            self.act(
+                who,
+                move |contract, key, nonce, signer, options| async move {
+                    BatchTransition::new_document_transfer_transition_from_document(
+                        transferred,
+                        contract
+                            .document_type_for_name(&type_name)
+                            .expect("the type"),
+                        recipient_id,
+                        key,
+                        nonce,
+                        0,
+                        None,
+                        signer,
+                        PlatformVersion::latest(),
+                        Some(options),
+                    )
+                    .await
+                    .expect("expected the transfer transition")
+                },
+            )
+            .await
+        }
+
+        /// `who` buys the listed `document` of `type_name` at `price`.
+        async fn purchase(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            price: Credits,
+        ) -> StateTransitionsProcessingResult {
+            let buyer_id = self.member(who).id;
+            let mut bought = document.clone();
+            bought.increment_revision().expect("revision increments");
+            let type_name = type_name.to_string();
+            self.act(
+                who,
+                move |contract, key, nonce, signer, options| async move {
+                    BatchTransition::new_document_purchase_transition_from_document(
+                        bought,
+                        contract
+                            .document_type_for_name(&type_name)
+                            .expect("the type"),
+                        buyer_id,
+                        price,
+                        key,
+                        nonce,
+                        0,
+                        None,
+                        signer,
+                        PlatformVersion::latest(),
+                        Some(options),
+                    )
+                    .await
+                    .expect("expected the purchase transition")
+                },
+            )
+            .await
+        }
+
+        /// The error codes of check tx's first check of `transition`, and the fee it estimates,
+        /// the reservations included, less the gas it reports wanted: the bounds it reserves.
+        fn check_tx(&self, transition: &StateTransition) -> (Vec<u32>, Option<(Credits, Credits)>) {
+            let raw = transition
+                .serialize_to_bytes()
+                .expect("expected the transition to serialize");
+            let state = self.platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &self.platform.drive,
+                state: &state,
+                config: &self.platform.config,
+                core_rpc: &self.platform.core_rpc,
+            };
+            let result = self
+                .platform
+                .check_tx(
+                    &raw,
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    PlatformVersion::latest(),
+                )
+                .expect("expected to check the transaction");
+            let codes = result.errors.iter().map(|error| error.code()).collect();
+            let fees = result.data.and_then(|checked| {
+                checked.fee_result.map(|fee| {
+                    let required = fee.total_base_fee();
+                    (required, required - checked.gas_wanted)
+                })
+            });
+            (codes, fees)
+        }
+
+        /// Sets `who`'s balance to `credits`.
+        fn set_balance(&mut self, who: Who, credits: Credits) {
+            let platform_version = PlatformVersion::latest();
+            let id = self.member(who).id.to_buffer();
+            let balance = self
+                .platform
+                .drive
+                .fetch_identity_balance(id, None, platform_version)
+                .expect("expected to fetch the balance")
+                .expect("expected a balance");
+            if balance > credits {
+                self.platform
+                    .drive
+                    .remove_from_identity_balance(
+                        id,
+                        balance - credits,
+                        &BlockInfo::default(),
+                        true,
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to lower the balance");
+            } else if credits > balance {
+                self.platform
+                    .drive
+                    .add_to_identity_balance(
+                        id,
+                        credits - balance,
+                        &BlockInfo::default(),
+                        true,
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to raise the balance");
+            }
+        }
+
+        /// Puts `who` on the contract's banlist.
+        fn ban(&mut self, who: Who) {
+            let identity_id = self.member(who).id;
+            self.platform
+                .drive
+                .add_contract_ban(
+                    self.contract.id(),
+                    identity_id,
+                    &ContractModerationReason::from_text("spam"),
+                    self.contract_owner.id,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    PlatformVersion::latest(),
+                )
+                .expect("expected to ban");
+        }
+
+        /// The stored document `id` of `type_name`, if any.
+        fn stored(&self, type_name: &str, id: Identifier) -> Option<Document> {
+            let query = DriveDocumentQuery::new_primary_key_single_item_query(
+                &self.contract,
+                self.contract
+                    .document_type_for_name(type_name)
+                    .expect("the type"),
+                id,
+            );
+            self.platform
+                .drive
+                .query_documents(query, None, false, None, None)
+                .expect("expected to query the document")
+                .documents_owned()
+                .into_iter()
+                .next()
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Who {
+        ContractOwner,
+        Author,
+        Editor,
+        Stranger,
+    }
+
+    fn process(
+        platform: &TempPlatform<MockCoreRPCLike>,
+        platform_state: &PlatformState,
+        transition: &StateTransition,
+    ) -> StateTransitionsProcessingResult {
+        process_and_commit(
+            platform,
+            platform_state,
+            transition,
+            PlatformVersion::latest(),
+        )
+    }
+
+    /// The transition was refused, paid, by the type's permissions for `reason`.
+    fn assert_not_permitted(
+        result: &StateTransitionsProcessingResult,
+        reason: DocumentActionRefusal,
+        because: &str,
+    ) -> Credits {
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error:
+                    ConsensusError::StateError(StateError::DocumentActionNotPermittedError(error)),
+                actual_fees,
+                ..
+            }] => {
+                assert_eq!(error.reason(), reason, "{because}");
+                actual_fees.processing_fee
+            }
+            other => panic!("{because}: expected a paid refusal by the permissions, got {other:?}"),
+        }
+    }
+
+    async fn author_page(setup: &mut Setup) -> Document {
+        let (page, result) = setup
+            .create(
+                Who::Author,
+                "page",
+                &[("title", "Home".into()), ("text", "draft".into())],
+            )
+            .await;
+        assert_successful(&result, "anyone writes a page");
+        page
+    }
+
+    /// An editor fixes the text of the author's page: the replace is written in the author's
+    /// name, the author still owns the page.
+    #[tokio::test]
+    async fn should_let_an_editor_fix_the_text_of_anothers_page_in_the_owners_name() {
+        let mut setup = Setup::new().await;
+        let page = author_page(&mut setup).await;
+
+        let result = setup
+            .replace(Who::Editor, "page", &page, &[("text", "fixed".into())])
+            .await;
+        assert_successful(&result, "editorsFixText grants the editor a text fix");
+
+        let stored = setup.stored("page", page.id()).expect("the page stays");
+        assert_eq!(
+            stored.owner_id(),
+            setup.author.id,
+            "the author keeps the page"
+        );
+        assert_eq!(stored.get("text"), Some(&Value::from("fixed")));
+        assert_eq!(stored.revision(), Some(2));
+    }
+
+    /// A reference whose `contains` bound looks for `$actorId` reads the identity signing the
+    /// write, not the document's owner: the editor re-pins the author's pin to a roster naming
+    /// the editor and not the author, which holds, and back to the author's roster, which names
+    /// the author and not the editor, which does not.
+    #[tokio::test]
+    async fn should_read_the_signer_not_the_owner_in_a_contains_bound_naming_the_actor() {
+        let mut setup = Setup::new().await;
+        let roster_of = |member: Identifier| {
+            [(
+                "members",
+                Value::Array(vec![Value::Identifier(member.to_buffer())]),
+            )]
+        };
+        let author_id = setup.author.id;
+        let editor_id = setup.editor.id;
+        let (authors_roster, result) = setup
+            .create(Who::Author, "roster", &roster_of(author_id))
+            .await;
+        assert_successful(&result, "the author's roster");
+        let (editors_roster, result) = setup
+            .create(Who::Editor, "roster", &roster_of(editor_id))
+            .await;
+        assert_successful(&result, "the editor's roster");
+        let (pin, result) = setup
+            .create(
+                Who::Author,
+                "pin",
+                &[
+                    (
+                        "rosterId",
+                        Value::Identifier(authors_roster.id().to_buffer()),
+                    ),
+                    ("label", "home".into()),
+                ],
+            )
+            .await;
+        assert_successful(&result, "the author pins to a roster naming the author");
+
+        let result = setup
+            .replace(
+                Who::Editor,
+                "pin",
+                &pin,
+                &[(
+                    "rosterId",
+                    Value::Identifier(editors_roster.id().to_buffer()),
+                )],
+            )
+            .await;
+        assert_successful(&result, "the roster names the editor, who signs");
+        let repinned = setup.stored("pin", pin.id()).expect("the pin");
+        assert_eq!(repinned.owner_id(), author_id);
+        assert_eq!(
+            repinned.get("rosterId"),
+            Some(&Value::Identifier(editors_roster.id().to_buffer()))
+        );
+
+        let result = setup
+            .replace(
+                Who::Editor,
+                "pin",
+                &repinned,
+                &[(
+                    "rosterId",
+                    Value::Identifier(authors_roster.id().to_buffer()),
+                )],
+            )
+            .await;
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error:
+                    ConsensusError::StateError(StateError::ReferencedDocumentPropertyMismatchError(_)),
+                ..
+            }] => {}
+            other => {
+                panic!("the author's roster does not name the editor, who signs, got {other:?}")
+            }
+        }
+        assert_eq!(
+            setup
+                .stored("pin", pin.id())
+                .expect("the pin")
+                .get("rosterId"),
+            Some(&Value::Identifier(editors_roster.id().to_buffer()))
+        );
+    }
+
+    /// A lookup keyed by `$actorId` finds a document of the identity signing, and on a type with
+    /// permissions another identity may sign a replace changing nothing else the key reads: the
+    /// lookup is made again for that signer, who must hold the document it finds.
+    #[tokio::test]
+    async fn should_find_a_lookup_keyed_by_the_actor_again_for_the_signer_of_each_replace() {
+        let mut setup = Setup::new().await;
+        let pass_of = |holder: Identifier| {
+            [
+                ("holderId", Value::Identifier(holder.to_buffer())),
+                ("hall", "A".into()),
+            ]
+        };
+        let (author_id, editor_id) = (setup.author.id, setup.editor.id);
+        let (_, result) = setup.create(Who::Author, "pass", &pass_of(author_id)).await;
+        assert_successful(&result, "the author's pass");
+        let (booking, result) = setup
+            .create(
+                Who::Author,
+                "booking",
+                &[("hall", "A".into()), ("note", "first".into())],
+            )
+            .await;
+        assert_successful(&result, "the author books with the author's pass");
+
+        let result = setup
+            .replace(
+                Who::Editor,
+                "booking",
+                &booking,
+                &[("note", "second".into())],
+            )
+            .await;
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::StateError(StateError::ReferencedEntityNotFoundError(_)),
+                ..
+            }] => {}
+            other => panic!("the editor holds no pass for the hall, got {other:?}"),
+        }
+        assert_eq!(
+            setup
+                .stored("booking", booking.id())
+                .expect("the booking")
+                .get("note"),
+            Some(&Value::from("first"))
+        );
+
+        let (_, result) = setup.create(Who::Editor, "pass", &pass_of(editor_id)).await;
+        assert_successful(&result, "the editor's pass");
+        let result = setup
+            .replace(
+                Who::Editor,
+                "booking",
+                &booking,
+                &[("note", "second".into())],
+            )
+            .await;
+        assert_successful(&result, "the editor holds a pass for the hall");
+    }
+
+    /// An editor changing the title, which no rule granting it covers, is refused before any
+    /// read; a stranger fixing the text is refused once the role is read, and pays for it.
+    #[tokio::test]
+    async fn should_refuse_a_change_no_grant_covers_before_reads_and_a_non_member_after_them() {
+        let mut setup = Setup::new().await;
+        let page = author_page(&mut setup).await;
+
+        let retitled = setup
+            .replace(Who::Editor, "page", &page, &[("title", "Away".into())])
+            .await;
+        let unread_fee = assert_not_permitted(
+            &retitled,
+            DocumentActionRefusal::NotPermitted,
+            "only authorEdits covers a title change, and it names the author",
+        );
+
+        let strangers_fix = setup
+            .replace(
+                Who::Stranger,
+                "page",
+                &page,
+                &[("text", "vandalised".into())],
+            )
+            .await;
+        let read_fee = assert_not_permitted(
+            &strangers_fix,
+            DocumentActionRefusal::NotPermitted,
+            "the stranger holds no editor membership",
+        );
+        assert!(
+            read_fee > unread_fee,
+            "the refusal after the role lookup pays for it: {read_fee} > {unread_fee}"
+        );
+        assert_eq!(
+            setup
+                .stored("page", page.id())
+                .expect("the page stays")
+                .get("text"),
+            Some(&Value::from("draft"))
+        );
+    }
+
+    /// The author and the contract owner may delete a page; a stranger may not.
+    #[tokio::test]
+    async fn should_let_the_author_and_the_contract_owner_delete_a_page_and_no_one_else() {
+        let mut setup = Setup::new().await;
+        let page = author_page(&mut setup).await;
+        let other_page = author_page(&mut setup).await;
+
+        let result = setup.delete(Who::Stranger, "page", &page).await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "the stranger neither wrote the page nor owns the contract",
+        );
+        assert!(setup.stored("page", page.id()).is_some());
+
+        let result = setup.delete(Who::ContractOwner, "page", &page).await;
+        assert_successful(&result, "contractOwnerDeletes");
+        assert!(setup.stored("page", page.id()).is_none());
+
+        let result = setup.delete(Who::Author, "page", &other_page).await;
+        assert_successful(&result, "authorDeletes");
+        assert!(setup.stored("page", other_page.id()).is_none());
+    }
+
+    /// Only the contract owner posts a notice: anyone else's create is refused before any read.
+    #[tokio::test]
+    async fn should_refuse_a_create_no_rule_could_permit() {
+        let mut setup = Setup::new().await;
+        let (_, result) = setup
+            .create(Who::Stranger, "notice", &[("text", "hello".into())])
+            .await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "contractOwnerPosts names the contract owner alone",
+        );
+        let (_, result) = setup
+            .create(Who::ContractOwner, "notice", &[("text", "hello".into())])
+            .await;
+        assert_successful(&result, "contractOwnerPosts");
+    }
+
+    /// A `generatedFrom` property follows its params: an identity granted only a tag's sources
+    /// creates one and renames another's through the standard builders, which send the
+    /// `normalizedName` they generate, and the rename is written in the owner's name.
+    #[tokio::test]
+    async fn should_let_a_grant_of_the_source_field_write_the_property_generated_from_it() {
+        let mut setup = Setup::new().await;
+        let (tag, result) = setup
+            .create(Who::Author, "tag", &[("name", "Gold".into())])
+            .await;
+        assert_successful(
+            &result,
+            "anyoneNames covers the name normalizedName follows",
+        );
+        let stored = setup.stored("tag", tag.id()).expect("the tag is stored");
+        assert_eq!(stored.get("normalizedName"), Some(&Value::from("gold")));
+
+        let result = setup
+            .replace(Who::Stranger, "tag", &stored, &[("name", "Silver".into())])
+            .await;
+        assert_successful(&result, "a rename by an identity granted the name alone");
+        let renamed = setup.stored("tag", tag.id()).expect("the tag is stored");
+        assert_eq!(renamed.get("normalizedName"), Some(&Value::from("silver")));
+        assert_eq!(
+            renamed.owner_id(),
+            setup.author.id,
+            "the author still owns it"
+        );
+    }
+
+    /// An identity granted only a tag's sources clears another's optional `nickname`: the
+    /// standard builder leaves its `normalizedNickname` out too, and the removal of the generated
+    /// property needs no grant of its own, as its source's removal is granted.
+    #[tokio::test]
+    async fn should_let_a_grant_of_an_optional_source_clear_the_property_generated_from_it() {
+        let mut setup = Setup::new().await;
+        let (tag, result) = setup
+            .create(
+                Who::Author,
+                "tag",
+                &[("name", "Gold".into()), ("nickname", "Goldie".into())],
+            )
+            .await;
+        assert_successful(&result, "anyoneNames");
+        let mut cleared = setup.stored("tag", tag.id()).expect("the tag is stored");
+        assert_eq!(
+            cleared.get("normalizedNickname"),
+            Some(&Value::from("goldie"))
+        );
+        cleared.properties_mut().remove("nickname");
+        cleared.increment_revision().expect("revision increments");
+        let stranger = &mut setup.stranger;
+        let nonce = stranger.next_nonce();
+        let transition = BatchTransition::new_document_replacement_transition_from_document(
+            cleared,
+            setup
+                .contract
+                .document_type_for_name("tag")
+                .expect("the type"),
+            &stranger.key,
+            nonce,
+            0,
+            None,
+            &stranger.signer,
+            PlatformVersion::latest(),
+            Some(StateTransitionCreationOptions {
+                signer_identity_id: Some(stranger.id),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("expected the replace transition");
+        let result = process(&setup.platform, &setup.platform_state, &transition);
+        assert_successful(&result, "a grantee clears the nickname");
+        let stored = setup.stored("tag", tag.id()).expect("the tag is stored");
+        assert_eq!(stored.get("nickname"), None);
+        assert_eq!(stored.get("normalizedNickname"), None);
+        assert_eq!(stored.get("normalizedName"), Some(&Value::from("gold")));
+    }
+
+    /// `transition` with its document's `normalizedName` set to `value`, signed again with `key`.
+    async fn sending_normalized_name(
+        mut transition: StateTransition,
+        value: &str,
+        key: &IdentityPublicKey,
+        signer: &SimpleSigner,
+    ) -> StateTransition {
+        {
+            let StateTransition::Batch(batch) = &mut transition else {
+                panic!("expected a batch transition");
+            };
+            let Some(BatchedTransitionMutRef::Document(document_transition)) =
+                batch.first_transition_mut()
+            else {
+                panic!("expected a document transition");
+            };
+            document_transition
+                .data_mut()
+                .expect("the transition carries data")
+                .insert("normalizedName".to_string(), Value::from(value));
+        }
+        transition
+            .sign_external(key, signer, Some(|_, _| Ok(SecurityLevel::HIGH)))
+            .await
+            .expect("expected to sign the transition again");
+        transition
+    }
+
+    /// The transition was refused, paid, by the generated check.
+    fn assert_not_generated(result: &StateTransitionsProcessingResult, because: &str) {
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::BasicError(BasicError::DocumentPropertyNotGeneratedError(_)),
+                ..
+            }] => {}
+            other => panic!("{because}: expected the generated check to refuse it, got {other:?}"),
+        }
+    }
+
+    /// Leaving a generated property out of what a grant must cover does not let a writer choose
+    /// its value: a create, or a grantee's rename of another's tag, sending a `normalizedName`
+    /// its function does not generate is still refused, by the generated check, and the stored
+    /// tag keeps the value its name generates.
+    #[tokio::test]
+    async fn should_refuse_a_generated_property_its_function_does_not_generate() {
+        let mut setup = Setup::new().await;
+        let author = &mut setup.author;
+        let nonce = author.next_nonce();
+        let (_, transition) = create_transition(
+            &setup.contract,
+            "tag",
+            &[("name", "Gold".into())],
+            author.id,
+            &author.key,
+            nonce,
+            &author.signer,
+            &mut setup.rng,
+            PlatformVersion::latest(),
+        )
+        .await;
+        let transition =
+            sending_normalized_name(transition, "GOLD", &author.key, &author.signer).await;
+        let result = process(&setup.platform, &setup.platform_state, &transition);
+        assert_not_generated(&result, "the author's create");
+
+        let (tag, result) = setup
+            .create(Who::Author, "tag", &[("name", "Gold".into())])
+            .await;
+        assert_successful(&result, "anyoneNames");
+        let mut renamed = setup.stored("tag", tag.id()).expect("the tag is stored");
+        renamed.set("name", "Silver".into());
+        renamed.increment_revision().expect("revision increments");
+        let stranger = &mut setup.stranger;
+        let nonce = stranger.next_nonce();
+        let transition = BatchTransition::new_document_replacement_transition_from_document(
+            renamed,
+            setup
+                .contract
+                .document_type_for_name("tag")
+                .expect("the type"),
+            &stranger.key,
+            nonce,
+            0,
+            None,
+            &stranger.signer,
+            PlatformVersion::latest(),
+            Some(StateTransitionCreationOptions {
+                signer_identity_id: Some(stranger.id),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("expected the replace transition");
+        let transition =
+            sending_normalized_name(transition, "SILVER", &stranger.key, &stranger.signer).await;
+        let result = process(&setup.platform, &setup.platform_state, &transition);
+        assert_not_generated(&result, "a grantee's rename");
+        let stored = setup.stored("tag", tag.id()).expect("the tag is stored");
+        assert_eq!(stored.get("name"), Some(&Value::from("Gold")));
+        assert_eq!(stored.get("normalizedName"), Some(&Value::from("gold")));
+    }
+
+    /// An editor's annotation keeps the item listed, since the editor may not reprice it; the
+    /// owner's own edit ends the listing, as the owner may.
+    #[tokio::test]
+    async fn should_keep_a_listing_unless_the_replacing_identity_may_reprice_the_item() {
+        let mut setup = Setup::new().await;
+        let (item, result) = setup
+            .create(
+                Who::Author,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "new".into())],
+            )
+            .await;
+        assert_successful(&result, "anyoneLists");
+        let result = setup.update_price(Who::Author, &item, 500).await;
+        assert_successful(&result, "ownerPrices");
+        let listed = setup.stored("item", item.id()).expect("the item");
+
+        let result = setup
+            .replace(Who::Editor, "item", &listed, &[("notes", "checked".into())])
+            .await;
+        assert_successful(&result, "editorsAnnotate");
+        let annotated = setup.stored("item", item.id()).expect("the item");
+        assert_eq!(
+            annotated.get("$price"),
+            Some(&Value::U64(500)),
+            "the listing stays"
+        );
+        assert_eq!(annotated.owner_id(), setup.author.id);
+
+        let result = setup
+            .replace(
+                Who::Author,
+                "item",
+                &annotated,
+                &[("notes", "sold soon".into())],
+            )
+            .await;
+        assert_successful(&result, "ownerEdits");
+        let edited = setup.stored("item", item.id()).expect("the item");
+        assert_eq!(
+            edited.get("$price"),
+            None,
+            "the owner's replace ends the listing"
+        );
+    }
+
+    /// A type without permissions keeps owner-only writes, every replace written in its
+    /// owner's name: a replace reaches the conversion naming its stored owner.
+    #[tokio::test]
+    async fn should_keep_a_type_without_permissions_owner_only() {
+        let mut setup = Setup::new().await;
+        let (plain, result) = setup
+            .create(Who::Author, "plain", &[("text", "a".into())])
+            .await;
+        assert_successful(&result, "anyone creates a plain document");
+
+        let result = setup
+            .replace(Who::Author, "plain", &plain, &[("text", "b".into())])
+            .await;
+        assert_successful(&result, "the owner replaces it, written in its name");
+        assert_eq!(
+            setup
+                .stored("plain", plain.id())
+                .expect("the document")
+                .get("text"),
+            Some(&Value::from("b"))
+        );
+
+        // The builders refuse to sign as anyone but the owner on such a type, so the editor's
+        // batch claims the document as its own, as a client building it by hand may
+        let mut claimed = plain.clone();
+        claimed.set_owner_id(setup.editor.id);
+        let result = setup
+            .replace(Who::Editor, "plain", &claimed, &[("text", "c".into())])
+            .await;
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::StateError(StateError::DocumentOwnerIdMismatchError(_)),
+                ..
+            }] => {}
+            other => panic!("expected the owner check to refuse, got {other:?}"),
+        }
+    }
+
+    /// A banned editor's delete of another's page, which `editorsRemove` would grant, is
+    /// refused with the ban; a banned author still deletes its own page, as `authorDeletes`
+    /// grants.
+    #[tokio::test]
+    async fn should_hold_a_banned_identity_to_its_own_documents() {
+        let mut setup = Setup::new().await;
+        let page = author_page(&mut setup).await;
+        let own_page = {
+            let (own_page, result) = setup
+                .create(
+                    Who::Editor,
+                    "page",
+                    &[("title", "Mine".into()), ("text", "mine".into())],
+                )
+                .await;
+            assert_successful(&result, "the editor writes a page");
+            own_page
+        };
+        setup.ban(Who::Editor);
+
+        let result = setup.delete(Who::Editor, "page", &page).await;
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::StateError(StateError::ContractUserBannedError(_)),
+                ..
+            }] => {}
+            other => panic!("expected the ban to refuse the delete, got {other:?}"),
+        }
+        assert!(
+            setup.stored("page", page.id()).is_some(),
+            "the author's page stays"
+        );
+
+        let result = setup.delete(Who::Editor, "page", &own_page).await;
+        assert_successful(&result, "a banned identity still deletes its own page");
+        assert!(setup.stored("page", own_page.id()).is_none());
+    }
+
+    /// A barred identity's delete of another's document is refused by its bar, whether or not
+    /// some rule of the type could name it: only the contract owner removes an editor, and the
+    /// banned stranger is told of the ban, as on a page whose editors may delete. Check tx,
+    /// which does not judge the bar of a batch it does not validate against the state, still
+    /// keeps the delete out of the mempool, as it does for a stranger without a bar: no rule
+    /// could permit it whoever owns the enrolment.
+    #[tokio::test]
+    async fn should_refuse_a_barred_identitys_delete_with_the_bar_where_no_rule_names_it() {
+        let mut setup = Setup::new().await;
+        let author_id = setup.author.id;
+        let (enrolment, result) = setup
+            .create(
+                Who::ContractOwner,
+                "editor",
+                &[("identityId", Value::Identifier(author_id.to_buffer()))],
+            )
+            .await;
+        assert_successful(&result, "the contract owner enrols the author");
+        setup.ban(Who::Stranger);
+
+        let stranger = &mut setup.stranger;
+        let nonce = stranger.next_nonce();
+        let deletion = BatchTransition::new_document_deletion_transition_from_document(
+            enrolment.clone(),
+            setup
+                .contract
+                .document_type_for_name("editor")
+                .expect("the type"),
+            &stranger.key,
+            nonce,
+            0,
+            None,
+            &stranger.signer,
+            PlatformVersion::latest(),
+            Some(StateTransitionCreationOptions {
+                signer_identity_id: Some(stranger.id),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("expected the delete transition");
+        let raw = deletion
+            .serialize_to_bytes()
+            .expect("expected the transition to serialize");
+        let state = setup.platform.state.load();
+        let platform_ref = PlatformRef {
+            drive: &setup.platform.drive,
+            state: &state,
+            config: &setup.platform.config,
+            core_rpc: &setup.platform.core_rpc,
+        };
+        for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+            let checked = setup
+                .platform
+                .check_tx(&raw, level, &platform_ref, PlatformVersion::latest())
+                .expect("expected to check the transaction");
+            let codes: Vec<u32> = checked.errors.iter().map(|error| error.code()).collect();
+            assert_eq!(codes, vec![40156], "refused before any read at {level:?}");
+        }
+
+        let result = process(&setup.platform, &setup.platform_state, &deletion);
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::StateError(StateError::ContractUserBannedError(_)),
+                ..
+            }] => {}
+            other => panic!("expected the ban to refuse the delete, got {other:?}"),
+        }
+        assert!(
+            setup.stored("editor", enrolment.id()).is_some(),
+            "the enrolment stays"
+        );
+    }
+
+    async fn authors_badge(setup: &mut Setup) -> Document {
+        let (badge, result) = setup
+            .create(Who::Author, "badge", &[("name", "Gold".into())])
+            .await;
+        assert_successful(&result, "anyoneMints");
+        badge
+    }
+
+    /// An editor reprices the author's badge, written in the author's name, and then hands it
+    /// to the stranger; the stranger, who holds no editor membership, may not reprice a badge
+    /// it does not own, and is refused once the lookup is paid for.
+    #[tokio::test]
+    async fn should_let_an_editor_reprice_and_transfer_anothers_badge() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+
+        let result = setup
+            .update_price_of(Who::Editor, "badge", &badge, 700)
+            .await;
+        assert_successful(&result, "editorsBroker reprices");
+        let listed = setup.stored("badge", badge.id()).expect("the badge");
+        assert_eq!(listed.get("$price"), Some(&Value::U64(700)));
+        assert_eq!(
+            listed.owner_id(),
+            setup.author.id,
+            "a grantee's price update leaves the badge with its owner"
+        );
+
+        let result = setup
+            .update_price_of(Who::Stranger, "badge", &listed, 1)
+            .await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "the stranger neither owns the badge nor holds an editor membership",
+        );
+        assert_eq!(
+            setup
+                .stored("badge", badge.id())
+                .expect("the badge")
+                .get("$price"),
+            Some(&Value::U64(700)),
+            "the refused price update leaves the listing"
+        );
+
+        let result = setup.transfer(Who::Editor, &listed, Who::Stranger).await;
+        assert_successful(&result, "editorsBroker transfers");
+        let transferred = setup.stored("badge", badge.id()).expect("the badge");
+        assert_eq!(transferred.owner_id(), setup.stranger.id);
+        assert_eq!(
+            transferred.get("$price"),
+            None,
+            "a transfer ends the listing"
+        );
+
+        let result = setup
+            .update_price_of(Who::Stranger, "badge", &transferred, 5)
+            .await;
+        assert_successful(&result, "ownerTrades: the stranger now owns the badge");
+    }
+
+    /// The stranger may not hand the author's badge to itself: no rule names it.
+    #[tokio::test]
+    async fn should_refuse_a_transfer_by_an_identity_no_rule_names() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+
+        let result = setup.transfer(Who::Stranger, &badge, Who::Stranger).await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "the stranger neither owns the badge nor holds an editor membership",
+        );
+        assert_eq!(
+            setup
+                .stored("badge", badge.id())
+                .expect("the badge")
+                .owner_id(),
+            setup.author.id
+        );
+    }
+
+    /// Only editors buy a listed badge: the stranger's purchase at the asking price is refused
+    /// once the lookup is made, the editor's goes through. An item, whose rules grant no
+    /// purchase, is refused before any read.
+    #[tokio::test]
+    async fn should_let_only_the_buyers_the_rules_name_purchase() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+        let result = setup
+            .update_price_of(Who::Author, "badge", &badge, 500)
+            .await;
+        assert_successful(&result, "ownerTrades lists the badge");
+        let listed = setup.stored("badge", badge.id()).expect("the badge");
+
+        let result = setup.purchase(Who::Stranger, "badge", &listed, 500).await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "editorsBuy names the editors alone",
+        );
+        assert_eq!(
+            setup
+                .stored("badge", badge.id())
+                .expect("the badge")
+                .owner_id(),
+            setup.author.id
+        );
+
+        let result = setup.purchase(Who::Editor, "badge", &listed, 500).await;
+        assert_successful(&result, "editorsBuy");
+        let bought = setup.stored("badge", badge.id()).expect("the badge");
+        assert_eq!(bought.owner_id(), setup.editor.id);
+        assert_eq!(bought.get("$price"), None, "a purchase ends the listing");
+
+        let (item, result) = setup
+            .create(
+                Who::Author,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "new".into())],
+            )
+            .await;
+        assert_successful(&result, "anyoneLists");
+        let result = setup.update_price(Who::Author, &item, 300).await;
+        assert_successful(&result, "ownerPrices");
+        let listed_item = setup.stored("item", item.id()).expect("the item");
+        let result = setup.purchase(Who::Editor, "item", &listed_item, 300).await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "no rule of the item grants a purchase",
+        );
+        assert_eq!(
+            setup
+                .stored("item", item.id())
+                .expect("the item")
+                .owner_id(),
+            setup.author.id
+        );
+    }
+
+    /// Check tx validates no state of an unsponsored price update, so the role lookup the
+    /// block's decision makes is not in its estimate: check tx reserves an allowance for the
+    /// one leaf of `@editors`, which `editorsBroker` names. An editor holding the estimate but
+    /// not the allowance stays out of the mempool; one holding both is admitted, and the block,
+    /// which bills the lookup, charges no more than was reserved. A type without permissions
+    /// reserves nothing.
+    #[tokio::test]
+    async fn should_reserve_the_role_reads_of_a_decision_when_admitting_a_price_update() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+        let allowance = PlatformVersion::latest()
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+
+        let repricing = setup
+            .update_price_transition(Who::Editor, "badge", &badge, 700)
+            .await;
+        let (errors, fees) = setup.check_tx(&repricing);
+        assert_eq!(errors, Vec::<u32>::new());
+        let (required, bounds) = fees.expect("expected an estimated fee");
+        assert_eq!(bounds, allowance, "one allowance for the leaf of @editors");
+
+        setup.set_balance(Who::Editor, required - bounds);
+        assert_eq!(
+            setup.check_tx(&repricing).0,
+            vec![IDENTITY_INSUFFICIENT_BALANCE],
+            "the estimate alone does not admit the price update"
+        );
+        setup.set_balance(Who::Editor, required);
+        assert_eq!(setup.check_tx(&repricing).0, Vec::<u32>::new());
+
+        let result = process(&setup.platform, &setup.platform_state, &repricing);
+        let charged = match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] => {
+                fee_result.total_base_fee()
+            }
+            other => panic!("expected the editor's price update, got {other:?}"),
+        };
+        assert!(
+            charged <= required,
+            "the block charges {charged}, more than the {required} reserved"
+        );
+
+        let (plain, result) = setup
+            .create(Who::Author, "plain", &[("text", "a".into())])
+            .await;
+        assert_successful(&result, "anyone creates a plain document");
+        let mut replaced = plain.clone();
+        replaced.set("text", "b".into());
+        replaced.increment_revision().expect("revision increments");
+        let replacing = setup
+            .sign(
+                Who::Author,
+                move |contract, key, nonce, signer, options| async move {
+                    BatchTransition::new_document_replacement_transition_from_document(
+                        replaced,
+                        contract.document_type_for_name("plain").expect("the type"),
+                        key,
+                        nonce,
+                        0,
+                        None,
+                        signer,
+                        PlatformVersion::latest(),
+                        Some(options),
+                    )
+                    .await
+                    .expect("expected the replace transition")
+                },
+            )
+            .await;
+        let (errors, fees) = setup.check_tx(&replacing);
+        assert_eq!(errors, Vec::<u32>::new());
+        assert_eq!(fees.expect("expected an estimated fee").1, 0);
+    }
+
+    /// Check tx refuses, unpaid, a replace no rule could permit whoever reads what: only
+    /// `authorEdits` covers a title change, and the editor is not the author. It admits the
+    /// stranger's text fix, which only the lookup of an editor membership decides, and reserves
+    /// that lookup.
+    #[tokio::test]
+    async fn should_keep_out_of_the_mempool_only_what_no_rule_could_permit() {
+        let mut setup = Setup::new().await;
+        let page = author_page(&mut setup).await;
+        let allowance = PlatformVersion::latest()
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+
+        let retitling = setup
+            .replace_transition(Who::Editor, "page", &page, &[("title", "Away".into())])
+            .await;
+        let (errors, fees) = setup.check_tx(&retitling);
+        assert_eq!(errors, vec![40156], "refused before any read");
+        assert_eq!(fees, None, "a refusal in check tx is not paid");
+
+        let fixing = setup
+            .replace_transition(
+                Who::Stranger,
+                "page",
+                &page,
+                &[("text", "vandalised".into())],
+            )
+            .await;
+        let (errors, fees) = setup.check_tx(&fixing);
+        assert_eq!(errors, Vec::<u32>::new(), "only the lookup decides it");
+        assert_eq!(
+            fees.expect("expected an estimated fee").1,
+            allowance,
+            "the lookup of @editors' one leaf is reserved"
+        );
+    }
+
+    /// A replace whose rule reads a total is reserved one read of it for each pass of the
+    /// decision whose rules read it: the rules granting the replace read their totals after it
+    /// and those granting a price update before it. A memo's total is read by the replace's
+    /// pass alone, a ticket's by both.
+    #[tokio::test]
+    async fn should_reserve_a_total_once_for_each_pass_of_the_decision_that_reads_it() {
+        let mut setup = Setup::new().await;
+        let (memo, result) = setup
+            .create(Who::Author, "memo", &[("text", "hello".into())])
+            .await;
+        assert_successful(&result, "anyoneWrites");
+        let allowance = PlatformVersion::latest()
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+
+        let editing = setup
+            .replace_transition(Who::Stranger, "memo", &memo, &[("text", "hi".into())])
+            .await;
+        let (errors, fees) = setup.check_tx(&editing);
+        assert_eq!(errors, Vec::<u32>::new(), "only the total decides it");
+        assert_eq!(
+            fees.expect("expected an estimated fee").1,
+            allowance,
+            "one read of the total, by the replace's pass"
+        );
+        let result = process(&setup.platform, &setup.platform_state, &editing);
+        assert_successful(&result, "anyoneEditsWhileFew");
+
+        let (ticket, result) = setup
+            .create(Who::Author, "ticket", &[("seat", "A1".into())])
+            .await;
+        assert_successful(&result, "anyoneIssues");
+        let reseating = setup
+            .replace_transition(Who::Stranger, "ticket", &ticket, &[("seat", "B2".into())])
+            .await;
+        let (errors, fees) = setup.check_tx(&reseating);
+        assert_eq!(errors, Vec::<u32>::new(), "only the totals decide it");
+        assert_eq!(
+            fees.expect("expected an estimated fee").1,
+            2 * allowance,
+            "the same total, read by the replace's pass and by the listing's"
+        );
+    }
+
+    /// An editor's annotation of a listed item keeps its price, which state validation copies
+    /// from the stored item and check tx, not validating the state, does not see. The block
+    /// bills no more than check tx required: check tx estimates the replace as the add of the
+    /// whole document, while the block updates the stored one, which holds the price already.
+    #[tokio::test]
+    async fn should_bill_a_grantees_replace_keeping_the_price_no_more_than_check_tx_required() {
+        let mut setup = Setup::new().await;
+        let (item, result) = setup
+            .create(
+                Who::Author,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "new".into())],
+            )
+            .await;
+        assert_successful(&result, "anyoneLists");
+        let result = setup.update_price(Who::Author, &item, 500).await;
+        assert_successful(&result, "ownerPrices");
+        let listed = setup.stored("item", item.id()).expect("the item");
+
+        let annotating = setup
+            .replace_transition(Who::Editor, "item", &listed, &[("notes", "checked".into())])
+            .await;
+        let raw = annotating
+            .serialize_to_bytes()
+            .expect("expected the transition to serialize");
+        let state = setup.platform.state.load();
+        let platform_ref = PlatformRef {
+            drive: &setup.platform.drive,
+            state: &state,
+            config: &setup.platform.config,
+            core_rpc: &setup.platform.core_rpc,
+        };
+        let checked = setup
+            .platform
+            .check_tx(
+                &raw,
+                CheckTxLevel::FirstTimeCheck,
+                &platform_ref,
+                PlatformVersion::latest(),
+            )
+            .expect("expected to check the transaction");
+        assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+        let required = checked
+            .data
+            .and_then(|checked| checked.fee_result)
+            .expect("an estimated fee");
+
+        let result = process(&setup.platform, &setup.platform_state, &annotating);
+        let charged = match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] => {
+                fee_result.clone()
+            }
+            other => panic!("expected the editor's annotation, got {other:?}"),
+        };
+        assert_eq!(
+            setup
+                .stored("item", item.id())
+                .expect("the item")
+                .get("$price"),
+            Some(&Value::U64(500)),
+            "the listing stays"
+        );
+        assert!(
+            charged.storage_fee <= required.storage_fee,
+            "the kept price's bytes: {} > {}",
+            charged.storage_fee,
+            required.storage_fee
+        );
+        assert!(
+            charged.total_base_fee() <= required.total_base_fee(),
+            "{} > {}",
+            charged.total_base_fee(),
+            required.total_base_fee()
+        );
+    }
+
+    /// The editor, holding a badge named as the author's, reprices the author's: the badge stays
+    /// the author's, so the unique index over `$ownerId` and `name` is checked with the author,
+    /// and the editor's own badge does not collide with it.
+    #[tokio::test]
+    async fn should_check_a_grantees_price_update_against_the_owners_unique_entries() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+        let (_, result) = setup
+            .create(Who::Editor, "badge", &[("name", "Gold".into())])
+            .await;
+        assert_successful(&result, "the editor mints a Gold badge of its own");
+
+        let result = setup
+            .update_price_of(Who::Editor, "badge", &badge, 700)
+            .await;
+        assert_successful(&result, "editorsBroker reprices the author's Gold badge");
+        assert_eq!(
+            setup
+                .stored("badge", badge.id())
+                .expect("the badge")
+                .get("$price"),
+            Some(&Value::U64(700))
+        );
+    }
+
+    /// The decision on a price update bills its reads to the transition judged: the owner,
+    /// whom `ownerTrades` permits before any read, adds no operation, while the editor, whom
+    /// only the lookup of its membership permits, and the stranger, whom that lookup refuses,
+    /// each pay for the lookup.
+    #[tokio::test]
+    async fn should_bill_the_role_lookup_of_a_price_update_decision() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+        let stored = setup.stored("badge", badge.id()).expect("the badge");
+        let mut priced = stored.clone();
+        priced.set("$price", Value::U64(700));
+        priced.increment_revision().expect("revision increments");
+        let platform_version = PlatformVersion::latest();
+        let document_type = setup
+            .contract
+            .document_type_for_name("badge")
+            .expect("the type");
+        let permissions = document_type
+            .permissions()
+            .expect("the badge's permissions");
+        let state = setup.platform.state.load();
+        let platform_ref = PlatformStateRef {
+            drive: &setup.platform.drive,
+            state: &state,
+            config: &setup.platform.config,
+        };
+        let decide = |actor_id: Identifier| {
+            let mut execution_context =
+                StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                    .expect("a context");
+            let decision = judge_asset_action(
+                permissions,
+                &setup.contract,
+                document_type,
+                DocumentAction::UpdatePrice,
+                actor_id,
+                &stored,
+                &priced,
+                &platform_ref,
+                &BlockInfo::default(),
+                &mut execution_context,
+                None,
+                platform_version,
+            )
+            .expect("the decision is made");
+            (
+                decision.is_valid(),
+                execution_context.operations_slice().len(),
+            )
+        };
+        assert_eq!(
+            decide(setup.author.id),
+            (true, 0),
+            "ownerTrades reads nothing"
+        );
+        let (permitted, billed) = decide(setup.editor.id);
+        assert!(
+            permitted && billed > 0,
+            "editorsBroker after a billed lookup"
+        );
+        let (permitted, billed) = decide(setup.stranger.id);
+        assert!(!permitted && billed > 0, "refused after a billed lookup");
+    }
+
+    /// A transfer's rules read the actor, the stored owner through `$old.$ownerId` and the
+    /// recipient through `$ownerId`, three identities apart: the gift's owner gives it, an
+    /// editor passes another's gift on to anyone but itself, and a stranger may do neither.
+    #[tokio::test]
+    async fn should_judge_a_transfer_by_the_actor_the_stored_owner_and_the_recipient() {
+        let mut setup = Setup::new().await;
+        let (gift, result) = setup
+            .create(Who::Author, "gift", &[("name", "vase".into())])
+            .await;
+        assert_successful(&result, "anyoneMints");
+        let (other, result) = setup
+            .create(Who::Author, "gift", &[("name", "lamp".into())])
+            .await;
+        assert_successful(&result, "anyoneMints");
+
+        let result = setup
+            .transfer_of(Who::Stranger, "gift", &gift, Who::Editor)
+            .await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "the stranger is not the gift's owner, nor an editor, whatever the recipient",
+        );
+        let result = setup
+            .transfer_of(Who::Editor, "gift", &gift, Who::Editor)
+            .await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "an editor may not pass a gift on to itself",
+        );
+        let result = setup
+            .transfer_of(Who::Editor, "gift", &gift, Who::Stranger)
+            .await;
+        assert_successful(&result, "editorsPassItOn");
+        assert_eq!(
+            setup
+                .stored("gift", gift.id())
+                .expect("the gift")
+                .owner_id(),
+            setup.stranger.id
+        );
+
+        let result = setup
+            .transfer_of(Who::Author, "gift", &other, Who::Editor)
+            .await;
+        assert_successful(&result, "previousOwnerGives");
+        assert_eq!(
+            setup
+                .stored("gift", other.id())
+                .expect("the gift")
+                .owner_id(),
+            setup.editor.id
+        );
+    }
+
+    /// Check tx reserves the fetch of another contract a role's leaf reads, without reading it:
+    /// the fetch of a stored contract of the most it can take, as Drive estimates it at the epoch
+    /// of the block check tx estimates in, beside one allowance for the leaf. A member's event
+    /// on a club whose `@registered` role finds the member's registration in a registry contract
+    /// is reserved exactly that, which holds at least the registry's own fetch, and the block
+    /// charges no more than check tx required.
+    #[tokio::test]
+    async fn should_reserve_the_fetch_of_the_contract_a_role_reads_when_admitting_a_write() {
+        let platform_version = PlatformVersion::latest();
+        let mut platform = TestPlatformBuilder::new()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let platform_state = platform.state.load_full();
+        let (registrar, registrar_signer, registrar_key) =
+            setup_identity(&mut platform, 9701, dash_to_credits!(1.0));
+        let (club_owner, _, _) = setup_identity(&mut platform, 9702, dash_to_credits!(1.0));
+        let (member, member_signer, member_key) =
+            setup_identity(&mut platform, 9703, dash_to_credits!(1.0));
+        let mut rng = StdRng::seed_from_u64(9700);
+
+        let mut registry = contract_json(
+            json!({}),
+            serde_json::Value::Null,
+            json!({
+                "registration": membership_type(json!({}), json!({
+                    "registrarAdds": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+                }))
+            }),
+        );
+        registry["id"] = json!(base58(21));
+        let mut registry = DataContract::from_value(
+            to_value(registry).expect("the registry converts"),
+            true,
+            platform_version,
+        )
+        .expect("expected the registry to register");
+        registry.set_owner_id(registrar.id());
+        let mut club = contract_json(
+            json!({ "registered": versioned_role(json!({
+                "contractId": registry.id().to_string(Encoding::Base58),
+                "documentType": "registration",
+                "findBy": { "identityId": "$actorId" }
+            })) }),
+            serde_json::Value::Null,
+            json!({
+                "event": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "title": { "type": "string", "maxLength": 63, "position": 0 }
+                    },
+                    "required": ["title"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "registeredPost": { "roles": "@registered", "actions": ["create"], "fields": ["*"] }
+                    }
+                }
+            }),
+        );
+        club["id"] = json!(base58(22));
+        let mut club = DataContract::from_value(
+            to_value(club).expect("the club converts"),
+            true,
+            platform_version,
+        )
+        .expect("expected the club to register");
+        club.set_owner_id(club_owner.id());
+        for contract in [&registry, &club] {
+            platform
+                .drive
+                .apply_contract(
+                    contract,
+                    BlockInfo::default(),
+                    true,
+                    StorageFlags::optional_default_as_cow(),
+                    None,
+                    platform_version,
+                )
+                .expect("expected to apply the contract");
+        }
+        let (_, result) = create_document(
+            &platform,
+            &platform_state,
+            &registry,
+            "registration",
+            &[("identityId", Value::Identifier(member.id().to_buffer()))],
+            registrar.id(),
+            &registrar_key,
+            2,
+            &registrar_signer,
+            &mut rng,
+            platform_version,
+        )
+        .await;
+        assert_successful(&result, "the registrar registers the member");
+
+        let (_, event) = create_transition(
+            &club,
+            "event",
+            &[("title", "launch".into())],
+            member.id(),
+            &member_key,
+            2,
+            &member_signer,
+            &mut rng,
+            platform_version,
+        )
+        .await;
+        let state = platform.state.load();
+        let platform_ref = PlatformRef {
+            drive: &platform.drive,
+            state: &state,
+            config: &platform.config,
+            core_rpc: &platform.core_rpc,
+        };
+        let checked = platform
+            .check_tx(
+                &event.serialize_to_bytes().expect("serialized"),
+                CheckTxLevel::FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("expected to check the transaction");
+        assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+        let checked = checked.data.expect("a check tx result");
+        let required = checked
+            .fee_result
+            .expect("an estimated fee")
+            .total_base_fee();
+        let bounds = required - checked.gas_wanted;
+
+        let allowance = platform_version
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+        let estimated_fetch = platform
+            .drive
+            .estimated_contract_fetch_cost(&state.last_block_info().epoch, platform_version)
+            .expect("the fetch of a largest contract is estimated")
+            .processing_fee;
+        assert_eq!(
+            bounds,
+            allowance + estimated_fetch,
+            "one allowance for the leaf and the estimated fetch of one other contract"
+        );
+        let (registry_fetch, _) = platform
+            .drive
+            .get_contract_with_fetch_info_and_fee(
+                registry.id().to_buffer(),
+                Some(&state.last_block_info().epoch),
+                false,
+                None,
+                platform_version,
+            )
+            .expect("the registry's fetch is priced");
+        let registry_fetch = registry_fetch.expect("a fee").processing_fee;
+        assert!(
+            registry_fetch <= estimated_fetch,
+            "{registry_fetch} > {estimated_fetch}"
+        );
+
+        let result = process(&platform, &platform_state, &event);
+        assert_successful(&result, "registeredPost");
+        let charged = match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. }] => {
+                fee_result.total_base_fee()
+            }
+            other => panic!("expected the member's event, got {other:?}"),
+        };
+        assert!(charged <= required, "{charged} > {required}");
+    }
+}
