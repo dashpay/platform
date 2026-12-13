@@ -30,14 +30,16 @@ mod document_permissions_tests {
     use crate::execution::types::state_transition_execution_context::{
         StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
     };
-    use crate::execution::validation::state_transition::batch::action_validation::document::document_permissions::judge_asset_action;
+    use crate::execution::validation::state_transition::batch::action_validation::document::document_permissions::{
+        judge_asset_action, ActedOnVersions, DocumentPermissionResolver,
+    };
     use crate::execution::types::execution_operation::ValidationOperation;
     use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::{
         role_leaf_holds, RoleLeafReads,
     };
     use crate::platform_types::platform::{PlatformRef, PlatformStateRef};
     use dpp::data_contract::document_type::permissions::{
-        DocumentAction, DocumentTypePermissionsGetters, RoleTarget,
+        DocumentAction, DocumentTypePermissionsGetters, RoleTarget, SubjectResolver,
     };
     use drive::query::document_history_drive_query::{
         DocumentHistoryDriveQuery, DocumentHistoryFilter,
@@ -2861,6 +2863,453 @@ mod document_permissions_tests {
         assert_successful(
             &result,
             "the expired pass is still in state, which is all the note's reference asks",
+        );
+    }
+
+    /// The bar the contract's moderation set on the identity a result was refused for.
+    fn assert_banned(result: &StateTransitionsProcessingResult, because: &str) {
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::StateError(StateError::ContractUserBannedError(_)),
+                ..
+            }] => {}
+            other => panic!("{because}: expected the ban to refuse it, got {other:?}"),
+        }
+    }
+
+    /// The wiki with a `post` its author can not delete, only retract by setting `deleted`,
+    /// which an editor may also do to anyone's post.
+    fn wiki_with_retractable_posts() -> serde_json::Value {
+        let mut contract = wiki_contract();
+        contract["documentSchemas"]["post"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": false,
+            "properties": {
+                "text": { "type": "string", "maxLength": 64, "position": 0 },
+                "deleted": { "type": "boolean", "position": 1 }
+            },
+            "additionalProperties": false,
+            "retractedWhen": { "present": "deleted" },
+            "permissions": {
+                "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "authorEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
+                "editorsRetract": { "roles": "@editors", "actions": ["replace"], "fields": ["deleted"] }
+            }
+        });
+        contract
+    }
+
+    /// A bar lets a retraction through only on the barred identity's own document: an editor
+    /// retracts the author's post, and once banned is refused with the ban retracting another;
+    /// the banned author may still retract its own post, but not otherwise edit it.
+    #[tokio::test]
+    async fn should_let_a_barred_identity_retract_only_its_own_document() {
+        let mut setup = Setup::with_contract(wiki_with_retractable_posts()).await;
+        let (first, result) = setup
+            .create(Who::Author, "post", &[("text", "first".into())])
+            .await;
+        assert_successful(&result, "the author writes a post");
+        let (second, result) = setup
+            .create(Who::Author, "post", &[("text", "second".into())])
+            .await;
+        assert_successful(&result, "the author writes another post");
+
+        let result = setup
+            .replace(Who::Editor, "post", &first, &[("deleted", true.into())])
+            .await;
+        assert_successful(&result, "editorsRetract grants the editor a retraction");
+
+        setup.ban(Who::Editor);
+        let result = setup
+            .replace(Who::Editor, "post", &second, &[("deleted", true.into())])
+            .await;
+        assert_banned(
+            &result,
+            "a banned editor retracts no post it does not own, whatever its rules grant",
+        );
+
+        setup.ban(Who::Author);
+        let result = setup
+            .replace(Who::Author, "post", &second, &[("text", "edited".into())])
+            .await;
+        assert_banned(&result, "a banned author's replace that retracts nothing");
+        let result = setup
+            .replace(Who::Author, "post", &second, &[("deleted", true.into())])
+            .await;
+        assert_successful(&result, "a banned author still retracts its own post");
+        assert_eq!(
+            setup
+                .stored("post", second.id())
+                .expect("the post stays")
+                .get("deleted"),
+            Some(&Value::Bool(true))
+        );
+    }
+
+    /// The wiki with a `thread` its author closes whenever it likes, and the contract owner
+    /// only while no `reply` points at it: its delete rule reads `$actorId` and a total.
+    fn wiki_with_threads() -> serde_json::Value {
+        let mut contract = wiki_contract();
+        let schemas = &mut contract["documentSchemas"];
+        schemas["thread"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "properties": {
+                "title": { "type": "string", "maxLength": 64, "position": 0 }
+            },
+            "required": ["title"],
+            "additionalProperties": false,
+            "deleteConstraints": {
+                "quietUnlessTheAuthor": { "anyOf": [
+                    { "equal": ["$actorId", "$ownerId"] },
+                    { "equal": [{ "countOf": ["reply", { "threadId": "$id" }] }, 0] }
+                ] }
+            },
+            "permissions": {
+                "anyoneOpens": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "authorCloses": { "roles": "$owner", "actions": ["delete"] },
+                "contractOwnerCloses": { "roles": "$contractOwner", "actions": ["delete"] }
+            }
+        });
+        schemas["reply"] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": {
+                "threadId": {
+                    "type": "identifier",
+                    "position": 0,
+                    "refersTo": { "type": "deletableDocument", "documentType": "thread" }
+                }
+            },
+            "required": ["threadId"],
+            "indices": [
+                { "name": "byThread", "properties": [{ "threadId": "asc" }], "countable": "countable" }
+            ],
+            "additionalProperties": false
+        });
+        contract
+    }
+
+    /// The delete was refused, paid, by the delete rule `rule`.
+    fn assert_delete_constraint_broken(
+        result: &StateTransitionsProcessingResult,
+        rule: &str,
+        because: &str,
+    ) {
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error:
+                    ConsensusError::StateError(StateError::DocumentDeleteConstraintViolatedError(error)),
+                ..
+            }] => assert_eq!(error.constraint(), rule, "{because}"),
+            other => panic!("{because}: expected a paid 40147 refusal, got {other:?}"),
+        }
+    }
+
+    /// A type's delete rules bind every delete its permissions allow, not only the owner's, and
+    /// read `$actorId` as the identity deleting: the contract owner may close the author's
+    /// thread only once its reply is gone, while the author closes its own with a reply.
+    #[tokio::test]
+    async fn should_hold_a_deleter_other_than_the_owner_to_the_delete_rules() {
+        let mut setup = Setup::with_contract(wiki_with_threads()).await;
+        let (thread, result) = setup
+            .create(Who::Author, "thread", &[("title", "Hello".into())])
+            .await;
+        assert_successful(&result, "the author opens a thread");
+        let (other_thread, result) = setup
+            .create(Who::Author, "thread", &[("title", "Again".into())])
+            .await;
+        assert_successful(&result, "the author opens another thread");
+        let mut replies = Vec::new();
+        for replied in [&thread, &other_thread] {
+            let (reply, result) = setup
+                .create(
+                    Who::Stranger,
+                    "reply",
+                    &[("threadId", Value::Identifier(replied.id().to_buffer()))],
+                )
+                .await;
+            assert_successful(&result, "the stranger replies");
+            replies.push(reply);
+        }
+
+        let result = setup.delete(Who::ContractOwner, "thread", &thread).await;
+        assert_delete_constraint_broken(
+            &result,
+            "quietUnlessTheAuthor",
+            "the contract owner is not the author, and the thread has a reply",
+        );
+        assert!(setup.stored("thread", thread.id()).is_some());
+
+        let result = setup.delete(Who::Stranger, "reply", &replies[0]).await;
+        assert_successful(&result, "the stranger deletes its reply");
+        let result = setup.delete(Who::ContractOwner, "thread", &thread).await;
+        assert_successful(&result, "the thread has no reply left");
+        assert!(setup.stored("thread", thread.id()).is_none());
+
+        let result = setup.delete(Who::Author, "thread", &other_thread).await;
+        assert_successful(&result, "the author closes its own thread, reply or not");
+    }
+
+    /// The shared roles of the resolver test: a `member` and an `admin` membership the contract
+    /// owner keeps, `staff`, either of them, and `board`, an admin who is also a member.
+    fn staffed_contract() -> serde_json::Value {
+        let issued = json!({
+            "ownerIssues": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+        });
+        contract_json(
+            json!({
+                "staff": versioned_role(json!({
+                    "anyOf": [find_by_identity("member"), find_by_identity("admin")]
+                })),
+                "board": versioned_role(json!({
+                    "allOf": [find_by_identity("admin"), find_by_identity("member")]
+                }))
+            }),
+            serde_json::Value::Null,
+            json!({
+                "member": membership_type(json!({}), issued.clone()),
+                "admin": membership_type(json!({}), issued),
+                "note": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "text": { "type": "string", "maxLength": 64, "position": 0 }
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "staffEdits": { "roles": "@staff", "actions": ["replace"], "fields": ["text"] },
+                        "boardDeletes": { "roles": "@board", "actions": ["delete"] }
+                    }
+                }
+            }),
+        )
+    }
+
+    /// A role expression is walked in declared order and stops as soon as it is decided, each
+    /// leaf billed as it is reached and once per decision: `staff` (`anyOf[member, admin]`)
+    /// holds a member after one lookup and an admin after two; `board`
+    /// (`allOf[admin, member]`) refuses a member after its first lookup and holds a director, who
+    /// is both, after two; and judged after `staff` in the same decision, it reads nothing again.
+    #[tokio::test]
+    async fn should_walk_a_role_expression_in_order_and_read_each_leaf_once() {
+        let platform_version = PlatformVersion::latest();
+        let mut platform = TestPlatformBuilder::new()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let platform_state = platform.state.load_full();
+        let (keeper, keeper_signer, keeper_key) =
+            setup_identity(&mut platform, 9901, dash_to_credits!(1.0));
+        let (member, _, _) = setup_identity(&mut platform, 9902, dash_to_credits!(1.0));
+        let (admin, _, _) = setup_identity(&mut platform, 9903, dash_to_credits!(1.0));
+        let (director, _, _) = setup_identity(&mut platform, 9904, dash_to_credits!(1.0));
+        let mut rng = StdRng::seed_from_u64(9900);
+
+        let mut contract = DataContract::from_value(
+            to_value(staffed_contract()).expect("the contract converts"),
+            true,
+            platform_version,
+        )
+        .expect("expected the contract to register");
+        contract.set_owner_id(keeper.id());
+        platform
+            .drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                platform_version,
+            )
+            .expect("expected to apply the contract");
+        // The director holds both memberships
+        for (nonce, (membership, holder)) in [
+            ("member", member.id()),
+            ("admin", admin.id()),
+            ("member", director.id()),
+            ("admin", director.id()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (_, result) = create_document(
+                &platform,
+                &platform_state,
+                &contract,
+                membership,
+                &[("identityId", Value::Identifier(holder.to_buffer()))],
+                keeper.id(),
+                &keeper_key,
+                nonce as u64 + 2,
+                &keeper_signer,
+                &mut rng,
+                platform_version,
+            )
+            .await;
+            assert_successful(&result, "the contract owner issues the membership");
+        }
+
+        let note = contract
+            .document_type_for_name("note")
+            .expect("the note type");
+        let role = |name: &str| -> RoleTarget {
+            note.permissions()
+                .and_then(|permissions| permissions.roles.get(name))
+                .cloned()
+                .unwrap_or_else(|| panic!("expected the {name} role"))
+        };
+        let (staff, board) = (role("staff"), role("board"));
+        let RoleTarget::AnyOf(staff_operands) = &staff else {
+            panic!("expected staff to be an anyOf");
+        };
+        let [RoleTarget::Lookup(member_leaf), RoleTarget::Lookup(admin_leaf)] =
+            staff_operands.operands()
+        else {
+            panic!("expected staff's two lookups");
+        };
+        let acted_on = BTreeMap::from([("text".to_string(), Value::from("hello"))]);
+        let system = DocumentSystemValues::default();
+        let state = platform.state.load();
+        let platform_ref = PlatformStateRef {
+            drive: &platform.drive,
+            state: &state,
+            config: &platform.config,
+        };
+        let block_info = BlockInfo::default();
+        let new_context = || {
+            StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                .expect("expected an execution context")
+        };
+        // What resolving one leaf alone for `actor` bills
+        let leaf_alone = |leaf, actor: Identifier| {
+            let mut execution_context = new_context();
+            role_leaf_holds(
+                &contract,
+                note,
+                &acted_on,
+                keeper.id(),
+                actor,
+                &system,
+                leaf,
+                actor.to_buffer(),
+                "staff",
+                &mut RoleLeafReads::default(),
+                &platform_ref,
+                &block_info,
+                None,
+                &mut execution_context,
+                platform_version,
+            )
+            .expect("expected the leaf to resolve");
+            let billed = execution_context.operations_slice().to_vec();
+            // Each lookup is billed, found or not: the comparisons below would hold vacuously
+            // if no lookup were
+            let paid = billed
+                .iter()
+                .filter(|operation| {
+                    let mut fee = FeeResult::default();
+                    ValidationOperation::add_many_to_fee_result(
+                        std::slice::from_ref(*operation),
+                        &mut fee,
+                        platform_version,
+                    )
+                    .expect("expected a processing cost");
+                    fee.processing_fee > 0
+                })
+                .count();
+            assert_eq!(paid, 1, "one paid lookup for the leaf, held or not");
+            billed
+        };
+        // Whether `actor` holds each of `roles` in turn, all in one decision, and what the
+        // decision bills
+        let decide = |roles: &[(&str, &RoleTarget)], actor: Identifier| {
+            let mut execution_context = new_context();
+            let mut resolver = DocumentPermissionResolver::new(
+                &platform_ref,
+                &block_info,
+                &contract,
+                note,
+                &system,
+                ActedOnVersions {
+                    written: None,
+                    stored: None,
+                },
+                &mut execution_context,
+                None,
+                platform_version,
+            );
+            let held: Vec<bool> = roles
+                .iter()
+                .map(|(name, role)| {
+                    resolver
+                        .holds_role(name, role, &acted_on, actor, keeper.id())
+                        .expect("expected the role to resolve")
+                })
+                .collect();
+            drop(resolver);
+            (held, execution_context.operations_slice().to_vec())
+        };
+
+        let (held, billed) = decide(&[("staff", &staff)], member.id());
+        assert_eq!(held, vec![true], "a member is staff");
+        assert_eq!(
+            billed,
+            leaf_alone(member_leaf, member.id()),
+            "the member leaf decides the anyOf: the admin leaf is not read"
+        );
+
+        let (held, admin_billed) = decide(&[("staff", &staff)], admin.id());
+        assert_eq!(held, vec![true], "an admin is staff");
+        assert_eq!(
+            admin_billed,
+            [
+                leaf_alone(member_leaf, admin.id()),
+                leaf_alone(admin_leaf, admin.id())
+            ]
+            .concat(),
+            "the admin is no member: both leaves are read, in declared order"
+        );
+
+        let (held, billed) = decide(&[("board", &board)], member.id());
+        assert_eq!(
+            held,
+            vec![false],
+            "a member who is no admin is not on the board"
+        );
+        assert_eq!(
+            billed,
+            leaf_alone(admin_leaf, member.id()),
+            "the admin leaf decides the allOf: the member leaf is not read"
+        );
+
+        let (held, billed) = decide(&[("board", &board)], director.id());
+        assert_eq!(
+            held,
+            vec![true],
+            "an admin who is also a member is on the board"
+        );
+        assert_eq!(
+            billed,
+            [
+                leaf_alone(admin_leaf, director.id()),
+                leaf_alone(member_leaf, director.id())
+            ]
+            .concat(),
+            "both leaves of the allOf are read, in declared order"
+        );
+
+        let (held, billed) = decide(&[("staff", &staff), ("board", &board)], admin.id());
+        assert_eq!(held, vec![true, false], "the admin is staff, and no member");
+        assert_eq!(
+            billed, admin_billed,
+            "board's leaves were read for staff in the same decision: nothing is read again"
         );
     }
 }
