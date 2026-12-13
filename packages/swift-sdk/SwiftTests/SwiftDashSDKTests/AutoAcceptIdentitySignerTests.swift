@@ -1,3 +1,4 @@
+import DashSDKFFI
 import SwiftData
 import XCTest
 
@@ -27,6 +28,25 @@ final class AutoAcceptIdentitySignerTests: XCTestCase {
         manager.modelContainer = try DashModelContainer.createInMemory()
         manager.signerNetwork = .mainnet
         XCTAssertEqual(manager.autoAcceptIdentitySigner(walletNetwork: nil)?.network, .mainnet)
+    }
+
+    func testADrainedWalletGetsItsOwnNetworkOverTheConfiguredOne() async throws {
+        let sdk = try SDK(network: .regtest, contextProvider: .spv)
+        let manager = try PlatformWalletManager(sdk: sdk, modelContainer: DashModelContainer.createInMemory())
+        let wallet = try await manager.createWallet(
+            mnemonic: try Mnemonic.generate(wordCount: 12), network: .regtest, name: nil, createDefaultAccounts: false)
+        manager.signerNetwork = .mainnet
+        XCTAssertEqual(manager.autoAcceptIdentitySigner(for: wallet)?.network, .regtest)
+        _ = await manager.shutdown()
+    }
+
+    func testADrainedWalletWhoseNetworkCannotBeReadGetsTheConfiguredNetwork() throws {
+        let manager = PlatformWalletManager()
+        manager.modelContainer = try DashModelContainer.createInMemory()
+        manager.signerNetwork = .mainnet
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: Data(repeating: 0x5A, count: 32))
+        XCTAssertThrowsError(try wallet.coreWallet())
+        XCTAssertEqual(manager.autoAcceptIdentitySigner(for: wallet)?.network, .mainnet)
     }
 
     func testNoSignerWithoutAnyNetworkAndTheSkipIsLogged() throws {
