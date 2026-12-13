@@ -117,6 +117,7 @@ struct WalletDetailView: View {
             // Balance Card
             BalanceCardView(
                 wallet: wallet,
+                network: wallet.network ?? platformState.currentNetwork,
                 onFundPlatform: { showFundPlatformAddress = true },
                 onTransferPlatform: { showTransferPlatformAddress = true },
                 onWithdrawPlatform: { showWithdrawPlatformAddress = true },
@@ -1075,6 +1076,7 @@ struct BalanceCardView: View {
 
     init(
         wallet: PersistentWallet,
+        network: Network,
         onFundPlatform: (() -> Void)? = nil,
         onTransferPlatform: (() -> Void)? = nil,
         onWithdrawPlatform: (() -> Void)? = nil,
@@ -1088,7 +1090,7 @@ struct BalanceCardView: View {
         self.onPlatformBalanceHistory = onPlatformBalanceHistory
         self.onFundShielded = onFundShielded
         let walletId = wallet.walletId
-        let walletNetworkRaw = (wallet.network ?? .testnet).rawValue
+        let walletNetworkRaw = network.rawValue
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )

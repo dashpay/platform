@@ -2113,11 +2113,11 @@ struct CreateDocumentView: View {
         // Fresh `KeychainSigner` per submit pass, same as
         // `TransferCreditsView` / `RegisterNameView`: the trampoline
         // derives the signing key on demand — no bytes leave Rust.
-        let signer = KeychainSigner(modelContainer: modelContext.container, network: ownerIdentity.network)
+        let network = ownerIdentity.network
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
         let ownerId = ownerIdentity.identityId
         let contractId = docType.contractId
         let typeName = docType.name
-        let network = appState.currentNetwork
         let parentContract = docType.dataContract
 
         Task {

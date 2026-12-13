@@ -658,6 +658,13 @@ public class PlatformWalletManager: ObservableObject {
     var modelContainer: ModelContainer?
     var signerNetwork: Network?
 
+    /// The identity document signer for the auto-accept drain, built for the
+    /// network captured at `configure`. Nil without persistence.
+    func autoAcceptIdentitySigner() -> KeychainSigner? {
+        guard let modelContainer, let signerNetwork else { return nil }
+        return KeychainSigner(modelContainer: modelContainer, network: signerNetwork)
+    }
+
     /// Convenience reference; the FFI callback context's lifetime is
     /// owned by Rust (retained reference transferred at `configure`,
     /// released when its last worker drops), not by this property.
@@ -2485,9 +2492,7 @@ public class PlatformWalletManager: ObservableObject {
         // configured → the drain runs provider-only (account build / contactInfo)
         // and skips auto-accept. `KeychainSigner` is `@unchecked Sendable`;
         // captured (with the resolver) in the detached task below.
-        let identitySigner: KeychainSigner? = self.modelContainer.map {
-            KeychainSigner(modelContainer: $0, network: self.signerNetwork ?? .testnet)
-        }
+        let identitySigner = self.autoAcceptIdentitySigner()
 
         // Drain deferred contact-crypto in the background — it re-fetches and
         // decrypts over the network, so it must not block the caller. The
