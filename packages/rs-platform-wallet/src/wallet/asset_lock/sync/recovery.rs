@@ -1963,11 +1963,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 ));
             }
         };
-        let credit_output = asset_lock_payload.credit_outputs.first().ok_or_else(|| {
-            PlatformWalletError::AssetLockTransaction(
-                "AssetLockPayload has no credit outputs".to_string(),
-            )
-        })?;
+        // The proof and signing path must refer to the same credit output.
+        let credit_output = asset_lock_payload
+            .credit_outputs
+            .get(lock.out_point.vout as usize)
+            .ok_or_else(|| {
+                PlatformWalletError::AssetLockTransaction(
+                    "AssetLockPayload has no credit outputs".to_string(),
+                )
+            })?;
 
         // 2. Get the address from the credit output's script_pubkey.
         let address = DashAddress::from_script(&credit_output.script_pubkey, self.sdk.network)

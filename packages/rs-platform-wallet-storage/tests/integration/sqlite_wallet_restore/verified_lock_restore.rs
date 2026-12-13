@@ -14,6 +14,7 @@ use dpp::identity::{Identity, IdentityV0};
 use dpp::prelude::{AssetLockProof, Identifier};
 use key_wallet::account::StandardAccountType;
 use key_wallet::managed_account::address_pool::AddressPoolType;
+use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
 use key_wallet::transaction_checking::{BlockInfo, TransactionContext, TransactionType};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -338,23 +339,41 @@ async fn should_wait_on_a_legacy_asset_lock_and_resume_with_only_the_reverified_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_keep_lock_first_observations_proofless_until_resume_or_chain_lock() {
-    let (wallet, info, observed) = registration_funding();
+    let (wallet, mut info, mut observed) = registration_funding();
     let w = wallet.wallet_id;
-    let mut resumed = observed.clone();
-    resumed.input[0].previous_output.vout = 1;
+    let second_address = with_pool(
+        &mut info,
+        AccountType::IdentityRegistration,
+        AddressPoolType::Absent,
+        |pool| pool.address_at_index(1).unwrap(),
+    );
+    let expected_path = info
+        .accounts
+        .identity_registration
+        .as_ref()
+        .unwrap()
+        .address_derivation_path(&second_address)
+        .unwrap();
+    let Some(TransactionPayload::AssetLockPayloadType(payload)) =
+        &mut observed.special_transaction_payload
+    else {
+        unreachable!()
+    };
+    payload.credit_outputs.push(TxOut {
+        value: 25_000,
+        script_pubkey: second_address.script_pubkey(),
+    });
     let observation = OutPoint::new(observed.txid(), 0);
-    let explicit = OutPoint::new(resumed.txid(), 0);
+    let explicit = OutPoint::new(observed.txid(), 1);
     let (store, _tmp, path) = common::fresh_persister();
     store.store(w, registration(&wallet, &info)).unwrap();
     {
         let first = manager(store).await;
         let wm = first.wallet_manager_arc();
-        for tx in [&observed, &resumed] {
-            wm.write()
-                .await
-                .process_mempool_transaction(tx, Some(lock_for(tx)))
-                .await;
-        }
+        wm.write()
+            .await
+            .process_mempool_transaction(&observed, Some(lock_for(&observed)))
+            .await;
         assert!(first.shutdown().await.all_clean());
     }
     let store = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap());
@@ -371,15 +390,20 @@ async fn should_keep_lock_first_observations_proofless_until_resume_or_chain_loc
 
     // Only the explicit operation should acquire a cached InstantSend proof.
     let handle = second.get_wallet(&w).await.unwrap();
-    let (proof, _) = handle
+    let (proof, path) = handle
         .asset_locks()
         .resume_asset_lock(&explicit, Some(Duration::ZERO))
         .await
         .unwrap();
     assert_eq!(
         proof,
-        AssetLockProof::Instant(InstantAssetLockProof::new(lock_for(&resumed), resumed, 0))
+        AssetLockProof::Instant(InstantAssetLockProof::new(
+            lock_for(&observed),
+            observed.clone(),
+            1
+        ))
     );
+    assert_eq!(path, expected_path);
 
     let mut block = genesis_block(Network::Testnet);
     block.txdata = vec![observed];
