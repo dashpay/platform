@@ -400,7 +400,11 @@ class ReleaseFixture(unittest.TestCase):
         shutil.copytree(ROOT / 'scripts/release', project / 'scripts/release')
         package = project / 'packages/dashmate'
         shutil.copytree(ROOT / 'packages/dashmate/src/update/release', package / 'src/update/release')
+        shutil.copytree(ROOT / 'packages/dashmate/src/update/images', package / 'src/update/images')
+        shutil.copytree(ROOT / 'packages/dashmate/image-keys', package / 'image-keys')
         shutil.copy(ROOT / 'packages/dashmate/package.json', package)
+        # This suite exercises the package signing transaction independently from the PIV and registry.
+        (project / 'scripts/release/sign_image_assets.sh').write_text('exit 0\n')
         rings = package / 'release-keys'
         rings.mkdir()
         cls.script = project / 'scripts/release/sign_dashmate_checksums.sh'
@@ -431,6 +435,18 @@ class ReleaseFixture(unittest.TestCase):
         first['openpgp'].append(cls.rotated)
         policy = package / 'src/update/release/policy.js'
         policy.write_text(policy.read_text().replace('Object.freeze([])', 'Object.freeze(' + json.dumps(signers) + ')'))
+        image_signers = []
+        for signer in signers:
+            primary = signer['openpgp'][0]
+            keyfile = package / 'image-keys' / (signer['id'] + '.pub')
+            pem = subprocess.check_output(['node', '-e', 'process.stdout.write(require("node:crypto").generateKeyPairSync("ec",'
+                '{namedCurve:"prime256v1"}).publicKey.export({format:"pem", type:"spki"}))'], text=True)
+            keyfile.write_text(pem)
+            subprocess.run(['gpg', '--batch', '--homedir', str(cls.keys), '--local-user', primary, '--armor',
+                            '--detach-sign', '--', keyfile], check=True, capture_output=True)
+            image_signers.append(dict(id=signer['id'], keys=[dict(pem=pem, file=keyfile.name, primary=primary)]))
+        scopes = package / 'src/update/images/scopes.js'
+        scopes.write_text(scopes.read_text().replace('Object.freeze([])', 'Object.freeze(' + json.dumps(image_signers) + ')'))
         subprocess.run(['node', cls.script.parent / 'lint_release_keys.mjs'], check=True)
         KEY, SECOND_KEY = [signer['openpgp'][0] for signer in signers]
 

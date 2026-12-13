@@ -303,6 +303,11 @@ cd $ROOT_PATH/packages/dashmate || exit 1
 yarn pack --install-if-needed
 tar zxvf package.tgz -C .
 cd $ROOT_PATH/packages/dashmate/package || exit 1
+if [ "$COMMAND" = deb ]; then
+  cp "${DASHMATE_IMAGE_LOCK_DIR:?A verified release image lock is required for Debian packages}/image-lock.json" .
+  cp -R "$DASHMATE_IMAGE_LOCK_DIR/image-signatures" .
+  node --input-type=module -e 'import {loadImageLock} from "./src/update/images/lock.js"; if (loadImageLock().lock.flavor !== "deb") throw Error("Debian image lock required");'
+fi
 cp $ROOT_PATH/yarn.lock ./yarn.lock
 mkdir .yarn
 echo "nodeLinker: node-modules"  > .yarnrc.yml

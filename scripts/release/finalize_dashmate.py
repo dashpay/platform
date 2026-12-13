@@ -14,7 +14,16 @@ def gh(*args):
     return subprocess.check_output(['gh', *args], timeout=60)
 
 
-def finalize(env, gh=gh, verify=None):
+def image_approvals(directory, mode, tag, ids, env):
+    cmd = ['node', SCRIPT_DIR / 'image_approvals.mjs', mode, directory, tag[1:], json.dumps(ids)]
+    if mode == 'attach':
+        cmd.extend([env['IMAGE_REPO'], env['IMAGE_DIGEST']])
+    if mode == 'plan':
+        return json.loads(subprocess.check_output(cmd, timeout=180))
+    subprocess.run(cmd, check=True, timeout=600)
+
+
+def finalize(env, gh=gh, verify=None, images=image_approvals):
     repo, tag, commit, digest = (env[k] for k in ('GITHUB_REPOSITORY', 'TAG', 'COMMIT', 'SUM'))
     release, asset, run = (env[k] for k in ('RELEASE_ID', 'ASSET_ID', 'BUILD_RUN'))
     if (not re.fullmatch(r'v\d+\.\d+\.\d+(?:-[\w.-]+)?', tag) or
@@ -76,16 +85,35 @@ def finalize(env, gh=gh, verify=None):
                     raise ValueError('Unexpected release metadata name')
                 (directory / name).write_bytes(download(row))
         if verify is None:
-            signer = subprocess.check_output(['node', SCRIPT_DIR / 'verify_dashmate_assets.mjs', 'final', directory],
-                                             text=True, timeout=120).strip()
+            approvals = json.loads(subprocess.check_output(
+                ['node', SCRIPT_DIR / 'verify_dashmate_assets.mjs', 'approvals', directory], timeout=120))
         else:
-            signer = verify(directory)
+            approvals = verify(directory)
+        signer = approvals['signer']
+        lock_digest = re.findall(r'^\d{4}-\S+ dashmate image lock: ([0-9a-f]{64})\r?$', log, re.M)
+        if lock_digest != [rows['image-lock.json']['digest'].removeprefix('sha256:')]:
+            raise ValueError('Image lock was not recorded by the checksums job')
+        (directory / 'image-lock.json').write_bytes(download(rows['image-lock.json']))
+        for image in ('drive', 'rs-dapi', 'dashmate-helper'):
+            names = [f'image-{image}.payload', *(f'image-{image}.{i}.cosig' for i in approvals['approved'])]
+            for name in names:
+                (directory / name).write_bytes(download(rows[name]))
+        mode = env.get('FINALIZE_MODE', 'readback')
+        if mode not in ('plan', 'attach', 'readback'):
+            raise ValueError('Unexpected finalization mode')
+        matrix = images(directory, mode, tag, approvals['approved'], env)
         approved = (directory / f'SHA256SUMS.{signer}.asc').read_bytes()
         latest = bound_assets()
         evidence = lambda listing: {name: (row['id'], row['digest']) for name, row in listing.items()
-                                    if name.startswith('SHA256SUMS.') and name != legacy}
+                                    if (name.startswith('SHA256SUMS.') and name != legacy) or name.startswith('image-')}
         if evidence(latest) != evidence(rows):
             raise ValueError('Signer assets changed during verification')
+        if mode == 'plan':
+            with open(env['GITHUB_OUTPUT'], 'a', encoding='utf-8') as outputs:
+                print('matrix=' + json.dumps(matrix, separators=(',', ':')), file=outputs)
+            return
+        if mode == 'attach':
+            return
         existing = latest.get(legacy)
         if existing:
             if existing['state'] == 'uploaded' and download(existing) == approved:

@@ -1,5 +1,6 @@
 import path from 'path';
 
+import defaultCoreImage from './coreImage.js';
 import Config from '../../src/config/Config.js';
 import {
   NETWORK_MAINNET,
@@ -47,7 +48,7 @@ export default function getBaseConfigFactory() {
           port: 3001,
         },
         docker: {
-          image: 'dashpay/dashd:24',
+          image: defaultCoreImage,
           commandArgs: [],
         },
         p2p: {

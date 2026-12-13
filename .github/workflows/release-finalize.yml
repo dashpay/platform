@@ -14,8 +14,73 @@ concurrency:
   cancel-in-progress: false
 
 permissions: {}
+env:
+  GH_TOKEN: ${{ github.token }}
+  RELEASE_ID: ${{ inputs.release_id }}
+  TAG: ${{ inputs.tag }}
+  COMMIT: ${{ inputs.commit }}
+  ASSET_ID: ${{ inputs.asset_id }}
+  SUM: ${{ inputs.sha256 }}
+  BUILD_RUN: ${{ inputs.build_run }}
 jobs:
+  plan:
+    outputs:
+      matrix: ${{ steps.images.outputs.matrix }}
+    if: github.ref_type == 'tag' && github.ref_protected && github.ref_name == inputs.tag && github.sha == inputs.commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+      - name: Verify approvals and select image digests
+        id: images
+        env:
+          FINALIZE_MODE: plan
+        run: python3 scripts/release/finalize_dashmate.py
+
+  attach:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    concurrency:
+      group: dashmate-cosign-${{ matrix.repository }}-${{ matrix.digest }}
+      cancel-in-progress: false
+    if: github.ref_type == 'tag' && github.ref_protected && github.ref_name == inputs.tag && github.sha == inputs.commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets[format('DOCKERHUB_{0}_TOKEN', fromJSON('{"dashpay/drive":"DRIVE","dashpay/rs-dapi":"RS_DAPI","dashpay/dashmate-helper":"DASHMATE_HELPER"}')[matrix.repository])] }}
+      - name: Attach missing approved pairs and verify registry readback
+        env:
+          FINALIZE_MODE: attach
+          IMAGE_REPO: ${{ matrix.repository }}
+          IMAGE_DIGEST: ${{ matrix.digest }}
+        run: |
+          export COSIGN="$(python3 scripts/release/cosign_binary.py "$RUNNER_TEMP" verify)"
+          python3 scripts/release/finalize_dashmate.py
+
   finalize:
+    needs: attach
     if: github.ref_type == 'tag' && github.ref_protected && github.ref_name == inputs.tag && github.sha == inputs.commit
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -29,13 +94,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.14.1'
-      - name: Verify hybrid approvals and attach the compatibility signature
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_ID: ${{ inputs.release_id }}
-          TAG: ${{ inputs.tag }}
-          COMMIT: ${{ inputs.commit }}
-          ASSET_ID: ${{ inputs.asset_id }}
-          SUM: ${{ inputs.sha256 }}
-          BUILD_RUN: ${{ inputs.build_run }}
-        run: python3 scripts/release/finalize_dashmate.py
+      - name: Recheck registry evidence and publish the compatibility signature
+        run: |
+          export COSIGN="$(python3 scripts/release/cosign_binary.py "$RUNNER_TEMP" verify)"
+          python3 scripts/release/finalize_dashmate.py

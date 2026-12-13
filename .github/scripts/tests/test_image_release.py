@@ -1,0 +1,89 @@
+"""Exercise release image verification through the same Node implementation as the finalizer."""
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+import unittest
+import runpy
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+class ReleaseImages(unittest.TestCase):
+    def test_repeated_signer_upload_reads_back_every_image_by_its_asset_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            assets = []
+            for index, name in enumerate(('drive', 'rs-dapi', 'dashmate-helper'), 1):
+                filename = f'image-{name}.alice.cosig'
+                content = f'signature-{index}'
+                (directory / filename).write_text(content)
+                assets.append(dict(name=filename, id=index, state='uploaded', size=len(content)))
+            gh = directory / 'gh'
+            gh.write_text("""#!/bin/sh
+set -eu
+case "$*" in
+  'api repos/dashpay/platform/releases/tags/v5.2.5 --jq .id') echo 100 ;;
+  'api --paginate --slurp repos/dashpay/platform/releases/100/assets?per_page=100 --jq {assets: add}')
+    printf '%s' "$LISTING" ;;
+  'api -H Accept: application/octet-stream repos/dashpay/platform/releases/assets/'*)
+    printf 'signature-%s' "${4##*/}" ;;
+  *) exit 1 ;;
+esac
+""")
+            gh.chmod(0o755)
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", LISTING=json.dumps({'assets': assets}))
+            script = ROOT / 'scripts/release/sign_image_assets.sh'
+            subprocess.run(['bash', script, 'upload', directory, 'v5.2.5', 'dashpay/platform', 'alice'],
+                           check=True, env=env)
+            for asset in assets:
+                self.assertEqual((directory / asset['name']).read_bytes(),
+                                 (directory / ('attached-' + asset['name'])).read_bytes())
+
+    def test_release_seed_and_signature_rehearsal(self):
+        subprocess.run(['node', '--test', Path(__file__).with_name('image_release.test.mjs')], check=True)
+
+    def test_reentry_with_moved_image_fails_before_tag_write(self):
+        with patch.object(sys, 'path', [str(ROOT / 'scripts/release'), *sys.path]):
+            publish = runpy.run_path(str(ROOT / 'scripts/release/publish_image_index.py'))['publish']
+        digest = 'sha256:' + '1' * 64
+        calls = []
+        def call(*cmd):
+            calls.append(cmd)
+            if cmd[:3] == ('gh', 'api', '--paginate'):
+                return b'image-lock.json\n'
+            if 'releases/tags/' in cmd[-1]:
+                return b'{"id":1}'
+            if cmd[:2] == ('gh', 'api'):
+                return b'abc'
+            if cmd[:3] == ('gh', 'release', 'download'):
+                (Path(cmd[-1]) / 'image-lock.json').write_text(json.dumps(
+                    {'images': {'drive_abci': {'ref': 'dashpay/drive:5.2.5', 'digest': digest}}}))
+                return b''
+            raise AssertionError(cmd)
+        env = dict(RELEASE_TAG='v5.2.5', IMAGE_REPO='dashpay/drive', CARGO_PROFILE='release',
+                   GITHUB_REF='refs/tags/v5.2.5', GITHUB_REPOSITORY='test/repo', GITHUB_SHA='abc')
+        with patch.dict(publish.__globals__, out=call, index_digest=lambda _: 'sha256:' + '2' * 64):
+            with self.assertRaisesRegex(ValueError, 'refusing to move'):
+                publish(env)
+        self.assertFalse(any(c[0] == 'docker' for c in calls))
+
+    def test_interrupted_metadata_upload_restores_exact_lock_seed_and_payloads(self):
+        module = runpy.run_path(str(ROOT / 'scripts/release/image_lock_bundle.py'))
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            dest = source / 'retry'
+            dest.mkdir()
+            for name in module['FILES']:
+                (source / name).write_bytes(b'fixture:' + name.encode())
+            module['bundle']('pack', source, 'v5.2.5', 'commit')
+            file = module['ASSET']
+            (dest / file).write_bytes((source / file).read_bytes())
+            with self.assertRaisesRegex(ValueError, 'identity'):
+                module['bundle']('restore', dest, 'v5.2.5', 'another-commit')
+            module['bundle']('restore', dest, 'v5.2.5', 'commit')
+            for name in module['FILES']:
+                self.assertEqual((source / name).read_bytes(), (dest / name).read_bytes())

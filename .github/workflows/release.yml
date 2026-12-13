@@ -225,7 +225,11 @@ jobs:
   release-drive-image:
     name: Release Drive image
     if: ${{ !startsWith(inputs.tag, 'npm-test:') }}
-    secrets: inherit
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_DRIVE_TOKEN }}
+      CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
+      CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
     uses: ./.github/workflows/release-docker-image.yml
     with:
       name: Drive
@@ -237,7 +241,11 @@ jobs:
   release-drive-image-debug:
     name: Release Drive debug image
     if: ${{ !startsWith(inputs.tag, 'npm-test:') }}
-    secrets: inherit
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_DRIVE_TOKEN }}
+      CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
+      CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
     uses: ./.github/workflows/release-docker-image.yml
     with:
       name: Drive
@@ -251,7 +259,11 @@ jobs:
   release-rs-dapi-image:
     name: Release RS-DAPI image
     if: ${{ !inputs.only_drive && !startsWith(inputs.tag, 'npm-test:') }}
-    secrets: inherit
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_RS_DAPI_TOKEN }}
+      CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
+      CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
     uses: ./.github/workflows/release-docker-image.yml
     with:
       name: RS-DAPI
@@ -263,7 +275,11 @@ jobs:
   release-test-suite-image:
     name: Release Test Suite image
     if: ${{ !inputs.only_drive && !startsWith(inputs.tag, 'npm-test:') }}
-    secrets: inherit
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_PLATFORM_TEST_SUITE_TOKEN }}
+      CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
+      CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
     uses: ./.github/workflows/release-docker-image.yml
     with:
       name: Test Suite
@@ -274,7 +290,11 @@ jobs:
 
   release-dashmate-helper-image:
     name: Release Dashmate Helper image
-    secrets: inherit
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_DASHMATE_HELPER_TOKEN }}
+      CACHE_KEY_ID: ${{ secrets.CACHE_KEY_ID }}
+      CACHE_SECRET_KEY: ${{ secrets.CACHE_SECRET_KEY }}
     if: ${{ !inputs.only_drive && !startsWith(inputs.tag, 'npm-test:') }}
     uses: ./.github/workflows/release-docker-image.yml
     with:
@@ -283,6 +303,61 @@ jobs:
       image_name: dashmate-helper
       target: dashmate-helper
       tag: ${{ inputs.tag || github.event.release.tag_name }}
+
+  dashmate-image-lock:
+    needs: [release-drive-image, release-rs-dapi-image, release-dashmate-helper-image]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      sha256: ${{ steps.lock.outputs.sha256 }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      DRIVE: ${{ needs.release-drive-image.outputs.digest }}
+      DAPI: ${{ needs.release-rs-dapi-image.outputs.digest }}
+      HELPER: ${{ needs.release-dashmate-helper-image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+      - name: Verify and record release images
+        id: lock
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == "refs/tags/$TAG" && "$(git rev-parse "$TAG^{commit}")" == "$GITHUB_SHA" ]]
+          node scripts/release/lint_release_keys.mjs
+          mkdir lock
+          release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.id')"
+          list_assets() { gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$release_id/assets?per_page=100" --jq '.[].name'; }
+          assets="$(list_assets)"
+          if grep -Fxq image-lock-bundle.json <<< "$assets"; then
+            gh release download "$TAG" -p image-lock-bundle.json -D lock
+            python3 scripts/release/image_lock_bundle.py restore lock "$TAG" "$GITHUB_SHA"
+          fi
+          node scripts/release/image_lock.mjs generate "${TAG#v}" lock "$DRIVE" "$DAPI" "$HELPER"
+          python3 scripts/release/image_lock_bundle.py pack lock "$TAG" "$GITHUB_SHA"
+          for file in lock/image-lock-bundle.json lock/image-core.digest lock/image-core.cosig lock/*.payload lock/image-lock.json; do
+            name="$(basename "$file")"
+            assets="$(list_assets)"
+            if grep -Fxq "$name" <<< "$assets"; then
+              gh release download "$TAG" -p "$name" -O - | cmp - "$file"
+            else
+              gh release upload "$TAG" "$file"
+              gh release download "$TAG" -p "$name" -O - | cmp - "$file"
+            fi
+          done
+          echo "sha256=$(sha256sum lock/image-lock.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dashmate-image-lock-${{ github.sha }}
+          path: lock/
+          overwrite: true
+          if-no-files-found: error
 
   # The SDK jobs run only on a published release, not on this workflow's
   # dispatch path: a dispatch runs at a BRANCH ref, which the maven-central
@@ -311,7 +386,9 @@ jobs:
     name: Build Dashmate packages
     runs-on: ${{ matrix.os }}
     if: ${{ !inputs.only_drive && !startsWith(inputs.tag, 'npm-test:') }}
-    needs: release-npm
+    needs:
+      - release-npm
+      - dashmate-image-lock
     permissions:
       contents: read
     # Read by packages/dashmate/scripts/deb-version.mjs when the deb is packed. Set them
@@ -347,6 +424,13 @@ jobs:
           # paths contain both packages/ and npm-packages/.
           path: .
 
+      - name: Download verified image lock
+        if: matrix.package_type == 'deb'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dashmate-image-lock-${{ github.sha }}
+          path: release-image-lock
+
       - name: Install macOS build deps
         if: runner.os == 'macOS'
         run: |
@@ -368,6 +452,7 @@ jobs:
           # Packaging executes dependency and lifecycle scripts, including
           # output from the persistent builder. Signing happens in a new job.
           DASHMATE_UNSIGNED: 'true'
+          DASHMATE_IMAGE_LOCK_DIR: ${{ github.workspace }}/release-image-lock
           # Install the workspace packages from the tarballs release-npm
           # published, not from the registry: npm can take many minutes to
           # serve a version it has just accepted.
@@ -415,7 +500,9 @@ jobs:
     name: Build Dashmate packages
     runs-on: ${{ matrix.os }}
     if: ${{ !inputs.only_drive && !startsWith(inputs.tag, 'npm-test:') }}
-    needs: release-npm
+    needs:
+      - release-npm
+      - dashmate-image-lock
     permissions:
       contents: read
     # Read by packages/dashmate/scripts/deb-version.mjs when the deb is packed. Set them
@@ -447,6 +534,13 @@ jobs:
           # paths contain both packages/ and npm-packages/.
           path: .
 
+      - name: Download verified image lock
+        if: matrix.package_type == 'deb'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dashmate-image-lock-${{ github.sha }}
+          path: release-image-lock
+
       - name: Install macOS build deps
         if: runner.os == 'macOS'
         run: |
@@ -468,6 +562,7 @@ jobs:
           # Packaging executes dependency and lifecycle scripts, including
           # output from the persistent builder. Signing happens in a new job.
           DASHMATE_UNSIGNED: 'true'
+          DASHMATE_IMAGE_LOCK_DIR: ${{ github.workspace }}/release-image-lock
           # Install the workspace packages from the tarballs release-npm
           # published, not from the registry: npm can take many minutes to
           # serve a version it has just accepted.
@@ -844,6 +939,7 @@ jobs:
   release-dashmate-checksums:
     name: Release Dashmate checksums
     needs:
+      - dashmate-image-lock
       - dashmate-native-kat
       - build-dashmate-packages
       - build-dashmate-macos
@@ -856,6 +952,7 @@ jobs:
     if: >-
       !cancelled()
       && needs.dashmate-native-kat.result == 'success'
+      && needs.dashmate-image-lock.result == 'success'
       && github.event_name == 'release'
       && needs.build-dashmate-packages.result == 'success'
       && needs.build-dashmate-macos.result == 'success'
@@ -978,6 +1075,47 @@ jobs:
             echo "::error::The release's dashmate assets are not the packages the release jobs recorded. Delete assets left from an earlier build, or re-run the release job of the package type that differs."
             exit 1
           fi
+
+      - name: Check package locks, seed and current registry tags
+        env:
+          EXPECTED_LOCK: ${{ needs.dashmate-image-lock.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p verified/seed
+          cd verified
+          for name in image-lock.json image-core.digest image-core.payload image-core.cosig; do
+            gh release download "$TAG" -p "$name"
+          done
+          [[ "$EXPECTED_LOCK" =~ ^[a-f0-9]{64}$ ]]
+          echo "$EXPECTED_LOCK  image-lock.json" | sha256sum -c -
+          digest="$(cat image-core.digest)"
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          for arch in amd64 arm64; do
+            file="$(awk -v arch="_${arch}.deb" 'index($2,arch) && substr($2,length($2)-length(arch)+1)==arch {print $2}' ../SHA256SUMS)"
+            gh release download "$TAG" -p "$file"
+            awk -v file="$file" '$2==file' ../SHA256SUMS | sha256sum -c -
+            dpkg-deb --fsys-tarfile "$file" > data.tar
+            tar -xOf data.tar ./usr/lib/dashmate/image-lock.json | cmp - image-lock.json
+            for ext in payload cosig; do
+              tar -xOf data.tar "./usr/lib/dashmate/image-signatures/dashpay/dashd/${digest#sha256:}.$ext" | cmp - "image-core.$ext"
+            done
+            rm data.tar
+          done
+          npm pack "dashmate@${TAG#v}" --ignore-scripts --json > npm.json
+          tar -xOzf "$(jq -er '.[0].filename' npm.json)" package/image-lock.json | jq -e '.flavor=="npm" and (.images | (has("drive_abci") or has("rs_dapi") or has("dashmate_helper")) | not)'
+          helper="$(jq -er '.images.dashmate_helper | .ref + "@" + .digest' image-lock.json)"
+          docker pull "$helper"
+          container="$(docker create "$helper")"
+          trap 'docker rm -v "$container"' EXIT
+          docker cp "$container:/platform/packages/dashmate/image-lock.json" helper-lock.json
+          jq -e '.flavor=="helper" and (.images | (has("drive_abci") or has("rs_dapi") or has("dashmate_helper")) | not)' helper-lock.json
+          jq -er '.images | del(.core) | .[] | [.ref,.digest] | @tsv' image-lock.json > entries
+          while IFS=$'\t' read -r ref expected; do
+            [[ "$expected" =~ ^sha256:[a-f0-9]{64}$ ]]
+            test "sha256:$(docker buildx imagetools inspect --raw "$ref" | sha256sum | cut -d' ' -f1)" = "$expected"
+          done < entries
+          test "sha256:$(docker buildx imagetools inspect --raw "dashpay/dashd:$(jq -er '.optional.version' image-core.payload)" | sha256sum | cut -d' ' -f1)" = "$digest"
+          echo "dashmate image lock: $EXPECTED_LOCK"
 
       # A signed SHA256SUMS is never replaced: the signature would then vouch
       # for a file it never saw. Listed right before the upload, so a signature

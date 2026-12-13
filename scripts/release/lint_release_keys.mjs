@@ -9,6 +9,8 @@ import { compileScopes, IMAGE_SCOPES } from '../../packages/dashmate/src/update/
 
 const imageKeyDir = fileURLToPath(new URL('../../packages/dashmate/image-keys/', import.meta.url));
 
+export const keyringDir = fileURLToPath(new URL('../../packages/dashmate/release-keys/', import.meta.url));
+
 export function lintImageKeys(allowUnpopulated = false) {
   compileScopes(IMAGE_SCOPES, allowUnpopulated);
   const expected = [];
@@ -27,11 +29,11 @@ export function lintImageKeys(allowUnpopulated = false) {
           const signer = RELEASE_SIGNERS.find((entry) => entry.id === id);
           ring = path.join(keyringDir, signerKeyrings(signer).find((key) => key.primary === primary).name);
         }
-        const status = execFileSync('gpgv', ['--status-fd', '1', '--keyring', ring, '--', image + '.asc', image], { encoding: 'utf8' });
+        const status = execFileSync('gpgv', ['--status-fd', '1', '--keyring', ring, '--', `${image}.asc`, image], { encoding: 'utf8' });
         if (!status.split('\n').some((line) => line.startsWith('[GNUPG:] VALIDSIG ') && line.split(' ').at(-1) === primary)) {
           throw new Error('Image key tie has wrong primary');
         }
-        expected.push(file, file + '.asc');
+        expected.push(file, `${file}.asc`);
       }
     }
   }
@@ -39,8 +41,6 @@ export function lintImageKeys(allowUnpopulated = false) {
     throw new Error('Unexpected image key files');
   }
 }
-
-export const keyringDir = fileURLToPath(new URL('../../packages/dashmate/release-keys/', import.meta.url));
 
 export function lintReleaseKeys(
   signers = RELEASE_SIGNERS,

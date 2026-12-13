@@ -27,7 +27,7 @@ function readMetadata(file) {
   }
 }
 
-export function verifyAssets(sourceDir, final, gpgv = '/usr/bin/gpgv') {
+export function verifyAssets(sourceDir, final, gpgv = '/usr/bin/gpgv', withApprovals = false) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'release-verify-'));
   try {
     const manifest = readMetadata(path.join(sourceDir, 'SHA256SUMS'));
@@ -53,10 +53,10 @@ export function verifyAssets(sourceDir, final, gpgv = '/usr/bin/gpgv') {
       const existing = readMetadata(compatibility);
       const signer = legacy.find(({ id }) => signatures.get(id).asc.equals(existing));
       if (!signer) { throw new Error('Mismatched compatibility signature'); }
-      return signer.id;
+      return withApprovals ? { signer: signer.id, approved } : signer.id;
     }
     if (final && !legacy.length) { throw new Error('No approved legacy publisher signer'); }
-    return legacy[0]?.id;
+    return withApprovals ? { signer: legacy[0]?.id, approved } : legacy[0]?.id;
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -68,6 +68,8 @@ if (import.meta.main) {
     const signer = RELEASE_SIGNERS.find(({ openpgp }) => openpgp.includes(value));
     if (!signer) { throw new Error('No enrolled signer has this release primary'); }
     process.stdout.write(signer.id);
+  } else if (mode === 'approvals') {
+    process.stdout.write(JSON.stringify(verifyAssets(value, true, gpgv, true)));
   } else if (mode === 'attached' || mode === 'final') {
     process.stdout.write(verifyAssets(value, mode === 'final', gpgv) ?? '');
   } else {

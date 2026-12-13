@@ -1,5 +1,13 @@
 on:
   workflow_call:
+    outputs:
+      digest:
+        value: ${{ jobs.publish-manifest.outputs.digest }}
+    secrets:
+      DOCKERHUB_USERNAME: {required: true}
+      DOCKERHUB_TOKEN: {required: true}
+      CACHE_KEY_ID: {required: true}
+      CACHE_SECRET_KEY: {required: true}
     inputs:
       name:
         type: string
@@ -95,10 +103,15 @@ jobs:
           retention-days: 1
 
   publish-manifest:
+    outputs:
+      digest: ${{ steps.merge.outputs.digest }}
     name: Publish image tags
     needs: build-image
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Download digests
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -109,13 +122,18 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
+        with:
+          version: v0.39.1
+
       - name: Set suffix
         uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410 # v6
         id: suffix
+        env:
+          IMAGE_TAG: ${{ inputs.tag }}
         with:
           result-encoding: string
           script: |
-            const fullTag = '${{ inputs.tag }}';
+            const fullTag = process.env.IMAGE_TAG;
             if (fullTag.includes('-')) {
               const suffixes = fullTag.split('-').slice(1);
               const firstElements = suffixes.map(suffix => suffix.split('.')[0]);
@@ -167,13 +185,11 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Create manifest list and push
-        working-directory: ${{ env.DIGEST_DIR_PATH }}
-        run: |
-          ls -lah
-          docker buildx imagetools create $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf '${{ inputs.image_org }}/${{ inputs.image_name }}@sha256:%s ' *)
-
-      - name: Inspect image
-        run: |
-          docker buildx imagetools inspect ${{ inputs.image_org }}/${{ inputs.image_name }}:${{ steps.docker_meta.outcome == 'success' && steps.docker_meta.outputs.version || steps.docker_meta_retry.outputs.version }}
+      - name: Publish and verify the merged image index
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          IMAGE_REPO: ${{ inputs.image_org }}/${{ inputs.image_name }}
+          CARGO_PROFILE: ${{ inputs.cargo_profile }}
+        run: python3 scripts/release/publish_image_index.py

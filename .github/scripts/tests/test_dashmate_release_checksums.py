@@ -699,11 +699,11 @@ class ReleaseChecksumsTests(unittest.TestCase):
         # A release leg also runs after its build failed, and can then publish the packages an
         # earlier attempt built; checksums of those must not be published as the new build's.
         checksums = job('release-dashmate-checksums')
-        self.assertEqual(sorted(needs('release-dashmate-checksums')), sorted(BUILD_JOBS + RELEASE_JOBS + ['dashmate-native-kat']))
+        self.assertEqual(sorted(needs('release-dashmate-checksums')), sorted(BUILD_JOBS + RELEASE_JOBS + ['dashmate-native-kat', 'dashmate-image-lock']))
         condition = ' '.join(re.search(r'\n    if: >-\n((?:      .*\n)+)', checksums).group(1).split())
         self.assertEqual(sorted(condition.split(' && ')), sorted(
             ['!cancelled()', "github.event_name == 'release'"]
-            + [f"needs.{name}.result == 'success'" for name in BUILD_JOBS + RELEASE_JOBS + ['dashmate-native-kat']]))
+            + [f"needs.{name}.result == 'success'" for name in BUILD_JOBS + RELEASE_JOBS + ['dashmate-native-kat', 'dashmate-image-lock']]))
 
     def test_should_sign_the_macos_installer_as_soon_as_its_own_build_ends(self):
         # A job that needs a matrix job waits for all of its legs. With macOS as one more leg of
@@ -737,7 +737,7 @@ class ReleaseChecksumsTests(unittest.TestCase):
         # ship, the tag and the npm tarballs the installers are built from.
         for name in BUILD_JOBS:
             with self.subTest(name):
-                self.assertEqual(needs(name), ['release-npm'])
+                self.assertEqual(needs(name), ['release-npm', 'dashmate-image-lock'])
 
     def test_should_give_no_dashmate_job_an_id_token(self):
         # The workflow grants id-token: write for npm trusted publishing, which accepts a token

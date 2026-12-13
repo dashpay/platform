@@ -16,6 +16,11 @@ class FinalizerTests(unittest.TestCase):
         self.tag = 'v5.2.1'
         self.commit = 'a' * 40
         self.add('SHA256SUMS', b'manifest')
+        self.add('image-lock.json', b'lock')
+        for image in ['drive', 'rs-dapi', 'dashmate-helper']:
+            self.add(f'image-{image}.payload', b'payload')
+            for signer in ['first', 'second']:
+                self.add(f'image-{image}.{signer}.cosig', b'approval')
         self.add('SHA256SUMS.first.asc', b'first pgp')
         self.add('SHA256SUMS.first.slhdsa', b'first slh')
         self.env = dict(TAG=self.tag, COMMIT=self.commit, SUM=self.rows['SHA256SUMS']['digest'][7:],
@@ -62,7 +67,8 @@ class FinalizerTests(unittest.TestCase):
         elif endpoint.startswith('actions/runs/32/attempts/1/jobs?'):
             result = [{'jobs': [dict(id=33, name='Release Dashmate checksums', conclusion='success')]}]
         elif endpoint == 'actions/jobs/33/logs':
-            return ('2026-12-13T12:00:00Z SHA256SUMS attached: asset 1 sha256 ' + self.env['SUM'] + '\n').encode()
+            return ('2026-12-13T12:00:00Z SHA256SUMS attached: asset 1 sha256 ' + self.env['SUM']
+                    + '\n2026-12-13T12:00:00Z dashmate image lock: ' + hashlib.sha256(b'lock').hexdigest() + '\n').encode()
         elif endpoint == '--help':
             return b''
         else:
@@ -75,8 +81,8 @@ class FinalizerTests(unittest.TestCase):
                 for scheme in ['asc', 'slhdsa']:
                     if not (directory / f'SHA256SUMS.{signer}.{scheme}').exists():
                         raise ValueError('Missing hybrid approval')
-            return 'first'
-        finalize(self.env, self.gh, verify)
+            return {'signer': 'first', 'approved': ['first', 'second']}
+        finalize(self.env, self.gh, verify, images=lambda *_: None)
 
     def test_one_signer_cannot_attach_compatibility_asset(self):
         with self.assertRaisesRegex(ValueError, 'hybrid'):

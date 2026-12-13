@@ -9,6 +9,7 @@ that the release workflow made the file from the given commit, that the dashmate
 are done (the SDK builds may still run), and that the file is exactly the list of the dashmate
 packages the release serves, downloaded into a new empty directory.
 
+The Linux signing host needs the signer's enrolled PIV token in its signature slot. Image signatures are recorded in Rekor.
 Without --upload the signatures are made and verified, then discarded. With --upload every check runs again, the release is checked once
 more right before the upload, and the per-signer assets are attached and read back before finalization.
 
@@ -365,6 +366,7 @@ verify_remote() {
 }
 SIGNED="${WORK_DIR}/signed"
 verify_remote "${SIGNED}"
+bash "${SCRIPT_DIR}/sign_image_assets.sh" sign "${DIR}" "${TAG}" "${REPO}" "${SIGNER}"
 stem="SHA256SUMS.${SIGNER}"
 if [ ! -e "${SIGNED}/${stem}.asc" ]; then
   gpg --armor --detach-sign --digest-algo SHA512 --local-user "${KEY}" --output "${SIGNED}/${stem}.asc" "${SIGNED}/SHA256SUMS"
@@ -386,6 +388,7 @@ ASSETS="$(release_assets)"
 [ "$(sums_asset "${ASSETS}")" = "${SUMS}" ] || fail "Manifest asset changed"
 check_published_packages "${ASSETS}" "${DIR}/SHA256SUMS" || fail "Package set changed"
 verify_remote "${WORK_DIR}/before-upload"
+bash "${SCRIPT_DIR}/sign_image_assets.sh" upload "${DIR}" "${TAG}" "${REPO}" "${SIGNER}"
 for ext in asc slhdsa; do
   file="${stem}.${ext}"
   if [ -e "${WORK_DIR}/before-upload/${file}" ]; then
