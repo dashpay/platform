@@ -295,7 +295,7 @@ struct WalletDetailView: View {
             ReceiveAddressView(wallet: wallet)
         }
         .sheet(isPresented: $showSendTransaction) {
-            SendTransactionView(wallet: wallet)
+            SendTransactionView(wallet: wallet, network: wallet.network ?? platformState.currentNetwork)
         }
         .sheet(isPresented: $showWalletInfo) {
             WalletInfoView(wallet: wallet) {
@@ -370,6 +370,7 @@ struct WalletInfoView: View {
     @Environment(\.modelContext) var modelContext
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var walletManagerStore: WalletManagerStore
+    @EnvironmentObject var platformState: AppState
     let wallet: PersistentWallet
     var onWalletDeleted: () -> Void = {}
 
@@ -701,7 +702,7 @@ struct WalletInfoView: View {
                         wallet: managed,
                         walletId: wallet.walletId,
                         identities: walletIdentities,
-                        network: wallet.network ?? .testnet
+                        network: wallet.network ?? platformState.currentNetwork
                     )
                 } else {
                     // Wallet manager hasn't loaded this wallet —

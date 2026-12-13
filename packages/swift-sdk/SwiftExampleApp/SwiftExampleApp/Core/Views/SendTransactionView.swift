@@ -54,9 +54,14 @@ struct SendTransactionView: View {
     /// credits".
     @Query private var syncStates: [PersistentPlatformAddressesSyncState]
 
-    init(wallet: PersistentWallet) {
+    /// The network this screen signs on: the wallet's own, or the app's
+    /// when the wallet row has none.
+    private let network: Network
+
+    init(wallet: PersistentWallet, network: Network) {
         self.wallet = wallet
-        _viewModel = StateObject(wrappedValue: SendViewModel(network: wallet.network ?? .testnet))
+        self.network = network
+        _viewModel = StateObject(wrappedValue: SendViewModel(network: network))
         let walletId = wallet.walletId
         let walletNetworkRaw = (wallet.network ?? .testnet).rawValue
         _addressBalances = Query(
@@ -458,7 +463,7 @@ struct SendTransactionView: View {
             // so there's no change address to pick here.
             let signer = KeychainSigner(
                 modelContainer: modelContext.container,
-                network: wallet.network ?? platformState.currentNetwork
+                network: network
             )
             await viewModel.executeSend(
                 sdk: sdk,
