@@ -4385,6 +4385,7 @@ pub(super) fn apply_private_document(
 
     if full_validation {
         private_document.ensure_entry_size_within_limit(name, platform_version)?;
+        private_document.ensure_buckets_within_limit(name, platform_version)?;
     }
 
     document_type.private_document = Some(private_document);

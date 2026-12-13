@@ -7679,13 +7679,15 @@ fn should_compile_non_lifecycle_fixtures_identically_with_parsers_three_and_four
 
 /// Parser generation 5 parses every fixture and deployed contract declaring no permissions as
 /// generation 4 does, validating or not: the same document type, the same compiled form, the same
-/// validation operations, or the same refusal. The version selecting generation 5 differs from
-/// protocol version 16 in the permission slots alone, the schema check and the reference parse
-/// included, so this compares those generations with their predecessors on what both read.
+/// validation operations, or the same refusal. The latest protocol version is compared with its
+/// own tables holding the generations before document permissions in the permission slots
+/// alone, the schema check and the reference parse included, so this compares those
+/// generations with their predecessors on what both read.
 #[test]
 fn should_compile_every_fixture_without_permissions_identically_with_parsers_four_and_five() {
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
-    let protocol_16 = PlatformVersion::get(16).expect("protocol version 16");
+    use crate::tests::fixtures::document_permissions::without_document_permissions;
+    let latest = PlatformVersion::latest();
+    let previous = without_document_permissions(latest);
     let parser = |version: &PlatformVersion| {
         version
             .dpp
@@ -7694,7 +7696,7 @@ fn should_compile_every_fixture_without_permissions_identically_with_parsers_fou
             .class_method_versions
             .try_from_schema
     };
-    assert_eq!((parser(protocol_16), parser(&TEST_PLATFORM_V5)), (4, 5));
+    assert_eq!((parser(&previous), parser(latest)), (4, 5));
     let mut compared = 0;
     for case in written_cases().into_iter().chain(corpus_cases()) {
         if case.schema.get("permissions").is_some() {
@@ -7721,24 +7723,24 @@ fn should_compile_every_fixture_without_permissions_identically_with_parsers_fou
                 );
                 (parsed, operations)
             };
-            let (at_16, operations_16) = parse(protocol_16);
-            let (at_mock, operations_mock) = parse(&TEST_PLATFORM_V5);
+            let (at_previous, operations_previous) = parse(&previous);
+            let (at_latest, operations_latest) = parse(latest);
             let origin = format!("{} (full validation {full_validation})", case.origin);
-            match (at_16, at_mock) {
+            match (at_previous, at_latest) {
                 (Ok(old), Ok(new)) => {
                     assert_eq!(old, new, "{origin}");
                     let compile = |document_type: &DocumentType| {
                         DocumentTypeInSerializationFormat::try_from_document_type(
                             document_type.as_ref(),
                             ContractSchemaDefinitions::of_schema_defs(defs.as_ref()),
-                            protocol_16,
+                            &previous,
                         )
                         .expect("the type compiles")
                         .serialize_to_bytes()
                         .expect("the compiled form serializes")
                     };
                     assert_eq!(compile(&old), compile(&new), "{origin}");
-                    assert_eq!(operations_16, operations_mock, "{origin}");
+                    assert_eq!(operations_previous, operations_latest, "{origin}");
                     compared += 1;
                 }
                 (Err(old), Err(new)) => {
@@ -7762,8 +7764,9 @@ fn should_compile_every_fixture_without_permissions_identically_with_parsers_fou
 #[test]
 fn should_diff_schemas_without_permissions_alike_in_generations_2_and_3() {
     use crate::data_contract::document_type::schema::validate_schema_compatibility;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
-    let protocol_16 = PlatformVersion::get(16).expect("protocol version 16");
+    use crate::tests::fixtures::document_permissions::without_document_permissions;
+    let latest = PlatformVersion::latest();
+    let previous = without_document_permissions(latest);
     let generation = |version: &PlatformVersion| {
         version
             .dpp
@@ -7772,10 +7775,7 @@ fn should_diff_schemas_without_permissions_alike_in_generations_2_and_3() {
             .schema
             .validate_schema_compatibility
     };
-    assert_eq!(
-        (generation(protocol_16), generation(&TEST_PLATFORM_V5)),
-        (2, 3)
-    );
+    assert_eq!((generation(&previous), generation(latest)), (2, 3));
     let mut compared = 0;
     for case in written_cases().into_iter().chain(corpus_cases()) {
         let original = &case.schema;
@@ -7807,12 +7807,7 @@ fn should_diff_schemas_without_permissions_alike_in_generations_2_and_3() {
                     .map(|result| format!("{:?}", result.errors))
                     .map_err(|error| error.to_string())
             };
-            assert_eq!(
-                judged(protocol_16),
-                judged(&TEST_PLATFORM_V5),
-                "{}",
-                case.origin
-            );
+            assert_eq!(judged(&previous), judged(latest), "{}", case.origin);
             compared += 1;
         }
     }
@@ -8857,7 +8852,6 @@ fn build_every_definition_alike_whatever_its_core_parse_is_handed() {
 #[test]
 fn should_admit_the_actor_as_a_constant_of_the_check_generation() {
     use crate::data_contract::document_type::DocumentType;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
     let reading = |writer: &str| {
         json!({
             "type": "object",
@@ -8884,9 +8878,10 @@ fn should_admit_the_actor_as_a_constant_of_the_check_generation() {
         DocumentType::enrich_with_base_schema(Value::from(schema), None, platform_version)
             .expect("expected the schema to enrich")
     };
-    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
-    let mock = &TEST_PLATFORM_V5;
-    for platform_version in [version_16, mock] {
+    use crate::tests::fixtures::document_permissions::without_document_permissions;
+    let latest = PlatformVersion::latest();
+    let previous = without_document_permissions(latest);
+    for platform_version in [&previous, latest] {
         let owner = root(reading("$ownerId"), platform_version);
         let actor = root(reading("$actorId"), platform_version);
         let protocol_version = platform_version.protocol_version;
@@ -8919,14 +8914,8 @@ fn should_pair_the_reference_parse_reading_the_actor_with_the_check_admitting_it
     use platform_version::version::mocks::v2_test::TEST_PLATFORM_V2;
     use platform_version::version::mocks::v3_test::TEST_PLATFORM_V3;
     use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
     use platform_version::version::PLATFORM_VERSIONS;
-    let mocks = [
-        TEST_PLATFORM_V2,
-        TEST_PLATFORM_V3,
-        TEST_PLATFORM_V4,
-        TEST_PLATFORM_V5,
-    ];
+    let mocks = [TEST_PLATFORM_V2, TEST_PLATFORM_V3, TEST_PLATFORM_V4];
     let mut pairing = 0;
     for platform_version in PLATFORM_VERSIONS.iter().chain(mocks.iter()) {
         let schema = &platform_version

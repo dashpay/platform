@@ -405,6 +405,16 @@ mod tests {
             path(FFINetwork::Testnet, KeyType::ML_DSA_44 as u8, 1, 2).as_deref(),
             Ok("m/9'/1'/5'/0'/12'/1'/2'")
         );
+        assert_eq!(
+            path(
+                FFINetwork::Mainnet,
+                KeyType::ML_KEM_768_ECDH_P384 as u8,
+                0,
+                4
+            )
+            .as_deref(),
+            Ok("m/9'/5'/5'/0'/13'/0'/4'")
+        );
         for key_type in [
             KeyType::BLS12_381 as u8,
             KeyType::BIP13_SCRIPT_HASH as u8,

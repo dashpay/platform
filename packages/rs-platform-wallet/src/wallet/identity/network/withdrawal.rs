@@ -111,12 +111,14 @@ impl IdentityWallet {
         // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
         let identity = &identity;
+        let stopped = &self.sdk.stopped_key_types();
         let (new_balance, metadata) = signer
             .sign_with_a_usable_key(
                 || {
                     // Platform refuses an OWNER key for a withdrawal to a chosen address.
                     ready(
-                        wallet_credit_signing_key(identity, signer, "a credit withdrawal").cloned(),
+                        wallet_credit_signing_key(identity, signer, "a credit withdrawal", stopped)
+                            .cloned(),
                     )
                 },
                 |signing_key| async move {
@@ -216,6 +218,7 @@ impl IdentityWallet {
         // first. A key the caller named is never replaced.
         let signer = &SigningAttempts::new(&signer);
         let to_address = &to_address;
+        let stopped = &self.sdk.stopped_key_types();
         signer
             .sign_with_a_usable_key(
                 || {
@@ -225,6 +228,7 @@ impl IdentityWallet {
                             signing_withdrawal_key_to_use,
                             signer,
                             allow_owner,
+                            stopped,
                         )
                         .cloned(),
                     )

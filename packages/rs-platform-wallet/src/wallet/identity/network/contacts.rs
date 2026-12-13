@@ -68,11 +68,25 @@ pub(super) fn receiving_scan_checkpoint(
 /// vanishes on relaunch, so its persisted UTXOs are dropped at the next
 /// load (`load: ... dropped_no_account`) and received-payment history
 /// can't be rebuilt.
+///
+/// An outbound account also resets its stored pool in that round, before the
+/// snapshot is applied. Its key does not include the xpub, so an account
+/// rebuilt after the contact rotated theirs takes the place of the previous
+/// one, and a backend that keeps pool rows by address would otherwise keep
+/// the previous xpub's addresses under it: the next launch finds a pool the
+/// account does not derive, distrusts the marker and rebuilds the account,
+/// on every launch. A registration cannot tell a replacement from a first
+/// build (the stale account is already torn down by then), so every one
+/// resets; on a first build there is nothing stored to drop.
 fn dashpay_account_registration_changeset(
     account_type: AccountType,
     account_xpub: key_wallet::bip32::ExtendedPubKey,
     managed: &key_wallet::managed_account::ManagedCoreFundsAccount,
 ) -> PlatformWalletChangeSet {
+    let account_pool_resets = match account_type {
+        AccountType::DashpayExternalAccount { .. } => vec![account_type],
+        _ => Vec::new(),
+    };
     PlatformWalletChangeSet {
         account_registrations: vec![AccountRegistrationEntry {
             account_type,
@@ -82,6 +96,7 @@ fn dashpay_account_registration_changeset(
             account_type,
             managed.managed_account_type().address_pools(),
         ),
+        account_pool_resets,
         ..Default::default()
     }
 }
@@ -483,6 +498,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// The shielded address the same request carries is stored on an
     /// established contact in that round as well, on every backend: a round
     /// that fails builds no account, and the retry reads the address again.
+    ///
+    /// The round also resets the account's stored address pool (see
+    /// `dashpay_account_registration_changeset`), so it is written under the
+    /// contact-payment gate, taken before the manager guard: a payment's pool
+    /// snapshot of the account this one replaces is stored before the reset,
+    /// never after it. A caller must not hold that gate.
     pub async fn register_external_contact_account(
         &self,
         our_identity_id: &Identifier,
@@ -632,6 +653,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         #[cfg(test)]
         registration_rendezvous::wait(&contact_identity_id).await;
+        // The contact-payment gate, taken before the manager lock as the
+        // payment paths take it: the round below resets the account's stored
+        // pool, and a payment that reserved an address of the account this
+        // one replaces stores its pool snapshot under the gate. Held to the
+        // end, the reset comes after that snapshot and never before it,
+        // which would leave the previous xpub's rows beside the new pool.
+        // No caller holds the gate: the payment paths run their drain before
+        // they take it.
+        //
+        // The gate does not order the Core event adapter, which stores its
+        // changesets outside it: an event projected against the account this
+        // one replaces can be stored after the round below and write that
+        // account's used rows back. The next launch then finds a pool the
+        // account does not derive and rebuilds it once more, and that
+        // rebuild resets again. Closing this needs the adapter's pool rows
+        // to carry which build of the account they were read from.
+        let _payment_guard = self.persister.lock_contact_payments().await;
         let mut wm = self.wallet_manager.write().await;
         // Only on this handle's wallet generation, under the guard held to
         // the end: the decrypt above ran with no lock, and a wallet

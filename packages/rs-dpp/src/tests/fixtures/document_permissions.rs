@@ -5,7 +5,42 @@
 
 use platform_value::string_encoding::Encoding;
 use platform_value::Identifier;
+use platform_version::version::PlatformVersion;
 use serde_json::{json, Value};
+
+/// The tables of `platform_version` with the generation that precedes document permissions in
+/// every slot that parses, checks, freezes or stores them, and every other slot as it is: the
+/// parser, the definition build, the native check, the reference parse, the schema diff, the
+/// config range, the compiled form, both update validations and the contract reference
+/// validation. A test comparing a permission generation with its predecessor on what both
+/// read runs the two tables side by side.
+pub fn without_document_permissions(platform_version: &PlatformVersion) -> PlatformVersion {
+    let mut tables = platform_version.clone();
+    let contract_versions = &mut tables.dpp.contract_versions;
+    contract_versions.config.max_version = 2;
+    contract_versions.config.default_current_version = 2;
+    contract_versions.contract_storage_document_type_version = 0;
+    let class_methods = &mut contract_versions
+        .document_type_versions
+        .class_method_versions;
+    class_methods.try_from_schema = 4;
+    class_methods.try_from_definition = Some(0);
+    let schema = &mut contract_versions.document_type_versions.schema;
+    schema.check_document_type_schema = 1;
+    schema.apply_property_reference = Some(1);
+    schema.parse_permission_condition = None;
+    schema.validate_permissions = None;
+    schema.compile_role = None;
+    schema.validate_schema_compatibility = 2;
+    tables.dpp.validation.document_type.validate_update = 3;
+    tables.dpp.validation.data_contract.validate_config_update = 2;
+    tables
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .data_contract_reference_validation = 0;
+    tables
+}
 
 /// The base58 text of the identifier of 32 bytes `byte`.
 pub fn base58(byte: u8) -> String {

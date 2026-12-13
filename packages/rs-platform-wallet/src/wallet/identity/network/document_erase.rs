@@ -9,6 +9,7 @@ use dash_sdk::drive::query::document_history_drive_query::{
 };
 use dash_sdk::platform::documents::document_history_query::DocumentHistoryQuery;
 use dash_sdk::platform::documents::transitions::DocumentEraseTransitionBuilder;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::DocumentHistory;
 use dash_sdk::Error as SdkError;
@@ -129,13 +130,14 @@ fn select_erase_key(
     document_type: &DocumentType,
     contract_id: Identifier,
     signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
 ) -> Result<IdentityPublicKey, PlatformWalletError> {
     let requirement = document_type.security_level_requirement();
     let scope = SigningScope::DocumentType {
         contract_id,
         document_type_name: document_type.name(),
     };
-    document_signing_key(identity, signer, requirement, scope)?
+    document_signing_key(identity, signer, requirement, scope, stopped)?
         .cloned()
         .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
             identity_id: identity.id(),
@@ -316,7 +318,13 @@ impl IdentityWallet {
                         *submitting_identity_id,
                     ))?
             };
-            select_erase_key(&identity, &document_type, *contract_id, signer)
+            select_erase_key(
+                &identity,
+                &document_type,
+                *contract_id,
+                signer,
+                &self.sdk.stopped_key_types(),
+            )
         };
         let (contract, submit) = (&contract, &submit);
         signer
@@ -525,9 +533,15 @@ mod tests {
         }
         let signer = available(&[0, 1, 2, 3, 4, 5, 6, 7]);
         assert_eq!(
-            select_erase_key(&identity, &document_type, contract.id(), &signer)
-                .unwrap()
-                .id(),
+            select_erase_key(
+                &identity,
+                &document_type,
+                contract.id(),
+                &signer,
+                &StoppedKeyTypes::none()
+            )
+            .unwrap()
+            .id(),
             7
         );
         let error = select_erase_key(
@@ -535,13 +549,14 @@ mod tests {
             &document_type,
             contract.id(),
             &available(&[0, 1, 2, 3, 4, 5]),
+            &StoppedKeyTypes::none(),
         )
         .unwrap_err();
         assert!(error.to_string().contains(SIGNER_KEY_UNAVAILABLE_PREFIX));
         identity.set_public_keys(Default::default());
         identity.add_public_key(key(0, SecurityLevel::MASTER));
         assert!(matches!(
-            select_erase_key(&identity, &document_type, contract.id(), &signer),
+            select_erase_key(&identity, &document_type, contract.id(), &signer, &StoppedKeyTypes::none()),
             Err(PlatformWalletError::NoUsableSigningKey {
                 purposes,
                 ..
@@ -568,9 +583,15 @@ mod tests {
             .into(),
         );
         assert_eq!(
-            select_erase_key(&identity, &document_type, contract.id(), &available(&[1]))
-                .unwrap()
-                .id(),
+            select_erase_key(
+                &identity,
+                &document_type,
+                contract.id(),
+                &available(&[1]),
+                &StoppedKeyTypes::none()
+            )
+            .unwrap()
+            .id(),
             1
         );
     }
@@ -1028,9 +1049,15 @@ mod tests {
             );
             subject.add_public_key(candidate);
             assert_eq!(
-                select_erase_key(&subject, &document_type, contract.id(), &available(&[1, 2]))
-                    .unwrap()
-                    .id(),
+                select_erase_key(
+                    &subject,
+                    &document_type,
+                    contract.id(),
+                    &available(&[1, 2]),
+                    &StoppedKeyTypes::none()
+                )
+                .unwrap()
+                .id(),
                 2
             );
         }
@@ -1250,9 +1277,15 @@ mod tests {
         );
         subject.add_public_key(key(1, SecurityLevel::HIGH).with_limits(None, Some(1)));
         assert_eq!(
-            select_erase_key(&subject, &document_type, contract.id(), &available(&[1, 2]))
-                .unwrap()
-                .id(),
+            select_erase_key(
+                &subject,
+                &document_type,
+                contract.id(),
+                &available(&[1, 2]),
+                &StoppedKeyTypes::none()
+            )
+            .unwrap()
+            .id(),
             2
         );
     }
@@ -1270,9 +1303,15 @@ mod tests {
         );
         subject.add_public_key(key(1, SecurityLevel::HIGH).with_limits(Some(100), None));
         assert_eq!(
-            select_erase_key(&subject, &document_type, contract.id(), &available(&[1, 2]))
-                .unwrap()
-                .id(),
+            select_erase_key(
+                &subject,
+                &document_type,
+                contract.id(),
+                &available(&[1, 2]),
+                &StoppedKeyTypes::none()
+            )
+            .unwrap()
+            .id(),
             2
         );
     }
@@ -1305,7 +1344,8 @@ mod tests {
                     &subject,
                     &document_type,
                     contract.id(),
-                    &available(&[0, 1, 2, 3])
+                    &available(&[0, 1, 2, 3]),
+                    &StoppedKeyTypes::none()
                 )
                 .unwrap()
                 .id(),

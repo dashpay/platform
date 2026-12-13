@@ -557,6 +557,30 @@ Four nodes: the `in`, the `byteAt` and two values. An address starting with `0x0
 }
 ```
 
+When no admitted type byte is 0, the short form no longer lets a profile leave the address out, because the missing byte reads as 0. The rule then tests for the property first. From protocol version 16 the DashPay `profile` holds its post-quantum Platform address, whose type byte is `0x02` or `0x03`, this way:
+
+```json
+"postQuantumPlatformPaymentAddressType": {
+  "ifThen": [
+    { "present": "postQuantumPlatformPaymentAddress" },
+    { "in": [{ "byteAt": ["postQuantumPlatformPaymentAddress", 0] }, [2, 3]] }
+  ]
+}
+```
+
+**A value that may stay but not be set.** The same contract retires the 21-byte `platformPaymentAddress` of earlier versions, an address that can no longer be paid, without touching the profiles that hold one:
+
+```json
+"platformPaymentAddressKept": {
+  "anyOf": [
+    { "absent": "platformPaymentAddress" },
+    { "startsWith": ["platformPaymentAddress", "$old.platformPaymentAddress"] }
+  ]
+}
+```
+
+The property has one fixed size, so the new array starts with the stored one only when the two are the same bytes. A replace that keeps the address as stored, or leaves it out, passes. A replace that adds or changes one does not, and neither does a create, which has nothing under `$old.`. The property keeps its name, so software built with this contract still reads and writes the profiles of a network running the earlier one.
+
 `startsWith` is the one to reach for when a run of bytes is checked: `{ "startsWith": ["content", { "const": "1220" }] }` holds a multihash of a SHA-256 digest in 3 nodes, where two `byteAt` comparisons in an `allOf` take 7.
 
 **A vote on a poll.** A single-choice ballot names its poll and an option by index. The poll holds two to three options, may close at `endsAt`, and may take several choices from one voter (`multiChoice`):

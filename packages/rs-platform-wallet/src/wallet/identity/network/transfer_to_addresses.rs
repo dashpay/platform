@@ -106,6 +106,7 @@ impl IdentityWallet {
         // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
         let (identity, recipient_addresses) = (&identity, &recipient_addresses);
+        let stopped = &self.sdk.stopped_key_types();
         let (address_infos, mut new_balance, metadata) = signer
             .sign_with_a_usable_key(
                 || {
@@ -114,6 +115,7 @@ impl IdentityWallet {
                             identity,
                             signer,
                             "a credit transfer to addresses",
+                            stopped,
                         )
                         .cloned(),
                     )

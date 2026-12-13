@@ -11,7 +11,7 @@ use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use platform_wallet::changeset::provider_key_account::{
     rebuild_provider_key_account, ProviderAccountRebuildError,
@@ -24,7 +24,7 @@ use crate::sqlite::provider_accounts::{insert_platform_node_pool_entry, Platform
 
 use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::accounts::{self, AccountManifest};
-use crate::sqlite::schema::core_pool::{self, OwningAccount};
+use crate::sqlite::schema::core_pool::{self, OwningAccount, StaleContactAddresses};
 use crate::WalletStorageError;
 
 /// Build a [`Wallet`] that will be provided to the platform-wallet during rehydration.
@@ -307,6 +307,30 @@ pub fn apply_persisted_core_state(
     used_pool_addresses: &std::collections::HashMap<key_wallet::Address, Option<OwningAccount>>,
     ctx: &LoadCtx,
 ) -> Result<(), WalletStorageError> {
+    apply_persisted_core_state_with_stale_contacts(
+        wallet_info,
+        manifest,
+        core,
+        utxo_accounts,
+        used_pool_addresses,
+        &StaleContactAddresses::new(),
+        ctx,
+    )
+}
+
+/// [`apply_persisted_core_state`] for a wallet with stale external contact
+/// addresses: their coins and used marks go through the bounded funds-account
+/// search, and a coin no funds account reaches is withheld from the balance
+/// instead of falling back.
+pub(crate) fn apply_persisted_core_state_with_stale_contacts(
+    wallet_info: &mut ManagedWalletInfo,
+    manifest: &[AccountRegistrationEntry],
+    core: &CoreChangeSet,
+    utxo_accounts: &std::collections::HashMap<dashcore::OutPoint, OwningAccount>,
+    used_pool_addresses: &std::collections::HashMap<key_wallet::Address, Option<OwningAccount>>,
+    stale: &StaleContactAddresses,
+    ctx: &LoadCtx,
+) -> Result<(), WalletStorageError> {
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
     // Captured before the mutable account borrow below so it can flow into
@@ -363,11 +387,19 @@ pub fn apply_persisted_core_state(
     // rather than silently reconstructing a zero balance.
     let spent_outpoints: std::collections::HashSet<dashcore::OutPoint> =
         core.spent_utxos.iter().map(|u| u.outpoint).collect();
-    let unspent: Vec<&key_wallet::Utxo> = core
+    let mut unspent: Vec<&key_wallet::Utxo> = core
         .new_utxos
         .iter()
         .filter(|u| !spent_outpoints.contains(&u.outpoint))
         .collect();
+    let mut withheld: BTreeMap<AccountType, usize> = BTreeMap::new();
+    let mut withhold = |utxo: &key_wallet::Utxo| match stale.get(&utxo.address) {
+        Some(contact) => {
+            *withheld.entry(*contact).or_default() += 1;
+            false
+        }
+        None => true,
+    };
 
     let account_keys: Vec<OwningAccount> = wallet_info
         .accounts
@@ -428,6 +460,10 @@ pub fn apply_persisted_core_state(
     }
 
     let mut funding = wallet_info.accounts.all_funding_accounts_mut();
+    if funding.is_empty() {
+        // No funds account can claim a stale contact coin.
+        unspent.retain(|utxo| withhold(utxo));
+    }
     if !unspent.is_empty() && funding.is_empty() {
         return Err(WalletStorageError::MissingAccount { wallet_id });
     }
@@ -569,6 +605,7 @@ pub fn apply_persisted_core_state(
                 )?;
             }
         }
+        unmatched.retain(|utxo| withhold(utxo));
         if !unmatched.is_empty() {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
@@ -582,10 +619,9 @@ pub fn apply_persisted_core_state(
         // except used addresses already restored in a non-funding pool.
         let unresolved = outside_funds_pools(
             wallet_info,
-            (unmatched.iter().map(|u| &u.address)).chain(
-                used.iter()
-                    .filter(|addr| !non_funding_used.contains_key(*addr)),
-            ),
+            (unmatched.iter().map(|u| &u.address)).chain(used.iter().filter(|addr| {
+                !non_funding_used.contains_key(*addr) && !stale.contains_key(*addr)
+            })),
         )
         .len();
         let mut funding = wallet_info.accounts.all_funding_accounts_mut();
@@ -617,6 +653,20 @@ pub fn apply_persisted_core_state(
                  xpub within its reach; they re-warm on the next full sync",
             );
         }
+    }
+
+    for (contact, affected) in withheld {
+        ctx.note_degraded(
+            LoadSite::StaleContactUtxo,
+            SiteCoords {
+                wallet_id: Some(wallet_id),
+                account_type: &contact,
+                contact: contact_log_id(&wallet_id, &contact),
+                affected,
+                detail: None,
+            },
+            "unspent outputs on stale external contact addresses that no funds account derives",
+        );
     }
 
     // Replay persisted InstantSend locks AFTER the UTXO restore: this marks the

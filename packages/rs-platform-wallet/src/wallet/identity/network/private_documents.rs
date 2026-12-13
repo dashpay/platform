@@ -664,6 +664,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         {
             contract = newer;
         }
+        ensure_one_private_document_bucket(&contract, data_contract_id, document_type_name)?;
         let platform_version = self.sdk.version();
 
         // The pages are fetched many at once while earlier ones are scanned,
@@ -757,6 +758,29 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 }
 
+/// Refuses a private type of more than one bucket (protocol version 16): the reader reads one
+/// store, bucket 0, and a scan of it alone would report a type spread over buckets as read
+/// whole. A type without buckets has bucket 0 alone.
+fn ensure_one_private_document_bucket(
+    contract: &DataContract,
+    data_contract_id: Identifier,
+    document_type_name: &str,
+) -> Result<(), PlatformWalletError> {
+    let buckets = contract
+        .document_type_for_name(document_type_name)
+        .ok()
+        .and_then(|document_type| document_type.private_document())
+        .map_or(1, |private_document| private_document.buckets());
+    if buckets > 1 {
+        return Err(PlatformWalletError::InvalidParameter(format!(
+            "the private type \"{document_type_name}\" of contract {data_contract_id} spreads its \
+             entries over {buckets} buckets, and this reader reads only bucket 0: it does not \
+             read a type of buckets"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -774,7 +798,9 @@ pub(super) mod tests {
     use dash_sdk::platform::ContextProvider;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::data_contract::document_type::definition::DocumentTypeDefinition;
     use dpp::data_contract::document_type::encode_private_document_payload;
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
     use dpp::data_contract::TokenConfiguration;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::v0::IdentityV0;
@@ -782,6 +808,7 @@ pub(super) mod tests {
     use dpp::platform_value::string_encoding::Encoding;
     use dpp::platform_value::{to_value, BinaryData};
     use dpp::version::PlatformVersion;
+    use dpp::version::TryFromPlatformVersioned;
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use platform_encryption::{
@@ -792,6 +819,67 @@ pub(super) mod tests {
     use secp256k1::PublicKey;
     use serde_json::json;
     use std::sync::{Arc, Mutex};
+
+    /// The reader reads bucket 0 alone, so a type of more than one bucket is refused rather
+    /// than reported read whole; a type without buckets, or of one, passes.
+    #[test]
+    fn should_refuse_to_read_a_private_type_of_buckets() {
+        let platform_version = PlatformVersion::latest();
+        let contract_in = |buckets: Option<u16>| {
+            let contract = DataContract::from_value(
+                to_value(json!({
+                    "$formatVersion": "1",
+                    "id": Identifier::from([7; 32]).to_string(Encoding::Base58),
+                    "ownerId": Identifier::from([8; 32]).to_string(Encoding::Base58),
+                    "version": 1,
+                    "documentSchemas": {
+                        "secret": {
+                            "type": "object",
+                            "private": { "entrySize": 585 },
+                            "documentsMutable": false,
+                            "canBeDeleted": false,
+                            "properties": { "a": { "type": "u8", "position": 0 } },
+                            "additionalProperties": false
+                        }
+                    }
+                }))
+                .expect("the contract converts"),
+                true,
+                platform_version,
+            )
+            .expect("the contract registers");
+            let mut definitions = DataContractInSerializationFormat::try_from_platform_versioned(
+                contract,
+                platform_version,
+            )
+            .expect("the contract serializes")
+            .try_as_definitions(platform_version)
+            .expect("the schemas read as definitions");
+            if let Some(DocumentTypeDefinition::V0(secret)) =
+                definitions.document_definitions.get_mut("secret")
+            {
+                secret.private.as_mut().expect("private").buckets = buckets;
+            }
+            DataContract::try_from_platform_versioned(
+                DataContractInSerializationFormat::V3(definitions),
+                true,
+                &mut vec![],
+                platform_version,
+            )
+            .expect("the contract registers")
+        };
+        let id = Identifier::from([7; 32]);
+        for buckets in [None, Some(1)] {
+            ensure_one_private_document_bucket(&contract_in(buckets), id, "secret")
+                .unwrap_or_else(|error| panic!("{buckets:?}: {error}"));
+        }
+        let error = ensure_one_private_document_bucket(&contract_in(Some(16)), id, "secret")
+            .expect_err("a type of 16 buckets is refused");
+        assert!(
+            matches!(error, PlatformWalletError::InvalidParameter(ref message) if message.contains("16 buckets")),
+            "{error}"
+        );
+    }
 
     pub(crate) const ALICE_PHRASE: &str =
         "abandon abandon abandon abandon abandon abandon abandon abandon \

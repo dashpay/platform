@@ -193,6 +193,39 @@ class DashPayPaymentAddressEditorModelTest {
     }
 
     @Test
+    fun shouldSetAPostQuantumPlatformAddressOverAnOlderPublishedOneAtItsFullLength() = runTest {
+        // P2PQKH storage form: type byte 2 and a 32-byte hash.
+        val postQuantum = byteArrayOf(2) + ByteArray(32) { 0x5A }
+        val m = DashPayPaymentAddressEditorModel(DashPayProfile(null, null, null, platformPaymentAddress = good)) { kind, _, _ ->
+            assertEquals(platform, kind)
+            postQuantum
+        }
+        m.startWith(DashPayPaymentAddressSupport(core = true, platform = true, shielded = true))
+        m.setMode(Mode.SET, platform)
+        m.setText("tdash1pq", platform)
+
+        assertNull(m.row(platform).error)
+        assertFalse(m.hasIncompleteSet)
+        assertTrue("a 33-byte address differs from the published 21-byte one", m.hasChanges)
+        val update = m.update(platform) as DashPayPaymentAddressUpdate.Set
+        assertArrayEquals(postQuantum, update.bytes)
+    }
+
+    @Test
+    fun shouldTreatSettingThePublishedPostQuantumPlatformAddressAsNoChange() = runTest {
+        val published = byteArrayOf(3) + ByteArray(32) { 7 }
+        val m = DashPayPaymentAddressEditorModel(DashPayProfile(null, null, null, platformPaymentAddress = published)) { _, _, _ ->
+            published.copyOf()
+        }
+        m.startWith(DashPayPaymentAddressSupport(core = true, platform = true, shielded = true))
+        assertEquals(listOf(Mode.KEEP, Mode.SET, Mode.REMOVE), m.availableModes(platform))
+        m.setMode(Mode.SET, platform)
+        m.setText("tdash1pq", platform)
+        assertFalse(m.hasChanges)
+        assertEquals(DashPayPaymentAddressUpdate.Keep, m.update(platform))
+    }
+
+    @Test
     fun shouldTreatSettingThePublishedAddressAsNoChange() = runTest {
         val published = ByteArray(43) { 9 }
         val m = DashPayPaymentAddressEditorModel(DashPayProfile(null, null, null, shieldedAddress = published)) { _, _, _ ->

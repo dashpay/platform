@@ -87,6 +87,7 @@ use crate::consensus::state::document::referenced_document_type_private_error::R
 use crate::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
 use crate::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
 use crate::consensus::state::document::document_sum_overflow_error::DocumentSumOverflowError;
+use crate::consensus::state::document::private_document_bucket_not_found_error::PrivateDocumentBucketNotFoundError;
 use crate::consensus::state::document::private_document_entry_size_mismatch_error::PrivateDocumentEntrySizeMismatchError;
 use crate::consensus::state::document::document_delete_constraint_violated_error::DocumentDeleteConstraintViolatedError;
 use crate::consensus::state::document::referenced_document_rule_read_invalid_error::ReferencedDocumentRuleReadInvalidError;
@@ -819,6 +820,11 @@ pub enum StateError {
     // fewer total credits than such a withdrawal needs (protocol version 16).
     #[error(transparent)]
     LargeWithdrawalTotalCreditsTooLowError(LargeWithdrawalTotalCreditsTooLowError),
+
+    // A private document create naming a bucket its private document type does not have
+    // (protocol version 16).
+    #[error(transparent)]
+    PrivateDocumentBucketNotFoundError(PrivateDocumentBucketNotFoundError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -1847,6 +1853,12 @@ mod tests {
                 LargeWithdrawalTotalCreditsTooLowError::new(4, 3, 1, 2)
             )),
             190
+        );
+        assert_eq!(
+            discriminant_of(StateError::PrivateDocumentBucketNotFoundError(
+                PrivateDocumentBucketNotFoundError::new(Identifier::default(), String::new(), 1, 1)
+            )),
+            191
         );
     }
 }

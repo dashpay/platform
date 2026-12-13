@@ -420,6 +420,38 @@ row.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
 - Index: `idx_core_transactions_height(wallet_id, height)`.
 
+### `core_address_pool`
+
+A live reservation (`used = 0` and `reserved_at IS NOT NULL`) on a
+`standard_bip44` or `standard_bip32` receive or change address must have
+`key_class = 0`. Strict refuses the file if a standard reservation has another
+class. Recovery skips the affected wallet. The check runs when at least one
+account of the wallet is restored; without one, nothing can hand the address
+out. A release writes to the class-zero primary key,
+so restoring a reservation from another class in memory would leave the
+original claim on disk.
+
+For an external DashPay payment account, both policies compare each stored
+address with the child at its index under the contact's current extended
+public key. An address known at a different index in the same pool fails
+validation, as does a typed row whose public key does not produce its script.
+For a stale contact address, the row stays on disk and the wallet issues
+addresses from the current key. Its coins and used marks go through the
+bounded funds-account search, so a reciprocal receiving account still claims
+them. The loader withholds the unspent outputs no funds account reaches. Load
+diagnostics count mismatched rows and withheld outputs per contact using a
+wallet-scoped contact tag.
+
+**Known limitation.** This exclusion lasts only while the stale row survives.
+The load derives the contact pool through its highest stored index, so the next
+payment to that contact persists the whole pool and overwrites every stale row
+within the derivation budget. On the next load, if no funds account derives the
+old address within the bounded search, `fallback_account`
+places its coin in the first funds account and the loader reports
+`UnresolvedUtxoAddress`. The balance then includes a coin the wallet cannot
+sign for. The contact-account lifecycle writer work tracks this overwrite.
+[#6264](https://github.com/dashpay/platform/pull/6264)
+
 ### `core_utxos`
 
 One row per UTXO, spent or unspent. Owning-account identity is derived from

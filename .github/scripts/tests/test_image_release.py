@@ -127,6 +127,7 @@ esac
     def test_e2e_binds_pr_images_and_core_in_the_runner_lock(self):
         workflow = (ROOT / '.github/workflows/tests-dashmate.yml').read_text()
         step = workflow.split('      - name: Replace with pre-built images', 1)[1].split('      - name:', 1)[0]
+        self.assertIn('REGISTRY: ${{ steps.registry.outputs.image_org }}', step)
         script = dedent(step.split('        run: |\n', 1)[1].split('        shell: bash', 1)[0])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -144,11 +145,12 @@ case "$1" in
 esac
 """)
             docker.chmod(0o755)
-            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", REGISTRY='ci.example', GITHUB_SHA='abc')
+            image_org = 'ghcr.io/dashpay/platform/ci'
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", REGISTRY=image_org, GITHUB_SHA='abc')
             subprocess.run(['bash', '-ec', script], cwd=root, env=env, check=True)
             data = json.loads(lock.read_bytes())['images']
             for service, name in [('drive_abci', 'drive'), ('rs_dapi', 'rs-dapi'), ('dashmate_helper', 'dashmate-helper')]:
-                self.assertEqual(data[service]['ref'], 'ci.example/' + name + ':sha-abc')
+                self.assertEqual(data[service]['ref'], f'{image_org}/{name}:sha-abc')
                 self.assertEqual(data[service]['digest'], 'sha256:' + '0' * 63 + '1')
             self.assertIn('dashpay/dashmate-helper:5.2.0-dev.5', data['dashmate_helper']['stock'])
             self.assertEqual(data['core']['override']['version'], '24.0.6')

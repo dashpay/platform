@@ -72,6 +72,7 @@ pub const DRIVE_VERIFY_METHOD_VERSIONS_V1: DriveVerifyMethodVersions = DriveVeri
         verify_full_identity_by_non_unique_public_key_hash_two_proofs: 0,
         verify_identity_id_by_non_unique_public_key_hash: 0,
         verify_identity_keys_remaining_budgets: 0,
+        verify_identity_with_keys: None,
     },
     group: DriveVerifyGroupMethodVersions {
         verify_group_info: 0,

@@ -425,10 +425,15 @@ pub struct ContactProfileRestoreEntryFFI {
     pub core_payment_address: [u8; 21],
     /// `true` iff the row carries a `corePaymentAddress`.
     pub core_payment_address_present: bool,
-    /// `platformPaymentAddress`, same 21-byte form. Zeroed when absent.
-    pub platform_payment_address: [u8; 21],
-    /// `true` iff the row carries a `platformPaymentAddress`.
+    /// The Platform address the profile publishes, in storage form: the
+    /// first [`Self::platform_payment_address_len`] bytes, 21 for a P2PKH or
+    /// P2SH address and 33 for a post-quantum one. Zeroed when absent.
+    pub platform_payment_address: [u8; 33],
+    /// `true` iff the row carries a Platform address.
     pub platform_payment_address_present: bool,
+    /// How many bytes of [`Self::platform_payment_address`] are the address;
+    /// 0 when it is absent.
+    pub platform_payment_address_len: u8,
     /// `shieldedAddress`: the raw 43-byte Orchard address. Zeroed when
     /// absent.
     pub shielded_address: [u8; 43],

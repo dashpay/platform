@@ -840,7 +840,8 @@ class PlatformWalletManager(
      *
      * @return `privateKey to publicKeyData`: the private key in the form dpp
      *   takes it for the key's type (32 bytes, 48 for `ECDSA_P384`, 64 for the
-     *   ML-KEM types, 80 for `ML_DSA_65_ECDSA_P384`), and the
+     *   ML-KEM types, 80 for `ML_DSA_65_ECDSA_P384`, 112 for
+     *   `ML_KEM_768_ECDH_P384`), and the
      *   key's data as an identity holds it (the HASH160 for `ECDSA_HASH160`,
      *   the SHA-256 for `ML_DSA_65_HASH256`).
      */

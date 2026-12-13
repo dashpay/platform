@@ -304,17 +304,27 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     //   - Bumping the matching `FeatureVersionBounds.max_version`
     //     to 1 in `rs-platform-version`.
     //   - Implementing the v1 dispatch arm in `drive-abci`.
-    const VERSIONED_AT_V1_REQUESTS: [&str; 3] = [
+    const VERSIONED_AT_V1_REQUESTS: [&str; 6] = [
         "GetDocumentsRequest",
         "GetDocumentHistoryRequest",
-        "GetIdentityByNonUniquePublicKeyHashRequest",
+        "GetIdentityRequest",
+        "GetIdentityKeysRequest",
+        "GetIdentityByPublicKeyHashRequest",
+        "GetPrivateDocumentEntriesRequest",
     ];
-    const VERSIONED_AT_V1_RESPONSES: [&str; 2] =
-        ["GetDocumentsResponse", "GetDocumentHistoryResponse"];
+    const VERSIONED_AT_V1_RESPONSES: [&str; 5] = [
+        "GetDocumentsResponse",
+        "GetDocumentHistoryResponse",
+        "GetIdentityResponse",
+        "GetIdentityKeysResponse",
+        "GetIdentityByPublicKeyHashResponse",
+    ];
+    // Messages whose latest version is v2.
+    const VERSIONED_AT_V2_REQUESTS: [&str; 1] = ["GetIdentityByNonUniquePublicKeyHashRequest"];
 
     // Derive VersionedGrpcMessage on requests
     for msg in VERSIONED_REQUESTS {
-        if VERSIONED_AT_V1_REQUESTS.contains(&msg) {
+        if VERSIONED_AT_V1_REQUESTS.contains(&msg) || VERSIONED_AT_V2_REQUESTS.contains(&msg) {
             continue;
         }
         platform = platform
@@ -331,6 +341,14 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
                 r#"#[derive(::dash_platform_macros::VersionedGrpcMessage)]"#,
             )
             .message_attribute(msg, r#"#[grpc_versions(1)]"#);
+    }
+    for msg in VERSIONED_AT_V2_REQUESTS {
+        platform = platform
+            .message_attribute(
+                msg,
+                r#"#[derive(::dash_platform_macros::VersionedGrpcMessage)]"#,
+            )
+            .message_attribute(msg, r#"#[grpc_versions(2)]"#);
     }
 
     // Derive ProofOnlyVersionedGrpcMessage on requests

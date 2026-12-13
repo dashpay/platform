@@ -44,6 +44,7 @@ use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::{Signer as CoreSigner, SignerMethod};
 
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::Fetch;
 use dpp::identity::core_script::CoreScript;
@@ -491,12 +492,14 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
         expected_key_hash160: expected_hash160,
     };
     // The checks an identity withdrawal runs on its key: a CRITICAL key, enabled and unexpired,
-    // of a type Platform verifies, and OWNER only for a withdrawal to the payout address.
+    // of a type Platform verifies, and OWNER only for a withdrawal to the payout address. The
+    // key is named, so no other is chosen in its place whatever an emergency switch stops.
     credit_signing_key(
         &identity,
         Some(&identity_key),
         &identity_signer,
         destination.is_none(),
+        &StoppedKeyTypes::none(),
     )?;
 
     let definitive = |e: dash_sdk::Error| {

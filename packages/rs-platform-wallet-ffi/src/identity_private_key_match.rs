@@ -121,6 +121,10 @@ mod tests {
     /// then a 48 byte P-384 scalar (below the curve's order).
     const COMPOSITE_PRIVATE_KEY: [u8; 80] = [0x21; 80];
     const OTHER_COMPOSITE_PRIVATE_KEY: [u8; 80] = [0x22; 80];
+    /// An `ML_KEM_768_ECDH_P384` private key: the 64 byte ML-KEM seed, then a
+    /// 48 byte P-384 scalar (below the curve's order).
+    const KEM_COMPOSITE_PRIVATE_KEY: [u8; 112] = [0x21; 112];
+    const OTHER_KEM_COMPOSITE_PRIVATE_KEY: [u8; 112] = [0x22; 112];
 
     /// Runs the export over borrowed slices.
     fn check(
@@ -152,8 +156,10 @@ mod tests {
     /// wrong size does not: the signing types (ECDSA, HASH160, the
     /// post-quantum signature types) and the others (EdDSA, BLS, ML-KEM, whose
     /// private key is a 64 byte seed, ECDSA P-384, whose private key is a 48
-    /// byte scalar, and the ML-DSA-65 + ECDSA P-384 composite, whose private
-    /// key is 80 bytes, so a 32 byte one is of the wrong size for each) alike.
+    /// byte scalar, the ML-DSA-65 + ECDSA P-384 composite, whose private key
+    /// is 80 bytes, and the ML-KEM-768 + ECDH P-384 composite, whose private
+    /// key is 112 bytes, so a 32 byte one is of the wrong size for each)
+    /// alike.
     #[test]
     fn should_match_a_private_key_only_against_its_own_key_for_every_key_type() {
         for key_type in [
@@ -233,6 +239,39 @@ mod tests {
             DoesNotMatch,
             "ML_DSA_65_ECDSA_P384 with a private key of 32 bytes"
         );
+
+        let kem_composite_data =
+            key_data(KeyType::ML_KEM_768_ECDH_P384, &KEM_COMPOSITE_PRIVATE_KEY);
+        let kem_composite = KeyType::ML_KEM_768_ECDH_P384 as u8;
+        assert_eq!(
+            check(
+                kem_composite,
+                &kem_composite_data,
+                &KEM_COMPOSITE_PRIVATE_KEY
+            ),
+            Matches
+        );
+        assert_eq!(
+            check(
+                kem_composite,
+                &kem_composite_data,
+                &OTHER_KEM_COMPOSITE_PRIVATE_KEY
+            ),
+            DoesNotMatch,
+            "ML_KEM_768_ECDH_P384 with another private key"
+        );
+        for other_size in [
+            &PRIVATE_KEY[..],
+            &ML_KEM_SEED[..],
+            &COMPOSITE_PRIVATE_KEY[..],
+        ] {
+            assert_eq!(
+                check(kem_composite, &kem_composite_data, other_size),
+                DoesNotMatch,
+                "ML_KEM_768_ECDH_P384 with a private key of {} bytes",
+                other_size.len()
+            );
+        }
     }
 
     /// An `ECDSA_SECP256K1` key matches its private key whether the identity

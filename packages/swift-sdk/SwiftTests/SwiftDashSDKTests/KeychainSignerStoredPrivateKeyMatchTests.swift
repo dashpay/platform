@@ -8,9 +8,9 @@ import XCTest
 /// `KeychainSigner.storedPrivateKeyMatch`, Rust's check of the private key
 /// stored on this device for one identity key (named by its identity and key
 /// id), made without signing, for every key type a private key belongs to
-/// (EdDSA, BLS, ML-KEM, ECDSA P-384 and ML-DSA-65 ECDSA P-384 included, which
-/// the signer does not sign with, and whose private keys are 32, 64, 48 and
-/// 80 bytes); and
+/// (EdDSA, BLS, ML-KEM, ECDSA P-384, ML-DSA-65 ECDSA P-384 and ML-KEM-768 ECDH
+/// P-384 included, which the signer does not sign with, and whose private
+/// keys are 32, 64, 48, 80 and 112 bytes); and
 /// `deleteStoredPrivateKeyThatDoesNotMatch`, which deletes only that key's own
 /// stored copy, only while Rust refuses it, and only that one Keychain item.
 @MainActor
@@ -158,7 +158,9 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
 
     /// An ML-KEM key's private key is its 64 byte seed, an ECDSA P-384 key's
     /// its 48 byte scalar, and an ML-DSA-65 ECDSA P-384 key's the 32 byte
-    /// ML-DSA-65 seed then the 48 byte P-384 scalar (80 bytes): each is
+    /// ML-DSA-65 seed then the 48 byte P-384 scalar (80 bytes), and an
+    /// ML-KEM-768 ECDH P-384 key's the 64 byte ML-KEM seed then the 48 byte
+    /// P-384 scalar (112 bytes): each is
     /// stored, read back whole and matches, and a 32 byte private key does
     /// not. A script hash key cannot be checked against a stored private key,
     /// which is never a mismatch.
@@ -199,6 +201,17 @@ final class KeychainSignerStoredPrivateKeyMatchTests: XCTestCase {
         XCTAssertEqual(match(signer, .mlDsa65EcdsaP384, compositeData, keyId: 3), .matches)
         try storeItem(privateKey, keyType: .mlDsa65EcdsaP384, data: compositeData, keyId: 3, in: keychain)
         XCTAssertEqual(match(signer, .mlDsa65EcdsaP384, compositeData, keyId: 3), .doesNotMatch)
+
+        let kemCompositeKey = Data(repeating: 0x21, count: 112)
+        let kemCompositeData = try keyData(.mlKem768EcdhP384, privateKey: kemCompositeKey)
+        XCTAssertEqual(kemCompositeData.count, 1233)
+        try insertRow(.mlKem768EcdhP384, data: kemCompositeData, keyId: 4, identifier: account(4), in: container)
+        defer { keychain.deleteKeyData(identifier: account(4)) }
+        try storeItem(kemCompositeKey, keyType: .mlKem768EcdhP384, data: kemCompositeData, keyId: 4, in: keychain)
+        XCTAssertEqual(keychain.retrieveKeyData(identifier: account(4)), kemCompositeKey, "read back whole")
+        XCTAssertEqual(match(signer, .mlKem768EcdhP384, kemCompositeData, keyId: 4), .matches)
+        try storeItem(privateKey, keyType: .mlKem768EcdhP384, data: kemCompositeData, keyId: 4, in: keychain)
+        XCTAssertEqual(match(signer, .mlKem768EcdhP384, kemCompositeData, keyId: 4), .doesNotMatch)
 
         try storeItem(privateKey, keyType: .bip13ScriptHash, data: scriptHash, keyId: 1, in: keychain)
         XCTAssertEqual(match(signer, .bip13ScriptHash, scriptHash, keyId: 1), .cannotCheck)

@@ -21,9 +21,10 @@ use super::{
 ///   is not passed, and a flip is not withdrawn during a pause). A vote of either other kind
 ///   transforms through version 1, unchanged.
 /// - the identity update `state`, 2 rather than 1: an added key of a type that is not unique
-///   (a hash key, an ML_KEM_768 or an ML_KEM_1024 key) whose data the identity already holds
-///   under another key id is refused with a fee (`DuplicatedIdentityPublicKeyStateError`,
-///   40206). Drive lists an identity once under such a key's hash and cannot write it twice.
+///   (a hash key, an ML_KEM_768, an ML_KEM_1024 or an ML_KEM_768_ECDH_P384 key) whose data
+///   the identity already holds under another key id is refused with a fee
+///   (`DuplicatedIdentityPublicKeyStateError`, 40206). Drive lists an identity once under such
+///   a key's hash and cannot write it twice.
 /// - `validate_address_witnesses`, 1 rather than 0: a witness of a `P2pqkh` address that leaves
 ///   the public key out is verified with the key stored for the address, which is read before
 ///   the witnesses are verified. One for an address with no stored key, or naming another key
@@ -39,6 +40,9 @@ use super::{
 ///   same for every length up to 65,535 bytes. Past it version 0 counted a fraction of the
 ///   blocks, or none: a transition is held within 16 bits, but a stored document a moderator's
 ///   deletion or restore hashes is not.
+/// - `data_contract_reference_validation`, 1 rather than 0: contract create and update also
+///   check the leaves of the contract's shared roles (`config.roles`) against state, as they
+///   check the `refersTo` declarations of its document types.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {
@@ -54,6 +58,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .state_transitions
                     .masternode_vote_state_transition
             },
+            data_contract_reference_validation: 1, // also checks the leaves of shared roles
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions
         },
         validate_emergency_switches: Some(0),

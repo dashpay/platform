@@ -47,6 +47,7 @@ pub mod emergency_switches;
 pub mod groups;
 pub mod identity_keys_remaining_budgets;
 pub mod identity_token_balance;
+pub mod identity_with_keys;
 pub mod private_document_entries;
 pub mod state_before_block;
 pub mod token_contract_info;
@@ -59,6 +60,11 @@ pub mod token_total_supply;
 pub mod yes_no_vote_polls;
 
 use crate::from_request::TryFromRequest;
+use crate::proof::identity_with_keys::{
+    identity_response_matches_request, keys_response_matches_request, non_unique_v2_proof,
+    require_request_version_served,
+    unique_public_key_hash_response_matches_request, IdentityWithKeysQuery,
+};
 use crate::verify::{
     document_query_proof_bytes, require_supported_grovedb_proof_bytes,
     supported_grovedb_proof_bytes, verify_page_drive_proves, verify_tenderdash_proof,
@@ -377,11 +383,29 @@ impl FromProof<platform::GetIdentityRequest> for Identity {
         let proof = response.proof().or(Err(Error::NoProofInResult))?;
         let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
 
+        identity_response_matches_request(&request, &response)?;
+        // A V1 request selects keys. Its answer is an identity only when it holds every key.
+        if let Some(query) =
+            IdentityWithKeysQuery::from_identity_request(&request, platform_version)?
+        {
+            require_request_version_served(mtd, 1, |queries| &queries.identity)?;
+            let identity = query
+                .verify(proof, mtd, platform_version, provider)?
+                .map(|answer| query.whole_identity(answer))
+                .transpose()?;
+            return Ok((identity, mtd.clone(), proof.clone()));
+        }
+
         let id = match request.version.ok_or(Error::EmptyVersion)? {
             get_identity_request::Version::V0(v0) => {
                 Identifier::from_bytes(&v0.id).map_err(|e| Error::ProtocolError {
                     error: e.to_string(),
                 })?
+            }
+            get_identity_request::Version::V1(_) => {
+                return Err(Error::RequestError {
+                    error: "a V1 identity request selects keys".to_string(),
+                })
             }
         };
 
@@ -422,6 +446,21 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
 
         let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
 
+        unique_public_key_hash_response_matches_request(&request, &response)?;
+        // A V1 request selects keys. Its answer is an identity only when it holds every key.
+        if let Some(query) =
+            IdentityWithKeysQuery::from_unique_public_key_hash_request(&request, platform_version)?
+        {
+            require_request_version_served(mtd, 1, |queries| {
+                &queries.identity_by_unique_public_key_hash
+            })?;
+            let identity = query
+                .verify(proof, mtd, platform_version, provider)?
+                .map(|answer| query.whole_identity(answer))
+                .transpose()?;
+            return Ok((identity, mtd.clone(), proof.clone()));
+        }
+
         let public_key_hash = match request.version.ok_or(Error::EmptyVersion)? {
             get_identity_by_public_key_hash_request::Version::V0(v0) => {
                 let public_key_hash: [u8; 20] =
@@ -431,6 +470,11 @@ impl FromProof<platform::GetIdentityByPublicKeyHashRequest> for Identity {
                             error: "Invalid public key hash length".to_string(),
                         })?;
                 public_key_hash
+            }
+            get_identity_by_public_key_hash_request::Version::V1(_) => {
+                return Err(Error::RequestError {
+                    error: "a V1 identity request selects keys".to_string(),
+                })
             }
         };
 
@@ -542,6 +586,23 @@ impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identit
     {
         let request = request.into();
         let response = response.into();
+        // A V2 request selects keys, and is answered with one proof of the index selection
+        // and of the identity with those keys. Its answer is an identity only when it holds
+        // every key.
+        if let Some(query) = IdentityWithKeysQuery::from_non_unique_public_key_hash_request(
+            &request,
+            platform_version,
+        )? {
+            let (proof, mtd) = non_unique_v2_proof(&response)?;
+            require_request_version_served(mtd, 2, |queries| {
+                &queries.identity_by_non_unique_public_key_hash
+            })?;
+            let identity = query
+                .verify(proof, mtd, platform_version, provider)?
+                .map(|answer| query.whole_identity(answer))
+                .transpose()?;
+            return Ok((identity, mtd.clone(), proof.clone()));
+        }
         // A V0 answer carries separate index and identity proofs, a V1 answer one proof.
         // The index proof of a V0 answer is the one carrying the quorum signature.
         let (proof, identity_proof, mtd, answered_with_two_proofs) = match &response.version {
@@ -565,6 +626,13 @@ impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identit
                 };
                 (proof, None, v1.metadata.as_ref(), false)
             }
+            // The request version chooses the proof shape, and the answer must come in it.
+            Some(NonUniqueLookupVersion::V2(_)) => {
+                return Err(Error::ResponseDecodeError {
+                    error: "non-unique identity response version does not match request version"
+                        .to_string(),
+                })
+            }
             None => return Err(Error::NoProofInResult),
         };
         let mtd = mtd.ok_or(Error::EmptyResponseMetadata)?;
@@ -575,6 +643,11 @@ impl FromProof<platform::GetIdentityByNonUniquePublicKeyHashRequest> for Identit
                 }
                 get_identity_by_non_unique_public_key_hash_request::Version::V1(v1) => {
                     (v1.public_key_hash, v1.start_after, false)
+                }
+                get_identity_by_non_unique_public_key_hash_request::Version::V2(_) => {
+                    return Err(Error::RequestError {
+                        error: "a V2 identity request selects keys".to_string(),
+                    })
                 }
             };
         let public_key_hash = public_key_hash
@@ -648,6 +721,37 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
 
         let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
 
+        // The answer must come in the request's version, signed at a protocol version that
+        // serves it: a node below protocol version 16 does not serve V1, so what it proves is
+        // not an answer to a V1 request.
+        keys_response_matches_request(&request, &response)?;
+        if matches!(
+            request.version,
+            Some(get_identity_keys_request::Version::V1(_))
+        ) {
+            require_request_version_served(mtd, 1, |queries| &queries.keys)?;
+        }
+        // A V1 request for all keys is answered with one page of them. The page is every key
+        // the request asked for only when it is not full: a full one names the key the next
+        // page starts after, which this type cannot carry.
+        if let Some(query) = IdentityWithKeysQuery::from_keys_request(&request)? {
+            let keys = match query.verify(proof, mtd, platform_version, provider)? {
+                Some(page) if page.next_start_after.is_some() => {
+                    return Err(Error::UnusableVerifiedResult {
+                        reason: "the answer holds one page of the identity's keys: read it as an identity with keys, and the next pages after it".to_string(),
+                    })
+                }
+                Some(page) if !page.public_keys.is_empty() => Some(
+                    page.public_keys
+                        .into_iter()
+                        .map(|(id, key)| (id, Some(key)))
+                        .collect::<IdentityPublicKeys>(),
+                ),
+                _ => None,
+            };
+            return Ok((keys, mtd.clone(), proof.clone()));
+        }
+
         let (request_type, identity_id, limit, offset) =
             match request.version.ok_or(Error::EmptyVersion)? {
                 get_identity_keys_request::Version::V0(v0) => {
@@ -659,6 +763,18 @@ impl FromProof<platform::GetIdentityKeysRequest> for IdentityPublicKeys {
                         .into_buffer();
                     let limit = v0.limit.map(try_u32_to_u16).transpose()?;
                     let offset = v0.offset.map(try_u32_to_u16).transpose()?;
+                    (request_type, identity_id, limit, offset)
+                }
+                // Any V1 request but one for all keys is answered as V0 answers it.
+                get_identity_keys_request::Version::V1(v1) => {
+                    let request_type = v1.request_type;
+                    let identity_id = Identifier::from_bytes(&v1.identity_id)
+                        .map_err(|e| Error::ProtocolError {
+                            error: e.to_string(),
+                        })?
+                        .into_buffer();
+                    let limit = v1.limit.map(try_u32_to_u16).transpose()?;
+                    let offset = v1.offset.map(try_u32_to_u16).transpose()?;
                     (request_type, identity_id, limit, offset)
                 }
             };
@@ -4538,7 +4654,7 @@ mod tests {
             match &mut response.version {
                 Some(NonUniqueLookupVersion::V0(v0)) => v0.metadata = None,
                 Some(NonUniqueLookupVersion::V1(v1)) => v1.metadata = None,
-                None => panic!("version"),
+                Some(NonUniqueLookupVersion::V2(_)) | None => panic!("version"),
             }
             let err =
                 non_unique_lookup_error(non_unique_request(version, vec![0u8; 20], None), response);

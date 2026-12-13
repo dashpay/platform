@@ -1,12 +1,14 @@
 //! The public payment addresses a DashPay profile publishes, between the
 //! address strings people read and paste and the bytes the profile stores.
 //!
-//! The profile stores a Core or Platform address as its storage type byte
-//! (0x00 P2PKH, 0x01 P2SH) followed by the 20-byte HASH160, and a shielded
-//! address as the raw 43-byte Orchard address. People see a Core address as
-//! Base58Check and a Platform or shielded address as bech32m, each with the
-//! prefix of its network. A string of another network is refused, so a
-//! testnet profile cannot publish a mainnet address by mistake.
+//! The profile stores a Core address as its storage type byte (0x00 P2PKH,
+//! 0x01 P2SH) followed by the 20-byte HASH160, a Platform address in the
+//! storage form of its type (21 bytes for P2PKH and P2SH, 33 for the
+//! post-quantum P2PQKH and P2PQSH), and a shielded address as the raw 43-byte
+//! Orchard address. People see a Core address as Base58Check and a Platform or
+//! shielded address as bech32m, each with the prefix of its network. A string
+//! of another network is refused, so a testnet profile cannot publish a
+//! mainnet address by mistake.
 
 use std::str::FromStr;
 
@@ -16,7 +18,9 @@ use dashcore::{Address, Network, PubkeyHash, ScriptHash};
 use dpp::address_funds::OrchardAddress;
 use dpp::address_funds::PlatformAddress;
 
-use super::profile::{valid_transparent_payment_address, validated_shielded_address};
+use super::profile::{
+    is_post_quantum_platform_address, valid_transparent_payment_address, validated_shielded_address,
+};
 use crate::error::PlatformWalletError;
 
 /// Storage type byte of a pay-to-public-key-hash address.
@@ -24,37 +28,69 @@ const STORAGE_P2PKH: u8 = 0x00;
 /// Storage type byte of a pay-to-script-hash address.
 const STORAGE_P2SH: u8 = 0x01;
 
+/// The `profile` property that holds a Core address.
+const CORE_PAYMENT_ADDRESS: &str = "corePaymentAddress";
+/// The `profile` property that holds a P2PKH or P2SH Platform address.
+pub(crate) const PLATFORM_PAYMENT_ADDRESS: &str = "platformPaymentAddress";
+/// The `profile` property that holds a post-quantum Platform address, which
+/// DashPay v4 adds (protocol version 16).
+pub(crate) const POST_QUANTUM_PLATFORM_PAYMENT_ADDRESS: &str = "postQuantumPlatformPaymentAddress";
+/// The `profile` property that holds a shielded address.
+const SHIELDED_ADDRESS: &str = "shieldedAddress";
+
 /// Which of the three profile payment addresses a value belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProfilePaymentAddressKind {
     /// `corePaymentAddress`, shown as a Base58Check Core address
     Core,
-    /// `platformPaymentAddress`, shown as a bech32m Platform address
+    /// The Platform address, shown as bech32m: a post-quantum one is held by
+    /// `postQuantumPlatformPaymentAddress`, a P2PKH or P2SH one by
+    /// `platformPaymentAddress`
     Platform,
     /// `shieldedAddress`, shown as a bech32m Orchard address
     Shielded,
 }
 
 impl ProfilePaymentAddressKind {
-    /// The profile document property that holds this address.
-    pub fn property_name(self) -> &'static str {
+    /// The profile document properties that can hold an address of this kind.
+    /// The Platform address has two, one for each size of address; the others
+    /// have one.
+    pub fn property_names(self) -> &'static [&'static str] {
         match self {
-            Self::Core => "corePaymentAddress",
-            Self::Platform => "platformPaymentAddress",
-            Self::Shielded => "shieldedAddress",
+            Self::Core => &[CORE_PAYMENT_ADDRESS],
+            Self::Platform => &[
+                POST_QUANTUM_PLATFORM_PAYMENT_ADDRESS,
+                PLATFORM_PAYMENT_ADDRESS,
+            ],
+            Self::Shielded => &[SHIELDED_ADDRESS],
+        }
+    }
+
+    /// The profile document property that holds the stored `address` of this
+    /// kind.
+    pub fn property_name_of(self, address: &[u8]) -> &'static str {
+        match self {
+            Self::Core => CORE_PAYMENT_ADDRESS,
+            Self::Platform if is_post_quantum_platform_address(address) => {
+                POST_QUANTUM_PLATFORM_PAYMENT_ADDRESS
+            }
+            Self::Platform => PLATFORM_PAYMENT_ADDRESS,
+            Self::Shielded => SHIELDED_ADDRESS,
         }
     }
 }
 
 /// Which payment addresses a profile write may set on the connected network.
-/// A field is missing when the network's DashPay contract has no such
-/// property yet (before protocol version 14), and the shielded address is also
+/// A field is missing when the network's DashPay contract has no property for
+/// it yet (before protocol version 14), and the shielded address is also
 /// missing when this build has no shielded support.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ProfilePaymentAddressSupport {
     /// `corePaymentAddress` can be set
     pub core: bool,
-    /// `platformPaymentAddress` can be set
+    /// A Platform address can be set. Which types the network takes is its
+    /// contract's to say: DashPay v4 (protocol version 16) takes a
+    /// post-quantum address, the versions before it a P2PKH or P2SH one.
     pub platform: bool,
     /// `shieldedAddress` can be set
     pub shielded: bool,
@@ -75,9 +111,10 @@ impl ProfilePaymentAddressSupport {
 ///
 /// `text` must be an address of `network`: Base58Check for a Core address,
 /// bech32m for a Platform or shielded address. Surrounding whitespace is
-/// ignored. A Core or Platform address must be P2PKH or P2SH, and a shielded
-/// address must decode to a valid Orchard address; a shielded address needs a
-/// build with shielded support.
+/// ignored. A Core address must be P2PKH or P2SH, a Platform address may be
+/// of any type (which of them the network takes is decided when the profile
+/// is saved), and a shielded address must decode to a valid Orchard address;
+/// a shielded address needs a build with shielded support.
 pub fn profile_payment_address_from_string(
     kind: ProfilePaymentAddressKind,
     text: &str,
@@ -106,17 +143,12 @@ pub fn profile_payment_address_from_string(
         }
         ProfilePaymentAddressKind::Platform => {
             ensure_bech32m_network(text, network).map_err(&invalid)?;
-            let address =
-                PlatformAddress::from_bech32m_string(text).map_err(|e| invalid(e.to_string()))?;
-            let bytes = address.to_bytes();
-            // The profile publishes the 21-byte P2PKH and P2SH forms alone (DashPay v3), so a
-            // post-quantum address is refused here, where it is entered, rather than at save.
-            if !valid_transparent_payment_address(&bytes) {
-                return Err(invalid(
-                    "only P2PKH and P2SH addresses can be published".into(),
-                ));
-            }
-            Ok(bytes)
+            // Every type is taken here: the type decides which property the address is
+            // saved to, and whether the connected network takes it there is its
+            // contract's to say when the profile is saved.
+            PlatformAddress::from_bech32m_string(text)
+                .map(|address| address.to_bytes())
+                .map_err(|e| invalid(e.to_string()))
         }
         ProfilePaymentAddressKind::Shielded => shielded_from_string(text, network, &invalid),
     }
@@ -143,14 +175,9 @@ pub fn profile_payment_address_to_string(
             };
             Some(Address::new(network, payload).to_string())
         }
-        ProfilePaymentAddressKind::Platform => {
-            if !valid_transparent_payment_address(bytes) {
-                return None;
-            }
-            PlatformAddress::from_bytes(bytes)
-                .ok()
-                .map(|address| address.to_bech32m_string(network))
-        }
+        ProfilePaymentAddressKind::Platform => PlatformAddress::from_bytes_exact(bytes)
+            .ok()
+            .map(|address| address.to_bech32m_string(network)),
         ProfilePaymentAddressKind::Shielded => shielded_to_string(bytes, network),
     }
 }
@@ -311,23 +338,70 @@ mod tests {
         );
     }
 
-    /// DashPay v3 publishes a 21-byte P2PKH or P2SH Platform address, so a post-quantum one is
-    /// refused when it is entered, not accepted and then refused when the profile is saved.
+    /// A Platform address of every type is read from its string and shown again, in the
+    /// storage form of its type. A post-quantum one is saved to
+    /// `postQuantumPlatformPaymentAddress` (DashPay v4), an older one to
+    /// `platformPaymentAddress`.
     #[test]
-    fn should_refuse_a_post_quantum_platform_address_when_it_is_entered() {
-        let text = PlatformAddress::P2pqkh([7; 32]).to_bech32m_string(Network::Testnet);
-        let error = profile_payment_address_from_string(
-            ProfilePaymentAddressKind::Platform,
-            &text,
-            Network::Testnet,
-        )
-        .expect_err("a P2PQKH address cannot be published");
-        assert!(
-            error
-                .to_string()
-                .contains("only P2PKH and P2SH addresses can be published"),
-            "{error}"
+    fn should_store_a_platform_address_of_every_type_under_the_property_of_its_type() {
+        for address in PlatformAddress::one_of_each_type() {
+            let text = address.to_bech32m_string(Network::Testnet);
+            let stored = profile_payment_address_from_string(
+                ProfilePaymentAddressKind::Platform,
+                &text,
+                Network::Testnet,
+            )
+            .expect("a testnet Platform address");
+            assert_eq!(stored, address.to_bytes(), "{address:?}");
+            assert_eq!(
+                profile_payment_address_to_string(
+                    ProfilePaymentAddressKind::Platform,
+                    &stored,
+                    Network::Testnet
+                ),
+                Some(text),
+                "{address:?}"
+            );
+            let post_quantum = address.is_p2pqkh() || address.is_p2pqsh();
+            assert_eq!(
+                ProfilePaymentAddressKind::Platform.property_name_of(&stored),
+                if post_quantum {
+                    "postQuantumPlatformPaymentAddress"
+                } else {
+                    "platformPaymentAddress"
+                },
+                "{address:?}"
+            );
+            assert!(ProfilePaymentAddressKind::Platform
+                .property_names()
+                .contains(&ProfilePaymentAddressKind::Platform.property_name_of(&stored)));
+        }
+    }
+
+    /// A Core address stays P2PKH or P2SH in 21 bytes: bytes of a post-quantum Platform
+    /// address are not one, whichever kind they are shown as.
+    #[test]
+    fn should_not_show_a_post_quantum_platform_address_as_a_core_address() {
+        let stored = PlatformAddress::P2pqkh([7; 32]).to_bytes();
+        assert_eq!(
+            profile_payment_address_to_string(
+                ProfilePaymentAddressKind::Core,
+                &stored,
+                Network::Testnet
+            ),
+            None
         );
+        // A truncated or padded Platform address is not an address either.
+        for wrong_size in [&stored[..32], &[stored.clone(), vec![0]].concat()[..]] {
+            assert_eq!(
+                profile_payment_address_to_string(
+                    ProfilePaymentAddressKind::Platform,
+                    wrong_size,
+                    Network::Testnet
+                ),
+                None
+            );
+        }
     }
 
     #[test]

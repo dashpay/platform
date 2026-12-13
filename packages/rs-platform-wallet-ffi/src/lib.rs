@@ -79,6 +79,7 @@ pub mod new_identity_keys;
 pub mod outpoint_locks;
 pub mod parse_state_transition;
 pub mod persistence;
+pub mod platform_address_p2pqkh_types;
 pub mod platform_address_sync;
 pub mod platform_address_types;
 pub mod platform_addresses;
@@ -99,6 +100,8 @@ pub mod shielded_sync;
 pub mod shielded_tip;
 #[cfg(feature = "shielded")]
 pub mod shielded_token_deposit;
+#[cfg(feature = "shielded")]
+pub mod shielded_token_identity_spend;
 #[cfg(feature = "shielded")]
 pub mod shielded_token_pools;
 pub mod shielded_types;
@@ -202,6 +205,8 @@ pub use shielded_sync::*;
 pub use shielded_tip::*;
 #[cfg(feature = "shielded")]
 pub use shielded_token_deposit::*;
+#[cfg(feature = "shielded")]
+pub use shielded_token_identity_spend::*;
 #[cfg(feature = "shielded")]
 pub use shielded_token_pools::*;
 pub use shielded_types::*;

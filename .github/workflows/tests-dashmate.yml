@@ -20,6 +20,10 @@ jobs:
     runs-on: ubuntu-24.04
     # Cold helper-image pulls can consume most of 15 minutes before tests start.
     timeout-minutes: 30
+    # Pulls the CI images of this commit; only the image build may push them.
+    permissions:
+      contents: read
+      packages: read
     steps:
       - name: Check out repo
         uses: actions/checkout@v4
@@ -32,13 +36,9 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Login to ECR
-        uses: ./.github/actions/aws_ecr_login
-        with:
-          aws_access_key_id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws_secret_access_key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws_region: ${{ vars.AWS_REGION }}
-          aws_account_id: ${{ secrets.AWS_ACCOUNT_ID }}
+      - name: Login to GHCR
+        id: registry
+        uses: ./.github/actions/ghcr_login
 
       - name: Setup Node.JS
         uses: ./.github/actions/nodejs
@@ -51,11 +51,10 @@ jobs:
 
       - name: Replace with pre-built images
         env:
-          REGISTRY: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ vars.AWS_REGION }}.amazonaws.com
+          REGISTRY: ${{ steps.registry.outputs.image_org }}
         run: |
           set -euo pipefail
-          # This runner consumes PR images from ECR. Record their native registry
-          # digests in its checkout so a warm Docker cache cannot substitute a tag.
+          # Pin the GHCR digests built for this commit in the runner-local lock.
           lock=packages/dashmate/image-lock.json
           version="$(jq -er '.version' packages/dashmate/package.json)"
           for pair in drive_abci:drive rs_dapi:rs-dapi dashmate_helper:dashmate-helper; do
