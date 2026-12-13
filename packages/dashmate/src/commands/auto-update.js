@@ -29,7 +29,7 @@ import readAutoUpdateConfigs from '../update/readAutoUpdateConfigs.js';
 import { assertRunningReplicas } from '../update/restartUpdatedNode.js';
 import rootApplyHome from '../update/rootApplyHome.js';
 import { PACKAGE_STATE } from '../update/upgradePackage.js';
-import installVerifiedPackage, { configuredPackage } from '../update/installVerifiedPackage.js';
+import installVerifiedPackage, { configuredPackage, packageFailure, previewPackage } from '../update/installVerifiedPackage.js';
 import resolveUpdateCandidate from '../update/resolveUpdateCandidate.js';
 import { AUTO_UPDATE_DEADLINE_EXCEEDED, preStopBudget } from '../update/autoUpdateDeadline.js';
 import withAbort from '../util/withAbort.js';
@@ -422,17 +422,16 @@ export default class AutoUpdateCommand extends BaseCommand {
         return await installVerifiedPackage({
           mode: 'unattended',
           policy: mode,
+          deadline,
           assertLock: () => this.assertLock(),
           authorize: (candidate) => this.authorizePackage(candidate, deadline),
         });
       } catch (error) {
-        return { outcome: 'failed', message: error.message };
+        return packageFailure(error);
       }
     }
     const candidate = await resolveUpdateCandidate({ installMethod: this.install, policy: mode });
-    return {
-      outcome: candidate.state, message: candidate.message, newerOutsidePolicy: candidate.details?.newerOutsidePolicy,
-    };
+    return previewPackage(candidate, mode);
   }
 
   assertLock() {

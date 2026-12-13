@@ -9,9 +9,9 @@ import withAbort from '../util/withAbort.js';
 import { isUsableAbsolutePath } from './npmRegistry.js';
 import { PACKAGE_LAUNCH_REFUSED } from './upgradePackage.js';
 
-export const DEB_STATE_DIR = '/var/lib/dashmate-auto-update';
-export const DEB_DASHMATE = '/usr/bin/dashmate';
-export const SUPERVISOR_ENV = { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL: 'C' };
+import { DEB_DASHMATE, DEB_STATE_DIR, SUPERVISOR_ENV } from './packageEnvironment.js';
+
+export { DEB_DASHMATE, DEB_STATE_DIR, SUPERVISOR_ENV };
 const execFile = promisify(childProcess.execFile);
 
 export function prepareDebStateDirectory() {

@@ -10,6 +10,7 @@ import chalk from 'chalk';
 import { Listr } from 'listr2';
 import graceful from 'node-graceful';
 import semver from 'semver';
+import { sanitizeOutput } from '../update/upgradePackage.js';
 import { exactPrerelease } from '../update/installVerifiedPackage.js';
 
 import {
@@ -120,6 +121,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
       exclusive: ['apply'],
       default: false,
     }),
+    json: Flags.boolean({ description: 'display JSON output', exclusive: ['format'] }),
     format: Flags.string({
       description: 'display output format',
       default: OUTPUT_FORMATS.PLAIN,
@@ -136,6 +138,12 @@ export default class UpdateCommand extends ConfigBaseCommand {
       default: false,
     }),
   };
+
+  async parse(...args) {
+    const parsed = await super.parse(...args);
+    if (parsed.flags.json) { parsed.flags.format = OUTPUT_FORMATS.JSON; }
+    return parsed;
+  }
 
   async init() {
     this.handoffEnvironment = { ...process.env };
@@ -244,6 +252,10 @@ export default class UpdateCommand extends ConfigBaseCommand {
         dashmate: {
           version: DASHMATE_VERSION,
           previousVersion,
+          ...(this.packageFailure && {
+            packageState: this.packageFailure.packageState,
+            packageStage: this.packageFailure.stage,
+          }),
           package: this.packageOutcome ?? (packageUpgraded ? 'upgraded' : 'not-requested'),
         },
         images: this.appliedImages ?? [],
@@ -500,15 +512,33 @@ export default class UpdateCommand extends ConfigBaseCommand {
     if (isDeb) {
       let result;
       try {
-        result = await manualPackageUpgrade(approvedMajor, flags.prerelease);
+        result = await manualPackageUpgrade(approvedMajor, flags.prerelease, { interactive });
       } catch (error) {
-        process.stderr.write(`${error.message}\nRun ${recoveryCommand} after checking the installation.\n`);
+        const message = sanitizeOutput(error.message);
+        process.stderr.write(`${message}\nRun ${recoveryCommand} after checking the installation.\n`);
         this.packageOutcome = 'failed';
+        this.appliedNode = { state: 'failed', message };
         return false;
       }
       if (result.outcome === 'up-to-date') {
-        this.packageOutcome = 'up-to-date';
+        this.packageOutcome = result.outcome;
+        if (result.installedVersion && result.installedVersion !== DASHMATE_VERSION) {
+          const approved = flags.prerelease ? result.installedVersion === flags.prerelease
+            : semver.valid(result.installedVersion) && semver.major(result.installedVersion) === approvedMajor
+              && !semver.prerelease(result.installedVersion);
+          if (!approved) { throw new Error('The concurrently installed version is outside the approved policy.'); }
+          await this.handOff(result.installedVersion, flags);
+          return false;
+        }
         return explicit;
+      }
+      if (['unknown', 'failed', 'outside-policy', 'deferred'].includes(result.outcome)) {
+        this.packageOutcome = result.outcome;
+        this.packageFailure = result;
+        process.stderr.write(`${result.message}\n`);
+        if (explicit && result.packageState === 'unchanged' && result.installedVersion === DASHMATE_VERSION) { return true; }
+        this.appliedNode = { state: 'failed', message: result.message };
+        return false;
       }
       if (result.outcome !== 'upgraded' || !semver.valid(result.version)) { throw new Error('Unexpected package installer result.'); }
       await this.handOff(result.version, flags);

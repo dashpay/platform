@@ -1221,7 +1221,11 @@ describe('Update command', () => {
       updater.resolveUpdateCandidate.onFirstCall().resolves(candidate(nextMajor));
       updater.manualPackageUpgrade.resolves({ outcome: 'upgraded', version: refreshed });
       await run({ format: 'plain' }, () => input.end('yes\n'));
-      expect(updater.manualPackageUpgrade).to.have.been.calledOnceWithExactly(semver.major(nextMajor), undefined);
+      expect(updater.manualPackageUpgrade).to.have.been.calledOnceWithExactly(
+        semver.major(nextMajor),
+        undefined,
+        { interactive: true },
+      );
       sandbox.assert.callOrder(repository.release, updater.manualPackageUpgrade, spawn, exit);
       expect(command.holdsConfigLock).to.equal(false);
       expect(updateNode).not.to.have.been.called();
@@ -1313,6 +1317,20 @@ describe('Update command', () => {
       expect(updater.upgradePackage).not.to.have.been.called();
     });
 
+    it('should preserve explicit apply after the helper confirms an unchanged configured package', async () => {
+      selectDeb();
+      updater.manualPackageUpgrade.resolves({
+        outcome: 'unknown',
+        packageState: 'unchanged',
+        stage: 'pre-install',
+        installedVersion: DASHMATE_VERSION,
+        message: 'Dash apt source unavailable',
+      });
+      const report = await run({ upgrade: true });
+      expect(report.dashmate).to.include({ package: 'unknown', packageState: 'unchanged', packageStage: 'pre-install' });
+      expect(repository.acquire).to.have.been.called();
+    });
+
     it('should stop before apply if the verified installer fails', async () => {
       selectDeb();
       updater.manualPackageUpgrade.rejects(new Error('Dash apt source unavailable'));
@@ -1394,7 +1412,7 @@ describe('Update command', () => {
     it('should pass only the approved major and exact requested prerelease to the root command', async () => {
       selectDeb();
       await run({ upgrade: true, prerelease: '5.3.0-rc.2' });
-      expect(updater.manualPackageUpgrade).to.have.been.calledOnceWithExactly(semver.major(DASHMATE_VERSION), '5.3.0-rc.2');
+      expect(updater.manualPackageUpgrade).to.have.been.calledOnceWithExactly(semver.major(DASHMATE_VERSION), '5.3.0-rc.2', { interactive: false });
       expect(updater.resolveUpdateCandidate).not.to.have.been.called();
     });
 
@@ -2654,12 +2672,19 @@ describe('Update command', () => {
         'apply',
         'config',
         'format',
+        'json',
         'non-interactive',
         'prerelease',
         'skip-certificate-check',
         'upgrade',
         'verbose',
       ]);
+    });
+
+    it('should select the JSON report for --upgrade --json', async () => {
+      const cmd = new UpdateCommand(['--upgrade', '--json'], { runHook: async () => ({ successes: [] }) });
+      const { flags } = await cmd.parse(UpdateCommand);
+      expect(flags.format).to.equal('json');
     });
 
     it('should reject combining --apply and --upgrade', async () => {

@@ -172,7 +172,7 @@ const ANSI_SEQUENCE_PATTERN = new RegExp(`${ESCAPE_CHARACTER}\\[[0-9;?]*[ -/]*[@
  * @param {...string} chunks
  * @return {string}
  */
-function sanitizeOutput(...chunks) {
+export function sanitizeOutput(...chunks) {
   const joined = chunks
     .filter((chunk) => typeof chunk === 'string' && chunk.length > 0)
     .join('\n');
@@ -318,11 +318,12 @@ async function defaultRunCommand(file, args, { env, timeout = 0 }) {
  * @param {Object} options
  * @return {Promise<CommandResult>}
  */
-function defaultRunTransaction(file, args, { env, timeout, onSpawn }) {
+export function defaultRunTransaction(file, args, { env, timeout, onSpawn, cwd }) {
   return new Promise((resolve) => {
     const child = childProcess.spawn(file, args, {
       env,
       timeout,
+      cwd,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });

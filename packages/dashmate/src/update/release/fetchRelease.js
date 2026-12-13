@@ -23,15 +23,20 @@ export function checkedRedirect(from, location) {
 
 export function releaseVersions(feed, current, withinPolicy) {
   if (feed.length > FEED_LIMIT) { throw new Error('Release feed exceeds 2 MiB'); }
-  const links = /<link\s+[^<>]*?\bhref="https:\/\/github\.com\/dashpay\/platform\/releases\/tag\/v(\d+\.\d+\.\d+)"[^<>]*\/>/g;
-  const versions = Array.from(feed.toString('utf8').matchAll(links), (match) => match[1]);
+  const links = feed.toString('utf8').matchAll(/<link\s[^<>]*\/>/g);
+  const href = /\shref="https:\/\/github\.com\/dashpay\/platform\/releases\/tag\/v(\d+\.\d+\.\d+)"/;
+  const versions = Array.from(links, ([link]) => href.exec(link)?.[1]).filter(Boolean);
   return [...new Set(versions.filter((v) => semver.valid(v) && semver.gt(v, current) && withinPolicy(v)))]
     .sort(semver.rcompare).slice(0, 5);
 }
 
+export function clampRetryAt(time, now) {
+  return Math.min(now + 86400000, Math.max(now + 300000, Number.isFinite(time) ? time : 0));
+}
+
 export function retryAt(header, now = Date.now()) {
   const time = /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header);
-  return Math.max(now + 300000, Number.isFinite(time) ? time : 0);
+  return clampRetryAt(time, now);
 }
 
 export async function fetchRelease(url, { cap = METADATA_LIMIT, destination } = {}) {
