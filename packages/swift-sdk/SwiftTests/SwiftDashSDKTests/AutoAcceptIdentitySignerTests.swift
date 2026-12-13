@@ -5,21 +5,28 @@ import XCTest
 
 /// The DashPay auto-accept drain signs with the identity signer the manager
 /// builds for the drained wallet's network, or the network `configure`
-/// captured while the wallet is not loaded: never for a guessed network.
+/// captured when the wallet's cannot be read: never for a guessed network.
 @MainActor
 final class AutoAcceptIdentitySignerTests: XCTestCase {
 
     func testNoSignerWithoutPersistence() {
         let manager = PlatformWalletManager()
         manager.signerNetwork = .mainnet
-        XCTAssertNil(manager.autoAcceptIdentitySigner(walletId: Data(repeating: 0x5A, count: 32)))
+        XCTAssertNil(manager.autoAcceptIdentitySigner(walletNetwork: .mainnet))
     }
 
-    func testASignerWithPersistenceAndTheConfiguredNetworkForAWalletNotLoaded() throws {
+    func testTheSignerIsForTheWalletsNetworkOverTheConfiguredOne() throws {
+        let manager = PlatformWalletManager()
+        manager.modelContainer = try DashModelContainer.createInMemory()
+        manager.signerNetwork = .testnet
+        XCTAssertEqual(manager.autoAcceptIdentitySigner(walletNetwork: .mainnet)?.network, .mainnet)
+    }
+
+    func testTheSignerIsForTheConfiguredNetworkWhenTheWalletsIsUnknown() throws {
         let manager = PlatformWalletManager()
         manager.modelContainer = try DashModelContainer.createInMemory()
         manager.signerNetwork = .mainnet
-        XCTAssertNotNil(manager.autoAcceptIdentitySigner(walletId: Data(repeating: 0x5A, count: 32)))
+        XCTAssertEqual(manager.autoAcceptIdentitySigner(walletNetwork: nil)?.network, .mainnet)
     }
 
     func testNoSignerWithoutAnyNetworkAndTheSkipIsLogged() throws {
@@ -31,7 +38,7 @@ final class AutoAcceptIdentitySignerTests: XCTestCase {
 
         let manager = PlatformWalletManager()
         manager.modelContainer = try DashModelContainer.createInMemory()
-        XCTAssertNil(manager.autoAcceptIdentitySigner(walletId: Data(repeating: 0x5A, count: 32)))
+        XCTAssertNil(manager.autoAcceptIdentitySigner(walletNetwork: nil))
 
         SDKLogger.flush()
         let logURL = sessionDirectory.appendingPathComponent("swift").appendingPathComponent("run.log")

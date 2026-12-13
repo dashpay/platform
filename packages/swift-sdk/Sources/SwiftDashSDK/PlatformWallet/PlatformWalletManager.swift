@@ -658,15 +658,20 @@ public class PlatformWalletManager: ObservableObject {
     var modelContainer: ModelContainer?
     var signerNetwork: Network?
 
-    /// The identity document signer for the auto-accept drain of `walletId`,
-    /// built for that wallet's network, or for the network captured at
-    /// `configure` while the wallet is not loaded. Nil without persistence,
-    /// and nil when neither network is known: a signer of a guessed network
-    /// would refuse every identity key whose breadcrumb is another network's
-    /// path. Without a signer the drain skips auto-accept.
-    func autoAcceptIdentitySigner(walletId: Data) -> KeychainSigner? {
+    /// The identity document signer for the auto-accept drain of `wallet`,
+    /// built for that wallet's network.
+    func autoAcceptIdentitySigner(for wallet: ManagedPlatformWallet) -> KeychainSigner? {
+        autoAcceptIdentitySigner(walletNetwork: try? wallet.coreWallet().network())
+    }
+
+    /// The identity document signer for a drain of a wallet on
+    /// `walletNetwork`, or on the network captured at `configure` when the
+    /// wallet's own network cannot be read. Nil without persistence, and nil
+    /// when neither network is known: a signer of a guessed network would
+    /// refuse every identity key whose breadcrumb is another network's path.
+    /// Without a signer the drain skips auto-accept.
+    func autoAcceptIdentitySigner(walletNetwork: Network?) -> KeychainSigner? {
         guard let modelContainer else { return nil }
-        let walletNetwork = try? wallets[walletId]?.coreWallet().network()
         guard let network = walletNetwork ?? signerNetwork else {
             SDKLogger.event(
                 "auto_accept_signer_unavailable",
@@ -2509,7 +2514,7 @@ public class PlatformWalletManager: ObservableObject {
         // configured → the drain runs provider-only (account build / contactInfo)
         // and skips auto-accept. `KeychainSigner` is `@unchecked Sendable`;
         // captured (with the resolver) in the detached task below.
-        let identitySigner = self.autoAcceptIdentitySigner(walletId: walletId)
+        let identitySigner = self.autoAcceptIdentitySigner(for: wallet)
 
         // Drain deferred contact-crypto in the background — it re-fetches and
         // decrypts over the network, so it must not block the caller. The

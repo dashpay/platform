@@ -145,7 +145,7 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
 
     /// A breadcrumb signs only on a signer of its own network: the mainnet
     /// identity path signs on a mainnet signer, and a testnet signer refuses
-    /// it before deriving (`derivedKeyNotTheKey`), for the same row and seed.
+    /// it (`derivedKeyNotTheKey`), for the same row and seed.
     func testABreadcrumbSignsOnlyOnTheSignerOfItsNetwork() throws {
         let container = try DashModelContainer.createInMemory()
         let walletId = Data(repeating: 0x7C, count: 32)

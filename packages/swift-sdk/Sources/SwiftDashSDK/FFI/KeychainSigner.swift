@@ -289,7 +289,8 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// Network passed to the Rust sign calls (the stored-key check and the
     /// mnemonic resolver's derivation); it does not change a signature.
     /// Stored here so the trampoline doesn't have to plumb it.
-    private let network: Network
+    /// The network this signer signs identity-key breadcrumbs for.
+    let network: Network
     /// Background `ModelContext` pinned to this signer. Created lazily
     /// per-trampoline-call (see `lookupPrivateKey`) — SwiftData
     /// `ModelContext` instances are cheap and let us stay off the
