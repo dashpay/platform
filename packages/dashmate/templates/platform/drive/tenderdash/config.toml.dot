@@ -348,8 +348,9 @@ size = {{= it.platform.drive.tenderdash.mempool.size }}
 # Together with `size` this is the node's budget for pending transactions: the
 # memory they take, the work of checking each of them again after every block,
 # and the bytes relayed to peers. Dashmate's default is 100 MiB, the bytes of 50
-# full blocks: `size` transactions of up to about 21 KB each fit, and 1600 of the
-# largest (see `max-tx-bytes`). A transaction that does not fit can replace
+# full blocks. That fits `size` transactions of about 21 KB each, 1600 at 65535
+# bytes each or about 936 contract transitions at 112000 bytes each.
+# A transaction that does not fit can replace
 # pending transactions that pay a lower fee increase only if they cover its full
 # size; unused room does not count. Replacement is not guaranteed. Both limits
 # are checked at admission, so concurrent admissions can put the mempool slightly
