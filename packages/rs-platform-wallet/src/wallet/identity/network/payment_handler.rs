@@ -336,6 +336,7 @@ mod tests {
     use dashcore::TxIn;
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::account::AccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::TransactionDirection;
     use key_wallet::transaction_checking::{TransactionContext, TransactionType};
     use key_wallet::WalletCoreBalance;
@@ -358,7 +359,7 @@ mod tests {
         TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,

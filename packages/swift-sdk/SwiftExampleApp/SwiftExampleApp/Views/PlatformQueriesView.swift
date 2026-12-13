@@ -168,6 +168,19 @@ struct QueryCategoryDetailView: View {
                             .padding(.vertical, 4)
                         }
                         .accessibilityIdentifier("votingQueries.multipleChoiceProposalsLink")
+                    } else if query.name == "emergencySwitches" {
+                        NavigationLink(destination: EmergencySwitchesView()) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(query.label)
+                                    .font(.headline)
+                                Text(query.description)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(2)
+                            }
+                            .padding(.vertical, 4)
+                        }
+                        .accessibilityIdentifier("votingQueries.emergencySwitchesLink")
                     } else if query.name == "testDPNSQueries" {
                         NavigationLink(destination: DPNSTestView()) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -256,6 +269,7 @@ struct QueryCategoryDetailView: View {
             return [
                 QueryDefinition(name: "decisionProposals", label: "Decision Proposals", description: "Browse, file, edit and vote on yes/no questions put to the masternodes (protocol version 15)"),
                 QueryDefinition(name: "multipleChoiceProposals", label: "Multiple Choice Proposals", description: "Browse, file, edit, enter choices for and vote on questions with several answers (protocol version 15)"),
+                QueryDefinition(name: "emergencySwitches", label: "Emergency Switches", description: "Where each evonode-voted switch that pauses or turns off a Platform feature stands (protocol version 16)"),
                 QueryDefinition(name: "getContestedResources", label: "Get Contested Resources", description: "Get list of contested resources"),
                 QueryDefinition(name: "getContestedResourceVoteState", label: "Get Contested Resource Vote State", description: "Get the current vote state for a contested resource"),
                 QueryDefinition(name: "getContestedResourceVotersForIdentity", label: "Get Contested Resource Voters for Identity", description: "Get voters who voted for a specific identity in a contested resource. Live votes only: an ended contest returns none, so empty does not mean nobody voted"),
@@ -321,7 +335,8 @@ struct QueryCategoryDetailView: View {
             // dedicated `AddressQueriesView`, which lists every address query.
             return [
                 QueryDefinition(name: "getAddressInfo", label: "Get Address Info", description: "Fetch balance and nonce for a single Platform address"),
-                QueryDefinition(name: "getAddressesInfos", label: "Get Addresses Infos", description: "Fetch balance and nonce for multiple Platform addresses")
+                QueryDefinition(name: "getAddressesInfos", label: "Get Addresses Infos", description: "Fetch balance and nonce for multiple Platform addresses"),
+                QueryDefinition(name: "getAddressesPublicKeys", label: "Get Addresses Public Keys", description: "Fetch the public keys Platform addresses have stored (protocol version 16)")
             ]
 
         case .diagnostics:

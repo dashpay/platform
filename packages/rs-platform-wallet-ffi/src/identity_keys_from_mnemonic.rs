@@ -3,10 +3,8 @@
 use std::ffi::CString;
 
 use dashcore::PrivateKey as DashPrivateKey;
-use key_wallet::bip32::{ChildNumber, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
-use key_wallet::dip9::{
-    IDENTITY_AUTHENTICATION_PATH_MAINNET, IDENTITY_AUTHENTICATION_PATH_TESTNET,
-};
+use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
+use platform_wallet::wallet::identity::network::identity_auth_derivation_path_for_type;
 use platform_wallet::{
     master_key_for_mnemonic, parse_mnemonic_any_language, seed_for_mnemonic, PlatformWalletError,
 };
@@ -109,6 +107,11 @@ pub(crate) enum ResolveFailureKind {
 /// A resolve failure with its retry classification attached.
 pub(crate) struct ResolveFailure {
     pub kind: ResolveFailureKind,
+    /// The resolver answered `mnemonic_resolver_result::NOT_FOUND`: the host
+    /// holds no mnemonic for the wallet. Classified
+    /// [`ResolveFailureKind::Unavailable`] like any unread item; kept apart so
+    /// a signing entry point can report it under a code of its own.
+    pub mnemonic_not_stored: bool,
     pub result: PlatformWalletFFIResult,
 }
 
@@ -116,13 +119,22 @@ impl ResolveFailure {
     fn unavailable(result: PlatformWalletFFIResult) -> Self {
         Self {
             kind: ResolveFailureKind::Unavailable,
+            mnemonic_not_stored: false,
             result,
+        }
+    }
+
+    fn not_stored(result: PlatformWalletFFIResult) -> Self {
+        Self {
+            mnemonic_not_stored: true,
+            ..Self::unavailable(result)
         }
     }
 
     fn permanent(result: PlatformWalletFFIResult) -> Self {
         Self {
             kind: ResolveFailureKind::Permanent,
+            mnemonic_not_stored: false,
             result,
         }
     }
@@ -210,7 +222,7 @@ unsafe fn with_resolved_mnemonic<T>(
             // Not permanent: the host filters watch-only wallets before
             // calling, so reaching this means the item was expected and was
             // not readable — including the wipe/restore race.
-            return Err(ResolveFailure::unavailable(PlatformWalletFFIResult::err(
+            return Err(ResolveFailure::not_stored(PlatformWalletFFIResult::err(
                 PlatformWalletFFIResultCode::ErrorWalletOperation,
                 "mnemonic resolver: no mnemonic stored for the supplied wallet_id",
             )));
@@ -252,29 +264,6 @@ unsafe fn with_resolved_mnemonic<T>(
             format!("mnemonic resolver: returned an invalid mnemonic: {e}"),
         ))
     })
-}
-
-/// Build the DIP-9 identity-authentication derivation path
-/// `m/9'/coin'/5'/0'/0'/identity_index'/key_index'`.
-pub(crate) fn identity_auth_derivation_path(
-    network: Network,
-    identity_index: u32,
-    key_index: u32,
-) -> Result<DerivationPath, String> {
-    let base_path: DerivationPath = match network {
-        Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
-        _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
-    }
-    .into();
-    let key_type_index: u32 = 0;
-    Ok(base_path.extend([
-        ChildNumber::from_hardened_idx(key_type_index)
-            .map_err(|e| format!("invalid key_type_index: {e}"))?,
-        ChildNumber::from_hardened_idx(identity_index)
-            .map_err(|e| format!("invalid identity_index {identity_index}: {e}"))?,
-        ChildNumber::from_hardened_idx(key_index)
-            .map_err(|e| format!("invalid key_index {key_index}: {e}"))?,
-    ]))
 }
 
 /// Derive `key_count` identity-registration keys from
@@ -328,7 +317,12 @@ pub unsafe extern "C" fn dash_sdk_derive_identity_keys_from_mnemonic(
     };
 
     for key_index in 0..key_count {
-        let path = match identity_auth_derivation_path(kw_network, identity_index, key_index) {
+        let path = match identity_auth_derivation_path_for_type(
+            kw_network,
+            KeyDerivationType::ECDSA,
+            identity_index,
+            key_index,
+        ) {
             Ok(p) => p,
             Err(detail) => {
                 cleanup(rows);
@@ -526,6 +520,85 @@ mod tests {
         assert_eq!(path, "m/9'/5'/5'/0'/0'/0'/0'");
 
         unsafe { dash_sdk_derive_identity_keys_from_mnemonic_free(&mut out) };
+    }
+
+    /// The derivation paths of every row, for `key_count` keys of
+    /// `identity_index` on `network`.
+    fn derived_paths(network: FFINetwork, identity_index: u32, key_count: u32) -> Vec<String> {
+        let mnemonic = std::ffi::CString::new(ENGLISH_PHRASE).unwrap();
+        let mut out = IdentityRegistrationKeyDerivationsFFI {
+            items: std::ptr::null_mut(),
+            count: 0,
+        };
+        let result = unsafe {
+            dash_sdk_derive_identity_keys_from_mnemonic(
+                mnemonic.as_ptr(),
+                std::ptr::null(),
+                network,
+                identity_index,
+                key_count,
+                &mut out,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        let paths = (0..out.count)
+            .map(|i| {
+                let row = unsafe { &*out.items.add(i) };
+                unsafe { std::ffi::CStr::from_ptr(row.derivation_path) }
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        unsafe { dash_sdk_derive_identity_keys_from_mnemonic_free(&mut out) };
+        paths
+    }
+
+    #[test]
+    fn should_derive_the_dip9_identity_authentication_paths_byte_for_byte() {
+        assert_eq!(
+            derived_paths(FFINetwork::Mainnet, 3, 2),
+            ["m/9'/5'/5'/0'/0'/3'/0'", "m/9'/5'/5'/0'/0'/3'/1'"]
+        );
+        assert_eq!(
+            derived_paths(FFINetwork::Testnet, 12, 5)[3..],
+            ["m/9'/1'/5'/0'/0'/12'/3'", "m/9'/1'/5'/0'/0'/12'/4'"]
+        );
+    }
+
+    #[test]
+    fn should_refuse_an_identity_index_that_is_not_a_hardened_child() {
+        let mnemonic = std::ffi::CString::new(ENGLISH_PHRASE).unwrap();
+        let mut out = IdentityRegistrationKeyDerivationsFFI {
+            items: std::ptr::null_mut(),
+            count: 0,
+        };
+        let result = unsafe {
+            dash_sdk_derive_identity_keys_from_mnemonic(
+                mnemonic.as_ptr(),
+                std::ptr::null(),
+                FFINetwork::Testnet,
+                1 << 31,
+                1,
+                &mut out,
+            )
+        };
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_str()
+            .unwrap();
+        assert!(
+            message.starts_with(
+                "derive_identity_keys_from_mnemonic: path build failed at \
+                 (identity=2147483648, key=0): "
+            ),
+            "unexpected message: {message}"
+        );
+        assert!(out.items.is_null());
+        assert_eq!(out.count, 0);
     }
 
     #[test]

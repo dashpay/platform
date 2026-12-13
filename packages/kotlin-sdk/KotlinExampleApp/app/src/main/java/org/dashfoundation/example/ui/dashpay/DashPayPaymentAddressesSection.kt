@@ -85,6 +85,10 @@ private const val CORE_REUSE_NOTE =
     "This wallet can offer the same address again for another identity's profile until it receives a payment. " +
         "Publishing one address in two profiles links them."
 
+private const val PLATFORM_TYPE_NOTE =
+    "Any Platform address type is accepted here; whether the connected network takes it is checked when you save. " +
+        "From protocol version 16 a profile publishes a post-quantum one."
+
 /** Render [bytes] for display, or null when the wallet does not read them as a [kind] address. */
 private fun renderAddress(kind: DashPayPaymentAddressKind, bytes: ByteArray, network: Network): String? =
     runCatching { DashPayPaymentAddresses.string(kind, bytes, network) }.getOrNull()
@@ -479,7 +483,7 @@ class DashPayPaymentAddressEditorModel(
  * `DashPayPaymentAddressEditorSection`; testTags reuse its accessibility
  * identifiers (`dashpay.profile.paymentAddress.<kind>.current`, `.mode`,
  * `.mode.keep|set|remove`, `.setUnavailable`, `.field`, `.error`,
- * `.useWallet`, `.reuseNote`, `.useWalletError`, and
+ * `.useWallet`, `.reuseNote`, `.useWalletError`, `.typeNote`, and
  * `dashpay.profile.paymentAddress.supportError`).
  */
 @Composable
@@ -606,6 +610,14 @@ private fun EditorRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.testTag("$prefix.reuseNote"),
+                    )
+                }
+                if (kind == DashPayPaymentAddressKind.PLATFORM) {
+                    Text(
+                        PLATFORM_TYPE_NOTE,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("$prefix.typeNote"),
                     )
                 }
                 if (kind == DashPayPaymentAddressKind.SHIELDED) {

@@ -7,25 +7,33 @@ use crate::data_contract::associated_token::token_configuration::TokenConfigurat
 use crate::data_contract::config::moderation::{
     document_schema_grants_moderator_abilities, DocumentTypeModeratorAbilities,
 };
-use crate::data_contract::config::v1::DataContractConfigGettersV1;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
+#[cfg(feature = "validation")]
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::class_methods::first_index_listing_too_many_properties;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::class_methods::validate_declared_roles;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::definition::first_expanded_definitions_size_error;
 use crate::data_contract::document_type::definition::{
     ensure_read_from_its_own_bytes, DocumentTypeDefinition, SchemaDefinitions,
 };
-#[cfg(feature = "json-conversion")]
-use crate::data_contract::document_type::schema::validate_definition_max_depth;
 #[cfg(feature = "validation")]
 use crate::data_contract::document_type::schema::validate_max_depth;
+#[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::schema::{
+    first_definition_max_depth_error, validate_definition_max_depth,
+};
 use crate::data_contract::document_type::schema::{
     DefinitionMemberPositionOrder, MemberPositionOrder, MemberPositionOrderError,
 };
 use crate::data_contract::document_type::{DocumentType, HeldSchemaDefs};
+use crate::data_contract::errors::{DataContractNotWholeError, DataContractPartNotWhole};
 use crate::data_contract::group::Group;
 use crate::data_contract::serialized_version::v0::DataContractInSerializationFormatV0;
 use crate::data_contract::serialized_version::v1::DataContractInSerializationFormatV1;
@@ -82,6 +90,7 @@ pub mod property_names {
     pub const OWNER_ID: &str = "ownerId";
     pub const VERSION: &str = "version";
     pub const DEFINITIONS: &str = "$defs";
+    pub const CONFIG: &str = "config";
 }
 
 pub const CONTRACT_DESERIALIZATION_LIMIT: usize = 15000;
@@ -301,6 +310,46 @@ impl From<TransitionContractFormat> for DataContractInSerializationFormat {
             TransitionContractFormat::V3(v3) => DataContractInSerializationFormat::V3(v3),
         }
     }
+}
+
+/// The error a block gives a definition that does not write back
+/// (`DocumentType::try_from_definition`): a consensus error where the rules of registration are
+/// compiled.
+#[cfg(feature = "json-conversion")]
+fn refusal_of_a_definition_that_does_not_write(error: ProtocolError) -> ProtocolError {
+    match error {
+        ProtocolError::DataContractError(error) => consensus_or_protocol_data_contract_error(error),
+        error => error,
+    }
+}
+
+/// Hands the definitions of a contract to `document_type` and `shared` in the order a block
+/// writes them back, which is the order it refuses one that does not write: each document type
+/// by name, and the contract's definitions right after the first of them. A contract without
+/// document types hands nothing. The first error either gives ends it, as the error a block
+/// gives.
+///
+/// Whoever writes the schemas and whoever only asks whether they would write go through this,
+/// so the two refuse the same definition first.
+#[cfg(feature = "json-conversion")]
+fn in_the_order_a_block_writes_back<'a>(
+    document_definitions: &'a BTreeMap<DocumentName, DocumentTypeDefinition>,
+    definitions: Option<&'a SchemaDefinitions>,
+    mut document_type: impl FnMut(
+        &'a DocumentName,
+        &'a DocumentTypeDefinition,
+    ) -> Result<(), ProtocolError>,
+    mut shared: impl FnMut(&'a SchemaDefinitions) -> Result<(), ProtocolError>,
+) -> Result<(), ProtocolError> {
+    for (position, (name, definition)) in document_definitions.iter().enumerate() {
+        document_type(name, definition).map_err(refusal_of_a_definition_that_does_not_write)?;
+        if position == 0 {
+            if let Some(definitions) = definitions {
+                shared(definitions).map_err(refusal_of_a_definition_that_does_not_write)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 impl DataContractInSerializationFormat {
@@ -558,8 +607,8 @@ impl DataContractInSerializationFormat {
     ///
     /// The check itself is [`Self::first_schema_depth_error_for_mempool`], which reads a
     /// contract of schemas directly and walks a contract in format version 3 from its
-    /// definitions ([`Self::first_definition_depth_error`]), as a block walks it. That walk calls
-    /// this only for its refusal of a definition that does not write back.
+    /// definitions ([`Self::first_definition_depth_error`]), as a block walks it, and writes
+    /// no schema. This is for a caller that wants the schemas themselves.
     ///
     /// A definition that does not write back, because its schema would nest deeper than a
     /// schema registers, is refused with the error a block refuses it with: a consensus error
@@ -578,26 +627,20 @@ impl DataContractInSerializationFormat {
                 schema_defs: self.schema_defs().map(Cow::Borrowed),
             });
         };
-        // As a block reports a definition that does not write (`DocumentType::try_from_definition`)
-        let refusal = |error: ProtocolError| match error {
-            ProtocolError::DataContractError(error) => {
-                consensus_or_protocol_data_contract_error(error)
-            }
-            error => error,
-        };
         let mut document_schemas = BTreeMap::new();
         let mut schema_defs = None;
-        for (name, definition) in document_definitions {
-            let schema = definition.to_schema(platform_version).map_err(refusal)?;
-            if document_schemas.is_empty() {
-                schema_defs = self
-                    .definitions()
-                    .map(|definitions| definitions.to_schema_defs(platform_version))
-                    .transpose()
-                    .map_err(refusal)?;
-            }
-            document_schemas.insert(name.clone(), schema);
-        }
+        in_the_order_a_block_writes_back(
+            document_definitions,
+            self.definitions(),
+            |name, definition| {
+                document_schemas.insert(name.clone(), definition.to_schema(platform_version)?);
+                Ok(())
+            },
+            |definitions| {
+                schema_defs = Some(definitions.to_schema_defs(platform_version)?);
+                Ok(())
+            },
+        )?;
         Ok(SchemasForDepthCheck {
             document_schemas: Cow::Owned(document_schemas),
             schema_defs: schema_defs.map(Cow::Owned),
@@ -643,9 +686,18 @@ impl DataContractInSerializationFormat {
     /// contract in another format, whose schemas are walked as they are
     /// ([`Self::schemas_for_depth_check`]).
     ///
+    /// The walk of one document type enters the contract's definitions whole. Here they are read
+    /// once for all the document types, and a document type they show the walk accepts is not
+    /// walked (`first_definition_max_depth_error`), so a contract does not cost the number of
+    /// its document types times the size of its definitions. Following a `$ref` still costs
+    /// what the maps on its way are wide. The walk still gives every refusal.
+    ///
     /// A definition that does not write back is refused first, with the error a block refuses it
     /// with, in the order [`Self::schemas_for_depth_check`] and
-    /// [`Self::definitions_schema_for_depth_check`] refuse it; what they write is not walked.
+    /// [`Self::definitions_schema_for_depth_check`] refuse it. No schema is written for that:
+    /// each definition is asked whether it would write
+    /// ([`DocumentTypeDefinition::ensure_writes_as_schema`],
+    /// [`SchemaDefinitions::ensure_write_as_schema_defs`]).
     ///
     /// Compiled with the `json-conversion` feature, which is also what builds a contract from
     /// typed definitions, so that every build that can build one can walk it first.
@@ -657,19 +709,28 @@ impl DataContractInSerializationFormat {
         let DataContractInSerializationFormat::V3(v3) = self else {
             return Ok(None);
         };
-        // For the refusal of a definition that does not write back
-        self.schemas_for_depth_check(platform_version)?;
+        // The refusal of a definition that does not write back, in the order a block refuses
+        // one, which is the order `schemas_for_depth_check` writes them in. Nothing is written
+        in_the_order_a_block_writes_back(
+            &v3.document_definitions,
+            v3.definitions.as_ref(),
+            |_, definition| definition.ensure_writes_as_schema(platform_version),
+            |definitions| definitions.ensure_write_as_schema_defs(platform_version),
+        )?;
         let definitions = v3
             .definitions
             .as_ref()
             .map(|SchemaDefinitions::V0(definitions)| definitions);
-        for definition in v3.document_definitions.values() {
-            let DocumentTypeDefinition::V0(definition) = definition;
-            let result =
-                validate_definition_max_depth(Some(definition), definitions, platform_version)?;
-            if let Some(error) = result.errors.into_iter().next() {
-                return Ok(Some(error));
-            }
+        // Each document type in turn, with the contract's definitions read once for them all
+        let refusal = first_definition_max_depth_error(
+            v3.document_definitions
+                .values()
+                .map(|DocumentTypeDefinition::V0(definition)| definition),
+            definitions,
+            platform_version,
+        )?;
+        if refusal.is_some() {
+            return Ok(refusal);
         }
         // A contract with neither a document type nor a token is left to registration, which
         // refuses it as missing document types before it walks any definition
@@ -677,8 +738,12 @@ impl DataContractInSerializationFormat {
             && !v3.tokens.is_empty()
             && definitions.is_some_and(|entries| !entries.is_empty())
         {
-            // For the refusal of definitions that do not write back
-            self.definitions_schema_for_depth_check(platform_version)?;
+            // The refusal of definitions that do not write back. Nothing is written
+            if let Some(definitions) = &v3.definitions {
+                definitions
+                    .ensure_write_as_schema_defs(platform_version)
+                    .map_err(refusal_of_a_definition_that_does_not_write)?;
+            }
             let result = validate_definition_max_depth(None, definitions, platform_version)?;
             return Ok(result.errors.into_iter().next());
         }
@@ -749,13 +814,21 @@ impl DataContractInSerializationFormat {
     /// refuses is left as sent. A contract of typed definitions (format version 3) is walked
     /// from them ([`Self::first_definition_depth_error`]).
     ///
-    /// A contract of typed definitions the walk accepts is then held to the number of
-    /// properties an index may list, with the refusal a block gives that index
+    /// A contract of typed definitions is first held to the size its document types expand
+    /// to, every reference to a definition written out (`max_expanded_definitions_size`,
+    /// `first_expanded_definitions_size_error`), as a block holds it before anything else of
+    /// the definitions. One the walk accepts is then held to the number of properties an
+    /// index may list, with the refusal a block gives that index
     /// (`first_index_listing_too_many_properties`), in the order of the document types' names:
     /// the index structure of a document type is as deep as its longest index, and the parse
     /// that follows in a mempool builds it without that rule. A block may refuse such a
     /// contract for another rule first, so this is a refusal a block gives the contract, not
     /// always its first.
+    ///
+    /// The shared roles a config declares are first held to the limits a block judges before it
+    /// compiles one (`validate_declared_roles`), whatever the format, so a mempool compiles no
+    /// role a block refuses before compiling it; that check refuses nothing where no parser reads
+    /// permissions.
     ///
     /// The check runs from its generation 1 only, and accepts every contract at a platform
     /// version selecting generation 0: that generation takes time exponential in a `$defs`
@@ -766,6 +839,15 @@ impl DataContractInSerializationFormat {
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<Option<ConsensusError>, ProtocolError> {
+        // The roles the config declares, held to the limits a block judges before it compiles
+        // one: their number, names, and the depth and operand count of each expression. The
+        // check is versioned on `validate_permissions`, which refuses nothing at a version whose
+        // parser reads no permissions
+        match validate_declared_roles(self.config(), platform_version) {
+            Ok(()) => {}
+            Err(ProtocolError::ConsensusError(error)) => return Ok(Some(*error)),
+            Err(error) => return Err(error),
+        }
         if platform_version
             .dpp
             .contract_versions
@@ -777,6 +859,16 @@ impl DataContractInSerializationFormat {
             return Ok(None);
         }
         if let Some(document_definitions) = self.document_definitions() {
+            // What the document types are built from, every reference to a definition written
+            // out, before the walk, as a block holds it before it builds anything
+            if let Some(error) = first_expanded_definitions_size_error(
+                document_definitions,
+                self.definitions(),
+                self.config().roles(),
+                platform_version,
+            )? {
+                return Ok(Some(error));
+            }
             if let Some(error) = self.first_definition_depth_error(platform_version)? {
                 return Ok(Some(error));
             }
@@ -1123,10 +1215,18 @@ impl DataContractInSerializationFormat {
     /// a contract is refused, naming what would be lost ([`Self::ensure_carried_whole`]), as a
     /// moderated config is where the version cannot carry it. A contract that loses nothing
     /// converts exactly as before.
+    ///
+    /// A contract whose config is of a generation a network at `platform_version` does not
+    /// register is refused too ([`Self::ensure_config_generation_registered`]): a node would
+    /// refuse the transition once signed and sent. The config is not raised here. Its
+    /// generation is a compile input, so raising it on the way out would leave the client
+    /// holding another contract than the one registered: the client rebuilds the contract at
+    /// `platform_version` ([`DataContract::rebuild_at`]) and builds the transition from that.
     pub fn try_from_data_contract_for_transition(
         contract: &DataContract,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        Self::ensure_config_generation_registered(contract, platform_version)?;
         match platform_version
             .dpp
             .contract_versions
@@ -1153,6 +1253,30 @@ impl DataContractInSerializationFormat {
         }
     }
 
+    /// Refuses `contract` where a network at `platform_version` registers no config of the
+    /// generation its config is in (`config.min_version`), with a
+    /// [`DataContractNotWholeError`] for registration naming the two generations. A contract
+    /// built at protocol version 1 to 8 holds a generation 0 config, and the minimum is 1
+    /// from protocol version 10; nodes refuse a create or update below it from protocol
+    /// version 12 (`data_contract_create` and `data_contract_update` basic structure 1).
+    ///
+    /// A client's refusal of a transition a node refuses: nothing a node accepts changes.
+    fn ensure_config_generation_registered(
+        contract: &DataContract,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        let held = contract.config().version();
+        let minimum = platform_version.dpp.contract_versions.config.min_version;
+        if held < minimum {
+            return Err(DataContractNotWholeError::for_registration(
+                platform_version.protocol_version,
+                DataContractPartNotWhole::ConfigGeneration { held, minimum },
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     /// Refuses `contract` where the format and the config a transition built at
     /// `platform_version` carries cannot hold everything it declares, with a
     /// `ProtocolError::NotSupported` naming what would be lost:
@@ -1161,9 +1285,11 @@ impl DataContractInSerializationFormat {
     ///   tokens, groups, keywords or description;
     /// * config version 0 (`config.max_version` 0, the same versions) has no
     ///   `sizedIntegerTypes`, and lowering a config to it reads every integer property as a
-    ///   64-bit integer, so a contract whose config says otherwise would be another contract.
-    ///   Lowering a version 2 config to version 1 drops only the moderation declaration,
-    ///   which [`DataContractConfig::ensure_admitted_by_platform_version`] refuses already.
+    ///   64-bit integer, so a contract whose config says otherwise would be another contract
+    ///   ([`DataContractConfig::loses_sized_integer_types_at`], which a client's config edit
+    ///   refuses too). Lowering a version 2 config to version 1 drops only the moderation
+    ///   declaration, which [`DataContractConfig::ensure_admitted_by_platform_version`]
+    ///   refuses already.
     ///
     /// The time fields format version 0 does not hold are not refused: a node sets them itself.
     fn ensure_carried_whole(
@@ -1197,7 +1323,10 @@ impl DataContractInSerializationFormat {
                 return lost("description", format);
             }
         }
-        if contract_versions.config.max_version == 0 && contract.config().sized_integer_types() {
+        if contract
+            .config()
+            .loses_sized_integer_types_at(platform_version)
+        {
             return Err(ProtocolError::NotSupported(format!(
                 "a contract transition built at protocol version {} carries contract config \
                  version 0, which has no `sizedIntegerTypes`: the contract signed would read \

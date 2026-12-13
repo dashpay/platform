@@ -88,6 +88,8 @@ public enum TokenGroupActionType: Equatable, Sendable {
     case resume
     case setPrice
     case directPurchase
+    /// A change of one item of the token's configuration.
+    case configUpdate
     /// Variant the co-sign UI doesn't replay yet; `name` is the
     /// `TokenEvent::associated_document_type_name()` from Rust so the
     /// list can still render a readable label.
@@ -104,6 +106,7 @@ public enum TokenGroupActionType: Equatable, Sendable {
         case "resume": self = .resume
         case "setPrice": self = .setPrice
         case "directPurchase": self = .directPurchase
+        case "configUpdate": self = .configUpdate
         default:
             return nil
         }
@@ -120,8 +123,45 @@ public enum TokenGroupActionType: Equatable, Sendable {
         case .resume: return "Resume"
         case .setPrice: return "Set Price"
         case .directPurchase: return "Direct Purchase"
+        case .configUpdate: return "Config Update"
         case .other(let name): return name
         }
+    }
+}
+
+/// The configuration change a group member proposed, as Rust returned it.
+///
+/// Platform refuses a co-signature whose change differs from the proposed
+/// one, so the two values are kept as received and sent back unchanged by
+/// `ManagedPlatformWallet.tokenUpdateConfig(proposedChange:)`; nothing here
+/// reads the payload.
+public struct TokenProposedConfigChange: Equatable, Sendable {
+    /// The `change_item_tag` of the FFI's
+    /// `platform_wallet_token_update_config_and_refresh`.
+    public let ffiTag: UInt8
+    /// The `change_item_payload_json` of that function, as text.
+    public let payloadJSON: String
+
+    public init(ffiTag: UInt8, payloadJSON: String) {
+        self.ffiTag = ffiTag
+        self.payloadJSON = payloadJSON
+    }
+}
+
+/// A proposal to change one item of a token's configuration.
+public struct TokenConfigUpdateProposal: Equatable, Sendable {
+    /// What the proposal changes, in the words rs-dpp gives the item, for
+    /// example `Max Supply: 5000`.
+    public let description: String
+    /// The change to send back to co-sign the proposal. `nil` when Rust
+    /// returned none: the proposal is shown and cannot be co-signed.
+    public let change: TokenProposedConfigChange?
+    public let publicNote: String?
+
+    public init(description: String, change: TokenProposedConfigChange?, publicNote: String?) {
+        self.description = description
+        self.change = change
+        self.publicNote = publicNote
     }
 }
 
@@ -138,6 +178,7 @@ public enum TokenGroupActionParams: Equatable, Sendable {
     case resume(publicNote: String?)
     case setPrice(pricePerToken: UInt64?, publicNote: String?)
     case directPurchase(amount: UInt64, totalCost: UInt64)
+    case configUpdate(TokenConfigUpdateProposal)
     case other
 
     init(from decoder: Decoder, type: TokenGroupActionType) throws {
@@ -202,6 +243,22 @@ public enum TokenGroupActionParams: Equatable, Sendable {
                 amount: try TokenGroupActionParams.decodeAmount(c, key: .amount),
                 totalCost: try TokenGroupActionParams.decodeAmount(c, key: .totalCost)
             )
+        case .configUpdate:
+            // The tag and the payload come as a pair; one without the other
+            // is not a change that can be sent back.
+            let tag = try c.decodeIfPresent(UInt8.self, forKey: .changeItemTag)
+            let payload = try c.decodeIfPresent(String.self, forKey: .changeItemPayloadJson)
+            let change: TokenProposedConfigChange?
+            if let tag, let payload {
+                change = TokenProposedConfigChange(ffiTag: tag, payloadJSON: payload)
+            } else {
+                change = nil
+            }
+            self = .configUpdate(TokenConfigUpdateProposal(
+                description: try c.decode(String.self, forKey: .description),
+                change: change,
+                publicNote: try c.decodeIfPresent(String.self, forKey: .publicNote)
+            ))
         case .other:
             self = .other
         }
@@ -245,6 +302,9 @@ public enum TokenGroupActionParams: Equatable, Sendable {
         case publicNote
         case pricePerToken
         case totalCost
+        case description
+        case changeItemTag
+        case changeItemPayloadJson
     }
 }
 

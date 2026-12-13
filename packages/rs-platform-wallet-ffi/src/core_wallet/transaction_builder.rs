@@ -9,6 +9,7 @@ use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::{Address as DashAddress, OutPoint, TxOut, Txid};
 use key_wallet::account::ManagedAccountCollection;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::wallet::managed_wallet_info::coin_selection::SelectionStrategy;
 use key_wallet::wallet::managed_wallet_info::fee::FeeRate;
@@ -529,7 +530,7 @@ impl From<CoreSelectionStrategyFFI> for SelectionStrategy {
 fn managed_account(
     accounts: &ManagedAccountCollection,
     source: AccountTypePreference,
-    account_index: u32,
+    account_index: ChildIndex,
 ) -> Option<&ManagedCoreFundsAccount> {
     source
         .account_type(account_index)
@@ -787,6 +788,10 @@ pub unsafe extern "C" fn core_wallet_tx_builder_use_only_added_inputs(
 /// sums every funding account the wallet has — CoinJoin included — and so
 /// reports money a build then refuses.
 ///
+/// Only final coins count, those confirmed in a block or InstantSend-locked,
+/// because only they fund a build. A coin still waiting for either, the
+/// wallet's own change in the mempool included, is left out until it is final.
+///
 /// Reservations are not subtracted; see `CoreWallet::pooled_spendable_balance`.
 ///
 /// `core_wallet` is the handle `platform_wallet_get_core` returns — the same
@@ -823,6 +828,8 @@ pub unsafe extern "C" fn core_wallet_pooled_spendable_balance(
 /// prices the fee off the inputs that spending everything would take, at
 /// `fee_rate_sat_per_kb` — pass 0 to use `core_wallet_default_fee_rate_sat_per_kb`,
 /// or pass the same rate the host sets on its builders.
+///
+/// Only final coins are priced in, as in `core_wallet_pooled_spendable_balance`.
 ///
 /// `core_wallet` is the core-wallet handle, as for
 /// `core_wallet_pooled_spendable_balance`.
@@ -944,6 +951,21 @@ pub unsafe extern "C" fn core_wallet_tx_builder_set_special_payload(
 /// `platform_wallet_account_utxos` returns). An outpoint not owned by the
 /// account is an error
 ///
+/// A chosen coin that is not final, neither confirmed nor InstantSend-locked,
+/// is not spent. If the remaining inputs do not cover the build and the
+/// waiting ones would, finalization returns `ErrorCoreInsufficientFunds` with
+/// a "Core funds awaiting finality" message.
+///
+/// The coin is copied here with the finality it has at this call.
+/// Finalization requires it to be final both in that copy and in the wallet at
+/// that moment: a coin that lost its confirmation since is refused, and a lock
+/// or block that arrives between this call and finalization is not seen. So
+/// after a waiting refusal make a new builder and add the coin again; do not
+/// finalize a builder kept from before.
+///
+/// An `account_index` of 2^31 or above fails with `ErrorInvalidParameter`,
+/// because it cannot name an account.
+///
 /// # Safety
 /// `builder` must be a valid, non-destroyed pointer; `wallet` a valid platform-wallet handle;
 /// `outpoints` a readable array of `outpoints_len` elements.
@@ -957,6 +979,16 @@ pub unsafe extern "C" fn core_wallet_tx_builder_add_inputs_from_outpoints(
     outpoints_len: usize,
 ) -> PlatformWalletFFIResult {
     check_ptr!(builder);
+
+    let account_index = match ChildIndex::new(account_index) {
+        Ok(index) => index,
+        Err(e) => {
+            return PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorInvalidParameter,
+                format!("invalid account index {account_index}: {e}"),
+            );
+        }
+    };
 
     let wallet = unwrap_option_or_return!(PLATFORM_WALLET_STORAGE.with_item(wallet, |w| w.clone()));
 
@@ -1189,6 +1221,64 @@ mod pooled_balance_handle_tests {
         };
         assert_ne!(result.code, PlatformWalletFFIResultCode::Success);
         assert_eq!(out, 0);
+    }
+}
+
+#[cfg(test)]
+mod add_inputs_account_index_tests {
+    use platform_wallet::test_support::test_platform_wallet_manager;
+
+    use super::*;
+
+    /// Seeds no outpoints from BIP44 account `account_index`, which still
+    /// resolves the account.
+    unsafe fn add_no_inputs(
+        builder: *mut FFITransactionBuilder,
+        wallet: Handle,
+        account_index: u32,
+    ) -> PlatformWalletFFIResultCode {
+        core_wallet_tx_builder_add_inputs_from_outpoints(
+            builder,
+            wallet,
+            CoreAccountTypeFFI::BIP44,
+            account_index,
+            std::ptr::null(),
+            0,
+        )
+        .code
+    }
+
+    #[test]
+    fn should_refuse_an_account_index_of_2_pow_31_as_a_parameter_error() {
+        let (manager, handle) = runtime().block_on(async {
+            let (manager, wallet_id) = test_platform_wallet_manager().await;
+            let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+            (manager, PLATFORM_WALLET_STORAGE.insert(wallet))
+        });
+        let (present, missing, out_of_range) = unsafe {
+            let builder = core_wallet_tx_builder_new(FFINetwork::Testnet);
+            let codes = (
+                add_no_inputs(builder, handle, 0),
+                add_no_inputs(builder, handle, (1 << 31) - 1),
+                add_no_inputs(builder, handle, 1 << 31),
+            );
+            core_wallet_tx_builder_destroy(builder);
+            codes
+        };
+        PLATFORM_WALLET_STORAGE.remove(handle);
+        drop(manager);
+
+        assert_eq!(present, PlatformWalletFFIResultCode::Success);
+        assert_eq!(
+            missing,
+            PlatformWalletFFIResultCode::ErrorWalletOperation,
+            "a valid index the wallet has no account at"
+        );
+        assert_eq!(
+            out_of_range,
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "an index that cannot name an account"
+        );
     }
 }
 

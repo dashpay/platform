@@ -913,6 +913,12 @@ impl Platform for PlatformServiceImpl {
     );
 
     drive_method!(
+        get_addresses_public_keys,
+        dapi_grpc::platform::v0::GetAddressesPublicKeysRequest,
+        dapi_grpc::platform::v0::GetAddressesPublicKeysResponse
+    );
+
+    drive_method!(
         get_addresses_trunk_state,
         dapi_grpc::platform::v0::GetAddressesTrunkStateRequest,
         dapi_grpc::platform::v0::GetAddressesTrunkStateResponse

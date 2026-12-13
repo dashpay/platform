@@ -1,7 +1,7 @@
 mod transformer;
 
 use crate::state_transition_action::shielded::ShieldedActionNote;
-use dpp::address_funds::{AddressFundsFeeStrategy, PlatformAddress};
+use dpp::address_funds::{AddressFundsFeeStrategy, AddressPublicKey, PlatformAddress};
 use dpp::fee::Credits;
 use dpp::prelude::{AddressNonce, UserFeeIncrease};
 use std::collections::BTreeMap;
@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 pub struct ShieldTransitionActionV0 {
     /// inputs with remaining balance after shielding
     pub inputs_with_remaining_balance: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+    /// The public keys to store for input addresses: the key each `P2pqkh` witness that asked
+    /// for it carries (protocol version 16). Empty before that version, where no such witness
+    /// decodes.
+    pub input_public_keys_to_store: BTreeMap<PlatformAddress, AddressPublicKey>,
     /// The amount being shielded (sent into the shielded pool)
     pub shield_amount: Credits,
     /// Notes from the orchard bundle actions

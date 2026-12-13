@@ -77,7 +77,7 @@ fn should_preserve_witness_fee_operations_for_recovery_and_multisig_search() {
     };
     assert_eq!(
         address
-            .verify_bytes_against_witness(&witness, &data, PlatformVersion::latest())
+            .verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest())
             .unwrap(),
         AddressWitnessVerificationOperations::for_p2pkh(data.len())
     );
@@ -96,12 +96,17 @@ fn should_preserve_witness_fee_operations_for_recovery_and_multisig_search() {
     };
     assert_eq!(
         address
-            .verify_bytes_against_witness(&witness, &data, PlatformVersion::latest())
+            .verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest())
             .unwrap(),
         AddressWitnessVerificationOperations::for_p2sh_multisig(2, data.len())
     );
     assert!(address
-        .verify_bytes_against_witness(&witness, b"different message", PlatformVersion::latest())
+        .verify_bytes_against_witness(
+            &witness,
+            None,
+            b"different message",
+            PlatformVersion::latest()
+        )
         .is_err());
 }
 
@@ -321,7 +326,12 @@ fn should_refuse_a_p2pkh_witness_twin_from_protocol_version_15() {
     for platform_version in [last_without_the_check, latest] {
         assert_eq!(
             address
-                .verify_bytes_against_witness(&witness(signature.clone()), &data, platform_version)
+                .verify_bytes_against_witness(
+                    &witness(signature.clone()),
+                    None,
+                    &data,
+                    platform_version
+                )
                 .unwrap(),
             AddressWitnessVerificationOperations::for_p2pkh(data.len())
         );
@@ -329,12 +339,17 @@ fn should_refuse_a_p2pkh_witness_twin_from_protocol_version_15() {
     for twin in [high_s_twin(), uncompressed_header_twin()] {
         assert_eq!(
             address
-                .verify_bytes_against_witness(&witness(twin.clone()), &data, last_without_the_check)
+                .verify_bytes_against_witness(
+                    &witness(twin.clone()),
+                    None,
+                    &data,
+                    last_without_the_check
+                )
                 .unwrap(),
             AddressWitnessVerificationOperations::for_p2pkh(data.len())
         );
         match address
-            .verify_bytes_against_witness(&witness(twin), &data, latest)
+            .verify_bytes_against_witness(&witness(twin), None, &data, latest)
             .unwrap_err()
         {
             ProtocolError::AddressWitnessError(message) => assert_eq!(
@@ -361,10 +376,15 @@ fn should_reject_a_high_s_signature_in_a_multisig_witness() {
         redeem_script: script.clone().into(),
     };
     address
-        .verify_bytes_against_witness(&witness(signature), &data, PlatformVersion::latest())
+        .verify_bytes_against_witness(&witness(signature), None, &data, PlatformVersion::latest())
         .unwrap();
     match address
-        .verify_bytes_against_witness(&witness(high_s_twin()), &data, PlatformVersion::latest())
+        .verify_bytes_against_witness(
+            &witness(high_s_twin()),
+            None,
+            &data,
+            PlatformVersion::latest(),
+        )
         .unwrap_err()
     {
         ProtocolError::AddressWitnessError(message) => {
@@ -393,7 +413,7 @@ fn should_charge_every_verification_a_refused_high_s_twin_takes_in_a_multisig_wi
     };
     assert_eq!(
         address
-            .verify_bytes_against_witness(&witness, &data, PlatformVersion::latest())
+            .verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest())
             .unwrap(),
         AddressWitnessVerificationOperations::for_p2sh_multisig(3, data.len())
     );
@@ -441,7 +461,7 @@ fn should_preserve_multisig_malformed_signature_error() {
         redeem_script: script.into(),
     };
     let error = address
-        .verify_bytes_against_witness(&witness, &data, PlatformVersion::latest())
+        .verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest())
         .unwrap_err();
     match error {
         ProtocolError::AddressWitnessError(message) => {
@@ -463,7 +483,7 @@ fn should_preserve_multisig_malformed_public_key_error() {
         redeem_script: script.into(),
     };
     let error = address
-        .verify_bytes_against_witness(&witness, &data, PlatformVersion::latest())
+        .verify_bytes_against_witness(&witness, None, &data, PlatformVersion::latest())
         .unwrap_err();
     match error {
         ProtocolError::AddressWitnessError(message) => {

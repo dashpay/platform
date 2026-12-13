@@ -14,8 +14,9 @@ export default class ConfigFileFormatTooNewError extends AbstractError {
    * @param {string} recordedVersion - the format recorded in the file
    * @param {string} ownVersion - the format this build produces
    * @param {Object} [options={}]
-   * @param {boolean} [options.isBeforeAnyWork=false] - refused when the lock was
-   *   taken, before the caller did anything, rather than at a later save
+   * @param {boolean} [options.isBeforeAnyWork=false] - refused before the caller
+   *   started work that could reach outside this machine, rather than at a save
+   *   made after it
    */
   constructor(configFilePath, recordedVersion, ownVersion, { isBeforeAnyWork = false } = {}) {
     super(`Config file '${configFilePath}' was updated by a newer dashmate (config format`

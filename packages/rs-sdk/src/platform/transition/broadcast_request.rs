@@ -150,8 +150,14 @@ mod tests {
             .expect("serializes")
             .len();
         // The signature's varint length prefix grows from 1 to 3 bytes once
-        // the signature is 251 bytes or longer.
-        v0.signature = BinaryData::new(vec![0u8; size_bytes - base - 2]);
+        // the signature is 251 bytes or longer, and to 5 bytes from 65,536.
+        let padding = size_bytes - base;
+        let signature_len = if padding - 2 <= usize::from(u16::MAX) {
+            padding - 2
+        } else {
+            padding - 4
+        };
+        v0.signature = BinaryData::new(vec![0u8; signature_len]);
         let transition = StateTransition::IdentityTopUp(IdentityTopUpTransition::V0(v0));
         assert_eq!(
             transition.serialize_to_bytes().expect("serializes").len(),

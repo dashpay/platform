@@ -52,6 +52,7 @@ use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, Ad
 use key_wallet::managed_account::transaction_record::{OutputRole, TransactionRecord};
 use key_wallet::transaction_checking::transaction_router::AccountTypeToCheck;
 use key_wallet::transaction_checking::{DerivedAddressInfo, TransactionContext};
+use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet::Utxo;
 use key_wallet_manager::{WalletEvent, WalletId, WalletManager};
 use tokio::sync::mpsc;
@@ -1770,9 +1771,9 @@ async fn build_core_changeset(
                 cs.spent_utxos.extend(derive_spent_utxos(r));
             }
             // Updated records (re-confirmation, IS-lock applied to a known
-            // mempool tx, etc.) don't usually change UTXO topology — the
-            // record's content does change though, so re-emit it.
-            // Matured coinbase records likewise: no UTXO topology change,
+            // mempool tx, etc.) change the record's content, so re-emit it;
+            // the coins a block credits to one are added below, once the
+            // wallet has been read. Matured coinbase records create no coin:
             // just a status update for the persister.
             //
             // Contact watch-only records are filtered out of all three
@@ -1799,13 +1800,29 @@ async fn build_core_changeset(
             // The wallet-level row folds every slice the manager holds for
             // the transaction, not only the ones this block re-emitted (see
             // `with_held_sibling_slices_and_verdicts`).
-            (cs.records, cs.utxo_credit_verdicts) = with_held_sibling_slices_and_verdicts(
+            let held;
+            (cs.records, cs.utxo_credit_verdicts, held) = with_held_sibling_slices_and_verdicts(
                 wallet_manager,
                 wallet_id,
                 &cs.account_records,
             )
             .await;
             fold_same_txid_records(&mut cs.records);
+            // A block also credits coins to records the wallet already had:
+            // a filter rescan delivers it again for addresses a later block
+            // derived, and a mempool record confirming here can own outputs
+            // its pools grew to reach since. Those records come as `updated`,
+            // so a persister that builds its coin rows from `new_utxos` would
+            // never store such a coin and would lose it on a restart. Only
+            // the outputs the wallet holds are sent: an updated record also
+            // lists outputs spent since it was first stored, and sending one
+            // would hand the coin back as unspent.
+            let mut sent: HashSet<OutPoint> = cs.new_utxos.iter().map(|u| u.outpoint).collect();
+            for utxo in updated.iter().flat_map(derive_new_utxos) {
+                if held.contains(&utxo.outpoint) && sent.insert(utxo.outpoint) {
+                    cs.new_utxos.push(utxo);
+                }
+            }
             cs.last_processed_height = Some(*height);
             // Pool extensions triggered by any record in this block.
             // Already deduped upstream by `project_derived_addresses`;
@@ -2272,6 +2289,64 @@ fn utxo_credit_verdicts_from_wallet(
 ) -> BTreeMap<OutPoint, UtxoCreditVerdict> {
     let mut verdicts = BTreeMap::new();
     let observed = core_wallet.observed_spent_outpoints();
+    // Whether the record last asked about is doomed. The outputs of one
+    // record are visited together, so its inputs are scanned at most once,
+    // and only when an output needs the answer.
+    let mut doomed: Option<(&TransactionRecord, bool)> = None;
+    for_each_owned_output(core_wallet, records, |record, outpoint, held| {
+        if held {
+            return;
+        }
+        let verdict = if let Some(height) = observed.get(&outpoint) {
+            UtxoCreditVerdict::ObservedSpent { height: *height }
+        } else if match doomed {
+            Some((asked, answer)) if std::ptr::eq(asked, record) => answer,
+            _ => {
+                let answer = matches!(record.context, TransactionContext::Mempool)
+                    && record
+                        .transaction
+                        .input
+                        .iter()
+                        .any(|input| observed.contains_key(&input.previous_output));
+                doomed = Some((record, answer));
+                answer
+            }
+        } {
+            UtxoCreditVerdict::Doomed
+        } else {
+            UtxoCreditVerdict::Uncredited
+        };
+        verdicts.insert(outpoint, verdict);
+    });
+    verdicts
+}
+
+/// The `Received` / `Change` outputs of `records` the wallet holds: the
+/// outputs [`utxo_credit_verdicts_from_wallet`] gives no verdict. Both read
+/// [`for_each_owned_output`], so an output is either held or has a verdict,
+/// never both.
+fn held_outputs_from_wallet(
+    core_wallet: &ManagedWalletInfo,
+    records: &[&TransactionRecord],
+) -> HashSet<OutPoint> {
+    let mut held_outputs = HashSet::new();
+    for_each_owned_output(core_wallet, records, |_, outpoint, held| {
+        if held {
+            held_outputs.insert(outpoint);
+        }
+    });
+    held_outputs
+}
+
+/// Visits every output `records` classify `Received` / `Change`, with
+/// whether the record's own account holds it as a coin. A contact's
+/// watch-only slice is skipped, and so is a record whose account the wallet
+/// does not have as a funds account.
+fn for_each_owned_output<'a>(
+    core_wallet: &ManagedWalletInfo,
+    records: &[&'a TransactionRecord],
+    mut visit: impl FnMut(&'a TransactionRecord, OutPoint, bool),
+) {
     let accounts = core_wallet.accounts.all_accounts();
     for record in records {
         if is_contact_watch_only(record) {
@@ -2284,12 +2359,6 @@ fn utxo_credit_verdicts_from_wallet(
         else {
             continue;
         };
-        let doomed = matches!(record.context, TransactionContext::Mempool)
-            && record
-                .transaction
-                .input
-                .iter()
-                .any(|input| observed.contains_key(&input.previous_output));
         for detail in &record.output_details {
             if !matches!(detail.role, OutputRole::Received | OutputRole::Change) {
                 continue;
@@ -2298,20 +2367,9 @@ fn utxo_credit_verdicts_from_wallet(
                 txid: record.txid,
                 vout: detail.index,
             };
-            if funds.utxos.contains_key(&outpoint) {
-                continue;
-            }
-            let verdict = if let Some(height) = observed.get(&outpoint) {
-                UtxoCreditVerdict::ObservedSpent { height: *height }
-            } else if doomed {
-                UtxoCreditVerdict::Doomed
-            } else {
-                UtxoCreditVerdict::Uncredited
-            };
-            verdicts.insert(outpoint, verdict);
+            visit(record, outpoint, funds.utxos.contains_key(&outpoint));
         }
     }
-    verdicts
 }
 
 /// Synchronous core of [`collect_usage_deltas`], factored over the
@@ -2489,9 +2547,10 @@ async fn wallet_slices_and_verdicts_for_txid(
     Some(slices_and_verdicts_for_txid(info, txid))
 }
 
-/// Complete slices and their credit verdicts from one wallet snapshot.
-/// `slices` plus every slice the manager still holds, for the same
-/// transactions, under an account `slices` does not carry.
+/// Complete slices, their credit verdicts and the outputs of theirs the
+/// wallet holds, from one wallet snapshot. The slices are `slices` plus every
+/// slice the manager still holds, for the same transactions, under an account
+/// `slices` does not carry.
 ///
 /// A block re-emits only the slices key-wallet's re-check still matches. A
 /// no-change spend (an asset lock draining its funding account, the burn as
@@ -2507,7 +2566,8 @@ async fn wallet_slices_and_verdicts_for_txid(
 /// The event's own slices stay authoritative for their accounts; only
 /// accounts it lacks are filled in. Contact watch-only slices stay out, as
 /// everywhere else in the projection. An unknown wallet (removed mid-flight,
-/// or a bare test manager) leaves `slices` as they are.
+/// or a bare test manager) leaves `slices` as they are, with no verdict and
+/// no output read as held.
 async fn with_held_sibling_slices_and_verdicts(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: &WalletId,
@@ -2515,14 +2575,15 @@ async fn with_held_sibling_slices_and_verdicts(
 ) -> (
     Vec<TransactionRecord>,
     BTreeMap<OutPoint, UtxoCreditVerdict>,
+    HashSet<OutPoint>,
 ) {
     let mut complete = slices.to_vec();
     if slices.is_empty() {
-        return (complete, BTreeMap::new());
+        return (complete, BTreeMap::new(), HashSet::new());
     }
     let guard = wallet_manager.read().await;
     let Some(info) = guard.get_wallet_info(wallet_id) else {
-        return (complete, BTreeMap::new());
+        return (complete, BTreeMap::new(), HashSet::new());
     };
     let carried: HashSet<(Txid, AccountType)> = slices
         .iter()
@@ -2540,9 +2601,10 @@ async fn with_held_sibling_slices_and_verdicts(
             }
         }
     }
-    let verdicts =
-        utxo_credit_verdicts_from_wallet(&info.core_wallet, &complete.iter().collect::<Vec<_>>());
-    (complete, verdicts)
+    let records: Vec<&TransactionRecord> = complete.iter().collect();
+    let verdicts = utxo_credit_verdicts_from_wallet(&info.core_wallet, &records);
+    let held = held_outputs_from_wallet(&info.core_wallet, &records);
+    (complete, verdicts, held)
 }
 
 /// The slices `info` holds of `txid` and the verdicts of their owned outputs.
@@ -2798,6 +2860,7 @@ mod swept_transaction_projection_tests {
 
     use super::*;
     use dashcore::{BlockHash, Txid};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::transaction_checking::BlockInfo;
     use key_wallet::WalletCoreBalance;
     use key_wallet_manager::WalletManager;
@@ -2834,7 +2897,7 @@ mod swept_transaction_projection_tests {
         let mut record = TransactionRecord::new(
             tx,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: key_wallet::account::StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,
@@ -3108,7 +3171,7 @@ mod sent_payment_verdict_tests {
     use key_wallet::account::account_type::StandardAccountType;
     use key_wallet::managed_account::transaction_record::TransactionDirection;
     use key_wallet::transaction_checking::{BlockInfo, TransactionType};
-    use key_wallet::WalletCoreBalance;
+    use key_wallet::{ChildIndex, WalletCoreBalance};
 
     use crate::changeset::traits::PlatformWalletPersistence;
     use crate::test_support::{funded_wallet_manager, NoopTestPersister};
@@ -3229,7 +3292,7 @@ mod sent_payment_verdict_tests {
         let record = TransactionRecord::new(
             sent_transaction(),
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -3411,7 +3474,7 @@ mod sent_payment_verdict_tests {
         let record = TransactionRecord::new(
             sent_transaction(),
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,
@@ -3484,7 +3547,7 @@ mod sent_payment_verdict_tests {
         let record = TransactionRecord::new(
             sent_transaction(),
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -3544,7 +3607,7 @@ mod contact_watch_only_projection_tests {
     use key_wallet::transaction_checking::BlockInfo;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-    use key_wallet::{Network, Wallet, WalletCoreBalance};
+    use key_wallet::{ChildIndex, Network, Wallet, WalletCoreBalance};
     use key_wallet_manager::WalletManager;
 
     const WALLET_ID: WalletId = [9u8; 32];
@@ -3573,21 +3636,21 @@ mod contact_watch_only_projection_tests {
 
     fn bip44_account_0() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         }
     }
 
     fn bip32_account_0() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP32Account,
         }
     }
 
     fn contact_external_account() -> AccountType {
         AccountType::DashpayExternalAccount {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: [1u8; 32],
             friend_identity_id: [2u8; 32],
         }
@@ -3807,7 +3870,7 @@ mod contact_watch_only_projection_tests {
         let receival_slice = record(
             &tx,
             AccountType::DashpayReceivingFunds {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [1u8; 32],
                 friend_identity_id: [2u8; 32],
             },
@@ -4003,7 +4066,7 @@ mod contact_watch_only_projection_tests {
         let received = record(
             &tx,
             AccountType::DashpayReceivingFunds {
-                index: 0,
+                index: ChildIndex::ZERO,
                 user_identity_id: [1u8; 32],
                 friend_identity_id: [2u8; 32],
             },
@@ -4136,7 +4199,9 @@ mod contact_watch_only_projection_tests {
         // counterparty payments.
         let funding_slice = record(
             &tx,
-            AccountType::CoinJoin { index: 0 },
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO,
+            },
             TransactionDirection::Outgoing,
             vec![our_input()],
             vec![
@@ -4268,7 +4333,9 @@ mod contact_watch_only_projection_tests {
         let tx = tx_with(&[(&our_receive_address(), MOVED)]);
         let funding_slice = record(
             &tx,
-            AccountType::CoinJoin { index: 0 },
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO,
+            },
             TransactionDirection::Outgoing,
             vec![our_input()],
             // The sibling account's address is not this account's —
@@ -4314,7 +4381,9 @@ mod contact_watch_only_projection_tests {
         let tx = tx_with(&[(&our_receive_address(), FUNDING - 500)]);
         let slice_a = record_with(
             &tx,
-            AccountType::CoinJoin { index: 0 },
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO,
+            },
             in_block(1_000),
             TransactionType::CoinJoin,
             TransactionDirection::CoinJoin,
@@ -4529,7 +4598,7 @@ mod contact_watch_only_projection_tests {
         let external = contact_address;
         let (ours, our_change) = (our_receive_address(), our_change_address());
         let second_account = || AccountType::Standard {
-            index: 1,
+            index: ChildIndex::new_const(1),
             standard_account_type: StandardAccountType::BIP44Account,
         };
         let slice = |tx: &Transaction,
@@ -4609,7 +4678,7 @@ mod contact_watch_only_projection_tests {
         let (_, contact_funding, contact_watch_only) = contact_payment_records();
         let from_contact = tx_with(&[(&ours, PAID)]);
         let dashpay_receiving = AccountType::DashpayReceivingFunds {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: [2u8; 32],
             friend_identity_id: [1u8; 32],
         };
@@ -4690,7 +4759,9 @@ mod contact_watch_only_projection_tests {
                 "coinjoin",
                 single(slice(
                     &mix,
-                    AccountType::CoinJoin { index: 0 },
+                    AccountType::CoinJoin {
+                        index: ChildIndex::ZERO,
+                    },
                     CoinJoinTx,
                     CoinJoin,
                     vec![our_input()],
@@ -4830,7 +4901,9 @@ mod contact_watch_only_projection_tests {
         );
         let funding_slice = record(
             &tx,
-            AccountType::CoinJoin { index: 0 },
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO,
+            },
             TransactionDirection::Outgoing,
             vec![our_input()],
             vec![output(0, OutputRole::Sent, &our_change_address(), CHANGE)],
@@ -4848,7 +4921,9 @@ mod contact_watch_only_projection_tests {
         );
         assert_eq!(
             records[0].account_type,
-            AccountType::CoinJoin { index: 0 },
+            AccountType::CoinJoin {
+                index: ChildIndex::ZERO
+            },
             "funding metadata still comes from the funding slice"
         );
         assert_eq!(records[1].txid, unrelated_tx.txid());
@@ -4876,7 +4951,7 @@ mod contact_watch_only_projection_tests {
                 .wallet
                 .accounts
                 .standard_bip32_accounts
-                .get(&0)
+                .get(&ChildIndex::ZERO)
                 .expect("bip32 account")
                 .account_xpub;
             ctx.managed_wallet
@@ -5388,7 +5463,7 @@ mod contact_watch_only_projection_tests {
             .wallet
             .accounts
             .standard_bip32_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip32 account")
             .account_xpub;
         ctx.managed_wallet
@@ -5624,12 +5699,13 @@ mod usage_delta_tests {
     use super::*;
     use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::test_utils::TestWalletContext;
     use key_wallet::transaction_checking::{BlockInfo, WalletTransactionChecker};
 
     fn bip44_account_0() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         }
     }
@@ -5867,6 +5943,7 @@ mod tests {
     fn spent_utxos_carry_the_real_script_of_the_address_they_spend() {
         use dashcore::{OutPoint, Transaction, TxIn, Txid};
         use key_wallet::account::{AccountType, StandardAccountType};
+        use key_wallet::bip32::ChildIndex;
         use key_wallet::managed_account::transaction_record::{
             InputDetail, TransactionDirection, TransactionRecord,
         };
@@ -5906,7 +5983,7 @@ mod tests {
         let record = TransactionRecord::new(
             transaction,
             AccountType::Standard {
-                index: 0,
+                index: ChildIndex::ZERO,
                 standard_account_type: StandardAccountType::BIP44Account,
             },
             TransactionContext::Mempool,
@@ -9361,7 +9438,7 @@ mod utxo_credit_verdict_tests {
     use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
     use key_wallet::test_utils::TestWalletContext;
     use key_wallet::transaction_checking::{BlockInfo, WalletTransactionChecker};
-    use key_wallet::WalletCoreBalance;
+    use key_wallet::{ChildIndex, WalletCoreBalance};
     use key_wallet_manager::WalletManager;
 
     fn in_block(height: u32) -> TransactionContext {
@@ -9717,7 +9794,7 @@ mod utxo_credit_verdict_tests {
                     .core_wallet
                     .accounts
                     .standard_bip44_accounts
-                    .get_mut(&0)
+                    .get_mut(&ChildIndex::ZERO)
                     .unwrap()
                     .utxos
                     .insert(
@@ -10028,6 +10105,7 @@ mod no_change_asset_lock_block_projection_tests {
     use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
     use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
     use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{InputDetail, TransactionDirection};
     use key_wallet::test_utils::TestWalletContext;
@@ -10318,7 +10396,7 @@ mod no_change_asset_lock_block_projection_tests {
         let mut lock = no_change_lock().await;
         let mut watch_only = held_funding_slice(&lock.managed_wallet, &lock.txid);
         watch_only.account_type = AccountType::DashpayExternalAccount {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: [7u8; 32],
             friend_identity_id: [8u8; 32],
         };
@@ -10345,5 +10423,232 @@ mod no_change_asset_lock_block_projection_tests {
             "a held contact watch-only slice must stay out of the row"
         );
         assert_eq!(row.net_amount, -(FUNDING as i64));
+    }
+}
+
+#[cfg(test)]
+mod block_rescan_credit_tests {
+    //! A block can credit a coin to a transaction the wallet already
+    //! recorded: dash-spv delivers an earlier block again for addresses a
+    //! later block derived, and a mempool transaction can confirm after its
+    //! pools grew. The block reports such a record as updated, and the coins
+    //! the wallet holds of it reach the changeset.
+
+    use super::*;
+    use crate::test_support::block_rescan::{
+        external_addresses, external_gap_limit, new_wallet, process_block_once,
+        process_block_with_rescans, see_in_mempool, transaction_paying, transaction_spending,
+        wallet_manager_with_events,
+    };
+    use dashcore::{Address, Block, Network, Transaction};
+    use key_wallet::account::StandardAccountType;
+    use key_wallet::bip32::ChildIndex;
+    use key_wallet::Wallet;
+
+    const VALUE: u64 = 10_000_000;
+
+    fn bip44_account_0() -> AccountType {
+        AccountType::Standard {
+            index: ChildIndex::ZERO,
+            standard_account_type: StandardAccountType::BIP44Account,
+        }
+    }
+
+    /// A transaction paying the account's external index 0 (vout 0) and an
+    /// index past the gap limit (vout 1), and one paying an index inside the
+    /// gap that extends the pool over the far one.
+    fn far_and_extending_transactions(wallet: &Wallet) -> (Transaction, Transaction) {
+        let account = bip44_account_0();
+        let gap = external_gap_limit(wallet, account);
+        let (near, far) = (2 * gap / 3, gap + gap / 3);
+        let addresses = external_addresses(wallet, account, far + 1);
+        let paying_far = transaction_paying(
+            &[addresses[0].clone(), addresses[far as usize].clone()],
+            VALUE,
+            0,
+        );
+        let extending = transaction_paying(&[addresses[near as usize].clone()], VALUE, 1);
+        (paying_far, extending)
+    }
+
+    /// Projects and folds every event the manager queued since the last
+    /// drain, as the adapter does for one drain.
+    async fn drain(
+        manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+        receiver: &mut mpsc::UnboundedReceiver<WalletEvent>,
+    ) -> CoreChangeSet {
+        let mut cs = CoreChangeSet::default();
+        while let Ok(event) = receiver.try_recv() {
+            cs.merge(build_core_changeset(manager, &event).await);
+        }
+        cs
+    }
+
+    /// The outputs of `txid` the changeset sends as confirmed coins of the
+    /// block at `height`, one entry per coin sent.
+    fn confirmed_vouts(cs: &CoreChangeSet, txid: Txid, height: u32) -> Vec<u32> {
+        let mut vouts: Vec<u32> = cs
+            .new_utxos
+            .iter()
+            .filter(|utxo| utxo.outpoint.txid == txid && utxo.is_confirmed && utxo.height == height)
+            .map(|utxo| utxo.outpoint.vout)
+            .collect();
+        vouts.sort_unstable();
+        vouts
+    }
+
+    #[tokio::test]
+    async fn should_send_the_coin_a_rescan_of_an_earlier_block_credits() {
+        let wallet = new_wallet();
+        let (paying_far, extending) = far_and_extending_transactions(&wallet);
+        let txid = paying_far.txid();
+        let funding = Block::dummy(100, vec![paying_far]);
+        let later = Block::dummy(101, vec![extending]);
+        let (manager, wallet_id, mut receiver) = wallet_manager_with_events(wallet);
+
+        process_block_once(&manager, wallet_id, &funding, 100).await;
+        let first = drain(&manager, &mut receiver).await;
+        assert_eq!(
+            confirmed_vouts(&first, txid, 100),
+            vec![0],
+            "the first pass credits only the output the pool reached"
+        );
+
+        process_block_with_rescans(&manager, wallet_id, &later, 101).await;
+        drain(&manager, &mut receiver).await;
+
+        // dash-spv fetches the funding block again for the addresses the
+        // later block derived.
+        process_block_once(&manager, wallet_id, &funding, 100).await;
+        let rescanned = drain(&manager, &mut receiver).await;
+
+        assert_eq!(
+            confirmed_vouts(&rescanned, txid, 100),
+            vec![0, 1],
+            "the re-scan sends every coin the wallet holds of the record, the far one included"
+        );
+        assert!(rescanned.utxo_credit_verdicts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn should_send_the_coin_a_confirming_block_credits_after_the_pools_grew() {
+        let wallet = new_wallet();
+        let (paying_far, extending) = far_and_extending_transactions(&wallet);
+        let txid = paying_far.txid();
+        let block = Block::dummy(100, vec![paying_far.clone(), extending]);
+        let (manager, wallet_id, mut receiver) = wallet_manager_with_events(wallet);
+
+        see_in_mempool(&manager, &paying_far).await;
+        let seen = drain(&manager, &mut receiver).await;
+        let seen_vouts: Vec<u32> = seen
+            .new_utxos
+            .iter()
+            .filter(|utxo| utxo.outpoint.txid == txid)
+            .map(|utxo| utxo.outpoint.vout)
+            .collect();
+        assert_eq!(
+            seen_vouts,
+            vec![0],
+            "the mempool sighting credits only the output the pool reached"
+        );
+
+        process_block_with_rescans(&manager, wallet_id, &block, 100).await;
+        let confirmed = drain(&manager, &mut receiver).await;
+
+        assert_eq!(
+            confirmed_vouts(&confirmed, txid, 100),
+            vec![0, 1],
+            "the confirming block sends both coins as confirmed"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_not_send_a_rescanned_coin_that_was_spent_since() {
+        let wallet = new_wallet();
+        let (paying_far, extending) = far_and_extending_transactions(&wallet);
+        let txid = paying_far.txid();
+        let spent = OutPoint { txid, vout: 0 };
+        let spend =
+            transaction_spending(spent, &[Address::dummy(Network::Testnet, 7)], VALUE - 1_000);
+        let funding = Block::dummy(100, vec![paying_far]);
+        let later = Block::dummy(101, vec![spend, extending]);
+        let (manager, wallet_id, mut receiver) = wallet_manager_with_events(wallet);
+
+        process_block_once(&manager, wallet_id, &funding, 100).await;
+        drain(&manager, &mut receiver).await;
+        process_block_with_rescans(&manager, wallet_id, &later, 101).await;
+        let spending = drain(&manager, &mut receiver).await;
+        assert!(
+            spending
+                .spent_utxos
+                .iter()
+                .any(|utxo| utxo.outpoint == spent),
+            "the later block spends the first coin"
+        );
+
+        process_block_once(&manager, wallet_id, &funding, 100).await;
+        let rescanned = drain(&manager, &mut receiver).await;
+
+        assert_eq!(
+            confirmed_vouts(&rescanned, txid, 100),
+            vec![1],
+            "the re-scan sends the far coin and not the spent one"
+        );
+        assert!(
+            rescanned.utxo_credit_verdicts.contains_key(&spent),
+            "the spent output of the updated record carries a verdict"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_send_each_coin_once_when_a_block_confirms_a_known_transaction() {
+        let wallet = new_wallet();
+        let receive = external_addresses(&wallet, bip44_account_0(), 1);
+        let payment = transaction_paying(&receive, VALUE, 0);
+        let txid = payment.txid();
+        let block = Block::dummy(100, vec![payment.clone()]);
+        let (manager, wallet_id, mut receiver) = wallet_manager_with_events(wallet);
+
+        see_in_mempool(&manager, &payment).await;
+        drain(&manager, &mut receiver).await;
+        process_block_with_rescans(&manager, wallet_id, &block, 100).await;
+        let confirmed = drain(&manager, &mut receiver).await;
+
+        assert_eq!(confirmed_vouts(&confirmed, txid, 100), vec![0]);
+        assert_eq!(
+            confirmed.new_utxos.len(),
+            1,
+            "the block sends the coin it confirmed, once, and no other"
+        );
+    }
+
+    #[tokio::test]
+    async fn should_send_no_coin_for_an_updated_record_of_an_unknown_wallet() {
+        let wallet = new_wallet();
+        let (paying_far, extending) = far_and_extending_transactions(&wallet);
+        let funding = Block::dummy(100, vec![paying_far]);
+        let later = Block::dummy(101, vec![extending]);
+        let (manager, wallet_id, mut receiver) = wallet_manager_with_events(wallet);
+        process_block_once(&manager, wallet_id, &funding, 100).await;
+        process_block_with_rescans(&manager, wallet_id, &later, 101).await;
+        while receiver.try_recv().is_ok() {}
+        process_block_once(&manager, wallet_id, &funding, 100).await;
+        let rescan = receiver.try_recv().expect("the re-scan's block event");
+        assert!(
+            matches!(&rescan, WalletEvent::BlockProcessed { updated, .. } if !updated.is_empty()),
+            "the re-scan reports the record as updated"
+        );
+
+        // The wallet was removed between the event and its projection: the
+        // manager projecting it no longer holds the wallet.
+        let empty = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
+            Network::Testnet,
+        )));
+        let cs = build_core_changeset(&empty, &rescan).await;
+
+        assert!(
+            cs.new_utxos.is_empty(),
+            "a coin is sent only when the wallet is read holding it"
+        );
     }
 }

@@ -76,7 +76,7 @@ use dashcore::bls_sig_utils::BlsScheme;
 use dashcore::eddsa::{EddsaPkBytes, EddsaPkHash, EddsaSecretKey};
 use key_wallet::account::derivation::AccountDerivation;
 use key_wallet::account::{AccountType, BLSAccount, EdDSAAccount};
-use key_wallet::bip32::{ChildNumber, ExtendedPrivKey};
+use key_wallet::bip32::{ChildIndex, ChildNumber, ExtendedPrivKey};
 use key_wallet::managed_account::address_pool::AddressPoolType;
 use zeroize::Zeroizing;
 
@@ -154,7 +154,9 @@ pub fn derive_platform_node_public_keys(
 
     let mut out = Vec::with_capacity(count as usize);
     for index in 0..count {
-        let signing_key = EdDSAAccount::platform_node_key_at(seed.as_ref(), network, index)
+        let signing_key = ChildIndex::new(index)
+            .map_err(key_wallet::Error::Bip32)
+            .and_then(|child| EdDSAAccount::platform_node_key_at(seed.as_ref(), network, child))
             .map_err(|e| {
                 PlatformWalletError::KeyDerivation(format!(
                     "failed to derive Ed25519 platform-node key at index {index}: {e}"
@@ -224,13 +226,7 @@ pub fn populate_platform_node_pool(
         return Ok(());
     };
 
-    let account_path = AccountType::ProviderPlatformKeys
-        .derivation_path(network)
-        .map_err(|e| {
-            PlatformWalletError::KeyDerivation(format!(
-                "failed to build ProviderPlatformKeys account path: {e:?}"
-            ))
-        })?;
+    let account_path = AccountType::ProviderPlatformKeys.derivation_path(network);
     let base_children: Vec<key_wallet::bip32::ChildNumber> = account_path.as_ref().to_vec();
 
     let mut infos: Vec<AddressInfo> = Vec::with_capacity(keys.len());
@@ -240,12 +236,14 @@ pub fn populate_platform_node_pool(
             dashcore::PubkeyHash::from_byte_array(key.node_id),
         );
         let address = dashcore::Address::new(network, payload);
-        let child = key_wallet::bip32::ChildNumber::from_hardened_idx(key.index).map_err(|e| {
-            PlatformWalletError::KeyDerivation(format!(
-                "failed to build hardened child index {}: {e:?}",
-                key.index
-            ))
-        })?;
+        let child = ChildIndex::new(key.index)
+            .map(ChildNumber::Hardened)
+            .map_err(|e| {
+                PlatformWalletError::KeyDerivation(format!(
+                    "failed to build hardened child index {}: {e:?}",
+                    key.index
+                ))
+            })?;
         let mut children = base_children.clone();
         children.push(child);
         let path = key_wallet::bip32::DerivationPath::from(children);
@@ -390,11 +388,14 @@ fn checked_operator_private_bytes_at(
     index: u32,
     include_private: bool,
 ) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformWalletError> {
-    let secret = BLSAccount::operator_private_key_at(seed, network, index).map_err(|e| {
-        PlatformWalletError::KeyDerivation(format!(
-            "failed to derive BLS operator key at index {index}: {e}"
-        ))
-    })?;
+    let secret = ChildIndex::new(index)
+        .map_err(key_wallet::Error::Bip32)
+        .and_then(|child| BLSAccount::operator_private_key_at(seed, network, child))
+        .map_err(|e| {
+            PlatformWalletError::KeyDerivation(format!(
+                "failed to derive BLS operator key at index {index}: {e}"
+            ))
+        })?;
     if secret
         .as_scheme(BlsScheme::Modern)
         .public_key()
@@ -590,11 +591,14 @@ impl PlatformWallet {
                 // gate-free #881 entry point (works for resident and
                 // restored / watch-only accounts). Both serializations of
                 // the same G1 point come off the returned extended key.
-                let xpub = account.operator_public_key_at(index).map_err(|e| {
-                    PlatformWalletError::KeyDerivation(format!(
-                        "failed to derive BLS operator public key at index {index}: {e}"
-                    ))
-                })?;
+                let xpub = ChildIndex::new(index)
+                    .map_err(key_wallet::Error::Bip32)
+                    .and_then(|child| account.operator_public_key_at(child))
+                    .map_err(|e| {
+                        PlatformWalletError::KeyDerivation(format!(
+                            "failed to derive BLS operator public key at index {index}: {e}"
+                        ))
+                    })?;
                 let public_key_bytes = xpub.to_bytes().to_vec();
                 // Same G1 point in Dash legacy serialization (key-wallet
                 // #879) — for the "BLS Public Key (Legacy)" display row.
@@ -654,7 +658,11 @@ impl PlatformWallet {
                 // reveal can never diverge from the persisted batch): raw
                 // seed → SLIP-10 master → DIP-3 account path → hardened
                 // child `index'`. No account state involved.
-                let signing_key = EdDSAAccount::platform_node_key_at(seed.as_ref(), network, index)
+                let signing_key = ChildIndex::new(index)
+                    .map_err(key_wallet::Error::Bip32)
+                    .and_then(|child| {
+                        EdDSAAccount::platform_node_key_at(seed.as_ref(), network, child)
+                    })
                     .map_err(|e| {
                         PlatformWalletError::KeyDerivation(format!(
                             "failed to derive Ed25519 platform-node key at index {index}: {e}"
@@ -747,16 +755,15 @@ impl PlatformWallet {
                         // input, and the two disagree the moment those networks differ.
                         // Taking it from the account is agreement by construction, so the
                         // cross-check below verifies the seed rather than the path.
-                        let account_path = account.derivation_path().map_err(|e| {
-                            PlatformWalletError::KeyDerivation(format!(
-                                "failed to resolve the provider account path: {e}"
-                            ))
-                        })?;
-                        let child = ChildNumber::from_normal_idx(index).map_err(|e| {
-                            PlatformWalletError::KeyDerivation(format!(
-                                "invalid provider key index {index}: {e}"
-                            ))
-                        })?;
+                        let account_path = account.derivation_path();
+                        let child =
+                            ChildIndex::new(index)
+                                .map(ChildNumber::Normal)
+                                .map_err(|e| {
+                                    PlatformWalletError::KeyDerivation(format!(
+                                        "invalid provider key index {index}: {e}"
+                                    ))
+                                })?;
                         let child_xpriv = master
                             .derive_priv(&account_path)
                             .and_then(|acct| {
@@ -870,8 +877,12 @@ mod tests {
             // the #881 seed entry point at that index — the same routine
             // `derive_provider_key_at_index` uses for the per-index reveal,
             // so the persisted batch and the reveal can't diverge.
-            let via_api = EdDSAAccount::platform_node_key_at(&*seed, Network::Mainnet, i as u32)
-                .expect("platform_node_key_at");
+            let via_api = EdDSAAccount::platform_node_key_at(
+                &*seed,
+                Network::Mainnet,
+                ChildIndex::new(i as u32).expect("test index is a valid child index"),
+            )
+            .expect("platform_node_key_at");
             assert_eq!(
                 k.public_key,
                 EddsaSecretKey::from(&via_api).public_key().to_bytes(),
@@ -889,7 +900,7 @@ mod tests {
         // (`m/9'/5'/3'/4'/0'`), pinned to the SLIP-10 reference in
         // key-wallet `provider_key_derivation_tests.rs`. This is the value
         // DashSync/dashwallet-ios produce.
-        let sk0 = EdDSAAccount::platform_node_key_at(&*seed, Network::Mainnet, 0)
+        let sk0 = EdDSAAccount::platform_node_key_at(&*seed, Network::Mainnet, ChildIndex::ZERO)
             .expect("platform_node_key_at");
         assert_eq!(
             hex::encode(sk0.to_bytes()),
@@ -936,7 +947,9 @@ mod tests {
 
         // Public: the gate-free #881 entry point (works on this resident
         // account and on watch-only accounts alike).
-        let xpub0 = account.operator_public_key_at(0).expect("operator public");
+        let xpub0 = account
+            .operator_public_key_at(ChildIndex::ZERO)
+            .expect("operator public");
         assert_eq!(
             hex::encode(xpub0.to_bytes_legacy().expect("legacy public key")),
             "078cad04aae29eb76171937eb7101452b401b026efbc27db840f130374e6a9ec8443d917277f8921e0ba6678a7709875",
@@ -949,7 +962,7 @@ mod tests {
         );
 
         // Private: the gate-free #881 seed entry point (no account state).
-        let sk0 = BLSAccount::operator_private_key_at(&*seed, Network::Mainnet, 0)
+        let sk0 = BLSAccount::operator_private_key_at(&*seed, Network::Mainnet, ChildIndex::ZERO)
             .expect("operator private");
         assert_eq!(
             hex::encode(sk0.to_bytes()),
@@ -975,15 +988,16 @@ mod tests {
             .bls_account_of_type(AccountType::ProviderOperatorKeys)
             .expect("operator account");
         let xpub0_t = account_t
-            .operator_public_key_at(0)
+            .operator_public_key_at(ChildIndex::ZERO)
             .expect("operator public");
         assert_eq!(
             hex::encode(xpub0_t.to_bytes_legacy().expect("legacy public key")),
             "09d8beabae708de1638487f1aff44b38e8c07d9b09f22d76329d6c8ec01e2ad4d030b660bca40ddbd222373a72c5bcef",
             "testnet operator key0 legacy pubkey golden (dashbls reference)"
         );
-        let sk0_t = BLSAccount::operator_private_key_at(&*seed_t, Network::Testnet, 0)
-            .expect("operator private");
+        let sk0_t =
+            BLSAccount::operator_private_key_at(&*seed_t, Network::Testnet, ChildIndex::ZERO)
+                .expect("operator private");
         assert_eq!(
             hex::encode(sk0_t.to_bytes()),
             "3346dfd71627f9f31cad3ee66fe7b673c32cb077b2eb38c621d7e61c30e46dbd",
@@ -1016,7 +1030,7 @@ mod tests {
             .bls_account_of_type(AccountType::ProviderOperatorKeys)
             .expect("operator account");
         let xpub_a_modern = account_a
-            .operator_public_key_at(0)
+            .operator_public_key_at(ChildIndex::ZERO)
             .expect("operator public")
             .to_bytes()
             .to_vec();
@@ -1323,10 +1337,8 @@ mod tests {
 
             // The path this module actually uses is gate-free and must agree
             // with the explicit DIP-3 path.
-            let account_path = account_type
-                .derivation_path(Network::Mainnet)
-                .expect("account path");
-            let child = ChildNumber::from_normal_idx(19).expect("child index");
+            let account_path = account_type.derivation_path(Network::Mainnet);
+            let child = ChildNumber::Normal(ChildIndex::new_const(19));
             let child_path: DerivationPath = vec![child].into();
             let derived = master
                 .derive_priv(&account_path)

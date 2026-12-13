@@ -9,7 +9,7 @@ use crate::consensus::ConsensusError;
 use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::definition::{
-    DocumentTypeDefinition, DocumentTypeDefinitionV0, SchemaDefinitions,
+    schemas_written, DocumentTypeDefinition, DocumentTypeDefinitionV0, SchemaDefinitions,
 };
 use crate::data_contract::document_type::schema::MemberPositionOrderError;
 use crate::data_contract::methods::validate_update::DataContractUpdateValidationMethodsV0;
@@ -96,14 +96,15 @@ fn should_answer_every_reader_from_definitions_as_from_the_schemas_they_write_ba
         tally.add(&answers);
     }
     // No contract of the network declares moderation, `requiredSince` or action fees: the
-    // tests below reach those readers' answers
+    // tests below reach those readers' answers. The system contracts are those of the latest
+    // protocol version, which has no token market contract
     assert_eq!(
         tally,
         Tally {
-            contracts: 761,
+            contracts: 760,
             required_since: 0,
             moderator_abilities: 0,
-            moderation_refusals: vec![761, 8, 761, 761, 761, 761],
+            moderation_refusals: vec![760, 8, 760, 760, 760, 760],
             charging_moderators: 0,
             member_position_order: 2,
             pattern_refusals: vec![0, 0, 0],
@@ -714,11 +715,15 @@ fn registered(
 }
 
 /// `contract` as an update at the latest protocol version carries it, in format version 3, and
-/// as it is built from that.
+/// as it is built from that. Written by the writer of that format, which the conversion for a
+/// transition delegates to: the conversion also refuses, for a client, a config generation a
+/// network does not register, which many contracts of the corpus hold and which is not what
+/// is judged here.
 fn through_definitions(contract: &DataContract) -> Result<DataContract, ProtocolError> {
     let latest = PlatformVersion::latest();
-    let format =
-        DataContractInSerializationFormat::try_from_data_contract_for_transition(contract, latest)?;
+    let format = DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+        contract, latest,
+    )?;
     assert!(matches!(format, DataContractInSerializationFormat::V3(_)));
     DataContract::try_from_platform_versioned(format, true, &mut vec![], latest)
 }
@@ -750,7 +755,7 @@ fn shorthand_contract() -> (JsonValue, JsonValue) {
                     },
                     "additionalProperties": false
                 },
-                "count": { "type": "integer", "minimum": 0, "maximum": 100, "position": 3 },
+                "count": { "type": "u8", "minimum": 0, "maximum": 100, "position": 3 },
                 "digest": { "type": "bytes", "size": 32, "position": 4 }
             },
             "required": ["author", "title", "$createdAt"],
@@ -786,7 +791,7 @@ fn should_judge_an_update_carrying_definitions_as_one_carrying_schemas() {
     shorter["note"]["properties"]["meta"]["properties"]["lang"]["maxLength"] = json!(7);
     let mut retyped = schemas.clone();
     retyped["note"]["properties"]["meta"]["properties"]["lang"] =
-        json!({ "type": "integer", "position": 0 });
+        json!({ "type": "i64", "position": 0 });
     let mut removed = schemas.clone();
     removed["note"]["properties"]
         .as_object_mut()
@@ -794,10 +799,19 @@ fn should_judge_an_update_carrying_definitions_as_one_carrying_schemas() {
         .remove("digest");
     let mut changed_def = defs.clone();
     changed_def["tag"]["maxLength"] = json!(15);
+    // A contract registered at 15 says `"type": "integer"` and leaves the type to its bounds,
+    // which give the type the updates name
+    let mut schemas_of_15 = schemas.clone();
+    schemas_of_15["note"]["properties"]["count"]["type"] = json!("integer");
     for (registered_at, carried_as_definitions) in
         [(fifteen, false), (latest, false), (latest, true)]
     {
-        let old = registered(&schemas, &defs, 1, registered_at).unwrap_or_else(|error| {
+        let registered_schemas = if registered_at.protocol_version == 15 {
+            &schemas_of_15
+        } else {
+            &schemas
+        };
+        let old = registered(registered_schemas, &defs, 1, registered_at).unwrap_or_else(|error| {
             panic!(
                 "expected the contract to register at {}: {error}",
                 registered_at.protocol_version
@@ -884,7 +898,7 @@ fn should_judge_every_contract_updated_through_definitions_as_through_schemas() 
         differences.len(),
         differences.join("\n")
     );
-    assert_eq!(judged, 753, "updates judged");
+    assert_eq!(judged, 752, "updates judged");
 }
 
 /// The schemas the check_tx depth check reads: the raw schemas and `$defs` of format version 1
@@ -936,6 +950,69 @@ fn should_give_the_depth_check_the_schemas_definitions_write_back_to() {
             );
         }
     }
+}
+
+/// A build asks each definition whether it would write as a schema, and writes none. For every
+/// document type and every `$defs` of every contract the answer is the one writing gives.
+#[test]
+fn should_answer_whether_every_definition_writes_as_writing_it_does() {
+    let latest = PlatformVersion::latest();
+    let (mut document_types, mut with_definitions_of_their_own) = (0, 0);
+    for (origin, contract) in every_contract() {
+        let DataContractInSerializationFormat::V3(v3) = with_definitions(&origin, &contract) else {
+            panic!("{origin}: expected format version 3");
+        };
+        for (name, definition) in &v3.document_definitions {
+            assert_eq!(
+                definition
+                    .ensure_writes_as_schema(latest)
+                    .map_err(|error| error.to_string()),
+                definition
+                    .to_schema(latest)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+                "{origin}: {name}"
+            );
+            document_types += 1;
+        }
+        if let Some(definitions) = &v3.definitions {
+            assert_eq!(
+                definitions
+                    .ensure_write_as_schema_defs(latest)
+                    .map_err(|error| error.to_string()),
+                definitions
+                    .to_schema_defs(latest)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string()),
+                "{origin}"
+            );
+            with_definitions_of_their_own += 1;
+        }
+    }
+    assert!(document_types > 1_000, "{document_types} document types");
+    assert!(
+        with_definitions_of_their_own > 10,
+        "{with_definitions_of_their_own} contracts with `$defs`"
+    );
+}
+
+/// A mempool walks a contract of definitions from the definitions, and writes no schema for
+/// it: not a document type's, and not the contract's `$defs`, whether the contract has
+/// document types or tokens alone.
+#[test]
+fn should_write_no_schema_for_the_depth_check_of_a_mempool() {
+    let latest = PlatformVersion::latest();
+    let mut checked = 0;
+    for (origin, contract) in every_contract() {
+        let format = with_definitions(&origin, &contract);
+        let before = schemas_written();
+        format
+            .first_schema_depth_error_for_mempool(latest)
+            .unwrap_or_else(|error| panic!("{origin}: {error}"));
+        assert_eq!(schemas_written(), before, "{origin} had a schema written");
+        checked += 1;
+    }
+    assert!(checked > 700, "{checked} contracts");
 }
 
 /// A definition whose schema would nest deeper than a schema registers does not write back: the
@@ -990,6 +1067,13 @@ fn should_refuse_the_depth_check_a_definition_that_does_not_write_back_as_a_bloc
             let depth_check_error = format
                 .schemas_for_depth_check(latest)
                 .expect_err("expected the definition not to write back");
+            // The mempool is refused it too, and writes no schema to find that
+            let before = schemas_written();
+            let mempool_error = format
+                .first_schema_depth_error_for_mempool(latest)
+                .expect_err("expected the mempool to be refused the definition");
+            assert_eq!(schemas_written(), before);
+            assert_eq!(mempool_error.to_string(), depth_check_error.to_string());
             let block_error =
                 DataContract::try_from_platform_versioned(format, true, &mut vec![], latest)
                     .expect_err("expected the parse to refuse the definition");

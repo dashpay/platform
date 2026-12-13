@@ -59,6 +59,15 @@
 //!   does not know: a `contains`, and the schema of a system property such as `$createdAt`.
 //! * A `contains` inside a `contains`, or a list inside a list of literals, nested deeper than
 //!   [`MAX_DEFINITION_DEPTH`](v0::nested::MAX_DEFINITION_DEPTH).
+//! * `"type": "integer"` for a value the document type stores: a property, a member of an
+//!   object, an element of a typed array. A definition names the integer type the value is
+//!   stored as (`u8` to `i64`), where a schema of protocol version 15 and below said
+//!   `integer` and left the type to its bounds and to the contract's `sizedIntegerTypes`.
+//!   The schema parser still reads such a schema, for the contracts a node keeps as JSON
+//!   schemas; the reader here refuses it, saying the type to name, and
+//!   [`DataContract::naming_integer_types`](crate::data_contract::DataContract::naming_integer_types)
+//!   rewrites a contract written before into one that names them. Inside a `contains`, which
+//!   stores nothing, `integer` is read as it is.
 //!
 //! A protocol version before 15 also admitted what the document meta-schemas admitted and
 //! registration no longer does (a `contains` of `true`); such a schema is read by the parser of
@@ -97,9 +106,12 @@
 //!   definitions must say the version it is available from, and below that version a node must
 //!   refuse it as a node built before the keyword existed does: as bytes that do not decode, and
 //!   as a keyword the grammar does not have. Nodes of both builds run side by side until the
-//!   version is in force and must give the same bytes the same answer. Every keyword here is
-//!   available from that first version, so nothing checks this yet; decoding takes no version
-//!   today, and the first keyword added has to bring that check with it.
+//!   version is in force and must give the same bytes the same answer. Every keyword here but
+//!   `permissions` is available from that first version. `permissions` is available from the
+//!   tables that select `try_from_definition` 1: generation 0, which protocol version 16
+//!   selects, refuses a definition declaring it on every read, as a keyword it does not read.
+//!   Decoding takes no version today: a node decodes `permissions` whichever version is in
+//!   force, and the generation building the definition decides whether it is admitted.
 //! * **A group holds at most 64 optional keywords**, the bits of its mask.
 //!
 //! The form still carries a generation, the variant of [`DocumentTypeDefinition`], for what
@@ -112,12 +124,22 @@
 //! definitions where that leaves them unchanged, and query responses give a contract held as
 //! definitions in that format. A contract the rewrite keeps as stored still holds schemas.
 
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
+mod expanded_size;
 pub mod v0;
+#[cfg(any(feature = "validation", feature = "json-conversion"))]
+pub use expanded_size::expanded_definitions_size;
+#[cfg(feature = "validation")]
+pub use expanded_size::first_expanded_definitions_size_error;
+#[cfg(feature = "json-conversion")]
+mod written_depth;
 
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::held_definition::record_definitions_written_back;
+#[cfg(feature = "json-conversion")]
+use crate::data_contract::document_type::property::{integer_type_bounds_gave, integer_type_names};
 #[cfg(feature = "json-conversion")]
 use crate::data_contract::document_type::DocumentType;
 #[cfg(feature = "json-conversion")]
@@ -143,8 +165,12 @@ use platform_version::version::PlatformVersion;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 use v0::property::Property;
+#[cfg(feature = "json-conversion")]
+use v0::property::{ValueType, ValueTypes};
 use v0::support::{OrderedMap, SortedMap};
 pub use v0::DocumentTypeDefinitionV0;
+#[cfg(feature = "json-conversion")]
+use written_depth::written_depth;
 
 /// A document type as its author declares it. See the module documentation.
 #[derive(Debug, Clone, PartialEq, Encode, Decode, DecodeUntrusted, From, PlatformSerialize)]
@@ -412,7 +438,7 @@ fn deeper_than_a_schema_registers(
 
 /// The error of a definition that does not write as a schema.
 #[cfg(feature = "json-conversion")]
-fn write_error(what: &str, error: impl std::fmt::Display) -> ProtocolError {
+fn write_error(what: impl std::fmt::Display, error: impl std::fmt::Display) -> ProtocolError {
     ProtocolError::DataContractError(DataContractError::InvalidContractStructure(format!(
         "{what} does not write as a schema: {error}"
     )))
@@ -427,11 +453,60 @@ fn definition_schema<T: Serialize>(
     definition: &T,
     platform_version: &PlatformVersion,
 ) -> Result<Value, ProtocolError> {
+    record_schema_written();
     let json = serde_json::to_value(definition).map_err(|error| write_error(what, error))?;
     match deeper_than_a_schema_registers(&json, platform_version) {
         Some(deeper) => Err(write_error(what, deeper)),
         None => Ok(Value::from(json)),
     }
+}
+
+/// Refuses `definition` where [`definition_schema`] refuses it, with the same error, and
+/// writes no schema: for a build that is held to what writes back and reads nothing of what
+/// is written. The definition is serialized as it is to be written, into nothing
+/// ([`written_depth`]), so a value of it that refuses to be written refuses here, and the
+/// depth its schema would nest to is counted as it goes. `what` names the definition in the
+/// refusal, and is written only for one: a definition that writes costs no text.
+#[cfg(feature = "json-conversion")]
+fn ensure_definition_writes<T: Serialize>(
+    what: impl std::fmt::Display,
+    definition: &T,
+    platform_version: &PlatformVersion,
+) -> Result<(), ProtocolError> {
+    let depth = match written_depth(definition) {
+        Ok(depth) => depth,
+        Err(error) => return Err(write_error(what, error)),
+    };
+    let max_depth = max_schema_depth(platform_version);
+    if depth > max_depth {
+        // The first value the walk of the written schema finds past the bound is one level
+        // past it
+        return Err(write_error(
+            what,
+            deeper_than_registered(max_depth + 1, max_depth),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "json-conversion"))]
+std::thread_local! {
+    static SCHEMAS_WRITTEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread has written a definition, a document type's or one of a
+/// contract's, as the schema it declares, since it started: for a test that holds a build to
+/// writing none.
+#[cfg(all(test, feature = "json-conversion"))]
+pub(crate) fn schemas_written() -> u64 {
+    SCHEMAS_WRITTEN.with(std::cell::Cell::get)
+}
+
+/// Records one definition written as a schema. Nothing outside tests.
+#[cfg(feature = "json-conversion")]
+fn record_schema_written() {
+    #[cfg(test)]
+    SCHEMAS_WRITTEN.with(|count| count.set(count.get() + 1));
 }
 
 /// Where two schemas first differ, as a path of keys and positions: at their root when empty.
@@ -509,10 +584,81 @@ fn written_back<T: Serialize>(
     }
 }
 
+/// Refuses `properties`, read from a schema, where a value that is stored says `"type":
+/// "integer"`: a property, a member of an object or an element of a typed array, at any
+/// depth. From protocol version 16 such a value names the integer type it is stored as, and
+/// `integer`, which names none, is written only inside a `contains`, which stores nothing.
+/// The refusal says where the first one is and what to name it: the type its bounds gave it
+/// before.
+#[cfg(feature = "json-conversion")]
+fn ensure_integer_types_named<'p>(
+    what: &str,
+    properties: impl Iterator<Item = (&'p str, &'p Property)>,
+) -> Result<(), ProtocolError> {
+    for (name, property) in properties {
+        let Some((mut path, unnamed)) = first_unnamed_integer(property) else {
+            continue;
+        };
+        path.push(name);
+        path.reverse();
+        let before = match integer_type_bounds_gave(unnamed) {
+            Some(ValueType::I64) => "`i64`".to_string(),
+            Some(integer_type) => format!(
+                "`{}` in a contract that sets `sizedIntegerTypes` and as `i64` in one that \
+                 does not",
+                integer_type.name()
+            ),
+            None => "`i64` in a contract that does not set `sizedIntegerTypes`".to_string(),
+        };
+        return Err(shape_error(
+            what,
+            format!(
+                "`{}` declares `\"type\": \"integer\"`, which names no type a value is stored \
+                 as. From protocol version 16 a property names its integer type, one of {}. \
+                 Before, this one was stored as {before}; \
+                 `DataContract::naming_integer_types` names the types of a contract written \
+                 before",
+                path.join("."),
+                integer_type_names()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The first value `property` stores that says `"type": "integer"`, itself included, with
+/// the keywords and names that lead to it from `property`, the last first. A `contains` is
+/// not searched. Recursive, one level per object or array of a definition, which nests
+/// within its bound.
+#[cfg(feature = "json-conversion")]
+fn first_unnamed_integer(property: &Property) -> Option<(Vec<&str>, &Property)> {
+    if property.value_type == Some(ValueTypes::One(ValueType::Integer)) {
+        return Some((Vec::new(), property));
+    }
+    for (name, member) in property
+        .properties
+        .iter()
+        .flat_map(|members| members.iter())
+    {
+        if let Some((mut path, unnamed)) = first_unnamed_integer(&member.0) {
+            path.extend([name, "properties"]);
+            return Some((path, unnamed));
+        }
+    }
+    let (mut path, unnamed) = first_unnamed_integer(&property.items.as_ref()?.0)?;
+    path.push("items");
+    Some((path, unnamed))
+}
+
 #[cfg(feature = "json-conversion")]
 impl DocumentTypeDefinition {
     /// The definition of the document type `schema` declares, a document schema as a contract
     /// holds it: without `$schema` and without the contract's `$defs`.
+    ///
+    /// An integer property names the type it is stored as (`"type": "u16"`): a schema that
+    /// says `"type": "integer"` for a value its document type stores, as a schema of protocol
+    /// version 15 and below does, is refused, with the type to name. Inside a `contains`,
+    /// which stores nothing, `integer` stays any whole number.
     ///
     /// The property type shorthands `platform_version` reads (`"type": "identifier"`,
     /// `"type": "bytes"` with a `size`) are written out in the definition as the byte arrays
@@ -541,6 +687,7 @@ impl DocumentTypeDefinition {
         let definition = DocumentTypeDefinitionV0::deserialize(&json)
             .map_err(|error| shape_error(what, error))?;
         written_back(what, &definition, &json)?;
+        ensure_integer_types_named(what, definition.properties.iter())?;
         Ok(DocumentTypeDefinition::V0(definition))
     }
 
@@ -551,6 +698,20 @@ impl DocumentTypeDefinition {
         match self {
             DocumentTypeDefinition::V0(v0) => {
                 definition_schema("the definition", v0, platform_version)
+            }
+        }
+    }
+
+    /// Refuses the definition where [`Self::to_schema`] refuses it, with the same error, and
+    /// writes no schema: what a build of a document type asks, which reads the definition and
+    /// nothing of the schema it writes back to.
+    pub fn ensure_writes_as_schema(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        match self {
+            DocumentTypeDefinition::V0(v0) => {
+                ensure_definition_writes("the definition", v0, platform_version)
             }
         }
     }
@@ -593,6 +754,10 @@ impl SchemaDefinitions {
                 let property =
                     Property::deserialize(&json).map_err(|error| shape_error(&what, error))?;
                 written_back(&what, &property, &json)?;
+                ensure_integer_types_named(
+                    "the contract's `$defs`",
+                    std::iter::once((name.as_str(), &property)),
+                )?;
                 Ok((name.clone(), property))
             })
             .collect::<Result<BTreeMap<_, _>, ProtocolError>>()
@@ -645,6 +810,26 @@ impl SchemaDefinitions {
                     .map(|schema| (name.to_string(), schema))
                 })
                 .collect(),
+        }
+    }
+
+    /// Refuses the definitions where [`Self::to_schema_defs`] refuses them, with the same
+    /// error, that of the first of them in the order of their names that does not write, and
+    /// writes no `$defs`.
+    pub fn ensure_write_as_schema_defs(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        match self {
+            SchemaDefinitions::V0(definitions) => {
+                definitions.iter().try_for_each(|(name, property)| {
+                    ensure_definition_writes(
+                        format_args!("the definition `{name}`"),
+                        property,
+                        platform_version,
+                    )
+                })
+            }
         }
     }
 }

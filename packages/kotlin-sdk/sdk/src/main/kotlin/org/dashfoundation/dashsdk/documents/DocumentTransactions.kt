@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.documents
 
+import org.dashfoundation.dashsdk.errors.handbackFailure
 import org.dashfoundation.dashsdk.wallet.op
 
 import kotlinx.coroutines.Dispatchers
@@ -231,7 +232,16 @@ class DocumentTransactions internal constructor(
                 walletHandle, submittingIdentityId, contractId, documentType, documentId, signerHandle,
             )
         }
-        DocumentEraseOutcome.fromJson(json)
+        // An outcome Kotlin cannot decode is the public
+        // DocumentEraseResultUnreadableException (read history before
+        // retrying), which fromJson raises itself for any Exception. A JVM
+        // Error (a heap that cannot hold even that, a decoder class that
+        // fails to load or initialize) takes Rust's handback class.
+        try {
+            DocumentEraseOutcome.fromJson(json)
+        } catch (error: Error) {
+            throw handbackFailure("the erase outcome", error)
+        }
     }
 
     /**

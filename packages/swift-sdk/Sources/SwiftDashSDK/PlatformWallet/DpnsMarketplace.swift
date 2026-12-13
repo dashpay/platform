@@ -859,7 +859,7 @@ extension ManagedPlatformWallet {
             guard let givenUp = DpnsNameGivenUp(ffi: out) else {
                 throw PlatformWalletError.walletOperation(
                     "dpns_give_up_name reported success but returned an unreadable result",
-                    payment: .maybeSent
+                    payment: .handbackFailure
                 )
             }
             return givenUp
@@ -1077,7 +1077,7 @@ extension ManagedPlatformWallet {
         guard let ptr else {
             throw PlatformWalletError.walletOperation(
                 "\(operation) reported success but returned no confirmed name state",
-                payment: .maybeSent
+                payment: .handbackFailure
             )
         }
         defer { dpns_marketplace_name_free(ptr) }

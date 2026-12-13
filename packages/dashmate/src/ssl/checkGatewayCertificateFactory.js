@@ -55,6 +55,25 @@ export const CERTIFICATE_REASONS = {
   SSL_DISABLED: 'SSL_DISABLED',
 };
 
+const GATEWAY_CANNOT_LOAD = [
+  CERTIFICATE_REASONS.BUNDLE_MISSING,
+  CERTIFICATE_REASONS.BUNDLE_UNREADABLE,
+  CERTIFICATE_REASONS.BUNDLE_ORDER,
+  CERTIFICATE_REASONS.KEY_MISSING,
+  CERTIFICATE_REASONS.KEY_UNUSABLE,
+  CERTIFICATE_REASONS.KEY_MISMATCH,
+];
+
+/**
+ * Whether the certificate files prevent the gateway from starting.
+ *
+ * @param {Object} verdict
+ * @return {boolean}
+ */
+export function gatewayCannotLoadCertificate(verdict) {
+  return verdict.reasons.some(({ code }) => GATEWAY_CANNOT_LOAD.includes(code));
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /**

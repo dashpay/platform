@@ -19,6 +19,13 @@ use crate::runtime::runtime;
 use platform_wallet::wallet::asset_lock::orchestration::handoff_failure_source;
 use platform_wallet::PlatformWalletError;
 
+/// The fee ceiling a `max_fee_duffs` argument names: none for `u64::MAX`,
+/// which no fee can exceed anyway. Every other value is a real ceiling, `0`
+/// included.
+pub(crate) fn fee_ceiling(max_fee_duffs: u64) -> Option<u64> {
+    (max_fee_duffs != u64::MAX).then_some(max_fee_duffs)
+}
+
 /// Stamp `failure` — an asset-lock call whose wallet step succeeded but whose
 /// output could not be handed back (the proof did not encode, the path held an
 /// interior NUL) — with the class the wallet gives that failure
@@ -51,6 +58,15 @@ fn stamp_handoff_failure(
 mod tests {
     use super::*;
     use crate::error::{PlatformWalletFFIPaymentDelivery, PlatformWalletFFIResultCode};
+
+    /// Only `u64::MAX` means no ceiling: a host that approves a zero fee gets
+    /// a ceiling of zero, never an unlimited build.
+    #[test]
+    fn should_read_every_fee_ceiling_but_max_as_a_ceiling() {
+        assert_eq!(fee_ceiling(u64::MAX), None);
+        assert_eq!(fee_ceiling(0), Some(0));
+        assert_eq!(fee_ceiling(22_600), Some(22_600));
+    }
 
     /// A proof the call built (or resumed) but could not hand back keeps the
     /// failure's own code and carries the wallet's class for it: `MaybeSent`,

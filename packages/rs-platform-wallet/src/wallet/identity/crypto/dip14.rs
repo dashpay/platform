@@ -29,7 +29,7 @@
 use dashcore::{Address, Network, PublicKey};
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
-use key_wallet::bip32::{ChildNumber, ExtendedPubKey};
+use key_wallet::bip32::{ChildIndex, ChildNumber, ExtendedPubKey};
 use key_wallet::wallet::Wallet;
 
 use crate::error::PlatformWalletError;
@@ -102,18 +102,19 @@ pub fn derive_contact_xpub(
     // Build the derivation path using AccountType, which correctly creates:
     //   m/9'/coin'/15'/0'/(sender_id)/(recipient_id)
     // with Normal256 child numbers for the identity segments.
+    let account_index = ChildIndex::new(account_index).map_err(|e| {
+        PlatformWalletError::InvalidIdentityData(format!(
+            "Failed to build DashPay derivation path: {}",
+            e
+        ))
+    })?;
     let account_type = AccountType::DashpayReceivingFunds {
         index: account_index,
         user_identity_id: sender_id.to_buffer(),
         friend_identity_id: recipient_id.to_buffer(),
     };
 
-    let path = account_type.derivation_path(network).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!(
-            "Failed to build DashPay derivation path: {}",
-            e
-        ))
-    })?;
+    let path = account_type.derivation_path(network);
 
     // Derive the extended public key. Because the path contains hardened
     // segments, this goes through derive_extended_private_key internally and
@@ -173,7 +174,7 @@ pub fn reconstruct_contact_xpub(
         parent_fingerprint: key_wallet::bip32::Fingerprint::from_bytes(compact.parent_fingerprint),
         // Non-hardened so ckd_pub is permitted; index value is irrelevant to
         // non-hardened child derivation, which keys only off chain_code+pubkey.
-        child_number: ChildNumber::Normal256 { index: [0u8; 32] },
+        child_number: ChildNumber::Normal256([0u8; 32]),
         public_key,
         chain_code: key_wallet::bip32::ChainCode::from_bytes(compact.chain_code),
     })
@@ -209,9 +210,14 @@ pub fn derive_contact_payment_address(
     index: u32,
     network: Network,
 ) -> Result<Address, PlatformWalletError> {
-    let child_number = ChildNumber::from_normal_idx(index).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!("Invalid payment address index: {}", e))
-    })?;
+    let child_number = ChildIndex::new(index)
+        .map(ChildNumber::Normal)
+        .map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "Invalid payment address index: {}",
+                e
+            ))
+        })?;
 
     let address_key = contact_xpub.ckd_pub(child_number).map_err(|e| {
         PlatformWalletError::InvalidIdentityData(format!(

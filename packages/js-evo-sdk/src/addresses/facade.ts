@@ -59,6 +59,53 @@ export class AddressesFacade {
   }
 
   /**
+   * Fetches the public keys Platform addresses have stored (protocol version 16).
+   *
+   * A P2PQKH address can store the public key it is the hash of; a spend from it can then
+   * leave the key out of its witness. Every address asked for is answered: its stored key,
+   * or undefined when it stores none. Only a P2PQKH address stores a key, so an address of
+   * another type is always answered with undefined. The answer is always verified against a
+   * proof.
+   *
+   * @param addresses - Array of platform addresses to query
+   * @returns Map of hex-encoded address bytes to PlatformAddressPublicKey (or undefined for
+   * an address that stores no key)
+   *
+   * @example
+   * ```typescript
+   * const address = PlatformAddress.fromBech32m("tdash1...");
+   * const publicKeys = await sdk.addresses.getPublicKeys([address]);
+   * const stored = publicKeys.get(address.toHex());
+   * if (stored) {
+   *   console.log(stored.keyType, stored.data.length); // "ML_DSA_65" 1952
+   * }
+   * ```
+   */
+  async getPublicKeys(
+    addresses: wasm.PlatformAddressLikeArray,
+  ): Promise<Map<string, wasm.PlatformAddressPublicKey | undefined>> {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getAddressesPublicKeys(addresses);
+  }
+
+  /**
+   * Fetches the public keys Platform addresses have stored (protocol version 16), with the
+   * proof and the metadata of the answer.
+   *
+   * @param addresses - Array of platform addresses to query
+   * @returns ProofMetadataResponse containing Map of hex-encoded address bytes to
+   * PlatformAddressPublicKey (or undefined for an address that stores no key)
+   */
+  async getPublicKeysWithProof(
+    addresses: wasm.PlatformAddressLikeArray,
+  ): Promise<
+    wasm.ProofMetadataResponseTyped<Map<string, wasm.PlatformAddressPublicKey | undefined>>
+  > {
+    const w = await this.sdk.getWasmSdkConnected();
+    return w.getAddressesPublicKeysWithProofInfo(addresses);
+  }
+
+  /**
    * Transfers credits between Platform addresses.
    *
    * @param options - Transfer options including inputs, outputs, and signer

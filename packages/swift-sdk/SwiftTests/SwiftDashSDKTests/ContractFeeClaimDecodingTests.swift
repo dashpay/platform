@@ -128,4 +128,13 @@ final class ContractFeeClaimDecodingTests: XCTestCase {
             }
         }
     }
+
+    /// The class a Swift guard gives a missing or unreadable output of a
+    /// paid call is read from Rust (`platform_wallet_ffi_handback_failure`):
+    /// the one Rust gives its own failed handbacks, `.maybeSent` and not
+    /// retryable.
+    func testShouldReadTheHandbackClassFromRust() {
+        XCTAssertEqual(PlatformPaymentClass.handbackFailure, .maybeSent)
+        XCTAssertEqual(PlatformPaymentClass.handbackFailure?.isRetryable, false)
+    }
 }

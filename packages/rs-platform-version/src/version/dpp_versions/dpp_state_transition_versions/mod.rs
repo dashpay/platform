@@ -1,10 +1,11 @@
-use versioned_feature_core::FeatureVersion;
+use versioned_feature_core::{FeatureVersion, OptionalFeatureVersion};
 
 pub mod v1;
 pub mod v2;
 pub mod v3;
 pub mod v4;
 pub mod v5;
+pub mod v6;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPStateTransitionVersions {
@@ -15,6 +16,10 @@ pub struct DPPStateTransitionVersions {
     pub shielded: ShieldedTransitionVersions,
     pub max_address_inputs: u16,
     pub max_address_outputs: u16,
+    /// The platform address types a state transition may no longer credit, read by
+    /// `validate_credited_address_types`: `None` refuses none, 0 (protocol version 16) refuses
+    /// `P2pkh` and `P2sh`. An address of a refused type stays spendable as an input.
+    pub deprecated_output_address_types: OptionalFeatureVersion,
     pub max_address_fee_strategies: u16,
 }
 

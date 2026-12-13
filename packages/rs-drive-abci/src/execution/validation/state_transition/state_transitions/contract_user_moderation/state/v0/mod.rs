@@ -1,6 +1,6 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
-use crate::execution::types::execution_operation::{ValidationOperation, SHA256_BLOCK_SIZE};
+use crate::execution::types::execution_operation::{sha256_block_count, ValidationOperation};
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
@@ -1334,9 +1334,12 @@ fn document_deletion_context<C: CoreRPCLike>(
     // nothing to restore from.
     let record = if document_type.moderator_deletions_keep_records() {
         let serialized = document.serialize(document_type, contract, platform_version)?;
-        execution_context.add_operation(ValidationOperation::DoubleSha256(
-            serialized.len() as u16 / SHA256_BLOCK_SIZE,
-        ));
+        // Version 0 of the count, which protocol versions 14 and 15 select, is the `as u16`
+        // narrowing this line did itself; version 1 counts lengths past 65,535.
+        execution_context.add_operation(ValidationOperation::DoubleSha256(sha256_block_count(
+            serialized.len(),
+            platform_version,
+        )?));
         let document_hash = hash_double(serialized);
 
         // A document id is produced at most once (it commits to the nonce of its create
@@ -1911,9 +1914,11 @@ pub(super) fn transform_document_restore_v0<C: CoreRPCLike>(
 
     // The record pins the content: only the document as it was comes back, not an edit of it.
     // The hash is billed, as the one the record was written with was.
-    execution_context.add_operation(ValidationOperation::DoubleSha256(
-        document_bytes.len() as u16 / SHA256_BLOCK_SIZE,
-    ));
+    // Counted as the record's hash was (see `document_deletion_context`).
+    execution_context.add_operation(ValidationOperation::DoubleSha256(sha256_block_count(
+        document_bytes.len(),
+        platform_version,
+    )?));
     let document_hash = hash_double(document_bytes);
     if document_hash != removal.document_hash {
         return refuse(

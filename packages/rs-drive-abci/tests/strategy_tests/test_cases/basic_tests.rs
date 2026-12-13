@@ -600,7 +600,10 @@ mod tests {
 
                 ..Default::default()
             },
-            max_tx_bytes_per_block: 3500,
+            // Each identity create is 667 bytes (from protocol version 16 its five keys are
+            // ML_DSA_65_HASH256 keys, which carry no proof of possession), so three fit and the
+            // fourth would pass the limit.
+            max_tx_bytes_per_block: 2300,
             ..Default::default()
         };
         let config = PlatformConfig {

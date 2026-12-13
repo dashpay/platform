@@ -6,8 +6,10 @@
 
 use std::collections::BTreeMap;
 #[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 
 use async_trait::async_trait;
 use dashcore::blockdata::script::Builder;
@@ -21,7 +23,7 @@ use dashcore::PublicKey as AddressPublicKey;
 use dashcore::Txid;
 use dashcore::{Address, Network, ScriptBuf, Transaction, TxOut};
 use key_wallet::account::account_type::StandardAccountType;
-use key_wallet::bip32::ExtendedPubKey;
+use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use key_wallet::managed_account::transaction_record::TransactionRecord;
 // Only the `#[cfg(test)]` CoinJoin fixture needs the trait (for
 // `next_address_with_info` on a non-standard account); gate it to match so a
@@ -38,6 +40,8 @@ use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
 #[cfg(test)]
+use dash_sdk::sdk::min_protocol_version;
+#[cfg(test)]
 use dash_sdk::SdkBuilder;
 #[cfg(test)]
 use tokio::sync::Notify;
@@ -48,7 +52,10 @@ use crate::broadcaster::SpvBroadcaster;
 use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
 use crate::changeset::changeset::fold_same_txid_records;
 #[cfg(test)]
-use crate::changeset::{DurableCursors, PlatformWalletPersistence};
+use crate::changeset::{
+    ClientStartState, DurableCursors, PersistenceCapabilities, PersistenceError,
+    PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence, StoreAndCommitError,
+};
 #[cfg(test)]
 use crate::events::PlatformEventManager;
 #[cfg(test)]
@@ -224,6 +231,7 @@ pub mod core_fixtures {
     use dashcore::{
         Address, BlockHash, Network, OutPoint, PubkeyHash, Transaction, TxIn, TxOut, Txid,
     };
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::managed_account::transaction_record::TransactionRecord;
     use key_wallet::transaction_checking::{
         BlockInfo, TransactionCheckResult, TransactionContext, WalletTransactionChecker,
@@ -288,8 +296,12 @@ pub mod core_fixtures {
         let wallet =
             Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
         let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
-        let xpub = wallet.accounts.standard_bip44_accounts[&0].account_xpub;
-        let account = info.accounts.standard_bip44_accounts.get_mut(&0).unwrap();
+        let xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
+        let account = info
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap();
         let address = account.next_receive_address(Some(&xpub)).unwrap();
         (wallet, info, address)
     }
@@ -372,7 +384,7 @@ pub(crate) async fn funded_wallet_manager_from_seed(
     let xpub = wallet
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("bip44 account")
         .account_xpub;
     let receive_address = managed_wallet
@@ -410,7 +422,7 @@ async fn funded_wallet_manager_of(
                 .wallet
                 .accounts
                 .standard_bip32_accounts
-                .get(&0)
+                .get(&ChildIndex::ZERO)
                 .expect("bip32 account")
                 .account_xpub;
             ctx.managed_wallet
@@ -574,7 +586,7 @@ pub(crate) fn observed_spend_event(
     let record = TransactionRecord::new(
         tx.clone(),
         key_wallet::account::AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InBlock(BlockInfo::new(
@@ -630,7 +642,7 @@ pub(crate) async fn funded_wallet_manager_dual_standard(
             .wallet
             .accounts
             .standard_bip32_accounts
-            .get(&0)
+            .get(&ChildIndex::ZERO)
             .expect("bip32 account")
             .account_xpub;
         ctx.managed_wallet
@@ -710,7 +722,7 @@ pub(crate) async fn funded_wallet_manager_with_contact(
     let owner = Identifier::from([0xAA; 32]);
     let contact = Identifier::from([0xBB; 32]);
     let account_type = AccountType::DashpayReceivingFunds {
-        index: 0,
+        index: ChildIndex::ZERO,
         user_identity_id: owner.to_buffer(),
         friend_identity_id: contact.to_buffer(),
     };
@@ -817,7 +829,7 @@ pub(crate) async fn funded_coinjoin_wallet_manager() -> (
         .wallet
         .accounts
         .coinjoin_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("default wallet has CoinJoin account 0")
         .account_xpub;
     // CoinJoin is a non-standard account type: its addresses come from the
@@ -917,7 +929,7 @@ pub(crate) async fn fund_test_platform_wallet(
     let xpub = wallet
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("bip44 account")
         .account_xpub;
     let receive_address = info
@@ -992,6 +1004,11 @@ where
     target
 }
 
+pub mod persistence_conformance;
+pub mod persisters;
+
+pub use persisters::{Gate, GatedPersister, RecordingPersister, RecordingStore};
+
 /// No-op persister satisfying [`PlatformWalletManager`] construction for tests
 /// that need a full [`PlatformWallet`] but no real persistence pipeline.
 pub struct NoopTestPersister;
@@ -1013,6 +1030,173 @@ impl crate::changeset::PlatformWalletPersistence for NoopTestPersister {
         &self,
     ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
         Ok(crate::changeset::ClientStartState::default())
+    }
+}
+
+/// As [`NoopTestPersister`], but declares that it stores the wallet's `P2pqkh` platform
+/// addresses, so a wallet registered on it holds them. For tests that need a wallet which
+/// owns such addresses and never read a store back.
+pub struct P2pqkhStoringTestPersister;
+
+impl crate::changeset::PlatformWalletPersistence for P2pqkhStoringTestPersister {
+    fn store(
+        &self,
+        _wallet_id: WalletId,
+        _changeset: crate::changeset::PlatformWalletChangeSet,
+    ) -> Result<(), crate::changeset::PersistenceError> {
+        Ok(())
+    }
+
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), crate::changeset::PersistenceError> {
+        Ok(())
+    }
+
+    fn load(
+        &self,
+    ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
+        Ok(crate::changeset::ClientStartState::default())
+    }
+
+    fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
+        crate::changeset::PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
+    }
+}
+
+/// What a [`DurabilityTestPersister`] answers a flush with.
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+pub(crate) enum FlushAnswer {
+    /// The flush succeeds.
+    #[default]
+    Commits,
+    /// The flush fails with this kind.
+    Fails(PersistenceErrorKind),
+    /// The flush succeeds over a buffer another drain of the backend emptied
+    /// and dropped, which the backend reports
+    /// ([`PlatformWalletPersistence::buffered_writes_dropped`]).
+    FindsTheBufferDropped,
+}
+
+/// A backend for tests of a write that has to be durable: it buffers or
+/// commits a store inline as it is built, answers every flush as it was last
+/// told to, and counts its stores and flushes.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct DurabilityTestPersister {
+    commits_inline: bool,
+    commits_in_one_step: bool,
+    refuses_before_staging: Mutex<Option<PersistenceErrorKind>>,
+    capabilities: PersistenceCapabilities,
+    flush_answer: Mutex<FlushAnswer>,
+    pub(crate) stored: Mutex<Vec<PlatformWalletChangeSet>>,
+    pub(crate) flushes: AtomicUsize,
+    dropped: AtomicU64,
+}
+
+#[cfg(test)]
+impl DurabilityTestPersister {
+    /// One that buffers what is stored until a flush.
+    pub(crate) fn buffered(capabilities: PersistenceCapabilities) -> Self {
+        Self {
+            capabilities,
+            ..Self::default()
+        }
+    }
+
+    /// One whose store is the commit.
+    pub(crate) fn inline(capabilities: PersistenceCapabilities) -> Self {
+        Self {
+            commits_inline: true,
+            capabilities,
+            ..Self::default()
+        }
+    }
+
+    /// One that stores and commits a changeset in one step
+    /// ([`PlatformWalletPersistence::store_and_commit`]).
+    pub(crate) fn one_step(capabilities: PersistenceCapabilities) -> Self {
+        Self {
+            commits_in_one_step: true,
+            capabilities,
+            ..Self::default()
+        }
+    }
+
+    /// Refuse every one-step store from now on before staging it, with
+    /// `kind`.
+    pub(crate) fn refuse_before_staging_with(&self, kind: PersistenceErrorKind) {
+        *self.refuses_before_staging.lock().expect("refusal") = Some(kind);
+    }
+
+    /// Answer every flush from now on with `answer`.
+    pub(crate) fn answer_flushes_with(&self, answer: FlushAnswer) {
+        *self.flush_answer.lock().expect("flush answer") = answer;
+    }
+
+    pub(crate) fn flush_count(&self) -> usize {
+        self.flushes.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+impl PlatformWalletPersistence for DurabilityTestPersister {
+    fn store_commits_inline(&self) -> bool {
+        self.commits_inline
+    }
+
+    fn persistence_capabilities(&self) -> PersistenceCapabilities {
+        self.capabilities
+    }
+
+    fn store(
+        &self,
+        _wallet_id: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
+        self.stored.lock().expect("stored").push(changeset);
+        Ok(())
+    }
+
+    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+        self.flushes.fetch_add(1, Ordering::SeqCst);
+        let answer = *self.flush_answer.lock().expect("flush answer");
+        match answer {
+            FlushAnswer::Commits => Ok(()),
+            FlushAnswer::Fails(kind) => Err(PersistenceError::backend_with_kind(
+                kind,
+                "injected flush failure",
+            )),
+            FlushAnswer::FindsTheBufferDropped => {
+                self.dropped.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+    }
+
+    fn offers_store_and_commit(&self) -> bool {
+        self.commits_in_one_step
+    }
+
+    fn store_and_commit(
+        &self,
+        _wallet_id: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), StoreAndCommitError> {
+        if let Some(kind) = *self.refuses_before_staging.lock().expect("refusal") {
+            return Err(StoreAndCommitError::NotStaged(
+                PersistenceError::backend_with_kind(kind, "injected refusal before staging"),
+            ));
+        }
+        self.stored.lock().expect("stored").push(changeset);
+        Ok(())
+    }
+
+    fn buffered_writes_dropped(&self, _wallet_id: WalletId) -> Option<u64> {
+        Some(self.dropped.load(Ordering::SeqCst))
+    }
+
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        Ok(ClientStartState::default())
     }
 }
 
@@ -1091,15 +1275,29 @@ pub async fn test_platform_wallet_manager_with<P>(
 where
     P: crate::changeset::PlatformWalletPersistence + 'static,
 {
-    use key_wallet::mnemonic::Mnemonic;
-    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-
-    let sdk = Arc::new(
+    test_platform_wallet_manager_on(
         dash_sdk::SdkBuilder::new_mock()
             .with_network(Network::Testnet)
             .build()
             .expect("mock sdk"),
-    );
+        persister,
+    )
+    .await
+}
+
+/// [`test_platform_wallet_manager_with`] on a caller-built SDK, for tests whose behaviour
+/// depends on the protocol version the SDK builds at.
+pub async fn test_platform_wallet_manager_on<P>(
+    sdk: dash_sdk::Sdk,
+    persister: Arc<P>,
+) -> (Arc<crate::PlatformWalletManager<P>>, WalletId)
+where
+    P: crate::changeset::PlatformWalletPersistence + 'static,
+{
+    use key_wallet::mnemonic::Mnemonic;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+    let sdk = Arc::new(sdk);
     let event_handler: Arc<dyn crate::events::PlatformEventHandler> =
         Arc::new(NoopTestEventHandler);
     let manager = Arc::new(crate::PlatformWalletManager::new(
@@ -1189,7 +1387,7 @@ pub(crate) async fn mnemonic_wallet_manager(
     let xpub = wallet
         .accounts
         .standard_bip44_accounts
-        .get(&0)
+        .get(&ChildIndex::ZERO)
         .expect("default options create BIP44 account 0")
         .account_xpub;
     // `true` registers the address in the external pool, which is what makes it
@@ -1286,7 +1484,47 @@ pub(crate) fn platform_address_wallet_in(
         Arc::new(SpvBroadcaster::new(spv)),
         persister.clone(),
     ));
-    PlatformAddressWallet::new(sdk, wallet_manager, wallet_id, asset_locks, persister)
+    PlatformAddressWallet::new_unbound(sdk, wallet_manager, wallet_id, asset_locks, persister)
+}
+
+/// An unpinned testnet mock SDK still at its starting protocol version (14), as an SDK is
+/// before its first proved read, on a network a verified answer has shown at `network`
+/// (`Sdk::mock_verified_protocol_version`, which leaves the SDK's own version where it is).
+#[cfg(test)]
+pub(crate) fn cold_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
+    let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .build()
+        .expect("mock sdk");
+    sdk.mock_verified_protocol_version(network)
+        .expect("a mock SDK takes a verified version");
+    assert_eq!(
+        sdk.protocol_version_number(),
+        min_protocol_version(Network::Testnet),
+        "the SDK has not learned the network's version"
+    );
+    sdk
+}
+
+/// A testnet mock SDK pinned at the latest protocol version this build knows, on a network a
+/// verified answer has shown at `network`, which may be below the SDK's own version
+/// (`Sdk::mock_verified_protocol_version`; a pinned SDK never moves).
+#[cfg(test)]
+pub(crate) fn pinned_mock_sdk_on_network_at(network: u32) -> dash_sdk::Sdk {
+    let latest = dpp::version::PlatformVersion::latest();
+    let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(latest)
+        .build()
+        .expect("mock sdk");
+    sdk.mock_verified_protocol_version(network)
+        .expect("a mock SDK takes a verified version");
+    assert_eq!(
+        sdk.protocol_version_number(),
+        latest.protocol_version,
+        "the pinned SDK stays at its own version"
+    );
+    sdk
 }
 
 /// A valid Orchard payment address, deterministic in `seed_byte`, for tests
@@ -1421,5 +1659,210 @@ pub(crate) mod tracing_capture {
         fn drop(&mut self) {
             ACTIVE_RECORDER.with(|slot| *slot.borrow_mut() = None);
         }
+    }
+}
+
+/// Blocks processed again for addresses a later transaction derives, the way
+/// dash-spv's filter sync delivers them, for a wallet whose events the test
+/// reads from the manager's persistence channel.
+#[cfg(test)]
+pub(crate) mod block_rescan {
+    use std::collections::{BTreeMap, BTreeSet, HashSet};
+    use std::sync::Arc;
+
+    use dashcore::{Address, Block, Network, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
+    use dashcore::{InstantLock, Witness};
+    use key_wallet::account::AccountType;
+    use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType};
+    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::wallet::ManagedWalletInfo;
+    use key_wallet::Wallet;
+    use key_wallet_manager::{WalletEvent, WalletInterface, WalletManager};
+    use tokio::sync::mpsc::UnboundedReceiver;
+    use tokio::sync::RwLock;
+
+    use crate::wallet::core::WalletGeneration;
+    use crate::wallet::identity::IdentityManager;
+    use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+
+    /// A new testnet wallet with the default accounts.
+    pub(crate) fn new_wallet() -> Wallet {
+        Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default)
+            .expect("a random wallet")
+    }
+
+    /// A testnet wallet manager holding `wallet` with fresh managed state,
+    /// and the receiver of the manager's persistence channel, which the event
+    /// adapter drains in production.
+    pub(crate) fn wallet_manager_with_events(
+        wallet: Wallet,
+    ) -> (
+        Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
+        WalletId,
+        UnboundedReceiver<WalletEvent>,
+    ) {
+        let info = PlatformWalletInfo {
+            observed_input_conflicts: Default::default(),
+            finalized_spends: Default::default(),
+            core_wallet: ManagedWalletInfo::from_wallet(&wallet, 0),
+            generation: Arc::new(WalletGeneration::new()),
+            identity_manager: IdentityManager::new(),
+            tracked_asset_locks: BTreeMap::new(),
+            dpns_name_states: BTreeMap::new(),
+            dashpay_backfill: Default::default(),
+            rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
+        };
+        let mut manager = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+        let wallet_id = manager.insert_wallet(wallet, info).expect("insert wallet");
+        let receiver = manager
+            .take_persistence_receiver()
+            .expect("a new manager's persistence receiver is untaken");
+        (Arc::new(RwLock::new(manager)), wallet_id, receiver)
+    }
+
+    /// The gap limit of the external pool of `wallet`'s funds account
+    /// `account`.
+    pub(crate) fn external_gap_limit(wallet: &Wallet, account: AccountType) -> u32 {
+        external_pool(wallet, account).gap_limit()
+    }
+
+    /// The addresses at indexes `0..count` of the external pool of `wallet`'s
+    /// funds account `account`, derived from the account's key.
+    pub(crate) fn external_addresses(
+        wallet: &Wallet,
+        account: AccountType,
+        count: u32,
+    ) -> Vec<Address> {
+        let mut pool = external_pool(wallet, account);
+        let have = pool.highest_generated().map_or(0, |highest| highest + 1);
+        pool.generate_addresses(
+            count.saturating_sub(have),
+            &wallet.key_source_for_account(account),
+        )
+        .expect("derive the pool's addresses");
+        (0..count)
+            .map(|index| pool.address_at_index(index).expect("a derived address"))
+            .collect()
+    }
+
+    fn external_pool(wallet: &Wallet, account: AccountType) -> AddressPool {
+        ManagedWalletInfo::from_wallet(wallet, 0)
+            .accounts
+            .funds_account(&account)
+            .expect("the wallet has the account")
+            .managed_account_type()
+            .address_pools()
+            .into_iter()
+            .find(|pool| pool.pool_type() == AddressPoolType::External)
+            .expect("an external pool")
+            .clone()
+    }
+
+    /// A transaction paying `value` to each of `addresses`, spending an
+    /// outpoint no wallet holds (one per `input_vout`).
+    pub(crate) fn transaction_paying(
+        addresses: &[Address],
+        value: u64,
+        input_vout: u32,
+    ) -> Transaction {
+        transaction_spending(
+            OutPoint {
+                txid: Txid::from_byte_array([0xF0; 32]),
+                vout: input_vout,
+            },
+            addresses,
+            value,
+        )
+    }
+
+    /// A transaction spending `input` and paying `value` to each of
+    /// `addresses`.
+    pub(crate) fn transaction_spending(
+        input: OutPoint,
+        addresses: &[Address],
+        value: u64,
+    ) -> Transaction {
+        Transaction {
+            version: 2,
+            lock_time: 0,
+            input: vec![TxIn {
+                previous_output: input,
+                script_sig: ScriptBuf::new(),
+                sequence: u32::MAX,
+                witness: Witness::new(),
+            }],
+            output: addresses
+                .iter()
+                .map(|address| TxOut {
+                    value,
+                    script_pubkey: address.script_pubkey(),
+                })
+                .collect(),
+            special_transaction_payload: None,
+        }
+    }
+
+    /// Processes `block` for `wallet_id` once, without the re-scans its
+    /// derivations ask for.
+    pub(crate) async fn process_block_once(
+        manager: &RwLock<WalletManager<PlatformWalletInfo>>,
+        wallet_id: WalletId,
+        block: &Block,
+        height: u32,
+    ) -> Vec<ScriptBuf> {
+        manager
+            .write()
+            .await
+            .process_block_for_wallets(
+                block,
+                block.block_hash(),
+                height,
+                &BTreeSet::from([wallet_id]),
+            )
+            .await
+            .new_scripts
+            .remove(&wallet_id)
+            .unwrap_or_default()
+    }
+
+    /// Processes `block` for `wallet_id` the way dash-spv's filter sync does:
+    /// once, then again while a pass derives scripts the block pays (the
+    /// rescan for new scripts fetches a block whose filter matches them).
+    /// Returns how many passes ran.
+    pub(crate) async fn process_block_with_rescans(
+        manager: &RwLock<WalletManager<PlatformWalletInfo>>,
+        wallet_id: WalletId,
+        block: &Block,
+        height: u32,
+    ) -> usize {
+        let paid: HashSet<&ScriptBuf> = block
+            .txdata
+            .iter()
+            .flat_map(|transaction| transaction.output.iter().map(|out| &out.script_pubkey))
+            .collect();
+        let mut passes = 0;
+        loop {
+            passes += 1;
+            let derived = process_block_once(manager, wallet_id, block, height).await;
+            if !derived.iter().any(|script| paid.contains(script)) {
+                return passes;
+            }
+        }
+    }
+
+    /// Hands `transaction` to the manager as a mempool sighting with no
+    /// InstantSend lock.
+    pub(crate) async fn see_in_mempool(
+        manager: &RwLock<WalletManager<PlatformWalletInfo>>,
+        transaction: &Transaction,
+    ) {
+        manager
+            .write()
+            .await
+            .process_mempool_transaction(transaction, None::<InstantLock>)
+            .await;
     }
 }

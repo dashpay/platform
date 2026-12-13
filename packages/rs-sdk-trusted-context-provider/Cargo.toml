@@ -108,6 +108,11 @@ reqwest = { version = "0.12", features = ["json"] }
 [target.'cfg(target_os = "android")'.dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
 
+[dev-dependencies]
+# The mock protocol version with the token marketplace (`TEST_PLATFORM_V6`): no protocol
+# version of this release starts the marketplace.
+platform-version = { path = "../rs-platform-version", features = ["mock-versions"] }
+
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 # The `refresh_checkpoints` example reads Platform's Core height from proved

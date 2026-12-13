@@ -613,6 +613,7 @@ fn known_grpc_endpoint(path: &str) -> &'static str {
                 "getGroupActionSigners",
                 "getAddressInfo",
                 "getAddressesInfos",
+                "getAddressesPublicKeys",
                 "getAddressesTrunkState",
                 "getAddressesBranchState",
                 "getRecentAddressBalanceChanges",

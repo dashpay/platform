@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use common::{ensure_wallet_meta, fresh_persister, wid};
 use dpp::prelude::Identifier;
 use key_wallet::account::{AccountType, StandardAccountType};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
@@ -43,7 +44,10 @@ fn one_external_info(seed_byte: u8) -> AddressInfo {
     for managed in info.all_managed_accounts() {
         if !matches!(
             managed.managed_account_type().to_account_type(),
-            AccountType::Standard { index: 0, .. }
+            AccountType::Standard {
+                index: ChildIndex::ZERO,
+                ..
+            }
         ) {
             continue;
         }
@@ -58,7 +62,7 @@ fn one_external_info(seed_byte: u8) -> AddressInfo {
 
 fn std_account() -> AccountType {
     AccountType::Standard {
-        index: 0,
+        index: ChildIndex::ZERO,
         standard_account_type: StandardAccountType::BIP44Account,
     }
 }

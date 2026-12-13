@@ -3,6 +3,7 @@
 //! classify funding accounts through it.
 
 use key_wallet::account::AccountType;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
 /// Map a record's owning account to the asset-lock funding family it
@@ -15,22 +16,31 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 /// top-up, address top-ups) don't encode their destination index in the
 /// account — the credit-output address is just "next unused" there — so
 /// the index is reported as 0.
-pub(crate) fn funding_family(account_type: &AccountType) -> Option<(AssetLockFundingType, u32)> {
+pub(crate) fn funding_family(
+    account_type: &AccountType,
+) -> Option<(AssetLockFundingType, ChildIndex)> {
     match account_type {
-        AccountType::IdentityRegistration => Some((AssetLockFundingType::IdentityRegistration, 0)),
+        AccountType::IdentityRegistration => {
+            Some((AssetLockFundingType::IdentityRegistration, ChildIndex::ZERO))
+        }
         AccountType::IdentityTopUp { registration_index } => {
             Some((AssetLockFundingType::IdentityTopUp, *registration_index))
         }
-        AccountType::IdentityTopUpNotBoundToIdentity => {
-            Some((AssetLockFundingType::IdentityTopUpNotBound, 0))
+        AccountType::IdentityTopUpNotBoundToIdentity => Some((
+            AssetLockFundingType::IdentityTopUpNotBound,
+            ChildIndex::ZERO,
+        )),
+        AccountType::IdentityInvitation => {
+            Some((AssetLockFundingType::IdentityInvitation, ChildIndex::ZERO))
         }
-        AccountType::IdentityInvitation => Some((AssetLockFundingType::IdentityInvitation, 0)),
-        AccountType::AssetLockAddressTopUp => {
-            Some((AssetLockFundingType::AssetLockAddressTopUp, 0))
-        }
-        AccountType::AssetLockShieldedAddressTopUp => {
-            Some((AssetLockFundingType::AssetLockShieldedAddressTopUp, 0))
-        }
+        AccountType::AssetLockAddressTopUp => Some((
+            AssetLockFundingType::AssetLockAddressTopUp,
+            ChildIndex::ZERO,
+        )),
+        AccountType::AssetLockShieldedAddressTopUp => Some((
+            AssetLockFundingType::AssetLockShieldedAddressTopUp,
+            ChildIndex::ZERO,
+        )),
         _ => None,
     }
 }
@@ -39,7 +49,7 @@ pub(crate) fn funding_family(account_type: &AccountType) -> Option<(AssetLockFun
 /// [`funding_family`].
 pub(crate) fn funding_account_type(
     funding_type: AssetLockFundingType,
-    identity_index: u32,
+    identity_index: ChildIndex,
 ) -> AccountType {
     match funding_type {
         AssetLockFundingType::IdentityRegistration => AccountType::IdentityRegistration,
@@ -83,8 +93,8 @@ mod tests {
                 | AssetLockFundingType::AssetLockShieldedAddressTopUp => {}
             }
             let identity_index = match family {
-                AssetLockFundingType::IdentityTopUp => 7,
-                _ => 0,
+                AssetLockFundingType::IdentityTopUp => ChildIndex::new_const(7),
+                _ => ChildIndex::ZERO,
             };
 
             assert_eq!(

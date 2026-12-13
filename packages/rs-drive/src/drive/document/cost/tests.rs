@@ -476,6 +476,76 @@ fn note_document(contract: &DataContract) -> Document {
     document
 }
 
+/// A key type that does not exist at the version priced signs nothing there, so its signature
+/// is not quoted: an ECDSA_P384 key at protocol version 15 is refused, and priced at 16.
+#[test]
+fn should_refuse_a_signing_key_type_that_does_not_exist_at_the_version_priced() {
+    let contract = contract_with(platform_value!({ "note": note_schema() }));
+    let note = contract.document_type_for_name("note").expect("note");
+    let document = note_document(&contract);
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    let latest = PlatformVersion::latest();
+
+    let mut assumptions = CostAssumptions::new(version_15);
+    assumptions.signature_key_type = KeyType::ECDSA_P384;
+    assert!(matches!(
+        document_create_cost(&contract, note, &document, &assumptions, version_15),
+        Err(Error::Drive(DriveError::InvalidInput(message))) if message.contains("ECDSA_P384")
+    ));
+
+    let mut assumptions = CostAssumptions::new(latest);
+    assumptions.signature_key_type = KeyType::ECDSA_P384;
+    document_create_cost(&contract, note, &document, &assumptions, latest)
+        .expect("an ECDSA_P384 signature is priced from protocol version 16");
+
+    // An ML_DSA_44 key exists from the same version, and its signature is priced below an
+    // ML_DSA_65 key's, by the difference of their two entries of the signature fee table.
+    let mut assumptions = CostAssumptions::new(version_15);
+    assumptions.signature_key_type = KeyType::ML_DSA_44;
+    assert!(matches!(
+        document_create_cost(&contract, note, &document, &assumptions, version_15),
+        Err(Error::Drive(DriveError::InvalidInput(message))) if message.contains("ML_DSA_44")
+    ));
+    let signature_part = |key_type: KeyType| {
+        let mut assumptions = CostAssumptions::new(latest);
+        assumptions.signature_key_type = key_type;
+        let cost = document_create_cost(&contract, note, &document, &assumptions, latest)
+            .unwrap_or_else(|error| panic!("a {key_type} signature is priced at 16: {error}"));
+        let parts: Vec<_> = cost
+            .processing
+            .iter()
+            .filter(|part| part.code == "signature")
+            .collect();
+        assert_eq!(parts.len(), 1, "{key_type}");
+        assert!(parts[0].exact, "{key_type}");
+        parts[0].credits
+    };
+    let ml_dsa_44_signature = signature_part(KeyType::ML_DSA_44);
+    let signature_fees = &latest.fee_version.signature;
+    assert_eq!(
+        (
+            ml_dsa_44_signature.new_values,
+            ml_dsa_44_signature.known_values
+        ),
+        (
+            signature_fees.verify_signature_ml_dsa_44,
+            signature_fees.verify_signature_ml_dsa_44
+        )
+    );
+    assert_ne!(ml_dsa_44_signature, signature_part(KeyType::ML_DSA_65));
+    assert!(signature_fees.verify_signature_ml_dsa_44 < signature_fees.verify_signature_ml_dsa_65);
+
+    // A key type every version has is priced at 15 as before.
+    document_create_cost(
+        &contract,
+        note,
+        &document,
+        &CostAssumptions::new(version_15),
+        version_15,
+    )
+    .expect("an ECDSA_SECP256K1 signature is priced at 15");
+}
+
 #[test]
 fn should_price_fresh_creates_with_the_lifecycle_insert_generation() {
     let version = PlatformVersion::latest();

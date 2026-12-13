@@ -490,11 +490,10 @@ async fn should_refuse_restore_while_an_element_of_the_restored_array_is_banned(
 async fn should_preserve_the_rule_free_restore_fee_and_document() {
     // From protocol version 15 the restore reads its contract stored compiled (format version
     // 2), about 1.8 times its bytes; the decision proposals contract registered at genesis from
-    // 15 and the token market contract registered at genesis from 16 add siblings to the
-    // contracts tree the restore's path crosses. From protocol version 16 the contract is
+    // 15 adds a sibling to the contracts tree the restore's path crosses. From protocol version 16 the contract is
     // stored as its typed definitions alone (format version 3), with no schema and no compiled
     // document type: far fewer bytes to read.
-    run_rule_free_restore_at(PlatformVersion::latest(), 1_411_120).await;
+    run_rule_free_restore_at(PlatformVersion::latest(), 1_361_120).await;
 }
 
 /// PROTOCOL_VERSION_15: the genesis contracts tree without the token market contract. Pinned

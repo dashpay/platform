@@ -63,9 +63,24 @@ pub fn json_document_to_cbor(
     serializable_value_to_cbor(&json, protocol_version)
 }
 
-/// Reads a JSON file and converts it a contract.
+/// Reads a JSON file and converts it a contract: the contract a client of `platform_version`
+/// writes, each integer property naming the type it is stored as from protocol version 16
+/// ([`written_for_protocol_version`]).
 #[cfg(feature = "json-conversion")]
 pub fn json_document_to_contract(
+    path: impl AsRef<Path>,
+    full_validation: bool,
+    platform_version: &PlatformVersion,
+) -> Result<DataContract, ProtocolError> {
+    let contract = json_document_to_contract_as_written(path, full_validation, platform_version)?;
+
+    // From protocol version 16 a contract names the type each integer property is stored as
+    written_for_protocol_version(contract, platform_version)
+}
+
+/// The contract a JSON file holds, its schemas as the file writes them.
+#[cfg(feature = "json-conversion")]
+fn json_document_to_contract_as_written(
     path: impl AsRef<Path>,
     full_validation: bool,
     platform_version: &PlatformVersion,
@@ -99,18 +114,51 @@ pub fn json_document_to_created_contract(
     full_validation: bool,
     platform_version: &PlatformVersion,
 ) -> Result<CreatedDataContract, ProtocolError> {
-    let mut data_contract = json_document_to_contract(path, full_validation, platform_version)?;
+    let mut data_contract =
+        json_document_to_contract_as_written(path, full_validation, platform_version)?;
 
     // JSON fixtures typically lack a config field, so they deserialize with V0 config default.
     // Set config to the platform version default to match what the factory would produce,
     // ensuring the contract passes config min_version validation during state transition processing.
     data_contract.set_config(DataContractConfig::default_for_version(platform_version)?);
 
+    // The fixtures serve every protocol version, and say `"type": "integer"` as the ones
+    // below 16 read it. A contract a client registers from protocol version 16 names the type
+    // each integer property is stored as: the type the fixture's bounds give under the config
+    // the transition carries, which a node read off them before
+    let data_contract = written_for_protocol_version(data_contract, platform_version)?;
+
     Ok(CreatedDataContractV0 {
         data_contract,
         identity_nonce,
     }
     .into())
+}
+
+/// `contract`, built from a fixture's schemas, as a client of `platform_version` writes it to
+/// register or update it. A fixture's schemas say `"type": "integer"` and leave the type to
+/// their bounds, as every protocol version below 16 reads them; from protocol version 16 a
+/// contract names the type each integer property is stored as, and one that does not is
+/// refused where its transition is built. The names are the types the contract stores its
+/// integer properties as under its config ([`DataContract::naming_integer_types`]), so the
+/// document types a node builds from the transition are the ones it built before. Below
+/// protocol version 16, where a name is no type, the contract is returned as it is.
+#[cfg(feature = "json-conversion")]
+pub fn written_for_protocol_version(
+    contract: DataContract,
+    platform_version: &PlatformVersion,
+) -> Result<DataContract, ProtocolError> {
+    if platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .integer_type_names
+        .is_none()
+    {
+        return Ok(contract);
+    }
+    contract.naming_integer_types(platform_version)
 }
 
 /// Reads a JSON file and converts it a document.
@@ -134,7 +182,8 @@ pub fn json_document_to_contract_with_ids(
         contract.set_owner_id(owner_id);
     }
 
-    Ok(contract)
+    // From protocol version 16 a contract names the type each integer property is stored as
+    written_for_protocol_version(contract, platform_version)
 }
 
 /// Reads a JSON file and converts it a document.

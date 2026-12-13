@@ -1604,26 +1604,6 @@ impl Value {
 
         while let Some((value, reported_value)) = pending.pop() {
             let actual_size = match value {
-                Value::U128(_) | Value::I128(_) => (size < 16).then_some(16),
-                Value::U64(_) | Value::I64(_) | Value::Float(_) => (size < 8).then_some(8),
-                Value::U32(_) | Value::I32(_) => (size < 4).then_some(4),
-                Value::U16(_) | Value::I16(_) => (size < 2).then_some(2),
-                Value::U8(_) | Value::I8(_) | Value::EnumU8(_) | Value::Bool(_) | Value::Null => {
-                    (size < 1).then_some(1)
-                }
-                Value::Bytes(bytes) => (bytes.len() > size as usize).then_some(bytes.len() as u32),
-                Value::Bytes20(_) => (size < 20).then_some(20),
-                Value::Bytes32(_) | Value::Identifier(_) => (size < 32).then_some(32),
-                Value::Bytes36(_) => (size < 36).then_some(36),
-                Value::EnumString(strings) => strings
-                    .iter()
-                    .map(|string| string.len())
-                    .max()
-                    .filter(|actual_size| *actual_size > size as usize)
-                    .map(|actual_size| actual_size as u32),
-                Value::Text(string) => {
-                    (string.len() > size as usize).then_some(string.len() as u32)
-                }
                 Value::Array(values) => {
                     for value in values.iter().rev() {
                         pending.push((value, reported_value.or(Some(value))));
@@ -1636,6 +1616,7 @@ impl Value {
                     }
                     continue;
                 }
+                scalar => scalar.scalar_data_larger_than(size),
             };
 
             if let Some(actual_size) = actual_size {
@@ -1644,6 +1625,34 @@ impl Value {
         }
 
         None
+    }
+
+    /// The size [`Self::has_data_larger_than`] measures this value at, when it holds no other
+    /// value and is larger than `size`; `None` for a value within `size`, and for a list or a
+    /// map, which hold others. One definition of the size of a value, without the work list a
+    /// walk of a container needs.
+    pub fn scalar_data_larger_than(&self, size: u32) -> Option<u32> {
+        match self {
+            Value::U128(_) | Value::I128(_) => (size < 16).then_some(16),
+            Value::U64(_) | Value::I64(_) | Value::Float(_) => (size < 8).then_some(8),
+            Value::U32(_) | Value::I32(_) => (size < 4).then_some(4),
+            Value::U16(_) | Value::I16(_) => (size < 2).then_some(2),
+            Value::U8(_) | Value::I8(_) | Value::EnumU8(_) | Value::Bool(_) | Value::Null => {
+                (size < 1).then_some(1)
+            }
+            Value::Bytes(bytes) => (bytes.len() > size as usize).then_some(bytes.len() as u32),
+            Value::Bytes20(_) => (size < 20).then_some(20),
+            Value::Bytes32(_) | Value::Identifier(_) => (size < 32).then_some(32),
+            Value::Bytes36(_) => (size < 36).then_some(36),
+            Value::EnumString(strings) => strings
+                .iter()
+                .map(|string| string.len())
+                .max()
+                .filter(|actual_size| *actual_size > size as usize)
+                .map(|actual_size| actual_size as u32),
+            Value::Text(string) => (string.len() > size as usize).then_some(string.len() as u32),
+            Value::Array(_) | Value::Map(_) => None,
+        }
     }
 }
 

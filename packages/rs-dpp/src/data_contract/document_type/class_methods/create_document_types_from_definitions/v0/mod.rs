@@ -3,7 +3,10 @@
 //! schemas with, taken by definitions.
 
 use crate::consensus::basic::data_contract::DocumentTypesAreMissingError;
+#[cfg(feature = "validation")]
+use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::try_from_definition::refusal_of_the_contract;
 #[cfg(feature = "validation")]
@@ -17,6 +20,9 @@ use crate::data_contract::document_type::class_methods::try_from_schema::validat
 use crate::data_contract::document_type::class_methods::try_from_schema::{
     schema_not_read, ContractDefinitions,
 };
+use crate::data_contract::document_type::class_methods::validate_permissions::validate_declared_roles;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::definition::first_expanded_definitions_size_error;
 use crate::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
 use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
@@ -56,6 +62,21 @@ impl DocumentType {
             return Err(consensus_or_protocol_data_contract_error(
                 DocumentTypesAreMissingError::new(data_contract_id).into(),
             ));
+        }
+
+        // Before anything of the definitions is built: what the document types are built from,
+        // every reference to a definition and every role a type names written out, is held to
+        // its cap
+        #[cfg(feature = "validation")]
+        if full_validation {
+            if let Some(error) = first_expanded_definitions_size_error(
+                document_definitions,
+                definitions,
+                data_contact_config.roles(),
+                platform_version,
+            )? {
+                return Err(ProtocolError::ConsensusError(Box::new(error)));
+            }
         }
 
         // A build without the rules of registration applies none of them: it refuses to
@@ -104,6 +125,14 @@ impl DocumentType {
             }
         }
 
+        // The contract's shared roles: their number and the shape of each expression judged
+        // before any is compiled, then each compiled once for the build, by the first document
+        // type naming it
+        if full_validation {
+            validate_declared_roles(data_contact_config, platform_version)?;
+        }
+        let mut roles = RoleCompilations::default();
+
         for (name, definition) in document_definitions {
             let document_type = match platform_version
                 .dpp
@@ -111,7 +140,7 @@ impl DocumentType {
                 .document_type_versions
                 .structure_version
             {
-                0 => DocumentType::try_from_definition(
+                0 => DocumentType::try_from_definition_in_contract(
                     data_contract_id,
                     data_contract_system_version,
                     contract_config_version,
@@ -120,6 +149,7 @@ impl DocumentType {
                     definitions,
                     token_configurations,
                     data_contact_config,
+                    &mut roles,
                     full_validation,
                     contested_patterns,
                     validation_operations,
@@ -150,12 +180,14 @@ impl DocumentType {
         // a contract of tokens alone had them refused before the loop. A build without those
         // rules refuses them here, once for the contract and not once per document type, which
         // would cost the number of document types times the size of the definitions each time
-        // a node reads the contract from its state. Nothing reads what they write
+        // a node reads the contract from its state. Nothing reads what they would write, and
+        // nothing is written
         if !full_validation {
-            definitions
-                .map(|definitions| definitions.to_schema_defs(platform_version))
-                .transpose()
-                .map_err(refusal_of_the_contract)?;
+            if let Some(definitions) = definitions {
+                definitions
+                    .ensure_write_as_schema_defs(platform_version)
+                    .map_err(refusal_of_the_contract)?;
+            }
         }
 
         // The checks across document types read each type's definition and the contract's
@@ -166,6 +198,8 @@ impl DocumentType {
             data_contract_id,
             data_contract_system_version,
             contract_config_version,
+            data_contact_config,
+            roles,
             not_read_defs.as_ref(),
             Some(ContractDefinitions {
                 document_definitions,
@@ -196,9 +230,9 @@ fn check_definitions_without_document_types(
 ) -> Result<(), ProtocolError> {
     let SchemaDefinitions::V0(entries) = definitions;
     let size = encoded_size(definitions)?;
-    // Definitions that do not write back are refused as a document type's are; what they write
-    // is not walked
-    if let Err(error) = definitions.to_schema_defs(platform_version) {
+    // Definitions that do not write back are refused as a document type's are; nothing is
+    // written
+    if let Err(error) = definitions.ensure_write_as_schema_defs(platform_version) {
         validation_operations
             .push(ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size));
         return Err(refusal_of_the_contract(error));

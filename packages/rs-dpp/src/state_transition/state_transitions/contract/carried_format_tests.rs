@@ -2,13 +2,14 @@
 //! version 1 (the JSON schemas) through protocol version 15, format version 3 (the typed
 //! definitions) from 16, each refused outside its range.
 
-use crate::data_contract::accessors::v0::DataContractV0Setters;
+use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use crate::data_contract::accessors::v1::DataContractV1Setters;
 use crate::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
 use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::config::v0::DataContractConfigV0;
-use crate::data_contract::config::v1::DataContractConfigV1;
+use crate::data_contract::config::v1::{DataContractConfigGettersV1, DataContractConfigV1};
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::errors::DataContractPartNotWhole;
 use crate::data_contract::group::v0::GroupV0;
 use crate::data_contract::group::Group;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
@@ -588,4 +589,84 @@ fn should_convert_a_contract_that_loses_nothing_as_before() {
             "{protocol_version}"
         );
     }
+}
+
+/// A contract built at protocol version 1 holds a generation 0 config, which a network
+/// registers through protocol version 9 and not from 10 (nodes refuse it from 12). The
+/// conversion for a transition refuses it there before anything is signed, saying which
+/// generation the network registers and the way out, and the transition constructors refuse
+/// it through it. The config is not raised on the way out: the client rebuilds the contract
+/// for the network, and what it then holds is what it registers.
+#[test]
+fn should_refuse_a_config_generation_the_network_does_not_register() {
+    let draft = contract(version(1));
+    assert_eq!(draft.config().version(), 0);
+
+    for protocol_version in [1, 8, 9] {
+        DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &draft,
+            version(protocol_version),
+        )
+        .unwrap_or_else(|error| panic!("a generation 0 config at {protocol_version}: {error}"));
+    }
+
+    for protocol_version in [10, 12, 15, 16] {
+        let platform_version = version(protocol_version);
+        let refusal = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &draft,
+            platform_version,
+        )
+        .expect_err("expected a generation 0 config refused");
+        let ProtocolError::DataContractNotWholeError(not_whole) = &refusal else {
+            panic!("at {protocol_version}: {refusal}");
+        };
+        assert!(not_whole.is_for_registration());
+        assert_eq!(not_whole.protocol_version(), protocol_version);
+        assert_eq!(
+            not_whole.part(),
+            &DataContractPartNotWhole::ConfigGeneration {
+                held: 0,
+                minimum: 1
+            }
+        );
+        assert!(
+            DataContractCreateTransition::try_from_platform_versioned(
+                draft.clone(),
+                platform_version
+            )
+            .is_err(),
+            "a create at {protocol_version}"
+        );
+        let update: Result<DataContractUpdateTransition, _> =
+            (draft.clone(), 3).try_into_platform_versioned(platform_version);
+        assert!(update.is_err(), "an update at {protocol_version}");
+    }
+
+    assert_eq!(
+        DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            &draft,
+            version(16)
+        )
+        .expect_err("expected a generation 0 config refused")
+        .to_string(),
+        "the data contract cannot be registered as it is held on a network at protocol version \
+         16: a node there does not register a config of generation 0: the lowest generation it \
+         registers is 1. Rebuild the contract at protocol version 16 first (`rebuild_at`, \
+         `rebuildAt` in JavaScript), then build the transition from the rebuilt contract"
+    );
+
+    // Rebuilt for the network, the contract converts, and carries what it now holds: the
+    // lowest generation the network registers, every value kept, integer properties unsized
+    let latest = PlatformVersion::latest();
+    let mut rebuilt = draft.clone();
+    rebuilt
+        .rebuild_at(latest)
+        .expect("expected the draft to rebuild");
+    let carried =
+        DataContractInSerializationFormat::try_from_data_contract_for_transition(&rebuilt, latest)
+            .expect("expected the rebuilt contract to convert");
+    assert_eq!(carried.config(), rebuilt.config());
+    assert_eq!(carried.config().version(), 1);
+    assert!(!carried.config().sized_integer_types());
+    assert_eq!(draft.config().version(), 0, "the draft is as it was");
 }

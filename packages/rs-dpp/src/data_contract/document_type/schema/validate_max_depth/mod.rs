@@ -4,13 +4,14 @@ use platform_value::Value;
 use platform_version::version::PlatformVersion;
 
 mod definitions;
+mod shared_definitions;
 mod v0;
 mod v1;
 mod v2;
 
-pub(crate) use definitions::validate_definition_max_depth;
 #[cfg(test)]
-pub(crate) use definitions::written_difference;
+pub(crate) use definitions::{definition_walks, written_difference};
+pub(crate) use definitions::{first_definition_max_depth_error, validate_definition_max_depth};
 
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub struct MaxDepthValidationResult {

@@ -2,7 +2,7 @@
 //! the definition writes back to, by the schema check. The two must give the same verdict.
 
 use super::super::native_schema;
-use super::check_document_type_definition;
+use super::{check_document_type_definition, check_document_type_definition_admitting_permissions};
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
@@ -26,6 +26,7 @@ pub(super) fn checked_both_ways(
     defs: Option<JsonValue>,
 ) -> Result<(), ProtocolError> {
     let platform_version = PlatformVersion::latest();
+    let (schema, defs) = naming_integer_types(schema, defs);
     let definition =
         DocumentTypeDefinition::try_from_schema(&Value::from(schema), platform_version)
             .expect("expected the schema to read as a definition");
@@ -37,6 +38,47 @@ pub(super) fn checked_both_ways(
             .expect("expected the definitions to read as definitions")
     });
     checked_definition_both_ways(&definition, definitions.as_ref())
+}
+
+/// `schema` and the contract's `defs` with each `"type": "integer"` of a value that is stored
+/// naming the type its bounds give in a contract that sizes its integers
+/// (`DocumentType::schema_naming_integer_types`): the fixtures the schema check shares with
+/// protocol version 15 say `integer`, where a definition names the type. What cannot be named
+/// is returned as it is.
+pub(super) fn naming_integer_types(
+    schema: JsonValue,
+    defs: Option<JsonValue>,
+) -> (JsonValue, Option<JsonValue>) {
+    let platform_version = PlatformVersion::latest();
+    let json = |value: Value| value.try_into_validating_json().ok();
+    let defs_map: Option<BTreeMap<String, Value>> = defs
+        .clone()
+        .and_then(|defs| Value::from(defs).into_btree_string_map().ok());
+    let named_schema = DocumentType::schema_naming_integer_types(
+        &Value::from(schema.clone()),
+        defs_map.as_ref(),
+        true,
+        platform_version,
+    )
+    .ok()
+    .flatten()
+    .and_then(json)
+    .unwrap_or(schema);
+    let named_defs = defs_map
+        .as_ref()
+        .and_then(|defs| {
+            DocumentType::schema_defs_naming_integer_types(defs, true, platform_version)
+                .ok()
+                .flatten()
+        })
+        .and_then(|defs| {
+            defs.into_iter()
+                .map(|(name, schema)| Some((name, json(schema)?)))
+                .collect::<Option<serde_json::Map<String, JsonValue>>>()
+        })
+        .map(JsonValue::Object)
+        .or(defs);
+    (named_schema, named_defs)
 }
 
 /// [`checked_both_ways`] of a definition in hand, for a value no schema reads to.
@@ -340,7 +382,7 @@ fn should_hold_the_root_lists_and_names_to_the_schema_check() {
 
 #[test]
 fn should_hold_the_root_properties_to_the_schema_check() {
-    let property = |position: usize| json!({ "type": "integer", "position": position });
+    let property = |position: usize| json!({ "type": "i64", "position": position });
     judged(vec![
         (
             "100 properties",
@@ -359,12 +401,12 @@ fn should_hold_the_root_properties_to_the_schema_check() {
         ),
         (
             "a property name that is not a word",
-            with_property("a-b", json!({ "type": "integer", "position": 1 })),
+            with_property("a-b", json!({ "type": "i64", "position": 1 })),
             false,
         ),
         (
             "a property name of 65 letters",
-            with_property(&letters(65), json!({ "type": "integer", "position": 1 })),
+            with_property(&letters(65), json!({ "type": "i64", "position": 1 })),
             false,
         ),
         (
@@ -654,13 +696,156 @@ fn should_hold_the_keywords_of_a_property_to_their_values() {
         ),
         (
             "maxBytes on an integer",
-            with_property(
-                "n",
-                json!({ "type": "integer", "maxBytes": 5, "position": 1 }),
-            ),
+            with_property("n", json!({ "type": "i64", "maxBytes": 5, "position": 1 })),
             false,
         ),
     ]);
+}
+
+/// A property, and the element of a typed array, names the integer type it is stored as,
+/// and its `minimum`, `maximum`, `enum` and `const` are whole numbers inside that type.
+#[test]
+fn should_hold_an_integer_property_to_the_type_it_names() {
+    let integer =
+        |entries: JsonValue| with_property("n", merged(json!({ "position": 1 }), entries));
+    let list = |items: JsonValue, entries: JsonValue| {
+        with_property(
+            "list",
+            merged(
+                json!({ "type": "array", "items": items, "maxItems": 3, "position": 1 }),
+                entries,
+            ),
+        )
+    };
+    judged(vec![
+        (
+            "a u8 with the bounds of its type",
+            integer(json!({ "type": "u8", "minimum": 0, "maximum": 255 })),
+            true,
+        ),
+        (
+            "a u8 with a maximum past its type",
+            integer(json!({ "type": "u8", "maximum": 256 })),
+            false,
+        ),
+        (
+            "an i8 with a minimum below its type",
+            integer(json!({ "type": "i8", "minimum": -129 })),
+            false,
+        ),
+        (
+            "a u64 with the maximum of its type",
+            integer(json!({ "type": "u64", "maximum": u64::MAX })),
+            true,
+        ),
+        (
+            "an i64 with the minimum of its type",
+            integer(json!({ "type": "i64", "minimum": i64::MIN })),
+            true,
+        ),
+        (
+            "a u8 with a bound written with a fraction of zero",
+            integer(json!({ "type": "u8", "maximum": 10.0 })),
+            true,
+        ),
+        (
+            "a u8 with a bound that is no whole number",
+            integer(json!({ "type": "u8", "maximum": 1.5 })),
+            false,
+        ),
+        (
+            "a u8 with an enum inside its type",
+            integer(json!({ "type": "u8", "enum": [1, 2, 255] })),
+            true,
+        ),
+        (
+            "a u8 with an enum member past its type",
+            integer(json!({ "type": "u8", "enum": [1, 256] })),
+            false,
+        ),
+        (
+            "a u8 with an enum member that is no number",
+            integer(json!({ "type": "u8", "enum": [1, "a"] })),
+            false,
+        ),
+        (
+            "an i16 with a const inside its type",
+            integer(json!({ "type": "i16", "const": -5 })),
+            true,
+        ),
+        (
+            "a u8 with a const below its type",
+            integer(json!({ "type": "u8", "const": -1 })),
+            false,
+        ),
+        (
+            "elements of a u16 inside its type",
+            list(json!({ "type": "u16", "maximum": 65535 }), json!({})),
+            true,
+        ),
+        (
+            "elements of a u16 with a maximum past its type",
+            list(json!({ "type": "u16", "maximum": 65536 }), json!({})),
+            false,
+        ),
+        (
+            "elements of an i8 with an enum member below its type",
+            list(json!({ "type": "i8", "enum": [-129] }), json!({})),
+            false,
+        ),
+        // A `contains` stores nothing: `integer` there is any whole number, and holds bounds
+        // no type does
+        (
+            "a contains of any integer",
+            list(
+                json!({ "type": "i8" }),
+                json!({ "contains": { "type": "integer", "minimum": -1e30 } }),
+            ),
+            true,
+        ),
+    ]);
+}
+
+/// A definition whose stored value says `integer` is refused: it names no type to store the
+/// value as. The schema it writes back to is one the schema check admits, since that check
+/// also reads the contracts a node keeps as JSON schemas, written before a property named
+/// its type: the one rule of a definition, with the form of a `$ref`, that the schema check
+/// does not make of the schema.
+#[test]
+fn should_refuse_a_definition_that_names_no_integer_type() {
+    for (what, property) in [
+        (
+            "a property",
+            json!({ "type": "integer", "minimum": 0, "maximum": 9, "position": 1 }),
+        ),
+        (
+            "a member of an object",
+            json!({
+                "type": "object",
+                "properties": { "a": { "type": "integer", "position": 0 } },
+                "additionalProperties": false,
+                "position": 1,
+            }),
+        ),
+        (
+            "the elements of a typed array",
+            json!({ "type": "array", "items": { "type": "integer" }, "maxItems": 3, "position": 1 }),
+        ),
+    ] {
+        // Read as the grammar reads it: the reader of a schema refuses it before this check
+        let definition: DocumentTypeDefinition =
+            serde_json::from_value(with_property("n", property)).expect("expected the grammar");
+        let (as_schema, as_definition) =
+            verdicts(&definition, None).expect("expected the definition to write a schema");
+        assert!(as_schema.is_ok(), "{what}: {as_schema:?}");
+        let refusal = as_definition.expect_err(what);
+        assert!(
+            refusal
+                .to_string()
+                .contains("names no type a value is stored as"),
+            "{what}: {refusal}"
+        );
+    }
 }
 
 #[test]
@@ -736,12 +921,12 @@ fn should_hold_generated_and_encrypted_properties_to_what_they_need() {
         ),
         (
             "a generated integer of a string function",
-            generated("integer", lowercase, json!(["label"])),
+            generated("i64", lowercase, json!(["label"])),
             false,
         ),
         (
             "token decimals as an integer",
-            generated("integer", "sys.tokens.decimals", json!(["label"])),
+            generated("i64", "sys.tokens.decimals", json!(["label"])),
             true,
         ),
         (
@@ -841,7 +1026,7 @@ fn should_hold_generated_and_encrypted_properties_to_what_they_need() {
                 json!({
                     "type": "array",
                     "maxItems": 64,
-                    "items": { "type": "integer" },
+                    "items": { "type": "i64" },
                     "position": 1,
                     "encryptedFor": {
                         "recipient": "$ownerId", "recipientKey": "k", "senderKey": "s",
@@ -923,12 +1108,12 @@ fn should_hold_identifiers_and_arrays_to_their_shape() {
         ),
         (
             "a typed array",
-            array(json!({ "maxItems": 4, "items": { "type": "integer" } })),
+            array(json!({ "maxItems": 4, "items": { "type": "i64" } })),
             true,
         ),
         (
             "a typed array without maxItems",
-            array(json!({ "items": { "type": "integer" } })),
+            array(json!({ "items": { "type": "i64" } })),
             false,
         ),
         (
@@ -939,7 +1124,7 @@ fn should_hold_identifiers_and_arrays_to_their_shape() {
         (
             "a typed array of a media type",
             array(
-                json!({ "maxItems": 4, "contentMediaType": "text/plain", "items": { "type": "integer" } }),
+                json!({ "maxItems": 4, "contentMediaType": "text/plain", "items": { "type": "i64" } }),
             ),
             false,
         ),
@@ -947,7 +1132,7 @@ fn should_hold_identifiers_and_arrays_to_their_shape() {
             "an array whose contains has keywords the schema check passes over",
             array(json!({
                 "maxItems": 4,
-                "items": { "type": "integer" },
+                "items": { "type": "i64" },
                 "contains": { "additionalProperties": true, "minimum": 2 },
             })),
             true,
@@ -1030,7 +1215,7 @@ fn should_hold_identifiers_and_arrays_to_their_shape() {
             "an integer found by a lookup",
             with_property(
                 "id",
-                json!({ "type": "integer", "position": 1,
+                json!({ "type": "i64", "position": 1,
                     "refersTo": { "type": "permanentDocument", "documentType": "a", "findBy": { "a": "." } } }),
             ),
             false,
@@ -1184,12 +1369,12 @@ fn should_hold_the_element_of_a_typed_array_to_its_keywords() {
         ),
         (
             "integers of an enum",
-            elements(json!({ "type": "integer", "enum": [1, 2.0, -3] })),
+            elements(json!({ "type": "i8", "enum": [1, 2.0, -3] })),
             true,
         ),
         (
             "integers of an enum with a fraction",
-            elements(json!({ "type": "integer", "enum": [1.5] })),
+            elements(json!({ "type": "i64", "enum": [1.5] })),
             false,
         ),
         (
@@ -1224,12 +1409,12 @@ fn should_hold_the_element_of_a_typed_array_to_its_keywords() {
         ),
         (
             "integers with whole bounds",
-            elements(json!({ "type": "integer", "minimum": 1.0, "maximum": 5 })),
+            elements(json!({ "type": "u8", "minimum": 1.0, "maximum": 5 })),
             true,
         ),
         (
             "integers with a bound of a fraction",
-            elements(json!({ "type": "integer", "minimum": 1.5 })),
+            elements(json!({ "type": "i64", "minimum": 1.5 })),
             false,
         ),
         (
@@ -1249,7 +1434,7 @@ fn should_hold_the_element_of_a_typed_array_to_its_keywords() {
         ),
         (
             "integers of maxBytes",
-            elements(json!({ "type": "integer", "maxBytes": 3 })),
+            elements(json!({ "type": "i64", "maxBytes": 3 })),
             false,
         ),
         (
@@ -1269,7 +1454,7 @@ fn should_hold_the_element_of_a_typed_array_to_its_keywords() {
         ),
         (
             "integers of multipleOf 0",
-            elements(json!({ "type": "integer", "multipleOf": 0 })),
+            elements(json!({ "type": "i64", "multipleOf": 0 })),
             false,
         ),
         (
@@ -1945,7 +2130,7 @@ fn should_hold_a_key_reference_to_one_way_of_naming_the_identity() {
     let key = |reference: JsonValue| {
         with_property(
             "key",
-            json!({ "type": "integer", "minimum": 0, "maximum": u32::MAX, "position": 1, "refersTo": reference }),
+            json!({ "type": "u32", "minimum": 0, "maximum": u32::MAX, "position": 1, "refersTo": reference }),
         )
     };
     judged(vec![
@@ -1978,25 +2163,26 @@ fn should_hold_a_key_reference_to_one_way_of_naming_the_identity() {
             "a key whose bounds are whole floats",
             with_property(
                 "key",
-                json!({ "type": "integer", "minimum": 0.0, "maximum": 4294967295.0, "position": 1,
+                json!({ "type": "u32", "minimum": 0.0, "maximum": 4294967295.0, "position": 1,
                     "refersTo": { "type": "identityPublicKey", "identityProperty": "$ownerId" } }),
             ),
             true,
         ),
         (
+            // A bound of a property that names its integer type is a whole number of the type
             "a key whose minimum is within epsilon of zero",
             with_property(
                 "key",
-                json!({ "type": "integer", "minimum": 1e-300, "maximum": u32::MAX, "position": 1,
+                json!({ "type": "u32", "minimum": 1e-300, "maximum": u32::MAX, "position": 1,
                     "refersTo": { "type": "identityPublicKey", "identityProperty": "$ownerId" } }),
             ),
-            true,
+            false,
         ),
         (
             "a key of a higher minimum",
             with_property(
                 "key",
-                json!({ "type": "integer", "minimum": 1, "maximum": u32::MAX, "position": 1,
+                json!({ "type": "u32", "minimum": 1, "maximum": u32::MAX, "position": 1,
                     "refersTo": { "type": "identityPublicKey", "identityProperty": "$ownerId" } }),
             ),
             false,
@@ -2014,7 +2200,7 @@ fn should_hold_a_key_reference_to_one_way_of_naming_the_identity() {
             "an identity named by an identityProperty",
             with_property(
                 "key",
-                json!({ "type": "integer", "minimum": 0, "maximum": u32::MAX, "position": 1,
+                json!({ "type": "u32", "minimum": 0, "maximum": u32::MAX, "position": 1,
                     "refersTo": { "type": "identity", "identityProperty": "$ownerId" } }),
             ),
             false,
@@ -2023,7 +2209,7 @@ fn should_hold_a_key_reference_to_one_way_of_naming_the_identity() {
             "a key of a narrower range",
             with_property(
                 "key",
-                json!({ "type": "integer", "minimum": 0, "maximum": u32::MAX - 1, "position": 1,
+                json!({ "type": "u32", "minimum": 0, "maximum": u32::MAX - 1, "position": 1,
                     "refersTo": { "type": "identityPublicKey", "identityProperty": "$ownerId" } }),
             ),
             false,
@@ -3223,6 +3409,7 @@ fn should_judge_every_fixture_of_the_schema_check_as_it_does() {
     let (mut checked, mut refused, mut passed_over) = (0, 0, 0);
     let mut differences = vec![];
     for (what, schema) in schemas {
+        let (schema, _) = naming_integer_types(schema, None);
         let Some(definition) =
             DocumentTypeDefinition::try_from_schema(&Value::from(schema), platform_version).ok()
         else {
@@ -3348,12 +3535,260 @@ fn should_refuse_a_ref_that_does_not_name_a_definition_of_the_contract() {
     }
 }
 
+/// The reference of `property` that reads the writer named `writer` where `place` says: `find`
+/// as the `findBy` source, `hash` as a parameter of a hashed lookup, `equal` as the value of a
+/// `where` equality, `not equal` and `contains` as their bound, `ordered` as the bound of a
+/// `greaterThan`, and `keyed` as the key of a `where` entry.
+fn reading_the_writer(place: &str, writer: &str) -> JsonValue {
+    let lookup = |find_by: JsonValue, conditions: Option<JsonValue>| {
+        let mut reference =
+            json!({ "type": "permanentDocument", "documentType": "a", "findBy": find_by });
+        if let Some(conditions) = conditions {
+            reference["where"] = conditions;
+        }
+        with_reference(reference)
+    };
+    let by_value = || json!({ "a": "." });
+    match place {
+        "find" => lookup(json!({ "a": writer }), None),
+        "hash" => lookup(
+            json!({ "a": { "function": "sys.hash.sha256d", "params": [".", writer] } }),
+            None,
+        ),
+        "equal" => lookup(by_value(), Some(json!({ "b": writer }))),
+        "not equal" => lookup(by_value(), Some(json!({ "b": { "notEqual": writer } }))),
+        "contains" => lookup(by_value(), Some(json!({ "b": { "contains": writer } }))),
+        "ordered" => lookup(by_value(), Some(json!({ "b": { "greaterThan": writer } }))),
+        "keyed" => lookup(by_value(), Some(json!({ writer: "$ownerId" }))),
+        place => panic!("no reference reads the writer at {place}"),
+    }
+}
+
+/// The document type with the `permissions` `rules`.
+fn with_permissions(rules: JsonValue) -> JsonValue {
+    with_keywords(json!({ "permissions": rules }))
+}
+
+/// A rule of `permissions` granting the owner a replace.
+fn owner_replaces() -> JsonValue {
+    json!({ "roles": "$owner", "actions": ["replace"] })
+}
+
+/// The protocol version 16 reads neither `permissions` nor the writer `$actorId`: generation 1
+/// of the schema check refuses the keyword, and a reference naming the actor is refused
+/// wherever it may name `$ownerId`. A definition is refused as the schema it writes back to.
+#[test]
+fn should_refuse_permissions_and_the_actor_where_the_version_reads_neither() {
+    let mut cases = vec![(
+        "permissions",
+        with_permissions(json!({ "edit": owner_replaces() })),
+        false,
+    )];
+    for place in ["find", "hash", "equal", "not equal", "contains"] {
+        cases.push((place, reading_the_writer(place, "$ownerId"), true));
+        cases.push((place, reading_the_writer(place, "$actorId"), false));
+    }
+    judged(cases);
+}
+
+/// [`checked_both_ways`] at the mock version exercising document permissions, whose schema
+/// check is generation 3 (`check_document_type_schema` 3) and whose references read the actor
+/// (`apply_property_reference` 2): this module's check of that generation checks the
+/// definition, and the schema check of that generation the schema it writes back to.
+fn checked_both_ways_admitting_permissions(schema: JsonValue) -> Verdict {
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    let platform_version = &TEST_PLATFORM_V5;
+    let definition =
+        DocumentTypeDefinition::try_from_schema(&Value::from(schema), platform_version)
+            .expect("expected the schema to read as a definition");
+    let written = definition
+        .to_schema(platform_version)
+        .expect("expected the definition to write a schema");
+    let root = DocumentType::enrich_with_base_schema(written, None, platform_version)
+        .expect("expected the schema to enrich");
+    let as_schema =
+        native_schema::check_document_type_schema_admitting_permissions(&root, platform_version);
+    let DocumentTypeDefinition::V0(definition) = &definition;
+    let as_definition = check_document_type_definition_admitting_permissions(
+        NAME,
+        definition,
+        None,
+        platform_version,
+    );
+    assert_eq!(
+        as_schema.is_ok(),
+        as_definition.is_ok(),
+        "the definition and the schema it writes back to are judged differently\n\
+         as a schema: {as_schema:?}\nas a definition: {as_definition:?}"
+    );
+    as_definition
+}
+
+/// Where the version reads both, a definition may declare `permissions`, each rule named by a
+/// word as the schema check of generation 3 names it, and a reference may name the writer
+/// `$actorId` wherever it may name `$ownerId`, and nowhere else: not as a bound a `where`
+/// orders by, nor as the key of a `where` entry. A definition is refused as the schema it
+/// writes back to.
+#[test]
+fn should_hold_permissions_and_actor_reads_to_the_schema_check_admitting_them() {
+    let mut cases = vec![
+        (
+            "a rule named by a word",
+            with_permissions(json!({ "owner_edits": owner_replaces() })),
+            true,
+        ),
+        (
+            "a rule named by 64 characters",
+            with_permissions(json!({ letters(64): owner_replaces() })),
+            true,
+        ),
+        (
+            "a rule named by 65 characters",
+            with_permissions(json!({ letters(65): owner_replaces() })),
+            false,
+        ),
+        (
+            "a rule named by what is not a word",
+            with_permissions(json!({ "owner-edits": owner_replaces() })),
+            false,
+        ),
+        (
+            "a rule with no name",
+            with_permissions(json!({ "": owner_replaces() })),
+            false,
+        ),
+        (
+            "a rule granting an action twice",
+            with_permissions(json!({
+                "edits": { "roles": "$owner", "actions": ["replace", "replace"] }
+            })),
+            false,
+        ),
+        (
+            "a rule naming a subject twice",
+            with_permissions(json!({
+                "edits": { "roles": ["$owner", "$owner"], "actions": ["replace"] }
+            })),
+            false,
+        ),
+        (
+            "a rule listing a field twice",
+            with_permissions(json!({
+                "edits": {
+                    "roles": "$owner",
+                    "actions": ["replace"],
+                    "fields": ["label", "label"]
+                }
+            })),
+            false,
+        ),
+        (
+            "a rule listing distinct subjects, actions and fields",
+            with_permissions(json!({
+                "edits": {
+                    "roles": ["$owner", "$contractOwner"],
+                    "actions": ["replace", "delete"],
+                    "fields": ["label"]
+                }
+            })),
+            true,
+        ),
+        (
+            "the actor ordering a where",
+            reading_the_writer("ordered", "$actorId"),
+            false,
+        ),
+        (
+            "the actor keying a where",
+            reading_the_writer("keyed", "$actorId"),
+            false,
+        ),
+    ];
+    for place in ["find", "hash", "equal", "not equal", "contains"] {
+        cases.push((place, reading_the_writer(place, "$actorId"), true));
+        cases.push((place, reading_the_writer(place, "$actorIds"), false));
+    }
+    for (what, schema, admitted) in cases {
+        eprintln!("case: {what}");
+        let verdict = checked_both_ways_admitting_permissions(schema);
+        assert_eq!(verdict.is_ok(), admitted, "{what}: {verdict:?}");
+    }
+}
+
+/// Whether a reference of a definition may name the writer `$actorId` is a constant of the
+/// generation of the check, set by its entry point, whatever reference parse the version
+/// selects: the check of `check_document_type_schema` 1 refuses it, that of 3 admits it, at
+/// protocol version 16 and at the mock alike.
+#[test]
+fn should_admit_the_actor_in_a_definition_as_a_constant_of_the_check_generation() {
+    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
+    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
+    for platform_version in [version_16, &TEST_PLATFORM_V5] {
+        let definition = |writer: &str| {
+            let DocumentTypeDefinition::V0(definition) = DocumentTypeDefinition::try_from_schema(
+                &Value::from(reading_the_writer("find", writer)),
+                platform_version,
+            )
+            .expect("expected the schema to read as a definition");
+            definition
+        };
+        let protocol_version = platform_version.protocol_version;
+        for (writer, admitted_by_1) in [("$ownerId", true), ("$actorId", false)] {
+            let definition = definition(writer);
+            assert_eq!(
+                check_document_type_definition(NAME, &definition, None, platform_version).is_ok(),
+                admitted_by_1,
+                "protocol version {protocol_version}: the check of generation 1 and {writer}"
+            );
+            assert!(
+                check_document_type_definition_admitting_permissions(
+                    NAME,
+                    &definition,
+                    None,
+                    platform_version
+                )
+                .is_ok(),
+                "protocol version {protocol_version}: the check of generation 3 admits {writer}"
+            );
+        }
+        // A contract's definitions alone are checked with the rules of the generation its
+        // version selects: the actor only where the version checks with generation 3
+        let shared = SchemaDefinitions::try_from_schema_defs(
+            &BTreeMap::from([(
+                "member".to_string(),
+                Value::from(identifier(json!({
+                    "refersTo": {
+                        "type": "permanentDocument",
+                        "documentType": "a",
+                        "findBy": { "a": "$actorId" }
+                    }
+                }))),
+            )]),
+            platform_version,
+        )
+        .expect("expected the definitions to read");
+        let SchemaDefinitions::V0(shared) = &shared;
+        let selects_3 = platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .check_document_type_schema
+            == 3;
+        assert_eq!(
+            super::check_shared_definitions(shared, platform_version).is_ok(),
+            selects_3,
+            "protocol version {protocol_version}: shared definitions naming the actor"
+        );
+    }
+}
+
 /// Every rule the check applies is the only one refusing some case above: with the rule left
 /// out, a test fails. A rule that no case holds this way could be dropped, or never have
 /// been needed, without a test noticing.
 #[test]
 fn should_have_a_case_each_rule_alone_refuses() {
-    let tests: [(&str, fn()); 28] = [
+    let tests: [(&str, fn()); 32] = [
         (
             "should_refuse_with_the_definition_error_at_the_keywords_an_author_writes",
             should_refuse_with_the_definition_error_at_the_keywords_an_author_writes,
@@ -3377,6 +3812,14 @@ fn should_have_a_case_each_rule_alone_refuses() {
         (
             "should_hold_the_keywords_of_a_property_to_their_values",
             should_hold_the_keywords_of_a_property_to_their_values,
+        ),
+        (
+            "should_hold_an_integer_property_to_the_type_it_names",
+            should_hold_an_integer_property_to_the_type_it_names,
+        ),
+        (
+            "should_refuse_a_definition_that_names_no_integer_type",
+            should_refuse_a_definition_that_names_no_integer_type,
         ),
         (
             "should_hold_the_numbers_of_a_property_to_the_schema_check",
@@ -3465,6 +3908,14 @@ fn should_have_a_case_each_rule_alone_refuses() {
         (
             "should_ask_nothing_of_a_retraction_or_an_immutable_condition",
             should_ask_nothing_of_a_retraction_or_an_immutable_condition,
+        ),
+        (
+            "should_refuse_permissions_and_the_actor_where_the_version_reads_neither",
+            should_refuse_permissions_and_the_actor_where_the_version_reads_neither,
+        ),
+        (
+            "should_hold_permissions_and_actor_reads_to_the_schema_check_admitting_them",
+            should_hold_permissions_and_actor_reads_to_the_schema_check_admitting_them,
         ),
     ];
     for (_, test) in tests {
