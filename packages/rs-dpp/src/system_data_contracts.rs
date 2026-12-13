@@ -1574,10 +1574,10 @@ mod dpns_v3_tests {
         ]);
 
         let (name_hash, _) = name_key
-            .key_value(domain, None, creator, &data)
+            .key_value(domain, None, creator, None, &data)
             .expect("the name preimage assembles");
         let (owner_name_hash, _) = owner_name_key
-            .key_value(domain, None, creator, &data)
+            .key_value(domain, None, creator, None, &data)
             .expect("the owner and name preimage assembles");
 
         assert_eq!(name_hash, hash_double(b"b0b.dash"));

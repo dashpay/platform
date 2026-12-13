@@ -19,7 +19,7 @@ use rs_sdk_ffi::{
     dash_sdk_add_known_contracts, dash_sdk_address_fetch_info, dash_sdk_addresses_fetch_infos,
     dash_sdk_calculate_token_id, dash_sdk_contested_resource_get_identity_votes,
     dash_sdk_contested_resource_get_resources, dash_sdk_contested_resource_get_vote_state,
-    dash_sdk_contested_resource_get_voters_for_identity,
+    dash_sdk_contested_resource_get_voters_for_identity, dash_sdk_contract_group_get_info,
     dash_sdk_data_contract_check_property_constraints, dash_sdk_data_contract_destroy,
     dash_sdk_data_contract_fetch, dash_sdk_data_contract_fetch_json,
     dash_sdk_data_contract_fetch_result_free, dash_sdk_data_contract_fetch_with_serialization,
@@ -395,8 +395,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
     })
 }
 
-/// Search documents of a type; returns a JSON array of documents.
-/// `whereJson`/`orderByJson` may be null.
+/// Search documents of a type; returns the JSON object
+/// `{"documents":[…],"total_count":n}`.
+/// `whereJson`/`orderByJson`/`startAfter` may be null. `startAfter` is the
+/// base58 id of the last document of the previous page.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documentSearch(
     mut env: JNIEnv,
@@ -408,6 +410,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
     order_by_json: JString,
     limit: jint,
     start_at: jint,
+    start_after: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let doc_type = require_cstr!(env, document_type, "documentType");
@@ -417,6 +420,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
         let Ok(order_c) = opt_c_string(env, &order_by_json, "orderByJson") else {
             return ptr::null_mut();
         };
+        let Ok(start_after_c) = opt_c_string(env, &start_after, "startAfter") else {
+            return ptr::null_mut();
+        };
         let params = DashSDKDocumentSearchParams {
             data_contract_handle: contract_handle as *const DataContractHandle,
             document_type: doc_type.as_ptr(),
@@ -424,6 +430,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
             order_by_json: c_ptr(&order_c),
             limit: limit.max(0) as u32,
             start_at: start_at.max(0) as u32,
+            start_after: c_ptr(&start_after_c),
         };
         let result = unsafe { dash_sdk_document_search(sdk as *const SDKHandle, &params) };
         unsafe { unwrap_string(env, result) }
@@ -1363,6 +1370,27 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_groupGe
                 group_contract_position.clamp(0, u16::MAX as jint) as u16,
             )
         };
+        unsafe { unwrap_string(env, result) }
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// A contract group's owner, admins, name and description, proved, as JSON
+/// (`{"ownerId","adminIds":[...],"name"?,"description"?}`, ids base58). Null
+/// without an exception when the proof shows no such group; a malformed id or
+/// a failed fetch throws.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_contractGroupGetInfo(
+    mut env: JNIEnv,
+    _class: JClass,
+    sdk: jlong,
+    contract_group_id: JString,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let group = require_cstr!(env, contract_group_id, "contractGroupId");
+        let result =
+            unsafe { dash_sdk_contract_group_get_info(sdk as *const SDKHandle, group.as_ptr()) };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
             .unwrap_or(ptr::null_mut())

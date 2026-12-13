@@ -1064,7 +1064,7 @@ fn should_refuse_a_create_holding_a_separator_of_the_valid_when_function() {
     let writer = Identifier::from([3; 32]);
 
     assert!(matches!(
-        first_unrevealable_lookup_key(domain, &data("a/b"), writer)
+        first_unrevealable_lookup_key(domain, &data("a/b"), writer, None)
             .expect("the keys read no actor"),
         Some((path, error))
             if path == "$creatorId"
@@ -1072,7 +1072,7 @@ fn should_refuse_a_create_holding_a_separator_of_the_valid_when_function() {
                 && error.reason.contains("the chooseFirst validWhen function")
     ));
     assert_eq!(
-        first_unrevealable_lookup_key(domain, &data("al1ce"), writer)
+        first_unrevealable_lookup_key(domain, &data("al1ce"), writer, None)
             .expect("the keys read no actor"),
         None
     );
