@@ -242,11 +242,13 @@ fn should_bind_the_carried_ml_dsa_key_to_its_stored_hash() {
         verify_ml_dsa_65_hash256(message, &changed, &hash),
         Err(MlDsa65Error::PublicKeyHashMismatch)
     );
-    let mut malformed = entry;
-    *malformed.last_mut().expect("hint count") = 56;
-    assert_eq!(
-        verify_ml_dsa_65_hash256(message, &malformed, &hash),
-        Err(MlDsa65Error::MalformedSignature)
+    let (carried_key, signature) = entry.split_at(ml_dsa_65::PUBLIC_KEY_SIZE);
+    check_hint_unpack(
+        signature,
+        55,
+        6,
+        |s| verify_ml_dsa_65_hash256(message, &[carried_key, s].concat(), &hash),
+        MlDsa65Error::MalformedSignature,
     );
 }
 
@@ -270,13 +272,13 @@ fn should_require_both_canonical_halves_of_a_composite_signature() {
     for invalid in wrong_lengths(&key) {
         assert!(verify_ml_dsa_65_ecdsa_p384(message, &signature, &invalid, context).is_err());
     }
-    let mut malformed = signature.clone();
-    malformed[ml_dsa_65::SIGNATURE_SIZE - 1] = 56;
-    assert_eq!(
-        verify_ml_dsa_65_ecdsa_p384(message, &malformed, &key, context),
-        Err(MlDsa65EcdsaP384Error::MlDsa65(
-            MlDsa65Error::MalformedSignature
-        ))
+    let (ml_signature, p384_signature) = signature.split_at(ml_dsa_65::SIGNATURE_SIZE);
+    check_hint_unpack(
+        ml_signature,
+        55,
+        6,
+        |s| verify_ml_dsa_65_ecdsa_p384(message, &[s, p384_signature].concat(), &key, context),
+        MlDsa65EcdsaP384Error::MlDsa65(MlDsa65Error::MalformedSignature),
     );
     let mut high_s = signature.clone();
     negate_p384_s(&mut high_s[ml_dsa_65::SIGNATURE_SIZE..]);
