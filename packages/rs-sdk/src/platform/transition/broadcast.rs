@@ -755,10 +755,9 @@ mod address_nonce_tests;
 mod tests {
     use super::*;
     use dapi_grpc::tonic::Status;
-    #[cfg(feature = "mocks")]
-    use dpp::consensus::basic::BasicError;
     use dpp::consensus::signature::IdentityNotFoundError;
-    use dpp::consensus::ConsensusError;
+    #[cfg(feature = "mocks")]
+    use dpp::consensus::{basic::BasicError, ConsensusError};
     use dpp::prelude::Identifier;
     use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
     use dpp::state_transition::batch_transition::document_create_transition::DocumentCreateTransitionV0;
