@@ -395,6 +395,7 @@ mod stored_form {
                 DocumentTypeInSerializationFormatV0::try_from_document_type(
                     document_type,
                     ContractSchemaDefinitions::None,
+                    None,
                     PlatformVersion::latest(),
                 )
                 .expect("the type compiles in form 0, without its permissions"),

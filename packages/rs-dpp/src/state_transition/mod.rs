@@ -600,24 +600,48 @@ macro_rules! call_errorable_method_identity_signed {
 
 /// Byte budget of a serialized [`StateTransition`], as the `limit` of its `platform_serialize`
 /// attribute below declares it; the attribute takes a literal, so the number is repeated here.
-pub const STATE_TRANSITION_MAX_ENCODED_BYTES: usize = 100_000;
+pub const STATE_TRANSITION_MAX_ENCODED_BYTES: usize = 112_000;
 
-/// Checks the serialized length of a state transition against the protocol's
-/// `max_state_transition_size`: a transition of `size_bytes` is refused when
-/// it is larger (the limit itself passes), with the error Drive reports for
-/// one. Drive's decoders keep their own copy of this check; the drive-abci
-/// test `should_agree_with_the_client_size_check_at_every_protocol_version`
-/// keeps the two in step.
-///
-/// DAPI refuses an oversized transition before Drive sees it with an untyped
-/// `InvalidArgument`, so clients that need the typed error (an asset-lock
-/// flow switching from a growing InstantSend proof to a fixed-size ChainLock
-/// proof) check it with this before sending.
+/// The first byte is the bincode variant tag. Only the one-byte encodings of a contract
+/// create (0) and update (1) get the contract limit. This does not validate the encoding.
+pub fn state_transition_size_limit(bytes: &[u8], platform_version: &PlatformVersion) -> u64 {
+    match bytes.first() {
+        Some(0 | 1) => {
+            platform_version
+                .system_limits
+                .max_contract_state_transition_size
+        }
+        _ => platform_version.system_limits.max_state_transition_size,
+    }
+}
+
+/// Checks a tagged transition against the same wire limit as Drive before broadcasting.
+pub fn validate_state_transition_bytes_size(
+    bytes: &[u8],
+    platform_version: &PlatformVersion,
+) -> Result<(), StateTransitionMaxSizeExceededError> {
+    check_size(
+        bytes.len() as u64,
+        state_transition_size_limit(bytes, platform_version),
+    )
+}
+
+/// Checks a predicted size for a non-contract transition. Use
+/// [`validate_state_transition_bytes_size`] when the serialized bytes are available.
 pub fn validate_state_transition_size(
     size_bytes: u64,
     platform_version: &PlatformVersion,
 ) -> Result<(), StateTransitionMaxSizeExceededError> {
-    let max_size_bytes = platform_version.system_limits.max_state_transition_size;
+    check_size(
+        size_bytes,
+        platform_version.system_limits.max_state_transition_size,
+    )
+}
+
+fn check_size(
+    size_bytes: u64,
+    max_size_bytes: u64,
+) -> Result<(), StateTransitionMaxSizeExceededError> {
     if size_bytes > max_size_bytes {
         return Err(StateTransitionMaxSizeExceededError::new(
             size_bytes,
@@ -667,7 +691,7 @@ pub fn validate_state_transition_size(
     serde(tag = "$type", rename_all = "camelCase")
 )]
 #[platform_serialize(unversioned)] //versioned directly, no need to use platform_version
-#[platform_serialize(limit = 100000)]
+#[platform_serialize(limit = 112000)]
 pub enum StateTransition {
     DataContractCreate(DataContractCreateTransition),
     DataContractUpdate(DataContractUpdateTransition),
@@ -1136,6 +1160,11 @@ mod json_convertible_tests {
                 StateTransition::deserialize_from_bytes_untrusted_exact(&tagged).expect("tagged"),
                 transition
             );
+            match &transition {
+                StateTransition::DataContractCreate(_) => assert_eq!(tagged[0], 0),
+                StateTransition::DataContractUpdate(_) => assert_eq!(tagged[0], 1),
+                _ => assert!(tagged[0] > 1),
+            }
             // The variant tags are all below 251, so bincode's varint writes them in one byte.
             let untagged = &tagged[1..];
             assert_eq!(
@@ -3243,6 +3272,62 @@ impl StateTransitionStructureValidation for StateTransition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_allow_a_full_contract_and_its_largest_grouped_envelope() {
+        let version = PlatformVersion::latest();
+        assert_eq!(version.dpp.contract_versions.max_serialized_size, 100_000);
+        assert_eq!(STATE_TRANSITION_MAX_ENCODED_BYTES, 112_000);
+        assert!(
+            version.dpp.contract_versions.max_serialized_size as u64 + 11_249
+                <= version.system_limits.max_contract_state_transition_size
+        );
+    }
+
+    #[test]
+    fn should_choose_the_wire_limit_by_tag_and_active_protocol_version() {
+        for protocol in 1..=LATEST_VERSION {
+            let version = PlatformVersion::get(protocol).unwrap();
+            let limits = &version.system_limits;
+            let general = limits.max_state_transition_size;
+            let contract = limits.max_contract_state_transition_size;
+            assert!(contract >= general && contract <= STATE_TRANSITION_MAX_ENCODED_BYTES as u64);
+            if protocol <= 15 {
+                assert_eq!((general, contract), (20_480, 20_480));
+                assert_eq!(version.dpp.contract_versions.max_serialized_size, 65_000);
+                assert!(
+                    version
+                        .drive_abci
+                        .methods
+                        .state_transition_processing
+                        .decode_raw_state_transitions
+                        < 2
+                );
+            } else {
+                assert_eq!((general, contract), (65_535, 112_000));
+                assert_eq!(
+                    version
+                        .drive_abci
+                        .methods
+                        .state_transition_processing
+                        .decode_raw_state_transitions,
+                    2
+                );
+            }
+            assert_eq!(state_transition_size_limit(&[], version), general);
+            assert_eq!(state_transition_size_limit(&[251, 0, 0], version), general);
+            for tag in 0..=u8::MAX {
+                let limit = if tag <= 1 { contract } else { general };
+                let mut bytes = vec![tag; limit as usize];
+                assert_eq!(state_transition_size_limit(&bytes, version), limit);
+                validate_state_transition_bytes_size(&bytes, version).unwrap();
+                bytes.push(0);
+                let error = validate_state_transition_bytes_size(&bytes, version).unwrap_err();
+                assert_eq!(error.actual_size_bytes(), limit + 1);
+                assert_eq!(error.max_size_bytes(), limit);
+            }
+        }
+    }
 
     /// At every protocol version the limit itself passes, and one byte more is refused with both
     /// numbers reported as they are.

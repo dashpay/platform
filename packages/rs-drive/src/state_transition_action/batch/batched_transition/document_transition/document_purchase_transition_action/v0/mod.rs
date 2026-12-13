@@ -68,4 +68,8 @@ pub trait DocumentPurchaseTransitionActionAccessorsV0 {
 
     /// Records the stored document the action acts on, which a permission decision reads
     fn set_stored_document(&mut self, stored_document: Document);
+
+    /// Sets the `$editorId` the document the action writes records: the identity writing it
+    /// when that is not its owner, `None` when the owner writes it
+    fn set_editor_id(&mut self, editor_id: Option<Identifier>);
 }
