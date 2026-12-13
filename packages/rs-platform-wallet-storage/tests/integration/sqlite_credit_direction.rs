@@ -27,23 +27,25 @@ use key_wallet::wallet::managed_wallet_info::{ManagedAccountOperations, ManagedW
 use key_wallet::Wallet;
 use platform_wallet::changeset::{
     spawn_wallet_event_adapter, AccountAddressPoolEntry, AccountRegistrationEntry,
-    AssetLockChangeSet, AssetLockEntry, CoreChangeSet, Merge, PlatformWalletChangeSet,
-    PlatformWalletPersistence, WalletMetadataEntry,
+    AssetLockChangeSet, AssetLockEntry, ClientStartState, CoreChangeSet, Merge, PersistenceError,
+    PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
 };
+use platform_wallet::events::EventHandler;
 use platform_wallet::key_wallet_manager::{
     DerivedAddress, WalletEvent, WalletInterface, WalletManager,
 };
 use platform_wallet::test_support::core_fixtures::{foreign_address, outside, pay, spend_of};
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
-use platform_wallet::wallet::platform_wallet::PlatformWalletInfo;
+use platform_wallet::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+use platform_wallet::{PlatformEventHandler, PlatformWalletManager};
 use platform_wallet_storage::sqlite::migrations;
 use platform_wallet_storage::sqlite::schema::versions::{self, Domain};
 use platform_wallet_storage::sqlite::schema::{asset_locks, blob, core_state};
-use platform_wallet_storage::{LoadCtx, SqlitePersister, SqlitePersisterConfig};
+use platform_wallet_storage::{LoadCtx, LoadPolicy, SqlitePersister, SqlitePersisterConfig};
 use rusqlite::{params, Connection};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, RwLock};
 use tokio_util::sync::CancellationToken;
 
@@ -2337,4 +2339,486 @@ fn should_classify_same_changeset_recovered_asset_lock_history_as_internal_witho
     let reopened = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
     reopened.load().unwrap();
     assert_history_first(&reopened, "after reopen");
+}
+
+struct NoopHandler;
+impl EventHandler for NoopHandler {}
+impl PlatformEventHandler for NoopHandler {}
+
+/// Captures each live `CoreChangeSet` emitted by `spawn_wallet_event_adapter`
+/// before forwarding the write to an optional backing `SqlitePersister`.
+struct CapturingPersister {
+    inner: Option<Arc<SqlitePersister>>,
+    captured: Mutex<BTreeMap<WalletId, Vec<TransactionRecord>>>,
+}
+
+impl CapturingPersister {
+    fn wrapping(inner: Option<Arc<SqlitePersister>>) -> Self {
+        Self {
+            inner,
+            captured: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn captured_record(&self, wallet_id: WalletId, txid: &Txid) -> TransactionRecord {
+        self.captured
+            .lock()
+            .unwrap()
+            .get(&wallet_id)
+            .and_then(|rows| rows.iter().rev().find(|row| row.txid == *txid))
+            .cloned()
+            .expect("expected live core record for txid")
+    }
+}
+
+impl PlatformWalletPersistence for CapturingPersister {
+    fn store(
+        &self,
+        wallet_id: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
+        if let Some(core) = &changeset.core {
+            self.captured
+                .lock()
+                .unwrap()
+                .entry(wallet_id)
+                .or_default()
+                .extend(core.records.clone());
+        }
+        if let Some(inner) = &self.inner {
+            inner.store(wallet_id, changeset)?;
+        }
+        Ok(())
+    }
+
+    fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError> {
+        if let Some(inner) = &self.inner {
+            inner.flush(wallet_id)?;
+        }
+        Ok(())
+    }
+
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
+        match &self.inner {
+            Some(inner) => inner.load(),
+            None => Ok(ClientStartState::default()),
+        }
+    }
+}
+
+fn register_empty_wallet(persister: &SqlitePersister, wallet: &Wallet) -> WalletId {
+    let wallet_id = wallet.compute_wallet_id();
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                wallet_metadata: Some(WalletMetadataEntry {
+                    network: Network::Testnet,
+                    wallet_group_id: [0; 32],
+                    birth_height: 0,
+                }),
+                account_registrations: wallet
+                    .accounts
+                    .all_accounts()
+                    .into_iter()
+                    .map(|account| AccountRegistrationEntry {
+                        account_type: account.account_type,
+                        account_xpub: account.account_xpub,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    persister.flush(wallet_id).unwrap();
+    wallet_id
+}
+
+async fn emit_block_rescan(
+    manager: &Manager,
+    persister: &Arc<CapturingPersister>,
+    events: Vec<WalletEvent>,
+) {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    for event in events {
+        sender.send(event).unwrap();
+    }
+    drop(sender);
+    let fault = Arc::new(AtomicBool::new(false));
+    spawn_wallet_event_adapter(
+        Arc::clone(manager),
+        Arc::downgrade(persister),
+        receiver,
+        Arc::clone(&fault),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert!(!fault.load(Ordering::Relaxed));
+}
+
+async fn hydrated_manager(
+    persister: Arc<SqlitePersister>,
+) -> PlatformWalletManager<SqlitePersister> {
+    let sdk = Arc::new(
+        dash_sdk::SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .build()
+            .unwrap(),
+    );
+    let manager = PlatformWalletManager::new(sdk, persister, Arc::new(NoopHandler));
+    manager.load_from_persistor().await.unwrap();
+    manager
+}
+
+async fn tracked_asset_lock_outpoints(
+    manager: &PlatformWalletManager<SqlitePersister>,
+    wallet_id: &WalletId,
+) -> BTreeSet<OutPoint> {
+    let wm = manager.wallet_manager_arc();
+    let guard = wm.read().await;
+    guard
+        .get_wallet_info(wallet_id)
+        .map(|info| info.tracked_asset_locks.keys().copied().collect())
+        .unwrap_or_default()
+}
+
+/// Consuming a recovered own asset lock without a credit-key pool row,
+/// restarting from SQLite, and rescanning a `BlockProcessed` event must keep
+/// the same `(Internal, -61_000)` accounting on both the live changeset and
+/// SQLite without resurrecting a spendable/recoverable lock, while preserving
+/// cross-wallet, cross-index, same-script, and typed-column / recovery-drift
+/// exclusions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_preserve_consumed_credit_ownership_and_exclude_drifted_locks_across_restart_and_rescan(
+) {
+    let (persister, _dir, path) = common::fresh_persister();
+    let wallet_a_keys =
+        Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
+    let wallet_b_keys =
+        Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
+    let wallet_a = register_empty_wallet(&persister, &wallet_a_keys);
+    let wallet_b = register_empty_wallet(&persister, &wallet_b_keys);
+
+    let own_credit = foreign_address(101);
+    let consumed_own = legacy_internal_asset_lock_record(71, &own_credit);
+    let mixed_consumed = legacy_internal_multi_credit_lock_record(
+        72,
+        vec![pay(30_000, &own_credit), pay(30_000, &foreign_address(102))],
+        None,
+    );
+    let same_script_unrelated = legacy_internal_asset_lock_record(73, &own_credit);
+    let drifted_amount = legacy_internal_asset_lock_record(74, &foreign_address(103));
+    let drifted_identity = legacy_internal_asset_lock_record(75, &foreign_address(104));
+
+    let own_entry = restored_asset_lock_entry(&consumed_own, 0);
+    let mixed_entry = restored_asset_lock_entry(&mixed_consumed, 0);
+    let drifted_amount_entry = restored_asset_lock_entry(&drifted_amount, 0);
+    let drifted_identity_entry = restored_asset_lock_entry(&drifted_identity, 0);
+
+    // Initial recovered state: no credit-key pool rows exist in `core_address_pool`.
+    let mut initial_locks = AssetLockChangeSet::default();
+    for entry in [
+        &own_entry,
+        &mixed_entry,
+        &drifted_amount_entry,
+        &drifted_identity_entry,
+    ] {
+        initial_locks
+            .asset_locks
+            .insert(entry.out_point, entry.clone());
+    }
+    persister
+        .store(
+            wallet_a,
+            PlatformWalletChangeSet {
+                asset_locks: Some(initial_locks),
+                core: Some(CoreChangeSet {
+                    records: vec![
+                        consumed_own.clone(),
+                        mixed_consumed.clone(),
+                        same_script_unrelated.clone(),
+                        drifted_amount.clone(),
+                        drifted_identity.clone(),
+                    ],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    persister
+        .store(
+            wallet_b,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    records: vec![consumed_own.clone()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    persister.flush(wallet_a).unwrap();
+    persister.flush(wallet_b).unwrap();
+    assert_eq!(pool_rows(&persister), 0, "test must have no pool rows");
+
+    let before_consume = persister
+        .get_core_tx_record(wallet_a, &consumed_own.txid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (before_consume.direction, before_consume.net_amount),
+        (TransactionDirection::Internal, -61_000)
+    );
+
+    // Normal consumption transition: status -> Consumed, proof -> None, operation_id -> None.
+    let mut consume_cs = AssetLockChangeSet::default();
+    for entry in [&own_entry, &mixed_entry] {
+        let mut consumed = entry.clone();
+        consumed.status = AssetLockStatus::Consumed;
+        consumed.proof = None;
+        consumed.operation_id = None;
+        consume_cs.asset_locks.insert(consumed.out_point, consumed);
+    }
+    persister
+        .store(
+            wallet_a,
+            PlatformWalletChangeSet {
+                asset_locks: Some(consume_cs),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    persister.flush(wallet_a).unwrap();
+
+    // Introduce local metadata drift on two unconsumed rows whose lifecycle
+    // blobs still match their indexed credit outputs.
+    {
+        let conn = persister.lock_conn_for_test();
+        let amount_pk = blob::encode_outpoint(&drifted_amount_entry.out_point).unwrap();
+        conn.execute(
+            "UPDATE asset_locks SET amount_duffs = 59999 WHERE wallet_id = ?1 AND outpoint = ?2",
+            params![wallet_a.as_slice(), amount_pk],
+        )
+        .unwrap();
+        let identity_pk = blob::encode_outpoint(&drifted_identity_entry.out_point).unwrap();
+        conn.execute(
+            "UPDATE asset_locks SET identity_index = 7 WHERE wallet_id = ?1 AND outpoint = ?2",
+            params![wallet_a.as_slice(), identity_pk],
+        )
+        .unwrap();
+    }
+
+    // Restart: reopen SQLite and hydrate a fresh PlatformWalletManager.
+    drop(persister);
+    let reopened = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    let manager = hydrated_manager(Arc::clone(&reopened)).await;
+
+    // Consumed locks must stay on disk as terminal history, yet NEVER resurrect
+    // in the recovery feed or active tracked-lock list.
+    assert_eq!(
+        reopened
+            .asset_lock_status(&wallet_a, &own_entry.out_point)
+            .unwrap(),
+        Some(AssetLockStatus::Consumed)
+    );
+    {
+        let conn = reopened.lock_conn_for_test();
+        let feed = asset_locks::load_unconsumed(&conn, &wallet_a, &LoadCtx::strict()).unwrap();
+        let feed_ops: BTreeSet<OutPoint> = feed
+            .values()
+            .flat_map(|by_op| by_op.keys().copied())
+            .collect();
+        assert!(
+            !feed_ops.contains(&own_entry.out_point),
+            "consumed own lock must stay absent from recovery feed"
+        );
+        assert!(
+            !feed_ops.contains(&mixed_entry.out_point),
+            "consumed mixed lock must stay absent from recovery feed"
+        );
+        assert!(
+            feed_ops.contains(&drifted_amount_entry.out_point)
+                && feed_ops.contains(&drifted_identity_entry.out_point),
+            "active recovery feed must still retain unconsumed locks despite typed-column drift"
+        );
+    }
+    let active_ops = tracked_asset_lock_outpoints(&manager, &wallet_a).await;
+    assert!(
+        !active_ops.contains(&own_entry.out_point) && !active_ops.contains(&mixed_entry.out_point),
+        "consumed locks must not resurrect into active tracked_asset_locks"
+    );
+    assert!(
+        active_ops.contains(&drifted_amount_entry.out_point)
+            && active_ops.contains(&drifted_identity_entry.out_point),
+        "unconsumed drifted locks must remain available to active recovery"
+    );
+
+    // BlockProcessed rescan after restart: capture the LIVE emitted CoreChangeSet
+    // before SQLite repair and assert live == SQLite across every case.
+    let capture = Arc::new(CapturingPersister::wrapping(Some(Arc::clone(&reopened))));
+    emit_block_rescan(
+        &manager.wallet_manager_arc(),
+        &capture,
+        vec![
+            WalletEvent::BlockProcessed {
+                wallet_id: wallet_a,
+                height: 201,
+                chain_lock: None,
+                inserted: vec![
+                    consumed_own.clone(),
+                    mixed_consumed.clone(),
+                    same_script_unrelated.clone(),
+                    drifted_amount.clone(),
+                    drifted_identity.clone(),
+                ],
+                updated: vec![],
+                matured: vec![],
+                balance: Default::default(),
+                account_balances: Default::default(),
+                addresses_derived: vec![],
+                locked_outpoints: vec![],
+            },
+            WalletEvent::BlockProcessed {
+                wallet_id: wallet_b,
+                height: 201,
+                chain_lock: None,
+                inserted: vec![consumed_own.clone()],
+                updated: vec![],
+                matured: vec![],
+                balance: Default::default(),
+                account_balances: Default::default(),
+                addresses_derived: vec![],
+                locked_outpoints: vec![],
+            },
+        ],
+    )
+    .await;
+
+    for (label, wid, txid, expected_dir) in [
+        (
+            "wallet A consumed own lock keeps Internal after restart rescan",
+            wallet_a,
+            consumed_own.txid,
+            TransactionDirection::Internal,
+        ),
+        (
+            "wallet A mixed multi-credit (only index 0 consumed) stays Outgoing",
+            wallet_a,
+            mixed_consumed.txid,
+            TransactionDirection::Outgoing,
+        ),
+        (
+            "wallet A distinct txid on same credit script stays Outgoing",
+            wallet_a,
+            same_script_unrelated.txid,
+            TransactionDirection::Outgoing,
+        ),
+        (
+            "wallet B rescanning wallet A's consumed lock stays Outgoing",
+            wallet_b,
+            consumed_own.txid,
+            TransactionDirection::Outgoing,
+        ),
+        (
+            "wallet A unconsumed lock with conflicting typed amount_duffs is excluded from accounting",
+            wallet_a,
+            drifted_amount.txid,
+            TransactionDirection::Outgoing,
+        ),
+        (
+            "wallet A unconsumed lock with conflicting typed identity_index is excluded from accounting",
+            wallet_a,
+            drifted_identity.txid,
+            TransactionDirection::Outgoing,
+        ),
+    ] {
+        let live = capture.captured_record(wid, &txid);
+        assert_eq!(
+            (live.direction, live.net_amount),
+            (expected_dir, -61_000),
+            "live: {label}"
+        );
+        let stored = reopened.get_core_tx_record(wid, &txid).unwrap().unwrap();
+        assert_eq!(
+            (stored.direction, stored.net_amount),
+            (expected_dir, -61_000),
+            "sqlite: {label}"
+        );
+    }
+
+    // Recovery mode status drift: typed `status` disagrees with `lifecycle_blob`.
+    // Recovery restore keeps the lock for active recovery while excluding it
+    // from live history accounting (matching SQLite's strict check).
+    let status_drifted = legacy_internal_asset_lock_record(76, &foreign_address(105));
+    let status_drifted_entry = restored_asset_lock_entry(&status_drifted, 0);
+    {
+        let conn = reopened.lock_conn_for_test();
+        let blob_bytes = asset_locks::encode_entry_for_test(&status_drifted_entry).unwrap();
+        insert_raw_asset_lock_row(
+            &conn,
+            &wallet_a,
+            status_drifted_entry.out_point,
+            "built",
+            &blob_bytes,
+        );
+    }
+    drop(capture);
+    drop(manager);
+    drop(reopened);
+
+    let recovery = Arc::new(
+        SqlitePersister::open(
+            SqlitePersisterConfig::new(&path).with_load_policy(LoadPolicy::Recovery),
+        )
+        .unwrap(),
+    );
+    let recovery_manager = hydrated_manager(Arc::clone(&recovery)).await;
+    let recovery_active_ops = tracked_asset_lock_outpoints(&recovery_manager, &wallet_a).await;
+    assert!(
+        recovery_active_ops.contains(&status_drifted_entry.out_point),
+        "recovery mode must still restore the status-drifted lock for active recovery"
+    );
+    assert!(
+        !recovery_active_ops.contains(&own_entry.out_point),
+        "consumed own lock must remain absent from active tracking in recovery mode"
+    );
+    // Recovery persister is read-only; capture live projection directly.
+    let recovery_capture = Arc::new(CapturingPersister::wrapping(None));
+    emit_block_rescan(
+        &recovery_manager.wallet_manager_arc(),
+        &recovery_capture,
+        vec![WalletEvent::BlockProcessed {
+            wallet_id: wallet_a,
+            height: 202,
+            chain_lock: None,
+            inserted: vec![consumed_own.clone(), status_drifted.clone()],
+            updated: vec![],
+            matured: vec![],
+            balance: Default::default(),
+            account_balances: Default::default(),
+            addresses_derived: vec![],
+            locked_outpoints: vec![],
+        }],
+    )
+    .await;
+    let live_recovery_consumed = recovery_capture.captured_record(wallet_a, &consumed_own.txid);
+    assert_eq!(
+        (
+            live_recovery_consumed.direction,
+            live_recovery_consumed.net_amount
+        ),
+        (TransactionDirection::Internal, -61_000),
+        "valid consumed lock stays Internal under recovery load"
+    );
+    let live_recovery_drifted = recovery_capture.captured_record(wallet_a, &status_drifted.txid);
+    assert_eq!(
+        (
+            live_recovery_drifted.direction,
+            live_recovery_drifted.net_amount
+        ),
+        (TransactionDirection::Outgoing, -61_000),
+        "status-drifted lock tolerated in recovery must not regain ownership on live rescan"
+    );
 }

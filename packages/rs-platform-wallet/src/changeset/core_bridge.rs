@@ -2744,7 +2744,12 @@ fn credit_ownership(info: &PlatformWalletInfo, records: &[TransactionRecord]) ->
             }
         }
     }
-    if !info.tracked_asset_locks.is_empty() {
+    if !info.tracked_asset_locks.is_empty()
+        || !info
+            .asset_lock_credit_accounting
+            .historic_owned_credits
+            .is_empty()
+    {
         let mut checked_txids = HashSet::new();
         for record in records {
             if is_contact_watch_only(record) {
@@ -2763,16 +2768,34 @@ fn credit_ownership(info: &PlatformWalletInfo, records: &[TransactionRecord]) ->
                     break;
                 };
                 let out_point = OutPoint::new(record.txid, vout);
-                let Some(tracked) = info.tracked_asset_locks.get(&out_point) else {
-                    break;
-                };
-                let canonical_txid =
-                    *verified_txid.get_or_insert_with(|| record.transaction.txid());
-                if canonical_txid != record.txid {
-                    break;
-                }
-                if tracked_asset_lock_matches_credit(tracked, canonical_txid, credits, credit_index)
+                let owned = if let Some(tracked) = info.tracked_asset_locks.get(&out_point) {
+                    if info
+                        .asset_lock_credit_accounting
+                        .is_excluded_restored_lock(&out_point)
+                    {
+                        false
+                    } else {
+                        let canonical_txid =
+                            *verified_txid.get_or_insert_with(|| record.transaction.txid());
+                        canonical_txid == record.txid
+                            && tracked_asset_lock_matches_credit(
+                                tracked,
+                                canonical_txid,
+                                credits,
+                                credit_index,
+                            )
+                    }
+                } else if info
+                    .asset_lock_credit_accounting
+                    .has_historic_owned_credit(&out_point)
                 {
+                    let canonical_txid =
+                        *verified_txid.get_or_insert_with(|| record.transaction.txid());
+                    canonical_txid == record.txid
+                } else {
+                    false
+                };
+                if owned {
                     evidence.tracked_credits.insert(out_point);
                 } else {
                     break;
@@ -5700,6 +5723,7 @@ mod contact_watch_only_projection_tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
         }
@@ -6936,6 +6960,7 @@ mod tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         };
         manager
             .write()
@@ -6991,6 +7016,7 @@ mod tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         };
         info.core_wallet.update_synced_height(1_000);
         let manager = test_manager();
@@ -7059,6 +7085,7 @@ mod tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         };
         info.core_wallet.update_synced_height(1_000);
         let manager = test_manager();
@@ -7142,6 +7169,7 @@ mod tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         };
         info.core_wallet.update_synced_height(synced_height);
         let manager = test_manager();
@@ -7374,6 +7402,7 @@ mod tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         };
         successor.rewind_barrier.inherit(retired);
         assert!(
@@ -10318,6 +10347,7 @@ mod utxo_credit_verdict_tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
         };
@@ -10389,6 +10419,7 @@ mod utxo_credit_verdict_tests {
                 finalized_spends: Default::default(),
                 tracked_collaterals: Default::default(),
                 funding_issuance_floors: Default::default(),
+                asset_lock_credit_accounting: Default::default(),
             };
             let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
             let wallet_id = wm.insert_wallet(ctx.wallet, info).unwrap();
@@ -10536,6 +10567,7 @@ mod utxo_credit_verdict_tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
         };
@@ -10927,6 +10959,7 @@ mod no_change_asset_lock_block_projection_tests {
             finalized_spends: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         };
         let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
         let wallet_id = wm.insert_wallet(wallet, info).expect("insert wallet");

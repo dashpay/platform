@@ -2453,6 +2453,7 @@ mod tests {
                     ClientWalletStartState {
                         dashpay_backfill: Default::default(),
                         funding_issuance_floors: Default::default(),
+                        asset_lock_credit_accounting: Default::default(),
                         wallet: wallet.clone(),
                         wallet_info: info.clone(),
                         identity_manager: Default::default(),
