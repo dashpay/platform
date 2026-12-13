@@ -442,6 +442,13 @@ internal object WalletManagerNative {
     external fun coreDefaultFeeRateSatPerKb(): Long
 
     /**
+     * `platform_wallet_default_withdrawal_core_fee_per_byte` — the Core fee
+     * rate in duffs/byte a credit withdrawal pays when its caller does not
+     * choose one.
+     */
+    external fun defaultWithdrawalCoreFeePerByte(): Int
+
+    /**
      * `core_wallet_default_fee_for_size` — the fee in duffs of a transaction
      * of `sizeBytes` bytes at the default rate, rounded as the builder rounds.
      */

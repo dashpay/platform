@@ -819,6 +819,7 @@ mod reference_expression_tests {
             .validate_document_references(
                 &data,
                 founder,
+                founder,
                 // The resignation type records no creator ids
                 None,
                 &DocumentSystemValues::default(),
@@ -990,6 +991,7 @@ mod reference_expression_tests {
         let result = base
             .validate_document_references(
                 &data,
+                Identifier::from([0x5D; 32]),
                 Identifier::from([0x5D; 32]),
                 None,
                 &DocumentSystemValues::default(),

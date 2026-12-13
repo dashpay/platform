@@ -170,6 +170,8 @@ pub unsafe fn convert_state_transition_creation_options(
         } else {
             Some(options.contest_fund)
         },
+        // Signs as the document's owner: these options do not name another signer
+        signer_identity_id: None,
     })
 }
 

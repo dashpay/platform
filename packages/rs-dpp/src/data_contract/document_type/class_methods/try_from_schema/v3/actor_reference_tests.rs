@@ -1,9 +1,8 @@
-//! `$actorId`, the identity that signs the transition, in a reference
-//! (`apply_property_reference` 2, selected only by the mock version exercising document
-//! permissions): read wherever the shipped grammar reads the writer as `"$ownerId"` (a `findBy`
-//! source, a param of a `findBy` or `validWhen` function, a `where` value, the bound of a
-//! `notEqual` or a `contains`), held as the appended actor variants, and judged by every rule
-//! the writer is judged by. Below version 2 it is no system property a reference reads.
+//! `$actorId`, the identity that signs the transition, in a reference (`apply_property_reference`
+//! 2, protocol version 16): read wherever the shipped grammar reads the writer as `"$ownerId"` (a
+//! `findBy` source, a param of a `findBy` or `validWhen` function, a `where` value, the bound of a
+//! `notEqual` or a `contains`), held as the appended actor variants, and judged by every rule the
+//! writer is judged by. Below version 2 it is no system property a reference reads.
 
 use super::choose_first_tests::{contract_revealing, creator_lookup, function, name_function};
 use super::commit_reveal_lookup_tests::{
@@ -21,21 +20,20 @@ use crate::data_contract::DataContract;
 use crate::ProtocolError;
 use platform_value::string_encoding::Encoding;
 use platform_value::Identifier;
-use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 use platform_version::version::PlatformVersion;
 use serde_json::json;
 use std::collections::BTreeMap;
 
 /// Registers `contract` where `apply_property_reference` is 2.
 fn registered_with_the_actor(contract: serde_json::Value) -> Result<DataContract, ProtocolError> {
-    contract_on(contract, true, &TEST_PLATFORM_V5)
+    contract_on(contract, true, PlatformVersion::latest())
 }
 
 /// Refused with `fragment` where `apply_property_reference` is 2, under full validation and
 /// as a stored contract is read alike.
 fn refused_with_the_actor(contract: serde_json::Value, fragment: &str) {
     for full_validation in [true, false] {
-        let error = contract_on(contract.clone(), full_validation, &TEST_PLATFORM_V5)
+        let error = contract_on(contract.clone(), full_validation, PlatformVersion::latest())
             .expect_err("expected the contract to be refused");
         assert!(
             error.to_string().contains(fragment),
@@ -44,11 +42,11 @@ fn refused_with_the_actor(contract: serde_json::Value, fragment: &str) {
     }
 }
 
-/// Refused by every protocol version whose `apply_property_reference` is 0 (14) or 1 (15, and
-/// 16 until the permission slots are switched on there): under full validation by the schema
+/// Refused by every protocol version whose `apply_property_reference` is 0 (14) or 1 (15):
+/// under full validation by the schema
 /// check, at `$actorId`, and as a stored contract is read by the parser, with `fragment`.
 fn refused_below_the_actor(contract: serde_json::Value, fragment: &str) {
-    for (protocol_version, slot) in [(14, 0), (15, 1), (16, 1)] {
+    for (protocol_version, slot) in [(14, 0), (15, 1)] {
         let platform_version =
             PlatformVersion::get(protocol_version).expect("a known protocol version");
         assert_eq!(

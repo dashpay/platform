@@ -2,6 +2,7 @@
 //! spend note's client-tree anchor is inserted explicitly. Every spend carries a real
 //! Validator-verified proof. Production batches remain capped at one.
 
+use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use super::token_shielded_pool_tests::{
     assert_tokens_conserved, assert_tokens_conserved_at_protocol_version, build_shield_bundle,
     build_spend_bundle, enable_shielded_pool, insert_token_pool_anchor, nullifier_is_spent,
@@ -2202,6 +2203,15 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // rules of its types and the protocol version its cached contract was parsed under are
         // incidental Debug output; keep actions, charges and operations in the original pin.
         // Only an absent value is stripped, so a type with permission rules still moves it.
+        // The fixture's types declare no permissions, so what a permission decision reads is
+        // absent from every action, and stripping it hides no change
+        assert!(
+            pool.contract
+                .document_types()
+                .values()
+                .all(|document_type| document_type.permissions().is_none()),
+            "{case}: the fixture's types declare no permissions"
+        );
         let validation = format!(
             "{validated:?}/{:?}/{operations:?}",
             context.operations_slice()
@@ -2209,6 +2219,11 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         .replace(", documents_can_be_erased: false", "")
         .replace(", big_sums: false", "")
         .replace(", permissions: None", "")
+        // What a permission decision reads, which an action on a type without permissions
+        // carries none of
+        .replace(", change_set: None", "")
+        .replace(", judged: None", "")
+        .replace(", bar: None", "")
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "")
@@ -2275,6 +2290,11 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // again, and so every settled hash, and no validation hash.
         // DashPay v4, the contract a chain born at protocol version 16 stores at genesis,
         // moved every root again, and so every settled hash, and no validation hash.
+        // From protocol version 16 a document type stored compiled is in form 1, which holds its
+        // permissions. The payment cases' contract, held as schemas, is stored one byte longer
+        // for its one document type: that moved the roots of the payment cases, and the
+        // validation hash of the case that fetches it covers the bytes the fetch loads (3,668
+        // for 3,667). With that count put back in the text it is the hash pinned before.
         // The private key exchange contract and its 256 stores in protocol version 16
         // genesis change each state root and settled hash. No validation hash changes.
         let (expected_validation, expected_settled) = match case {
@@ -2283,12 +2303,12 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
                 "a7f91ab616871fd59db5b112bb82427cb3a60bf86f3c5c529001dd3d456f0a76",
             ),
             "valid-payment" => (
-                "83ae5b969711414e9effc878eb3e74fd3b860c459f00acf934e6dd0120b88bb7",
-                "4493431b87dbdf84eee2a7d2ae4cf27f692429f1740f9e4ded20ffe9b494ab44",
+                "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
+                "d8d241bc4edc58ced8ab4241a12bb4ddad9d2962f3923e9e9964a81f26267173",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "ee4212f6f8e63917c0b7d0276d498b3a39c942ac170455ffd530cdf27c37a054",
+                "dac74f0eef7a854f9c6046182965fd01214977957983ee3577de5e9e9355cf3b",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
