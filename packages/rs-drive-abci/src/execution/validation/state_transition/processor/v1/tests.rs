@@ -13,10 +13,13 @@ use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::validation::state_transition::authorization::ExecutionInput;
 use crate::execution::validation::state_transition::state_transitions::test_helpers::{
-    create_p2pqkh_address, TestAddressSigner,
+    create_dummy_serialized_action, create_p2pqkh_address, test_orchard_recipient,
+    TestAddressSigner, TestOrchardProver,
 };
 use crate::execution::validation::state_transition::state_transitions::tests::{
-    setup_add_key_to_identity, setup_identity_with_system_credits, setup_identity_without_adding_it,
+    create_dpns_identity_name_contest, serialized_dpns_name_vote, setup_add_key_to_identity,
+    setup_identity_with_system_credits, setup_identity_without_adding_it,
+    setup_masternode_voting_identity,
 };
 use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
@@ -49,7 +52,8 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, Securi
 use dpp::native_bls::NativeBlsModule;
 use dpp::platform_value::{BinaryData, Bytes32, Identifier};
 use dpp::prelude::IdentityNonce;
-use dpp::serialization::{PlatformSerializable, Signable};
+use dpp::serialization::{PlatformDeserializableUntrusted, PlatformSerializable, Signable};
+use dpp::shielded::builder::build_shield_from_identity_transition;
 use dpp::state_transition::address_funding_from_asset_lock_transition::methods::AddressFundingFromAssetLockTransitionMethodsV0;
 use dpp::state_transition::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
@@ -65,11 +69,13 @@ use dpp::state_transition::identity_topup_transition::methods::IdentityTopUpTran
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::identity_update_transition::methods::IdentityUpdateTransitionMethodsV0;
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
 use dpp::state_transition::StateTransition;
 use dpp::system_data_contracts::SystemDataContract;
 use dpp::tests::fixtures::instant_asset_lock_proof_fixture;
 use dpp::tests::json_document::json_document_to_contract_with_ids;
 use dpp::version::PlatformVersion;
+use dpp::voting::vote_choices::resource_vote_choice::ResourceVoteChoice;
 use dpp::withdrawal::Pooling;
 use drive::util::test_helpers::setup_contract;
 use platform_version::version::mocks::v7_test::{TEST_PLATFORM_V7, TEST_PROTOCOL_VERSION_7};
@@ -77,6 +83,7 @@ use rand::prelude::StdRng;
 use rand::SeedableRng;
 use simple_signer::signer::SimpleSigner;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// Two platforms built and kept alike: `latest` processes at protocol version 17, `split` at
 /// the mock that separates authorization from execution.
@@ -1104,4 +1111,164 @@ async fn should_refuse_a_witness_of_another_transition() {
     );
     assert!(refused.data.is_none());
     assert!(execute(&first_top_up, &first_top_up).is_valid_with_data());
+}
+
+/// A masternode's voting identity and the DPNS contest it votes in.
+struct Voter {
+    dpns_contract: Arc<DataContract>,
+    contender_id: Identifier,
+    pro_tx_hash: Identifier,
+    signer: SimpleSigner,
+    voting_key: IdentityPublicKey,
+}
+
+/// Opens a DPNS name contest and lists a masternode that may vote in it. Seeded, so it ends
+/// alike on both twins.
+async fn voter(platform: &mut TempPlatform<MockCoreRPCLike>) -> Voter {
+    let platform_version = PlatformVersion::latest();
+    let platform_state = platform.state.load().as_ref().clone();
+    let (contender, _, dpns_contract) = create_dpns_identity_name_contest(
+        platform,
+        &platform_state,
+        800,
+        "quantum",
+        platform_version,
+    )
+    .await;
+    let (pro_tx_hash, _, signer, voting_key) =
+        setup_masternode_voting_identity(platform, 810, platform_version);
+    Voter {
+        dpns_contract,
+        contender_id: contender.id(),
+        pro_tx_hash,
+        signer,
+        voting_key,
+    }
+}
+
+/// A masternode vote, which fetches neither the voter's balance nor its revision and is paid
+/// from the contest's prefunded balance: a valid vote, the same vote with a signature that does
+/// not verify, and the vote replayed, alike under both generations.
+#[tokio::test]
+async fn should_process_masternode_votes_alike_under_both_generations() {
+    let platform_version = PlatformVersion::latest();
+    let mut twins = Twins::new();
+    let voter_on_latest = voter(&mut twins.latest).await;
+    let voter_on_split = voter(&mut twins.split).await;
+    twins.assert_alike();
+    assert_eq!(voter_on_latest.pro_tx_hash, voter_on_split.pro_tx_hash);
+    let Voter {
+        dpns_contract,
+        contender_id,
+        pro_tx_hash,
+        signer,
+        voting_key,
+    } = voter_on_latest;
+    let vote = StateTransition::deserialize_from_bytes_untrusted(
+        &serialized_dpns_name_vote(
+            &dpns_contract,
+            ResourceVoteChoice::TowardsIdentity(contender_id),
+            "quantum",
+            &signer,
+            pro_tx_hash,
+            &voting_key,
+            1,
+            platform_version,
+        )
+        .await,
+    )
+    .expect("expected a masternode vote");
+
+    let results = twins.process(&[with_tampered_signature(vote.clone()), vote.clone(), vote]);
+
+    assert_unpaid_signature_error(&results[0], |error| {
+        matches!(
+            error,
+            SignatureError::InvalidStateTransitionSignatureError(_)
+        )
+    });
+    assert_matches!(
+        results[1],
+        StateTransitionExecutionResult::SuccessfulExecution { .. }
+    );
+    assert_matches!(
+        results[2],
+        StateTransitionExecutionResult::UnpaidConsensusError(_)
+    );
+}
+
+/// A shield from an identity, whose identity signature authorization verifies and whose bundle
+/// execution verifies in the transform: a valid shield, the same shield with a signature that
+/// does not verify, a signed shield whose bundle does not prove (a paid failure), and the valid
+/// shield replayed, alike under both generations.
+#[tokio::test]
+async fn should_process_shields_from_identities_alike_under_both_generations() {
+    let platform_version = PlatformVersion::latest();
+    let mut twins = Twins::new();
+    let sender = twins.setup(|platform| sender(platform, 900, dash_to_credits!(5.0)));
+    let id = sender.identity.id();
+    let signer = &sender.signer;
+    let transfer_key = &sender.transfer_key;
+    let shield = build_shield_from_identity_transition(
+        &sender.identity,
+        &test_orchard_recipient(),
+        5_000,
+        1,
+        signer,
+        Some(transfer_key),
+        0,
+        &TestOrchardProver,
+        [0u8; 36],
+        None,
+        platform_version,
+    )
+    .await
+    .expect("expected a shield from identity");
+    let unprovable = signed_with(
+        ShieldFromIdentityTransitionV0 {
+            identity_id: id,
+            amount: 1_000,
+            actions: vec![create_dummy_serialized_action()],
+            anchor: [42; 32],
+            proof: vec![7; 100],
+            binding_signature: [0; 64],
+            nonce: 2,
+            user_fee_increase: 0,
+            signature_public_key_id: transfer_key.id(),
+            signature: Default::default(),
+        }
+        .into(),
+        signer,
+        transfer_key,
+    )
+    .await;
+
+    let results = twins.process(&[
+        with_tampered_signature(shield.clone()),
+        shield.clone(),
+        unprovable,
+        shield,
+    ]);
+
+    assert_unpaid_signature_error(&results[0], |error| {
+        matches!(
+            error,
+            SignatureError::InvalidStateTransitionSignatureError(_)
+        )
+    });
+    assert_matches!(
+        results[1],
+        StateTransitionExecutionResult::SuccessfulExecution { .. }
+    );
+    assert_matches!(
+        results[2],
+        StateTransitionExecutionResult::PaidConsensusError {
+            error: ConsensusError::StateError(StateError::InvalidShieldedProofError(_)),
+            ..
+        }
+    );
+    assert_matches!(
+        results[3],
+        StateTransitionExecutionResult::UnpaidConsensusError(_)
+    );
 }

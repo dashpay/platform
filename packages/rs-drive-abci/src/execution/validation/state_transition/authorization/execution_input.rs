@@ -15,15 +15,16 @@ use dpp::version::PlatformVersion;
 /// it.
 ///
 /// It holds no signature of an identity-signed transition, no signature made with the key of
-/// an asset lock, no signature, redeem script, key hash or checked public key of the witness of
-/// an address input, and no proof of possession of a key being added: those are verified by
-/// the authorization step, which execution asks once it has read what each is checked against.
-/// For each address input it holds the input's declaration instead, which execution charges
-/// the verification of its witness by, and the transition holds the witness reduced to that
-/// declaration ([`AddressInputDeclaration::witness_without_signatures`]). Everything else the
-/// transition carries is here, including the id of the signing key and the public keys a
-/// witness asks to have stored. The asset lock signature of a shield from asset lock and every
-/// shielded bundle are here too, which execution verifies in the checks that read them.
+/// the asset lock that funds an identity create, an identity top up or an address funding, no
+/// signature, redeem script, key hash or checked public key of the witness of an address input,
+/// and no proof of possession of a key being added: those are verified by the authorization
+/// step, which execution asks once it has read what each is checked against. For each address
+/// input it holds the input's declaration instead, which execution charges the verification of
+/// its witness by, and the transition holds the witness reduced to that declaration
+/// ([`AddressInputDeclaration::witness_without_signatures`]). Everything else the transition
+/// carries is here, including the id of the signing key and the public keys a witness asks to
+/// have stored. The asset lock signature of a shield from asset lock and every shielded bundle
+/// are here too, which execution verifies in the checks that read them.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ExecutionInput {
     state_transition: StateTransition,
@@ -32,10 +33,12 @@ pub(crate) struct ExecutionInput {
 
 impl ExecutionInput {
     /// The execution input of a transition in the legacy form, which carries its witness: a
-    /// copy of it whose signature is emptied, except for a shield from asset lock, whose
-    /// address witnesses are reduced to their declarations, and whose added keys carry no proof
-    /// of possession, except the keys of an identity create from the shielded pool, verified
-    /// with its shielded bundle.
+    /// copy of it in which:
+    /// - its own signature is emptied when the authorization step verifies it. A shield from
+    ///   asset lock keeps its asset lock signature, which its transform verifies;
+    /// - the witness of each address input is reduced to the input's declaration;
+    /// - the keys it adds carry no proof of possession, except the keys of an identity create
+    ///   from the shielded pool, verified with its shielded bundle.
     pub(crate) fn from_legacy_form(
         state_transition: &StateTransition,
         platform_version: &PlatformVersion,
@@ -43,9 +46,44 @@ impl ExecutionInput {
         let address_input_declarations =
             address_input_declarations_of_legacy_form(state_transition, platform_version)?;
         let mut state_transition = state_transition.clone();
-        if !matches!(state_transition, StateTransition::ShieldFromAssetLock(_)) {
-            // `false` for a kind that carries no signature of its own, which leaves it as it is.
-            state_transition.set_signature(BinaryData::default());
+        // Exhaustive, so a kind added later is placed in one of the arms before it builds.
+        match state_transition {
+            // The identity signature, or the signature made with the key of the funding asset
+            // lock: authorization verifies it.
+            StateTransition::DataContractCreate(_)
+            | StateTransition::DataContractUpdate(_)
+            | StateTransition::Batch(_)
+            | StateTransition::IdentityCreate(_)
+            | StateTransition::IdentityTopUp(_)
+            | StateTransition::IdentityCreditWithdrawal(_)
+            | StateTransition::IdentityUpdate(_)
+            | StateTransition::IdentityCreditTransfer(_)
+            | StateTransition::MasternodeVote(_)
+            | StateTransition::IdentityCreditTransferToAddresses(_)
+            | StateTransition::AddressFundingFromAssetLock(_)
+            | StateTransition::ShieldFromIdentity(_)
+            | StateTransition::IdentityKeyLimitsUpdate(_)
+            | StateTransition::ContractUserModeration(_)
+            | StateTransition::ContractFeeClaim(_) => {
+                state_transition.set_signature(BinaryData::default());
+            }
+            // Its transform reads and verifies the asset lock signature itself.
+            StateTransition::ShieldFromAssetLock(_) => {}
+            // No signature of its own.
+            StateTransition::IdentityCreateFromAddresses(_)
+            | StateTransition::IdentityTopUpFromAddresses(_)
+            | StateTransition::AddressFundsTransfer(_)
+            | StateTransition::AddressCreditWithdrawal(_)
+            | StateTransition::Shield(_)
+            | StateTransition::ShieldedTransfer(_)
+            | StateTransition::Unshield(_)
+            | StateTransition::ShieldedWithdrawal(_)
+            | StateTransition::IdentityCreateFromShieldedPool(_)
+            | StateTransition::IdentityTopUpFromShieldedPool(_)
+            | StateTransition::TokenShieldedTransferWithShieldedFee(_)
+            | StateTransition::TokenUnshieldWithShieldedFee(_)
+            | StateTransition::TokenPurchaseFromShieldedPool(_)
+            | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {}
         }
         if !address_input_declarations.is_empty() {
             set_address_witnesses(
