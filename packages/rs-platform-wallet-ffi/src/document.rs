@@ -194,6 +194,12 @@ pub(crate) fn confirmed_document_to_json(
 /// can sign with, broadcasts on the platform-wallet 8 MB worker stack,
 /// and waits for the confirmed document.
 ///
+/// On a document type with permissions (protocol version 16) `owner_identity_id` may be an
+/// identity of the wallet the type's rules may grant the action on a document it does not
+/// own: the write is then signed as that identity, and Platform judges the rules. On such a
+/// type the returned document is the state the write was proved to leave, not proof that
+/// this submission executed.
+///
 /// On success the confirmed document's 32-byte id is written to
 /// `out_document_id`, and a NUL-terminated, owned canonical-document
 /// JSON string is written to `*out_document_json` (release with
@@ -576,6 +582,12 @@ pub unsafe extern "C" fn platform_wallet_document_erase_and_observe(
 /// AUTHENTICATION key that the document type's security level allows and
 /// the signer can sign with.
 ///
+/// On a document type with permissions (protocol version 16) `owner_identity_id` may be an
+/// identity of the wallet the type's rules may grant the action on a document it does not
+/// own: the write is then signed as that identity, and Platform judges the rules. On such a
+/// type the returned document is the state the write was proved to leave, not proof that
+/// this submission executed.
+///
 /// Goes through `IdentityWallet::transfer_document_with_signer`. On
 /// success the confirmed document's 32-byte id is written to
 /// `out_document_id` and its canonical JSON (now reflecting the new
@@ -655,6 +667,12 @@ pub unsafe extern "C" fn platform_wallet_document_transfer(
 /// credits — signed via the external `signer_handle` with the owner's
 /// AUTHENTICATION key that the document type's security level allows and
 /// the signer can sign with.
+///
+/// On a document type with permissions (protocol version 16) `owner_identity_id` may be an
+/// identity of the wallet the type's rules may grant the action on a document it does not
+/// own: the write is then signed as that identity, and Platform judges the rules. On such a
+/// type the returned document is the state the write was proved to leave, not proof that
+/// this submission executed.
 ///
 /// Goes through `IdentityWallet::set_document_price_with_signer`. On
 /// success the confirmed document's 32-byte id is written to
