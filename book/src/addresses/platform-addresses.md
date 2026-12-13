@@ -134,7 +134,7 @@ pub enum AddressWitness {
 | `P2pqkh` | key type, public key, signature, flag | always | 5,270 bytes | 7,895 bytes | 5,415 bytes |
 | `P2pqkhStoredKey` | key type, signature | once the key is stored for the address | 3,314 bytes | 7,861 bytes | 3,410 bytes |
 
-A transition is held to `max_state_transition_size`, 65,535 bytes from protocol version 16, which is what bounds how many such inputs one transfer spends from, below `max_address_inputs` (16): 12 inputs that each carry an ML-DSA-65 key. Twelve witnesses that each carry a composite key are 64,980 bytes by themselves, so twelve such inputs fit only while the rest of the transfer is small (65,499 bytes for a transfer of small amounts to one output), and a wallet plans for 11.
+An address transfer is held to `max_state_transition_size`, 65,535 bytes from protocol version 16, which is what bounds how many such inputs one transfer spends from, below `max_address_inputs` (16): 12 inputs that each carry an ML-DSA-65 key. Twelve witnesses that each carry a composite key are 64,980 bytes by themselves, so twelve such inputs fit only while the rest of the transfer is small (65,499 bytes for a transfer of small amounts to one output), and a wallet plans for 11.
 
 `P2pqkh` is verified by hashing the key type and the key to the address, then verifying the signature. `P2pqkhStoredKey` is verified with the key stored for the address; it names the key type so that the size of the signature, the verification fee and the emergency switch of the scheme are known before anything is read, and a witness that names another type than the stored key's is refused. For SLH-DSA-SHA2-128s the short form saves 34 bytes of 7,895, so it is rarely worth storing that key.
 

@@ -112,18 +112,23 @@ The mempool handles pending transactions before they are added to blocks:
 | `platform.drive.tenderdash.mempool.ttlDuration` | Time-to-live duration for transactions | `0s` | `60s` |
 | `platform.drive.tenderdash.mempool.ttlNumBlocks` | Time-to-live in number of blocks | `0` | `10` |
 
-Tenderdash's cap on a single transaction (`max-tx-bytes`) is not an option. Dashmate renders
-it as `65535`, the largest state transition Platform admits (from protocol version 16; `20480`
-before), and Drive holds each protocol version to its own size. A node that keeps a smaller
-value does not take larger transactions into its mempool and drops the peers that relay them.
+Dashmate renders `max-tx-bytes = 113024` in Tenderdash's `config.toml`. This leaves
+1,024 bytes of headroom for peer messages above the largest transaction. Drive enforces
+20,480 bytes through protocol version 15. From version 16, contract creates and updates
+may take 112,000 bytes and all other transitions may take 65,535.
+
+Verify the rendered file after restarting and before protocol version 16 activates.
+A node with a smaller limit may refuse large transactions and disconnect peers relaying
+them. Tenderdash caches invalid transactions, so a transaction rejected before activation
+may need to be signed again with fresh bytes after the active version changes.
 
 `size` and `maxTxsBytes` together are the node's budget for pending transactions: the memory
 they take, the work of checking each of them again after every block, and the bytes relayed to
 peers. Tenderdash admits a transaction only while both have room. The default `maxTxsBytes` is
-100 MiB, the bytes of 50 full blocks: 5000 transactions of up to about 21 KB each fit, and 1600
-of the largest. Both are thresholds applied at admission, not hard ceilings: transactions that
-finish their check at the same moment are each admitted against the same remaining room, so a
-mempool can end up slightly past either.
+100 MiB, the bytes of 50 full blocks. That fits 5,000 transactions of about 21 KB each,
+1,600 at 65,535 bytes each or about 936 contract transitions at 112,000 bytes each.
+Concurrent admissions can push the mempool slightly past either threshold because they
+check against the same remaining room.
 
 When the mempool is full, a new transaction can take the place of pending transactions that pay
 a lower fee increase, and only when those take at least as many bytes as it does; room that is
