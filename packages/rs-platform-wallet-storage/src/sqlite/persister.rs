@@ -2046,7 +2046,7 @@ fn load_wallet_snapshot(
         restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     }
-    let excluded = schema::core_pool::restore_pools(
+    let restored_pools = schema::core_pool::restore_pools(
         conn,
         &wallet_id,
         &wallet,
@@ -2054,11 +2054,11 @@ fn load_wallet_snapshot(
         &core_state.records,
         ctx,
     )?;
-    let used_core_addresses = merge_used(&excluded)?;
+    let used_core_addresses = merge_used(&restored_pools.stale_contacts)?;
     // A stale row cannot identify the owner: the bounded funds-account search places
     // these coins, and one it does not reach is withheld instead of falling back.
     for coin in &core_state.new_utxos {
-        if excluded.contains_key(&coin.address) {
+        if restored_pools.stale_contacts.contains_key(&coin.address) {
             utxo_accounts.remove(&coin.outpoint);
         }
     }
@@ -2070,7 +2070,7 @@ fn load_wallet_snapshot(
         &core_state,
         &utxo_accounts,
         &used_core_addresses,
-        &excluded,
+        &restored_pools,
         ctx,
     )
     .map_err(PersistenceError::from)?;
@@ -2088,9 +2088,9 @@ fn load_wallet_snapshot(
         // FFI hosts' wallet row only. Empty keeps the rescan sweep on its
         // pre-record behaviour here (a rewind per launch, never lossy).
         dashpay_backfill: Default::default(),
-        // `core_pool::restore_pools` fails the wallet on unreachable used or
-        // reserved one-time funding rows, so no issuance floor is needed.
-        funding_issuance_floors: Default::default(),
+        // Floors for one-time funding accounts whose validated sparse
+        // `Used`/`Reserved` rows sit above their justified issuance frontier.
+        funding_issuance_floors: restored_pools.funding_issuance_floors,
         asset_lock_credit_accounting,
     })
 }
