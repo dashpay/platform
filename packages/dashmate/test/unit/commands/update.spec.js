@@ -2950,6 +2950,18 @@ describe('Update command', () => {
       expect(output[0].error).to.include('no space left on device');
     });
 
+    it('should print the same columns for a Core notice and a service without a notice', async function it() {
+      const printed = this.sinon.stub(console, 'log');
+      await runUpdate({
+        flags: { format: 'plain' },
+        updateNode: async () => [
+          { name: 'core', title: 'Core', image: 'core:24', updated: 'updated', note: 'Core signature above the packaged seed' },
+          { name: 'gateway', title: 'Gateway', image: 'gateway:1', updated: 'up to date' },
+        ],
+      });
+      expect(printed.args.flat().join(' ')).to.contain('Core signature above the packaged seed');
+    });
+
     it('should print the reason to stderr and keep the table intact in plain output', async function it() {
       const diskFullMessage = 'write /var/lib/docker/tmp: no space left on device';
 

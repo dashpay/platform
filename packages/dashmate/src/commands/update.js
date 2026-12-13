@@ -936,7 +936,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
       const rows = result.info.map(({
         name, title, updated, image, error, note,
       }) => (format === OUTPUT_FORMATS.PLAIN
-        ? { Service: title, Image: image, Updated: colors[updated](updated), ...(note && { Note: note }) }
+        ? { Service: title, Image: image, Updated: colors[updated](updated), Note: note ?? '' }
         : {
           name, title, updated, image, error, ...(note && { note }),
         }));
