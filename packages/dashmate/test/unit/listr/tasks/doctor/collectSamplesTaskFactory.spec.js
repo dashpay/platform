@@ -164,6 +164,8 @@ describe('collectSamplesTaskFactory', () => {
       isNodeRunning: this.sinon.stub().resolves(false),
     };
 
+    dockerCompose.inspectServiceReplicas = async (...args) => [await dockerCompose.inspectService(...args)];
+
     const getBaseConfig = getBaseConfigFactory();
 
     defaultConfigs = new DefaultConfigs([
@@ -930,6 +932,23 @@ describe('collectSamplesTaskFactory', () => {
       }
 
       fs.rmSync(archiveRoot, { recursive: true, force: true });
+    });
+
+    it('should report every replica image without archiving the other containers commands or environment', async () => {
+      dockerCompose.imageState = () => ({ pins: { [SERVICE.name]: { imageId: 'current' } }, floors: {} });
+      dockerCompose.getServiceReplicas = async () => ({ [SERVICE.name]: 2 });
+      const replicas = ['current', 'stale'].map((Image) => ({ Image, State: { Status: 'running' } }));
+      const secret = generateRandomString(24);
+      replicas[1].Config = { Cmd: ['service', '--token', secret], Env: ['TOKEN=private-secondary-env'] };
+      dockerCompose.logs.resolves({ out: `token ${secret} rejected`, err: '' });
+      dockerCompose.inspectService.resolves(replicas[0]);
+      dockerCompose.inspectServiceReplicas = async () => replicas;
+      const archive = readArchivedBytes(await collectAndArchive());
+      const result = samples.getServiceInfo(SERVICE.name, 'imageVerification');
+      expect(result.runningImageIds).to.deep.equal(['current', 'stale']);
+      expect(result.restartNeeded).to.equal(true);
+      expect(archive).to.not.contain(secret);
+      expect(archive).to.not.contain('private-secondary-env');
     });
 
     it('should not archive the values of container environment variables', async () => {

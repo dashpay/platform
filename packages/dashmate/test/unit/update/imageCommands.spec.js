@@ -148,7 +148,11 @@ describe('verified image command boundaries', () => {
     const dc = new DockerCompose(null, null, home);
     const list = () => [{ name: 'gateway', title: 'Gateway', image }];
     dc.inspectService = async () => ({ Id: 'running', Image: digest('c'), State: { Status: 'running' } });
-    const status = { imageState: () => dc.imageState(config, imagePackage), inspectService: dc.inspectService };
+    const status = {
+      imageState: () => dc.imageState(config, imagePackage),
+      getServiceReplicas: async () => ({ gateway: 1 }),
+      inspectServiceReplicas: async () => [await dc.inspectService()],
+    };
     const { gateway } = await getServicesScopeFactory(status, list)(config);
     assert.equal(gateway.authority, 'unverified');
     assert.equal(gateway.restartNeeded, false);

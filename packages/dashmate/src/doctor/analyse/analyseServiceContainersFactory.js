@@ -28,7 +28,7 @@ export default function analyseServiceContainersFactory(
     const problems = [];
     for (const service of services) {
       const verification = samples.getServiceInfo(service.name, 'imageVerification');
-      if (verification?.prepared && verification.prepared !== verification.running) {
+      if (verification?.prepared && (verification.restartNeeded ?? (verification.prepared !== verification.running))) {
         const config = samples.getDashmateConfig();
         const flag = renderConfigFlag(config.getName());
         problems.push(new Problem(

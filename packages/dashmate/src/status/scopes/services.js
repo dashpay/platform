@@ -1,4 +1,4 @@
-import { runningImageId } from '../../update/pinnedImage.js';
+import { replicaImageState } from '../../update/pinnedImage.js';
 import ContainerIsNotPresentError from '../../docker/errors/ContainerIsNotPresentError.js';
 import { DockerStatusEnum } from '../enums/dockerStatus.js';
 /**
@@ -18,16 +18,18 @@ export default function getServicesScopeFactory(dockerCompose, getServiceList) {
     const state = dockerCompose.imageState?.(config);
     const services = getServiceList(config, { pins: state?.pins });
 
+    const counts = state && Object.keys(state.pins).length
+      ? await dockerCompose.getServiceReplicas(config).catch(() => ({})) : {};
     const scope = {};
 
     for (const { name, title, image } of services) {
       let containerId;
       let status;
-      let runningId;
+      let replicas = [];
 
       try {
-        const info = await dockerCompose.inspectService(config, name);
-        runningId = runningImageId(info, state?.pins[name]?.imageId);
+        replicas = await dockerCompose.inspectServiceReplicas(config, name);
+        const [info] = replicas;
         ({
           Id: containerId,
           State: {
@@ -61,15 +63,16 @@ export default function getServicesScopeFactory(dockerCompose, getServiceList) {
       if (state) {
         const pin = state.pins[name];
         const floor = pin?.version ? state.floors[`${pin.repository}:${pin.version.split('-')[1]?.split('.')[0] ?? 'final'}`] : null;
+        const observed = replicaImageState(replicas, pin, counts[name]);
         Object.assign(scope[name], {
           authority: pin?.authority ?? 'unknown',
           digest: pin?.digest ?? null,
           floor: floor ?? null,
           preparedImageId: pin?.imageId ?? null,
-          runningImageId: runningId ?? null,
+          runningImageId: observed.runningImageIds[0] ?? null,
+          ...observed,
           note: pin?.note ?? null,
           allowUnverifiedUnneeded: pin?.allowUnverifiedUnneeded ?? false,
-          restartNeeded: Boolean(pin && pin.imageId !== runningId),
         });
       }
     }
