@@ -10,8 +10,6 @@ use crate::version::mocks::v3_test::TEST_PLATFORM_V3;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
 #[cfg(feature = "mock-versions")]
-use crate::version::mocks::v5_test::TEST_PLATFORM_V5;
-#[cfg(feature = "mock-versions")]
 use crate::version::mocks::v6_test::TEST_PLATFORM_V6;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
@@ -81,7 +79,6 @@ const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
     TEST_PLATFORM_V2,
     TEST_PLATFORM_V3,
     TEST_PLATFORM_V4,
-    TEST_PLATFORM_V5,
     TEST_PLATFORM_V6,
 ];
 
@@ -101,11 +98,13 @@ impl PlatformVersion {
                     let versions = PLATFORM_TEST_VERSIONS
                         .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
 
-                    return versions.get(test_version as usize - 2).ok_or(
-                        PlatformVersionError::UnknownVersionError(format!(
+                    // Found by its number, not by its place: the list holds no version 5
+                    return versions
+                        .iter()
+                        .find(|platform_version| platform_version.protocol_version == version)
+                        .ok_or(PlatformVersionError::UnknownVersionError(format!(
                             "no test platform version {test_version}"
-                        )),
-                    );
+                        )));
                 }
             }
             PLATFORM_VERSIONS.get(version as usize - 1).ok_or_else(|| {
@@ -123,13 +122,14 @@ impl PlatformVersion {
             #[cfg(feature = "mock-versions")]
             {
                 if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
-                    let test_version = version - (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES);
-
                     // Init default set of test versions
                     let versions = PLATFORM_TEST_VERSIONS
                         .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
 
-                    return versions.get(test_version as usize - 2);
+                    // Found by its number, not by its place: the list holds no version 5
+                    return versions
+                        .iter()
+                        .find(|platform_version| platform_version.protocol_version == version);
                 }
             }
             PLATFORM_VERSIONS.get(version as usize - 1)
@@ -152,11 +152,13 @@ impl PlatformVersion {
                         let versions = PLATFORM_TEST_VERSIONS
                             .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
 
-                        return versions.get(test_version as usize - 2).ok_or(
-                            PlatformVersionError::UnknownVersionError(format!(
+                        // Found by its number, not by its place: the list holds no version 5
+                        return versions
+                            .iter()
+                            .find(|platform_version| platform_version.protocol_version == version)
+                            .ok_or(PlatformVersionError::UnknownVersionError(format!(
                                 "no test platform version {test_version}"
-                            )),
-                        );
+                            )));
                     }
                 }
                 PLATFORM_VERSIONS.get(version as usize - 1).ok_or(

@@ -85,6 +85,32 @@ impl DocumentUpdatePriceTransitionActionAccessorsV0 for DocumentUpdatePriceTrans
             }
         }
     }
+
+    fn storage_holder_id(&self) -> Option<Identifier> {
+        match self {
+            DocumentUpdatePriceTransitionAction::V0(v0) => v0.storage_holder_id,
+        }
+    }
+
+    fn set_storage_holder_id(&mut self, storage_holder_id: Option<Identifier>) {
+        match self {
+            DocumentUpdatePriceTransitionAction::V0(v0) => v0.storage_holder_id = storage_holder_id,
+        }
+    }
+
+    fn stored_document(&self) -> Option<&Document> {
+        match self {
+            DocumentUpdatePriceTransitionAction::V0(v0) => v0.stored_document.as_deref(),
+        }
+    }
+
+    fn set_stored_document(&mut self, stored_document: Document) {
+        match self {
+            DocumentUpdatePriceTransitionAction::V0(v0) => {
+                v0.stored_document = Some(Box::new(stored_document))
+            }
+        }
+    }
 }
 
 /// document from update price transition

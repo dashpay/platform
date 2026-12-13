@@ -4997,6 +4997,7 @@ pub(in crate::execution) mod tests {
                 consumed_documents: Vec::new(),
                 derived_index_values: None,
                 decision_proposal: None,
+                change_set: None,
             })
         }
 

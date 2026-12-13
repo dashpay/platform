@@ -10,6 +10,7 @@ use dash_sdk::platform::address_sync::AddressFunds;
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::PlatformAddress;
 use dpp::identity::signer::Signer;
+use dpp::identity::KeyType;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::mnemonic::Mnemonic;
@@ -268,6 +269,7 @@ async fn should_hold_and_store_the_first_addresses_of_a_registered_wallet() {
     // The receive address needs no seed, and nothing is left to derive.
     let receive = platform
         .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+        .await
         .expect("a receive address");
     assert_eq!(receive, addresses[0].address());
     assert!(platform.holds_p2pqkh_address(&receive));
@@ -278,6 +280,14 @@ async fn should_hold_and_store_the_first_addresses_of_a_registered_wallet() {
             .expect("the wallet is registered"),
         0
     );
+
+    // A key type no address may use is refused here, before a host goes for the seed.
+    assert!(matches!(
+        platform
+            .p2pqkh_addresses_to_derive(KeyType::ECDSA_SECP256K1)
+            .await,
+        Err(PlatformWalletError::KeyDerivation(_))
+    ));
 
     // Registration stored every one of them, with no proven state.
     let stored = persister.take();
@@ -304,7 +314,9 @@ async fn should_hold_no_address_on_a_backend_that_does_not_store_them() {
     assert!(platform.p2pqkh_addresses().is_empty());
     assert!(persister.take().is_empty());
     assert!(matches!(
-        platform.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE),
+        platform
+            .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
         Err(PlatformWalletError::AddressNotFound(_))
     ));
     assert!(matches!(
@@ -438,6 +450,7 @@ async fn should_record_what_a_transition_proves_and_derive_past_a_used_address()
     assert_eq!(
         platform
             .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await
             .expect("a receive address"),
         addresses[0].address()
     );
@@ -449,7 +462,7 @@ async fn should_derive_a_branch_of_another_key_type_on_request() {
     let platform = wallet.platform();
     let slh_dsa = dpp::identity::KeyType::SLH_DSA_SHA2_128S;
     assert!(matches!(
-        platform.p2pqkh_receive_address(0, slh_dsa),
+        platform.p2pqkh_receive_address(0, slh_dsa).await,
         Err(PlatformWalletError::AddressNotFound(_))
     ));
 
@@ -467,9 +480,11 @@ async fn should_derive_a_branch_of_another_key_type_on_request() {
     assert_ne!(
         platform
             .p2pqkh_receive_address(0, slh_dsa)
+            .await
             .expect("a receive address"),
         platform
             .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await
             .expect("a receive address")
     );
 }
@@ -512,6 +527,67 @@ async fn should_take_no_seed_for_a_wallet_without_a_platform_payment_account() {
             Err(PlatformWalletError::AccountNotFound(_))
         ));
     }
+    // Nor is a host sent for the seed: the count says so first.
+    assert!(matches!(
+        platform
+            .p2pqkh_addresses_to_derive(DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
+        Err(PlatformWalletError::AccountNotFound(_))
+    ));
+}
+
+/// A handle kept past the wallet's removal offers no address: the wallet registered under the
+/// id now, if any, need not watch what that handle holds.
+#[tokio::test]
+async fn should_offer_no_receive_address_once_the_wallet_is_removed() {
+    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
+    let manager = Arc::new(PlatformWalletManager::new(
+        sdk,
+        Arc::new(RecordingPersister::default()),
+        event_handler,
+    ));
+    let register = || async {
+        manager
+            .create_wallet_from_seed_bytes(
+                Network::Testnet,
+                &seed(),
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .expect("the wallet registers")
+    };
+    let wallet = register().await;
+    let kept = wallet.platform().clone();
+    assert!(kept
+        .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+        .await
+        .is_ok());
+
+    manager
+        .remove_wallet(&wallet.wallet_id())
+        .await
+        .expect("the wallet is removed");
+    assert!(matches!(
+        kept.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    ));
+
+    // The same seed registered again is another registration: the kept handle stays refused,
+    // the new wallet offers its own.
+    let again = register().await;
+    assert!(matches!(
+        kept.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    ));
+    assert!(again
+        .platform()
+        .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+        .await
+        .is_ok());
 }
 
 #[tokio::test]
@@ -688,7 +764,7 @@ async fn should_not_hold_derived_addresses_the_store_refused() {
     ));
     assert_eq!(platform.p2pqkh_addresses(), before);
     assert!(matches!(
-        platform.p2pqkh_receive_address(0, slh_dsa),
+        platform.p2pqkh_receive_address(0, slh_dsa).await,
         Err(PlatformWalletError::AddressNotFound(_))
     ));
 
@@ -699,7 +775,7 @@ async fn should_not_hold_derived_addresses_the_store_refused() {
         .expect("the store takes them now");
     assert!(!derived.is_empty());
     assert_eq!(persister.take().len(), derived.len());
-    assert!(platform.p2pqkh_receive_address(0, slh_dsa).is_ok());
+    assert!(platform.p2pqkh_receive_address(0, slh_dsa).await.is_ok());
 }
 
 /// A reset drops every cached balance, the `P2pqkh` ones too, and keeps the addresses. A host
@@ -737,6 +813,7 @@ async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
     assert_ne!(
         platform
             .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await
             .expect("a receive address"),
         addresses[0].address()
     );
@@ -923,7 +1000,9 @@ async fn should_take_no_handed_in_address_on_a_backend_that_does_not_store_them(
         .expect("restores");
     assert!(platform.p2pqkh_addresses().is_empty());
     assert!(matches!(
-        platform.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE),
+        platform
+            .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
         Err(PlatformWalletError::AddressNotFound(_))
     ));
 }
@@ -951,7 +1030,7 @@ async fn should_not_hold_derived_addresses_that_did_not_reach_the_disk() {
         .await
         .expect("stored and flushed")
         .is_empty());
-    assert!(platform.p2pqkh_receive_address(0, slh_dsa).is_ok());
+    assert!(platform.p2pqkh_receive_address(0, slh_dsa).await.is_ok());
 }
 
 /// A mock SDK that answers a lookup of exactly `addresses` with `answer`, proved at `height`.

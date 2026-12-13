@@ -4,8 +4,9 @@ use crate::balances::credits::TokenAmount;
 use crate::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
 #[cfg(feature = "state-transition-signing")]
 use crate::data_contract::associated_token::token_distribution_key::TokenDistributionType;
+use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
-#[cfg(feature = "state-transition-signing")]
+use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::DocumentTypeRef;
 #[cfg(feature = "state-transition-signing")]
 use crate::data_contract::TokenContractPosition;
@@ -46,7 +47,6 @@ use crate::tokens::token_pricing_schedule::TokenPricingSchedule;
 #[cfg(feature = "state-transition-signing")]
 use crate::tokens::{PrivateEncryptedNote, SharedEncryptedNote};
 use crate::ProtocolError;
-#[cfg(feature = "state-transition-signing")]
 use platform_value::Identifier;
 use platform_version::version::FeatureVersion;
 use platform_version::version::PlatformVersion;
@@ -73,6 +73,13 @@ pub struct StateTransitionCreationOptions {
     /// 250 contenders costs. A create that joins no contest ignores it, a decision proposal's
     /// included: its fund is fixed.
     pub contest_fund: Option<Credits>,
+    /// The identity that signs a replace, delete, erase, transfer or price update of a document
+    /// it does not own, as one the document type's permissions grant the action from protocol
+    /// version 16. The batch names it as its owner and the identity contract nonce and key are
+    /// its own; the document keeps its owner. `None` signs as the document's owner. A create
+    /// is signed by the document's owner and a purchase by the buyer, so their builders ignore
+    /// it.
+    pub signer_identity_id: Option<Identifier>,
 }
 
 impl StateTransitionCreationOptions {
@@ -120,6 +127,81 @@ impl StateTransitionCreationOptions {
                 .try_set_action_fee_agreement(action_fee_agreement)?;
         }
         Ok(transition)
+    }
+
+    /// The identity a batch replacing, transferring or repricing a document of `document_type`
+    /// owned by `document_owner_id` is signed as: the options' signer, or the document's owner.
+    /// Only a document type with permissions, at a protocol version that has them
+    /// (`authorize_document_action`), lets an identity other than the owner sign such an action;
+    /// anywhere else that signer is refused here, before a caller reserves its nonce for a
+    /// transition the network refuses. An erase is signed as [`Self::erase_batch_owner_id`] says.
+    pub fn batch_owner_id(
+        &self,
+        document_type: DocumentTypeRef,
+        document_owner_id: Identifier,
+        platform_version: &PlatformVersion,
+    ) -> Result<Identifier, ProtocolError> {
+        let owner_id = self.erase_batch_owner_id(document_owner_id, platform_version)?;
+        if owner_id != document_owner_id && document_type.permissions().is_none() {
+            return Err(ProtocolError::NotSupported(
+                "a document type without permissions lets only a document's owner sign an \
+                 action on it"
+                    .to_string(),
+            ));
+        }
+        Ok(owner_id)
+    }
+
+    /// The identity an erase of a document owned by `document_owner_id` is signed as: the
+    /// options' signer, or the document's owner. Any identity may continue an erasure already
+    /// committed, on any document type, so only the protocol version is checked: one without
+    /// document permissions (`authorize_document_action`) refuses a signer other than the
+    /// owner here, before a caller reserves its nonce.
+    pub fn erase_batch_owner_id(
+        &self,
+        document_owner_id: Identifier,
+        platform_version: &PlatformVersion,
+    ) -> Result<Identifier, ProtocolError> {
+        match self.signer_identity_id {
+            Some(signer_id) if signer_id != document_owner_id => {
+                if platform_version
+                    .dpp
+                    .contract_versions
+                    .document_type_versions
+                    .methods
+                    .authorize_document_action
+                    .is_none()
+                {
+                    return Err(ProtocolError::NotSupported(format!(
+                        "protocol version {} has no document permissions, so only a document's \
+                         owner signs an action on it",
+                        platform_version.protocol_version
+                    )));
+                }
+                Ok(signer_id)
+            }
+            _ => Ok(document_owner_id),
+        }
+    }
+
+    /// The identity a delete of a document of `document_type` owned by `document_owner_id` is
+    /// signed as ([`Self::batch_owner_id`]). A delete of an indexOnly document finds the entry by
+    /// its values under the batch's owner, so only the document's owner signs one.
+    pub fn delete_batch_owner_id(
+        &self,
+        document_type: DocumentTypeRef,
+        document_owner_id: Identifier,
+        platform_version: &PlatformVersion,
+    ) -> Result<Identifier, ProtocolError> {
+        let owner_id = self.batch_owner_id(document_type, document_owner_id, platform_version)?;
+        if document_type.index_only() && owner_id != document_owner_id {
+            return Err(ProtocolError::NotSupported(
+                "a delete of an indexOnly document is signed by its owner, under whom its entry \
+                 is found"
+                    .to_string(),
+            ));
+        }
+        Ok(owner_id)
     }
 
     /// `transition` stating the options' contest fund as the most it pays into its contest, if
@@ -1692,6 +1774,98 @@ mod action_fee_agreement_option_tests {
 }
 
 #[cfg(test)]
+mod signer_option_tests {
+    use super::*;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use crate::data_contract::DataContract;
+
+    const OWNER: Identifier = Identifier::new([1; 32]);
+    const EDITOR: Identifier = Identifier::new([2; 32]);
+
+    fn signed_by(signer: Option<Identifier>) -> StateTransitionCreationOptions {
+        StateTransitionCreationOptions {
+            signer_identity_id: signer,
+            ..Default::default()
+        }
+    }
+
+    /// Only a protocol version with document permissions, on a document type that declares
+    /// them, authorizes an action an identity other than the document's owner signs, so anything
+    /// else refuses to build it before a nonce is reserved, while the owner, named or not, signs
+    /// at every version and on every type. An erase, which any identity may continue, is held
+    /// to the version alone.
+    #[test]
+    fn should_sign_as_another_identity_only_on_a_type_with_document_permissions() {
+        let latest = PlatformVersion::latest();
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        let permissioned = DataContract::from_value(
+            platform_value::to_value(crate::tests::fixtures::document_permissions::dpns_like())
+                .expect("the contract converts"),
+            true,
+            latest,
+        )
+        .expect("the DPNS-like contract registers");
+        let with_permissions = permissioned
+            .document_type_for_name("domain")
+            .expect("the domain type");
+        let owner_only = crate::system_data_contracts::load_system_data_contract(
+            crate::system_data_contracts::SystemDataContract::DPNS,
+            latest,
+        )
+        .expect("the DPNS contract");
+        let owner_only = owner_only
+            .document_type_for_name("domain")
+            .expect("the domain type");
+        for options in [signed_by(None), signed_by(Some(OWNER))] {
+            for version in [version_15, latest] {
+                for document_type in [owner_only, with_permissions] {
+                    assert_eq!(
+                        options.batch_owner_id(document_type, OWNER, version).ok(),
+                        Some(OWNER)
+                    );
+                    assert_eq!(
+                        options
+                            .delete_batch_owner_id(document_type, OWNER, version)
+                            .ok(),
+                        Some(OWNER)
+                    );
+                }
+                assert_eq!(
+                    options.erase_batch_owner_id(OWNER, version).ok(),
+                    Some(OWNER)
+                );
+            }
+        }
+        let editor = signed_by(Some(EDITOR));
+        assert_eq!(
+            editor.batch_owner_id(with_permissions, OWNER, latest).ok(),
+            Some(EDITOR)
+        );
+        assert_eq!(
+            editor
+                .delete_batch_owner_id(with_permissions, OWNER, latest)
+                .ok(),
+            Some(EDITOR)
+        );
+        assert_eq!(
+            editor.erase_batch_owner_id(OWNER, latest).ok(),
+            Some(EDITOR)
+        );
+        for refused in [
+            editor.batch_owner_id(owner_only, OWNER, latest),
+            editor.delete_batch_owner_id(owner_only, OWNER, latest),
+            editor.erase_batch_owner_id(OWNER, version_15),
+        ] {
+            assert!(
+                matches!(refused, Err(ProtocolError::NotSupported(_))),
+                "expected the refusal, got {refused:?}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod contest_fund_option_tests {
     use super::*;
     use crate::decision_proposal::{
@@ -1763,5 +1937,345 @@ mod contest_fund_option_tests {
             .set_document_type_name(PROPOSAL_DOCUMENT_TYPE_NAME.to_string());
 
         assert_eq!(stated(&options.apply_contest_fund(proposal)), Some(50));
+    }
+}
+
+#[cfg(all(test, feature = "state-transition-signing"))]
+mod signer_identity_option_tests {
+    use super::*;
+    use crate::address_funds::AddressWitness;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use crate::data_contract::DataContract;
+    use crate::document::DocumentV0;
+    use crate::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use crate::identity::{KeyID, KeyType, Purpose, SecurityLevel};
+    use crate::state_transition::StateTransitionOwned;
+    use crate::tests::fixtures::document_permissions::contract_json;
+    use platform_value::BinaryData;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    const OWNER: Identifier = Identifier::new([1; 32]);
+    const EDITOR: Identifier = Identifier::new([2; 32]);
+    const RECIPIENT: Identifier = Identifier::new([3; 32]);
+    const SIGNERS_KEY_ID: KeyID = 3;
+
+    /// Signs anything with a fixed signature: these builders are checked for whom the batch
+    /// names, not for the signature's validity.
+    #[derive(Debug)]
+    struct FixedSignatureSigner;
+
+    #[async_trait::async_trait]
+    impl Signer<IdentityPublicKey> for FixedSignatureSigner {
+        async fn sign(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            Ok(BinaryData::new(vec![7; 65]))
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            Err(ProtocolError::CorruptedCodeExecution(
+                "a document batch has no address witness".to_string(),
+            ))
+        }
+
+        fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+
+    fn signers_key() -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id: SIGNERS_KEY_ID,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ECDSA_SECP256K1,
+            read_only: false,
+            data: BinaryData::new(vec![2; 33]),
+            disabled_at: None,
+        }
+        .into()
+    }
+
+    fn owners_document() -> Document {
+        DocumentV0 {
+            id: Identifier::new([4; 32]),
+            owner_id: OWNER,
+            revision: Some(2),
+            ..Default::default()
+        }
+        .into()
+    }
+
+    /// Who the batch names as its owner, the identity its signature is checked against, and
+    /// the key it was signed with.
+    fn signed_as(state_transition: &StateTransition) -> (Identifier, Option<KeyID>) {
+        let StateTransition::Batch(batch) = state_transition else {
+            panic!("expected a document batch");
+        };
+        assert!(
+            state_transition
+                .signature()
+                .is_some_and(|signature| !signature.is_empty()),
+            "the batch is signed"
+        );
+        (batch.owner_id(), state_transition.signature_public_key_id())
+    }
+
+    /// A replace, delete, erase, transfer and price update of the owner's document, each built
+    /// through both batch versions with `options`, and whom each batch is signed as.
+    async fn signed_with(
+        options: StateTransitionCreationOptions,
+    ) -> Vec<(String, (Identifier, Option<KeyID>))> {
+        let platform_version = PlatformVersion::latest();
+        let contract = notes();
+        let document_type = contract
+            .document_type_for_name("note")
+            .expect("the contract declares note");
+        let key = signers_key();
+        let mut signed = Vec::new();
+        for batch_feature_version in [0, 1] {
+            let options = Some(StateTransitionCreationOptions {
+                batch_feature_version: Some(batch_feature_version),
+                ..options
+            });
+            let built = [
+                (
+                    "replace",
+                    BatchTransition::new_document_replacement_transition_from_document(
+                        owners_document(),
+                        document_type,
+                        &key,
+                        5,
+                        0,
+                        None,
+                        &FixedSignatureSigner,
+                        platform_version,
+                        options,
+                    )
+                    .await,
+                ),
+                (
+                    "delete",
+                    BatchTransition::new_document_deletion_transition_from_document(
+                        owners_document(),
+                        document_type,
+                        &key,
+                        5,
+                        0,
+                        None,
+                        &FixedSignatureSigner,
+                        platform_version,
+                        options,
+                    )
+                    .await,
+                ),
+                (
+                    "erase",
+                    BatchTransition::new_document_erase_transition_from_document(
+                        owners_document(),
+                        document_type,
+                        &key,
+                        5,
+                        0,
+                        &FixedSignatureSigner,
+                        platform_version,
+                        options,
+                    )
+                    .await,
+                ),
+                (
+                    "transfer",
+                    BatchTransition::new_document_transfer_transition_from_document(
+                        owners_document(),
+                        document_type,
+                        RECIPIENT,
+                        &key,
+                        5,
+                        0,
+                        None,
+                        &FixedSignatureSigner,
+                        platform_version,
+                        options,
+                    )
+                    .await,
+                ),
+                (
+                    "update price",
+                    BatchTransition::new_document_update_price_transition_from_document(
+                        owners_document(),
+                        document_type,
+                        100,
+                        &key,
+                        5,
+                        0,
+                        None,
+                        &FixedSignatureSigner,
+                        platform_version,
+                        options,
+                    )
+                    .await,
+                ),
+            ];
+            for (action, state_transition) in built {
+                let state_transition = state_transition.unwrap_or_else(|error| {
+                    panic!("{action} at batch version {batch_feature_version}: {error}")
+                });
+                signed.push((
+                    format!("{action} at batch version {batch_feature_version}"),
+                    signed_as(&state_transition),
+                ));
+            }
+        }
+        signed
+    }
+
+    /// An identity the document type's permissions grant an action on someone else's document
+    /// signs it with its own key: the batch must name it, not the document's owner, or the
+    /// signature is checked against the wrong identity.
+    #[tokio::test]
+    async fn should_name_a_non_owner_signer_on_each_action_on_a_document() {
+        let signed = signed_with(StateTransitionCreationOptions {
+            signer_identity_id: Some(EDITOR),
+            ..Default::default()
+        })
+        .await;
+
+        for (built, signed_as) in signed {
+            assert_eq!(signed_as, (EDITOR, Some(SIGNERS_KEY_ID)), "{built}");
+        }
+    }
+
+    /// Options without a signer sign as the document's owner, as every caller did before
+    /// another identity could be granted an action.
+    #[tokio::test]
+    async fn should_sign_as_the_documents_owner_without_a_signer() {
+        for (built, signed_as) in signed_with(StateTransitionCreationOptions::default()).await {
+            assert_eq!(signed_as, (OWNER, Some(SIGNERS_KEY_ID)), "{built}");
+        }
+    }
+
+    /// A contract of one type, `note`, whose permissions let its owner replace, delete,
+    /// transfer and reprice a note: another identity's action on one is an action only such a
+    /// type may grant.
+    fn notes() -> DataContract {
+        let contract = contract_json(
+            json!({}),
+            serde_json::Value::Null,
+            json!({
+                "note": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "transferable": 1,
+                    "tradeMode": 1,
+                    "properties": {
+                        "text": { "type": "string", "maxLength": 63, "position": 0 }
+                    },
+                    "additionalProperties": false,
+                    "permissions": {
+                        "ownerEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
+                        "ownerManages": {
+                            "roles": "$owner",
+                            "actions": ["delete", "transfer", "update_price"]
+                        }
+                    }
+                }
+            }),
+        );
+        let value = platform_value::to_value(contract).expect("the contract converts");
+        DataContract::from_value(value, true, PlatformVersion::latest())
+            .unwrap_or_else(|error| panic!("expected the contract to register: {error}"))
+    }
+
+    /// A contract of one indexOnly type, `like`, whose entries are found by their values.
+    fn likes() -> DataContract {
+        let contract = contract_json(
+            json!({}),
+            serde_json::Value::Null,
+            json!({
+                "like": {
+                    "type": "object",
+                    "indexOnly": true,
+                    "documentsMutable": false,
+                    "properties": {
+                        "hashtag": { "type": "string", "maxLength": 63, "position": 0 }
+                    },
+                    "required": ["hashtag"],
+                    "indices": [
+                        {
+                            "name": "byHashtag",
+                            "properties": [{ "hashtag": "asc" }],
+                            "terminal": "$ownerId"
+                        }
+                    ],
+                    "additionalProperties": false
+                }
+            }),
+        );
+        let value = platform_value::to_value(contract).expect("the contract converts");
+        DataContract::from_value(value, true, PlatformVersion::latest())
+            .unwrap_or_else(|error| panic!("expected the contract to register: {error}"))
+    }
+
+    /// An indexOnly delete finds the entry by its values under the batch's owner: signed by
+    /// another identity it would look for that identity's entry, so the builder refuses it.
+    #[tokio::test]
+    async fn should_refuse_an_index_only_delete_signed_by_another_identity() {
+        let contract = likes();
+        let like_type = contract
+            .document_type_for_name("like")
+            .expect("the like type");
+        let like: Document = DocumentV0 {
+            id: Identifier::new([5; 32]),
+            owner_id: OWNER,
+            properties: BTreeMap::from([("hashtag".to_string(), "dash".into())]),
+            ..Default::default()
+        }
+        .into();
+        let key = signers_key();
+        for batch_feature_version in [0, 1] {
+            let delete_signed_by = |signer_identity_id| {
+                BatchTransition::new_document_deletion_transition_from_document(
+                    like.clone(),
+                    like_type,
+                    &key,
+                    5,
+                    0,
+                    None,
+                    &FixedSignatureSigner,
+                    PlatformVersion::latest(),
+                    Some(StateTransitionCreationOptions {
+                        batch_feature_version: Some(batch_feature_version),
+                        signer_identity_id,
+                        ..Default::default()
+                    }),
+                )
+            };
+            assert!(
+                matches!(
+                    delete_signed_by(Some(EDITOR)).await,
+                    Err(ProtocolError::NotSupported(_))
+                ),
+                "batch version {batch_feature_version}"
+            );
+            for signer_identity_id in [None, Some(OWNER)] {
+                let signed = delete_signed_by(signer_identity_id).await;
+                assert_eq!(
+                    signed_as(&signed.unwrap_or_else(|error| panic!(
+                        "batch version {batch_feature_version}: {error}"
+                    ))),
+                    (OWNER, Some(SIGNERS_KEY_ID))
+                );
+            }
+        }
     }
 }
