@@ -1356,6 +1356,20 @@ fn should_fail_on_a_request_its_action_does_not_match() {
         system: &author_as_actor,
         ..request
     };
+    let another_owner = AuthorizationRequest {
+        owner_id: Identifier::new([40; 32]),
+        ..request
+    };
+    let moderator_change_with_fields = ChangeSet {
+        fields: BTreeSet::from(["text".to_string()]),
+        moderator_fields_only: true,
+    };
+    let owners_moderator_change_with_fields = AuthorizationRequest {
+        actor_id: AUTHOR,
+        system: &author_as_actor,
+        change_set: Some(&moderator_change_with_fields),
+        ..request
+    };
     for (inconsistent, described) in [
         (without_change_set, "a replace without what it writes"),
         (without_stored, "a replace without the document it replaces"),
@@ -1364,6 +1378,14 @@ fn should_fail_on_a_request_its_action_does_not_match() {
             "a moderator-only change by someone other than the owner",
         ),
         (two_actors, "a `$actorId` other than the actor"),
+        (
+            another_owner,
+            "a replace naming an owner other than the stored document's",
+        ),
+        (
+            owners_moderator_change_with_fields,
+            "a moderator-only change that still has fields to judge",
+        ),
     ] {
         assert!(
             matches!(
@@ -1384,6 +1406,10 @@ fn should_fail_on_a_request_its_action_does_not_match() {
             "a moderator-only change by someone other than the owner",
         ),
         (two_actors, "a `$actorId` other than the actor"),
+        (
+            owners_moderator_change_with_fields,
+            "a moderator-only change that still has fields to judge",
+        ),
     ] {
         assert!(
             matches!(

@@ -35,11 +35,21 @@ impl DocumentPermissions {
         R::Error: From<ProtocolError>,
     {
         check_request(request, true)?;
-        if request.action == DocumentAction::Replace && request.stored.is_none() {
-            return Err(ProtocolError::CorruptedCodeExecution(
-                "a replace is judged without the document it replaces".to_string(),
-            )
-            .into());
+        if request.action == DocumentAction::Replace {
+            let Some(stored) = request.stored else {
+                return Err(ProtocolError::CorruptedCodeExecution(
+                    "a replace is judged without the document it replaces".to_string(),
+                )
+                .into());
+            };
+            // `$owner` is matched against the request's owner and the listing judged with the
+            // stored document's, so the two must be one identity
+            if stored.owner_id() != request.owner_id {
+                return Err(ProtocolError::CorruptedCodeExecution(
+                    "a replace is judged for an owner other than the stored document's".to_string(),
+                )
+                .into());
+            }
         }
         // A bar lets the actor through for its own document alone
         if request.barred && request.actor_id != request.owner_id {
@@ -308,8 +318,9 @@ impl DocumentPermissions {
 
 /// Fails when `request` does not describe its action, a fault of the code building it that never
 /// decides a permission: a create or a replace without what it writes, a `$actorId` naming an
-/// identity other than the actor its subjects are matched with, or a moderator-only change by an
-/// identity other than the document's owner, where the owner is known.
+/// identity other than the actor its subjects are matched with, a moderator-only change that
+/// still lists fields to cover, or a moderator-only change by an identity other than the
+/// document's owner, where the owner is known.
 fn check_request(
     request: &AuthorizationRequest<'_>,
     owner_known: bool,
@@ -327,6 +338,15 @@ fn check_request(
     {
         return Err(ProtocolError::CorruptedCodeExecution(format!(
             "a {} is judged with a $actorId other than its actor",
+            request.action
+        )));
+    }
+    if request
+        .change_set
+        .is_some_and(|change_set| change_set.moderator_fields_only && !change_set.fields.is_empty())
+    {
+        return Err(ProtocolError::CorruptedCodeExecution(format!(
+            "a {} changing moderator fields only is judged with other fields to cover",
             request.action
         )));
     }
