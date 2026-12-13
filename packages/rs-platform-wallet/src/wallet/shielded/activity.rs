@@ -661,7 +661,8 @@ fn split_legacy_rows(
         // would leave the batch without a confirmed record, so the split
         // waits for it to settle.
         let mut unconfirmed_owner = false;
-        let partly_owned = keys.iter().any(|key| {
+        // Every cluster is checked: a later one may have an unconfirmed owner.
+        let partly_owned = keys.iter().fold(false, |partly_owned, key| {
             let (mut owned, mut unowned) = (false, false);
             for cmx in clusters[key].commitments() {
                 let mut others = owners
@@ -677,7 +678,7 @@ fn split_legacy_rows(
                     unconfirmed_owner |= others.any(|owner| unconfirmed.contains(owner));
                 }
             }
-            owned && unowned
+            partly_owned || (owned && unowned)
         });
         if unconfirmed_owner {
             changes.deferred = true;
@@ -1585,6 +1586,49 @@ mod tests {
             assert_eq!(changes.deferred, !splits);
             assert_eq!(state.activity[&owned.id], owned);
         }
+    }
+
+    #[test]
+    fn should_defer_an_aggregate_whose_later_cluster_has_an_unconfirmed_owner() {
+        let receipt = own_note(1, 11, 100, 7000, false);
+        let first = outgoing(2, addr(1), 100, 500, vec![]);
+        let second = outgoing(3, addr(2), 100, 600, vec![]);
+        let cmxs = vec![receipt.cmx, first.cmx, second.cmx];
+        let aggregate = ShieldedActivityEntry {
+            id: compute_activity_id(&cmxs),
+            kind: ShieldedActivityKind::Sent,
+            direction: ShieldedDirection::Out,
+            amount: 1100,
+            fee: None,
+            counterparty: Some(addr(1)),
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: 0,
+            min_note_position: Some(0),
+            note_cmxs: cmxs,
+            spent_nullifiers: vec![],
+        };
+        let live = |cmx: [u8; 32], status| ShieldedActivityEntry {
+            id: compute_activity_id(&[cmx]),
+            note_cmxs: vec![cmx],
+            created_at_ms: 123,
+            status,
+            ..aggregate.clone()
+        };
+        let mut state = SubwalletState::default();
+        state.save_note(&receipt);
+        state.record_outgoing_note(&first);
+        state.record_outgoing_note(&second);
+        let snapshot = [
+            aggregate.clone(),
+            live(first.cmx, ShieldedActivityStatus::Confirmed),
+            live(receipt.cmx, ShieldedActivityStatus::Pending),
+        ];
+        let changes = restore_activity(&mut state, &snapshot, |_| false);
+        assert!(changes.removed.is_empty() && changes.upserts.is_empty());
+        assert!(changes.deferred);
+        assert_eq!(state.activity[&aggregate.id], aggregate);
     }
 
     #[test]
