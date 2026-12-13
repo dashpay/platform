@@ -531,13 +531,48 @@ const MAX_SUPERSEDED_SYNC_RETRIES: usize = 2;
 /// `NetworkShieldedCoordinator::restore_outstanding`.
 #[derive(Default)]
 struct RestoreOutstanding {
-    /// Corrections the host has not accepted, by the restore generation
-    /// that produced them.
-    undelivered: BTreeMap<SubwalletId, u64>,
+    /// Corrections the host has not accepted.
+    undelivered: BTreeMap<SubwalletId, PendingCorrection>,
     /// Aggregates kept for missing notes, by a fingerprint of the host
     /// snapshot that lacked them.
     deferred: BTreeMap<SubwalletId, u64>,
     generation: u64,
+}
+
+/// One subwallet's undelivered restore correction, stamped with the
+/// restore generation that produced it.
+#[derive(Clone)]
+struct PendingCorrection {
+    generation: u64,
+    removed: BTreeSet<[u8; 32]>,
+    rows: Vec<crate::wallet::shielded::activity::ShieldedActivityEntry>,
+}
+
+impl PendingCorrection {
+    fn of(id: &SubwalletId, changes: &ShieldedChangeSet, generation: u64) -> Self {
+        Self {
+            generation,
+            removed: changes
+                .removed_activity_ids
+                .get(id)
+                .cloned()
+                .unwrap_or_default(),
+            rows: changes
+                .activity_entries
+                .get(id)
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Whether the host's activity rows already reflect this correction.
+    fn applied(
+        &self,
+        activity: &[crate::wallet::shielded::activity::ShieldedActivityEntry],
+    ) -> bool {
+        self.rows.iter().all(|row| activity.contains(row))
+            && !activity.iter().any(|row| self.removed.contains(&row.id))
+    }
 }
 
 impl RestoreOutstanding {
@@ -711,13 +746,18 @@ impl ShieldedInstall<'_> {
         let epoch = coordinator.store_epoch.watch();
         // The generations this publish answers for, read while the install
         // lock still keeps a newer restore out.
-        let published: Vec<(SubwalletId, Option<u64>)> = {
+        let published: Vec<(SubwalletId, Option<u64>, PendingCorrection)> = {
             let outstanding = coordinator.restore_outstanding.read().await;
             corrections
                 .removed_activity_ids
                 .keys()
                 .chain(corrections.activity_entries.keys())
-                .map(|id| (*id, outstanding.undelivered.get(id).copied()))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|id| {
+                    let generation = outstanding.undelivered.get(id).map(|p| p.generation);
+                    (*id, generation, PendingCorrection::of(id, &corrections, 0))
+                })
                 .collect()
         };
         drop(self);
@@ -747,14 +787,12 @@ impl ShieldedInstall<'_> {
         };
         let mut guard = coordinator.restore_outstanding.write().await;
         let outstanding = &mut *guard;
-        for (id, generation) in published {
+        for (id, generation, mut pending) in published {
             if !delivered {
                 outstanding.generation += 1;
-                outstanding
-                    .undelivered
-                    .entry(id)
-                    .or_insert(outstanding.generation);
-            } else if outstanding.undelivered.get(&id).copied() == generation {
+                pending.generation = outstanding.generation;
+                outstanding.undelivered.entry(id).or_insert(pending);
+            } else if outstanding.undelivered.get(&id).map(|p| p.generation) == generation {
                 outstanding.undelivered.remove(&id);
             }
         }
@@ -2018,7 +2056,7 @@ impl NetworkShieldedCoordinator {
             reconciled.push((
                 *id,
                 restored.deferred.then(|| snapshot_fingerprint(sub)),
-                !restored.removed.is_empty() || !restored.upserts.is_empty(),
+                &sub.activity,
             ));
             if !restored.removed.is_empty() {
                 corrections
@@ -2048,19 +2086,35 @@ impl NetworkShieldedCoordinator {
         drop(store);
         // Mark before the caller can suspend on publishing, so a dropped
         // bind still restores again. Only a subwallet this restore
-        // reconciled settles its own mark.
+        // reconciled settles its own mark, and an earlier correction the
+        // memory no longer re-derives is settled only by host rows that
+        // show it; until then it is published again.
         let mut guard = self.restore_outstanding.write().await;
         let outstanding = &mut *guard;
-        for (id, deferred, corrected) in reconciled {
+        for (id, deferred, activity) in reconciled {
             match deferred {
                 Some(fingerprint) => outstanding.deferred.insert(id, fingerprint),
                 None => outstanding.deferred.remove(&id),
             };
+            let corrected = corrections.removed_activity_ids.contains_key(&id)
+                || corrections.activity_entries.contains_key(&id);
             if corrected {
                 outstanding.generation += 1;
-                outstanding.undelivered.insert(id, outstanding.generation);
-            } else {
-                outstanding.undelivered.remove(&id);
+                let pending = PendingCorrection::of(&id, &corrections, outstanding.generation);
+                outstanding.undelivered.insert(id, pending);
+            } else if let Some(pending) = outstanding.undelivered.get(&id) {
+                if pending.applied(activity) {
+                    outstanding.undelivered.remove(&id);
+                } else {
+                    if !pending.removed.is_empty() {
+                        corrections
+                            .removed_activity_ids
+                            .insert(id, pending.removed.clone());
+                    }
+                    for row in &pending.rows {
+                        corrections.record_activity_entry(id, row.clone());
+                    }
+                }
             }
         }
         drop(guard);
@@ -6574,6 +6628,22 @@ mod tests {
             let install = coordinator.begin_install(id.wallet_id).await;
             assert!(install.is_hydrated().await);
             assert_eq!(install.restore_outstanding(&snapshot).await, bind == 0);
+            // A snapshot without activity rows does not show the refused
+            // correction applied: it is published again, not settled.
+            let mut notes_only = ShieldedSyncStartState::default();
+            let mut sub = snapshot.per_subwallet[&id].clone();
+            sub.activity.clear();
+            notes_only.per_subwallet.insert(id, sub);
+            let again = install.restore(&notes_only).await.unwrap();
+            assert_eq!(again.is_empty(), bind == 1);
+            if bind == 0 {
+                assert_eq!(
+                    again.removed_activity_ids[&id],
+                    BTreeSet::from([aggregate.id])
+                );
+                assert_eq!(again.activity_entries[&id].len(), 2);
+                assert!(install.restore_outstanding(&notes_only).await);
+            }
         }
         let delivered = host.1.lock().unwrap();
         assert_eq!(delivered.len(), 1);

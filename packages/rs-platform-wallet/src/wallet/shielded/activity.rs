@@ -616,6 +616,11 @@ fn split_legacy_rows(
             owners.entry(*cmx).or_default().insert(row.id);
         }
     }
+    let unconfirmed: BTreeSet<[u8; 32]> = rows
+        .values()
+        .filter(|row| row.status != ShieldedActivityStatus::Confirmed)
+        .map(|row| row.id)
+        .collect();
     let mut rebuild = BTreeMap::new();
     rows.retain(|_, row| {
         if !candidate(row) {
@@ -652,19 +657,28 @@ fn split_legacy_rows(
             return true;
         }
         // Another row owning only part of a cluster would suppress the
-        // whole replacement and lose the rest of it.
-        let partly_owned = keys.iter().any(|key| {
-            let owned: Vec<bool> = clusters[key]
-                .commitments()
-                .map(|cmx| {
-                    owners
-                        .get(&cmx)
-                        .is_some_and(|ids| ids.iter().any(|owner| *owner != row.id))
-                })
-                .collect();
-            owned.contains(&true) && owned.contains(&false)
+        // whole replacement and lose the rest of it; one not yet confirmed
+        // would leave the batch without a confirmed record.
+        let covered_badly = keys.iter().any(|key| {
+            let (mut owned, mut unowned) = (false, false);
+            for cmx in clusters[key].commitments() {
+                let mut others = owners
+                    .get(&cmx)
+                    .into_iter()
+                    .flatten()
+                    .filter(|owner| **owner != row.id)
+                    .peekable();
+                if others.peek().is_none() {
+                    unowned = true;
+                } else if others.any(|owner| unconfirmed.contains(owner)) {
+                    return true;
+                } else {
+                    owned = true;
+                }
+            }
+            owned && unowned
         });
-        if partly_owned || compute_activity_id(&commitments) != row.id {
+        if covered_badly || compute_activity_id(&commitments) != row.id {
             return true;
         }
         // One aggregate covers one batch, so its kind records how the old
@@ -1519,6 +1533,52 @@ mod tests {
         let changes = restore_activity(&mut state, std::slice::from_ref(&aggregate), |_| false);
         assert!(changes.removed.is_empty() && changes.upserts.is_empty() && changes.deferred);
         assert_eq!(state.activity[&aggregate.id], aggregate);
+    }
+
+    #[test]
+    fn should_keep_a_confirmed_aggregate_while_its_send_row_is_unconfirmed() {
+        let receipt = own_note(1, 11, 100, 7000, false);
+        let send = outgoing(2, addr(1), 100, 500, vec![]);
+        let cmxs = vec![receipt.cmx, send.cmx];
+        let aggregate = ShieldedActivityEntry {
+            id: compute_activity_id(&cmxs),
+            kind: ShieldedActivityKind::Sent,
+            direction: ShieldedDirection::Out,
+            amount: send.value,
+            fee: None,
+            counterparty: Some(addr(1)),
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: 0,
+            min_note_position: Some(0),
+            note_cmxs: cmxs,
+            spent_nullifiers: vec![],
+        };
+        let live = ShieldedActivityEntry {
+            id: compute_activity_id(&[send.cmx]),
+            note_cmxs: vec![send.cmx],
+            created_at_ms: 123,
+            status: ShieldedActivityStatus::Failed,
+            ..aggregate.clone()
+        };
+        for (status, splits) in [
+            (ShieldedActivityStatus::Failed, false),
+            (ShieldedActivityStatus::Pending, false),
+            (ShieldedActivityStatus::Confirmed, true),
+        ] {
+            let owned = ShieldedActivityEntry {
+                status,
+                ..live.clone()
+            };
+            let mut state = SubwalletState::default();
+            state.save_note(&receipt);
+            state.record_outgoing_note(&send);
+            let snapshot = [aggregate.clone(), owned.clone()];
+            let changes = restore_activity(&mut state, &snapshot, |_| false);
+            assert_eq!(changes.removed.contains(&aggregate.id), splits);
+            assert_eq!(state.activity[&owned.id], owned);
+        }
     }
 
     #[test]
