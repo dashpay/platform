@@ -961,6 +961,44 @@ mod property_constraints_tests {
             self.process(&transition)
         }
 
+        /// Deletes the stored offer. On success the fixture holds no document.
+        async fn delete(&mut self) -> StateTransitionExecutionResult {
+            let platform_version = PlatformVersion::latest();
+            let document = self
+                .document
+                .clone()
+                .expect("a document must have been created first");
+            let transition = {
+                let offer_type = self
+                    .contract
+                    .document_type_for_name("offer")
+                    .expect("expected the offer document type");
+                BatchTransition::new_document_deletion_transition_from_document(
+                    document,
+                    offer_type,
+                    &self.key,
+                    self.next_nonce,
+                    0,
+                    None,
+                    &self.signer,
+                    platform_version,
+                    None,
+                )
+                .await
+                .expect("expected the delete transition")
+            };
+            self.next_nonce += 1;
+
+            let result = self.process(&transition);
+            if matches!(
+                result,
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            ) {
+                self.document = None;
+            }
+            result
+        }
+
         fn stored_offers(&self) -> Vec<Document> {
             let platform_version = PlatformVersion::latest();
             let query = DriveDocumentQuery::from_sql_expr(
@@ -1880,6 +1918,8 @@ mod property_constraints_tests {
         .into();
         set_valid_offer(&mut document);
 
+        // The owner signs a price update
+        let owner_id = document.owner_id();
         let action =
             DocumentUpdatePriceTransitionAction::V0(DocumentUpdatePriceTransitionActionV0 {
                 base: DocumentBaseTransitionAction::V0(DocumentBaseTransitionActionV0 {
@@ -1898,7 +1938,10 @@ mod property_constraints_tests {
             });
 
         let before = action
-            .validate_structure(PlatformVersion::get(13).expect("platform version 13 should exist"))
+            .validate_structure(
+                owner_id,
+                PlatformVersion::get(13).expect("platform version 13 should exist"),
+            )
             .expect("structure validation should run");
         assert!(
             before.is_valid(),
@@ -1907,7 +1950,7 @@ mod property_constraints_tests {
         );
 
         let at = action
-            .validate_structure(platform_version)
+            .validate_structure(owner_id, platform_version)
             .expect("structure validation should run");
         assert_matches!(
             at.errors.as_slice(),
@@ -3435,5 +3478,194 @@ mod property_constraints_tests {
                 .max_transitions_in_documents_batch,
             1
         );
+    }
+
+    // ---- the actor -----------------------------------------------------------------------------
+
+    /// [`owned_offer_schema`] with an `heirId`, `canBeDeleted`, and rules reading `$actorId`,
+    /// the identity signing the write (protocol version 16):
+    ///
+    /// * `givenOnlyToTheHeir`: whoever owns the offer either signs the write or is its heir,
+    ///   so an owner's own writes hold it, and a transfer, which the sender signs, holds it
+    ///   only for the heir;
+    /// * `sellerIsNotTheWriter`: a `sellerId`, when given, is not the identity writing;
+    /// * `price` frozen while its owner writes, `immutable` with a `when` reading the actor;
+    /// * `deletedOnlyByTheListed`, a `deleteConstraints` rule: the identity deleting is the
+    ///   `deleterId` the offer names.
+    fn inherited_offer_schema() -> Value {
+        let identifier = |position: u64| {
+            platform_value!({
+                "type": "array",
+                "byteArray": true,
+                "minItems": 32,
+                "maxItems": 32,
+                "contentMediaType": "application/x.dash.dpp.identifier",
+                "position": position
+            })
+        };
+        platform_value!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "transferable": 1,
+            "tradeMode": 1,
+            "properties": {
+                "price": { "type": "integer", "minimum": 0, "position": 0 },
+                "fee": { "type": "integer", "minimum": 0, "position": 1 },
+                "quantity": { "type": "integer", "minimum": 0, "position": 2 },
+                "deposit": { "type": "integer", "minimum": 0, "position": 3 },
+                "sellerId": identifier(4),
+                "heirId": identifier(5),
+                "deleterId": identifier(6)
+            },
+            "required": ["price", "fee", "quantity", "deposit"],
+            "propertyConstraints": {
+                "givenOnlyToTheHeir": { "anyOf": [
+                    { "equal": ["$ownerId", "$actorId"] },
+                    { "equal": ["$ownerId", "heirId"] }
+                ] },
+                "sellerIsNotTheWriter": { "anyOf": [
+                    { "absent": "sellerId" },
+                    { "notEqual": ["sellerId", "$actorId"] }
+                ] }
+            },
+            "immutable": [
+                { "property": "price", "when": { "equal": ["$actorId", "$old.$ownerId"] } }
+            ],
+            "deleteConstraints": {
+                "deletedOnlyByTheListed": { "equal": ["$actorId", "deleterId"] }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    /// A rule reading `$actorId` is judged with the identity signing each write: the owner on
+    /// a create and a replace, the sender on a transfer, where the recipient owns the
+    /// document, and the buyer on a purchase, who owns it after.
+    #[tokio::test]
+    async fn should_judge_a_rule_reading_the_actor_on_create_replace_transfer_and_purchase() {
+        let mut fixture = OfferFixture::with_schema(inherited_offer_schema());
+        let owner = fixture.identity.id();
+        let (heir, _, _) = fixture.other_identity(971);
+        let (stranger, _, _) = fixture.other_identity(972);
+
+        // The writer is no seller it names
+        let result = fixture
+            .create(|document| document.set("sellerId", Value::Identifier(owner.to_buffer())))
+            .await;
+        expect_violated(
+            result,
+            "sellerIsNotTheWriter",
+            PropertyConstraintViolation::NotMet,
+        );
+        assert_matches!(
+            fixture
+                .create(|document| {
+                    document.set("heirId", Value::Identifier(heir.id().to_buffer()));
+                    document.set("deleterId", Value::Identifier(owner.to_buffer()));
+                })
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let result = fixture
+            .replace(|document| {
+                document.set("sellerId", Value::Identifier(owner.to_buffer()));
+            })
+            .await;
+        expect_violated(
+            result,
+            "sellerIsNotTheWriter",
+            PropertyConstraintViolation::NotMet,
+        );
+
+        // The sender signs a transfer, and the recipient is no heir
+        let result = fixture.transfer(stranger.id()).await;
+        expect_violated(
+            result,
+            "givenOnlyToTheHeir",
+            PropertyConstraintViolation::NotMet,
+        );
+
+        // A buyer signs its purchase, and owns the offer once bought
+        fixture.set_price(1000).await;
+        let buyer = fixture.other_identity(973);
+        assert_matches!(
+            fixture.purchase_by(&buyer, 1000).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_eq!(fixture.stored_offers()[0].owner_id(), buyer.0.id());
+    }
+
+    /// The heir may receive the offer its owner gives away.
+    #[tokio::test]
+    async fn should_transfer_an_offer_to_the_heir_a_rule_reading_the_actor_names() {
+        let mut fixture = OfferFixture::with_schema(inherited_offer_schema());
+        let (heir, _, _) = fixture.other_identity(974);
+        assert_matches!(
+            fixture
+                .create(|document| {
+                    document.set("heirId", Value::Identifier(heir.id().to_buffer()));
+                })
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_matches!(
+            fixture.transfer(heir.id()).await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_eq!(fixture.stored_offers()[0].owner_id(), heir.id());
+    }
+
+    /// An `immutable` condition and a `deleteConstraints` rule reading `$actorId` read the
+    /// owner writing: its price is frozen against it, and it deletes the offer only where the
+    /// offer names it as the deleter.
+    #[tokio::test]
+    async fn should_judge_an_immutable_condition_and_a_delete_rule_reading_the_actor() {
+        let mut fixture = OfferFixture::with_schema(inherited_offer_schema());
+        let owner = fixture.identity.id();
+        let (stranger, _, _) = fixture.other_identity(975);
+        assert_matches!(
+            fixture
+                .create(|document| {
+                    document.set("deleterId", Value::Identifier(stranger.id().to_buffer()));
+                })
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        let result = fixture
+            .replace(|document| document.set("price", Value::U64(5)))
+            .await;
+        let StateTransitionExecutionResult::PaidConsensusError { error, .. } = result else {
+            panic!("expected the frozen price to be refused, got {result:?}");
+        };
+        assert_matches!(
+            error,
+            ConsensusError::StateError(StateError::DocumentImmutablePropertyChangedError(e))
+                if e.property() == "price"
+        );
+
+        // The offer names another deleter
+        let result = fixture.delete().await;
+        let StateTransitionExecutionResult::PaidConsensusError { error, .. } = result else {
+            panic!("expected the delete to be refused, got {result:?}");
+        };
+        assert_matches!(
+            error,
+            ConsensusError::StateError(StateError::DocumentDeleteConstraintViolatedError(e))
+                if e.constraint() == "deletedOnlyByTheListed"
+        );
+        assert_matches!(
+            fixture
+                .replace(|document| {
+                    document.set("deleterId", Value::Identifier(owner.to_buffer()));
+                })
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert_matches!(
+            fixture.delete().await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+        assert!(fixture.stored_offers().is_empty());
     }
 }

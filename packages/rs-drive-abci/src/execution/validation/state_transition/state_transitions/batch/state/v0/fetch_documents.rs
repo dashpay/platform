@@ -497,25 +497,29 @@ impl BilledLookupKey {
 /// Hashes `key` for a create by `writer_id` of a document of
 /// `declaring_document_type` carrying `document_data`, `"."` reading
 /// `reference_id` (an element's, the writer's or the creator's id; `None` for a
-/// property carrying the reference, which the key names by its path) and
-/// `"$ownerId"` the writer, and bills it as the double SHA-256 it is
+/// property carrying the reference, which the key names by its path),
+/// `"$ownerId"` the writer and `"$actorId"` `actor_id`, the identity signing the
+/// transition, and bills it as the double SHA-256 it is
 /// (`ValidationOperation::DoubleSha256`, by the blocks it hashes). `None`, with
-/// nothing hashed or billed, when the preimage cannot be assembled. A key no
-/// generation can evaluate, one reading the actor, is an internal error
-/// ([`LookupHashKey::ensure_evaluable`]), not a key that finds nothing.
+/// nothing hashed or billed, when the preimage cannot be assembled. A key the
+/// caller cannot evaluate, one reading the actor without one handed, is an
+/// internal error ([`LookupHashKey::ensure_evaluable`]), not a key that finds
+/// nothing.
 pub(crate) fn hash_lookup_key(
     key: &LookupHashKey,
     declaring_document_type: DocumentTypeRef,
     reference_id: Option<Identifier>,
     writer_id: Identifier,
+    actor_id: Option<Identifier>,
     document_data: &BTreeMap<String, Value>,
     execution_context: &mut StateTransitionExecutionContext,
 ) -> Result<Option<BilledLookupKey>, Error> {
-    key.ensure_evaluable().map_err(Error::Protocol)?;
+    key.ensure_evaluable(actor_id).map_err(Error::Protocol)?;
     let Ok((digest, blocks)) = key.key_value(
         declaring_document_type,
         reference_id,
         writer_id,
+        actor_id,
         document_data,
     ) else {
         return Ok(None);
@@ -528,8 +532,9 @@ pub(crate) fn hash_lookup_key(
 /// declared unique index of `document_type` finds for the key assembled from
 /// `reference_value` (the identifier property's value, one array element, the
 /// writer or the creator, or the value of a string or byte array property
-/// carrying the reference), the writer `owner_id` and the sources in
-/// `document_data`, a document of `declaring_document_type`. `None` when no
+/// carrying the reference), the writer `owner_id`, the actor `actor_id` (the
+/// identity signing the transition, `None` for a generation not handed it) and
+/// the sources in `document_data`, a document of `declaring_document_type`. `None` when no
 /// document matches (the document the index finds must hold each string or
 /// byte array part of the key exactly, see [`holds_key_part`]), when a key part
 /// is one no index entry can hold, found without a read (a string or byte
@@ -559,6 +564,7 @@ pub(crate) fn fetch_document_through_lookup(
     reference_value: &Value,
     document_data: &BTreeMap<String, Value>,
     owner_id: Identifier,
+    actor_id: Option<Identifier>,
     billed_key: Option<BilledLookupKey>,
     epoch: &Epoch,
     execution_context: &mut StateTransitionExecutionContext,
@@ -587,6 +593,7 @@ pub(crate) fn fetch_document_through_lookup(
             declaring_document_type,
             reference_id,
             owner_id,
+            actor_id,
             document_data,
             execution_context,
         )?,
@@ -598,6 +605,7 @@ pub(crate) fn fetch_document_through_lookup(
             reference_value,
             document_data,
             owner_id,
+            actor_id,
             computed_key.as_ref(),
         )
         .map_err(Error::Protocol)?
