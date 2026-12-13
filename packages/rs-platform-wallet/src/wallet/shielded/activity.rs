@@ -657,9 +657,11 @@ fn split_legacy_rows(
             return true;
         }
         // Another row owning only part of a cluster would suppress the
-        // whole replacement and lose the rest of it; one not yet confirmed
-        // would leave the batch without a confirmed record.
-        let covered_badly = keys.iter().any(|key| {
+        // whole replacement and lose the rest of it. One not yet confirmed
+        // would leave the batch without a confirmed record, so the split
+        // waits for it to settle.
+        let mut unconfirmed_owner = false;
+        let partly_owned = keys.iter().any(|key| {
             let (mut owned, mut unowned) = (false, false);
             for cmx in clusters[key].commitments() {
                 let mut others = owners
@@ -670,15 +672,18 @@ fn split_legacy_rows(
                     .peekable();
                 if others.peek().is_none() {
                     unowned = true;
-                } else if others.any(|owner| unconfirmed.contains(owner)) {
-                    return true;
                 } else {
                     owned = true;
+                    unconfirmed_owner |= others.any(|owner| unconfirmed.contains(owner));
                 }
             }
             owned && unowned
         });
-        if covered_badly || compute_activity_id(&commitments) != row.id {
+        if unconfirmed_owner {
+            changes.deferred = true;
+            return true;
+        }
+        if partly_owned || compute_activity_id(&commitments) != row.id {
             return true;
         }
         // One aggregate covers one batch, so its kind records how the old
@@ -1577,6 +1582,7 @@ mod tests {
             let snapshot = [aggregate.clone(), owned.clone()];
             let changes = restore_activity(&mut state, &snapshot, |_| false);
             assert_eq!(changes.removed.contains(&aggregate.id), splits);
+            assert_eq!(changes.deferred, !splits);
             assert_eq!(state.activity[&owned.id], owned);
         }
     }
