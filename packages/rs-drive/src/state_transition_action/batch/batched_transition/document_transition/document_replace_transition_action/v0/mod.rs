@@ -72,6 +72,11 @@ pub struct DocumentReplaceTransitionActionV0 {
     /// The moderator who last wrote those fields: the stored document's, or the owner's, as
     /// `moderated_at`
     pub moderated_by: Option<Identifier>,
+    /// The identity writing this revision when it is not the document's owner, which the
+    /// written document records as `$editorId`: set on a document type with permissions
+    /// (protocol version 16) when the signer is not the stored owner, never carried over from
+    /// the stored document. `None` when the owner writes it.
+    pub editor_id: Option<Identifier>,
     /// What the document type's `propertyConstraints` rules read beyond the document,
     /// attached once the action is built ([`PropertyConstraintReads`]): the `countOf` and
     /// `sumOf` totals, each as it will be once this write is done, and the system values of
@@ -156,6 +161,13 @@ pub trait DocumentReplaceTransitionActionAccessorsV0 {
 
     /// The moderator who last wrote the document's moderator fields
     fn moderated_by(&self) -> Option<Identifier>;
+
+    /// The identity writing this revision when it is not the document's owner
+    fn editor_id(&self) -> Option<Identifier>;
+
+    /// Records the identity writing this revision when it is not the document's owner, `None`
+    /// when the owner writes it
+    fn set_editor_id(&mut self, editor_id: Option<Identifier>);
 
     /// Stamps the document as written at `moderated_at` by `moderator`, a moderator of the
     /// contract whose replace changes fields only moderators write
@@ -296,6 +308,7 @@ impl DocumentFromReplaceTransitionActionV0 for Document {
                 creator_id: *creator_id,
                 moderated_at: *moderated_at,
                 moderated_by: *moderated_by,
+                editor_id: None,
             }
             .into()),
             version => Err(ProtocolError::UnknownVersionMismatch {
@@ -355,6 +368,7 @@ impl DocumentFromReplaceTransitionActionV0 for Document {
                 creator_id,
                 moderated_at,
                 moderated_by,
+                editor_id: None,
             }
             .into()),
             version => Err(ProtocolError::UnknownVersionMismatch {

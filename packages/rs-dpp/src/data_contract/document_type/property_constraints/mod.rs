@@ -2257,6 +2257,18 @@ impl PropertyConstraint {
         reads
     }
 
+    /// The properties of the document the rule reads, each with how it reads it, in declared
+    /// order: [`Self::own_property_reads`] without `$actorId` read as an identifier, which is
+    /// the identity signing the write ([`Self::reads_actor`]), not a value of the document.
+    /// What a client lists as the document fields a rule needs; registration checks the
+    /// operands as written, through [`Self::own_property_reads`].
+    pub fn document_property_reads(&self) -> Vec<(&str, PropertyRead)> {
+        self.own_property_reads()
+            .into_iter()
+            .filter(|(path, read)| !(*path == ACTOR_ID && *read == PropertyRead::Identifier))
+            .collect()
+    }
+
     /// What the rule reads of the documents the type's references point at,
     /// each as the reference property, the field of the referenced document
     /// and how it is read, in declared order, a read made twice listed twice.

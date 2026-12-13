@@ -605,7 +605,8 @@ candidate, times `SystemLimits::max_choose_first_candidates`), which check tx
 reserves on top of a reveal's estimated fee, the processing fee of a
 [`where` entry comparing typed arrays](../contract-keywords/refers-to.md#typed-arrays)
 (`where_list_credits_per_element`, 100 credits for each list element it reads,
-billed before it compares them), and what check tx reserves for each `refersTo`
+billed before it compares them, and from protocol version 16 also for each
+element of the list an `inList` reference or role leaf collects), and what check tx reserves for each `refersTo`
 lookup query a create's references may make (`lookup_query_credits_reserved`,
 12,000,000 credits; a block bills the query at what it reads). Check tx holds a
 signer to its reservations, and leaves out of the gas it reports a transition

@@ -142,7 +142,8 @@ impl Drive {
             // documents another identity may replace or reprice in the owner's name, transfer or
             // delete (protocol version 16), the owner and the price of a replaced document are
             // taken from the proof, a document older than the revision a transfer, a price update
-            // or a purchase gave it is refused, and every write but a create is proved as the
+            // or a purchase gave it is refused, the document each write leaves at its revision,
+            // its `$editorId` included, is checked, and every write but a create is proved as the
             // affected state only
             2 => Drive::verify_state_transition_was_executed_with_proof_v0(
                 state_transition,

@@ -2222,6 +2222,8 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         .replace(", change_set: None", "")
         .replace(", judged: None", "")
         .replace(", bar: None", "")
+        // The editor a revision records, which no write on a type without permissions records
+        .replace(", editor_id: None", "")
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "")
