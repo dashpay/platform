@@ -6050,6 +6050,7 @@ mod sweep_tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         }
     }
 

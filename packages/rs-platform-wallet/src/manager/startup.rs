@@ -2176,6 +2176,7 @@ mod tests {
                     unconfirmed_outgoing_txs: Vec::new(),
                     dashpay_backfill: Default::default(),
                     funding_issuance_floors: Default::default(),
+                    asset_lock_credit_accounting: Default::default(),
                 },
             );
             Ok(crate::changeset::ClientStartState {

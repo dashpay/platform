@@ -164,6 +164,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let out_point = lock.out_point;
             cs.asset_locks.insert(out_point, (&lock).into());
             info.tracked_asset_locks.insert(out_point, lock);
+            info.asset_lock_credit_accounting
+                .note_live_entry(&out_point);
         }
         cs
     }
@@ -217,6 +219,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 ),
                 Some(entry) if entry.status == AssetLockStatus::Built => {
                     info.tracked_asset_locks.remove(out_point);
+                    info.asset_lock_credit_accounting.note_untracked(out_point);
                     cs.removed.insert(*out_point);
                 }
                 Some(entry) => tracing::warn!(
