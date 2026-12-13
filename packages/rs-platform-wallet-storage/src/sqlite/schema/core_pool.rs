@@ -910,21 +910,42 @@ fn scan_platform_node_row(row: &Row<'_>, network: Network) -> ScannedPlatformNod
     }
 }
 
-/// Restore a `ProviderPlatformKeys` / `AbsentHardened` pool from one SQL scan.
+/// Deferred platform-node pool state kept between typed validation and the
+/// account loop's overlay/reservation pass.
 ///
-/// Validation runs in three phases over the single-scan rows so diagnostics
-/// keep exact priority: typed blob-size and structural/width checks across all
-/// typed rows first, then typed curve/script/shared-insert, then typed
-/// reservation timestamps and keyless rows.
-fn restore_platform_node_pool(
+/// Holds only decoded/classified row outcomes (never raw script or public-key
+/// payloads) plus the `MAX(address_index)` result from the single
+/// `ORDER BY address_index` scan.
+struct PendingPlatformNodePool {
+    highest_stored: Option<Result<i64, rusqlite::Error>>,
+    deferred: Vec<DeferredPlatformNodeRow>,
+}
+
+/// Scan and validate typed rows of a `ProviderPlatformKeys` / `AbsentHardened`
+/// pool in one SQL pass, deferring `MAX(address_index)` conversion, typed
+/// reservation timestamps, and keyless rows until per-account pool-type checks
+/// have run.
+///
+/// Validation runs in strict priority order: typed blob-size and
+/// structural/width checks across all typed rows first, then typed
+/// curve/script/shared-insert.
+fn restore_platform_node_typed_rows(
     rows: &mut Rows<'_>,
     log: &PoolLogContext<'_>,
     pool: &mut AddressPool,
     ctx: &LoadCtx,
-) -> Result<i64, WalletStorageError> {
+) -> Result<PendingPlatformNodePool, WalletStorageError> {
     let network = pool.network();
     let mut scanned = Vec::new();
+    let mut highest_stored: Option<Result<i64, rusqlite::Error>> = None;
     while let Some(row) = rows.next()? {
+        // `rows` arrives in `ORDER BY address_index` order, so the last
+        // non-NULL `address_index` matches SQLite's `MAX(address_index)`.
+        match row.get::<_, Option<i64>>(0) {
+            Ok(Some(index)) => highest_stored = Some(Ok(index)),
+            Ok(None) => {}
+            Err(err) => highest_stored = Some(Err(err)),
+        }
         scanned.push(scan_platform_node_row(row, network));
     }
 
@@ -1049,11 +1070,30 @@ fn restore_platform_node_pool(
         }
     }
 
-    // Phase 3: apply typed reservation timestamps (reading/validating them only
-    // after typed insertion succeeded) and restore keyless rows through the
-    // shared platform-node owner and storage overlay.
+    Ok(PendingPlatformNodePool {
+        highest_stored,
+        deferred,
+    })
+}
+
+/// Finish restoring a `ProviderPlatformKeys` / `AbsentHardened` pool after
+/// per-account pool-type checks have succeeded.
+///
+/// Checks `MAX(address_index)` conversion before Phase 3 applies typed
+/// reservation timestamps and restores keyless rows through the shared
+/// platform-node owner and storage overlay.
+fn finish_platform_node_pool(
+    pending: PendingPlatformNodePool,
+    log: &PoolLogContext<'_>,
+    pool: &mut AddressPool,
+    ctx: &LoadCtx,
+) -> Result<i64, WalletStorageError> {
+    if let Some(highest_stored) = pending.highest_stored {
+        i64_to_u32("core_address_pool.address_index", highest_stored?)?;
+    }
+    let network = pool.network();
     let mut restored_reservations: i64 = 0;
-    for row in deferred {
+    for row in pending.deferred {
         match row {
             DeferredPlatformNodeRow::TypedReservation {
                 address,
@@ -1166,12 +1206,70 @@ pub(crate) fn restore_pools(
     ctx: &LoadCtx,
 ) -> Result<StaleContactAddresses, WalletStorageError> {
     let mut stale = StaleContactAddresses::new();
-    let accounts = wallet_info.accounts.all_accounts_mut();
+    let mut accounts = wallet_info.accounts.all_accounts_mut();
     // No account, no pool: there is nothing to restore into, and nothing a
     // stored reservation could be handed out from, so the store is not asked,
     // and the key-class audit below waits for a load with an account.
     if accounts.is_empty() {
         return Ok(stale);
+    }
+    // Validate and insert typed platform-node rows ahead of the per-account
+    // loop so typed diagnostics take precedence over invalid pool types and
+    // earlier accounts, while `MAX(address_index)`, typed reservations, and
+    // keyless rows wait until the loop reaches the hardened pool.
+    let mut pending_platform_node_pool = None;
+    for account in &mut accounts {
+        let account_type = account.managed_account_type().to_account_type();
+        if account_type != AccountType::ProviderPlatformKeys {
+            continue;
+        }
+        let Some(pool) = account
+            .managed_account_type_mut()
+            .address_pools_mut()
+            .into_iter()
+            .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
+        else {
+            break;
+        };
+        let label = accounts::account_type_db_label(&account_type);
+        let account_index = i64::from(accounts::account_index(&account_type));
+        let key_class = i64::from(accounts::account_key_class(&account_type));
+        let (user, friend) = accounts::account_dashpay_ids(&account_type);
+        let contact = contact_log_id(wallet_id, &account_type);
+        let blob_size_limit = i64::try_from(blob::BLOB_SIZE_LIMIT_BYTES).unwrap_or(i64::MAX);
+        // Guard blob projections only for the platform-node pool so a key above
+        // SQLite's connection limit still reports BlobTooLarge while non-platform
+        // pools keep the unguarded SQLITE_TOOBIG behaviour.
+        let mut stored_platform_node_rows = conn.prepare_cached(
+            "SELECT address_index, length(script), \
+             CASE WHEN length(script) <= ?8 THEN script END AS script, \
+             length(public_key), \
+             CASE WHEN length(public_key) <= ?8 THEN public_key END AS public_key, \
+             key_type, used, reserved_at FROM core_address_pool \
+             WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
+               AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
+               AND pool_type = ?7 ORDER BY address_index",
+        )?;
+        let log = PoolLogContext {
+            wallet_id,
+            account_type: &account_type,
+            contact: contact.as_deref(),
+            pool_type: AddressPoolType::AbsentHardened,
+        };
+        let mut rows = stored_platform_node_rows.query(params![
+            wallet_id.as_slice(),
+            label,
+            account_index,
+            key_class,
+            user.as_slice(),
+            friend.as_slice(),
+            pool_type_to_i64(AddressPoolType::AbsentHardened),
+            blob_size_limit,
+        ])?;
+        pending_platform_node_pool = Some(restore_platform_node_typed_rows(
+            &mut rows, &log, pool, ctx,
+        )?);
+        break;
     }
     // Prepared once, and cached like every repeated-shape statement in this
     // module: every account and pool below binds the same three shapes.
@@ -1188,20 +1286,6 @@ pub(crate) fn restore_pools(
     )?;
     let mut stored_rows = conn.prepare_cached(
         "SELECT address_index, length(script), script, length(public_key), public_key, \
-         key_type, used, reserved_at FROM core_address_pool \
-         WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
-           AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
-           AND pool_type = ?7 ORDER BY address_index",
-    )?;
-    let blob_size_limit = i64::try_from(blob::BLOB_SIZE_LIMIT_BYTES).unwrap_or(i64::MAX);
-    // Guard blob projections only for the platform-node pool so a key above
-    // SQLite's connection limit still reports BlobTooLarge while non-platform
-    // pools keep the unguarded SQLITE_TOOBIG behaviour.
-    let mut stored_platform_node_rows = conn.prepare_cached(
-        "SELECT address_index, length(script), \
-         CASE WHEN length(script) <= ?8 THEN script END AS script, \
-         length(public_key), \
-         CASE WHEN length(public_key) <= ?8 THEN public_key END AS public_key, \
          key_type, used, reserved_at FROM core_address_pool \
          WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
            AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
@@ -1273,23 +1357,15 @@ pub(crate) fn restore_pools(
                 contact: contact.as_deref(),
                 pool_type,
             };
-            // Route hardened platform-node pools before the ordinary max-index
-            // `u32` cast and derivation so the bounded typed decoder retains
-            // validation priority over out-of-range indices.
+            // Finish the deferred hardened platform-node pool once per-account
+            // pool-type checks have run, checking `MAX(address_index)` before
+            // applying typed reservations and keyless rows.
             if account_type == AccountType::ProviderPlatformKeys
                 && pool_type == AddressPoolType::AbsentHardened
             {
-                let mut rows = stored_platform_node_rows.query(params![
-                    wallet_id.as_slice(),
-                    label,
-                    account_index,
-                    key_class,
-                    user.as_slice(),
-                    friend.as_slice(),
-                    pool_type_to_i64(pool_type),
-                    blob_size_limit,
-                ])?;
-                restored_reservations += restore_platform_node_pool(&mut rows, &log, pool, ctx)?;
+                if let Some(pending) = pending_platform_node_pool.take() {
+                    restored_reservations += finish_platform_node_pool(pending, &log, pool, ctx)?;
+                }
                 continue;
             }
             let pool_rows = params![
