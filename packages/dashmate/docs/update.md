@@ -8,9 +8,9 @@ For a dashnet-managed host, follow dashnet's update procedure.
 
 Run `dashmate update` in a terminal. Dashmate checks the installation channel and asks before installing a newer release and restarting the selected node. If the package is current but the node still runs older services, the offer is for a restart only. Press Enter to decline and check the gateway certificate and pull images as usual. A bare non-interactive invocation does the usual check and pull, with no package lookup or restart.
 
-Use `dashmate update --upgrade` to authorize a package upgrade within the current major version. On Debian installations Dashmate uses apt and refreshes its package lists before installing. On npm installations the command trusts the npm registry as `npm install -g` does. The Debian package comes from Dash's signed apt repository.
+Use `dashmate update --upgrade` to authorize a final release within the current major version. On a Debian installation, Dashmate checks the locally installed release keys. Two distinct maintainers out of three must each approve the same manifest with OpenPGP and SLH-DSA. Dashmate verifies the hash and control fields of the downloaded package before installing it. Dashmate installs the local file with archive sources disabled so apt cannot substitute another file at the same version. If dependencies are missing, Dashmate first downloads them using the host's apt policy. A plain `apt upgrade` trusts the online archive key alone.
 
-Use the terminal offer to install a new major version. If a new major is available, the package is held, or the candidate cannot be determined, `--upgrade` applies the installed release if needed and exits 1.
+Use the terminal offer to approve a new major version. To request a particular beta or release candidate, enable the [testing suite](installation.md#prereleases) and run, for example, `dashmate update --upgrade --prerelease 5.3.0-rc.2`. Manual installs honor package holds and can proceed with the timer disabled, as soon as any active tick finishes. On npm, manual upgrades require a terminal and trust the configured npm registry.
 
 ### Install and apply while the node is running
 
@@ -62,15 +62,15 @@ The Debian package is shared across homes on the same Docker host. Dashmate chec
 
 ### Global npm installs
 
-For a user-writable global npm installation, add the exact cron line printed by setup or `config set` to the home owner's crontab with `crontab -e`. The line includes absolute paths to Node and Dashmate, the Dashmate home, and a host-specific schedule.
+Automatic updates require the Debian package. Install it, run `npm uninstall -g dashmate` and `hash -r`, and check that `command -v dashmate` prints `/usr/bin/dashmate`.
 
 ### What a tick does
 
-The timer or cron checks every six hours at a fixed offset spread across the fleet. A package version must be seen at least six hours before it can be installed automatically. The most restrictive enrolled config limits the package upgrade, and any running mainnet or testnet config set to `off` vetoes it. Local configs are ignored. Automatic upgrades and restarts target final releases.
+The timer checks every six hours at a host-specific offset. Two-of-three hybrid signatures authorize an unattended install. The waiting period starts when this host first verifies the manifest and lasts six hours in patch mode or 72 hours in minor and major modes. The most restrictive enrolled config limits the package upgrade, and any running mainnet or testnet config set to `off` vetoes it. Local configs are ignored. Automatic upgrades and restarts target final releases.
 
 Dashmate applies the installed version to running enrolled configs only when the step fits the config's policy. A DKG wait uses up to four hours and shares a five-hour window with the rest of the tick. When that window ends, Dashmate leaves Core running and resumes the remaining configs on the next tick. A restart already underway can finish after the pre-stop window. On Debian packages, systemd caps the entire tick at 5 hours 45 minutes. Check `dashmate status` for the last outcome and releases outside the policy. If status reports an interrupted restart, follow the config-specific `dashmate start` or `dashmate restart` command it prints.
 
-Preview an npm tick with [`dashmate auto-update --dry-run --format json`](commands/auto-update.md). For a Debian package, run `sudo dashmate auto-update --user <user> --dry-run --format json` with the same user as the timer instance. Use `dashmate update --upgrade` for an urgent manual upgrade.
+To preview a tick, run `sudo dashmate auto-update --user <user> --dry-run --format json` with the same user as the timer instance. Use `dashmate update --upgrade` for an urgent manual upgrade.
 
 ## Update with the node stopped
 

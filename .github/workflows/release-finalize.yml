@@ -1,0 +1,41 @@
+name: Finalize Dashmate release
+on:
+  workflow_dispatch:
+    inputs:
+      release_id: {description: GitHub release ID, required: true}
+      tag: {description: Protected release tag, required: true}
+      commit: {description: Approved tag commit, required: true}
+      asset_id: {description: SHA256SUMS asset ID, required: true}
+      sha256: {description: SHA256SUMS digest, required: true}
+      build_run: {description: Release build run ID, required: true}
+
+concurrency:
+  group: dashmate-finalize-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+jobs:
+  finalize:
+    if: github.ref_type == 'tag' && github.ref_protected && github.ref_name == inputs.tag && github.sha == inputs.commit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+      - name: Verify hybrid approvals and attach the compatibility signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          TAG: ${{ inputs.tag }}
+          COMMIT: ${{ inputs.commit }}
+          ASSET_ID: ${{ inputs.asset_id }}
+          SUM: ${{ inputs.sha256 }}
+          BUILD_RUN: ${{ inputs.build_run }}
+        run: python3 scripts/release/finalize_dashmate.py

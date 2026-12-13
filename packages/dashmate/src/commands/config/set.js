@@ -30,6 +30,8 @@ Sets a configuration option in the default config
     }),
   };
 
+  detectInstall = detectInstallMethod;
+
   async autoUpdateActivation(homeDir) {
     return getAutoUpdateActivation(homeDir);
   }
@@ -81,7 +83,7 @@ Sets a configuration option in the default config
       'dashmate.autoUpdate': value?.mode,
       'dashmate.autoUpdate.mode': value,
     }[optionPath];
-    if (requestedMode && requestedMode !== 'off' && (await detectInstallMethod()).method === INSTALL_METHODS.NPM) {
+    if (requestedMode && requestedMode !== 'off' && (await this.detectInstall()).method === INSTALL_METHODS.NPM) {
       throw new Error(NPM_MIGRATION);
     }
     let network;
@@ -114,10 +116,7 @@ Sets a configuration option in the default config
       } else {
         try {
           const activation = await this.autoUpdateActivation(homeDir);
-          const label = /^\d+ /.test(activation)
-            ? 'Activate automatic updates by adding this line with crontab -e.'
-            : 'Activate automatic updates with this command.';
-          process.stderr.write(`${label}\n${activation}\n`);
+          process.stderr.write(`Activate automatic updates with this command.\n${activation}\n`);
         } catch (error) {
           process.stderr.write(`${error.message}\n`);
         }

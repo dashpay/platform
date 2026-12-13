@@ -791,6 +791,51 @@ jobs:
         with:
           files: release-artifacts/**
 
+  dashmate-native-kat:
+    name: Dashmate native KAT (${{ matrix.arch }})
+    needs: build-dashmate-packages
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            os: ubuntu-24.04
+          - arch: arm64
+            os: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dashmate-deb-${{ github.sha }}
+          path: release-artifacts
+      - name: Exercise the bundled Node on its native architecture
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          test "$(dpkg --print-architecture)" = "$ARCH"
+          mapfile -t packages < <(find release-artifacts -name "*_${ARCH}.deb" -type f)
+          test "${#packages[@]}" = 1
+          deb="${packages[0]}"
+          test "$(dpkg-deb -f "$deb" Architecture)" = "$ARCH"
+          hash="$(sha256sum "$deb" | cut -d' ' -f1)"
+          dpkg-deb -x "$deb" extracted
+          mapfile -t nodes < <(find extracted -type f -path '*/bin/node')
+          test "${#nodes[@]}" = 1
+          version="$(env -i PATH=/usr/bin:/bin "${nodes[0]}" --version)"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          env -i PATH=/usr/bin:/bin "${nodes[0]}" --input-type=module -e '
+            import { assertNode } from "./scripts/release/sign_dashmate_slhdsa.mjs";
+            import { checkKnownAnswer } from "./packages/dashmate/src/update/release/slhDsa.js";
+            assertNode(); checkKnownAnswer();
+          '
+          echo "dashmate slh-dsa known-answer: $hash $ARCH $version pass"
+
   # SHA256SUMS for the packages the release legs recorded. Maintainers sign it
   # out of band and attach the signature as SHA256SUMS.asc. Nothing is checked
   # out or installed here and no action runs: everything is the runner's gh
@@ -798,6 +843,7 @@ jobs:
   release-dashmate-checksums:
     name: Release Dashmate checksums
     needs:
+      - dashmate-native-kat
       - build-dashmate-packages
       - build-dashmate-macos
       - release-dashmate-packages
@@ -808,6 +854,7 @@ jobs:
     # artifact of the last successful build.
     if: >-
       !cancelled()
+      && needs.dashmate-native-kat.result == 'success'
       && github.event_name == 'release'
       && needs.build-dashmate-packages.result == 'success'
       && needs.build-dashmate-macos.result == 'success'
@@ -870,6 +917,18 @@ jobs:
               echo "::error::The log of ${name} (job ${id}) records no packages"
               exit 1
             fi
+          done
+
+          for arch in amd64 arm64; do
+            id="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
+              --jq ".jobs[] | select(.name == \"Dashmate native KAT (${arch})\" and .conclusion == \"success\") | .id")"
+            [[ "$id" =~ ^[0-9]+$ ]]
+            hash="$(awk -v arch="_${arch}.deb" 'substr($2,length($2)-length(arch)+1)==arch {print $1}' checksums/dashmate-deb.sha256)"
+            [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
+            job_log "$id" > kat-log
+            line="$(sed -nE "s/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z (dashmate slh-dsa known-answer: ${hash} ${arch} v[0-9]+\.[0-9]+\.[0-9]+ pass)$/\1/p" kat-log)"
+            [[ -n "$line" && "$line" != *$'\n'* ]]
+            echo "$line"
           done
 
       # One `<sha256>  <name>` line per package, as sha256sum writes them,

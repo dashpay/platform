@@ -303,6 +303,11 @@ class ReleaseChecksumsTests(unittest.TestCase):
                  {'name': 'Release Dashmate checksums', 'id': 9999, 'conclusion': None},
                  {'name': 'Release Dashmate packages (debug, ubuntu-24.04)', 'id': 8002, 'conclusion': 'failure'}]
         logs[8001] = self.job_log(['Packing dashmate_5.1.0-1_amd64.deb'])
+        for number, arch in enumerate(['amd64', 'arm64']):
+            job_id = 9011 + number
+            jobs.append({'name': f'Dashmate native KAT ({arch})', 'id': job_id, 'conclusion': 'success'})
+            name = next(n for n in published if n.endswith(f'_{arch}.deb'))
+            logs[job_id] = self.job_log([f'dashmate slh-dsa known-answer: {sha256(published[name])} {arch} v24.14.1 pass'])
         return jobs, logs, published
 
     def read_records(self, jobs, logs, **knobs):
@@ -434,8 +439,8 @@ class ReleaseChecksumsTests(unittest.TestCase):
                 # the jobs of this run attempt, then the logs of the four legs and nothing else
                 calls = self.gh_calls()
                 self.assertEqual(calls[:2], ['api --help', JOBS_CALL])
-                self.assertEqual(sorted(call.split()[-1] for call in calls[2:]),
-                                 [f'repos/dashpay/platform/actions/jobs/{9001 + n}/logs' for n in range(4)])
+                self.assertEqual(sorted(call.split()[-1] for call in calls[2:] if call.endswith('/logs')),
+                                 [f'repos/dashpay/platform/actions/jobs/{9001 + n}/logs' for n in [0, 1, 2, 3, 10, 11]])
 
     def test_should_take_records_only_from_the_release_legs(self):
         # A record from anywhere else, here for a deb an earlier build left on the release, adds
@@ -694,11 +699,11 @@ class ReleaseChecksumsTests(unittest.TestCase):
         # A release leg also runs after its build failed, and can then publish the packages an
         # earlier attempt built; checksums of those must not be published as the new build's.
         checksums = job('release-dashmate-checksums')
-        self.assertEqual(sorted(needs('release-dashmate-checksums')), sorted(BUILD_JOBS + RELEASE_JOBS))
+        self.assertEqual(sorted(needs('release-dashmate-checksums')), sorted(BUILD_JOBS + RELEASE_JOBS + ['dashmate-native-kat']))
         condition = ' '.join(re.search(r'\n    if: >-\n((?:      .*\n)+)', checksums).group(1).split())
         self.assertEqual(sorted(condition.split(' && ')), sorted(
             ['!cancelled()', "github.event_name == 'release'"]
-            + [f"needs.{name}.result == 'success'" for name in BUILD_JOBS + RELEASE_JOBS]))
+            + [f"needs.{name}.result == 'success'" for name in BUILD_JOBS + RELEASE_JOBS + ['dashmate-native-kat']]))
 
     def test_should_sign_the_macos_installer_as_soon_as_its_own_build_ends(self):
         # A job that needs a matrix job waits for all of its legs. With macOS as one more leg of

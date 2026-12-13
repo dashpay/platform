@@ -18,9 +18,16 @@ export function checkKnownAnswer() {
   const good = verify(null, message, { key, context: RELEASE_CONTEXT }, signature);
   const wrong = verify(null, message, { key, context: Buffer.from('wrong') }, signature);
   const absent = verify(null, message, key, signature);
+  let rejectedString = false;
+  try {
+    verify(null, message, { key, context: RELEASE_CONTEXT.toString('ascii') }, signature);
+  } catch (error) {
+    rejectedString = error.code === 'ERR_INVALID_ARG_TYPE';
+  }
   // eslint-disable-next-line no-bitwise
   signature[0] ^= 1;
-  if (!good || wrong || absent || verify(null, message, { key, context: RELEASE_CONTEXT }, signature)) {
+  const corrupted = verify(null, message, { key, context: RELEASE_CONTEXT }, signature);
+  if (!good || wrong || absent || !rejectedString || corrupted) {
     throw new Error('SLH-DSA release known-answer test failed');
   }
 }

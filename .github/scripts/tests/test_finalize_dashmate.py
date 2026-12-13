@@ -1,0 +1,119 @@
+"""Exercise the finalizer's release bindings and asset writes with an in-memory GitHub release."""
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import unittest
+
+finalize = runpy.run_path(str(Path(__file__).resolve().parents[3] / 'scripts/release/finalize_dashmate.py'))['finalize']
+
+
+class FinalizerTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = {}
+        self.blobs = {}
+        self.writes = []
+        self.tag = 'v5.2.1'
+        self.commit = 'a' * 40
+        self.add('SHA256SUMS', b'manifest')
+        self.add('SHA256SUMS.first.asc', b'first pgp')
+        self.add('SHA256SUMS.first.slhdsa', b'first slh')
+        self.env = dict(TAG=self.tag, COMMIT=self.commit, SUM=self.rows['SHA256SUMS']['digest'][7:],
+                        GITHUB_REPOSITORY='test/repo', GITHUB_REF='refs/tags/' + self.tag, GITHUB_SHA=self.commit,
+                        RELEASE_ID='30', ASSET_ID='1', BUILD_RUN='32')
+
+    def add(self, name, data, state='uploaded'):
+        number = max(self.blobs, default=0) + 1
+        self.rows[name] = dict(id=number, name=name, state=state, size=len(data),
+                               digest='sha256:' + hashlib.sha256(data).hexdigest())
+        self.blobs[number] = data
+
+    def second(self):
+        self.add('SHA256SUMS.second.asc', b'second pgp')
+        self.add('SHA256SUMS.second.slhdsa', b'second slh')
+
+    def gh(self, *args):
+        endpoint = args[-1].removeprefix('repos/test/repo/')
+        if args[:2] == ('release', 'upload'):
+            self.writes.append('upload')
+            asset = Path(args[3])
+            self.assertNotIn(asset.name, self.rows)
+            self.add(asset.name, asset.read_bytes())
+            return b''
+        if endpoint.startswith('releases/assets/'):
+            number = int(endpoint.split('/')[-1])
+            row = next(row for row in self.rows.values() if row['id'] == number)
+            if 'DELETE' in args:
+                self.writes.append('delete')
+                del self.rows[row['name']]
+                return b''
+            if 'Accept: application/octet-stream' in args:
+                return self.blobs[number]
+            return json.dumps(row).encode()
+        if endpoint.startswith('releases/tags/'):
+            result = {'id': 30}
+        elif endpoint.startswith('commits/refs/tags/'):
+            result = {'sha': self.commit}
+        elif endpoint.startswith('releases/30/assets?'):
+            result = [list(self.rows.values())]
+        elif endpoint == 'actions/runs/32':
+            result = dict(path='.github/workflows/release.yml', event='release', head_sha=self.commit,
+                          head_branch=self.tag, run_attempt=1)
+        elif endpoint.startswith('actions/runs/32/attempts/1/jobs?'):
+            result = [{'jobs': [dict(id=33, name='Release Dashmate checksums', conclusion='success')]}]
+        elif endpoint == 'actions/jobs/33/logs':
+            return ('2026-12-13T12:00:00Z SHA256SUMS attached: asset 1 sha256 ' + self.env['SUM'] + '\n').encode()
+        elif endpoint == '--help':
+            return b''
+        else:
+            self.fail(args)
+        return json.dumps(result).encode()
+
+    def run_finalizer(self):
+        def verify(directory):
+            for signer in ['first', 'second']:
+                for scheme in ['asc', 'slhdsa']:
+                    if not (directory / f'SHA256SUMS.{signer}.{scheme}').exists():
+                        raise ValueError('Missing hybrid approval')
+            return 'first'
+        finalize(self.env, self.gh, verify)
+
+    def test_one_signer_cannot_attach_compatibility_asset(self):
+        with self.assertRaisesRegex(ValueError, 'hybrid'):
+            self.run_finalizer()
+        self.assertEqual(self.writes, [])
+
+    def test_second_run_reuses_existing_assets(self):
+        self.second()
+        self.run_finalizer()
+        self.run_finalizer()
+        self.assertEqual(self.writes, ['upload'])
+
+    def test_partial_signer_upload_is_preserved_until_completion(self):
+        self.add('SHA256SUMS.second.asc', b'second pgp')
+        previous = dict(self.rows)
+        with self.assertRaisesRegex(ValueError, 'hybrid'):
+            self.run_finalizer()
+        self.add('SHA256SUMS.second.slhdsa', b'second slh')
+        self.run_finalizer()
+        self.assertEqual(previous, {key: self.rows[key] for key in previous})
+        self.assertEqual(self.writes, ['upload'])
+
+    def test_empty_starter_is_confirmed_and_replaced(self):
+        self.second()
+        self.add('SHA256SUMS.asc', b'', 'starter')
+        self.run_finalizer()
+        self.assertEqual(self.writes, ['delete', 'upload'])
+
+    def test_conflicting_nonempty_asset_is_preserved(self):
+        self.second()
+        self.add('SHA256SUMS.asc', b'different')
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            self.run_finalizer()
+        self.assertEqual(self.writes, [])
+
+    def test_other_manifest_asset_id_is_refused(self):
+        self.env['ASSET_ID'] = '2'
+        with self.assertRaisesRegex(ValueError, 'manifest changed'):
+            self.run_finalizer()
+        self.assertEqual(self.writes, [])

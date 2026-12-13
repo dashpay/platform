@@ -39,6 +39,16 @@ FULL_PATH=$(realpath "$0")
 DIR_PATH=$(dirname "$FULL_PATH")
 ROOT_PATH=$(dirname "$DIR_PATH")
 
+node --input-type=module - "$ROOT_PATH" <<'JS'
+import {readFileSync} from 'node:fs';
+import {pathToFileURL} from 'node:url';
+const root = process.argv[2];
+const {assertNode} = await import(pathToFileURL(root + '/scripts/release/sign_dashmate_slhdsa.mjs'));
+const pkg = JSON.parse(readFileSync(root + '/packages/dashmate/package.json'));
+assertNode();
+assertNode(pkg.oclif.update.node.version);
+JS
+
 # oclif hardcodes the deb version as `<major.minor.patch>.<git sha>-1`. That drops the
 # semver prerelease tag and makes the git sha an ordering component: dpkg orders digits
 # as equal and letters by character code, so a sha starting with a digit sorts below one
@@ -209,6 +219,11 @@ rewrite_deb_versions() {
       exit 1
     fi
 
+    if grep -q '^Depends:' "$WORKSPACE_PATH/DEBIAN/control.rewritten"; then
+      sed -i '/^Depends:/s/^Depends: /Depends: gpgv, /' "$WORKSPACE_PATH/DEBIAN/control.rewritten"
+    else
+      printf 'Depends: gpgv\n' >> "$WORKSPACE_PATH/DEBIAN/control.rewritten"
+    fi
     mv "$WORKSPACE_PATH/DEBIAN/control.rewritten" "$WORKSPACE_PATH/DEBIAN/control"
 
     # oclif writes no conffiles, and nothing at these paths. Writing over them would silently
@@ -228,7 +243,7 @@ rewrite_deb_versions() {
     # package would be built without them. Missing directories get an explicit mode so that
     # the build user's umask cannot reach system directories; existing ones keep oclif's.
     for PACKAGE_DIRECTORY in etc etc/apt etc/apt/keyrings etc/apt/preferences.d etc/apt/sources.list.d \
-      usr usr/lib usr/lib/systemd "$SYSTEMD_TARGET"
+      usr usr/lib usr/lib/dashmate usr/lib/dashmate/release-keys usr/lib/systemd "$SYSTEMD_TARGET"
     do
       if [ -L "$WORKSPACE_PATH/$PACKAGE_DIRECTORY" ]
       then
@@ -242,6 +257,10 @@ rewrite_deb_versions() {
       fi
     done
 
+    for keyring in "$ROOT_PATH"/packages/dashmate/release-keys/*.gpg; do
+      [ -f "$keyring" ] || continue
+      install -m 0644 "$keyring" "$WORKSPACE_PATH/usr/lib/dashmate/release-keys/"
+    done
     install -m 0644 "$APT_SOURCES_PATH" "$WORKSPACE_PATH/$APT_SOURCES_TARGET"
     install -m 0644 "$APT_KEYRING_PATH" "$WORKSPACE_PATH/$APT_KEYRING_TARGET"
     install -m 0644 "$APT_PREFERENCES_PATH" "$WORKSPACE_PATH/$APT_PREFERENCES_TARGET"
@@ -319,6 +338,7 @@ yarn oclif pack $COMMAND $FLAGS
 
 if [ "$COMMAND" = "deb" ]
 then
+  node "$ROOT_PATH/scripts/release/lint_release_keys.mjs"
   rewrite_deb_versions "dist/deb"
 fi
 

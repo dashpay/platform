@@ -257,6 +257,7 @@ parsedFlags: { format: 'json' },
 
       const readdir = this.sinon.stub(fs, 'readdirSync').callThrough();
       readdir.withArgs('/etc/systemd/system/timers.target.wants').returns([
+        { name: 'dashmate-auto-update@root.timer', isSymbolicLink: () => true },
         { name: 'dashmate-auto-update@peer.timer', isSymbolicLink: () => true },
       ]);
       readdir.withArgs('/run/systemd/system/timers.target.wants').returns([]);

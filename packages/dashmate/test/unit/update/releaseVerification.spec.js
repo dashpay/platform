@@ -8,8 +8,11 @@ import { detachedPacket, validStatus } from '../../../src/update/release/openpgp
 import { parseManifest } from '../../../src/update/release/manifest.js';
 import { checkKnownAnswer, importSlhKey, RELEASE_CONTEXT, verifySlh } from '../../../src/update/release/slhDsa.js';
 import verifyRelease from '../../../src/update/release/verifyRelease.js';
+import { validateSigners } from '../../../src/update/release/policy.js';
 import { samePinnedImage } from '../../../src/update/pinnedImage.js';
-import { readHelperImageVersion } from '../../../src/update/probeActivationState.js';
+import { inspectRunningVersion } from '../../../src/update/autoUpdatePhases.js';
+import { probeUpdatedNode } from '../../../src/update/restartUpdatedNode.js';
+import { probeHelperRestarted, readHelperImageVersion } from '../../../src/update/probeActivationState.js';
 
 const vector = createRequire(import.meta.url)('../../../src/update/release/knownAnswer.json');
 
@@ -28,6 +31,9 @@ describe('release verification', () => {
   ]) {
     it(`should reject ${name}`, () => assert.equal(validStatus(invalid, signer), false));
   }
+  it('should refuse the same pinned key under different signer ids', () => {
+    assert.throws(() => validateSigners([signer, { ...signer, id: 'bob' }]), /Duplicate release key/);
+  });
   it('should accept a single valid gpgv status', () => assert.ok(validStatus(status, signer)));
   const packet = [0xc2, 1, 4];
   for (const [name, invalid] of [
@@ -46,10 +52,10 @@ describe('release verification', () => {
     key: importSlhKey(vector.publicKey), context: 'dashmate-release-sha256sums-v1',
   }, Buffer.from(vector.signature, 'base64')), { code: 'ERR_INVALID_ARG_TYPE' }));
   it('should reject a truncated SLH-DSA signature', () => assert.equal(verifySlh(
-signer,
+    signer,
     Buffer.from(`dashmate-sig-v1 slh-dsa-sha2-128s ${vector.publicKey} AQ==\n`),
-manifest
-), false));
+    manifest,
+  ), false));
   for (const [name, ids, sufficient] of [
     ['one valid signer only', ['alice'], false],
     ['two signatures from one signer', ['alice', 'alice'], false],
@@ -64,10 +70,12 @@ manifest
           const hex = publicKey.export({ format: 'der', type: 'spki' }).subarray(18).toString('hex');
           for (const ignored of ids.filter((value) => value === id)) {
             const signature = sign(null, manifest, { key: privateKey, context: RELEASE_CONTEXT });
-            signatures.set(ignored, { asc: Buffer.from('sig'),
-slhdsa: Buffer.from(
-              `dashmate-sig-v1 slh-dsa-sha2-128s ${hex} ${signature.toString('base64')}\n`,
-            ) });
+            signatures.set(ignored, {
+              asc: Buffer.from('sig'),
+              slhdsa: Buffer.from(
+                `dashmate-sig-v1 slh-dsa-sha2-128s ${hex} ${signature.toString('base64')}\n`,
+              ),
+            });
           }
           return { id, openpgp: [String(index).repeat(40)], slhDsaSha2128s: [hex] };
         });
@@ -95,5 +103,22 @@ slhdsa: Buffer.from(
     assert.equal(readHelperImageVersion(tagged), '5.2.1');
     assert.ok(samePinnedImage(tagged, `dashpay/dashmate-helper@${digest}`));
     assert.ok(!samePinnedImage(tagged, `other/helper@${digest}`));
+  });
+  it('should recognize tagged digest references during planning, activation and restart probes', async () => {
+    const digest = `sha256:${'b'.repeat(64)}`;
+    const reference = `docker.io/dashpay/dashmate-helper:5.2.1@${digest}`;
+    const expected = `dashpay/dashmate-helper@${digest}`;
+    const running = ['core', 'dashmate_helper'].map((service) => ({
+      Service: service, State: 'running', Image: reference, Labels: { 'com.docker.compose.service': service },
+    }));
+    const compose = {
+      getContainersList: async () => running,
+      getServiceReplicas: async () => ({ core: 1, dashmate_helper: 1 }),
+    };
+    const config = { get: () => 'testnet', getName: () => 'testnet' };
+    assert.equal((await inspectRunningVersion(running)).version, '5.2.1');
+    const activation = await probeHelperRestarted(config, { dockerCompose: compose, expectedHelperImage: expected });
+    assert.equal(activation.runningImage, reference);
+    assert.equal((await probeUpdatedNode(config, {}, compose, [], expected)).state, 'up-to-date');
   });
 });

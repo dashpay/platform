@@ -4,6 +4,22 @@ import path from 'node:path';
 import installVerifiedPackage, { exactPrerelease } from '../update/installVerifiedPackage.js';
 import { DEB_STATE_DIR, prepareDebStateDirectory } from '../update/autoUpdateSupervisor.js';
 
+export async function withPackageLock(lockPath, action, retries = { forever: true, factor: 1, minTimeout: 10000 }) {
+  let compromised;
+  const release = await lockfile.lock(lockPath, {
+    realpath: false,
+    lockfilePath: lockPath,
+    stale: 60000,
+    retries,
+    onCompromised: (error) => { compromised = error; },
+  });
+  try {
+    return await action(() => { if (compromised) { throw compromised; } });
+  } finally {
+    if (!compromised) { await release(); }
+  }
+}
+
 export default class PackageUpgradeCommand extends Command {
   static hidden = true;
 
@@ -17,25 +33,9 @@ export default class PackageUpgradeCommand extends Command {
     const { flags } = await this.parse(PackageUpgradeCommand);
     if (flags.prerelease !== undefined) { exactPrerelease(flags.prerelease); }
     prepareDebStateDirectory();
-    const lockPath = path.join(DEB_STATE_DIR, 'auto-update.lock');
-    let compromised;
-    const release = await lockfile.lock(lockPath, {
-      realpath: false,
-lockfilePath: lockPath,
-stale: 60000,
-      retries: { retries: 1860, factor: 1, minTimeout: 10000 },
-      onCompromised: (error) => { compromised = error; },
-    });
-    try {
-      const result = await installVerifiedPackage({
-        mode: 'manual',
-approvedMajor: flags.major,
-prerelease: flags.prerelease,
-        assertLock: () => { if (compromised) { throw compromised; } },
-      });
-      this.log(JSON.stringify(result));
-    } finally {
-      if (!compromised) { await release(); }
-    }
+    const result = await withPackageLock(path.join(DEB_STATE_DIR, 'auto-update.lock'), (assertLock) => installVerifiedPackage({
+      mode: 'manual', approvedMajor: flags.major, prerelease: flags.prerelease, assertLock,
+    }));
+    this.log(JSON.stringify(result));
   }
 }

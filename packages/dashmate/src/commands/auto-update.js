@@ -304,6 +304,7 @@ export default class AutoUpdateCommand extends BaseCommand {
         candidate.reason === 'package-rebuild-available',
       )) {
         return {
+          mode,
           release,
           assertHeld: () => {
             budget.signal.throwIfAborted();
@@ -420,8 +421,8 @@ export default class AutoUpdateCommand extends BaseCommand {
       try {
         return await installVerifiedPackage({
           mode: 'unattended',
-policy: mode,
-assertLock: () => this.assertLock(),
+          policy: mode,
+          assertLock: () => this.assertLock(),
           authorize: (candidate) => this.authorizePackage(candidate, deadline),
         });
       } catch (error) {

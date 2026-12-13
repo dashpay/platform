@@ -23,7 +23,7 @@ export function checkedRedirect(from, location) {
 
 export function releaseVersions(feed, current, withinPolicy) {
   if (feed.length > FEED_LIMIT) { throw new Error('Release feed exceeds 2 MiB'); }
-  const links = /<link\s+[^>]*?\bhref="https:\/\/github\.com\/dashpay\/platform\/releases\/tag\/v(\d+\.\d+\.\d+)"[^>]*\/>/g;
+  const links = /<link\s+[^<>]*?\bhref="https:\/\/github\.com\/dashpay\/platform\/releases\/tag\/v(\d+\.\d+\.\d+)"[^<>]*\/>/g;
   const versions = Array.from(feed.toString('utf8').matchAll(links), (match) => match[1]);
   return [...new Set(versions.filter((v) => semver.valid(v) && semver.gt(v, current) && withinPolicy(v)))]
     .sort(semver.rcompare).slice(0, 5);
@@ -44,6 +44,7 @@ export async function fetchRelease(url, { cap = METADATA_LIMIT, destination } = 
       const request = https.get(target, { agent: client, signal, timeout: 15000 });
       request.on('timeout', () => request.destroy(Object.assign(new Error('Release source stalled'), { code: 'ETIMEDOUT' })));
       const [response] = await once(request, 'response');
+      request.on('error', (error) => response.destroy(error));
       try {
         if ([301, 302, 303, 307, 308].includes(response.statusCode)) {
           if (hops >= 3 || !response.headers.location) { throw new Error('Invalid release redirect chain'); }

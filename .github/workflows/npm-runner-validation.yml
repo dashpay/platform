@@ -8,6 +8,9 @@ on:
       - 'scripts/release/**'
       - 'scripts/pack_dashmate.sh'
       - 'packages/dashmate/deb/**'
+      - 'packages/dashmate/src/update/release/**'
+      - 'packages/dashmate/src/update/installVerifiedPackage.js'
+      - 'packages/dashmate/release-keys/**'
       - 'packages/dashmate/scripts/deb-version.mjs'
       - '.github/actions/npm-release-build/**'
       - '.github/actions/rust/**'
@@ -28,8 +31,33 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Set up Node for release signature tests
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+
       - name: Test runner selection and release caller restrictions
         run: python3 -m unittest discover -s .github/scripts/tests -v
+  dashmate-debian-installer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: ['ubuntu:22.04', 'ubuntu:24.04', 'debian:12', 'debian:13']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.14.1'
+      - name: Exercise gpgv and install the verified archive alongside a signed repository
+        env:
+          DISTRO: ${{ matrix.distro }}
+        run: |
+          docker run --rm -v "$PWD:/source:ro" -v "$(command -v node):/usr/local/bin/node:ro" \
+            "$DISTRO" bash /source/scripts/release/test_dashmate_deb.sh
   select-runner:
     if: >-
       github.event_name != 'pull_request'

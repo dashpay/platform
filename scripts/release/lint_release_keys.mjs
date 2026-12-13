@@ -1,0 +1,57 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { RELEASE_SIGNERS, validateSigners } from '../../packages/dashmate/src/update/release/policy.js';
+
+export const keyringDir = fileURLToPath(new URL('../../packages/dashmate/release-keys/', import.meta.url));
+
+export function lintReleaseKeys(signers = RELEASE_SIGNERS, directory = keyringDir, now = new Date()) {
+  validateSigners(signers);
+  const expected = signers.map(({ id }) => `${id}.gpg`).sort();
+  const actual = fs.readdirSync(directory).filter((file) => file !== 'README.md').sort();
+  if (JSON.stringify(expected) !== JSON.stringify(actual)) { throw new Error('Release keys differ from pinned signers'); }
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'release-key-lint-'));
+  const cutoff = new Date(now);
+  cutoff.setUTCMonth(cutoff.getUTCMonth() + 24);
+  const seen = new Set();
+  try {
+    const inspect = (args, file) => execFileSync(
+      'gpg',
+      ['--batch', '--no-options', '--homedir', home, ...args, file],
+      { env: { PATH: process.env.PATH, LC_ALL: 'C' }, encoding: 'utf8', timeout: 15000, maxBuffer: 262144 },
+    );
+    for (const signer of signers) {
+      const file = path.join(directory, `${signer.id}.gpg`);
+      if (!fs.lstatSync(file).isFile() || ![0x98, 0x99, 0xc6].includes(fs.readFileSync(file)[0])) {
+        throw new Error('Expected binary public keyring');
+      }
+      const packets = inspect(['--list-only', '--list-packets'], file);
+      const tags = [...packets.matchAll(/^# off=\d+ ctb=[a-f0-9]+ tag=(\d+) /gm)].map((m) => Number(m[1]));
+      if (tags.filter((tag) => tag === 6).length !== 1 || tags.some((tag) => ![2, 6, 13, 14, 17].includes(tag))) {
+        throw new Error('Unexpected packet types in release keyring');
+      }
+      const rows = inspect(['--with-colons', '--show-keys'], file).split('\n').map((line) => line.split(':'));
+      const primary = rows.filter(([type]) => type === 'pub');
+      if (primary.length !== 1) { throw new Error('Expected one primary key'); }
+      if (!rows.some((row) => ['pub', 'sub'].includes(row[0]) && row[11].includes('s'))) {
+        throw new Error('Keyring has no signing key');
+      }
+      for (const [index, row] of rows.entries()) {
+        if (!['pub', 'sub'].includes(row[0])) { continue; }
+        const fingerprint = rows[index + 1];
+        if (fingerprint?.[0] !== 'fpr' || seen.has(fingerprint[9])
+          || (row[0] === 'pub' && (signer.openpgp.length !== 1 || !signer.openpgp.includes(fingerprint[9])))
+          || ['r', 'e', 'd', 'i'].includes(row[1]) || (row[6] && !(Number(row[6]) * 1000 > cutoff.getTime()))
+          || !['1', '19', '22'].includes(row[3]) || (row[3] === '1' && Number(row[2]) < 3072)
+          || (row[0] === 'sub' && row[11] !== 's')) { throw new Error(`Unacceptable release key in ${signer.id}`); }
+        seen.add(fingerprint[9]);
+      }
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main) { lintReleaseKeys(); }

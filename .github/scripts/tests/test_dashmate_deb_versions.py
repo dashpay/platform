@@ -127,7 +127,7 @@ def added_entries(keyring):
     holding them that oclif's payload has no entry for, all root owned."""
     root = (0, 0, 'root', 'root')
     directories = ['./etc', './etc/apt', './etc/apt/keyrings', './etc/apt/preferences.d',
-                   './etc/apt/sources.list.d', './usr/lib/systemd', f'./{SYSTEMD}']
+                   './etc/apt/sources.list.d', './usr/lib/dashmate/release-keys', './usr/lib/systemd', f'./{SYSTEMD}']
     units = [(f'./{SYSTEMD}/{name}', tarfile.REGTYPE, 0o644, *root,
               (ROOT / 'packages/dashmate/deb' / name).stat().st_size, '') for name in UNITS]
     return ([(d, tarfile.DIRTYPE, 0o755, *root, 0, '') for d in directories]
@@ -259,6 +259,7 @@ class RewriteDebVersionsTests(unittest.TestCase):
                 # `~` keeps the release candidate below 4.1.0-1, so apt upgrades it to the release
                 self.assertEqual(field(deb, 'Version'), '4.1.0~rc.3-1')
                 self.assertEqual(field(deb, 'Architecture'), arch)
+                self.assertIn('gpgv', field(deb, 'Depends').split(', '))
                 # the same compression, and the same files, modes and root ownership oclif built,
                 # next to the apt repository's source file, keyring and preferences file
                 self.assertEqual(ar_members(deb), members)
@@ -424,7 +425,9 @@ class RewriteDebVersionsTests(unittest.TestCase):
         host = self.tmp / 'host'
         for directory in ['var/lib/dpkg/info', 'var/lib/dpkg/updates', 'var/lib/dpkg/triggers', 'var/log']:
             (host / directory).mkdir(parents=True)
-        (host / 'var/lib/dpkg/status').touch()
+        (host / 'var/lib/dpkg/status').write_text(
+            'Package: gpgv\nStatus: install ok installed\nArchitecture: all\nVersion: 2.4.0\n'
+            'Maintainer: Fixture <test@example.invalid>\nDescription: installed verifier dependency\n\n')
         return host
 
     def repack_into(self, semver, name):

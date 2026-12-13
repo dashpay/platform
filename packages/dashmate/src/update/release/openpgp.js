@@ -4,7 +4,7 @@ import path from 'node:path';
 import { ascii, strictBase64 } from './manifest.js';
 
 export function detachedPacket(armor) {
-  const block = /^-----BEGIN PGP SIGNATURE-----\r?\n(?:[A-Za-z][A-Za-z0-9-]*: [ -~]*\r?\n)*\r?\n((?:[A-Za-z0-9+/=]+\r?\n)+)(?:=[A-Za-z0-9+/]{4}\r?\n)?-----END PGP SIGNATURE-----$/.exec(ascii(armor).trim());
+  const block = /^-----BEGIN PGP SIGNATURE-----\r?\n(?:[A-Za-z][A-Za-z0-9-]*: [ -~]*\r?\n)*\r?\n((?:[A-Za-z0-9+/]+={0,2}\r?\n)+)(?:=[A-Za-z0-9+/]{4}\r?\n)?-----END PGP SIGNATURE-----$/.exec(ascii(armor).trim());
   if (!block) { throw new Error('Expected one detached signature armor block'); }
   const packet = strictBase64(block[1].replace(/[\r\n]/g, ''));
   let header = 2;
@@ -53,7 +53,7 @@ function assertKeyring(file) {
   }
 }
 
-export function verifyOpenPgp(signer, armor, { directory, keyringDir, manifestFile }) {
+export function verifyOpenPgp(signer, armor, { directory, keyringDir, manifestFile, gpgv = '/usr/bin/gpgv' }) {
   const packet = detachedPacket(armor);
   const keyring = path.resolve(keyringDir, `${signer.id}.gpg`);
   if (process.getuid() === 0) { assertKeyring(keyring); }
@@ -62,10 +62,13 @@ export function verifyOpenPgp(signer, armor, { directory, keyringDir, manifestFi
     const signature = path.join(directory, `${signer.id}.sig`);
     fs.writeFileSync(signature, packet, { mode: 0o600, flag: 'wx' });
     const stdout = execFileSync('/usr/bin/env', [
-      '-i', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL=C', '/usr/bin/gpgv',
+      '-i', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL=C', gpgv,
       '--homedir', home, '--keyring', keyring, '--status-fd', '1', '--', signature, manifestFile,
     ], { cwd: '/', env: {}, encoding: 'utf8', maxBuffer: 32768, timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
     return validStatus(stdout, signer);
+  } catch (error) {
+    if (typeof error.status === 'number' && error.status !== 0) { return false; }
+    throw error;
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

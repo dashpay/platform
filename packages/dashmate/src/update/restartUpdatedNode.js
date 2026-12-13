@@ -44,7 +44,7 @@ function stoppedExpected(containers, expected) {
  * @param {DockerCompose} dockerCompose
  * @return {Promise<Object>} Containers, running containers, and the reason to skip, if any
  */
-async function probeNode(config, docker, dockerCompose, signal) {
+async function probeNode(config, docker, dockerCompose, expectedImage, signal) {
   const options = signal ? { all: true, signal } : { all: true };
   const containers = (await withAbort(signal, () => dockerCompose.getContainersList(config, options)))
     .filter((container) => !isOneOffContainer(container));
@@ -68,9 +68,9 @@ async function probeNode(config, docker, dockerCompose, signal) {
 
   const { Image: image } = helper;
   const inspectOptions = signal ? [{ abortSignal: signal }] : [];
-  const bothPinned = pinnedImage(image) && pinnedImage(DASHMATE_HELPER_DOCKER_IMAGE);
+  const bothPinned = pinnedImage(image) && pinnedImage(expectedImage);
   const inspectId = !image || IMAGE_ID.test(image)
-    || (!bothPinned && (pinnedImage(image) || pinnedImage(DASHMATE_HELPER_DOCKER_IMAGE)));
+    || (!bothPinned && (pinnedImage(image) || pinnedImage(expectedImage)));
   const inspected = inspectId
     ? await withAbort(signal, () => docker.getContainer(helper.ID).inspect(...inspectOptions))
     : null;
@@ -84,9 +84,9 @@ async function probeNode(config, docker, dockerCompose, signal) {
 
   // A tag name recorded at container creation can now point to a different
   // image. When Compose omits the name or shows an ID, compare image content.
-  let current = image === DASHMATE_HELPER_DOCKER_IMAGE || samePinnedImage(image, DASHMATE_HELPER_DOCKER_IMAGE);
+  let current = image === expectedImage || samePinnedImage(image, expectedImage);
   if (inspected) {
-    const { Id: expectedId } = await inspectDockerImage(docker, DASHMATE_HELPER_DOCKER_IMAGE, { signal });
+    const { Id: expectedId } = await inspectDockerImage(docker, expectedImage, { signal });
     if (!inspected.Image || !expectedId) {
       throw new Error('Docker did not report the Dashmate helper image IDs.');
     }
@@ -139,7 +139,13 @@ async function assertLiveCoreIsFullnode(config, dockerCompose, signal) {
  * @param {Object[]} serviceList
  * @return {Promise<Object|null>}
  */
-export async function probeUpdatedNode(config, docker, dockerCompose, serviceList) {
+export async function probeUpdatedNode(
+  config,
+  docker,
+  dockerCompose,
+  serviceList,
+  expectedImage = DASHMATE_HELPER_DOCKER_IMAGE,
+) {
   if (config.get('network') === NETWORK_LOCAL) {
     return {
       state: 'skipped',
@@ -147,7 +153,7 @@ export async function probeUpdatedNode(config, docker, dockerCompose, serviceLis
     };
   }
 
-  const initial = await probeNode(config, docker, dockerCompose);
+  const initial = await probeNode(config, docker, dockerCompose, expectedImage);
   if (initial.status) {
     if (initial.status.state === 'up-to-date') {
       const expected = await dockerCompose.getServiceReplicas(config);
@@ -171,6 +177,7 @@ export async function probeUpdatedNode(config, docker, dockerCompose, serviceLis
 export default async function restartUpdatedNode(config, {
   docker, dockerCompose, getServiceList, homeDir, assertPlatformCanStart, assertGatewayCanStart,
   checkConfigBeforeStop, restartNodeTask, flags, dkgTimeoutMs, dkgSignal, onBeforeStop,
+  expectedImage = DASHMATE_HELPER_DOCKER_IMAGE,
 }) {
   if (config.get('network') === NETWORK_LOCAL) {
     return {
@@ -179,7 +186,7 @@ export default async function restartUpdatedNode(config, {
     };
   }
 
-  const initial = await probeNode(config, docker, dockerCompose, dkgSignal);
+  const initial = await probeNode(config, docker, dockerCompose, expectedImage, dkgSignal);
   if (initial.status && initial.status.state !== 'up-to-date') {
     return initial.status;
   }
@@ -223,7 +230,7 @@ export default async function restartUpdatedNode(config, {
   const lockLost = 'Lost the dashmate update restart guard.';
   try {
     // Another update may have finished between the probe and acquisition.
-    const guarded = await probeNode(config, docker, dockerCompose, dkgSignal);
+    const guarded = await probeNode(config, docker, dockerCompose, expectedImage, dkgSignal);
     if (compromised) {
       throw new Error(lockLost);
     }
@@ -275,9 +282,9 @@ export default async function restartUpdatedNode(config, {
       platformOnly: false,
     });
 
-    const verified = await probeNode(config, docker, dockerCompose);
+    const verified = await probeNode(config, docker, dockerCompose, expectedImage);
     if (verified.status?.state !== 'up-to-date') {
-      throw new Error(`The helper is not running ${DASHMATE_HELPER_DOCKER_IMAGE} after the restart. Check dashmate status.`);
+      throw new Error(`The helper is not running ${expectedImage} after the restart. Check dashmate status.`);
     }
     assertRunningReplicas(verified.running, expected);
     if (compromised) {
