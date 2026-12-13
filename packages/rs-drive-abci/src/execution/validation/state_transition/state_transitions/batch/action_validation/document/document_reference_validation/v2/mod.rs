@@ -97,7 +97,10 @@ use crate::platform_types::platform::PlatformStateRef;
 /// are never read one for the other. Unlike generation 1 it bills an `inList` list, for a
 /// reference or a permission role leaf: each element of the list is billed
 /// `where_list_credits_per_element` on its first collection, before membership is checked, so a
-/// refused lookup pays for the collection too.
+/// refused lookup pays for the collection too. A role leaf does not hold by a document past its
+/// `ttl`, removed by the block-end cleanup or not. A write's ordinary existence check still finds
+/// such a document until it is removed; its other conditions, `chooseFirst` among them, still
+/// apply.
 ///
 /// It is intended to be called via the higher-level `DocumentReferenceValidation` dispatcher
 /// that selects the version; `deletable_document_reference_target_is_gone` stays generation
@@ -204,8 +207,9 @@ pub(crate) struct RoleLeafReads {
 /// Whether `actor_id` holds the role leaf `reference_target`, a reference in the grammar
 /// `ownerRefersTo` takes naming the actor, for the document of `document_type` (of `contract`)
 /// whose properties are `acted_on` and whose owner is `owner_id`: the document the leaf finds
-/// for `referenced_id` (the actor, or the id a property of the acted-on document holds) exists
-/// and meets the leaf's `where`, `"$actorId"` reading the actor. A reference that does not hold
+/// for `referenced_id` (the actor, or the id a property of the acted-on document holds) exists,
+/// is not past its `ttl` at the block's time and meets the leaf's `where`, `"$actorId"` reading
+/// the actor. A reference that does not hold
 /// is not held, whatever error it would refuse a write with; a Drive failure is an `Err`.
 /// Every read is billed to `execution_context`, and kept in `reads` for the decision's other
 /// leaves. `role_name` names the role in nothing but the refusal discarded here.
@@ -1566,6 +1570,25 @@ fn validate_reference_target_v2(
                         )
                     },
                 )?,
+            };
+            // A role is held by a document in state that is not past its `ttl`: an expired
+            // membership grants nothing from the block whose time reaches its expiry, whether
+            // or not the block-end cleanup has removed it yet, as an expired document is
+            // refused for writes and skipped by `chooseFirst`. A write's ordinary existence check
+            // still finds it until it is removed; its other conditions, `chooseFirst` among
+            // them, still apply
+            let referenced_document = match referenced_document {
+                Some(found)
+                    if write_kind == WriteKind::RoleLeaf
+                        && document_is_expired(
+                            referenced_document_type,
+                            found.created_at(),
+                            block_info,
+                        )? =>
+                {
+                    None
+                }
+                found => found,
             };
 
             // A moderated document a moderator removed, named by a value the

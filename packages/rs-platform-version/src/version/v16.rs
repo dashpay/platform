@@ -861,7 +861,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       signing it; every place naming `$ownerId` reads the owner as before. It bills each
 ///       element of a list an `inList` reference or role leaf collects
 ///       (`where_list_credits_per_element`), once per list for a write's references and once
-///       for a permission decision's role leaves, before the check.
+///       for a permission decision's role leaves, before the check. A role leaf does not hold by
+///       a document past its `ttl`, whether or not the block-end cleanup has removed it.
 ///     - `parse_property_constraints` 2 reads `$actorId` in a `propertyConstraints` or
 ///       `deleteConstraints` rule and in the `when` of an `immutable` entry, as an identifier
 ///       compared by `equal`, `notEqual`, `in`, `notIn` and `contains` (the needle of an

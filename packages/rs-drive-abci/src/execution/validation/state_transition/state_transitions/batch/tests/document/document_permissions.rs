@@ -23,6 +23,7 @@ mod document_permissions_tests {
     use super::super::gas_sponsorship::gas_sponsorship_tests::IDENTITY_INSUFFICIENT_BALANCE;
     use super::super::reference_test_setup::{
         assert_successful, create_document, create_transition, process_and_commit,
+        process_and_commit_at,
     };
     use super::*;
     use crate::execution::check_tx::CheckTxLevel;
@@ -411,6 +412,12 @@ mod document_permissions_tests {
         /// A platform at the latest protocol version, the wiki registered by its owner, and the
         /// editor enrolled.
         async fn new() -> Self {
+            Self::with_contract(wiki_contract()).await
+        }
+
+        /// [`Setup::new`] with `contract_json`, a contract keeping the wiki's `editor`
+        /// membership, registered in place of the wiki.
+        async fn with_contract(contract_json: serde_json::Value) -> Self {
             let platform_version = PlatformVersion::latest();
             let mut platform = TestPlatformBuilder::new()
                 .build_with_mock_rpc()
@@ -430,7 +437,7 @@ mod document_permissions_tests {
             let author = member(9602);
             let editor = member(9603);
             let stranger = member(9604);
-            let value = to_value(wiki_contract()).expect("the contract converts");
+            let value = to_value(contract_json).expect("the contract converts");
             let mut contract = DataContract::from_value(value, true, platform_version)
                 .unwrap_or_else(|error| panic!("expected the wiki to register: {error}"));
             contract.set_owner_id(contract_owner.id);
@@ -2601,6 +2608,259 @@ mod document_permissions_tests {
             collections(&twice),
             1,
             "a second check against the same list is a set lookup"
+        );
+    }
+
+    /// How long a `guestPass` lasts.
+    const GUEST_PASS_TTL_MS: u64 = 3_600_000;
+
+    /// The wiki with a `guests` role held by a `guestPass` that expires an hour after it is
+    /// issued, a `board` whose text guests fix, a `guestNote` naming a pass by a reference of its
+    /// own, and a `passBoard` whose owner edits its text only while holding the pass it names by
+    /// id: a pass that expires may leave the role, so the role is open and its rule carries the
+    /// owner check.
+    fn wiki_with_guest_passes() -> serde_json::Value {
+        let mut contract = wiki_contract();
+        contract["config"]["roles"]["guests"] = versioned_role(find_by_identity("guestPass"));
+        contract["config"]["roles"]["passHolder"] = versioned_role(json!({
+            "documentType": "guestPass",
+            "findBy": { "$id": "passId" },
+            "where": { "identityId": "$actorId" }
+        }));
+        let mut guest_pass = membership_type(
+            json!({}),
+            json!({
+                "ownerIssues": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+            }),
+        );
+        guest_pass["ttl"] = json!(GUEST_PASS_TTL_MS / 1_000);
+        guest_pass["required"] = json!(["identityId", "$createdAt"]);
+        let schemas = &mut contract["documentSchemas"];
+        schemas["guestPass"] = guest_pass;
+        schemas["board"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "properties": {
+                "text": { "type": "string", "maxLength": 64, "position": 0 }
+            },
+            "required": ["text"],
+            "additionalProperties": false,
+            "permissions": {
+                "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "guestsFixText": { "roles": "@guests", "actions": ["replace"], "fields": ["text"] }
+            }
+        });
+        schemas["passBoard"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "immutable": ["passId"],
+            "properties": {
+                "passId": { "type": "identifier", "position": 0 },
+                "text": { "type": "string", "maxLength": 64, "position": 1 }
+            },
+            "required": ["passId", "text"],
+            "additionalProperties": false,
+            "permissions": {
+                "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "passHolderEditsOwn": {
+                    "roles": "@passHolder",
+                    "actions": ["replace"],
+                    "fields": ["text"],
+                    "when": { "equal": ["$actorId", "$old.$ownerId"] }
+                }
+            }
+        });
+        schemas["guestNote"] = json!({
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": {
+                "passId": {
+                    "type": "identifier",
+                    "position": 0,
+                    "refersTo": { "type": "deletableDocument", "documentType": "guestPass" }
+                }
+            },
+            "required": ["passId"],
+            "additionalProperties": false
+        });
+        contract
+    }
+
+    /// The wiki with guest passes, a `guestPass` the contract owner issued the stranger in the
+    /// block at time 0, and the author's `board`.
+    async fn guest_pass_setup() -> (Setup, Document, Document) {
+        let mut setup = Setup::with_contract(wiki_with_guest_passes()).await;
+        let guest_id = setup.stranger.id;
+        let (pass, result) = setup
+            .create(
+                Who::ContractOwner,
+                "guestPass",
+                &[("identityId", Value::Identifier(guest_id.to_buffer()))],
+            )
+            .await;
+        assert_successful(
+            &result,
+            "the contract owner issues the stranger a guest pass",
+        );
+        let (board, result) = setup
+            .create(Who::Author, "board", &[("text", "draft".into())])
+            .await;
+        assert_successful(&result, "anyone writes a board");
+        (setup, pass, board)
+    }
+
+    fn block_at(time_ms: u64) -> BlockInfo {
+        BlockInfo {
+            time_ms,
+            ..Default::default()
+        }
+    }
+
+    /// A guest fixes the text of the author's board in the block at `time_ms`.
+    async fn guest_fixes_the_board(
+        setup: &mut Setup,
+        board: &Document,
+        time_ms: u64,
+    ) -> StateTransitionsProcessingResult {
+        let transition = setup
+            .replace_transition(Who::Stranger, "board", board, &[("text", "fixed".into())])
+            .await;
+        process_and_commit_at(
+            &setup.platform,
+            &setup.platform_state,
+            &transition,
+            &block_at(time_ms),
+            PlatformVersion::latest(),
+        )
+    }
+
+    /// A membership past its `ttl` no longer holds the role, as an expired document is already
+    /// refused for writes and skipped by `chooseFirst`: in the block whose time reaches the
+    /// guest pass's expiry, which the block-end cleanup has not removed yet, the guest's fix is
+    /// refused once the role is read.
+    #[tokio::test]
+    async fn should_not_hold_a_role_by_a_membership_past_its_ttl_before_the_cleanup_removes_it() {
+        let (mut setup, pass, board) = guest_pass_setup().await;
+
+        let result = guest_fixes_the_board(&mut setup, &board, GUEST_PASS_TTL_MS).await;
+        assert_not_permitted(
+            &result,
+            DocumentActionRefusal::NotPermitted,
+            "the guest's pass has expired, so the guest holds no guests role",
+        );
+        assert!(
+            setup.stored("guestPass", pass.id()).is_some(),
+            "the expired pass is still in state: no block-end cleanup has run"
+        );
+        assert_eq!(
+            setup
+                .stored("board", board.id())
+                .expect("the board stays")
+                .get("text"),
+            Some(&Value::from("draft"))
+        );
+    }
+
+    /// The same guest, one millisecond before the pass expires, holds the role and fixes the
+    /// author's board.
+    #[tokio::test]
+    async fn should_hold_a_role_by_a_membership_until_its_ttl_passes() {
+        let (mut setup, _, board) = guest_pass_setup().await;
+
+        let result = guest_fixes_the_board(&mut setup, &board, GUEST_PASS_TTL_MS - 1).await;
+        assert_successful(&result, "the guest's pass has not expired yet");
+        assert_eq!(
+            setup
+                .stored("board", board.id())
+                .expect("the board stays")
+                .get("text"),
+            Some(&Value::from("fixed"))
+        );
+    }
+
+    /// A role leaf finding its document by id expires with it: the guest's `passBoard` names its
+    /// pass, and the guest edits the board one millisecond before the pass expires and is
+    /// refused from the block whose time reaches the expiry, the pass still in state.
+    #[tokio::test]
+    async fn should_not_hold_a_by_id_role_leaf_by_a_document_past_its_ttl() {
+        for (time_ms, held) in [(GUEST_PASS_TTL_MS - 1, true), (GUEST_PASS_TTL_MS, false)] {
+            let (mut setup, pass, _) = guest_pass_setup().await;
+            let (pass_board, result) = setup
+                .create(
+                    Who::Stranger,
+                    "passBoard",
+                    &[
+                        ("passId", Value::Identifier(pass.id().to_buffer())),
+                        ("text", "draft".into()),
+                    ],
+                )
+                .await;
+            assert_successful(&result, "anyone writes a pass board");
+            let transition = setup
+                .replace_transition(
+                    Who::Stranger,
+                    "passBoard",
+                    &pass_board,
+                    &[("text", "fixed".into())],
+                )
+                .await;
+            let result = process_and_commit_at(
+                &setup.platform,
+                &setup.platform_state,
+                &transition,
+                &block_at(time_ms),
+                PlatformVersion::latest(),
+            );
+            if held {
+                assert_successful(&result, "the guest still holds the pass its board names");
+            } else {
+                assert_not_permitted(
+                    &result,
+                    DocumentActionRefusal::NotPermitted,
+                    "the pass the board names has expired",
+                );
+                assert!(
+                    setup.stored("guestPass", pass.id()).is_some(),
+                    "the expired pass is still in state: no block-end cleanup has run"
+                );
+            }
+        }
+    }
+
+    /// A write's ordinary reference is an existence check, whatever the referenced document's `ttl`:
+    /// a note naming the guest pass after it expired, and before the cleanup removed it, is
+    /// written as before.
+    #[tokio::test]
+    async fn should_still_find_an_expired_document_not_yet_removed_for_a_writes_own_reference() {
+        let (mut setup, pass, _) = guest_pass_setup().await;
+
+        let author = &mut setup.author;
+        let nonce = author.next_nonce();
+        let (_, note) = create_transition(
+            &setup.contract,
+            "guestNote",
+            &[("passId", Value::Identifier(pass.id().to_buffer()))],
+            author.id,
+            &author.key,
+            nonce,
+            &author.signer,
+            &mut setup.rng,
+            PlatformVersion::latest(),
+        )
+        .await;
+        let result = process_and_commit_at(
+            &setup.platform,
+            &setup.platform_state,
+            &note,
+            &block_at(GUEST_PASS_TTL_MS),
+            PlatformVersion::latest(),
+        );
+        assert_successful(
+            &result,
+            "the expired pass is still in state, which is all the note's reference asks",
         );
     }
 }
