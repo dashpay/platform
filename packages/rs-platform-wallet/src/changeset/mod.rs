@@ -48,7 +48,7 @@ pub use changeset::{
     WalletMetadataEntry, SHIELDED_RECIPIENT_SIZE,
 };
 pub use client_start_state::ClientStartState;
-pub use client_wallet_start_state::ClientWalletStartState;
+pub use client_wallet_start_state::{AssetLockCreditAccountingState, ClientWalletStartState};
 pub use core_bridge::{
     spawn_wallet_event_adapter, spawn_wallet_event_adapter_with_durable_cursors, DurableCursor,
     DurableCursorState, DurableCursors, RetiredBarrier,

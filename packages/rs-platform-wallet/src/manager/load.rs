@@ -178,6 +178,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 unconfirmed_outgoing_txs,
                 dashpay_backfill,
                 funding_issuance_floors,
+                mut asset_lock_credit_accounting,
             } = wallet_state;
 
             // Replay the sends the host still holds as unconfirmed, before
@@ -243,6 +244,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             for (_account_index, account_locks) in unused_asset_locks {
                 tracked_asset_locks.extend(account_locks);
             }
+            // Keep accounting-only historic credits disjoint from active
+            // tracked locks, and scope load-time exclusions strictly to locks
+            // restored into active tracking.
+            asset_lock_credit_accounting
+                .historic_owned_credits
+                .retain(|op| !tracked_asset_locks.contains_key(op));
+            asset_lock_credit_accounting
+                .excluded_restored_locks
+                .retain(|op| tracked_asset_locks.contains_key(op));
 
             // Canonical id recomputed from the wallet's own key material.
             // Computed up front — before `insert_wallet` consumes `wallet` —
@@ -315,6 +325,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 rewind_barrier: Default::default(),
                 tracked_collaterals: Default::default(),
                 funding_issuance_floors,
+                asset_lock_credit_accounting,
             };
             // Keep the collateral of every masternode the wallet already
             // knows out of coin selection before the wallet is published, so
@@ -1019,6 +1030,7 @@ mod idempotent_load_tests {
                     unconfirmed_outgoing_txs: self.pending.clone(),
                     dashpay_backfill: Default::default(),
                     funding_issuance_floors: Default::default(),
+                    asset_lock_credit_accounting: Default::default(),
                 },
             );
             Ok(ClientStartState {
@@ -1087,6 +1099,7 @@ mod idempotent_load_tests {
                     unconfirmed_outgoing_txs: Vec::new(),
                     dashpay_backfill: Default::default(),
                     funding_issuance_floors: Default::default(),
+                    asset_lock_credit_accounting: Default::default(),
                 },
             );
             Ok(ClientStartState {
@@ -1128,6 +1141,7 @@ mod idempotent_load_tests {
                 unconfirmed_outgoing_txs: Vec::new(),
                 dashpay_backfill: Default::default(),
                 funding_issuance_floors: Default::default(),
+                asset_lock_credit_accounting: Default::default(),
             };
             let mut wallets = BTreeMap::new();
             wallets.insert(self.wallet.compute_wallet_id(), entry());
@@ -2315,6 +2329,7 @@ mod private_payment_hold_tests {
                             unconfirmed_outgoing_txs: Vec::new(),
                             dashpay_backfill: Default::default(),
                             funding_issuance_floors: Default::default(),
+                            asset_lock_credit_accounting: Default::default(),
                         },
                     )
                 })
@@ -2937,6 +2952,7 @@ mod masternode_collateral_load_tests {
                     unconfirmed_outgoing_txs: Vec::new(),
                     dashpay_backfill: Default::default(),
                     funding_issuance_floors: Default::default(),
+                    asset_lock_credit_accounting: Default::default(),
                 },
             );
             Ok(ClientStartState {

@@ -2183,6 +2183,7 @@ pub(crate) mod txo_inventory_tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
             observed_input_conflicts: Default::default(),
             finalized_spends: Default::default(),
         };

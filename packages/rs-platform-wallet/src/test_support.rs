@@ -463,6 +463,7 @@ async fn funded_wallet_manager_of(
         rewind_barrier: Default::default(),
         tracked_collaterals: Default::default(),
         funding_issuance_floors: Default::default(),
+        asset_lock_credit_accounting: Default::default(),
     };
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
@@ -691,6 +692,7 @@ pub(crate) async fn funded_wallet_manager_dual_standard(
         rewind_barrier: Default::default(),
         tracked_collaterals: Default::default(),
         funding_issuance_floors: Default::default(),
+        asset_lock_credit_accounting: Default::default(),
     };
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
@@ -800,6 +802,7 @@ pub(crate) async fn funded_wallet_manager_with_contact(
         rewind_barrier: Default::default(),
         tracked_collaterals: Default::default(),
         funding_issuance_floors: Default::default(),
+        asset_lock_credit_accounting: Default::default(),
     };
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
@@ -873,6 +876,7 @@ pub(crate) async fn funded_coinjoin_wallet_manager() -> (
         rewind_barrier: Default::default(),
         tracked_collaterals: Default::default(),
         funding_issuance_floors: Default::default(),
+        asset_lock_credit_accounting: Default::default(),
     };
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
@@ -1419,6 +1423,7 @@ pub(crate) async fn mnemonic_wallet_manager(
         rewind_barrier: Default::default(),
         tracked_collaterals: Default::default(),
         funding_issuance_floors: Default::default(),
+        asset_lock_credit_accounting: Default::default(),
     };
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
@@ -1719,6 +1724,7 @@ pub(crate) mod block_rescan {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         };
         let mut manager = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
         let wallet_id = manager.insert_wallet(wallet, info).expect("insert wallet");
