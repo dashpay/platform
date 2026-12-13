@@ -620,6 +620,17 @@ fn should_refuse_a_create_rule_totalling_the_type_its_create_consumes() {
     accepted(&registering_while("domain"));
 }
 
+/// A document a lookup consumes is deleted as a delete is, but its type's `deleteConstraints`
+/// would judge no such delete: a consume into a type declaring them is refused, as it is on a
+/// type without permissions, even beside an unconditional `$owner` delete.
+#[test]
+fn should_refuse_a_consume_into_a_permission_type_with_delete_constraints() {
+    let mut contract = dpns_like();
+    contract["documentSchemas"]["preorder"]["deleteConstraints"] =
+        json!({ "settled": { "greaterThan": ["$createdAtBlockHeight", 0] } });
+    refused(&contract, "may declare no deleteConstraints");
+}
+
 // ---- moderation beside permissions ------------------------------------------------------------
 
 /// Moderators delete only the documents of types others create.
@@ -746,6 +757,64 @@ fn should_refuse_a_membership_form_writer_reference_beside_permissions() {
             "membership form",
         );
     }
+}
+
+/// A writer reference finding the writer among the elements of a list, or consuming the
+/// writer's own document, answers who writes: membership, refused beside permissions.
+#[test]
+fn should_refuse_a_list_element_or_consuming_writer_reference_beside_permissions() {
+    let identifier = |position: u32| {
+        json!({
+            "type": "array",
+            "byteArray": true,
+            "minItems": 32,
+            "maxItems": 32,
+            "contentMediaType": "application/x.dash.dpp.identifier",
+            "position": position
+        })
+    };
+    let mut in_list = with_owner_reference(
+        "ownerRefersTo",
+        json!({
+            "type": "permanentDocument",
+            "documentType": "team",
+            "inList": "members",
+            "findBy": { "$id": "teamId" }
+        }),
+    );
+    in_list["documentSchemas"]["team"] = json!({
+        "type": "object",
+        "canBeDeleted": false,
+        "documentsMutable": false,
+        "properties": {
+            "members": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 32,
+                    "maxItems": 32,
+                    "contentMediaType": "application/x.dash.dpp.identifier"
+                },
+                "position": 0
+            }
+        },
+        "required": ["members"],
+        "additionalProperties": false
+    });
+    in_list["documentSchemas"]["post"]["properties"]["teamId"] = identifier(1);
+    refused(&in_list, "membership form");
+
+    let mut consuming = profile_reference();
+    consuming["consume"] = json!(true);
+    // The lookup rules consume only the writer's own document, on a type with permissions
+    // compared with the actor
+    consuming["where"] = json!({ "$ownerId": "$actorId" });
+    refused(
+        &with_owner_reference("ownerRefersTo", consuming),
+        "membership form",
+    );
 }
 
 /// A function over constants finds "the writer's document tagged so": membership too.

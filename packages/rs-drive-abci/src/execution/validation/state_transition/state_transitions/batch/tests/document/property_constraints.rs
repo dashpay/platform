@@ -1940,6 +1940,7 @@ mod property_constraints_tests {
                 document,
                 property_constraint_reads: Default::default(),
                 storage_holder_id: None,
+                stored_document: None,
             });
 
         let before = action

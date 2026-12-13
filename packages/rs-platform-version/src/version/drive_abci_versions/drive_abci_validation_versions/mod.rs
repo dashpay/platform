@@ -351,6 +351,22 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     /// Mempool admission only: a block runs document reference validation and bills what it
     /// reads.
     pub reference_lookup_reservation: FeatureVersion,
+    /// Versions what check tx reserves, for each document action of a batch whose state it does
+    /// not validate, for the permission decision a block makes on it (`permission_reservation`):
+    /// the role leaves the decision reads for the actor and the totals its rules' conditions
+    /// read.
+    ///
+    /// - `None` (protocol version 15 and below): no document type declares permissions, so no
+    ///   decision is made.
+    /// - `Some(0)` (protocol version 16+): an allowance (`lookup_query_credits_reserved`) for
+    ///   each leaf of each role a rule that may decide the action names and each total those
+    ///   rules' conditions read, once for each pass of the decision that reads it (a replace's
+    ///   rules after it, its listing's rules before it), and for each other contract those leaves
+    ///   read the fetch of a stored contract of the most it can take, as Drive estimates it without
+    ///   state (`estimated_contract_fetch_cost`).
+    ///
+    /// Mempool admission only: a block makes the decision and bills what it reads.
+    pub permission_reservation: OptionalFeatureVersion,
     pub token_mint_transition_structure_validation: FeatureVersion,
     pub token_burn_transition_structure_validation: FeatureVersion,
     pub token_transfer_transition_structure_validation: FeatureVersion,

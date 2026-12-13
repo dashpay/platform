@@ -22,7 +22,8 @@ use v1::BatchTransitionContractModerationGateV1;
 
 /// What the gate hands back when it refuses part or all of a signer's transitions, or lets a
 /// barred signer's replaces through to be judged as retractions.
-pub(super) struct ContractModerationRefusal<'a> {
+// Reached only within the transformer, which alone sees this module
+pub(crate) struct ContractModerationRefusal<'a> {
     /// The refusal of every transition the gate refuses, each with its nonce bump; `None`
     /// when it refuses none, which only a barred signer's batch of deletions and replaces on
     /// types declaring `retractedWhen` leaves.
@@ -41,7 +42,8 @@ pub(super) struct ContractModerationRefusal<'a> {
 }
 
 /// The contract moderation gate of the batch transformer (protocol version 14).
-pub(super) trait BatchTransitionContractModerationGate {
+pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) trait BatchTransitionContractModerationGate
+{
     /// Gates the document transitions of `owner_id` against one contract: on the interim
     /// block of an elected declaration that names no interim moderators, which refuses every
     /// transition of a moderated document type until a charter is seated on the contract (read

@@ -148,7 +148,7 @@ impl DriveHighLevelBatchOperationConverter for DocumentUpdatePriceTransitionActi
                 // document's `$ownerId` index paths, its storage stays with whoever holds it,
                 // and the signer, `owner_id`, pays: its nonce is bumped, any token cost is its
                 // own, and it owns and pays for a pricing history record. A price update by the
-                // owner writes what generation 1 writes.
+                // owner of a document whose storage it holds writes what generation 1 writes.
                 let data_contract_id = self.base().data_contract_id();
                 let document_type_name = self.base().document_type_name().clone();
                 let identity_contract_nonce = self.base().identity_contract_nonce();

@@ -9,11 +9,13 @@ use crate::error::Error;
 use crate::error::execution::ExecutionError;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_purchase_transition_action::state_v0::DocumentPurchaseTransitionActionStateValidationV0;
+use crate::execution::validation::state_transition::batch::action_validation::document::document_purchase_transition_action::state_v1::DocumentPurchaseTransitionActionStateValidationV1;
 use crate::execution::validation::state_transition::batch::action_validation::document::document_purchase_transition_action::advanced_structure_v0::DocumentPurchaseTransitionActionStructureValidationV0;
 use crate::platform_types::platform::PlatformStateRef;
 
 mod advanced_structure_v0;
 mod state_v0;
+mod state_v1;
 
 pub trait DocumentPurchaseTransitionActionValidation {
     fn validate_structure(
@@ -79,9 +81,19 @@ impl DocumentPurchaseTransitionActionValidation for DocumentPurchaseTransitionAc
                 transaction,
                 platform_version,
             ),
+            // V1 lets a document type's permissions decide the purchase first (protocol
+            // version 16)
+            1 => self.validate_state_v1(
+                platform,
+                owner_id,
+                block_info,
+                execution_context,
+                transaction,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "DocumentPurchaseTransitionAction::validate_state".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

@@ -22,7 +22,7 @@
 // failure-action semantics should add another value to one of those
 // fields rather than rename this file.
 
-mod contract_moderation_gate;
+pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) mod contract_moderation_gate;
 pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) mod moderator_fields;
 pub(crate) mod property_constraint_aggregates;
 pub(in crate::execution::validation::state_transition::state_transitions::batch::transformer) mod retraction;
