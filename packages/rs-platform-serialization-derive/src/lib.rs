@@ -510,10 +510,9 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
         Data::Struct(data) => {
             let fields = &data.fields;
 
-            let filtered_fields: Vec<&syn::Field> = fields
-                .iter()
-                .filter(|field| {
-                    !field.attrs.iter().any(|attr| {
+            let (excluded_fields, filtered_fields): (Vec<_>, Vec<_>) =
+                fields.iter().partition(|field| {
+                    field.attrs.iter().any(|attr| {
                         if attr.path().is_ident("platform_signable") {
                             let meta: Meta = attr.parse_args().expect("Unable to parse attribute");
                             meta.path().is_ident("exclude_from_sig_hash")
@@ -521,8 +520,7 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                             false
                         }
                     })
-                })
-                .collect();
+                });
 
             let intermediate_name = syn::Ident::new(&format!("{}Signable", name), name.span());
 
@@ -530,6 +528,15 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
             let mut field_conversions = Vec::new();
             let mut field_mapping = Vec::new();
             let mut field_decoders = Vec::new();
+            // Excluded fields are supplied by the declaration, the witness or the content
+            // itself after the signed fields have been moved back into their original type.
+            let mut restored_fields: Vec<_> = excluded_fields
+                .iter()
+                .map(|field| {
+                    let ident = &field.ident;
+                    quote! { #ident: Default::default() }
+                })
+                .collect();
 
             for field in &filtered_fields {
                 let ident = &field.ident;
@@ -599,6 +606,7 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                     }
                 });
 
+                let mut restored = quote! { self.#ident.into_owned() };
                 if let Some(into_ty) = conversion {
                     if let syn::Type::Path(type_path) = &into_ty {
                         if let Some(segment) = type_path.path.segments.first() {
@@ -607,6 +615,7 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                                     &segment.arguments
                                 {
                                     let inner_ty = angle_bracketed.args.first().unwrap();
+                                    restored = quote! { self.#ident.into_iter().map(|item| item.into_unsigned_fields()).collect() };
                                     intermediate_fields.push(quote! { #ident: Vec<#inner_ty<'a>> });
                                     field_decoders.push(quote! {
                                         #ident: <Vec<#inner_ty<'a>> as bincode::DecodeUntrusted<()>>::decode_untrusted(decoder)?
@@ -654,6 +663,7 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                     let ident = field.ident.as_ref().expect("Expected named field");
                     field_mapping.push(quote! { self.#ident.encode(encoder)?; });
                 }
+                restored_fields.push(quote! { #ident: #restored });
             }
 
             let generics = &input.generics;
@@ -691,6 +701,14 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                         #intermediate_name {
                             #( #field_conversions, )*
                         }
+                    }
+                }
+
+                impl<'a> #intermediate_name<'a> {
+                    /// Excluded fields start at `Default::default()`. Callers must restore or
+                    /// derive signatures, signing key IDs and identity IDs before use as a complete value.
+                    pub(crate) fn into_unsigned_fields(self) -> #name {
+                        #name { #( #restored_fields, )* }
                     }
                 }
 
@@ -767,6 +785,10 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
             }
             let max_variant_index = variant_count - 1;
 
+            let restored_variants = variants.iter().map(|variant| {
+                let ident = &variant.ident;
+                quote! { Self::#ident(inner) => #name::#ident(inner.into_unsigned_fields()) }
+            });
             let variant_decoders = variants.iter().enumerate().map(|(i, variant)| {
                 let variant_ident = &variant.ident;
                 let index = u32::try_from(i).expect("variant index fits in u32");
@@ -810,7 +832,8 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
 
                 quote! {
                     #name::#variant_ident(ref inner) => {
-                        let mut buf = bincode::encode_to_vec(&(#i as u16), config).unwrap();
+                        let mut buf = bincode::encode_to_vec(&(#i as u16), config)
+                            .map_err(|e| #error_type::PlatformSerializationError(e.to_string()))?;
                         let inner_signable_bytes = inner.signable_bytes()?;
                         buf.extend(inner_signable_bytes);
                         buf
@@ -862,6 +885,14 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                 #[derive(Debug, Clone, bincode::Encode, derive_more::From)]
                 pub enum #intermediate_name<'a> #impl_generics {
                     #( #transformed_variants, )*
+                }
+
+                impl<'a> #intermediate_name<'a> {
+                    /// Excluded fields start at `Default::default()`. Callers must restore or
+                    /// derive signatures, signing key IDs and identity IDs before use as a complete value.
+                    pub(crate) fn into_unsigned_fields(self) -> #name {
+                        match self { #( #restored_variants, )* }
+                    }
                 }
 
                 #derive_into_clause

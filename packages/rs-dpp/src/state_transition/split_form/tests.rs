@@ -1,0 +1,620 @@
+use super::*;
+use crate::identity::KeyType;
+use crate::serialization::{PlatformSerializable, Signable};
+use crate::state_transition::batch_transition::batched_transition::document_create_transition::{
+    json_convertible_tests as create_fixtures, DocumentCreateTransition,
+};
+use crate::state_transition::batch_transition::batched_transition::document_delete_transition::{
+    json_convertible_tests as delete_fixtures, DocumentDeleteTransition,
+};
+use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
+use crate::state_transition::batch_transition::batched_transition::BatchedTransition;
+use crate::state_transition::batch_transition::document_base_transition::{
+    v1::DocumentBaseTransitionV1, DocumentBaseTransition,
+};
+use crate::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
+use crate::state_transition::identity_create_transition::IdentityCreateTransition;
+use crate::state_transition::identity_credit_transfer_transition::json_convertible_tests as transfers;
+use crate::state_transition::identity_update_transition::IdentityUpdateTransition;
+use crate::state_transition::public_key_in_creation::accessors::{
+    IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
+};
+use crate::state_transition::signable_content::tests::every_kind_and_generation;
+use crate::state_transition::StateTransition;
+use crate::tokens::token_payment_info::{
+    v1::{TokenPaymentInfoV1, TokenShieldedPayment},
+    TokenPaymentInfo,
+};
+use crate::util::hash::hash_single;
+use crate::util::witness_signature::identity_entry_len;
+use crate::ProtocolError;
+use platform_value::Value;
+use platform_version::version::{
+    mocks::v8_test::{TEST_PLATFORM_V8, TEST_PROTOCOL_VERSION_8},
+    FeatureVersionBounds, PlatformVersion, PLATFORM_VERSIONS,
+};
+
+fn transfer() -> StateTransition {
+    transfers::fixture().into()
+}
+
+fn split(st: &StateTransition) -> RawStateTransition {
+    RawStateTransition::split(
+        st,
+        None,
+        PlatformVersion::get(TEST_PROTOCOL_VERSION_8).unwrap(),
+    )
+    .unwrap()
+}
+
+fn decoded(raw: &RawStateTransition) -> SplitStateTransitionV0 {
+    let DecodedStateTransition::Split(SplitStateTransition::V0(decoded)) =
+        raw.decode(None, &TEST_PLATFORM_V8).unwrap()
+    else {
+        panic!("expected split form")
+    };
+    decoded
+}
+
+fn raw_with_declarations(
+    st: &StateTransition,
+    declarations: &[u8],
+    witness: Option<Vec<u8>>,
+) -> RawStateTransition {
+    let mut transaction = vec![0xff, 0x01];
+    transaction.extend(hash_single(witness.as_deref().unwrap_or_default()));
+    transaction.push(0x00);
+    transaction.extend(st.signable_bytes().unwrap());
+    transaction.extend(declarations);
+    RawStateTransition {
+        transaction,
+        witness,
+    }
+}
+
+#[track_caller]
+fn assert_write_error<T>(result: Result<T, ProtocolError>) {
+    assert!(matches!(
+        result,
+        Err(ProtocolError::PlatformSerializationError(_))
+    ));
+}
+
+fn assert_refused(st: &StateTransition, declarations: &[u8], witness: Option<Vec<u8>>) {
+    let raw = raw_with_declarations(st, declarations, witness);
+    assert!(raw.decode(None, &TEST_PLATFORM_V8).is_err());
+}
+
+fn is_shielded_token_fixture(item: &BatchedTransition) -> bool {
+    matches!(
+        item,
+        BatchedTransition::Token(
+            TokenTransition::Shield(_)
+                | TokenTransition::Unshield(_)
+                | TokenTransition::ShieldedTransfer(_)
+                | TokenTransition::MintToPool(_)
+                | TokenTransition::BurnFromPool(_)
+                | TokenTransition::ClaimToPool(_)
+                | TokenTransition::DirectPurchaseToPool(_)
+        )
+    )
+}
+
+#[test]
+fn should_join_every_eligible_kind_and_generation_with_or_without_its_sidecar() {
+    let mut covered = 0;
+    for (label, mut st) in every_kind_and_generation() {
+        let wire_kind = st.signable_bytes().unwrap()[0];
+        if !matches!(wire_kind, 0..=9 | 23..=25) {
+            continue;
+        }
+        match &mut st {
+            StateTransition::Batch(BatchTransition::V0(b)) => b
+                .transitions
+                .push(DocumentTransition::Delete(delete_fixtures::fixture())),
+            StateTransition::Batch(BatchTransition::V1(b)) => {
+                b.transitions
+                    .retain(|item| !is_shielded_token_fixture(item));
+                assert_eq!(b.transitions.len(), 19);
+            }
+            _ => {}
+        }
+        let keys = match &mut st {
+            StateTransition::IdentityCreate(IdentityCreateTransition::V0(c)) => {
+                Some(&mut c.public_keys)
+            }
+            StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(u)) => {
+                Some(&mut u.add_public_keys)
+            }
+            _ => None,
+        };
+        if let Some(keys) = keys {
+            let mut hashed = keys[0].clone();
+            hashed.set_type(KeyType::ECDSA_HASH160);
+            hashed.set_id(9);
+            hashed.set_data(vec![3; 20].into());
+            hashed.set_signature(Default::default());
+            keys.insert(1, hashed);
+        }
+        if st.signature_public_key_id().is_some() {
+            st.set_signature_public_key_id(0x01020304);
+        }
+        let mut raw = split(&st);
+        assert_eq!(raw.form(), StateTransitionForm::Split);
+        let full = decoded(&raw);
+        assert!(full.witness_present);
+        assert_eq!(full.transition, st, "{label}");
+        let signed = split_signed_part(&st, &TEST_PLATFORM_V8).unwrap();
+        assert_eq!(
+            signed,
+            [&raw.transaction[..2], &raw.transaction[34..]].concat()
+        );
+        assert_eq!(full.signed_part, signed);
+        if !st.public_keys_in_creation().is_empty() {
+            assert_eq!(
+                full.slots[1..],
+                [
+                    SlotDeclaration::ProofOfPossession { key_index: 0 },
+                    SlotDeclaration::ProofOfPossession { key_index: 2 }
+                ]
+            );
+        }
+        let id = raw.id();
+        raw.witness = None;
+        let pruned = decoded(&raw);
+        assert_eq!(raw.id(), id);
+        assert!(!pruned.witness_present);
+        assert_eq!(pruned.slots, full.slots);
+        assert_eq!(pruned.signed_part, signed);
+        assert_eq!(
+            split_signed_part(&pruned.transition, &TEST_PLATFORM_V8).unwrap(),
+            signed
+        );
+        assert!(pruned.transition.signature().unwrap().is_empty());
+        assert_eq!(
+            pruned.transition.signature_public_key_id(),
+            st.signature_public_key_id()
+        );
+        assert_eq!(pruned.transition.owner_id(), st.owner_id(), "{label}");
+        assert!(pruned
+            .transition
+            .public_keys_in_creation()
+            .iter()
+            .all(|k| k.signature().is_empty()));
+        covered += 1;
+    }
+    assert_eq!(covered, 16);
+}
+
+#[test]
+fn should_refuse_every_address_input_and_shielded_kind_on_both_paths() {
+    let mut seen = std::collections::BTreeSet::new();
+    for (_, st) in every_kind_and_generation() {
+        let kind = st.signable_bytes().unwrap()[0];
+        if matches!(kind, 10..=22 | 26..=29) {
+            assert!(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).is_err());
+            assert_refused(&st, &[1, 0, 0], None);
+            seen.insert(kind);
+        }
+    }
+    assert_eq!(seen.len(), 17);
+}
+
+#[test]
+fn should_refuse_a_batch_with_a_shielded_token() {
+    let (_, st) = every_kind_and_generation()
+        .into_iter()
+        .find(|(label, _)| *label == "Batch V1")
+        .unwrap();
+    let StateTransition::Batch(BatchTransition::V1(batch)) = st else {
+        panic!("expected batch V1")
+    };
+    let mut count = 0;
+    for item in batch
+        .transitions
+        .iter()
+        .filter(|item| is_shielded_token_fixture(item))
+    {
+        let mut single = batch.clone();
+        single.transitions = vec![item.clone()];
+        let st = StateTransition::Batch(BatchTransition::V1(single));
+        assert!(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).is_err());
+        let error = raw_with_declarations(&st, &[1, 0, 2], None)
+            .decode(None, &TEST_PLATFORM_V8)
+            .unwrap_err();
+        assert!(error.to_string().contains("shielded bundle"), "{error}");
+        count += 1;
+    }
+    assert_eq!(count, 7);
+}
+
+#[test]
+fn should_refuse_a_batch_with_a_shielded_document_payment() {
+    let DocumentDeleteTransition::V0(mut delete) = delete_fixtures::fixture();
+    delete.base = DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
+        token_payment_info: Some(TokenPaymentInfo::V1(TokenPaymentInfoV1::from_v0(
+            Default::default(),
+            TokenShieldedPayment {
+                proof: vec![0x44; 100],
+                ..Default::default()
+            },
+        ))),
+        ..Default::default()
+    });
+    let (_, mut st) = every_kind_and_generation()
+        .into_iter()
+        .find(|(label, _)| *label == "Batch V0")
+        .unwrap();
+    let StateTransition::Batch(BatchTransition::V0(b)) = &mut st else {
+        panic!("expected batch V0")
+    };
+    b.transitions = vec![DocumentTransition::Delete(DocumentDeleteTransition::V0(
+        delete,
+    ))];
+    assert!(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).is_err());
+    let error = raw_with_declarations(&st, &[1, 0, 4], None)
+        .decode(None, &TEST_PLATFORM_V8)
+        .unwrap_err();
+    assert!(error.to_string().contains("shielded bundle"), "{error}");
+}
+
+#[test]
+fn should_refuse_malformed_envelopes_even_for_valid_content() {
+    let raw = split(&transfer());
+    for length in 1..=35 {
+        let mut short = raw.clone();
+        short.transaction.truncate(length);
+        assert!(short.decode(None, &TEST_PLATFORM_V8).is_err(), "{length}");
+    }
+    for index in [1, 2, 34] {
+        let mut changed = raw.clone();
+        changed.transaction[index] ^= 1;
+        assert!(changed.decode(None, &TEST_PLATFORM_V8).is_err(), "{index}");
+    }
+    let mut empty = raw;
+    empty.transaction[2..34].copy_from_slice(&hash_single([]));
+    empty.witness = Some(vec![]);
+    assert!(empty.decode(None, &TEST_PLATFORM_V8).is_err());
+}
+
+#[test]
+fn should_preserve_legacy_bytes_and_refuse_an_attached_witness() {
+    let st = transfer();
+    let mut raw = RawStateTransition {
+        transaction: st.serialize_to_bytes().unwrap(),
+        witness: None,
+    };
+    assert_eq!(raw.form(), StateTransitionForm::Legacy);
+    let mut padded = raw.clone();
+    padded.transaction.push(0);
+    assert!(padded.decode(None, &TEST_PLATFORM_V8).is_err());
+    assert_eq!(raw.id(), st.transaction_id().unwrap());
+    for witness in [None, Some(vec![])] {
+        raw.witness = witness;
+        assert!(
+            matches!(raw.decode(None, &TEST_PLATFORM_V8), Ok(DecodedStateTransition::Legacy(decoded)) if decoded == st)
+        );
+    }
+    raw.witness = Some(vec![1]);
+    assert!(raw.decode(None, &TEST_PLATFORM_V8).is_err());
+}
+
+#[test]
+fn should_allow_trailing_legacy_bytes_only_with_the_permissive_decoder() {
+    let st = transfer();
+    let mut raw = RawStateTransition {
+        transaction: st.serialize_to_bytes().unwrap(),
+        witness: None,
+    };
+    let pv13 = PlatformVersion::get(13).unwrap();
+    let pv14 = PlatformVersion::get(14).unwrap();
+    assert!(raw.decode(None, pv14).is_ok());
+    raw.transaction.push(0);
+    assert!(matches!(
+        raw.decode(None, pv13),
+        Ok(DecodedStateTransition::Legacy(decoded)) if decoded == st
+    ));
+    assert!(raw.decode(None, pv14).is_err());
+
+    let mut version = TEST_PLATFORM_V8;
+    version
+        .drive_abci
+        .methods
+        .state_transition_processing
+        .decode_raw_state_transitions = 0;
+    let mut padded = split(&st);
+    padded.transaction.push(0);
+    assert!(padded.decode(None, &version).is_err());
+}
+
+#[test]
+fn should_refuse_unknown_legacy_decoders_even_for_exact_bytes() {
+    let raw = RawStateTransition {
+        transaction: transfer().serialize_to_bytes().unwrap(),
+        witness: None,
+    };
+    let mut version = TEST_PLATFORM_V8;
+    version
+        .drive_abci
+        .methods
+        .state_transition_processing
+        .decode_raw_state_transitions = 2;
+    assert!(matches!(
+        raw.decode(None, &version),
+        Err(ProtocolError::UnknownVersionMismatch { received: 2, .. })
+    ));
+}
+
+#[test]
+fn should_refuse_reserved_slot_kinds_and_noncanonical_declarations_without_a_witness() {
+    let st = transfer();
+    for kind in 1..=255 {
+        assert_refused(&st, &[1, kind, 3], None);
+    }
+    for declarations in [
+        &[0][..],
+        &[2, 0, 3],
+        &[1, 0],
+        &[1, 0, 3, 0],
+        &[251, 0, 1, 0, 3],
+        &[1, 0, 251, 0, 3],
+        &[1, 0, 253, 0, 0, 0, 1, 0, 0, 0, 0],
+    ] {
+        assert_refused(&st, declarations, None);
+    }
+}
+
+#[test]
+fn should_require_proofs_in_content_order_only_for_keys_that_need_them() {
+    let (_, mut st) = every_kind_and_generation()
+        .into_iter()
+        .find(|(label, _)| *label == "IdentityCreate V0")
+        .unwrap();
+    for declarations in [&[2, 1, 2][..], &[3, 2, 1, 2], &[4, 1, 2, 2, 2]] {
+        assert_refused(&st, declarations, None);
+    }
+    let StateTransition::IdentityCreate(IdentityCreateTransition::V0(create)) = &mut st else {
+        panic!("expected identity create")
+    };
+    create.public_keys[1].set_type(KeyType::ML_DSA_65_HASH256);
+    assert!(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).is_err());
+    assert_refused(&st, &[3, 1, 2, 2], None);
+    let asset_lock = [vec![65], vec![1; 65]].concat();
+    let wrong_proof = [vec![96], vec![0; 96]].concat();
+    assert_refused(&st, &[2, 1, 2], Some([asset_lock, wrong_proof].concat()));
+}
+
+#[test]
+fn should_refuse_noncanonical_truncated_or_surplus_witness_bytes_even_when_committed() {
+    let st = transfer();
+    let witness = split(&st).witness.unwrap();
+    let mut surplus = witness.clone();
+    surplus.push(0);
+    let mut noncanonical = vec![251, 0, 65];
+    noncanonical.extend_from_slice(&witness[1..]);
+    for bytes in [
+        witness[..65].to_vec(),
+        vec![0],
+        vec![255],
+        surplus,
+        noncanonical,
+    ] {
+        assert_refused(&st, &[1, 0, 3], Some(bytes));
+    }
+}
+
+#[test]
+fn should_use_the_identity_key_type_when_available() {
+    let mut st = transfer();
+    for ty in KeyType::all_key_types() {
+        if let Some(size) = identity_entry_len(ty) {
+            st.set_signature(vec![5; size].into());
+            let raw = RawStateTransition::split(&st, Some(ty), &TEST_PLATFORM_V8).unwrap();
+            assert!(raw.decode(Some(ty), &TEST_PLATFORM_V8).is_ok());
+            assert!(raw.decode(None, &TEST_PLATFORM_V8).is_ok());
+            assert!(raw
+                .decode(Some(KeyType::ML_KEM_768), &TEST_PLATFORM_V8)
+                .is_err());
+            st.set_signature(vec![5; size - 1].into());
+            assert_write_error(RawStateTransition::split(&st, Some(ty), &TEST_PLATFORM_V8));
+        }
+    }
+}
+
+#[test]
+fn should_enforce_both_size_limits_at_the_byte_boundary() {
+    let st = transfer();
+    let raw = split(&st);
+    let size = raw.witness.as_ref().unwrap().len() as u64;
+    let mut version = TEST_PLATFORM_V8;
+    version.system_limits.max_state_transition_size = raw.transaction.len() as u64 + size;
+    version.system_limits.max_witness_size = Some(size);
+    assert!(raw.decode(None, &version).is_ok());
+    assert!(RawStateTransition::split(&st, None, &version).is_ok());
+    version.system_limits.max_witness_size = Some(size - 1);
+    assert!(matches!(
+        raw.decode(None, &version),
+        Err(ProtocolError::PlatformDeserializationError(_))
+    ));
+    assert_write_error(RawStateTransition::split(&st, None, &version));
+    version.system_limits.max_witness_size = None;
+    version.system_limits.max_state_transition_size -= 1;
+    assert!(raw.decode(None, &version).is_err());
+    assert_write_error(RawStateTransition::split(&st, None, &version));
+    let mut pruned = raw;
+    pruned.witness = None;
+    assert!(pruned.decode(None, &version).is_ok());
+    version.system_limits.max_state_transition_size = pruned.transaction.len() as u64 - 1;
+    assert!(pruned.decode(None, &version).is_err());
+    assert_write_error(split_signed_part(&st, &version));
+}
+
+#[test]
+fn should_read_v0_but_never_write_it_in_place_of_an_unsupported_default() {
+    let st = transfer();
+    let raw = split(&st);
+    for (min_version, max_version, default_current_version) in [(0, 1, 1), (1, 1, 0), (0, 256, 256)]
+    {
+        let mut version = TEST_PLATFORM_V8;
+        let serialization = &mut version.dpp.state_transition_serialization_versions;
+        serialization.split_form = Some(FeatureVersionBounds {
+            min_version,
+            max_version,
+            default_current_version,
+        });
+        assert_eq!(raw.decode(None, &version).is_ok(), min_version == 0);
+        assert_write_error(split_signed_part(&st, &version));
+        assert_write_error(RawStateTransition::split(&st, None, &version));
+    }
+}
+
+#[test]
+fn should_leave_the_split_form_disabled_at_every_network_version() {
+    let st = transfer();
+    let raw = split(&st);
+    for version in PLATFORM_VERSIONS {
+        assert!(version.system_limits.max_witness_size.is_none());
+        assert!(RawStateTransition::split(&st, None, version).is_err());
+        assert!(raw.decode(None, version).is_err());
+    }
+}
+
+#[test]
+fn should_commit_the_id_to_every_signature_byte_and_the_signed_part_to_the_key_id() {
+    let mut st = transfer();
+    let raw = split(&st);
+    let signed = decoded(&raw).signed_part;
+    let original = st.signature().unwrap().as_slice().to_vec();
+    for index in 0..original.len() {
+        let mut changed = original.clone();
+        changed[index] ^= 1;
+        st.set_signature(changed.into());
+        let changed = split(&st);
+        assert_ne!(raw.id(), changed.id());
+        assert_eq!(decoded(&changed).signed_part, signed);
+    }
+    st.set_signature_public_key_id(251);
+    assert_ne!(split_signed_part(&st, &TEST_PLATFORM_V8).unwrap(), signed);
+}
+
+/// Wire vectors use existing signature-shaped bytes to exercise framing independently
+/// of the signature verifier. The identity create carries the historical chain-lock proof.
+#[test]
+fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
+    #[derive(serde::Deserialize)]
+    struct Vector {
+        name: String,
+        legacy: String,
+        transaction: String,
+        witness: String,
+        signed_part: String,
+        witness_hash: String,
+        transition_id: String,
+    }
+    let vectors: Vec<Vector> = serde_json::from_str(include_str!("vectors.json")).unwrap();
+    for v in vectors {
+        let legacy = hex::decode(v.legacy).unwrap();
+        let st = StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
+            &legacy,
+            &TEST_PLATFORM_V8,
+        )
+        .unwrap();
+        let raw = split(&st);
+        assert_eq!(hex::encode(&raw.transaction), v.transaction, "{}", v.name);
+        let witness = raw.witness.as_deref().unwrap();
+        assert_eq!(hex::encode(witness), v.witness);
+        assert_eq!(hex::encode(hash_single(witness)), v.witness_hash);
+        assert_eq!(hex::encode(raw.id()), v.transition_id);
+        assert_eq!(
+            hex::encode(split_signed_part(&st, &TEST_PLATFORM_V8).unwrap()),
+            v.signed_part
+        );
+        assert_eq!(decoded(&raw).transition, st);
+    }
+}
+
+#[test]
+fn should_reject_an_inconsistent_identity_id_before_splitting() {
+    let (_, mut st) = every_kind_and_generation()
+        .into_iter()
+        .find(|(label, _)| *label == "IdentityCreate V0")
+        .unwrap();
+    let StateTransition::IdentityCreate(IdentityCreateTransition::V0(create)) = &mut st else {
+        panic!("expected identity create")
+    };
+    create.identity_id = Default::default();
+    assert_write_error(split_signed_part(&st, &TEST_PLATFORM_V8));
+    assert_write_error(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8));
+}
+
+#[test]
+fn should_check_the_active_generation_of_split_content() {
+    let (_, st) = every_kind_and_generation()
+        .into_iter()
+        .find(|(label, _)| *label == "DataContractCreate V1")
+        .unwrap();
+    let raw = split(&st);
+    let mut version = TEST_PLATFORM_V8;
+    version.protocol_version = 13;
+    assert!(raw.decode(None, &version).is_err());
+    assert_write_error(split_signed_part(&st, &version));
+}
+
+#[test]
+fn should_refuse_a_short_asset_lock_signature_or_a_missing_proof() {
+    let (_, st) = every_kind_and_generation()
+        .into_iter()
+        .find(|(label, _)| *label == "IdentityCreate V0")
+        .unwrap();
+    let raw = split(&st);
+    let witness = raw.witness.unwrap();
+    let declarations = &[3, 1, 2, 2];
+    let mut short_asset_lock = witness.clone();
+    short_asset_lock[0] -= 1;
+    short_asset_lock.remove(1);
+    assert_refused(&st, declarations, Some(short_asset_lock));
+    assert_refused(&st, declarations, Some(witness[..66].to_vec()));
+    let swapped = [&witness[..66], &witness[132..], &witness[66..132]].concat();
+    assert_refused(&st, declarations, Some(swapped));
+}
+
+#[test]
+fn should_apply_the_decode_depth_bound_before_signing_or_splitting() {
+    let mut version = TEST_PLATFORM_V8;
+    version.system_limits.max_document_value_depth = Some(4);
+    let mut permissive = version.clone();
+    permissive.system_limits.max_document_value_depth = Some(5);
+
+    for depth in [4, 5] {
+        let nested = (0..depth).fold(Value::Null, |value, _| Value::Array(vec![value]));
+        let DocumentCreateTransition::V0(mut create) = create_fixtures::fixture();
+        create.data.insert("nested".into(), nested);
+        let st = StateTransition::Batch(BatchTransition::V0(BatchTransitionV0 {
+            transitions: vec![DocumentTransition::Create(DocumentCreateTransition::V0(
+                create,
+            ))],
+            signature: vec![0xab; 65].into(),
+            ..Default::default()
+        }));
+        let raw = RawStateTransition::split(&st, None, &permissive).unwrap();
+        let decoded = raw.decode(None, &version);
+        let signed_part = split_signed_part(&st, &version);
+        let split = RawStateTransition::split(&st, None, &version);
+        if depth == 4 {
+            assert!(decoded.is_ok());
+            assert!(signed_part.is_ok());
+            assert_eq!(split.unwrap(), raw);
+        } else {
+            let ProtocolError::PlatformDeserializationError(error) = decoded.unwrap_err() else {
+                panic!("expected a decoding error");
+            };
+            assert!(error.contains("value nesting depth 5 exceeds maximum 4"));
+            for failure in [signed_part.unwrap_err(), split.unwrap_err()] {
+                assert!(
+                    matches!(failure, ProtocolError::PlatformSerializationError(message) if message == error)
+                );
+            }
+        }
+    }
+}

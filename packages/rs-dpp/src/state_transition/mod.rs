@@ -68,6 +68,7 @@ mod platform_addresses;
 pub mod proof_result;
 mod serialization;
 mod signable_content;
+pub mod split_form;
 pub mod state_transitions;
 mod traits;
 #[cfg(feature = "state-transition-validation")]
@@ -1343,23 +1344,8 @@ impl StateTransition {
             platform_value::with_value_decode_depth_limit(max_value_depth, || decode(bytes))?;
         #[cfg(all(feature = "state-transitions", feature = "validation"))]
         {
-            let active_version_range = state_transition.active_version_range();
-
-            // Tests are done with very high protocol ranges, while we could put this behind a feature,
-            // that would probably be overkill.
-            if active_version_range.contains(&platform_version.protocol_version)
-                || platform_version.protocol_version > 268435456
-            {
-                Ok(state_transition)
-            } else {
-                Err(ProtocolError::StateTransitionError(
-                    StateTransitionIsNotActiveError {
-                        state_transition_type: state_transition.name(),
-                        active_version_range,
-                        current_protocol_version: platform_version.protocol_version,
-                    },
-                ))
-            }
+            state_transition.check_active_version(platform_version)?;
+            Ok(state_transition)
         }
         // A build without `validation` holds a contract create or update to its active range,
         // the range the validating build holds every transition to: the format of the contract
@@ -1414,21 +1400,29 @@ impl StateTransition {
             {
                 return Ok(state_transition);
             }
-            let active_version_range = state_transition.active_version_range();
-            // As the validating build, for the very high protocol versions of tests
-            if active_version_range.contains(&platform_version.protocol_version)
-                || platform_version.protocol_version > 268435456
-            {
-                Ok(state_transition)
-            } else {
-                Err(ProtocolError::StateTransitionError(
-                    StateTransitionIsNotActiveError {
-                        state_transition_type: state_transition.name(),
-                        active_version_range,
-                        current_protocol_version: platform_version.protocol_version,
-                    },
-                ))
-            }
+            state_transition.check_active_version(platform_version)?;
+            Ok(state_transition)
+        }
+    }
+
+    fn check_active_version(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        let active_version_range = self.active_version_range();
+        // Mock protocols exercise features outside the active ranges of network versions.
+        if active_version_range.contains(&platform_version.protocol_version)
+            || platform_version.protocol_version > 268435456
+        {
+            Ok(())
+        } else {
+            Err(ProtocolError::StateTransitionError(
+                StateTransitionIsNotActiveError {
+                    state_transition_type: self.name(),
+                    active_version_range,
+                    current_protocol_version: platform_version.protocol_version,
+                },
+            ))
         }
     }
 

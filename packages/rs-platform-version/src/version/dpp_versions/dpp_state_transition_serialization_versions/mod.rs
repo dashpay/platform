@@ -8,6 +8,8 @@ pub mod v5;
 
 #[derive(Clone, Debug, Default)]
 pub struct DPPStateTransitionSerializationVersions {
+    /// Split-form body versions accepted by this protocol.
+    pub split_form: Option<FeatureVersionBounds>,
     pub identity_public_key_in_creation: FeatureVersionBounds,
     pub identity_create_from_addresses_state_transition: FeatureVersionBounds,
     pub identity_create_state_transition: FeatureVersionBounds,

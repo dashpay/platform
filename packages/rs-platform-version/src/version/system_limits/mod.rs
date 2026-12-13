@@ -282,6 +282,8 @@ pub struct SystemLimits {
     /// may run has here, so that Tenderdash hands the transition to this check. Dashmate's
     /// template sets it.
     pub max_state_transition_size: u64,
+    /// Optional per-transition witness limit, counted inside the transition size limit.
+    pub max_witness_size: Option<u64>,
     /// Maximum number of batched transitions (document and token transitions counted together)
     /// one batch state transition may carry.
     ///
