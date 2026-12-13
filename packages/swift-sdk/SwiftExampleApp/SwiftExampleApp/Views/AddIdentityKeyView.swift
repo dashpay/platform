@@ -463,7 +463,7 @@ struct AddIdentityKeyView: View {
             errorMessage = "Wallet not loaded in the wallet manager."
             return
         }
-        let network = appState.sdk?.network ?? .testnet
+        let network = identity.network
         let chosenKeyId = nextKeyId
         let chosenSecurityLevel = effectiveSecurityLevel
         // Use the effective (purpose-aware) key type so encryption /

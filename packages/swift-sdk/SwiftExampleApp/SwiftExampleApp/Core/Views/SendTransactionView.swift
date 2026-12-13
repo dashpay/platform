@@ -63,7 +63,7 @@ struct SendTransactionView: View {
         self.network = network
         _viewModel = StateObject(wrappedValue: SendViewModel(network: network))
         let walletId = wallet.walletId
-        let walletNetworkRaw = (wallet.network ?? .testnet).rawValue
+        let walletNetworkRaw = network.rawValue
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
@@ -378,13 +378,12 @@ struct SendTransactionView: View {
 
     @ViewBuilder
     private var qrScannerSheet: some View {
-        // Same network the view model was built with
-        // (`wallet.network ?? .testnet`) so the scanner validates
-        // against the wallet's chain. Assigning `recipientAddress`
-        // triggers the view model's `didSet` address-type
-        // detection; the amount is only adopted when the user
-        // hasn't already typed one.
-        QRScannerView(network: wallet.network ?? .testnet) { payment in
+        // Same network the view model was built with (`network`), so
+        // the scanner validates against the wallet's chain. Assigning
+        // `recipientAddress` triggers the view model's `didSet`
+        // address-type detection; the amount is only adopted when the
+        // user hasn't already typed one.
+        QRScannerView(network: network) { payment in
             viewModel.recipientAddress = payment.address
             if let amount = payment.amount, viewModel.amountString.isEmpty {
                 viewModel.amountString = amount
@@ -596,7 +595,7 @@ struct SendTransactionView: View {
             ForEach($viewModel.additionalCoreRecipients) { $recipient in
                 CoreRecipientRow(
                     recipient: $recipient,
-                    network: wallet.network ?? .testnet,
+                    network: network,
                     onRemove: { viewModel.removeCoreRecipient(recipient.id) }
                 )
             }
