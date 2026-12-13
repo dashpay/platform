@@ -154,7 +154,7 @@ public enum RawKeySigner {
 ///
 /// **Signing happens via `KeychainSigner`, not here.** All callers
 /// that need to sign a state transition should construct a
-/// `KeychainSigner(modelContainer:)` and pass `signer.handle` to the
+/// `KeychainSigner(modelContainer:network:)` and pass `signer.handle` to the
 /// SDK call — the trampoline pulls private bytes out of Keychain
 /// only at sign time and zeroes them immediately. This module's
 /// `findSigningKey` helper picks the public key to use as `keyId:`
@@ -166,7 +166,7 @@ public enum RawKeySigner {
 ///     for: identity,
 ///     purpose: .transfer
 /// )!
-/// let signer = KeychainSigner(modelContainer: container)
+/// let signer = KeychainSigner(modelContainer: container, network: network)
 /// try await sdk.someOp(..., keyId: key.id, signer: signer.handle)
 /// _ = signer  // keepalive — see KeychainSigner lifetime contract
 /// ```

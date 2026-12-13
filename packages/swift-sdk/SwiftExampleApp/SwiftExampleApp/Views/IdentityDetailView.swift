@@ -1198,6 +1198,7 @@ struct DashPayProfileEditorView: View {
     let existing: DashPayProfile?
     let onSaved: (DashPayProfile) -> Void
 
+    @EnvironmentObject var appState: AppState
     @EnvironmentObject var walletManager: PlatformWalletManager
     @Environment(\.dismiss) var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -1445,7 +1446,7 @@ struct DashPayProfileEditorView: View {
                 // does. Routes the document state-transition signature
                 // through the iOS Keychain so watch-only wallets work
                 // end-to-end.
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: appState.currentNetwork)
                 let saved: DashPayProfile
                 dispatched = true
                 if isCreating {

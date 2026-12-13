@@ -324,15 +324,18 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     ///     `PersistentPublicKey` rows. We store a strong reference and
     ///     spawn ad-hoc background `ModelContext`s against it from
     ///     trampoline callbacks.
-    ///   - network: forwarded to the Rust sign calls; does not affect
-    ///     signature output.
+    ///   - network: the network of the wallets whose keys this signer
+    ///     signs with. An identity key's derivation breadcrumb signs only
+    ///     when its path is that network's identity path, so a signer of
+    ///     another network cannot sign with a key it has no stored private
+    ///     key for.
     ///   - keychain: defaults to `KeychainManager.shared`.
     ///   - storage: mnemonic source for the resolver-based signing
     ///     paths. Defaults to a fresh `WalletStorage()` — overridable
     ///     for tests.
     public init(
         modelContainer: ModelContainer,
-        network: Network = .testnet,
+        network: Network,
         keychain: KeychainManager = .shared,
         storage: WalletStorage = WalletStorage()
     ) {

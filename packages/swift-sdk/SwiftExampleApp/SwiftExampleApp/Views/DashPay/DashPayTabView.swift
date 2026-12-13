@@ -1018,7 +1018,7 @@ private struct AddViaQRSheet: View {
                     errorMessage = "No wallet loaded for this identity."
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                 _ = try await wallet.sendContactRequestFromQR(
                     senderIdentityId: identity.identityId,
                     uri: trimmed,

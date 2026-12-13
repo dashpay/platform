@@ -457,7 +457,8 @@ struct SendTransactionView: View {
             // source addresses in the credit-balance model),
             // so there's no change address to pick here.
             let signer = KeychainSigner(
-                modelContainer: modelContext.container
+                modelContainer: modelContext.container,
+                network: wallet.network ?? platformState.currentNetwork
             )
             await viewModel.executeSend(
                 sdk: sdk,

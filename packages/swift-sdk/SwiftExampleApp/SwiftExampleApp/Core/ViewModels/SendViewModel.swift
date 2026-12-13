@@ -1021,7 +1021,7 @@ class SendViewModel: ObservableObject {
                     error = message
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
                 try await walletManager.shieldedShield(
                     walletId: wallet.walletId,
                     shieldedAccount: 0,
@@ -1111,7 +1111,7 @@ class SendViewModel: ObservableObject {
                     return
                 }
                 // Signs with the identity's TRANSFER key.
-                let identitySigner = KeychainSigner(modelContainer: modelContext.container)
+                let identitySigner = KeychainSigner(modelContainer: modelContext.container, network: network)
                 do {
                     try await walletManager.shieldedShieldFromIdentity(
                         walletId: wallet.walletId,

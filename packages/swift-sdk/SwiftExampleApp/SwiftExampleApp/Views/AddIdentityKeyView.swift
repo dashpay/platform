@@ -607,7 +607,7 @@ struct AddIdentityKeyView: View {
                 pubkeyBytes: pubkeyBytesForFFI,
                 contractBounds: contractBounds
             )
-            let signer = KeychainSigner(modelContainer: modelContext.container)
+            let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
             try await wallet.updateIdentity(
                 identityId: identity.identityId,
                 addPublicKeys: [newKey],
