@@ -38,7 +38,11 @@ export function appliesOverride(track, override) {
 }
 
 async function discoverNetwork(repository, track, scopes) {
-  const client = await registryClient(repository);
+  let client;
+  const registry = () => {
+    client ??= registryClient(repository);
+    return client;
+  };
   const feedRepo = scopes.get(repository).publisher;
   const refs = new Set([track.digest ?? track.tag ?? 'latest']);
   if (!track.digest && !VERSION.test(track.tag)) {
@@ -57,10 +61,10 @@ async function discoverNetwork(repository, track, scopes) {
   let configuredDigest;
   for (const ref of refs) {
     try {
-      const digest = DIGEST.test(ref) ? ref : (await client.manifest(ref)).digest;
-      configuredDigest ??= digest;
+      const digest = DIGEST.test(ref) ? ref : (await (await registry()).manifest(ref)).digest;
+      if (ref === (track.digest ?? track.tag ?? 'latest')) { configuredDigest = digest; }
       const responses = await Promise.allSettled([
-        client.signatures(digest),
+        registry().then((source) => source.signatures(digest)),
         ...(repository === 'dashpay/dashd' || VERSION.test(ref) || VERSION.test(track.tag)
           ? [publisherSignatures(repository, digest, VERSION.test(ref) ? ref : track.tag, scopes)] : []),
       ]);
@@ -135,11 +139,12 @@ export async function resolveServiceImages(config, {
       continue;
     }
     if (core && track.tag) {
-      const prefix = line.exec(track.tag);
-      if ((VERSION.test(track.tag) && semver.lt(track.tag, core.minimum))
-        || (prefix && (Number(prefix[1]) < semver.major(core.minimum)
-        || (Number(prefix[1]) === semver.major(core.minimum) && prefix[2] !== undefined
-          && Number(prefix[2]) < semver.minor(core.minimum))))) {
+      const prefix = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(track.tag);
+      const minimum = semver.parse(core.minimum);
+      const difference = prefix?.slice(1).filter((part) => part !== undefined)
+        .map((part, i) => Number(part) - [minimum.major, minimum.minor, minimum.patch][i])
+        .find((part) => part !== 0);
+      if (difference < 0 || (VERSION.test(track.tag) && semver.lt(track.tag, minimum))) {
         throw new Error(`${ref} is below the Core minimum ${core.minimum}`);
       }
     }
@@ -170,13 +175,19 @@ export async function resolveServiceImages(config, {
       const cached = discover === 'update' ? Object.values(state.cache ?? {})
         .filter((cachedPin) => cachedPin.repository === repository)
         .map((cachedPin) => verifiedHeld(cachedPin, scopes)).filter(Boolean) : [];
-      if (result.refused || hasImageConflict([...result.candidates, ...cached, ...(held ? [held] : [])])) {
+      const conflicting = hasImageConflict([...result.candidates, ...cached, ...(held ? [held] : [])]);
+      if ((result.refused && !result.candidates.length) || conflicting) {
         if (!candidates.some(aboveFloor)) { throw new Error(`Refused signatures for ${ref}`); }
         notice = 'Refused conflicting or invalid image signatures; keeping the verified target';
       } else {
         for (const candidate of [...result.candidates, ...cached.filter(eligible).filter(aboveFloor)]) {
           if (!eligible(candidate) || !aboveFloor(candidate)) {
             if (!result.configuredDigest || candidate.digest === result.configuredDigest) {
+              if (eligible(held) && aboveFloor(held) && !track.digest && !VERSION.test(track.tag)) {
+                notice = 'Refused the floating tag outside its track, minimum or floor; keeping the verified pin';
+                candidates.splice(0, candidates.length, { ...held, authority: 'signature' });
+                break;
+              }
               throw new Error(`Signed image ${ref} fails its track, minimum or floor`);
             }
             continue;
@@ -198,8 +209,10 @@ export async function resolveServiceImages(config, {
         note: notice ?? (aboveSeed ? 'Core signature above the packaged seed' : null),
         allowUnverifiedUnneeded: Boolean(path && lodash.get(options, `${path}.docker.allowUnverified`)),
       });
-    } else if (available && allowed && !eligible(held)) {
-      pins[service.name] = pin(configured, configured, null, 'unverified');
+    } else if (allowed && !eligible(held) && (available || (discover === 'prepared'
+      && state.pins?.[service.name]?.authority === 'unverified'
+      && state.pins[service.name].configured === configured && state.pins[service.name].displayRef === ref))) {
+      pins[service.name] = pin(configured, ref, null, 'unverified');
     } else {
       throw new Error(`No verified image for ${ref}; the node cannot prepare this service`);
     }

@@ -96,6 +96,73 @@ describe('service image resolution', () => {
     await assert.rejects(resolve(track, 'update', none));
     assert.equal((await resolve(track, 'update', none, true)).authority, 'unverified');
   });
+  it('should accept authenticated publisher bytes when the registry signs malformed data or is offline', async function it() {
+    imagePackage.seed = null;
+    const pair = newer.evidence[0];
+    const payload = Buffer.from(pair.payload, 'base64');
+    const get = this.sinon.stub(globalThis, 'fetch');
+    for (const broken of ['malformed', 'offline']) {
+      get.callsFake(async (url) => {
+        const { hostname, pathname } = new URL(url);
+        if (hostname === 'auth.docker.io') {
+          if (broken === 'offline') { throw new Error('Registry offline'); }
+          return Response.json({ token: 'fixture' });
+        }
+        if (hostname === 'raw.githubusercontent.com') {
+          return new Response(pathname.endsWith('.payload') ? payload : pair.signature);
+        }
+        return new Response('Invalid signature manifest', { status: 200 });
+      });
+      const selected = await resolve(`${repository}@${newer.digest}`, 'update');
+      assert.equal(selected.digest, newer.digest);
+      assert.equal(selected.authority, 'signature');
+    }
+  });
+
+  it('should keep a threshold-met candidate when the other source returns invalid signature encoding', async () => {
+    imagePackage.seed = null;
+    const selected = await resolve(track, 'update', async () => ({
+      available: false, refused: true, candidates: [newer], configuredDigest: newer.digest,
+    }));
+    assert.equal(selected.digest, newer.digest);
+  });
+
+  it('should reject numeric custom Core tags below the minimum despite allowUnverified', async () => {
+    for (const tag of ['23-devpr1', '24.0.5-debug']) {
+      await assert.rejects(resolve(`${repository}:${tag}`, 'update', async () => ({ available: true, candidates: [] }), true), /minimum/);
+    }
+  });
+
+  it('should retain the held image and explain a floating tag rollback', async () => {
+    state.pins.core = { ...newer, authority: 'signature' };
+    state.floors[`${repository}:final`] = newer.version;
+    const result = await resolve(track, 'update', async () => ({ available: true, candidates: [seed], configuredDigest: seed.digest }));
+    assert.equal(result.digest, newer.digest);
+    assert.match(result.note, /floor/);
+  });
+
+  it('should validate a manually prepared unsigned tag offline only while policy and config still match', async () => {
+    const ref = `${repository}:24-debug`;
+    const absent = async () => ({ available: true, candidates: [] });
+    state.pins.core = await resolve(ref, 'update', absent, true);
+    const blocked = async () => { throw new Error('unexpected lookup'); };
+    assert.equal((await resolve(ref, 'prepared', blocked, true)).pullRef, ref);
+    await assert.rejects(resolve(ref, 'prepared', blocked));
+    await assert.rejects(resolve(`${repository}:24-other`, 'prepared', blocked, true));
+  });
+
+  it('should use the installed npm version when a derived image is explicitly allowed unsigned', async () => {
+    const options = { platform: { drive: { abci: { docker: { image: null, allowUnverified: true } } } } };
+    const config = { get: () => 'local', getOptions: () => options, getStoredOptions: () => options };
+    const { drive_abci: pin } = await resolveServiceImages(config, {
+      services: [{ name: 'drive_abci', image: 'dashpay/drive:5' }],
+imagePackage: loadImageLock(),
+      network: async () => ({ available: true, candidates: [] }),
+    });
+    assert.equal(pin.displayRef, `dashpay/drive:${DASHMATE_VERSION}`);
+    assert.equal(pin.pullRef, pin.displayRef);
+  });
+
   it('should preserve explicit digests when a package override names another digest', async () => {
     imagePackage.lock.images.core.override = { version: newer.version, digest: hash(3) };
     const network = async () => ({ available: true, candidates: [newer] });
