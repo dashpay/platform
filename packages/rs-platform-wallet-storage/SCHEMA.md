@@ -485,13 +485,22 @@ one-time-funding-key restoration invariants.
   pool's shared per-pool derivation ceiling (computed once across
   `core_address_pool` and `core_credit_key_evidence`) overlay their `Used` /
   `Reserved` state onto the derived pool entry (preserving the reuse guard).
-  Entries beyond that ceiling are skipped without error while remaining
-  available for SQLite credit-ownership checks.
-- Ownership checks (`owned_credit_scripts`) query the union of
+  Entries beyond that ceiling (or belonging to an unregistered one-time funding
+  account) are skipped without unbounded derivation and without failing wallet
+  load while remaining available for SQLite credit-ownership checks; for
+  one-time funding accounts (`identity_registration`, `identity_topup`,
+  `identity_topup_unbound`, `identity_invitation`, `asset_lock_address_topup`,
+  `asset_lock_shielded_topup`), the highest skipped `Used` or `Reserved` index
+  is propagated per concrete funding account to
+  `ClientWalletStartState::funding_issuance_floors` so subsequent asset-lock
+  builds refuse to reissue keys at or below that index (`Available`-only rows,
+  non-funding accounts, and materialized in-window rows do not set a floor).
+- Ownership checks (`owned_credit_evidence`) query the union of
   `core_address_pool` and `core_credit_key_evidence` (probing the latter only
   when V027 has created it, since V022/V026 run earlier), excluding
-  `dashpay_external` and `platform_payment` in both tables, and fall back to
-  validated matching `asset_locks` rows for legacy pre-V026 restored wallets.
+  `dashpay_external` and `platform_payment` in both tables, and separately fall
+  back to validated tracked lifecycle outpoints (`asset_locks` rows, per
+  `(txid, credit_index)`) for credits absent from both tables.
 
 **Known limitations.**
 
@@ -507,12 +516,19 @@ one-time-funding-key restoration invariants.
 - **Beyond-budget credit keys after reload.** A credit key whose
   `address_index` sits above its pool's derivation budget (`stored_rows +
   UNSTORED_INDEX_ALLOWANCE`, 10,000 unstored indices) is skipped during
-  `restore_pools` and not materialized into the reopened in-memory pool. It
-  stays owned for SQLite direction repair (`owned_credit_scripts`), while live
-  projection (`credit_ownership`) only searches reconstructed pools — so a
-  subsequent wallet-funded asset lock paying that same beyond-budget credit key
-  projects as `Outgoing` live and repairs to `Internal` once persisted to
-  SQLite.
+  `restore_pools` and not materialized into the reopened in-memory pool. For
+  one-time funding accounts, any skipped `Used` or `Reserved` row still guards
+  subsequent funding key issuance via
+  `ClientWalletStartState::funding_issuance_floors`, preventing key reuse
+  without unbounded derivation. For direction classification, the skipped key
+  stays owned for SQLite direction repair (`owned_credit_evidence`, which
+  combines `core_address_pool` / `core_credit_key_evidence` scripts with a
+  separate fallback to validated tracked lifecycle outpoints), while live
+  projection (`credit_ownership`) searches only reconstructed pools plus its
+  separate fallback to validated tracked lifecycle outpoints — so a subsequent
+  wallet-funded asset lock paying that same beyond-budget credit key without a
+  matching tracked lifecycle outpoint projects as `Outgoing` live and repairs to
+  `Internal` once persisted to SQLite.
 - **Separate state flip before initial credit-key evidence.** A recordless
   `Used` or `Reserved` update written in a separate batch before the first
   write that records the script as a credit key is not retained, because the

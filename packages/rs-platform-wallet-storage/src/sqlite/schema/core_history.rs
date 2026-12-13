@@ -14,7 +14,7 @@ use platform_wallet::wallet::platform_wallet::WalletId;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::accounts::{DASHPAY_EXTERNAL_LABEL, PLATFORM_PAYMENT_LABEL};
-use super::{asset_locks, blob, core_state, wallets};
+use super::{asset_locks, blob, core_pool, core_state, wallets};
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::LoadCtx;
 use crate::sqlite::util::safe_cast::i64_to_u64;
@@ -207,23 +207,13 @@ fn owned_output(
     Ok(Some((value, address)))
 }
 
-/// Whether `core_credit_key_evidence` (V027) exists in this database.
-/// Migrations V022 and V026 call [`apply`] before V027 has created the table.
-fn has_credit_key_evidence_table(conn: &Connection) -> Result<bool, WalletStorageError> {
-    let mut stmt = conn.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_master \
-         WHERE type = 'table' AND name = 'core_credit_key_evidence')",
-    )?;
-    Ok(stmt.query_row([], |row| row.get(0))?)
-}
-
 /// Whether `script` is tracked only by a contact's watch-only (DashPay external) chain.
 pub(crate) fn contact_only_script(
     conn: &Connection,
     wallet_id: &WalletId,
     script: &[u8],
 ) -> Result<bool, WalletStorageError> {
-    let sql = if has_credit_key_evidence_table(conn)? {
+    let sql = if core_pool::has_credit_key_evidence_table(conn)? {
         "SELECT EXISTS(SELECT 1 FROM core_address_pool WHERE wallet_id = ?1 AND script = ?2) \
          AND NOT EXISTS(SELECT 1 FROM core_address_pool \
              WHERE wallet_id = ?1 AND script = ?2 AND account_type != ?3) \
@@ -387,7 +377,7 @@ fn owned_credit_evidence(
     if credits.is_empty() {
         return Ok((owned_scripts, tracked_credits));
     }
-    let sql = if has_credit_key_evidence_table(conn)? {
+    let sql = if core_pool::has_credit_key_evidence_table(conn)? {
         "SELECT EXISTS(SELECT 1 FROM core_address_pool \
              WHERE wallet_id = ?1 AND script = ?2 AND account_type NOT IN (?3, ?4)) \
          OR EXISTS(SELECT 1 FROM core_credit_key_evidence \

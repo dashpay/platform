@@ -13,8 +13,9 @@ use dashcore::{
 };
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::AssetLockProof;
+use key_wallet::account::derivation::AccountDerivation;
 use key_wallet::account::{AccountType, StandardAccountType};
-use key_wallet::bip32::ChildIndex;
+use key_wallet::bip32::{ChildIndex, ChildNumber};
 use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState, PublicKeyType};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::{
@@ -35,9 +36,10 @@ use platform_wallet::key_wallet_manager::{
     DerivedAddress, WalletEvent, WalletInterface, WalletManager,
 };
 use platform_wallet::test_support::core_fixtures::{foreign_address, outside, pay, spend_of};
+use platform_wallet::test_support::funded_wallet_manager_with_outputs;
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
 use platform_wallet::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
-use platform_wallet::{PlatformEventHandler, PlatformWalletManager};
+use platform_wallet::{PlatformEventHandler, PlatformWalletError, PlatformWalletManager};
 use platform_wallet_storage::sqlite::migrations;
 use platform_wallet_storage::sqlite::schema::versions::{self, Domain};
 use platform_wallet_storage::sqlite::schema::{asset_locks, blob, core_state};
@@ -2821,4 +2823,309 @@ async fn should_preserve_consumed_credit_ownership_and_exclude_drifted_locks_acr
         (TransactionDirection::Outgoing, -61_000),
         "status-drifted lock tolerated in recovery must not regain ownership on live rescan"
     );
+}
+
+/// A genuine `Used` or `Reserved` one-time funding key omitted beyond the
+/// restore derivation ceiling in `core_credit_key_evidence` must still guard
+/// future issuance after SQLite reopen + manager hydration: normal invitation
+/// issuance succeeds without beyond-ceiling evidence, while an omitted
+/// beyond-ceiling `Used` or `Reserved` authentic derived invitation key
+/// propagates a `funding_issuance_floors` guard so a second spend attempt via
+/// the public wallet funding path cannot select or reissue keys at or below
+/// the protected index (CALL-001).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_refuse_second_invitation_spend_when_beyond_ceiling_credit_key_evidence_is_omitted()
+{
+    let (source_wm, wallet_id, _generation, signer) =
+        funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[500_000, 500_000])
+            .await;
+
+    let (
+        wallet,
+        base_pools,
+        funding_utxos,
+        pool_type,
+        first_invitation_address,
+        first_invitation_path,
+        far_index,
+        far_key,
+    ) = {
+        let wm = source_wm.read().await;
+        let wallet = wm.get_wallet(&wallet_id).unwrap().clone();
+        let info = wm.get_wallet_info(&wallet_id).unwrap();
+        let base_pools = snapshot_pools(info);
+        let funding_utxos: Vec<_> = info
+            .core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .unwrap()
+            .utxos
+            .values()
+            .cloned()
+            .collect();
+        assert_eq!(
+            funding_utxos.len(),
+            2,
+            "funded fixture must provide two confirmed spendable UTXOs"
+        );
+
+        let invitation_account = wallet
+            .accounts
+            .account_of_type(AccountType::IdentityInvitation)
+            .expect("wallet must have an IdentityInvitation account");
+        let invitation_pool = &info
+            .core_wallet
+            .accounts
+            .identity_invitation
+            .as_ref()
+            .expect("managed IdentityInvitation account")
+            .managed_account_type()
+            .address_pools()[0];
+        let pool_type = invitation_pool.pool_type();
+        let first_entry = &invitation_pool.addresses()[&0];
+        let first_invitation_address = first_entry.address.clone();
+        let first_invitation_path = first_entry.path.clone();
+        let initial_derived = invitation_pool
+            .highest_generated()
+            .map_or(0, |highest| highest + 1);
+        let stored_rows = u32::try_from(invitation_pool.addresses().len()).unwrap();
+        // First index strictly past `pool_derivation_ceiling` (`derived + stored_rows + 10_000 - 1`).
+        let far_index = initial_derived + stored_rows + 10_000;
+        let far_address = invitation_account
+            .derive_address_at(pool_type, far_index, None)
+            .expect("derive authentic deterministic invitation address beyond restore ceiling");
+        let mut far_path = invitation_pool.base_path().clone();
+        far_path.push(ChildNumber::Normal(ChildIndex::new(far_index).unwrap()));
+        let far_privkey = wallet
+            .derive_private_key(&far_path)
+            .expect("derive authentic invitation key at far_index");
+        let far_pubkey_bytes = far_privkey.public_key().to_compressed().to_vec();
+        let far_pubkey = PublicKey::from_slice(&far_pubkey_bytes).unwrap();
+        assert_eq!(
+            Address::p2pkh(&far_pubkey, Network::Testnet),
+            far_address,
+            "derived invitation key path must match account derivation at far_index"
+        );
+        let far_key = key_wallet::AddressInfo {
+            address: far_address,
+            public_key: Some(PublicKeyType::ECDSA(far_pubkey_bytes)),
+            index: far_index,
+            path: far_path,
+            state: AddressState::Available,
+        };
+        (
+            wallet,
+            base_pools,
+            funding_utxos,
+            pool_type,
+            first_invitation_address,
+            first_invitation_path,
+            far_index,
+            far_key,
+        )
+    };
+    drop(source_wm);
+
+    // Control: without beyond-ceiling evidence, restore carries no issuance
+    // floor and normal invitation funding succeeds through the public path.
+    {
+        let (persister, _dir, path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        new_utxos: funding_utxos.clone(),
+                        last_processed_height: Some(100),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        drop(persister);
+
+        let reopened = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+        let loaded = reopened
+            .load()
+            .expect("control wallet must restore cleanly");
+        assert!(
+            loaded.wallets[&wallet_id]
+                .funding_issuance_floors
+                .is_empty(),
+            "control restore without beyond-ceiling evidence must not set an issuance floor"
+        );
+        let manager = hydrated_manager(Arc::clone(&reopened)).await;
+        let restored_wallet = manager
+            .get_wallet(&wallet_id)
+            .await
+            .expect("restored control wallet must be registered");
+        let (tx, path_used) = restored_wallet
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::IdentityInvitation,
+                0,
+                &signer,
+            )
+            .await
+            .expect("normal invitation issuance must succeed without beyond-ceiling evidence");
+        assert_eq!(
+            path_used, first_invitation_path,
+            "control build must select the first available invitation key"
+        );
+        let Some(TransactionPayload::AssetLockPayloadType(payload)) =
+            &tx.special_transaction_payload
+        else {
+            panic!("control build must produce a real asset-lock transaction");
+        };
+        assert_eq!(
+            payload.credit_outputs[0].script_pubkey,
+            first_invitation_address.script_pubkey(),
+            "control build must pay the selected invitation key"
+        );
+    }
+
+    // Both `Used` and `Reserved` beyond-ceiling authentic invitation keys must
+    // independently guard subsequent invitation funding after reopen/restore.
+    for (label, input_seed, state, is_used) in [
+        ("used", 81u8, AddressState::Used, true),
+        (
+            "reserved",
+            82u8,
+            AddressState::Reserved { at: 9_999 },
+            false,
+        ),
+    ] {
+        let (persister, _dir, path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        let initial_pool_count = pool_rows(&persister);
+
+        let mut protected_key = far_key.clone();
+        protected_key.state = state;
+        let evidence_entry = DerivedAddressInfo {
+            account_type: AccountType::IdentityInvitation,
+            pool_type,
+            info: protected_key.clone(),
+        };
+        let lock_record = legacy_internal_asset_lock_record(input_seed, &protected_key.address);
+        let (addresses_marked_used, reserved_credit_keys) = if is_used {
+            (vec![evidence_entry], Vec::new())
+        } else {
+            (Vec::new(), vec![evidence_entry])
+        };
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        new_utxos: funding_utxos.clone(),
+                        records: vec![lock_record.clone()],
+                        last_processed_height: Some(100),
+                        addresses_marked_used,
+                        reserved_credit_keys,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            pool_rows(&persister),
+            initial_pool_count,
+            "{label}: beyond-ceiling evidence must not mutate core_address_pool"
+        );
+        assert_eq!(
+            evidence_rows(&persister),
+            1,
+            "{label}: authentic far invitation key must persist in core_credit_key_evidence"
+        );
+        drop(persister);
+
+        let reopened = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+        let loaded = reopened
+            .load()
+            .expect("beyond-ceiling credit-key evidence must not fail wallet load");
+        let restored_pool = &loaded.wallets[&wallet_id]
+            .wallet_info
+            .accounts
+            .identity_invitation
+            .as_ref()
+            .expect("restored IdentityInvitation account")
+            .managed_account_type()
+            .address_pools()[0];
+        assert!(
+            !restored_pool.addresses().contains_key(&far_index),
+            "{label}: far index {far_index} must be omitted beyond the restore ceiling"
+        );
+        let row = reopened
+            .get_core_tx_record(wallet_id, &lock_record.txid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.direction,
+            TransactionDirection::Internal,
+            "{label}: beyond-ceiling evidence must still classify the original lock as Internal"
+        );
+
+        let manager = hydrated_manager(Arc::clone(&reopened)).await;
+        let restored_wallet = manager
+            .get_wallet(&wallet_id)
+            .await
+            .expect("restored wallet must be registered");
+
+        let second_attempt = restored_wallet
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::IdentityInvitation,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(
+                second_attempt,
+                Err(PlatformWalletError::AssetLockTransaction(_))
+            ),
+            "{label}: second invitation funding attempt must be refused rather than selecting \
+             keys at or below the omitted beyond-ceiling {label} key (index {far_index}), \
+             got {second_attempt:?}"
+        );
+        assert!(
+            loaded.wallets[&wallet_id]
+                .funding_issuance_floors
+                .get(&AccountType::IdentityInvitation)
+                .is_some_and(|&floor| floor >= far_index),
+            "{label}: restore must propagate a funding_issuance_floors guard >= {far_index} \
+             for IdentityInvitation, got {:?}",
+            loaded.wallets[&wallet_id].funding_issuance_floors
+        );
+
+        // An unaffected one-time funding account on the same restored wallet
+        // still issues normally, confirming the floor is scoped to the
+        // affected account and the wallet has spendable confirmed funds.
+        let (reg_tx, _) = restored_wallet
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            )
+            .await
+            .expect("unaffected IdentityRegistration account must still issue normally");
+        assert!(
+            matches!(
+                reg_tx.special_transaction_payload,
+                Some(TransactionPayload::AssetLockPayloadType(_))
+            ),
+            "{label}: unaffected funding account must produce a real asset-lock transaction"
+        );
+    }
 }

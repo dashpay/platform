@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use key_wallet::account::{derivation::AccountDerivation, AccountType};
+use key_wallet::bip32;
 use rusqlite::{params, Connection, Transaction};
 
 use platform_wallet::changeset::{
@@ -978,6 +979,105 @@ fn refuse_pool_row(
 
 pub(crate) type StaleContactAddresses = std::collections::HashMap<dashcore::Address, AccountType>;
 
+/// Outcome of [`restore_pools`]: stale external-contact addresses excluded from
+/// ownership attribution, plus per-account funding issuance floors for one-time
+/// funding accounts with skipped `Used` or `Reserved` credit-key evidence rows.
+#[derive(Debug, Default)]
+pub(crate) struct RestoredPools {
+    pub(crate) stale_contacts: StaleContactAddresses,
+    pub(crate) funding_issuance_floors: BTreeMap<AccountType, u32>,
+}
+
+/// Whether `core_credit_key_evidence` (V027) exists in this database.
+/// Migrations V022 and V026 (and pre-V027 loads) run before V027 has created
+/// the table.
+pub(super) fn has_credit_key_evidence_table(conn: &Connection) -> Result<bool, WalletStorageError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+         WHERE type = 'table' AND name = 'core_credit_key_evidence')",
+    )?;
+    Ok(stmt.query_row([], |row| row.get(0))?)
+}
+
+fn decode_evidence_address_index(raw: i64) -> Result<u32, WalletStorageError> {
+    let index = i64_to_u32("core_credit_key_evidence.address_index", raw)?;
+    bip32::ChildIndex::new(index).map_err(|source| WalletStorageError::AccountRecordInvalid {
+        e: key_wallet::error::Error::Bip32(source),
+    })?;
+    Ok(index)
+}
+
+fn decode_evidence_state(
+    state: i64,
+    reserved_at: Option<i64>,
+) -> Result<AddressState, WalletStorageError> {
+    let reserved_at = reserved_at
+        .map(|at| i64_to_u64("core_credit_key_evidence.reserved_at", at))
+        .transpose()?;
+    match (state, reserved_at) {
+        (EVIDENCE_STATE_AVAILABLE, None) => Ok(AddressState::Available),
+        (EVIDENCE_STATE_RESERVED, Some(at)) => Ok(AddressState::Reserved { at }),
+        (EVIDENCE_STATE_USED, None) => Ok(AddressState::Used),
+        (EVIDENCE_STATE_RESERVED, None) => Err(WalletStorageError::blob_decode(
+            "core_credit_key_evidence reserved row is missing reserved_at",
+        )),
+        (EVIDENCE_STATE_AVAILABLE | EVIDENCE_STATE_USED, Some(_)) => {
+            Err(WalletStorageError::blob_decode(
+                "core_credit_key_evidence non-reserved row carries reserved_at",
+            ))
+        }
+        _ => Err(WalletStorageError::blob_decode(
+            "core_credit_key_evidence.state is outside 0..=2",
+        )),
+    }
+}
+
+fn funding_account_type_from_coords(
+    label: &str,
+    account_index: i64,
+    key_class: i64,
+    user_identity_id: &[u8],
+    friend_identity_id: &[u8],
+    pool_type: i64,
+) -> Option<AccountType> {
+    if key_class != 0
+        || user_identity_id != [0u8; 32]
+        || friend_identity_id != [0u8; 32]
+        || !(0..=3).contains(&pool_type)
+    {
+        return None;
+    }
+    let account_index = u32::try_from(account_index).ok()?;
+    match label {
+        "identity_registration" if account_index == 0 => Some(AccountType::IdentityRegistration),
+        "identity_topup" => bip32::ChildIndex::new(account_index)
+            .ok()
+            .map(|registration_index| AccountType::IdentityTopUp { registration_index }),
+        "identity_topup_unbound" if account_index == 0 => {
+            Some(AccountType::IdentityTopUpNotBoundToIdentity)
+        }
+        "identity_invitation" if account_index == 0 => Some(AccountType::IdentityInvitation),
+        "asset_lock_address_topup" if account_index == 0 => {
+            Some(AccountType::AssetLockAddressTopUp)
+        }
+        "asset_lock_shielded_topup" if account_index == 0 => {
+            Some(AccountType::AssetLockShieldedAddressTopUp)
+        }
+        _ => None,
+    }
+}
+
+fn record_funding_floor(
+    floors: &mut BTreeMap<AccountType, u32>,
+    account_type: AccountType,
+    index: u32,
+) {
+    floors
+        .entry(account_type)
+        .and_modify(|prev| *prev = (*prev).max(index))
+        .or_insert(index);
+}
+
 /// Restore every persisted Core pool, including handed-out and pre-derived keys.
 ///
 /// A restored entry is an address the wallet goes on to hand out, so a row is
@@ -995,12 +1095,18 @@ pub(crate) type StaleContactAddresses = std::collections::HashMap<dashcore::Addr
 /// wallet loads without it, the way the discovery walk defers an address it
 /// cannot reach.
 ///
-/// One-time funding keys ([`ONE_TIME_FUNDING_LABELS`]) get no such leniency.
-/// A row of theirs that is used or reserved and that no pool restored here
-/// takes back — its coordinates match no account, it lies above the budget,
-/// or its script cannot be read — fails the wallet: loading without it would
-/// hand the same key out again. A row that is gone altogether leaves nothing
-/// to notice, and a wallet that rebuilds no account is not asked.
+/// One-time funding keys ([`ONE_TIME_FUNDING_LABELS`]) get no such leniency
+/// in `core_address_pool`. A row of theirs that is used or reserved and that
+/// no pool restored here takes back — its coordinates match no account, it
+/// lies above the budget, or its script cannot be read — fails the wallet:
+/// loading without it would hand the same key out again. A row that is gone
+/// altogether leaves nothing to notice, and a wallet that rebuilds no account
+/// is not asked. For `core_credit_key_evidence`, rows beyond the per-pool
+/// derivation ceiling (or belonging to an unregistered one-time funding
+/// account) are not materialized via unbounded derivation; instead, the
+/// highest skipped `Used` or `Reserved` index per concrete one-time funding
+/// account is returned in [`RestoredPools::funding_issuance_floors`] so the
+/// wallet refuses to reissue keys at or below that index.
 ///
 /// `AbsentHardened` pools are the exception. A hardened child cannot be
 /// derived from public key material, and a watch-only load holds nothing
@@ -1014,15 +1120,17 @@ pub(crate) fn restore_pools(
     wallet: &key_wallet::wallet::Wallet,
     wallet_info: &mut key_wallet::wallet::ManagedWalletInfo,
     ctx: &LoadCtx,
-) -> Result<StaleContactAddresses, WalletStorageError> {
+) -> Result<RestoredPools, WalletStorageError> {
     let mut stale = StaleContactAddresses::new();
+    let mut funding_issuance_floors = BTreeMap::new();
     let accounts = wallet_info.accounts.all_accounts_mut();
     // No account, no pool: there is nothing to restore into, and nothing a
     // stored reservation could be handed out from, so the store is not asked,
     // and the key-class audit below waits for a load with an account.
     if accounts.is_empty() {
-        return Ok(stale);
+        return Ok(RestoredPools::default());
     }
+    let has_evidence_table = has_credit_key_evidence_table(conn)?;
     // Prepared once, and cached like every repeated-shape statement in this
     // module: every account and pool below binds the same three shapes.
     let mut stored_pool_types = conn.prepare_cached(
@@ -1390,15 +1498,17 @@ pub(crate) fn restore_pools(
                      not restored",
                 );
             }
-            if !is_credit_evidence_account_excluded(&account_type) {
-                restore_pool_credit_key_evidence(
+            if has_evidence_table && !is_credit_evidence_account_excluded(&account_type) {
+                if let Some(floor) = restore_pool_credit_key_evidence(
                     conn,
                     wallet_id,
                     &account_type,
                     pool,
                     key_source,
                     derivation_ceiling,
-                )?;
+                )? {
+                    record_funding_floor(&mut funding_issuance_floors, account_type, floor);
+                }
             }
         }
     }
@@ -1460,6 +1570,76 @@ pub(crate) fn restore_pools(
             ));
         }
     }
+    // Check `core_credit_key_evidence` for `Used` or `Reserved` one-time
+    // funding rows whose pool was not restored above (for instance, an
+    // `IdentityTopUp { registration_index }` account created on demand later).
+    // Valid coordinates propagate a funding issuance floor; invalid coordinates
+    // fail closed rather than silently dropping a one-time funding guard.
+    if has_evidence_table {
+        let mut one_time_evidence_rows = conn.prepare_cached(
+            "SELECT account_type, account_index, key_class, \
+                    length(user_identity_id), user_identity_id, \
+                    length(friend_identity_id), friend_identity_id, \
+                    pool_type, address_index, state, reserved_at \
+             FROM core_credit_key_evidence \
+             WHERE wallet_id = ?1 \
+               AND account_type IN (?2, ?3, ?4, ?5, ?6, ?7) \
+               AND (state <> 0 OR reserved_at IS NOT NULL)",
+        )?;
+        let mut rows =
+            one_time_evidence_rows.query(params![wallet_id.as_slice(), l0, l1, l2, l3, l4, l5,])?;
+        while let Some(row) = rows.next()? {
+            let label: String = row.get(0)?;
+            let account_index: i64 = row.get(1)?;
+            let key_class: i64 = row.get(2)?;
+            blob::check_size(row.get(3)?)?;
+            let user_identity_id: Vec<u8> = row.get(4)?;
+            blob::check_size(row.get(5)?)?;
+            let friend_identity_id: Vec<u8> = row.get(6)?;
+            let pool_type: i64 = row.get(7)?;
+            let pool = (
+                label,
+                account_index,
+                key_class,
+                user_identity_id,
+                friend_identity_id,
+                pool_type,
+            );
+            if one_time_pools.contains(&pool) {
+                continue;
+            }
+            let index = decode_evidence_address_index(row.get(8)?)?;
+            let evidence_state = decode_evidence_state(row.get(9)?, row.get(10)?)?;
+            if !matches!(
+                evidence_state,
+                AddressState::Used | AddressState::Reserved { .. }
+            ) {
+                continue;
+            }
+            let Some(account_type) =
+                funding_account_type_from_coords(&pool.0, pool.1, pool.2, &pool.3, &pool.4, pool.5)
+            else {
+                return Err(refuse_pool_row(
+                    wallet_id,
+                    &format_args!("{}[{}], key class {}", pool.0, pool.1, pool.2),
+                    None,
+                    &pool.5,
+                    Some(index),
+                    ONE_TIME_ROW_UNMATCHED,
+                ));
+            };
+            record_funding_floor(&mut funding_issuance_floors, account_type, index);
+        }
+    }
+    for (account_type, floor) in &funding_issuance_floors {
+        tracing::warn!(
+            wallet_id = %hex::encode(wallet_id),
+            account_type = ?account_type,
+            funding_issuance_floor = *floor,
+            "core_credit_key_evidence has skipped used/reserved one-time funding keys; \
+             applying funding issuance floor so keys at or below it cannot be reissued"
+        );
+    }
     // A reservation of any other account can go unread the same way. Whether
     // its row is damaged or belongs to an account this wallet no longer
     // rebuilds cannot be told from the row, and handing its address out again
@@ -1487,7 +1667,10 @@ pub(crate) fn restore_pools(
              so those addresses can be handed out again",
         );
     }
-    Ok(stale)
+    Ok(RestoredPools {
+        stale_contacts: stale,
+        funding_issuance_floors,
+    })
 }
 
 /// Overlay in-window `core_credit_key_evidence` rows onto `pool`.
@@ -1498,11 +1681,19 @@ pub(crate) fn restore_pools(
 /// merge their monotonic state (`Used` > `Reserved` > `Available`, later
 /// `reserved_at` winning ties) into the derived entry.
 ///
-/// Known limitation: rows beyond the per-pool derivation ceiling are skipped
-/// without failing the wallet load and are not materialized into the reopened
-/// in-memory pool; they remain owned for SQLite direction repair
-/// (`owned_credit_scripts`), while live projection (`credit_ownership`) only
-/// searches reconstructed pools until SQLite repair runs.
+/// Rows beyond the per-pool derivation ceiling (or otherwise not present in
+/// `pool`) are skipped without unbounded derivation and without failing the
+/// wallet load; for one-time funding accounts ([`ONE_TIME_FUNDING_LABELS`]),
+/// the highest skipped `Used` or `Reserved` index is returned so the caller
+/// can propagate a `funding_issuance_floors` guard against key reuse.
+///
+/// Known limitation: skipped beyond-ceiling rows are not materialized into the
+/// reopened in-memory pool; they remain owned for SQLite direction repair
+/// (`owned_credit_evidence`, alongside its separate fallback to validated
+/// tracked lifecycle outpoints), while live projection (`credit_ownership`)
+/// checks reconstructed pools plus its separate fallback to validated tracked
+/// lifecycle outpoints — so a subsequent asset lock paying that script without
+/// a matching tracked lifecycle outpoint waits for SQLite repair.
 fn restore_pool_credit_key_evidence(
     conn: &Connection,
     wallet_id: &WalletId,
@@ -1510,8 +1701,9 @@ fn restore_pool_credit_key_evidence(
     pool: &mut AddressPool,
     key_source: Option<&KeySource>,
     derivation_ceiling: u32,
-) -> Result<(), WalletStorageError> {
+) -> Result<Option<u32>, WalletStorageError> {
     let label = accounts::account_type_db_label(account_type);
+    let one_time = ONE_TIME_FUNDING_LABELS.contains(&label);
     let account_index = i64::from(accounts::account_index(account_type));
     let key_class = i64::from(accounts::account_key_class(account_type));
     let (user, friend) = accounts::account_dashpay_ids(account_type);
@@ -1537,18 +1729,18 @@ fn restore_pool_credit_key_evidence(
             |row| row.get(0),
         )?;
     if let Some(highest) = highest_in_window {
-        let highest = i64_to_u32("core_credit_key_evidence.address_index", highest)?;
+        let highest = decode_evidence_address_index(highest)?;
         derive_within_ceiling(pool, key_source, highest, derivation_ceiling)?;
     }
-    let Some(pool_end) = pool.highest_generated() else {
-        return Ok(());
-    };
+    if !one_time && pool.highest_generated().is_none() {
+        return Ok(None);
+    }
     let mut stmt = conn.prepare_cached(
         "SELECT address_index, length(script_pubkey), script_pubkey, state, reserved_at \
          FROM core_credit_key_evidence \
          WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
            AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
-           AND pool_type = ?7 AND address_index <= ?8 \
+           AND pool_type = ?7 \
          ORDER BY address_index",
     )?;
     let mut rows = stmt.query(params![
@@ -1559,14 +1751,32 @@ fn restore_pool_credit_key_evidence(
         user.as_slice(),
         friend.as_slice(),
         pool_type,
-        i64::from(pool_end),
     ])?;
+    let mut skipped_funding_floor: Option<u32> = None;
     while let Some(row) = rows.next()? {
-        let index = i64_to_u32("core_credit_key_evidence.address_index", row.get(0)?)?;
-        let Some(existing) = pool.addresses().get(&index).cloned() else {
+        let index = decode_evidence_address_index(row.get(0)?)?;
+        let existing = pool.addresses().get(&index).cloned();
+        if existing.is_none() && !one_time {
+            continue;
+        }
+        let script_len: i64 = row.get(1)?;
+        blob::check_size(script_len)?;
+        if script_len <= 0 {
+            return Err(WalletStorageError::blob_decode(
+                "core_credit_key_evidence.script_pubkey is empty",
+            ));
+        }
+        let evidence_state = decode_evidence_state(row.get(3)?, row.get(4)?)?;
+        let Some(existing) = existing else {
+            if matches!(
+                evidence_state,
+                AddressState::Used | AddressState::Reserved { .. }
+            ) {
+                skipped_funding_floor =
+                    Some(skipped_funding_floor.map_or(index, |prev| prev.max(index)));
+            }
             continue;
         };
-        blob::check_size(row.get(1)?)?;
         let script: Vec<u8> = row.get(2)?;
         if existing.address.script_pubkey().as_bytes() != script.as_slice() {
             tracing::debug!(
@@ -1576,19 +1786,6 @@ fn restore_pool_credit_key_evidence(
             );
             continue;
         }
-        let state: i64 = row.get(3)?;
-        let reserved_at = row
-            .get::<_, Option<i64>>(4)?
-            .map(|at| i64_to_u64("core_credit_key_evidence.reserved_at", at))
-            .transpose()?;
-        let evidence_state = match state {
-            EVIDENCE_STATE_USED => AddressState::Used,
-            EVIDENCE_STATE_RESERVED => match reserved_at {
-                Some(at) => AddressState::Reserved { at },
-                None => continue,
-            },
-            _ => AddressState::Available,
-        };
         let merged_state = merge_credit_key_state(existing.state, evidence_state);
         if merged_state != existing.state {
             let mut updated = existing;
@@ -1597,7 +1794,7 @@ fn restore_pool_credit_key_evidence(
                 .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
         }
     }
-    Ok(())
+    Ok(skipped_funding_floor)
 }
 
 #[cfg(test)]

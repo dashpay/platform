@@ -26,7 +26,7 @@ use crate::sqlite::rehydrate::{
 };
 use crate::sqlite::reports::{CommitReport, DeleteWalletReport};
 use crate::sqlite::schema;
-use crate::sqlite::schema::core_pool::StaleContactAddresses;
+use crate::sqlite::schema::core_pool::{RestoredPools, StaleContactAddresses};
 use crate::sqlite::util::permissions::{
     apply_secure_permissions, create_owner_only_dirs, precreate_secure,
 };
@@ -2046,8 +2046,10 @@ fn load_wallet_snapshot(
         restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     }
-    let excluded =
-        schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
+    let RestoredPools {
+        stale_contacts: excluded,
+        funding_issuance_floors,
+    } = schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
     let used_core_addresses = merge_used(&excluded)?;
     // A stale row cannot identify the owner: the bounded funds-account search places
     // these coins, and one it does not reach is withheld instead of falling back.
@@ -2083,8 +2085,10 @@ fn load_wallet_snapshot(
         // pre-record behaviour here (a rewind per launch, never lossy).
         dashpay_backfill: Default::default(),
         // `core_pool::restore_pools` fails the wallet on unreachable used or
-        // reserved one-time funding rows, so no issuance floor is needed.
-        funding_issuance_floors: Default::default(),
+        // reserved one-time funding rows in `core_address_pool`, and records
+        // per-account issuance floors for skipped `Used`/`Reserved` one-time
+        // funding rows in `core_credit_key_evidence`.
+        funding_issuance_floors,
         asset_lock_credit_accounting,
     })
 }
