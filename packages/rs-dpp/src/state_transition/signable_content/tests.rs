@@ -230,7 +230,8 @@ fn batch_v1_with_every_batched_transition() -> BatchTransition {
 }
 
 /// One transition of every kind and of every generation of every kind, labelled.
-fn every_kind_and_generation() -> Vec<(&'static str, StateTransition)> {
+pub(in crate::state_transition) fn every_kind_and_generation(
+) -> Vec<(&'static str, StateTransition)> {
     let mut identity_create = identity_create_transition_fixtures::fixture();
     let IdentityCreateTransition::V0(v0) = &mut identity_create;
     v0.public_keys = keys_in_creation();

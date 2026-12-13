@@ -10,7 +10,7 @@ use crate::ProtocolError;
     feature = "value-conversion",
     feature = "serde-conversion"
 ))]
-mod tests;
+pub(super) mod tests;
 
 /// The nesting bound for values in content decoded at a protocol version that sets no
 /// `max_document_value_depth`. Content decoding is new at every protocol version and replays no
