@@ -1732,26 +1732,55 @@ fn restore_pool_credit_key_evidence(
         let highest = decode_evidence_address_index(highest)?;
         derive_within_ceiling(pool, key_source, highest, derivation_ceiling)?;
     }
-    if !one_time && pool.highest_generated().is_none() {
-        return Ok(None);
-    }
-    let mut stmt = conn.prepare_cached(
+    let pool_end = if one_time {
+        None
+    } else {
+        let Some(pool_end) = pool.highest_generated() else {
+            return Ok(None);
+        };
+        Some(pool_end)
+    };
+    // Non-funding pools keep the indexed `address_index <= ?8` upper bound.
+    // One-time funding pools scan all rows in the pool so far-out `Used` or
+    // `Reserved` indices still set a floor and malformed high/non-integer
+    // indices still fail validation.
+    let sql = if pool_end.is_some() {
+        "SELECT address_index, length(script_pubkey), script_pubkey, state, reserved_at \
+         FROM core_credit_key_evidence \
+         WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
+           AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
+           AND pool_type = ?7 AND address_index <= ?8 \
+         ORDER BY address_index"
+    } else {
         "SELECT address_index, length(script_pubkey), script_pubkey, state, reserved_at \
          FROM core_credit_key_evidence \
          WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
            AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
            AND pool_type = ?7 \
-         ORDER BY address_index",
-    )?;
-    let mut rows = stmt.query(params![
-        wallet_id.as_slice(),
-        label,
-        account_index,
-        key_class,
-        user.as_slice(),
-        friend.as_slice(),
-        pool_type,
-    ])?;
+         ORDER BY address_index"
+    };
+    let mut stmt = conn.prepare_cached(sql)?;
+    let mut rows = match pool_end {
+        Some(pool_end) => stmt.query(params![
+            wallet_id.as_slice(),
+            label,
+            account_index,
+            key_class,
+            user.as_slice(),
+            friend.as_slice(),
+            pool_type,
+            i64::from(pool_end),
+        ])?,
+        None => stmt.query(params![
+            wallet_id.as_slice(),
+            label,
+            account_index,
+            key_class,
+            user.as_slice(),
+            friend.as_slice(),
+            pool_type,
+        ])?,
+    };
     let mut skipped_funding_floor: Option<u32> = None;
     while let Some(row) = rows.next()? {
         let index = decode_evidence_address_index(row.get(0)?)?;

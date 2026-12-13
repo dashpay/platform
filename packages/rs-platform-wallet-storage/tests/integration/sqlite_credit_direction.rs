@@ -2832,7 +2832,7 @@ async fn should_preserve_consumed_credit_ownership_and_exclude_drifted_locks_acr
 /// beyond-ceiling `Used` or `Reserved` authentic derived invitation key
 /// propagates a `funding_issuance_floors` guard so a second spend attempt via
 /// the public wallet funding path cannot select or reissue keys at or below
-/// the protected index (CALL-001).
+/// the protected index.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_refuse_second_invitation_spend_when_beyond_ceiling_credit_key_evidence_is_omitted()
 {
