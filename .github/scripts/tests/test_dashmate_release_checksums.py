@@ -225,6 +225,10 @@ def sha256(data):
 
 @unittest.skipUnless(shutil.which('jq') and shutil.which('shasum'), 'needs jq and shasum')
 class ReleaseChecksumsTests(unittest.TestCase):
+    def test_release_image_downloads_select_the_repository_without_a_checkout(self):
+        self.assertEqual(step_env('Check package locks, seed and current registry tags')['GH_REPO'],
+                         '${{ github.repository }}')
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp)

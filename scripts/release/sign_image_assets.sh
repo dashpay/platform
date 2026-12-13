@@ -9,7 +9,7 @@ signer="$5"
 scripts="$(cd "$(dirname "$0")" && pwd)"
 release_id="$(gh api "repos/$repo/releases/tags/$tag" --jq '.id')"
 list_assets() {
-  gh api --paginate --slurp "repos/$repo/releases/$release_id/assets?per_page=100" --jq '{assets: add}'
+  gh api --paginate --slurp "repos/$repo/releases/$release_id/assets?per_page=100" | jq '{assets: add}'
 }
 listing="$(list_assets)"
 fetch_asset() {

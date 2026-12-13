@@ -27,7 +27,8 @@ class ReleaseImages(unittest.TestCase):
 set -eu
 case "$*" in
   'api repos/dashpay/platform/releases/tags/v5.2.5 --jq .id') echo 100 ;;
-  'api --paginate --slurp repos/dashpay/platform/releases/100/assets?per_page=100 --jq {assets: add}')
+  *'--slurp'*'--jq'*) exit 2 ;;
+  'api --paginate --slurp repos/dashpay/platform/releases/100/assets?per_page=100')
     printf '%s' "$LISTING" ;;
   'api -H Accept: application/octet-stream repos/dashpay/platform/releases/assets/'*)
     printf 'signature-%s' "${4##*/}" ;;
@@ -35,7 +36,7 @@ case "$*" in
 esac
 """)
             gh.chmod(0o755)
-            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", LISTING=json.dumps({'assets': assets}))
+            env = dict(os.environ, PATH=f"{tmp}:{os.environ['PATH']}", LISTING=json.dumps([assets[:1], assets[1:]]))
             script = ROOT / 'scripts/release/sign_image_assets.sh'
             subprocess.run(['bash', script, 'upload', directory, 'v5.2.5', 'dashpay/platform', 'alice'],
                            check=True, env=env)

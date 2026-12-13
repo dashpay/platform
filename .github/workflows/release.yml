@@ -1078,6 +1078,7 @@ jobs:
 
       - name: Check package locks, seed and current registry tags
         env:
+          GH_REPO: ${{ github.repository }}
           EXPECTED_LOCK: ${{ needs.dashmate-image-lock.outputs.sha256 }}
         run: |
           set -euo pipefail
