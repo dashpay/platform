@@ -39,6 +39,7 @@ import writeServiceConfigsFactory from './templates/writeServiceConfigsFactory.j
 import DockerCompose from './docker/DockerCompose.js';
 import StartedContainers from './docker/StartedContainers.js';
 import stopAllContainersFactory from './docker/stopAllContainersFactory.js';
+import { prepareDockerImageFactory } from './docker/inspectDockerImage.js';
 import dockerPullFactory from './docker/dockerPullFactory.js';
 import resolveDockerHostIpFactory from './docker/resolveDockerHostIpFactory.js';
 
@@ -276,6 +277,7 @@ export default async function createDIContainer(options = {}, { signal } = {}) {
       new StartedContainers()
     )).singleton(),
     stopAllContainers: asFunction(stopAllContainersFactory).singleton(),
+    prepareDockerImage: asFunction(prepareDockerImageFactory).singleton(),
     dockerPull: asFunction(dockerPullFactory).singleton(),
     resolveDockerHostIp: asFunction(resolveDockerHostIpFactory).singleton(),
   });

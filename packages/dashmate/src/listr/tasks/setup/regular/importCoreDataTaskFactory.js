@@ -65,13 +65,13 @@ function validateCoreDataDirectoryPathFactory(config) {
 /**
  *
  * @param {Docker} docker
- * @param {dockerPull} dockerPull
+ * @param {prepareDockerImage} prepareDockerImage
  * @param {generateEnvs} generateEnvs
  * @return {importCoreDataTask}
  */
 export default function importCoreDataTaskFactory(
   docker,
-  dockerPull,
+  prepareDockerImage,
   generateEnvs,
 ) {
   /**
@@ -157,7 +157,7 @@ export default function importCoreDataTaskFactory(
           }
 
           const image = utilityImage('utility');
-          await dockerPull(image);
+          const platform = await prepareDockerImage(image);
           await docker.createVolume(volumeName);
 
           const commands = [
@@ -178,6 +178,7 @@ export default function importCoreDataTaskFactory(
             ],
             task.stdout(),
             {
+              platform,
               HostConfig: {
                 AutoRemove: true,
                 Binds: [

@@ -5,17 +5,17 @@ import isWSL from '../util/isWSL.js';
 
 /**
  * @param {Docker} docker
- * @param {dockerPull} dockerPull
+ * @param {prepareDockerImage} prepareDockerImage
  * @return {resolveDockerHostIp}
  */
-export default function resolveDockerHostIpFactory(docker, dockerPull) {
+export default function resolveDockerHostIpFactory(docker, prepareDockerImage) {
   /**
    * @typedef {resolveDockerHostIp}
    * @return {Promise<string>}
    */
   async function resolveDockerHostIp() {
     const image = utilityImage('utility');
-    await dockerPull(image);
+    const imagePlatform = await prepareDockerImage(image);
 
     const platform = os.platform();
 
@@ -34,6 +34,7 @@ export default function resolveDockerHostIpFactory(docker, dockerPull) {
       [],
       writableStream,
       {
+        platform: imagePlatform,
         Entrypoint: ['sh', '-c', 'ping -c1 host.docker.internal | sed -nE \'s/^PING[^(]+\\(([^)]+)\\).*/\\1/p\''],
         HostConfig: hostConfig,
       },

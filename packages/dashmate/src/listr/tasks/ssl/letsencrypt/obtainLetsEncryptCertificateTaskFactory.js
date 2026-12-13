@@ -273,7 +273,7 @@ const LEGO_CA_CERTIFICATE_MOUNT_PATH = '/acme-ca.pem';
 
 /**
  * @param {Docker} docker
- * @param {dockerPull} dockerPull
+ * @param {prepareDockerImage} prepareDockerImage
  * @param {StartedContainers} startedContainers
  * @param {HomeDir} homeDir
  * @param {validateLetsEncryptCertificate} validateLetsEncryptCertificate
@@ -287,7 +287,7 @@ const LEGO_CA_CERTIFICATE_MOUNT_PATH = '/acme-ca.pem';
  */
 export default function obtainLetsEncryptCertificateTaskFactory(
   docker,
-  dockerPull,
+  prepareDockerImage,
   startedContainers,
   homeDir,
   validateLetsEncryptCertificate,
@@ -501,7 +501,7 @@ export default function obtainLetsEncryptCertificateTaskFactory(
         skip: (ctx) => ctx.certificateValid,
         task: async (ctx) => {
           ctx.legoImage = utilityImage('lego');
-          await dockerPull(ctx.legoImage);
+          ctx.legoPlatform = await prepareDockerImage(ctx.legoImage);
         },
       },
       {
@@ -593,6 +593,7 @@ export default function obtainLetsEncryptCertificateTaskFactory(
               {
               name: containerName,
               Image: ctx.legoImage,
+              platform: ctx.legoPlatform,
               Cmd: legoArgs,
               Env: env,
               User: `${uid}:${gid}`,

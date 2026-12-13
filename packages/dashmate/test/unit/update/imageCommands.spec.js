@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import compose from '@dashevo/docker-compose';
+import { asValue } from 'awilix';
 import DockerCompose from '../../../src/docker/DockerCompose.js';
+import createDIContainer from '../../../src/createDIContainer.js';
 import Config from '../../../src/config/Config.js';
 import HomeDir from '../../../src/config/HomeDir.js';
 import getBaseConfigFactory from '../../../configs/defaults/getBaseConfigFactory.js';
@@ -25,6 +27,96 @@ describe('verified image command boundaries', () => {
     home = new HomeDir(directory);
   });
   afterEach(() => fs.rmSync(directory, { recursive: true, force: true }));
+
+  it('should run a cached utility offline and pull a foreign-platform cache entry before container creation', async function it() {
+    let arch = 'arm64';
+    const order = [];
+    const docker = {
+      info: async () => ({ OSType: 'linux', Architecture: 'arm64' }),
+      modem: { dial: ({ options }, callback) => {
+        order.push('inspect');
+        callback(null, { Id: digest('4'), Os: 'linux', Architecture: arch });
+        assert.equal(options.platform.architecture, 'arm64');
+      } },
+      run: async (image, args, stream, options) => {
+        assert.match(image, /^alpine@sha256:/);
+        assert.equal(options.platform, 'linux/arm64');
+        order.push('run');
+        stream.write('127.0.0.1');
+        return [{ StatusCode: 0 }];
+      },
+    };
+    const container = await createDIContainer();
+    container.register({
+      docker: asValue(docker),
+      dockerPull: asValue(async (image, progress, platform) => {
+        assert.equal(platform, 'linux/arm64');
+        order.push('pull');
+        arch = 'arm64';
+      }),
+    });
+    const saved = process.env.DOCKER_DEFAULT_PLATFORM;
+    process.env.DOCKER_DEFAULT_PLATFORM = 'linux/arm64';
+    try {
+      const run = container.resolve('resolveDockerHostIp');
+      assert.equal(await run(), '127.0.0.1');
+      assert.deepEqual(order.splice(0), ['inspect', 'run']);
+      arch = 'amd64';
+      await run();
+      assert.deepEqual(order, ['inspect', 'pull', 'inspect', 'run']);
+    } finally {
+      if (saved === undefined) {
+        delete process.env.DOCKER_DEFAULT_PLATFORM;
+      } else {
+        process.env.DOCKER_DEFAULT_PLATFORM = saved;
+      }
+    }
+  });
+
+  it('should use cached platform images for Core import and the verification server before creating Docker resources', async () => {
+    const order = [];
+    const docker = {
+      info: async () => ({ OSType: 'linux', Architecture: 'amd64' }),
+      modem: { dial: ({ options }, callback) => {
+        order.push('inspect');
+        callback(null, { Os: options.platform.os, Architecture: options.platform.architecture });
+      } },
+      listVolumes: async () => ({ Volumes: [] }),
+      createVolume: async () => { order.push('volume'); },
+      run: async (image, args, stream, options) => {
+        order.push('copy');
+        assert.match(image, /^alpine@sha256:/);
+        assert.ok(options.platform);
+        return [{ StatusCode: 0 }];
+      },
+      createContainer: async (options) => {
+        order.push('container');
+        assert.match(options.Image, /^dashpay\/envoy@sha256:/);
+        assert.ok(options.platform);
+        return { start: async () => {} };
+      },
+    };
+    const config = getBaseConfigFactory()();
+    const container = await createDIContainer();
+    container.register({
+      docker: asValue(docker),
+      dockerPull: asValue(() => assert.fail('Unexpected pull on a warm host')),
+      homeDir: asValue(home),
+      generateEnvs: asValue(() => ({ COMPOSE_PROJECT_NAME: 'node' })),
+    });
+    fs.writeFileSync(path.join(directory, 'dash.conf'), '');
+    const importer = await container.resolve('importCoreDataTask')();
+    await importer.tasks[0].task({ config }, {
+      prompt: async ({ type }) => (type === 'input' ? directory : true),
+      stdout: () => null,
+    });
+    assert.deepEqual(order.splice(0), ['inspect', 'volume', 'copy']);
+    const server = container.resolve('verificationServer');
+    fs.mkdirSync(home.joinPath(config.getName(), 'platform'), { recursive: true });
+    await server.setup(config, 'http://127.0.0.1/test', ['challenge']);
+    await server.start();
+    assert.deepEqual(order, ['inspect', 'container']);
+  });
 
   it('should migrate previous defaults, preserve null and report the custom images it enables', function it() {
     const base = getBaseConfigFactory()();
