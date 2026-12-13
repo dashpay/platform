@@ -6,6 +6,7 @@ use crate::version::dpp_versions::dpp_contract_versions::{
 use versioned_feature_core::FeatureVersionBounds;
 
 /// Introduced in protocol version 16. Differs from v7 in:
+/// - `max_serialized_size`, 100,000 bytes including the time fields written by the node.
 /// - `try_from_definition`, `Some(1)` rather than `None`: a document type can be built from its
 ///   typed definition (`DocumentTypeDefinition`) as well as from its schema, to the same
 ///   document type. Generation 1 builds through parser generation 5 (`try_from_schema` 5
@@ -109,6 +110,7 @@ use versioned_feature_core::FeatureVersionBounds;
 ///
 /// v7 remains unchanged for `PROTOCOL_VERSION_15`.
 pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
+    max_serialized_size: 100_000,
     contract_storage_serialization_version: 3,
     contract_transition_serialization_version: 3,
     contract_client_serialization_version: 1,

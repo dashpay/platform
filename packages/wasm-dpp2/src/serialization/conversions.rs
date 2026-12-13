@@ -324,6 +324,43 @@ pub fn platform_value_to_object(value: &platform_value::Value) -> WasmDppResult<
         .map_err(|e| WasmDppError::serialization(format!("platform_value_to_object: {}", e)))
 }
 
+/// [`platform_value_to_object`], every map an object holding its entries as own properties
+/// ([`define_own_property`]), so a key named like an inherited accessor (`__proto__`), which a
+/// contract's declarations may hold as a property name, is a key of the object rather than a
+/// call to the accessor. Every other value is converted as [`platform_value_to_object`]
+/// converts it.
+pub fn platform_value_to_object_with_own_keys(
+    value: &platform_value::Value,
+) -> WasmDppResult<JsValue> {
+    use dpp::platform_value::Value;
+    match value {
+        Value::Map(entries) => {
+            let object = Object::new();
+            for (key, entry) in entries {
+                let Value::Text(key) = stringify_key(key) else {
+                    return Err(WasmDppError::serialization(format!(
+                        "platform_value_to_object_with_own_keys: a map key {key} is not text"
+                    )));
+                };
+                define_own_property(
+                    &object,
+                    &key,
+                    platform_value_to_object_with_own_keys(entry)?,
+                )?;
+            }
+            Ok(object.into())
+        }
+        Value::Array(items) => {
+            let array = js_sys::Array::new();
+            for item in items {
+                array.push(&platform_value_to_object_with_own_keys(item)?);
+            }
+            Ok(array.into())
+        }
+        other => platform_value_to_object(other),
+    }
+}
+
 /// Recursively normalize a `Value` tree so that all `Map` keys are `Value::Text`.
 /// Identifiers become base58 strings (matches the `Identifier` JSON convention),
 /// bytes become base64, integers and bools use their `Display` form. Other

@@ -505,6 +505,11 @@ one-time-funding-key restoration invariants.
   `ClientWalletStartState::funding_issuance_floors` so subsequent asset-lock
   builds refuse to reissue keys at or below that index (`Available`-only rows,
   non-funding accounts, and materialized in-window rows do not set a floor).
+  After V027 overlay, each healthy one-time funding pool (`beyond_budget == 0`)
+  advances strictly along the connected seed-discovery window proven by
+  confirmed on-chain `AssetLockPayload` credit outputs in `core_transactions`;
+  neither local `core_address_pool` `Used`/`Reserved` rows nor
+  `core_credit_key_evidence` rows alone justify advancing the funding frontier.
 - Ownership checks (`owned_credit_evidence`) query the union of
   `core_address_pool` and `core_credit_key_evidence` (probing the latter only
   when V027 has created it, since V022/V026 run earlier), excluding

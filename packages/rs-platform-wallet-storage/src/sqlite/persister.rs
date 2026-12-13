@@ -2058,6 +2058,7 @@ fn load_wallet_snapshot(
         &wallet_id,
         &wallet,
         &mut wallet_info,
+        &core_state.records,
         has_evidence_table,
         ctx,
     )?;

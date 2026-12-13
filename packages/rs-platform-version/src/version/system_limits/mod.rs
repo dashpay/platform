@@ -116,9 +116,7 @@ pub struct SystemLimits {
     /// definition shared through `$defs` is written once and built into every document type
     /// that refers to it, so a contract within `max_serialized_size` can be built into far
     /// more: registration and update refuse a contract over it before anything is built
-    /// (`DataContractExpandedDefinitionsSizeExceededError`), and so does a mempool. Four times
-    /// `max_serialized_size`, and about seventeen times what the largest contract registered on
-    /// mainnet and testnet expands to.
+    /// (`DataContractExpandedDefinitionsSizeExceededError`), and so does a mempool.
     pub max_expanded_definitions_size: Option<u32>,
     /// Most bytes an entry of a private document type may take (`private.entrySize`, protocol
     /// version 15): 4096 in `SYSTEM_LIMITS_V5`, 16,384 from `SYSTEM_LIMITS_V6`, `None` in the
@@ -271,16 +269,13 @@ pub struct SystemLimits {
     /// comes near it; it bounds the work of every validator against a check that would not.
     /// Read by `validate_permissions` 0 (protocol version 16); no earlier version reads it.
     pub max_role_classification_steps: u32,
-    /// Max size of a serialized state transition in bytes: 20,480 through protocol version 15
-    /// and 65,535 from `SYSTEM_LIMITS_V6` (protocol version 16). Read by
-    /// `decode_raw_state_transitions` 0 and 1, which refuse a larger one before decoding it,
-    /// and by `validate_state_transition_size`, the same check for clients.
-    ///
-    /// NOTE: Tenderdash has its own cap on a transaction, `max-tx-bytes` in its config, which
-    /// is not versioned. It must be at least the largest value any protocol version the node
-    /// may run has here, so that Tenderdash hands the transition to this check. Dashmate's
-    /// template sets it.
+    /// General wire limit in bytes, checked before decoding. Every transition is held to
+    /// 20,480 through protocol version 15. From version 16 the general limit is 65,535.
     pub max_state_transition_size: u64,
+    /// Wire limit for a data contract create or update. Equal to the general limit through
+    /// protocol version 15, then 112,000 to fit the contract, group fields and signature.
+    /// Tenderdash's unversioned `max-tx-bytes` must accommodate both limits.
+    pub max_contract_state_transition_size: u64,
     /// Maximum number of batched transitions (document and token transitions counted together)
     /// one batch state transition may carry.
     ///

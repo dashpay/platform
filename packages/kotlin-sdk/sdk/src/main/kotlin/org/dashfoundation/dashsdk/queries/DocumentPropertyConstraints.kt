@@ -55,10 +55,11 @@ data class DocumentPropertyConstraint(
      * listed twice, every branch of an `ifThen` or `ifThenElse` included,
      * whichever one a document takes. A property of the stored version, read
      * through `$old.`, is listed under that path (`$old.status`): see
-     * [readsStored]. `$ownerId`, `$old.$ownerId` and the system times,
-     * heights and revisions are no properties and are not listed: see
-     * [readsOwner] and [readsSystem], which cover every branch too. Nor is a
-     * value of a document a reference points at: see [readsReferenced].
+     * [readsStored]. `$ownerId`, `$old.$ownerId`, `$actorId` and the system
+     * times, heights and revisions are no properties and are not listed: see
+     * [readsOwner], [readsActor] and [readsSystem], which cover every branch
+     * too. Nor is a value of a document a reference points at: see
+     * [readsReferenced].
      */
     val reads: List<PropertyConstraintRead>,
     /**
@@ -133,6 +134,16 @@ data class DocumentPropertyConstraint(
      * library predates the field.
      */
     val readsStored: Boolean = false,
+    /**
+     * Whether the rule reads `$actorId`, the identity signing the write
+     * (protocol version 16). The pre-check
+     * ([Contracts.checkPropertyConstraints]), which judges a document to
+     * create, reads it as the document's owner, who signs the create.
+     *
+     * `false` for a rule reading none, and for every rule when the native
+     * library predates the field.
+     */
+    val readsActor: Boolean = false,
 ) {
     /** [ruleJson] indented for display, or [ruleJson] itself should it not parse back. */
     val prettyRuleJson: String
@@ -146,7 +157,7 @@ data class DocumentPropertyConstraint(
         /**
          * Decode the JSON array `dash_sdk_data_contract_get_property_constraints`
          * returns, keeping its order (name order). A rule without
-         * `readsSystem`, `readsStored`, `readsTotals` or `readsReferenced`, from a
+         * `readsSystem`, `readsStored`, `readsActor`, `readsTotals` or `readsReferenced`, from a
          * native library built before the key, reads as reading none of those.
          *
          * @throws DashSdkError.SerializationError for text that is not such an array.
@@ -163,12 +174,13 @@ data class DocumentPropertyConstraint(
                 val reads = rule?.get("reads") as? JsonArray
                 val readsOwner = rule?.get("readsOwner")?.jsonBooleanOrNull()
                 val readsSystem = rule?.let(::readsSystemOf)
-                val readsStored = rule?.let(::readsStoredOf)
+                val readsStored = rule?.let { flagOf(it, "readsStored") }
+                val readsActor = rule?.let { flagOf(it, "readsActor") }
                 val readsTotals = rule?.let(::readsTotalsOf)
                 val readsReferenced = rule?.let(::readsReferencedOf)
                 if (name == null || declaration == null || reads == null || readsOwner == null ||
-                    readsSystem == null || readsStored == null || readsTotals == null ||
-                    readsReferenced == null
+                    readsSystem == null || readsStored == null || readsActor == null ||
+                    readsTotals == null || readsReferenced == null
                 ) {
                     throw DashSdkError.SerializationError("Malformed propertyConstraints rule: $entry")
                 }
@@ -179,6 +191,7 @@ data class DocumentPropertyConstraint(
                     readsOwner = readsOwner,
                     readsSystem = readsSystem,
                     readsStored = readsStored,
+                    readsActor = readsActor,
                     readsTotals = readsTotals,
                     readsReferenced = readsReferenced,
                 )
@@ -193,11 +206,12 @@ data class DocumentPropertyConstraint(
             listOrNull(rule, "readsSystem") { it.jsonStringOrNull() }
 
         /**
-         * [rule]'s `readsStored`: `false` when the key is missing, `null` when
-         * it is anything but a JSON boolean.
+         * [rule]'s optional flag [key] (`readsStored`, `readsActor`): `false`
+         * when the key is missing (a native library built before it), `null`
+         * when it is anything but a JSON boolean.
          */
-        private fun readsStoredOf(rule: JsonObject): Boolean? {
-            val value = rule["readsStored"] ?: return false
+        private fun flagOf(rule: JsonObject, key: String): Boolean? {
+            val value = rule[key] ?: return false
             return value.jsonBooleanOrNull()
         }
 
