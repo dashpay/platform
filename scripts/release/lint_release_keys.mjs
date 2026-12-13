@@ -5,6 +5,41 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { RELEASE_POLICY, RELEASE_SIGNERS, signerKeyrings, validateSigners } from '../../packages/dashmate/src/update/release/policy.js';
 
+import { compileScopes, IMAGE_SCOPES } from '../../packages/dashmate/src/update/images/scopes.js';
+
+const imageKeyDir = fileURLToPath(new URL('../../packages/dashmate/image-keys/', import.meta.url));
+
+export function lintImageKeys(allowUnpopulated = false) {
+  compileScopes(IMAGE_SCOPES, allowUnpopulated);
+  const expected = [];
+  for (const { publisher, signers } of IMAGE_SCOPES) {
+    if (publisher === 'dashpay/platform' && RELEASE_SIGNERS.some(
+      ({ id }) => !signers.some((signer) => signer.id === id),
+    )) { throw new Error('Missing release signer image key'); }
+    for (const { id, keys } of signers) {
+      for (const { pem, file, primary } of keys) {
+        const image = path.join(imageKeyDir, file);
+        if (fs.readFileSync(image, 'utf8') !== pem) { throw new Error('Image key differs from pin'); }
+        let ring;
+        if (publisher === 'dashpay/dash') {
+          ring = fileURLToPath(new URL('./core-keys/pasta.gpg', import.meta.url));
+        } else {
+          const signer = RELEASE_SIGNERS.find((entry) => entry.id === id);
+          ring = path.join(keyringDir, signerKeyrings(signer).find((key) => key.primary === primary).name);
+        }
+        const status = execFileSync('gpgv', ['--status-fd', '1', '--keyring', ring, '--', image + '.asc', image], { encoding: 'utf8' });
+        if (!status.split('\n').some((line) => line.startsWith('[GNUPG:] VALIDSIG ') && line.split(' ').at(-1) === primary)) {
+          throw new Error('Image key tie has wrong primary');
+        }
+        expected.push(file, file + '.asc');
+      }
+    }
+  }
+  if (JSON.stringify(expected.sort()) !== JSON.stringify(fs.readdirSync(imageKeyDir).sort())) {
+    throw new Error('Unexpected image key files');
+  }
+}
+
 export const keyringDir = fileURLToPath(new URL('../../packages/dashmate/release-keys/', import.meta.url));
 
 export function lintReleaseKeys(
@@ -67,5 +102,6 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   const allow = args.length === 1 && args[0] === '--allow-unpopulated-signers';
   if (args.length && !allow) { throw new Error('Unknown keyring validation option'); }
+  lintImageKeys(allow);
   lintReleaseKeys(RELEASE_SIGNERS, keyringDir, new Date(), allow);
 }
