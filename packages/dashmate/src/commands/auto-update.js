@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Flags } from '@oclif/core';
 import { asValue } from 'awilix';
 import lockfile from 'proper-lockfile';
-import { runningImageId } from '../update/pinnedImage.js';
+import { runningImageId, recordedImageId } from '../update/pinnedImage.js';
 import { debVersionToApplicationVersion } from '../update/debVersion.js';
 
 import BaseCommand from '../oclif/command/BaseCommand.js';
@@ -141,7 +141,7 @@ export default class AutoUpdateCommand extends BaseCommand {
         for (const instance of running) {
           const name = instance.Labels?.['com.docker.compose.service'];
           if (!replicas[name]) { continue; }
-          const target = pins[name]?.imageId;
+          const target = recordedImageId(pins[name]);
           if (!target) { return false; }
           if (runningImageId(instance, target) !== target) {
             const containerInfo = docker.getContainer(instance.Id);

@@ -1,6 +1,8 @@
 import { Listr } from 'listr2';
 import lockfile from 'proper-lockfile';
-import { pinnedImage, samePinnedImage, runningImageId } from './pinnedImage.js';
+import {
+  pinnedImage, samePinnedImage, runningImageId, recordedImageId, installedHelperRef, platformImageId,
+} from './pinnedImage.js';
 import inspectDockerImage from '../docker/inspectDockerImage.js';
 import isOneOffContainer from '../docker/isOneOffContainer.js';
 import withAbort from '../util/withAbort.js';
@@ -46,7 +48,7 @@ function stoppedExpected(containers, expected) {
  */
 async function probeNode(config, docker, dockerCompose, expectedImage, signal) {
   const pins = dockerCompose.imageState?.(config)?.pins;
-  const helperImage = pins?.dashmate_helper?.displayRef ?? expectedImage;
+  const helperImage = installedHelperRef(pins?.dashmate_helper, expectedImage);
   const options = signal ? { all: true, signal } : { all: true };
   const containers = (await withAbort(signal, () => dockerCompose.getContainersList(config, options)))
     .filter((container) => !isOneOffContainer(container));
@@ -88,7 +90,9 @@ async function probeNode(config, docker, dockerCompose, expectedImage, signal) {
   // image. When Compose omits the name or shows an ID, compare image content.
   let current = image === helperImage || samePinnedImage(image, helperImage);
   if (inspected) {
-    const expectedId = pins?.dashmate_helper?.imageId ?? (await inspectDockerImage(docker, helperImage, { signal })).Id;
+    const held = pins?.dashmate_helper;
+    const expectedId = (held?.displayRef === helperImage && recordedImageId(held))
+      || platformImageId(await inspectDockerImage(docker, helperImage, { signal }), pinnedImage(helperImage)?.digest);
     if (!inspected.Image || !expectedId) {
       throw new Error('Docker did not report the Dashmate helper image IDs.');
     }
@@ -98,7 +102,7 @@ async function probeNode(config, docker, dockerCompose, expectedImage, signal) {
     const replicas = await dockerCompose.getServiceReplicas(config, { signal });
     for (const [name, count] of Object.entries(replicas)) {
       if (!count) { continue; }
-      const target = pins[name]?.imageId;
+      const target = recordedImageId(pins[name]);
       const instances = running.filter((container) => container.Service === name);
       if (!target || instances.length < count) { current = false; break; }
       for (const container of instances) {

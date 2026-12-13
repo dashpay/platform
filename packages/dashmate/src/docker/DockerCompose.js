@@ -18,10 +18,9 @@ import pullMutableImagesFactory from '../update/images/pullMutableImagesFactory.
 
 import { PACKAGE_ROOT_DIR } from '../constants.js';
 import withAbort from '../util/withAbort.js';
-import sanitizeRemoteText from '../util/sanitizeRemoteText.js';
-import inspectDockerImage from './inspectDockerImage.js';
+import inspectDockerImage, { imageUnavailableReason } from './inspectDockerImage.js';
 import { formatImagePlatform, getInspectedImagePlatform, parseImagePlatform } from './imagePlatform.js';
-import { runningImageId } from '../update/pinnedImage.js';
+import { platformImageId, runningImageId } from '../update/pinnedImage.js';
 import ContainerIsNotPresentError from './errors/ContainerIsNotPresentError.js';
 import DockerComposeError from './errors/DockerComposeError.js';
 import ServiceAlreadyRunningError from './errors/ServiceAlreadyRunningError.js';
@@ -406,6 +405,13 @@ export default class DockerCompose {
     const container = this.#docker.getContainer(containerIds[0]);
 
     return container.inspect();
+  }
+
+  async inspectServiceReplicas(config, name) {
+    await this.throwErrorIfNotInstalled();
+    const ids = await this.getContainerIds(config, { filterServiceNames: name });
+    if (!ids.length) { throw new ContainerIsNotPresentError(name); }
+    return Promise.all(ids.map((id) => this.#docker.getContainer(id).inspect()));
   }
 
   /**
@@ -847,7 +853,7 @@ export default class DockerCompose {
     const release = options.lockHeld ? null : await this.lockImageState(config);
     try {
       const state = readImageState(file);
-      const pins = await resolveServiceImages(config, { services, state, discover });
+      const pins = await resolveServiceImages(config, { services, state, discover: localOnly ? 'prepared' : discover });
       const prepared = {};
       const rows = [];
       let daemon;
@@ -877,8 +883,11 @@ export default class DockerCompose {
         if (!metadata.Id || !actual || formatImagePlatform(actual) !== formatImagePlatform(platform)) {
           throw new Error(`Missing prepared image ${pin.pullRef} for ${target}`);
         }
+        const imageId = platformImageId(metadata, pin.digest);
+        if (!imageId) { throw new Error(`Cannot establish a platform-specific image ID for ${pin.pullRef}`); }
         const held = state.pins[service.name];
-        if (localOnly && (held?.imageId !== metadata.Id || held.displayRef !== pin.displayRef
+        if (localOnly && (held?.imageId !== imageId || held.displayRef !== pin.displayRef
+          || held.configured !== pin.configured || held.authority !== pin.authority || held.pullRef !== pin.pullRef
           || held.platform !== formatImagePlatform(platform))) {
           throw new Error(`The prepared image for ${service.name} changed before stop`);
         }
@@ -888,9 +897,13 @@ export default class DockerCompose {
           splitReference(ref).repository === pin.repository
         ));
         prepared[service.name] = Object.freeze({
-          ...pin, ...(observedRef && { observedRef }), platform: formatImagePlatform(platform), imageId: metadata.Id,
+          ...pin,
+          ...(observedRef && { observedRef }),
+          ...(imageId === pin.digest && { platformManifestDigest: imageId }),
+          platform: formatImagePlatform(platform),
+          imageId,
         });
-        const changed = state.pins[service.name]?.imageId !== metadata.Id;
+        const changed = held?.imageId !== imageId;
         const updated = changed ? 'updated' : 'up to date';
         rows.push({
           name: service.name, title: service.title, image: pin.displayRef, updated, note: pin.note,
@@ -936,7 +949,8 @@ export default class DockerCompose {
           const daemon = await this.#docker.info();
           target = `${daemon.OSType}/${daemon.Architecture}`;
         }
-        const reason = await this.#imageUnavailableReason(build.localBuildImage, parseImagePlatform(target), signal);
+        const platformWanted = parseImagePlatform(target);
+        const reason = await imageUnavailableReason(this.#docker, build.localBuildImage, platformWanted, signal);
         if (reason) { throw new Error(`Locally built image ${build.localBuildImage} ${reason}`); }
       }
       for (const config of configs) {
@@ -959,7 +973,7 @@ export default class DockerCompose {
     // All members share one Docker host. A registry pull must never supply
     // a tag that another active service expects from a local source build.
     for (const image of localImages) {
-      const reason = await this.#imageUnavailableReason(image, platform, signal);
+      const reason = await imageUnavailableReason(this.#docker, image, platform, signal);
       if (reason) {
         throw new Error(`Locally built image ${image} ${reason}`);
       }
@@ -969,7 +983,7 @@ export default class DockerCompose {
     const pulledImages = [];
 
     for (const image of remoteImages) {
-      if (!await this.#imageUnavailableReason(image, platform, signal)) {
+      if (!await imageUnavailableReason(this.#docker, image, platform, signal)) {
         continue;
       }
 
@@ -991,7 +1005,7 @@ export default class DockerCompose {
 
       // Docker can report a successful pull without producing the image,
       // and the whole point of pulling here is to know the image is on the host
-      const reason = await this.#imageUnavailableReason(image, platform, signal);
+      const reason = await imageUnavailableReason(this.#docker, image, platform, signal);
       if (reason) {
         throw new Error(`Failed to pull image ${image}: it ${platform ? reason : 'is still not present on the host'}`);
       }
@@ -1000,37 +1014,6 @@ export default class DockerCompose {
     }
 
     return pulledImages;
-  }
-
-  /**
-   * @private
-   * @param {string} image
-   * @param {{os: string, architecture: string, variant?: string}} [platform]
-   * @return {Promise<string|null>} reason the image is unavailable, or null when ready
-   */
-  async #imageUnavailableReason(image, platform, signal) {
-    try {
-      const metadata = await inspectDockerImage(this.#docker, image, { platform, signal });
-      if (!platform) {
-        return null;
-      }
-
-      // Engines before API 1.49 ignore the inspect selector.
-      const actual = getInspectedImagePlatform(metadata);
-      const target = formatImagePlatform(platform);
-      if (!actual) {
-        return `has no verifiable platform metadata for ${target}`;
-      }
-      const observed = formatImagePlatform(actual);
-      return observed === target ? null : `has platform ${sanitizeRemoteText(observed)}, expected ${target}`;
-    } catch (e) {
-      signal?.throwIfAborted();
-      if (e.statusCode === 404) {
-        return platform ? `is missing for ${formatImagePlatform(platform)}` : 'is missing on the host';
-      }
-
-      throw new Error(`Failed to check image ${image}: ${sanitizeRemoteText(e.message)}`);
-    }
   }
 
   /**

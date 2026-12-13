@@ -86,6 +86,15 @@ describe('probeActivationState', () => {
     });
   }
 
+  it('should require activation when only the previous installed helper matches its recorded pin', async () => {
+    const old = `${OLD_HELPER_IMAGE}@sha256:${'a'.repeat(64)}`;
+    dockerCompose.imageState = () => ({ pins: { dashmate_helper: { displayRef: old, imageId: 'old' } } });
+    dockerCompose.getContainersList.resolves([helperContainer(old)]);
+    const probe = await probeHelperRestarted(config, { dockerCompose });
+    expect(probe.state).to.equal(ACTIVATION_STATE.PENDING);
+    expect(probe.expectedImage).not.to.equal(old);
+  });
+
   beforeEach(function beforeEach() {
     readFile = this.sinon.stub().resolves(configFileJson(DASHMATE_VERSION));
 
