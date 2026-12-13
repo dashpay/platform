@@ -24,7 +24,7 @@ const MAX_VOTE_REFERENCE_DECODE_BYTES: usize = 64 * 1024;
 /// Maximum in-memory decode budget for a proof-derived data contract.
 ///
 /// Contract input bytes are separately capped by the active protocol version: in a format
-/// that holds no compiled document type by `max_serialized_size` (currently 65,000 bytes),
+/// that holds no compiled document type by `max_serialized_size` (100,000 bytes from protocol version 16),
 /// and stored compiled (format version 2, from a protocol version whose storage selector is
 /// at least 2) by `max_compiled_contract_size` (1 MiB). Bincode charges this budget for decoded containers
 /// rather than wire bytes, so the larger value preserves ample compatibility headroom while
