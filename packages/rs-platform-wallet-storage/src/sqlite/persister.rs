@@ -1925,8 +1925,9 @@ fn load_wallet_snapshot(
     // `.identity_keys` stay empty — nothing is layered on afterwards.
     let identity_manager =
         schema::identities::load_prekeyed(conn, &wallet_id, ctx).map_err(PersistenceError::from)?;
-    let unused_asset_locks = schema::asset_locks::load_unconsumed(conn, &wallet_id, ctx)
-        .map_err(PersistenceError::from)?;
+    let (unused_asset_locks, asset_lock_credit_accounting) =
+        schema::asset_locks::load_unconsumed_with_credit_accounting(conn, &wallet_id, ctx)
+            .map_err(PersistenceError::from)?;
     // Used addresses drive the reuse guard: a used-then-emptied
     // address must never be handed back as a fresh receive address,
     // and must come back used on ITS OWN account so it is never
@@ -2084,6 +2085,7 @@ fn load_wallet_snapshot(
         // `core_pool::restore_pools` fails the wallet on unreachable used or
         // reserved one-time funding rows, so no issuance floor is needed.
         funding_issuance_floors: Default::default(),
+        asset_lock_credit_accounting,
     })
 }
 

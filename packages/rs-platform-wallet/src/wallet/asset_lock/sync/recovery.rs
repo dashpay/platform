@@ -121,6 +121,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let mut cs = AssetLockChangeSet::default();
             cs.asset_locks.insert(out_point, (&lock).into());
             info.tracked_asset_locks.insert(out_point, lock);
+            info.asset_lock_credit_accounting
+                .note_live_entry(&out_point);
             cs
             // wm dropped here — must release before queue_asset_lock_changeset
             // since the persister flush may need the wallet-manager lock
@@ -2647,6 +2649,7 @@ mod tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         };
         let out_point = OutPoint::new(tx.txid(), 0);
         let lock = TrackedAssetLock {

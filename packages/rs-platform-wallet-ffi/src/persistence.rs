@@ -6965,6 +6965,7 @@ fn build_wallet_start_state(
         unconfirmed_outgoing_txs,
         dashpay_backfill,
         funding_issuance_floors,
+        asset_lock_credit_accounting: Default::default(),
     };
 
     let platform_address_state = if per_account.is_empty()

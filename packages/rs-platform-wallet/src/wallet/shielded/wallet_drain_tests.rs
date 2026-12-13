@@ -238,6 +238,7 @@ impl PlatformWalletPersistence for RecoveryPersistence {
                 ClientWalletStartState {
                     dashpay_backfill: Default::default(),
                     funding_issuance_floors: Default::default(),
+                    asset_lock_credit_accounting: Default::default(),
                     wallet: self.wallet.clone(),
                     wallet_info: self.info.clone(),
                     identity_manager: Default::default(),

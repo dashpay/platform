@@ -418,6 +418,8 @@ impl PlatformWalletInfo {
                         shielded_recipient: entry.shielded_recipient,
                     },
                 );
+                self.asset_lock_credit_accounting
+                    .note_live_entry(&out_point);
             }
             for out_point in al_cs.removed {
                 // Match changeset folding and durable stores: a stale removal
@@ -430,6 +432,7 @@ impl PlatformWalletInfo {
                     continue;
                 }
                 self.tracked_asset_locks.remove(&out_point);
+                self.asset_lock_credit_accounting.note_untracked(&out_point);
             }
         }
 
@@ -508,6 +511,7 @@ mod tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         }
     }
 
