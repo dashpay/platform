@@ -11,8 +11,12 @@ use crate::execution::validation::state_transition::identity_create::StateTransi
 use crate::execution::validation::state_transition::identity_credit_withdrawal::signature_purpose_matches_requirements::IdentityCreditWithdrawalStateTransitionSignaturePurposeMatchesRequirementsValidation;
 use crate::execution::validation::state_transition::identity_top_up::StateTransitionIdentityTopUpTransitionActionTransformer;
 use crate::execution::validation::state_transition::processor::address_balances_and_nonces::StateTransitionAddressBalancesAndNoncesValidation;
+use crate::execution::validation::state_transition::identity_create_from_addresses::StateTransitionStructureKnownInStateValidationForIdentityCreateFromAddressesTransitionV0;
+use crate::execution::validation::state_transition::identity_create::StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0;
+use crate::execution::validation::state_transition::identity_update::StateTransitionAdvancedStructureValidationForIdentityUpdateTransition;
 use crate::execution::validation::state_transition::processor::address_witnesses::{
-    StateTransitionAddressWitnessValidationV0, StateTransitionHasAddressWitnessValidationV0,
+    validate_address_witnesses, AddressWitnessesToCheck,
+    StateTransitionHasAddressWitnessValidationV0,
 };
 use crate::execution::validation::state_transition::processor::addresses_minimum_balance::StateTransitionAddressesMinimumBalanceValidationV0;
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
@@ -38,6 +42,7 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 use crate::rpc::core::CoreRPCLike;
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
+use dpp::dashcore::Network;
 use dpp::fee::Credits;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::{AddressNonce, ConsensusValidationResult};
@@ -51,6 +56,8 @@ use drive::state_transition_action::StateTransitionAction;
 use std::collections::BTreeMap;
 
 #[cfg(test)]
+pub(in crate::execution::validation::state_transition) mod address_witness_and_proof_tests;
+#[cfg(test)]
 pub(in crate::execution::validation::state_transition) mod tests;
 
 /// Processes a state transition in the legacy form, which carries its witness: the transition
@@ -63,7 +70,7 @@ pub(super) fn process_state_transition_v1<'a, C: CoreRPCLike>(
     transaction: TransactionArg,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<ExecutionEvent<'a>>, Error> {
-    let execution_input = ExecutionInput::from_legacy_form(&state_transition);
+    let execution_input = ExecutionInput::from_legacy_form(&state_transition, platform_version)?;
     execute_state_transition(
         platform,
         block_info,
@@ -77,12 +84,16 @@ pub(super) fn process_state_transition_v1<'a, C: CoreRPCLike>(
 /// The checks of generation 0, in its order, over a state transition without its witness.
 ///
 /// Execution reads only `execution_input`. Where generation 0 verified a signature the
-/// transition carries, execution reads the key it is checked against, charges for checking it
+/// transition carries, execution reads what it is checked against, charges for checking it
 /// and asks `authorization` to verify it, which answers valid or a refusal without a fee. So
 /// every result, fee and refusal is generation 0's for a transition in the legacy form, and
 /// nothing execution reaches depends on the witness: the identity signature (generation 3 of
-/// the identity-signed check) and the asset lock signature of an identity create, an identity
-/// top up and an address funding from asset lock (generation 1 of their transforms).
+/// the identity-signed check), the asset lock signature of an identity create, an identity
+/// top up and an address funding from asset lock (generation 1 of their transforms), the
+/// witnesses of the address inputs, charged by their declarations (generation 2 of the address
+/// witness check), and the proofs of possession of the keys an identity create, an identity
+/// update and an identity create from addresses adds (generations 3, 2 and 2 of their advanced
+/// structure validation).
 pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     platform: &'a PlatformRef<C>,
     block_info: &BlockInfo,
@@ -148,7 +159,11 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
     }
 
     if state_transition.has_address_witness_validation(platform_version)? {
-        let result = state_transition.validate_address_witnesses(
+        let result = validate_address_witnesses(
+            AddressWitnessesToCheck::ExecutionInput {
+                execution_input,
+                authorization,
+            },
             platform.drive,
             transaction,
             &mut state_transition_execution_context,
@@ -277,7 +292,9 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
             .ok_or(ProtocolError::CorruptedCodeExecution(
                 "the identity should always be known on advanced structure validation".to_string(),
             ))?;
-        let consensus_result = state_transition.validate_advanced_structure(
+        let consensus_result = validate_advanced_structure(
+            state_transition,
+            authorization,
             identity,
             &mut state_transition_execution_context,
             platform_version,
@@ -320,7 +337,9 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         }
         let action = state_transition_action_result.into_data()?;
 
-        let result = state_transition.validate_advanced_structure_from_state(
+        let result = validate_advanced_structure_from_state(
+            state_transition,
+            authorization,
             block_info,
             platform.config.network,
             &action,
@@ -449,6 +468,85 @@ fn validate_identity_signed_state_transition(
     }
 
     Ok(result)
+}
+
+/// The advanced structure validation of `state_transition` without state, with the proofs of
+/// possession of the keys an identity update adds verified by `authorization`. Every other kind
+/// is validated as generation 0 validates it.
+fn validate_advanced_structure(
+    state_transition: &StateTransition,
+    authorization: &dyn StateTransitionAuthorization,
+    identity: &PartialIdentity,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+    match state_transition {
+        StateTransition::IdentityUpdate(transition) => transition
+            .validate_advanced_structure_for_identity_update_transition(
+                state_transition.signable_bytes()?,
+                identity,
+                authorization,
+                execution_context,
+                platform_version,
+            ),
+        _ => state_transition.validate_advanced_structure(
+            identity,
+            execution_context,
+            platform_version,
+        ),
+    }
+}
+
+/// The advanced structure validation of `state_transition` with the state its action read,
+/// with the proofs of possession of the keys an identity create or an identity create from
+/// addresses adds verified by `authorization`. Every other kind is validated as generation 0
+/// validates it.
+#[allow(clippy::too_many_arguments)]
+fn validate_advanced_structure_from_state(
+    state_transition: &StateTransition,
+    authorization: &dyn StateTransitionAuthorization,
+    block_info: &BlockInfo,
+    network: Network,
+    action: &StateTransitionAction,
+    maybe_identity: Option<&PartialIdentity>,
+    execution_context: &mut StateTransitionExecutionContext,
+    platform_version: &PlatformVersion,
+) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+    match (state_transition, action) {
+        (
+            StateTransition::IdentityCreate(transition),
+            StateTransitionAction::IdentityCreateAction(identity_create_action),
+        ) => transition.validate_advanced_structure_from_state_for_identity_create_transition(
+            identity_create_action,
+            state_transition.signable_bytes()?,
+            authorization,
+            execution_context,
+            platform_version,
+        ),
+        (
+            StateTransition::IdentityCreateFromAddresses(transition),
+            StateTransitionAction::IdentityCreateFromAddressesAction(
+                identity_create_from_addresses_action,
+            ),
+        ) => transition
+            .validate_advanced_structure_from_state_for_identity_create_from_addresses_transition(
+                identity_create_from_addresses_action,
+                state_transition.signable_bytes()?,
+                authorization,
+                execution_context,
+                platform_version,
+            ),
+        // Any other pair, a mismatched one of these two kinds included, is refused there as
+        // generation 0 refuses it
+        _ => state_transition.validate_advanced_structure_from_state(
+            block_info,
+            network,
+            action,
+            maybe_identity,
+            execution_context,
+            platform_version,
+        ),
+    }
 }
 
 /// Transforms `state_transition` into its action, with the asset lock signature of a

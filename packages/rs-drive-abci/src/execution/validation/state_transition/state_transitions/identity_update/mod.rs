@@ -24,6 +24,10 @@ use crate::execution::types::state_transition_execution_context::StateTransition
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
+use crate::execution::validation::state_transition::authorization::StateTransitionAuthorization;
+use crate::execution::validation::state_transition::identity_update::advanced_structure::v0::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV0;
+use crate::execution::validation::state_transition::identity_update::advanced_structure::v1::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV1;
+use crate::execution::validation::state_transition::identity_update::advanced_structure::v2::IdentityUpdateStateTransitionIdentityAndSignaturesValidationV2;
 use crate::execution::validation::state_transition::identity_update::basic_structure::v0::IdentityUpdateStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::identity_update::state::v0::IdentityUpdateStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_update::state::v1::IdentityUpdateStateTransitionStateValidationV1;
@@ -33,6 +37,7 @@ use crate::execution::validation::state_transition::processor::state::StateTrans
 use crate::execution::validation::state_transition::transformer::StateTransitionActionTransformer;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
+use dpp::identity::PartialIdentity;
 
 impl StateTransitionActionTransformer for IdentityUpdateTransition {
     fn transform_into_action<C: CoreRPCLike>(
@@ -60,6 +65,71 @@ impl StateTransitionActionTransformer for IdentityUpdateTransition {
                 method: "identity update transition: transform_into_action".to_string(),
                 known_versions: vec![0],
                 received: version,
+            })),
+        }
+    }
+}
+
+/// A trait for the advanced structure validation of an identity update, which reads the
+/// identity the update was signed for
+pub(in crate::execution::validation::state_transition) trait StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
+{
+    /// The revision the update moves the identity to, and the proofs of possession of the keys
+    /// it adds, over `signable_bytes`, the signable bytes of the update. From generation 2
+    /// `authorization` verifies the proofs; the earlier generations read them from `self`.
+    fn validate_advanced_structure_for_identity_update_transition(
+        &self,
+        signable_bytes: Vec<u8>,
+        identity: &PartialIdentity,
+        authorization: &dyn StateTransitionAuthorization,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error>;
+}
+
+impl StateTransitionAdvancedStructureValidationForIdentityUpdateTransition
+    for IdentityUpdateTransition
+{
+    fn validate_advanced_structure_for_identity_update_transition(
+        &self,
+        signable_bytes: Vec<u8>,
+        identity: &PartialIdentity,
+        authorization: &dyn StateTransitionAuthorization,
+        execution_context: &mut StateTransitionExecutionContext,
+        platform_version: &PlatformVersion,
+    ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+        match platform_version
+            .drive_abci
+            .validation_and_processing
+            .state_transitions
+            .identity_update_state_transition
+            .advanced_structure
+        {
+            Some(0) => self.validate_identity_update_state_transition_signatures_v0(
+                signable_bytes,
+                identity,
+                execution_context,
+            ),
+            Some(1) => self.validate_identity_update_state_transition_signatures_v1(
+                signable_bytes,
+                identity,
+                execution_context,
+            ),
+            Some(2) => self.validate_identity_update_state_transition_signatures_v2(
+                signable_bytes,
+                identity,
+                authorization,
+                execution_context,
+                platform_version,
+            ),
+            Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+                method: "identity update transition: validate_advanced_structure".to_string(),
+                known_versions: vec![0, 1, 2],
+                received: version,
+            })),
+            None => Err(Error::Execution(ExecutionError::VersionNotActive {
+                method: "identity update transition: validate_advanced_structure".to_string(),
+                known_versions: vec![0, 1, 2],
             })),
         }
     }

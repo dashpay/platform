@@ -80,7 +80,7 @@ use std::collections::BTreeMap;
 
 /// Two platforms built and kept alike: `latest` processes at protocol version 17, `split` at
 /// the mock that separates authorization from execution.
-struct Twins {
+pub(super) struct Twins {
     latest: TempPlatform<MockCoreRPCLike>,
     split: TempPlatform<MockCoreRPCLike>,
 }
@@ -180,7 +180,7 @@ fn process_block(
 }
 
 impl Twins {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let twins = Twins {
             latest: platform(),
             split: platform(),
@@ -199,7 +199,10 @@ impl Twins {
 
     /// Runs the same setup on both platforms; it is seeded, so both end alike. Returns what it
     /// returned on `latest`.
-    fn setup<T>(&mut self, setup: impl Fn(&mut TempPlatform<MockCoreRPCLike>) -> T) -> T {
+    pub(super) fn setup<T>(
+        &mut self,
+        setup: impl Fn(&mut TempPlatform<MockCoreRPCLike>) -> T,
+    ) -> T {
         let result = setup(&mut self.latest);
         setup(&mut self.split);
         self.assert_alike();
@@ -209,7 +212,10 @@ impl Twins {
     /// Checks each transition with check tx at both levels and processes them as one block, on
     /// both platforms, asserting both give the same answers and end in the same state. Returns
     /// the result of every transition.
-    fn process(&self, transitions: &[StateTransition]) -> Vec<StateTransitionExecutionResult> {
+    pub(super) fn process(
+        &self,
+        transitions: &[StateTransition],
+    ) -> Vec<StateTransitionExecutionResult> {
         let raw_transitions = transitions
             .iter()
             .map(|transition| {
@@ -363,7 +369,7 @@ pub(in crate::execution::validation::state_transition) async fn transfer(
     signed_with(transition, signer, signing_key).await
 }
 
-fn assert_unpaid_signature_error(
+pub(super) fn assert_unpaid_signature_error(
     result: &StateTransitionExecutionResult,
     expected: impl Fn(&SignatureError) -> bool,
 ) {
@@ -1065,7 +1071,8 @@ async fn should_refuse_a_witness_of_another_transition() {
         execute_state_transition(
             &platform_ref,
             &BlockInfo::default(),
-            &ExecutionInput::from_legacy_form(transition),
+            &ExecutionInput::from_legacy_form(transition, &TEST_PLATFORM_V7)
+                .expect("expected the execution input"),
             authorization,
             None,
             &TEST_PLATFORM_V7,

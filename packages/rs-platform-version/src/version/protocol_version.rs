@@ -209,11 +209,14 @@ mod authorization_split_tests {
     use super::*;
 
     /// Generation 1 of `process_state_transition` hands execution a transition without its
-    /// identity signature and without its asset lock signature, and only the generations that
-    /// ask the authorization step for them verify them: generation 3 of the identity-signed check
-    /// and generation 1 of the transforms of an identity create, an identity top up and an
-    /// address funding from asset lock. A version that selected the processing without them
-    /// would refuse every such transition, so every version, the test versions included, that
+    /// identity signature, its asset lock signature, the witnesses of its address inputs and the
+    /// proofs of possession of the keys it adds, and only the generations that ask the
+    /// authorization step for them verify them: generation 3 of the identity-signed check,
+    /// generation 1 of the transforms of an identity create, an identity top up and an address
+    /// funding from asset lock, generation 2 of the address witness check, and generation 3 of
+    /// the advanced structure of an identity create and 2 of an identity update and an identity
+    /// create from addresses. A version that selected the processing without them would refuse
+    /// every such transition, or fail on it, so every version, the test versions included, that
     /// selects the processing selects them too.
     #[test]
     fn should_select_the_generations_that_verify_what_the_processing_takes_out() {
@@ -257,6 +260,40 @@ mod authorization_split_tests {
                 assert!(
                     transform_into_action >= 1,
                     "protocol version {}: the {name} transform",
+                    version.protocol_version
+                );
+            }
+            assert!(
+                validation.validate_address_witnesses >= 2,
+                "protocol version {}: the address witness check",
+                version.protocol_version
+            );
+            for (name, advanced_structure, generation) in [
+                (
+                    "identity create",
+                    state_transitions
+                        .identity_create_state_transition
+                        .advanced_structure,
+                    3,
+                ),
+                (
+                    "identity update",
+                    state_transitions
+                        .identity_update_state_transition
+                        .advanced_structure,
+                    2,
+                ),
+                (
+                    "identity create from addresses",
+                    state_transitions
+                        .identity_create_from_addresses_state_transition
+                        .advanced_structure,
+                    2,
+                ),
+            ] {
+                assert!(
+                    advanced_structure >= Some(generation),
+                    "protocol version {}: the {name} advanced structure",
                     version.protocol_version
                 );
             }
