@@ -1,4 +1,5 @@
 use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::{
     wait_for_document_and_owner_balance, wait_for_document_and_owner_balance_with_metadata,
@@ -102,6 +103,9 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
     /// checks it: it must prove this write executed, unless the document type
     /// is indexOnly. [`put_to_platform_and_wait_for_response_with_owner_balance`](Self::put_to_platform_and_wait_for_response_with_owner_balance)
     /// accepts an affected-state snapshot for any document type.
+    ///
+    /// The default implementation expects a legacy-form broadcast from
+    /// [`put_to_platform`](Self::put_to_platform).
     #[allow(clippy::too_many_arguments)]
     async fn put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
         &self,
@@ -189,17 +193,13 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         )
         .await?;
 
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        wait_after_broadcast(broadcast, async move {
-            // An indexOnly document keeps no row: its proof shows the entry the create leaves, not
-            // that this create executed, and no stronger proof exists for it.
-            if index_only {
-                return wait_for_document_and_owner_balance(sdk, state_transition, settings)
-                    .await
-                    .map(|(document, _owner_balance)| document);
-            }
-            Self::wait_for_response(sdk, state_transition, settings).await
-        })
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
+        // An indexOnly document keeps no row: its proof shows the entry the create leaves.
+        wait_after_broadcast(
+            broadcast,
+            submission.wait_for_document(sdk, settings, !index_only),
+        )
         .await
     }
 
@@ -225,11 +225,14 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         )
         .await?;
 
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        wait_after_broadcast(broadcast, async move {
-            wait_for_document_and_owner_balance(sdk, state_transition, settings).await
-        })
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
+        wait_after_broadcast(
+            broadcast,
+            submission.wait_for_document_with_metadata(sdk, settings, false),
+        )
         .await
+        .map(|(document, owner_balance, _)| (document, owner_balance))
     }
 
     async fn put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
@@ -257,16 +260,12 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         )
         .await?;
 
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        wait_after_broadcast(broadcast, async move {
-            wait_for_document_and_owner_balance_with_metadata(
-                sdk,
-                state_transition,
-                settings,
-                execution_proof_required,
-            )
-            .await
-        })
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
+        wait_after_broadcast(
+            broadcast,
+            submission.wait_for_document_with_metadata(sdk, settings, execution_proof_required),
+        )
         .await
     }
 }
