@@ -5351,7 +5351,13 @@ async fn should_preserve_v027_topup_evidence_without_advancing_window_until_conf
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[10_000]).await;
     let mut events = manager.write().await.take_persistence_receiver().unwrap();
 
-    let (bip44_address, topup_pool_type, topup_infos) = {
+    let (
+        bip44_address,
+        topup_pool_type,
+        topup_infos,
+        lazy_topup_reserved_key4,
+        lazy_topup_used_key4,
+    ) = {
         let mut wm = manager.write().await;
         let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
         let bip44_xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
@@ -5386,7 +5392,32 @@ async fn should_preserve_v027_topup_evidence_without_advancing_window_until_conf
         let infos: Vec<AddressInfo> = (0..11u32)
             .map(|idx| probe.addresses()[&idx].clone())
             .collect();
-        (bip44_address, pool_type, infos)
+        let derive_lazy_topup_key4 = |registration_index: ChildIndex, state: AddressState| {
+            let account_type = AccountType::IdentityTopUp { registration_index };
+            let mut probe_wallet = wallet.clone();
+            probe_wallet.add_account(account_type, None).unwrap();
+            let probe_info = ManagedWalletInfo::from_wallet(&probe_wallet, 0);
+            let pool = &probe_info
+                .accounts
+                .identity_topup
+                .get(&registration_index)
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0];
+            let mut key4 = pool.addresses()[&4].clone();
+            key4.state = state;
+            DerivedAddressInfo {
+                account_type,
+                pool_type: pool.pool_type(),
+                info: key4,
+            }
+        };
+        let lazy_reserved = derive_lazy_topup_key4(
+            ChildIndex::new_const(2),
+            AddressState::Reserved { at: 9_104 },
+        );
+        let lazy_used = derive_lazy_topup_key4(ChildIndex::new_const(3), AddressState::Used);
+        (bip44_address, pool_type, infos, lazy_reserved, lazy_used)
     };
 
     let funding = spend_of(&[outside(71)], vec![pay(2_000_000, &bip44_address)]);
@@ -5450,9 +5481,11 @@ async fn should_preserve_v027_topup_evidence_without_advancing_window_until_conf
     };
 
     // 1. Persist V027 credit-key evidence for AssetLockAddressTopUp[0..=4]
-    //    (0..=2 Used, 3..=4 Reserved) with NO confirmed asset-lock transactions.
-    //    Durable core_address_pool stays at the 5 initial Available rows while
-    //    V027 evidence lives separately in core_credit_key_evidence.
+    //    (0..=2 Used, 3..=4 Reserved) plus V027-only Reserved/Used at index 4
+    //    for missing lazy IdentityTopUp[2] and IdentityTopUp[3] accounts, with
+    //    NO confirmed asset-lock transactions. Durable core_address_pool stays
+    //    at the 5 initial Available rows while V027 evidence lives separately
+    //    in core_credit_key_evidence.
     persister
         .store(
             wallet_id,
@@ -5464,6 +5497,8 @@ async fn should_preserve_v027_topup_evidence_without_advancing_window_until_conf
                         make_topup_evidence(2, AddressState::Used),
                         make_topup_evidence(3, AddressState::Reserved { at: 9_003 }),
                         make_topup_evidence(4, AddressState::Reserved { at: 9_004 }),
+                        lazy_topup_reserved_key4,
+                        lazy_topup_used_key4,
                     ],
                     ..Default::default()
                 }),
@@ -5492,6 +5527,9 @@ async fn should_preserve_v027_topup_evidence_without_advancing_window_until_conf
     drop(persister);
 
     // Restart: V027 overlays 0..=4 (Used/Reserved) and must NOT unlock index 5.
+    // Missing lazy IdentityTopUp[2] (Reserved at 4) and IdentityTopUp[3] (Used
+    // at 4) persist xpub on first attempt while skipping unknown initial rows
+    // 0..=4 and refusing issuance.
     let reopened1 = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
     let restarted1 = hydrated_manager(Arc::clone(&reopened1)).await;
     assert!(!reopened1.last_load_degradation().degraded);
@@ -5511,6 +5549,39 @@ async fn should_preserve_v027_topup_evidence_without_advancing_window_until_conf
         assert!(
             err.to_string().contains("No unused addresses available"),
             "unexpected error when V027 rows exhaust 0..=4: {err}"
+        );
+        for (label, id_idx) in [("Reserved", 2u32), ("Used", 3u32)] {
+            let err = pw
+                .asset_locks()
+                .build_asset_lock_transaction(
+                    60_000,
+                    0,
+                    AssetLockFundingType::IdentityTopUp,
+                    id_idx,
+                    &signer,
+                )
+                .await
+                .expect_err("attempt 1 on floored lazy IdentityTopUp must refuse");
+            assert!(
+                err.to_string()
+                    .contains("up to index 4 may already be handed out"),
+                "{label} lazy IdentityTopUp[{id_idx}] attempt 1 unexpected error: {err}"
+            );
+        }
+    }
+    {
+        let conn = reopened1.lock_conn_for_test();
+        let lazy_pool_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM core_address_pool \
+                 WHERE wallet_id = ?1 AND account_type = 'identity_topup'",
+                params![wallet_id.as_slice()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            lazy_pool_rows, 0,
+            "lazy IdentityTopUp init under floor 4 must skip persisting unknown rows 0..=4"
         );
     }
 
@@ -5586,11 +5657,55 @@ async fn should_preserve_v027_topup_evidence_without_advancing_window_until_conf
             Some(9),
             "confirmed 0..=4 unlock up to index 9; unconfirmed V027 index 5 must not unlock 10"
         );
+        for (id_idx, expected_state) in [
+            (2u32, AddressState::Reserved { at: 9_104 }),
+            (3u32, AddressState::Used),
+        ] {
+            let lazy_pool = &loaded2.wallets[&wallet_id]
+                .wallet_info
+                .accounts
+                .identity_topup
+                .get(&ChildIndex::new(id_idx).unwrap())
+                .expect("persisted lazy IdentityTopUp account must reopen")
+                .managed_account_type()
+                .address_pools()[0];
+            assert_eq!(
+                lazy_pool.highest_generated(),
+                Some(4),
+                "V027-only IdentityTopUp[{id_idx}] must not extend frontier without confirmation"
+            );
+            for idx in 0..4u32 {
+                assert!(
+                    lazy_pool.addresses()[&idx].is_used(),
+                    "unstored index {idx} below V027 occupied index 4 on IdentityTopUp[{id_idx}] must stay closed across reopen"
+                );
+            }
+            assert_eq!(lazy_pool.addresses()[&4].state, expected_state);
+        }
     }
     let restarted2 = hydrated_manager(Arc::clone(&reopened2)).await;
     assert!(!reopened2.last_load_degradation().degraded);
     {
         let pw2 = restarted2.get_wallet(&wallet_id).await.unwrap();
+        // Attempt 2 after reopen without new confirmation: lazy IdentityTopUp[2]
+        // and IdentityTopUp[3] must still refuse rather than issuing keys 0..3.
+        for (label, id_idx) in [("Reserved", 2u32), ("Used", 3u32)] {
+            let err = pw2
+                .asset_locks()
+                .build_asset_lock_transaction(
+                    60_000,
+                    0,
+                    AssetLockFundingType::IdentityTopUp,
+                    id_idx,
+                    &signer,
+                )
+                .await
+                .expect_err("attempt 2 after reopen without confirmation must still refuse");
+            assert!(
+                err.to_string().contains("No unused addresses available"),
+                "{label} lazy IdentityTopUp[{id_idx}] attempt 2 unexpected error: {err}"
+            );
+        }
         let (tx6, path6) = pw2
             .asset_locks()
             .build_asset_lock_transaction(

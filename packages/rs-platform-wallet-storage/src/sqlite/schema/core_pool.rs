@@ -2469,13 +2469,14 @@ pub(crate) fn restore_pools(
 /// For one-time funding pools (`one_time_restore.is_some()`), validation-only
 /// derivation stays on `validation_pool` so V027 evidence never materializes
 /// unconfirmed intermediate `Available` keys into the live issuance pool:
-/// validated rows already present in `pool` merge monotonically in place, while
-/// validated `Used`/`Reserved` rows above `pool`'s current end are deferred to
-/// [`OneTimePoolRestore::finalize`] (which overlays them once confirmed credits
-/// reach them or propagates `funding_issuance_floors`). Rows beyond
-/// `derivation_ceiling` (or with no derived entry when `key_source` is absent)
-/// are skipped without unbounded derivation and without failing the wallet
-/// load, returning the highest skipped `Used` or `Reserved` index for
+/// validated `Used`/`Reserved` rows always record their occupied watermark in
+/// `one_time_restore` (merging monotonically in place when `index` is already
+/// present in `pool`, or deferring to [`OneTimePoolRestore::finalize`] when
+/// above `pool`'s current end so `finalize` closes unstored gaps below it once
+/// confirmed credits reach it or propagates `funding_issuance_floors`). Rows
+/// beyond `derivation_ceiling` (or with no derived entry when `key_source` is
+/// absent) are skipped without unbounded derivation and without failing the
+/// wallet load, returning the highest skipped `Used` or `Reserved` index for
 /// `funding_issuance_floors`.
 ///
 /// Known limitation: skipped beyond-ceiling rows are not materialized into the
@@ -2672,16 +2673,10 @@ fn restore_pool_credit_key_evidence(
             );
             continue;
         }
-        if let Some(live) = pool.addresses().get(&index).cloned() {
-            let merged_state = merge_credit_key_state(live.state, evidence_state);
-            if merged_state != live.state {
-                let mut updated = live;
-                updated.state = merged_state;
-                pool.insert(updated)
-                    .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
-            }
-        } else if let Some(restore) = one_time_restore.as_deref_mut() {
-            restore.accept_validated_evidence(index, evidence_state);
+        if let Some(restore) = one_time_restore.as_deref_mut() {
+            restore.accept_validated_evidence(pool, index, evidence_state)?;
+        } else {
+            overlay_live_evidence(pool, index, evidence_state)?;
         }
     }
     Ok(skipped_funding_floor)
@@ -2711,6 +2706,13 @@ impl OneTimePoolRestore {
         }
     }
 
+    fn record_occupied(&mut self, index: u32) {
+        self.highest_occupied = Some(
+            self.highest_occupied
+                .map_or(index, |current| current.max(index)),
+        );
+    }
+
     fn accept_validated(
         &mut self,
         pool: &mut AddressPool,
@@ -2724,10 +2726,7 @@ impl OneTimePoolRestore {
             index == 0 || self.explicitly_restored.contains(&(index - 1));
         self.explicitly_restored.insert(index);
         if stored_occupied {
-            self.highest_occupied = Some(
-                self.highest_occupied
-                    .map_or(index, |current| current.max(index)),
-            );
+            self.record_occupied(index);
         }
         let within_initial = self.initial_end.is_some_and(|end| index <= end);
         let next_contiguous = pool
@@ -2745,14 +2744,20 @@ impl OneTimePoolRestore {
         Ok(())
     }
 
-    fn accept_validated_evidence(&mut self, index: u32, state: AddressState) {
-        if matches!(state, AddressState::Used | AddressState::Reserved { .. }) {
-            self.highest_occupied = Some(
-                self.highest_occupied
-                    .map_or(index, |current| current.max(index)),
-            );
+    fn accept_validated_evidence(
+        &mut self,
+        pool: &mut AddressPool,
+        index: u32,
+        state: AddressState,
+    ) -> Result<(), WalletStorageError> {
+        let occupied = matches!(state, AddressState::Used | AddressState::Reserved { .. });
+        if occupied {
+            self.record_occupied(index);
+        }
+        if !overlay_live_evidence(pool, index, state)? && occupied {
             self.deferred_evidence.push((index, state));
         }
+        Ok(())
     }
 
     fn finalize(
@@ -2780,15 +2785,7 @@ impl OneTimePoolRestore {
             }
         }
         for (index, evidence_state) in self.deferred_evidence {
-            if let Some(live) = pool.addresses().get(&index).cloned() {
-                let merged_state = merge_credit_key_state(live.state, evidence_state);
-                if merged_state != live.state {
-                    let mut updated = live;
-                    updated.state = merged_state;
-                    pool.insert(updated)
-                        .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
-                }
-            }
+            overlay_live_evidence(pool, index, evidence_state)?;
         }
         if let Some(highest_occupied) = self.highest_occupied {
             if pool
@@ -2812,6 +2809,24 @@ impl OneTimePoolRestore {
         }
         Ok(())
     }
+}
+
+fn overlay_live_evidence(
+    pool: &mut AddressPool,
+    index: u32,
+    evidence_state: AddressState,
+) -> Result<bool, WalletStorageError> {
+    let Some(live) = pool.addresses().get(&index).cloned() else {
+        return Ok(false);
+    };
+    let merged_state = merge_credit_key_state(live.state, evidence_state);
+    if merged_state != live.state {
+        let mut updated = live;
+        updated.state = merged_state;
+        pool.insert(updated)
+            .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
+    }
+    Ok(true)
 }
 
 fn overlay_pool_entry(
@@ -4826,5 +4841,180 @@ mod tests {
                 (orphan_topup, 14),
             ])
         );
+    }
+
+    #[test]
+    fn should_enforce_in_window_v027_occupied_floor_while_preserving_explicit_available_and_chronology(
+    ) {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+        use key_wallet::wallet::ManagedWalletInfo;
+
+        let (mut conn, wallet, mut info, addrs) = topup_fixture();
+        let pool_type = pool_type_to_i64(
+            info.accounts
+                .asset_lock_address_topup
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0]
+                .pool_type(),
+        );
+
+        // 1. V027-only authenticated Reserved at index 4 with no core_address_pool rows:
+        //    must close unstored 0..=3, preserve Reserved 4, and keep frontier at 4.
+        conn.execute(
+            "INSERT INTO core_credit_key_evidence \
+                (wallet_id, script_pubkey, account_type, account_index, key_class, \
+                 pool_type, address_index, state, reserved_at) \
+             VALUES (?1, ?2, 'asset_lock_address_topup', 0, 0, ?3, 4, 1, 777)",
+            params![
+                wallet.wallet_id.as_slice(),
+                addrs[4].script_pubkey().as_bytes(),
+                pool_type,
+            ],
+        )
+        .unwrap();
+        let restored = restore_pools(
+            &conn,
+            &wallet.wallet_id,
+            &wallet,
+            &mut info,
+            &[],
+            true,
+            &LoadCtx::strict(),
+        )
+        .unwrap();
+        assert!(restored.funding_issuance_floors.is_empty());
+        let pool = &info
+            .accounts
+            .asset_lock_address_topup
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        assert_eq!(pool.highest_generated(), Some(4));
+        for idx in 0..4u32 {
+            assert!(
+                pool.addresses()[&idx].is_used(),
+                "unstored index {idx} below in-window V027 Reserved at 4 must be closed"
+            );
+        }
+        assert_eq!(
+            pool.addresses()[&4].state,
+            AddressState::Reserved { at: 777 }
+        );
+
+        // 2. Explicitly-restored Available row at index 0 (valid release) must be
+        //    preserved while unstored 1..=3 remain closed, and confirmed credit at
+        //    index 4 independently extends the frontier to 9 (chronology-only).
+        let mut explicit_row0 = pool.addresses()[&0].clone();
+        explicit_row0.state = AddressState::Available;
+        {
+            let tx = conn.transaction().unwrap();
+            apply_pools(
+                &tx,
+                &wallet.wallet_id,
+                &[AccountAddressPoolEntry {
+                    account_type: AccountType::AssetLockAddressTopUp,
+                    pool_type: AddressPoolType::Absent,
+                    addresses: vec![explicit_row0],
+                }],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        let mut info2 = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let records = vec![make_asset_lock_record(
+            61,
+            &[&addrs[4]],
+            in_block_ctx(100, 100, Some(0)),
+        )];
+        let restored2 = restore_pools(
+            &conn,
+            &wallet.wallet_id,
+            &wallet,
+            &mut info2,
+            &records,
+            true,
+            &LoadCtx::strict(),
+        )
+        .unwrap();
+        assert!(restored2.funding_issuance_floors.is_empty());
+        let pool2 = &info2
+            .accounts
+            .asset_lock_address_topup
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        assert_eq!(pool2.highest_generated(), Some(9));
+        assert!(
+            pool2.addresses()[&0].is_available(),
+            "explicitly-restored Available row 0 must be preserved"
+        );
+        for idx in 1..4u32 {
+            assert!(
+                pool2.addresses()[&idx].is_used(),
+                "unstored index {idx} below V027 occupied index 4 must remain closed"
+            );
+        }
+        assert!(pool2.addresses()[&4].is_used());
+        for idx in 5..=9u32 {
+            assert!(pool2.addresses()[&idx].is_available());
+        }
+
+        // 3. Unauthenticated (script-mismatched) or Available V027 rows at index 4
+        //    must not close unstored indices 0..=3.
+        conn.execute("DELETE FROM core_address_pool", []).unwrap();
+        conn.execute("DELETE FROM core_credit_key_evidence", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO core_credit_key_evidence \
+                (wallet_id, script_pubkey, account_type, account_index, key_class, \
+                 pool_type, address_index, state) \
+             VALUES (?1, ?2, 'asset_lock_address_topup', 0, 0, ?3, 4, 2)",
+            params![
+                wallet.wallet_id.as_slice(),
+                addrs[9].script_pubkey().as_bytes(),
+                pool_type,
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO core_credit_key_evidence \
+                (wallet_id, script_pubkey, account_type, account_index, key_class, \
+                 pool_type, address_index, state) \
+             VALUES (?1, ?2, 'asset_lock_address_topup', 0, 0, ?3, 4, 0)",
+            params![
+                wallet.wallet_id.as_slice(),
+                addrs[4].script_pubkey().as_bytes(),
+                pool_type,
+            ],
+        )
+        .unwrap();
+        let mut info3 = ManagedWalletInfo::from_wallet(&wallet, 0);
+        restore_pools(
+            &conn,
+            &wallet.wallet_id,
+            &wallet,
+            &mut info3,
+            &[],
+            true,
+            &LoadCtx::strict(),
+        )
+        .unwrap();
+        let pool3 = &info3
+            .accounts
+            .asset_lock_address_topup
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        for idx in 0..=4u32 {
+            assert!(
+                pool3.addresses()[&idx].is_available(),
+                "unauthenticated or Available V027 row must not close index {idx}"
+            );
+        }
     }
 }
