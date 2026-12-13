@@ -304,9 +304,10 @@ pub struct NetworkShieldedCoordinator {
     /// account set.
     hydrated: RwLock<std::collections::BTreeSet<WalletId>>,
 
-    /// Wallets whose last restore corrections the host refused. A re-bind
-    /// with this set restores again instead of taking the fast path, so
-    /// the corrections are rebuilt from the host's own rows.
+    /// Wallets whose last restore produced corrections the host has not
+    /// accepted yet (refused, or the publish never ran). A re-bind with
+    /// this set restores again instead of taking the fast path, so the
+    /// corrections are rebuilt from the host's own rows.
     undelivered_corrections: RwLock<std::collections::BTreeSet<WalletId>>,
 
     /// Counts completed [`clear`](Self::clear) calls, so a bind can tell
@@ -621,7 +622,7 @@ impl ShieldedInstall<'_> {
             .await
     }
 
-    /// Whether the host refused this wallet's last restore corrections.
+    /// Whether this wallet's last restore corrections are still unaccepted.
     pub async fn corrections_undelivered(&self) -> bool {
         self.coordinator
             .undelivered_corrections
@@ -633,10 +634,12 @@ impl ShieldedInstall<'_> {
     /// Queue restore corrections after releasing the install lock. Live
     /// writes save to the store before they reach the host, so holding the
     /// store's read lock from this check through delivery drops any
-    /// correction a live write overtook. A host that refuses the round is
-    /// recorded, so the next bind rebuilds the corrections from the host's
-    /// own rows.
+    /// correction a live write overtook. The restore that produced them
+    /// already marked the wallet; only an accepted round clears the mark.
     pub async fn publish_corrections(self, mut corrections: ShieldedChangeSet) {
+        if corrections.is_empty() {
+            return;
+        }
         let coordinator = self.coordinator;
         let wallet_id = self.wallet_id;
         let epoch = coordinator.store_epoch.watch();
@@ -1857,6 +1860,7 @@ impl NetworkShieldedCoordinator {
         }
 
         let mut store = self.store.write().await;
+        let mut reconciled = false;
         for (id, sub) in &snapshot.per_subwallet {
             // Only restore subwallets that are registered on this
             // coordinator — `registered` holds `wallet_id`'s alone, so
@@ -1880,6 +1884,7 @@ impl NetworkShieldedCoordinator {
                     continue;
                 }
             }
+            reconciled = true;
             // This restore writes state an in-flight pass over the wallet
             // may have snapshotted (or be about to overwrite).
             self.store_epoch.bump_wallet(&mut store, wallet_id);
@@ -1953,6 +1958,18 @@ impl NetworkShieldedCoordinator {
                 sub.has_sync_state,
                 !sub.notes.is_empty(),
             );
+        }
+        drop(store);
+        // Mark before the caller can suspend on publishing, so a dropped
+        // bind still restores again. A restore that reconciled this
+        // wallet's rows and found nothing to correct settles the mark.
+        if reconciled {
+            let mut undelivered = self.undelivered_corrections.write().await;
+            if corrections.is_empty() {
+                undelivered.remove(&wallet_id);
+            } else {
+                undelivered.insert(wallet_id);
+            }
         }
         Ok(corrections)
     }
@@ -6457,6 +6474,10 @@ mod tests {
             assert_eq!(corrections.activity_entries[&id].len(), 2);
             install.mark_hydrated(true).await;
             install.publish_corrections(corrections).await;
+            coordinator
+                .restore_for_wallet(id.wallet_id, &ShieldedSyncStartState::default())
+                .await
+                .unwrap();
             let install = coordinator.begin_install(id.wallet_id).await;
             assert!(install.is_hydrated().await);
             assert_eq!(install.corrections_undelivered().await, bind == 0);
@@ -6468,6 +6489,27 @@ mod tests {
             BTreeSet::from([aggregate.id])
         );
         assert_eq!(delivered[0].activity_entries[&id].len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn should_restore_again_after_a_bind_dropped_before_publishing_its_corrections() {
+        let dir = temp_dir("dropped_corrections");
+        let (id, mut snapshot, aggregate) = legacy_aggregate_snapshot();
+        let coordinator = coordinator_with_one_wallet(&dir).await;
+        let install = coordinator.begin_install(id.wallet_id).await;
+        let corrections = install.restore(&snapshot).await.unwrap();
+        install.mark_hydrated(true).await;
+        drop(install);
+        let install = coordinator.begin_install(id.wallet_id).await;
+        assert!(install.corrections_undelivered().await);
+
+        let activity = &mut snapshot.per_subwallet.get_mut(&id).unwrap().activity;
+        activity.retain(|row| row.id != aggregate.id);
+        activity.extend(corrections.activity_entries[&id].iter().cloned());
+        assert!(install.restore(&snapshot).await.unwrap().is_empty());
+        assert!(!install.corrections_undelivered().await);
+        drop(install);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

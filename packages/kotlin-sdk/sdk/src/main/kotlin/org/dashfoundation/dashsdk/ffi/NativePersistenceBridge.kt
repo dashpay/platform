@@ -1029,7 +1029,11 @@ abstract class NativePersistenceBridge {
         lastSyncedIndex: Long,
     ): Int = 0
 
-    /** Retire a superseded scan row in the same round as its replacements. */
+    /**
+     * Delete the activity row the wallet retires, in the same round as its
+     * replacements. Swift: `removeShieldedActivityCallback` in
+     * `packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletPersistenceHandler.swift`.
+     */
     open fun onRemoveShieldedActivity(walletId: ByteArray, accountIndex: Int, entryId: ByteArray): Int = 0
 
     /** One `ShieldedActivityFFI`. Descriptor `([B[BI[BBBBJJZJZJ[BZ[B[B[B[B)I`. */

@@ -235,17 +235,23 @@ impl Merge for ShieldedChangeSet {
                 *entry = idx;
             }
         }
+        // A later retirement drops the earlier upserts of the same rows:
+        // hosts apply removals before upserts, which would otherwise put a
+        // retired row back.
+        for (id, removed) in other.removed_activity_ids {
+            if let Some(entries) = self.activity_entries.get_mut(&id) {
+                entries.retain(|entry| !removed.contains(&entry.id));
+            }
+            self.removed_activity_ids
+                .entry(id)
+                .or_default()
+                .extend(removed);
+        }
         // Activity entries append; the persister upserts by `entry.id`,
         // so a later flip/refinement of the same id (appended after the
         // original) wins at persist time without needing to dedupe here.
         for (id, entries) in other.activity_entries {
             self.activity_entries.entry(id).or_default().extend(entries);
-        }
-        for (id, removed) in other.removed_activity_ids {
-            self.removed_activity_ids
-                .entry(id)
-                .or_default()
-                .extend(removed);
         }
         // Viewing keys: last write wins (the FVK for a subwallet is
         // stable on a given network, so any re-emit is identical).
@@ -295,6 +301,31 @@ mod activity_changeset_tests {
         let cs = ShieldedChangeSet::default();
         assert!(cs.is_empty());
         assert!(crate::changeset::merge::Merge::is_empty(&cs));
+    }
+
+    #[test]
+    fn should_drop_an_earlier_upsert_of_a_row_a_later_round_retires() {
+        let mut earlier = ShieldedChangeSet::default();
+        earlier.record_activity_entry(sub(0), entry(7, ShieldedActivityStatus::Confirmed));
+        earlier.record_activity_entry(sub(1), entry(7, ShieldedActivityStatus::Confirmed));
+        let mut later = ShieldedChangeSet::default();
+        later
+            .removed_activity_ids
+            .insert(sub(0), BTreeSet::from([[7; 32]]));
+        later.record_activity_entry(sub(0), entry(8, ShieldedActivityStatus::Confirmed));
+        earlier.merge(later);
+        let ids = |id| {
+            earlier.activity_entries[&id]
+                .iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(sub(0)), [[8; 32]]);
+        assert_eq!(ids(sub(1)), [[7; 32]]);
+        assert_eq!(
+            earlier.removed_activity_ids[&sub(0)],
+            BTreeSet::from([[7; 32]])
+        );
     }
 
     #[test]

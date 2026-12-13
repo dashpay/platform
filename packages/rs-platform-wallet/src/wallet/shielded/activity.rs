@@ -607,6 +607,12 @@ fn split_legacy_rows(
         .iter()
         .flat_map(|(key, cluster)| cluster.commitments().map(|cmx| (cmx, *key)))
         .collect();
+    let mut owners: BTreeMap<[u8; 32], BTreeSet<[u8; 32]>> = BTreeMap::new();
+    for row in rows.values() {
+        for cmx in &row.note_cmxs {
+            owners.entry(*cmx).or_default().insert(row.id);
+        }
+    }
     let mut rebuild = BTreeSet::new();
     rows.retain(|_, row| {
         if !candidate(row) {
@@ -637,8 +643,18 @@ fn split_legacy_rows(
         let mut recorded = row.spent_nullifiers.clone();
         linked.sort_unstable();
         recorded.sort_unstable();
+        // Another row owning only part of a cluster would suppress the
+        // whole replacement and lose the rest of it.
+        let partly_owned = keys.iter().any(|key| {
+            let owned: Vec<bool> = clusters[key]
+                .commitments()
+                .map(|cmx| owners[&cmx].iter().any(|owner| *owner != row.id))
+                .collect();
+            owned.contains(&true) && owned.contains(&false)
+        });
         if commitments != expected
             || linked != recorded
+            || partly_owned
             || compute_activity_id(&commitments) != row.id
         {
             return true;
@@ -1377,6 +1393,56 @@ mod tests {
             .expect("change row");
         assert_eq!(spend.kind, ShieldedActivityKind::ShieldedSpend);
         assert_eq!(spend.spent_nullifiers, [parent.nullifier]);
+    }
+
+    #[test]
+    fn should_keep_an_aggregate_while_another_row_owns_part_of_a_send() {
+        let receipt = own_note(1, 11, 100, 7000, false);
+        let first = outgoing(2, addr(1), 100, 500, vec![]);
+        let second = outgoing(3, addr(2), 100, 600, vec![]);
+        let cmxs = vec![receipt.cmx, first.cmx, second.cmx];
+        let aggregate = ShieldedActivityEntry {
+            id: compute_activity_id(&cmxs),
+            kind: ShieldedActivityKind::Sent,
+            direction: ShieldedDirection::Out,
+            amount: 1100,
+            fee: None,
+            counterparty: Some(addr(1)),
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: 0,
+            min_note_position: Some(0),
+            note_cmxs: cmxs,
+            spent_nullifiers: vec![],
+        };
+        let live = |sends: &[&ShieldedOutgoingNote]| {
+            let cmxs: Vec<_> = sends.iter().map(|send| send.cmx).collect();
+            ShieldedActivityEntry {
+                id: compute_activity_id(&cmxs),
+                note_cmxs: cmxs,
+                created_at_ms: 123,
+                block_height: Some(99),
+                ..aggregate.clone()
+            }
+        };
+        for (owned, splits) in [(live(&[&first]), false), (live(&[&first, &second]), true)] {
+            let mut state = SubwalletState::default();
+            state.save_note(&receipt);
+            state.record_outgoing_note(&first);
+            state.record_outgoing_note(&second);
+            let snapshot = [aggregate.clone(), owned.clone()];
+            let changes = restore_activity(&mut state, &snapshot, |_| false);
+            assert_eq!(changes.removed.contains(&aggregate.id), splits);
+            assert_eq!(state.activity.contains_key(&aggregate.id), !splits);
+            assert_eq!(state.activity[&owned.id], owned);
+            if splits {
+                assert_eq!(changes.upserts.len(), 1);
+                assert_eq!(changes.upserts[0].note_cmxs, [receipt.cmx]);
+            } else {
+                assert!(changes.upserts.is_empty());
+            }
+        }
     }
 
     #[test]
