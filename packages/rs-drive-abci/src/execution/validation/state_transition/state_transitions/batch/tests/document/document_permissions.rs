@@ -514,38 +514,6 @@ mod document_permissions_tests {
             .await
         }
 
-        /// Signs `build`'s transition as `who`, naming it the signer, and processes it.
-        async fn act<'s, F, Fut>(
-            &'s mut self,
-            who: Who,
-            build: F,
-        ) -> StateTransitionsProcessingResult
-        where
-            F: FnOnce(
-                &'s DataContract,
-                &'s IdentityPublicKey,
-                u64,
-                &'s SimpleSigner,
-                StateTransitionCreationOptions,
-            ) -> Fut,
-            Fut: std::future::Future<Output = StateTransition>,
-        {
-            let member = match who {
-                Who::ContractOwner => &mut self.contract_owner,
-                Who::Author => &mut self.author,
-                Who::Editor => &mut self.editor,
-                Who::Stranger => &mut self.stranger,
-            };
-            let nonce = member.next_nonce();
-            let options = StateTransitionCreationOptions {
-                signer_identity_id: Some(member.id),
-                ..Default::default()
-            };
-            let transition =
-                build(&self.contract, &member.key, nonce, &member.signer, options).await;
-            process(&self.platform, &self.platform_state, &transition)
-        }
-
         /// Signs `build`'s transition as `who`, naming it the signer, at its next nonce.
         async fn sign<'s, F, Fut>(&'s mut self, who: Who, build: F) -> StateTransition
         where
@@ -628,9 +596,19 @@ mod document_permissions_tests {
             type_name: &str,
             document: &Document,
         ) -> StateTransitionsProcessingResult {
+            let transition = self.delete_transition(who, type_name, document).await;
+            process(&self.platform, &self.platform_state, &transition)
+        }
+
+        async fn delete_transition(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+        ) -> StateTransition {
             let document = document.clone();
             let type_name = type_name.to_string();
-            self.act(
+            self.sign(
                 who,
                 move |contract, key, nonce, signer, options| async move {
                     BatchTransition::new_document_deletion_transition_from_document(
@@ -728,6 +706,19 @@ mod document_permissions_tests {
             document: &Document,
             recipient: Who,
         ) -> StateTransitionsProcessingResult {
+            let transition = self
+                .transfer_transition(who, type_name, document, recipient)
+                .await;
+            process(&self.platform, &self.platform_state, &transition)
+        }
+
+        async fn transfer_transition(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            recipient: Who,
+        ) -> StateTransition {
             let recipient_id = self.member(recipient).id;
             let type_name = type_name.to_string();
             let mut transferred = document.clone();
@@ -735,7 +726,7 @@ mod document_permissions_tests {
             transferred
                 .increment_revision()
                 .expect("revision increments");
-            self.act(
+            self.sign(
                 who,
                 move |contract, key, nonce, signer, options| async move {
                     BatchTransition::new_document_transfer_transition_from_document(
@@ -767,11 +758,24 @@ mod document_permissions_tests {
             document: &Document,
             price: Credits,
         ) -> StateTransitionsProcessingResult {
+            let transition = self
+                .purchase_transition(who, type_name, document, price)
+                .await;
+            process(&self.platform, &self.platform_state, &transition)
+        }
+
+        async fn purchase_transition(
+            &mut self,
+            who: Who,
+            type_name: &str,
+            document: &Document,
+            price: Credits,
+        ) -> StateTransition {
             let buyer_id = self.member(who).id;
             let mut bought = document.clone();
             bought.increment_revision().expect("revision increments");
             let type_name = type_name.to_string();
-            self.act(
+            self.sign(
                 who,
                 move |contract, key, nonce, signer, options| async move {
                     BatchTransition::new_document_purchase_transition_from_document(
@@ -3310,6 +3314,254 @@ mod document_permissions_tests {
         assert_eq!(
             billed, admin_billed,
             "board's leaves were read for staff in the same decision: nothing is read again"
+        );
+    }
+
+    /// The wiki with an `heirloom` only its owner hands on.
+    fn wiki_with_heirlooms() -> serde_json::Value {
+        let mut contract = wiki_contract();
+        contract["documentSchemas"]["heirloom"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "transferable": 1,
+            "properties": {
+                "name": { "type": "string", "maxLength": 63, "position": 0 }
+            },
+            "required": ["name"],
+            "additionalProperties": false,
+            "permissions": {
+                "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "ownerGives": { "roles": "$owner", "actions": ["transfer"] }
+            }
+        });
+        contract
+    }
+
+    /// Check tx refuses, before permission lookups, a transfer, a price update or a purchase no
+    /// rule could permit: only the owner hands on an heirloom (`ownerGives`) and reprices an item
+    /// (`ownerPrices`), and no rule grants a purchase of an item.
+    #[tokio::test]
+    async fn should_keep_out_of_the_mempool_an_asset_action_no_rule_could_permit() {
+        let mut setup = Setup::with_contract(wiki_with_heirlooms()).await;
+        let (heirloom, result) = setup
+            .create(Who::Author, "heirloom", &[("name", "Ring".into())])
+            .await;
+        assert_successful(&result, "anyone mints an heirloom");
+        let giving = setup
+            .transfer_transition(Who::Stranger, "heirloom", &heirloom, Who::Editor)
+            .await;
+        let (errors, fees) = setup.check_tx(&giving);
+        assert_eq!(
+            errors,
+            vec![40156],
+            "only the owner hands it on: refused before permission lookups"
+        );
+        assert_eq!(fees, None, "a refusal in check tx is not paid");
+
+        let (item, result) = setup
+            .create(
+                Who::Author,
+                "item",
+                &[("name", "Lamp".into()), ("notes", "a".into())],
+            )
+            .await;
+        assert_successful(&result, "anyone lists an item");
+        let result = setup.update_price(Who::Author, &item, 500).await;
+        assert_successful(&result, "ownerPrices lets the author list the item");
+        let listed = setup.stored("item", item.id()).expect("the item");
+
+        let repricing = setup
+            .update_price_transition(Who::Stranger, "item", &listed, 1)
+            .await;
+        let (errors, fees) = setup.check_tx(&repricing);
+        assert_eq!(
+            errors,
+            vec![40156],
+            "only the owner reprices: refused before permission lookups"
+        );
+        assert_eq!(fees, None, "a refusal in check tx is not paid");
+
+        let buying = setup
+            .purchase_transition(Who::Editor, "item", &listed, 500)
+            .await;
+        let (errors, fees) = setup.check_tx(&buying);
+        assert_eq!(
+            errors,
+            vec![40156],
+            "no rule grants a purchase: refused before permission lookups"
+        );
+        assert_eq!(fees, None, "a refusal in check tx is not paid");
+    }
+
+    /// The wiki with a `vault` whose rules for each asset action read a different number of
+    /// role leaves and totals, a `ledger` whose erase rule reads more, and a `plainLedger`
+    /// without permissions, the ledger's twin.
+    fn wiki_with_vaults() -> serde_json::Value {
+        let mut contract = wiki_contract();
+        // A condition reading one total of each of `types`
+        let while_few = |types: &[&str]| {
+            let mut conditions: Vec<serde_json::Value> = types
+                .iter()
+                .map(|counted| json!({ "lessThan": [{ "countOf": [counted] }, 100] }))
+                .collect();
+            if conditions.len() == 1 {
+                conditions.remove(0)
+            } else {
+                json!({ "allOf": conditions })
+            }
+        };
+        let schemas = &mut contract["documentSchemas"];
+        schemas["vault"] = json!({
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "documentsCountable": true,
+            "transferable": 1,
+            "tradeMode": 1,
+            "properties": {
+                "name": { "type": "string", "maxLength": 63, "position": 0 }
+            },
+            "required": ["name"],
+            "additionalProperties": false,
+            "permissions": {
+                "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                "ownerPrices": { "roles": "$owner", "actions": ["update_price"] },
+                "editorsMove": { "roles": "@editors", "actions": ["transfer"] },
+                "editorsBuyWhileFew": {
+                    "roles": "@editors",
+                    "actions": ["purchase"],
+                    "when": while_few(&["vault"])
+                },
+                "editorsClearWhileFew": {
+                    "roles": "@editors",
+                    "actions": ["delete"],
+                    "when": while_few(&["vault", "memo"])
+                }
+            }
+        });
+        let ledger = |permissions: serde_json::Value| {
+            let mut ledger = json!({
+                "type": "object",
+                "documentsKeepHistory": true,
+                "documentsMutable": true,
+                "canBeDeleted": true,
+                "canBeErased": true,
+                "properties": {
+                    "entry": { "type": "string", "maxLength": 63, "position": 0 }
+                },
+                "required": ["entry"],
+                "additionalProperties": false
+            });
+            if !permissions.is_null() {
+                ledger["permissions"] = permissions;
+            }
+            ledger
+        };
+        schemas["ledger"] = ledger(json!({
+            "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+            "authorDeletes": { "roles": "$owner", "actions": ["delete"] },
+            "editorsEraseWhileFew": {
+                "roles": "@editors",
+                "actions": ["erase"],
+                "when": while_few(&["vault", "memo", "ticket"])
+            }
+        }));
+        schemas["plainLedger"] = ledger(serde_json::Value::Null);
+        contract
+    }
+
+    /// Check tx reserves for each action the reads of the rules granting that action: on a
+    /// `vault` an editor's transfer one role leaf, its purchase a leaf and a total, its delete a
+    /// leaf and two totals; on a `ledger` an editor's erase a leaf and three totals beyond what
+    /// an erase of a `plainLedger` reserves. A transition read as another action would
+    /// reserve another number.
+    #[tokio::test]
+    async fn should_reserve_for_each_asset_action_the_reads_of_its_own_rules() {
+        let mut setup = Setup::with_contract(wiki_with_vaults()).await;
+        let allowance = PlatformVersion::latest()
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+        let (vault, result) = setup
+            .create(Who::Author, "vault", &[("name", "Gold".into())])
+            .await;
+        assert_successful(&result, "anyone mints a vault");
+        let reserved = |setup: &Setup, transition: &StateTransition, action: &str| {
+            let (errors, fees) = setup.check_tx(transition);
+            assert_eq!(errors, Vec::<u32>::new(), "check tx admits the {action}");
+            fees.unwrap_or_else(|| panic!("expected an estimated fee for the {action}"))
+                .1
+        };
+
+        let moving = setup
+            .transfer_transition(Who::Editor, "vault", &vault, Who::Stranger)
+            .await;
+        assert_eq!(
+            reserved(&setup, &moving, "transfer"),
+            allowance,
+            "the transfer reserves the leaf of @editors"
+        );
+
+        let deleting = setup.delete_transition(Who::Editor, "vault", &vault).await;
+        assert_eq!(
+            reserved(&setup, &deleting, "delete"),
+            3 * allowance,
+            "the delete reserves the leaf of @editors and two totals"
+        );
+
+        let result = setup
+            .update_price_of(Who::Author, "vault", &vault, 500)
+            .await;
+        assert_successful(&result, "ownerPrices lets the author list the vault");
+        let listed = setup.stored("vault", vault.id()).expect("the vault");
+        let buying = setup
+            .purchase_transition(Who::Editor, "vault", &listed, 500)
+            .await;
+        assert_eq!(
+            reserved(&setup, &buying, "purchase"),
+            2 * allowance,
+            "the purchase reserves the leaf of @editors and a total"
+        );
+
+        let mut erasures = Vec::new();
+        // The editor erases the ledger's entry, which a rule grants it; the author, its owner,
+        // the plain ledger's
+        for (type_name, eraser) in [("ledger", Who::Editor), ("plainLedger", Who::Author)] {
+            let (entry, result) = setup
+                .create(Who::Author, type_name, &[("entry", "opened".into())])
+                .await;
+            assert_successful(&result, "the author writes a ledger entry");
+            let result = setup.delete(Who::Author, type_name, &entry).await;
+            assert_successful(&result, "the author deletes its entry");
+            let type_name = type_name.to_string();
+            let erasing = setup
+                .sign(
+                    eraser,
+                    move |contract, key, nonce, signer, options| async move {
+                        BatchTransition::new_document_erase_transition_from_document(
+                            entry,
+                            contract
+                                .document_type_for_name(&type_name)
+                                .expect("the type"),
+                            key,
+                            nonce,
+                            0,
+                            signer,
+                            PlatformVersion::latest(),
+                            Some(options),
+                        )
+                        .await
+                        .expect("expected the erase transition")
+                    },
+                )
+                .await;
+            erasures.push(erasing);
+        }
+        assert_eq!(
+            reserved(&setup, &erasures[0], "erase") - reserved(&setup, &erasures[1], "erase"),
+            4 * allowance,
+            "the erase reserves the leaf of @editors and three totals"
         );
     }
 }
