@@ -4,19 +4,30 @@ import { createHash } from 'node:crypto';
 
 const repository = 'https://apt.services.dash.org/dashmate';
 const shippedPreference = '12300f0468417d316409e8a4add7426054eacd4eb560b92a595923692b842b15';
-const paragraphs = (text) => text.replace(/^#.*\n?/gm, '').trim().split(/\n(?:[ \t]*\n)+/);
+const paragraphs = (text) => text.replace(/\r/g, '').replace(/^#.*\n?/gm, '').trim().split(/\n(?:[ \t]*\n)+/);
+
+function pinsOtherArchive(fields) {
+  const pins = [...fields.matchAll(/^Pin:[ \t]*(.+)$/gim)];
+  if (pins.length !== 1) { return false; }
+  const pin = pins[0][1].trim();
+  if (/^release[ \t]+o=UbuntuESM(?:Apps|Infra)?$/i.test(pin)) { return true; }
+  const origin = /^origin[ \t]+("?)([a-z0-9.-]+)\1$/i.exec(pin);
+  if (!origin) { return false; }
+  const host = origin[2].toLowerCase().replace(/\.$/, '');
+  return host.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))
+    && host !== new URL(repository).hostname;
+}
 
 function targetsDashmate(text) {
   return paragraphs(text).filter(Boolean).some((paragraph) => {
     const fields = paragraph.replace(/\n[ \t]+/g, ' ');
     const patterns = /^Package:[ \t]*(.+)$/im.exec(fields)?.[1].trim().split(/\s+/);
     if (!patterns) { throw new Error('Cannot establish apt pin policy for fallback.'); }
-    // Ubuntu Pro uses general release pins for its ESM archives. Those pins cannot
-    // select a Dash repository version. A package-specific pin still needs review.
+    // General preferences confined to another archive cannot select a Dash package.
     if (patterns.every((pattern) => ['*', '*:any'].includes(pattern))
-      && /^Pin:[ \t]+release[ \t]+o=UbuntuESM(?:Apps|Infra)?[ \t]*$/im.test(fields)) { return false; }
+      && pinsOtherArchive(fields)) { return false; }
     return patterns.some((pattern) => {
-      const name = pattern.replace(/^src:/, '').replace(/:[\w-]+$/, '');
+      const name = pattern.replace(/^src:/i, '').replace(/:[^:]*$/, '').toLowerCase();
       // apt accepts POSIX regexes as well as shell patterns. Defer on regexes whose
       // interpretation depends on libc rather than treating them as literal names.
       return name.startsWith('/') || path.matchesGlob('dashmate', name);
@@ -29,7 +40,7 @@ async function checkPreferences(run, files) {
   const paths = /^P='(\/[^'\n]+)'\nD='(\/[^'\n]+)'$/.exec(config.trim());
   if (!paths) { throw new Error('Cannot establish apt pin policy for fallback.'); }
   const [, main, parts] = paths;
-  const names = files.readdirSync(parts).filter((name) => /^[\w-]+(?:[\w.-]*\.pref)?$/.test(name));
+  const names = files.readdirSync(parts).filter((name) => /^[\w:-]+(?:[\w.:-]*\.pref)?$/.test(name));
   const pathsToCheck = names.map((name) => path.join(parts, name));
   if (files.existsSync(main)) { pathsToCheck.push(main); }
   for (const file of pathsToCheck) {

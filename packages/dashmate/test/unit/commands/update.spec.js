@@ -1331,6 +1331,21 @@ describe('Update command', () => {
       expect(repository.acquire).to.have.been.called();
     });
 
+    it('should hand off an approved concurrently installed version after an unchanged unknown result', async () => {
+      selectDeb();
+      updater.manualPackageUpgrade.resolves({
+        outcome: 'unknown',
+        packageState: 'unchanged',
+        installedVersion: next,
+        message: 'Dash apt source unavailable',
+      });
+      await run({ upgrade: true });
+      expect(stderr).to.contain('Dash apt source unavailable');
+      expect(spawn).to.have.been.calledOnce();
+      expect(spawn.firstCall.args[2].env.DASHMATE_EXPECTED_VERSION).to.equal(next);
+      expect(updateNode).not.to.have.been.called();
+    });
+
     it('should stop before apply if the verified installer fails', async () => {
       selectDeb();
       updater.manualPackageUpgrade.rejects(new Error('Dash apt source unavailable'));

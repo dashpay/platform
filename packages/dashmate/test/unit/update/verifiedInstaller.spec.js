@@ -67,6 +67,33 @@ describe('verified installer', () => {
     await assert.rejects(assertFallbackAllowed(run, files), /Custom apt pin/);
   });
 
+  const pinConfig = async () => "P='/etc/apt/preferences'\nD='/etc/apt/preferences.d/'\n";
+  const pinFiles = (paragraph, filename = 'custom.pref') => ({
+    existsSync: () => false,
+    readdirSync: () => [filename],
+    readFileSync: () => Buffer.from(paragraph),
+  });
+  for (const [name, content, filename] of [
+    ['a later CRLF stanza', 'Package: firefox\r\nPin: version *\r\n\r\nPackage: dashmate\r\nPin: version *\r\n'],
+    ['a wildcard architecture', 'Package: dashmate:*\nPin: version *'],
+    ['an uppercase package pattern', 'Package: DASH*\nPin: version *'],
+    ['a colon in the preference filename', 'Package: dashmate\nPin: version *', 'local:dash.pref'],
+  ]) {
+    it(`should respect a Dashmate pin with ${name}`, async () => {
+      await assert.rejects(assertFallbackAllowed(pinConfig, pinFiles(content, filename)), /Custom apt pin/);
+    });
+  }
+
+  it('should allow general pins for literal vendor origins and respect pins that could select Dashmate', async () => {
+    const pin = (pattern, origin) => pinFiles(`Package: ${pattern}\nPin: origin ${origin}\nPin-Priority: 700`);
+    await assertFallbackAllowed(pinConfig, pin('*', 'packages.microsoft.com'));
+    await assertFallbackAllowed(pinConfig, pin('*:any', '"packages.microsoft.com"'));
+    for (const origin of ['apt.services.dash.org', '"APT.SERVICES.DASH.ORG."', '*.org', '']) {
+      await assert.rejects(assertFallbackAllowed(pinConfig, pin('*', origin)), /Custom apt pin/);
+    }
+    await assert.rejects(assertFallbackAllowed(pinConfig, pin('dashmate', 'packages.microsoft.com')), /Custom apt pin/);
+  });
+
   it('should authenticate interactive sudo before retrying the fixed root command', async () => {
     const calls = [];
     const answer = await manualPackageUpgrade(5, '5.3.0-rc.2', {
@@ -245,7 +272,7 @@ describe('verified package transaction', () => {
     };
     assert.equal(previewPackage(candidate, 'patch', file).outcome, 'soaking');
     assert.ok(!fs.existsSync(file));
-    const seen = { version, packageVersion, firstSeenAt: Date.now() - 7 * 3600000 };
+    const seen = { version, packageVersion, firstSeenAt: Date.now() - 7 * 3600000, lastSeenAt: Date.now() };
     const content = JSON.stringify({ seen: { [digest]: seen } });
     fs.writeFileSync(file, content);
     assert.equal(previewPackage(candidate, 'patch', file).outcome, 'update-available');
@@ -253,6 +280,63 @@ describe('verified package transaction', () => {
     assert.equal(preview.outcome, 'soaking');
     assert.equal(preview.newerOutsidePolicy, '8.0.0');
     assert.equal(fs.readFileSync(file, 'utf8'), content);
+  });
+
+  it('should expire week-old observations for both apt and fallback dry-runs', () => {
+    const file = path.join(directory, 'releases.json');
+    const weekAgo = Date.now() - 7 * 24 * 3600000;
+    const expired = { version, packageVersion, firstSeenAt: weekAgo, lastSeenAt: weekAgo };
+    const content = JSON.stringify({ seen: { [digest]: expired } });
+    fs.writeFileSync(file, content);
+    assert.equal(previewPackage({ state: 'update-available', installableVersion: version, packageVersion }, 'patch', file).outcome, 'soaking');
+    assert.equal(previewPackage({ state: 'up-to-date' }, 'patch', file).outcome, 'up-to-date');
+    assert.equal(fs.readFileSync(file, 'utf8'), content);
+  });
+
+  it('should preview a locally verified fallback once apt is stale without changing its observation', () => {
+    const file = path.join(directory, 'releases.json');
+    const candidate = { state: 'up-to-date', details: { newerOutsidePolicy: '9.0.0' } };
+    const now = Date.now();
+    const observation = { version, packageVersion, firstSeenAt: now - 7 * 3600000, lastSeenAt: now };
+    fs.writeFileSync(file, JSON.stringify({ seen: { [digest]: observation } }));
+    assert.equal(previewPackage(candidate, 'patch', file).outcome, 'up-to-date');
+    observation.firstSeenAt = now - 49 * 3600000;
+    const content = JSON.stringify({ seen: { [digest]: observation } });
+    fs.writeFileSync(file, content);
+    const preview = previewPackage(candidate, 'patch', file);
+    assert.equal(preview.outcome, 'update-available');
+    assert.ok(preview.message.includes(version));
+    assert.equal(preview.newerOutsidePolicy, '9.0.0');
+    assert.equal(previewPackage(candidate, 'minor', file).outcome, 'soaking');
+    assert.equal(fs.readFileSync(file, 'utf8'), content);
+  });
+
+  it('should audit dpkg before dependency preparation and report dependency recovery if satisfy fails', async () => {
+    const order = [];
+    const { transaction, run } = services;
+    services.transaction = (bin, args, options) => {
+      order.push(args[0]);
+      return transaction(bin, args, options);
+    };
+    services.run = (bin, args) => {
+      if (args[0] === '--simulate') { throw new Error('missing dependency'); }
+      if (args[0] === '--field' && args.length === 3) { return args[2] === 'Depends' ? 'gpgv' : ''; }
+      if (args.includes('satisfy')) {
+        order.push('satisfy');
+        const failure = new Error(`Command failed: ${bin} ${args.join(' ')}`);
+        throw Object.assign(failure, { stderr: '\x1b[31mUnmet dependencies\x1b[0m' });
+      }
+      return run(bin, args);
+    };
+    await assert.rejects(install(), (error) => {
+      assert.deepEqual(order, ['--audit', 'satisfy']);
+      assert.match(error.message, /Unmet dependencies/);
+      assert.match(error.message, /sudo apt-get --simulate --fix-broken install/);
+      assert.ok(!error.message.includes('\x1b'));
+      assert.equal(packageFailure(error).packageState, 'unchanged');
+      return true;
+    });
+    assert.ok(!calls.includes('apt install'));
   });
 
   it('should require a clean dpkg audit including stderr even when it exits zero', async () => {
@@ -397,6 +481,19 @@ describe('verified package transaction', () => {
   it('should stop on altered apt bytes before executing any package', async () => {
     debHash = 'a'.repeat(64);
     await assert.rejects(install(), /SHA-256 differs/);
+    assert.ok(!calls.includes('apt install'));
+  });
+
+  it('should report a bad digest on a verified fallback when the refreshed apt index is stale', async () => {
+    services.resolve = async () => ({ state: 'up-to-date' });
+    const timer = { mode: 'unattended', policy: 'patch' };
+    assert.equal((await install(timer)).outcome, 'up-to-date');
+    const file = path.join(directory, 'releases.json');
+    const history = JSON.parse(fs.readFileSync(file));
+    Object.values(history.seen)[0].firstSeenAt -= 49 * 3600000;
+    fs.writeFileSync(file, JSON.stringify(history));
+    debHash = 'b'.repeat(64);
+    await assert.rejects(install(timer), /SHA-256 differs/);
     assert.ok(!calls.includes('apt install'));
   });
 

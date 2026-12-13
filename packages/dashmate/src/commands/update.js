@@ -520,8 +520,17 @@ export default class UpdateCommand extends ConfigBaseCommand {
         this.appliedNode = { state: 'failed', message };
         return false;
       }
-      if (result.outcome === 'up-to-date') {
-        this.packageOutcome = result.outcome;
+      this.packageOutcome = result.outcome;
+      const failed = ['unknown', 'failed', 'outside-policy', 'deferred'].includes(result.outcome);
+      if (failed) {
+        this.packageFailure = result;
+        process.stderr.write(`${result.message}\n`);
+        if (!explicit || result.packageState !== 'unchanged' || !result.installedVersion) {
+          this.appliedNode = { state: 'failed', message: result.message };
+          return false;
+        }
+      }
+      if (result.outcome === 'up-to-date' || failed) {
         if (result.installedVersion && result.installedVersion !== DASHMATE_VERSION) {
           const approved = flags.prerelease ? result.installedVersion === flags.prerelease
             : semver.valid(result.installedVersion) && semver.major(result.installedVersion) === approvedMajor
@@ -531,14 +540,6 @@ export default class UpdateCommand extends ConfigBaseCommand {
           return false;
         }
         return explicit;
-      }
-      if (['unknown', 'failed', 'outside-policy', 'deferred'].includes(result.outcome)) {
-        this.packageOutcome = result.outcome;
-        this.packageFailure = result;
-        process.stderr.write(`${result.message}\n`);
-        if (explicit && result.packageState === 'unchanged' && result.installedVersion === DASHMATE_VERSION) { return true; }
-        this.appliedNode = { state: 'failed', message: result.message };
-        return false;
       }
       if (result.outcome !== 'upgraded' || !semver.valid(result.version)) { throw new Error('Unexpected package installer result.'); }
       await this.handOff(result.version, flags);
