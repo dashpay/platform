@@ -142,7 +142,7 @@ A role is declared once, in the contract's config, and every document type of th
 | **Default** | Absent: no roles |
 | **Since** | protocol version 16 |
 | **On update** | Fixed: adding, removing or changing a role is refused (`DataContractConfigUpdateError`, 40002). An update's config is the whole new config, and one without `roles` declares none, which removes them, so an update resends every role unchanged in a config of version 3. A role's keywords may come in any order and an integer in any width, but the entries of its `findBy` and its `where` keep the order they were registered in: resent in another order they are a changed role. |
-| **Errors** | At registration `InvalidContractStructure` (10231), and for a role reading another contract the reference errors of [`findBy`](refers-to-lookup.md) and [`inList`](refers-to-list-element.md) (40121, 40126, 40137, 40138) |
+| **Errors** | At registration `InvalidContractStructure` (10231), and for a role reading another contract the reference errors of [`findBy`](refers-to-lookup.md) and [`inList`](refers-to-list-element.md) (40121, 40126, 40137, 40138, 40146, 40150) |
 
 A role holds the actor when its lookup finds a document for them:
 
@@ -178,7 +178,7 @@ A role is only as strong as the type its members' documents live in. A leaf is *
 
 - its membership type is in this contract and never changes hands;
 - every rule that may create a membership document, or change a property the leaf reads, names only `$contractOwner` or closed roles (on a type without permissions: `creationRestrictionMode: 1`). `$owner` and `$creator` in those rules count as trusted only when every create rule of the membership type names only `$contractOwner`: only then is every membership document's owner the contract owner;
-- a property the leaf reads that a `generatedFrom` function fills changes with the function's parameters, which then count as read too, and none of them is a field the membership type's moderators change.
+- a property the leaf reads that a `generatedFrom` function fills, unless that property is frozen once written, changes with the function's parameters, which then count as read too, and none of them is a field the membership type's moderators change.
 
 A by-id leaf (`findBy: { "$id": ... }`) is never closed for the whole contract: at most it is closed [within a scope](#roles-closed-within-a-scope). A role is closed when every leaf is. Every other role is **open**, a profile anyone creates for themselves included. A closed role may be closed through other closed roles, the contract owner appointing admins and admins enrolling members, up to a chain of 4. A longer chain or a cycle (members enrolling members) makes a role open; it is not an error.
 
