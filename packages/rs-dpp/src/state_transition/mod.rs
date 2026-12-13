@@ -75,7 +75,10 @@ mod verify_identity_signed_signature;
 
 // pub mod state_transition_fee;
 
-pub use signable_content::decode_state_transition_content_untrusted_in_version;
+pub use signable_content::{
+    decode_state_transition_content_prefix_untrusted_in_version,
+    decode_state_transition_content_untrusted_in_version,
+};
 
 use crate::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
 #[cfg(feature = "state-transition-validation")]
@@ -5173,6 +5176,7 @@ mod tests {
     fn should_refuse_a_contract_transition_carrying_the_stored_format_in_every_decoder() {
         use crate::serialization::{
             PlatformDeserializableTrusted, PlatformDeserializableUntrusted, PlatformSerializable,
+            Signable, SignableContent,
         };
         use crate::state_transition::state_transition_factory::StateTransitionFactory;
 
@@ -5309,6 +5313,29 @@ mod tests {
                         platform_version,
                     ),
                     "exact in version",
+                );
+            }
+            // The decoders of its signed bytes, the content a split form carries
+            let content = transition.signable_bytes().expect("signable bytes");
+            assert_refused(
+                StateTransitionSignable::decode_signable_content_untrusted(&content),
+                "content",
+            );
+            for protocol_version in 1..=LATEST_VERSION {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("platform version exists");
+                assert_refused(
+                    decode_state_transition_content_untrusted_in_version::<StateTransitionSignable>(
+                        &content,
+                        platform_version,
+                    ),
+                    "content in version",
+                );
+                assert_refused(
+                    decode_state_transition_content_prefix_untrusted_in_version::<
+                        StateTransitionSignable,
+                    >(&content, platform_version),
+                    "content prefix in version",
                 );
             }
         }

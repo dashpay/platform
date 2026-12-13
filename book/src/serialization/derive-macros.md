@@ -355,15 +355,23 @@ assert_eq!(content.signable_content_bytes()?, bytes);
 
 `decode_state_transition_content_untrusted_in_version` adds the bounds of the protocol
 version: bytes longer than `max_state_transition_size` are refused before decoding, and
-values nested in the content are held to `max_document_value_depth`. It takes any
-`SignableContent`, so a type that leaves out other fields than `exclude_from_sig_hash` marks
-decodes through it the same way.
+values nested in the content are held to `max_document_value_depth` (to the default nesting
+bound of a value where the protocol version sets none). It takes any `SignableContent`, so a
+type that leaves out other fields than `exclude_from_sig_hash` marks decodes through it the
+same way.
+
+Content embedded in longer bytes with no length in front of it decodes with the `_prefix_`
+variants (`decode_signable_content_prefix_untrusted`,
+`decode_state_transition_content_prefix_untrusted_in_version`), which return the content and
+the number of bytes it took, and hold those bytes to the one encoding. The exact decoders are
+the prefix ones that also refuse bytes left over.
 
 ### `PlatformSignable` attributes
 
 - `exclude_from_sig_hash` -- marks a field to be excluded from the signable struct
 - `into = "TypePath"` -- converts a field to a different type in the signable struct (used for fields that need a different representation for hashing)
 - `derive_into` -- on enums, generates `From` conversions from the original enum to the signable enum
+- `decode_as = "TypePath"` -- decodes a field of the signable struct as another type and converts it with `From`, without changing its encoding (contract transitions read their contract as `TransitionContractFormat`, which refuses the stored format, as their own decoders do)
 - `derive_bincode_with_borrowed_vec` -- manually implements `bincode::Encode` for the signable struct instead of deriving it (needed when fields contain borrowed `Vec` types)
 
 ## The relationship between Encode/Decode and PlatformSerialize/PlatformDeserialize

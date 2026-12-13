@@ -1,6 +1,10 @@
-use super::decode_state_transition_content_untrusted_in_version;
+use super::{
+    decode_state_transition_content_prefix_untrusted_in_version,
+    decode_state_transition_content_untrusted_in_version,
+};
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
+use crate::data_contract::serialized_version::DataContractInSerializationFormat;
 use crate::identity::contract_bounds::ContractBounds;
 use crate::identity::{KeyType, Purpose, SecurityLevel};
 use crate::serialization::{PlatformSerializable, Signable, SignableContent};
@@ -10,6 +14,12 @@ use crate::state_transition::batch_transition::batched_transition::BatchedTransi
 use crate::state_transition::batch_transition::document_create_transition::DocumentCreateTransition;
 use crate::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV0, BatchTransitionV1,
+};
+use crate::state_transition::data_contract_create_transition::{
+    DataContractCreateTransition, DataContractCreateTransitionV0, DataContractCreateTransitionV1,
+};
+use crate::state_transition::data_contract_update_transition::{
+    DataContractUpdateTransition, DataContractUpdateTransitionV0,
 };
 use crate::state_transition::identity_create_transition::IdentityCreateTransition;
 use crate::state_transition::identity_update_transition::IdentityUpdateTransition;
@@ -21,6 +31,7 @@ use crate::state_transition::public_key_in_creation::{
 use crate::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1;
 use crate::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use crate::state_transition::{StateTransition, StateTransitionSignable};
+use crate::tests::fixtures::get_data_contract_fixture;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_value::{BinaryData, Identifier, Value};
@@ -684,8 +695,31 @@ fn should_refuse_content_longer_than_a_state_transition_may_be() {
     assert_eq!(error.max_size_bytes(), max as u64);
 }
 
+/// The content of a batch whose created document holds a value `depth` containers deep.
+fn batch_content_nesting_values(depth: usize) -> Vec<u8> {
+    let mut nested = Value::Null;
+    for _ in 0..depth {
+        nested = Value::Array(vec![nested]);
+    }
+    let DocumentCreateTransition::V0(mut create) = document_create_transition_fixtures::fixture();
+    create.data.insert("nested".to_string(), nested);
+    StateTransition::from(BatchTransition::V0(BatchTransitionV0 {
+        owner_id: Identifier::from([0x31; 32]),
+        transitions: vec![DocumentTransition::Create(DocumentCreateTransition::V0(
+            create,
+        ))],
+        user_fee_increase: 0,
+        signature_public_key_id: 0,
+        signature: BinaryData::default(),
+    }))
+    .signable_bytes()
+    .expect("signable bytes")
+}
+
 /// Values nested deeper than the protocol allows are refused, as the transition decoder
-/// refuses them; at a protocol version without the bound they decode.
+/// refuses them. At a protocol version that sets no bound, content is still bounded, by the
+/// default nesting bound of a value: content decoding replays no block, and re-encoding and
+/// dropping a value recurse once per level.
 #[test]
 fn should_refuse_values_nested_deeper_than_the_protocol_allows() {
     let latest = PlatformVersion::latest();
@@ -695,27 +729,156 @@ fn should_refuse_values_nested_deeper_than_the_protocol_allows() {
             .max_document_value_depth
             .expect("the latest version bounds value nesting"),
     );
-    let mut nested = Value::Null;
-    for _ in 0..max_depth + 8 {
-        nested = Value::Array(vec![nested]);
+    let without_a_bound = PlatformVersion::first();
+    assert!(without_a_bound
+        .system_limits
+        .max_document_value_depth
+        .is_none());
+    assert_eq!(max_depth, platform_value::DEFAULT_MAX_VALUE_DECODE_DEPTH);
+
+    let too_deep = batch_content_nesting_values(max_depth + 8);
+    let shallow = batch_content_nesting_values(max_depth / 2);
+    for platform_version in [latest, without_a_bound] {
+        let protocol_version = platform_version.protocol_version;
+        assert!(
+            decode_state_transition_content_untrusted_in_version::<Content>(
+                &too_deep,
+                platform_version
+            )
+            .is_err(),
+            "protocol version {protocol_version}"
+        );
+        decode_state_transition_content_untrusted_in_version::<Content>(&shallow, platform_version)
+            .unwrap_or_else(|e| panic!("protocol version {protocol_version}: {e}"));
     }
-    let DocumentCreateTransition::V0(mut create) = document_create_transition_fixtures::fixture();
-    create.data.insert("nested".to_string(), nested);
-    let batch = StateTransition::from(BatchTransition::V0(BatchTransitionV0 {
-        owner_id: Identifier::from([0x31; 32]),
-        transitions: vec![DocumentTransition::Create(DocumentCreateTransition::V0(
-            create,
-        ))],
-        user_fee_increase: 0,
-        signature_public_key_id: 0,
-        signature: BinaryData::default(),
-    }));
-    let bytes = batch.signable_bytes().expect("signable bytes");
+}
+
+/// A contract create of both generations and a contract update, each carrying `carried`.
+fn contract_transitions_carrying(
+    carried: DataContractInSerializationFormat,
+) -> [(&'static str, StateTransition); 3] {
+    [
+        (
+            "create V0",
+            DataContractCreateTransition::V0(DataContractCreateTransitionV0 {
+                data_contract: carried.clone(),
+                identity_nonce: 1,
+                user_fee_increase: 0,
+                signature_public_key_id: 2,
+                signature: BinaryData::new(vec![0xab; 65]),
+            })
+            .into(),
+        ),
+        (
+            "create V1",
+            DataContractCreateTransition::V1(DataContractCreateTransitionV1 {
+                data_contract: carried.clone(),
+                identity_nonce: 1,
+                contract_group: None,
+                contract_group_memberships: vec![],
+                user_fee_increase: 0,
+                signature_public_key_id: 2,
+                signature: BinaryData::new(vec![0xab; 65]),
+            })
+            .into(),
+        ),
+        (
+            "update V0",
+            DataContractUpdateTransition::V0(DataContractUpdateTransitionV0 {
+                identity_contract_nonce: 4,
+                data_contract: carried,
+                user_fee_increase: 0,
+                signature_public_key_id: 6,
+                signature: BinaryData::new(vec![0xcd; 65]),
+            })
+            .into(),
+        ),
+    ]
+}
+
+/// The contract a create or update carries is read as the transition decoders read it:
+/// format version 2, the stored format only state holds, is refused at its tag.
+#[test]
+fn should_refuse_a_contract_transition_carrying_the_stored_format() {
+    let latest = PlatformVersion::latest();
+    let contract = get_data_contract_fixture(None, 0, latest.protocol_version);
+    // As protocol version 15 stores every contract
+    let stored = DataContractInSerializationFormat::try_from_data_contract_for_storage(
+        contract.data_contract(),
+        PlatformVersion::get(15).expect("expected protocol version 15"),
+    )
+    .expect("the contract compiles for storage");
+    assert!(matches!(stored, DataContractInSerializationFormat::V2(_)));
+    for (label, transition) in contract_transitions_carrying(stored) {
+        let bytes = transition.signable_bytes().expect("signable bytes");
+        let error = decode(&bytes).expect_err("the stored format is refused");
+        let refusal = error.to_string();
+        assert!(
+            refusal.contains("UnexpectedVariant") && refusal.contains("TransitionContractFormat"),
+            "{label}: {refusal}"
+        );
+    }
+}
+
+/// Content at the start of a byte string, followed by bytes it does not describe, decodes
+/// with the number of bytes it took; the bytes after it are not read.
+#[test]
+fn should_decode_content_at_the_start_of_longer_bytes() {
+    let trailing = [0x02, 0xaa, 0xbb, 0xff];
+    for (label, transition) in every_kind_and_generation() {
+        let content = transition.signable_bytes().expect("signable bytes");
+        let mut body = content.clone();
+        body.extend_from_slice(&trailing);
+        let (decoded, consumed) = decode_state_transition_content_prefix_untrusted_in_version::<
+            Content,
+        >(&body, PlatformVersion::latest())
+        .unwrap_or_else(|e| panic!("{label}: {e}"));
+        assert_eq!(consumed, content.len(), "{label}");
+        assert_eq!(
+            decoded.signable_content_bytes().expect("encodes"),
+            content,
+            "{label}"
+        );
+        assert_eq!(&body[consumed..], &trailing, "{label}");
+    }
+}
+
+/// Content at the start of longer bytes is held to its one encoding as well: the bytes it
+/// took must be what it encodes to.
+#[test]
+fn should_refuse_content_at_the_start_of_longer_bytes_in_a_longer_form() {
+    let bytes = credit_transfer().signable_bytes().expect("signable bytes");
+    let mut longer = vec![0xfb, 0x00, bytes[0]];
+    longer.extend_from_slice(&bytes[1..]);
+    longer.extend_from_slice(&[0x01, 0x00]);
+    let error = decode_state_transition_content_prefix_untrusted_in_version::<Content>(
+        &longer,
+        PlatformVersion::latest(),
+    )
+    .expect_err("a longer form is refused");
     assert!(
-        decode_state_transition_content_untrusted_in_version::<Content>(&bytes, latest).is_err()
+        error.to_string().contains("not the one encoding"),
+        "{error}"
     );
-    let unbounded = PlatformVersion::first();
-    assert!(unbounded.system_limits.max_document_value_depth.is_none());
-    decode_state_transition_content_untrusted_in_version::<Content>(&bytes, unbounded)
-        .expect("decodes where nesting is not bounded");
+    // The exact decoder refuses the same bytes for the same reason, before the bytes left
+    // over.
+    assert_refused_as_not_canonical(&longer);
+}
+
+/// Bytes longer than a state transition may be are refused before content at their start
+/// is decoded.
+#[test]
+fn should_refuse_prefix_bytes_longer_than_a_state_transition_may_be() {
+    let platform_version = PlatformVersion::latest();
+    let max =
+        usize::try_from(platform_version.system_limits.max_state_transition_size).expect("fits");
+    let mut bytes = credit_transfer().signable_bytes().expect("signable bytes");
+    bytes.resize(max + 1, 0);
+    assert!(matches!(
+        decode_state_transition_content_prefix_untrusted_in_version::<Content>(
+            &bytes,
+            platform_version
+        ),
+        Err(ProtocolError::ConsensusError(_))
+    ));
 }

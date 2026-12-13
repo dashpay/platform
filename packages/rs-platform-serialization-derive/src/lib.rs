@@ -464,7 +464,8 @@ fn derive_platform_deserialize(input: TokenStream, trust: DecodeTrust) -> TokenS
 /// a struct's fields, owned, in the order they are encoded, and an enum's variant index, as
 /// the varint its derived `bincode::Encode` writes, then the variant. It implements the marker
 /// trait `crate::serialization::SignableContent`, whose decoder accepts only the one encoding
-/// of a value.
+/// of a value. A field marked `#[platform_signable(decode_as = "Type")]` is decoded as `Type`
+/// and converted into the field's type with `From`; how it is encoded does not change.
 #[proc_macro_derive(PlatformSignable, attributes(platform_error_type, platform_signable))]
 pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -533,6 +534,7 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
             for field in &filtered_fields {
                 let ident = &field.ident;
                 let ty = &field.ty;
+                let decode_as = decode_as_type(field);
 
                 let conversion = field.attrs.iter().find_map(|attr| {
                     if attr.path().is_ident("platform_signable") {
@@ -622,14 +624,14 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                             } else {
                                 intermediate_fields
                                     .push(quote! { #ident: std::borrow::Cow<'a, #ty> });
-                                field_decoders.push(cow_decoder(ident, ty));
+                                field_decoders.push(cow_decoder(ident, ty, decode_as.as_ref()));
                                 field_conversions.push(quote! { #ident: std::borrow::Cow::<'a, #into_ty>::from(&original.#ident).into() });
                                 let ident = field.ident.as_ref().expect("Expected named field");
                                 field_mapping.push(quote! { self.#ident.encode(encoder)?; });
                             }
                         } else {
                             intermediate_fields.push(quote! { #ident: std::borrow::Cow<'a, #ty> });
-                            field_decoders.push(cow_decoder(ident, ty));
+                            field_decoders.push(cow_decoder(ident, ty, decode_as.as_ref()));
                             field_conversions.push(
                                 quote! { #ident: std::borrow::Cow::Borrowed(&original.#ident) },
                             );
@@ -638,7 +640,7 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                         }
                     } else {
                         intermediate_fields.push(quote! { #ident: std::borrow::Cow<'a, #ty> });
-                        field_decoders.push(cow_decoder(ident, ty));
+                        field_decoders.push(cow_decoder(ident, ty, decode_as.as_ref()));
                         field_conversions
                             .push(quote! { #ident: std::borrow::Cow::Borrowed(&original.#ident) });
                         let ident = field.ident.as_ref().expect("Expected named field");
@@ -646,7 +648,7 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                     }
                 } else {
                     intermediate_fields.push(quote! { #ident: std::borrow::Cow<'a, #ty> });
-                    field_decoders.push(cow_decoder(ident, ty));
+                    field_decoders.push(cow_decoder(ident, ty, decode_as.as_ref()));
                     field_conversions
                         .push(quote! { #ident: std::borrow::Cow::Borrowed(&original.#ident) });
                     let ident = field.ident.as_ref().expect("Expected named field");
@@ -910,11 +912,50 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
 }
 
 /// The initializer of a `Cow<'a, T>` field of a generated signable type: `T` read with its own
-/// untrusted decoder and owned.
-fn cow_decoder(ident: &Option<Ident>, ty: &syn::Type) -> proc_macro2::TokenStream {
-    quote! {
-        #ident: std::borrow::Cow::Owned(
-            <#ty as bincode::DecodeUntrusted<()>>::decode_untrusted(decoder)?
-        )
+/// untrusted decoder and owned. With `decode_as`, the field is read as that type instead and
+/// converted into `T` with `From`, so a field can be held to what a transition may carry
+/// (a narrower decoder) while it is still encoded as `T`.
+fn cow_decoder(
+    ident: &Option<Ident>,
+    ty: &syn::Type,
+    decode_as: Option<&syn::Type>,
+) -> proc_macro2::TokenStream {
+    match decode_as {
+        Some(decode_as) => quote! {
+            #ident: std::borrow::Cow::Owned(<#ty>::from(
+                <#decode_as as bincode::DecodeUntrusted<()>>::decode_untrusted(decoder)?
+            ))
+        },
+        None => quote! {
+            #ident: std::borrow::Cow::Owned(
+                <#ty as bincode::DecodeUntrusted<()>>::decode_untrusted(decoder)?
+            )
+        },
     }
+}
+
+/// The type of a field's `#[platform_signable(decode_as = "Type")]` attribute, if it has one.
+/// It changes only how the generated signable type decodes the field, never how it encodes it.
+fn decode_as_type(field: &syn::Field) -> Option<syn::Type> {
+    field.attrs.iter().find_map(|attr| {
+        if !attr.path().is_ident("platform_signable") {
+            return None;
+        }
+        match attr.parse_args::<Meta>() {
+            Ok(Meta::NameValue(name_value)) if name_value.path.is_ident("decode_as") => {
+                match name_value.value {
+                    Expr::Lit(syn::ExprLit {
+                        lit: Lit::Str(lit_str),
+                        ..
+                    }) => Some(
+                        lit_str
+                            .parse::<syn::Type>()
+                            .expect("Expected a type for 'decode_as'"),
+                    ),
+                    _ => panic!("Expected a string literal for 'decode_as'"),
+                }
+            }
+            _ => None,
+        }
+    })
 }

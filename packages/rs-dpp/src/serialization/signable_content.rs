@@ -29,18 +29,22 @@ pub trait SignableContent: Encode + DecodeUntrusted<BincodeContext> + Sized {
         })
     }
 
-    /// Decodes content from bytes that arrived from outside this node.
+    /// Decodes content from the start of bytes that arrived from outside this node, returning
+    /// it and the number of bytes it took. Bytes after the content are not read: content
+    /// embedded in a larger byte string with nothing in front of it saying how long it is ends
+    /// where its decoding ends.
     ///
     /// Runs bincode's untrusted decoder, which reserves nothing from a length prefix before
-    /// the elements it announces have been read. Refuses bytes left over after the content,
-    /// and refuses the bytes unless encoding what they decoded to gives them back byte for
-    /// byte: the platform bincode configuration also reads an integer, a length or a variant
-    /// index from a longer form than the one it writes, and such a form is not the content's
-    /// encoding.
+    /// the elements it announces have been read, and refuses the bytes taken unless encoding
+    /// what they decoded to gives them back byte for byte: the platform bincode configuration
+    /// also reads an integer, a length or a variant index from a longer form than the one it
+    /// writes, and such a form is not the content's encoding.
     ///
     /// Bounds that depend on the protocol version, such as the size of a state transition
     /// and the nesting of values, are the caller's to apply around this call.
-    fn decode_signable_content_untrusted(bytes: &[u8]) -> Result<Self, ProtocolError> {
+    fn decode_signable_content_prefix_untrusted(
+        bytes: &[u8],
+    ) -> Result<(Self, usize), ProtocolError> {
         let (content, consumed) =
             bincode::decode_from_slice_untrusted::<Self, _>(bytes, PLATFORM_BINCODE_CONFIG)
                 .map_err(|e| {
@@ -50,14 +54,21 @@ pub trait SignableContent: Encode + DecodeUntrusted<BincodeContext> + Sized {
                         e
                     ))
                 })?;
-        refuse_left_over_bytes::<Self>(bytes.len(), consumed)?;
-        if !encodes_to(&content, bytes) {
+        if !encodes_to(&content, bytes.get(..consumed).unwrap_or_default()) {
             return Err(ProtocolError::PlatformDeserializationError(format!(
                 "unable to deserialize {}: its bytes are not the one encoding of what they \
                  decode to",
                 std::any::type_name::<Self>()
             )));
         }
+        Ok((content, consumed))
+    }
+
+    /// [`Self::decode_signable_content_prefix_untrusted`] on bytes that hold the content and
+    /// nothing else: bytes left over after it are refused.
+    fn decode_signable_content_untrusted(bytes: &[u8]) -> Result<Self, ProtocolError> {
+        let (content, consumed) = Self::decode_signable_content_prefix_untrusted(bytes)?;
+        refuse_left_over_bytes::<Self>(bytes.len(), consumed)?;
         Ok(content)
     }
 }
