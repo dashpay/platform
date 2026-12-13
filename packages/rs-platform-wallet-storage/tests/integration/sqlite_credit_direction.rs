@@ -9,7 +9,7 @@ use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dashcore::transaction::TransactionPayload;
 use dashcore::{
     Address, Block, BlockHash, CompactTarget, Network, OutPoint, ScriptBuf, Transaction,
-    TxMerkleNode, TxOut,
+    TxMerkleNode, TxOut, Txid,
 };
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::AssetLockProof;
@@ -34,6 +34,7 @@ use platform_wallet::test_support::core_fixtures::{foreign_address, outside, pay
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
 use platform_wallet::wallet::platform_wallet::PlatformWalletInfo;
 use platform_wallet_storage::sqlite::migrations;
+use platform_wallet_storage::sqlite::schema::versions::{self, Domain};
 use platform_wallet_storage::sqlite::schema::{asset_locks, blob, core_state};
 use platform_wallet_storage::{LoadCtx, SqlitePersister, SqlitePersisterConfig};
 use rusqlite::{params, Connection};
@@ -943,36 +944,48 @@ fn should_reclassify_v025_mixed_invalid_and_wrong_wallet_asset_lock_evidence_as_
     );
 }
 
-/// A single atomic `SqlitePersister::store` carrying both a recovered own
-/// asset-lock lifecycle entry and its transaction history without a
-/// `core_address_pool` row must classify the lock as `Internal`, matching the
-/// two-step path where lifecycle evidence was persisted earlier.
+/// A recovered own asset-lock lifecycle entry without a `core_address_pool`
+/// row must classify the lock as `Internal` regardless of persistence order:
+/// atomic same-changeset, lock-first, or history-first followed by the lock
+/// and a store reopen (bumping `Domain::Core` revision while leaving foreign
+/// and unrelated same-script locks `Outgoing`).
 #[test]
 fn should_classify_same_changeset_recovered_asset_lock_history_as_internal_without_pool_row() {
     let atomic_wallet = [0x81; 32];
     let staged_wallet = [0x82; 32];
-    let (persister, _dir, _path) = common::fresh_persister();
+    let history_first_wallet = [0x83; 32];
+    let (persister, _dir, path) = common::fresh_persister();
 
-    let own_record = legacy_internal_asset_lock_record(61, &foreign_address(91));
+    let own_credit = foreign_address(91);
+    let own_record = legacy_internal_asset_lock_record(61, &own_credit);
     let own_entry = restored_asset_lock_entry(&own_record, 0);
     let foreign_record = legacy_internal_asset_lock_record(62, &foreign_address(92));
-
-    let mut atomic_locks = AssetLockChangeSet::default();
-    atomic_locks
+    let unrelated_record = legacy_internal_asset_lock_record(63, &own_credit);
+    let records = vec![
+        own_record.clone(),
+        foreign_record.clone(),
+        unrelated_record.clone(),
+    ];
+    let mut own_locks = AssetLockChangeSet::default();
+    own_locks
         .asset_locks
         .insert(own_entry.out_point, own_entry.clone());
+    let wallet_meta = || {
+        Some(WalletMetadataEntry {
+            network: Network::Testnet,
+            wallet_group_id: [0; 32],
+            birth_height: 0,
+        })
+    };
+
     persister
         .store(
             atomic_wallet,
             PlatformWalletChangeSet {
-                wallet_metadata: Some(WalletMetadataEntry {
-                    network: Network::Testnet,
-                    wallet_group_id: [0; 32],
-                    birth_height: 0,
-                }),
-                asset_locks: Some(atomic_locks),
+                wallet_metadata: wallet_meta(),
+                asset_locks: Some(own_locks.clone()),
                 core: Some(CoreChangeSet {
-                    records: vec![own_record.clone(), foreign_record.clone()],
+                    records: records.clone(),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -982,20 +995,12 @@ fn should_classify_same_changeset_recovered_asset_lock_history_as_internal_witho
 
     // Baseline: identical inputs persisted across two commits (lifecycle first,
     // history second) without any `core_address_pool` row.
-    let mut staged_locks = AssetLockChangeSet::default();
-    staged_locks
-        .asset_locks
-        .insert(own_entry.out_point, own_entry.clone());
     persister
         .store(
             staged_wallet,
             PlatformWalletChangeSet {
-                wallet_metadata: Some(WalletMetadataEntry {
-                    network: Network::Testnet,
-                    wallet_group_id: [0; 32],
-                    birth_height: 0,
-                }),
-                asset_locks: Some(staged_locks),
+                wallet_metadata: wallet_meta(),
+                asset_locks: Some(own_locks.clone()),
                 ..Default::default()
             },
         )
@@ -1005,7 +1010,7 @@ fn should_classify_same_changeset_recovered_asset_lock_history_as_internal_witho
             staged_wallet,
             PlatformWalletChangeSet {
                 core: Some(CoreChangeSet {
-                    records: vec![own_record.clone(), foreign_record.clone()],
+                    records: records.clone(),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -1013,22 +1018,73 @@ fn should_classify_same_changeset_recovered_asset_lock_history_as_internal_witho
         )
         .unwrap();
 
-    assert_eq!(pool_rows(&persister), 0, "test must have no pool rows");
+    // History-first: records land before lifecycle evidence, then the lock
+    // arrives alone without any `core` payload.
+    persister
+        .store(
+            history_first_wallet,
+            PlatformWalletChangeSet {
+                wallet_metadata: wallet_meta(),
+                core: Some(CoreChangeSet {
+                    records,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let read_row = |store: &SqlitePersister, wallet_id: [u8; 32], txid: &Txid| {
+        store.get_core_tx_record(wallet_id, txid).unwrap().unwrap()
+    };
+    let core_seq_before = versions::read_seq(
+        &persister.lock_conn_for_test(),
+        &history_first_wallet,
+        Domain::Core,
+    )
+    .unwrap();
+    assert_eq!(core_seq_before, 1);
+    let own_before = read_row(&persister, history_first_wallet, &own_record.txid);
     assert_eq!(
-        persister
-            .asset_lock_status(&atomic_wallet, &own_entry.out_point)
-            .unwrap(),
-        Some(AssetLockStatus::RecoveredFromChain)
+        (own_before.direction, own_before.net_amount),
+        (TransactionDirection::Outgoing, -61_000),
+        "history-first lock starts Outgoing before lifecycle evidence arrives"
     );
+    let foreign_blob_before = blob::encode(&read_row(
+        &persister,
+        history_first_wallet,
+        &foreign_record.txid,
+    ))
+    .unwrap();
+    let unrelated_blob_before = blob::encode(&read_row(
+        &persister,
+        history_first_wallet,
+        &unrelated_record.txid,
+    ))
+    .unwrap();
 
-    let atomic_own = persister
-        .get_core_tx_record(atomic_wallet, &own_record.txid)
-        .unwrap()
+    persister
+        .store(
+            history_first_wallet,
+            PlatformWalletChangeSet {
+                asset_locks: Some(own_locks),
+                ..Default::default()
+            },
+        )
         .unwrap();
-    let staged_own = persister
-        .get_core_tx_record(staged_wallet, &own_record.txid)
-        .unwrap()
-        .unwrap();
+
+    assert_eq!(pool_rows(&persister), 0, "test must have no pool rows");
+    for wallet_id in [atomic_wallet, history_first_wallet] {
+        assert_eq!(
+            persister
+                .asset_lock_status(&wallet_id, &own_entry.out_point)
+                .unwrap(),
+            Some(AssetLockStatus::RecoveredFromChain)
+        );
+    }
+
+    let staged_own_blob =
+        blob::encode(&read_row(&persister, staged_wallet, &own_record.txid)).unwrap();
+    let atomic_own = read_row(&persister, atomic_wallet, &own_record.txid);
     assert_eq!(
         (atomic_own.direction, atomic_own.net_amount),
         (TransactionDirection::Internal, -61_000),
@@ -1036,17 +1092,79 @@ fn should_classify_same_changeset_recovered_asset_lock_history_as_internal_witho
     );
     assert_eq!(
         blob::encode(&atomic_own).unwrap(),
-        blob::encode(&staged_own).unwrap(),
+        staged_own_blob,
         "atomic same-changeset apply must match pre-persisted lifecycle evidence"
     );
+    for (label, txid) in [
+        ("atomic foreign", foreign_record.txid),
+        ("atomic unrelated same-script", unrelated_record.txid),
+    ] {
+        let row = read_row(&persister, atomic_wallet, &txid);
+        assert_eq!(
+            (row.direction, row.net_amount),
+            (TransactionDirection::Outgoing, -61_000),
+            "{label}: must classify as Outgoing"
+        );
+    }
 
-    let atomic_foreign = persister
-        .get_core_tx_record(atomic_wallet, &foreign_record.txid)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        (atomic_foreign.direction, atomic_foreign.net_amount),
-        (TransactionDirection::Outgoing, -61_000),
-        "foreign-credit asset lock without lifecycle evidence must still classify as Outgoing"
+    let core_seq_after = versions::read_seq(
+        &persister.lock_conn_for_test(),
+        &history_first_wallet,
+        Domain::Core,
+    )
+    .unwrap();
+    assert!(
+        core_seq_after > core_seq_before,
+        "reclassifying history-first lock must bump Domain::Core revision ({core_seq_before} -> {core_seq_after})"
     );
+
+    let assert_history_first = |store: &SqlitePersister, phase: &str| {
+        let own = read_row(store, history_first_wallet, &own_record.txid);
+        assert_eq!(
+            (own.direction, own.net_amount),
+            (TransactionDirection::Internal, -61_000),
+            "{phase}: history-first own lock must be Internal"
+        );
+        assert_eq!(
+            blob::encode(&own).unwrap(),
+            staged_own_blob,
+            "{phase}: history-first own lock must match pre-persisted lifecycle baseline"
+        );
+        assert_eq!(
+            versions::read_seq(
+                &store.lock_conn_for_test(),
+                &history_first_wallet,
+                Domain::Core,
+            )
+            .unwrap(),
+            core_seq_after,
+            "{phase}: Domain::Core revision must reflect the reclassification"
+        );
+        for (label, txid, before) in [
+            ("foreign", foreign_record.txid, &foreign_blob_before),
+            (
+                "unrelated same-script",
+                unrelated_record.txid,
+                &unrelated_blob_before,
+            ),
+        ] {
+            let row = read_row(store, history_first_wallet, &txid);
+            assert_eq!(
+                (row.direction, row.net_amount),
+                (TransactionDirection::Outgoing, -61_000),
+                "{phase} {label}: must remain Outgoing"
+            );
+            assert_eq!(
+                blob::encode(&row).unwrap(),
+                *before,
+                "{phase} {label}: row must remain unaffected"
+            );
+        }
+    };
+    assert_history_first(&persister, "after lock");
+
+    drop(persister);
+    let reopened = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+    reopened.load().unwrap();
+    assert_history_first(&reopened, "after reopen");
 }

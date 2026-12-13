@@ -8,7 +8,7 @@ use key_wallet::managed_account::transaction_record::{
 };
 use key_wallet::transaction_checking::TransactionContext;
 use platform_wallet::changeset::{
-    asset_lock_credit_outputs, is_owned, wallet_accounting, CoreChangeSet,
+    asset_lock_credit_outputs, is_owned, wallet_accounting_with_tracked_credits, CoreChangeSet,
 };
 use platform_wallet::wallet::platform_wallet::WalletId;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
@@ -125,6 +125,36 @@ pub(crate) fn apply(
     Ok(())
 }
 
+/// Repair stored history rows for `txids` and report whether any row changed.
+pub(crate) fn repair_txids(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    txids: &BTreeSet<Txid>,
+) -> Result<bool, WalletStorageError> {
+    if txids.is_empty() {
+        return Ok(false);
+    }
+    let mut wallet_network = None;
+    let mut repaired_any = false;
+    for txid in txids {
+        let Some(record) = prior_record(tx, wallet_id, txid)? else {
+            continue;
+        };
+        let net = match wallet_network {
+            Some(net) => net,
+            None => {
+                let net = network(tx, wallet_id)?;
+                wallet_network = Some(net);
+                net
+            }
+        };
+        if repair_loaded_record(tx, wallet_id, txid, record, net)? {
+            repaired_any = true;
+        }
+    }
+    Ok(repaired_any)
+}
+
 fn network(
     tx: &Transaction<'_>,
     wallet_id: &WalletId,
@@ -198,9 +228,20 @@ fn repair_record(
     txid: &Txid,
     network: dashcore::Network,
 ) -> Result<(), WalletStorageError> {
-    let Some(mut record) = prior_record(tx, wallet_id, txid)? else {
+    let Some(record) = prior_record(tx, wallet_id, txid)? else {
         return Ok(());
     };
+    let _ = repair_loaded_record(tx, wallet_id, txid, record, network)?;
+    Ok(())
+}
+
+fn repair_loaded_record(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    txid: &Txid,
+    mut record: TransactionRecord,
+    network: dashcore::Network,
+) -> Result<bool, WalletStorageError> {
     let original = blob::encode(&record)?;
     let mut inputs = BTreeMap::new();
     for detail in record.input_details.drain(..) {
@@ -262,19 +303,20 @@ fn repair_record(
     }
     // Empty metadata is not accounting evidence (e.g. confirmation-only placeholders).
     if inputs.is_empty() && outputs.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     record.input_details = inputs.into_values().collect();
     record.output_details = outputs.into_values().collect();
     // The live projection computes the same accounting, so repair never
     // flips a row it just wrote; only the overflow policy differs.
-    let credits = owned_credit_scripts(tx, wallet_id, &record)?;
-    let (net, direction) = wallet_accounting(&record, &credits);
+    let (credit_scripts, tracked_credits) = owned_credit_evidence(tx, wallet_id, &record)?;
+    let (net, direction) =
+        wallet_accounting_with_tracked_credits(&record, &credit_scripts, &tracked_credits);
     record.net_amount = match i64::try_from(net) {
         Ok(net) => net,
         // Nothing authenticates a mempool transaction: this is peer-supplied data,
         // not corruption. Keep its stored accounting until representable evidence arrives.
-        Err(_) if matches!(record.context, TransactionContext::Mempool) => return Ok(()),
+        Err(_) if matches!(record.context, TransactionContext::Mempool) => return Ok(false),
         Err(_) => {
             return Err(WalletStorageError::NetAmountOverflow {
                 wallet_id: *wallet_id,
@@ -302,53 +344,75 @@ fn repair_record(
                 txid.as_byte_array().as_slice()
             ],
         )?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
-/// The credit scripts of `record`'s asset-lock payload that belong to the
-/// wallet's own Core accounts: either held by a persisted non-contact Core
-/// address pool (`core_address_pool`) or vouched for at that exact credit
-/// index by a validated tracked row in `asset_locks`.
-///
-/// The pool lookup mirrors the live projection's domain (key-wallet's
-/// `all_accounts()` minus a contact's watch-only chain, excluding
-/// `PlatformPayment`), while the `asset_locks` fallback preserves ownership
-/// for restored wallets whose credit key is absent from `core_address_pool`.
-fn owned_credit_scripts(
+/// The credit ownership evidence of `record`'s asset-lock payload:
+/// - global pool-owned credit scripts from `core_address_pool` (excluding
+///   `DashpayExternalAccount` and `PlatformPayment`), mirroring the live
+///   projection's pool domain; and
+/// - per-`(txid, credit_index)` tracked outpoints from `asset_locks` for
+///   credits absent from `core_address_pool`, preserving ownership for
+///   restored wallets without leaking identical scripts across credit indices.
+fn owned_credit_evidence(
     conn: &Connection,
     wallet_id: &WalletId,
     record: &TransactionRecord,
-) -> Result<BTreeSet<ScriptBuf>, WalletStorageError> {
-    let mut owned = BTreeSet::new();
+) -> Result<(BTreeSet<ScriptBuf>, BTreeSet<OutPoint>), WalletStorageError> {
+    let mut owned_scripts = BTreeSet::new();
+    let mut tracked_credits = BTreeSet::new();
     let credits = asset_lock_credit_outputs(&record.transaction);
     if credits.is_empty() {
-        return Ok(owned);
+        return Ok((owned_scripts, tracked_credits));
     }
     let mut probe = conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM core_address_pool \
          WHERE wallet_id = ?1 AND script = ?2 AND account_type NOT IN (?3, ?4))",
     )?;
+    let mut missing_from_pool = Vec::new();
+    let mut non_pool_scripts = BTreeSet::new();
     for (credit_index, output) in credits.iter().enumerate() {
+        if owned_scripts.contains(&output.script_pubkey) {
+            continue;
+        }
+        if non_pool_scripts.contains(&output.script_pubkey) {
+            missing_from_pool.push(credit_index);
+            continue;
+        }
         let key = params![
             wallet_id.as_slice(),
             output.script_pubkey.as_bytes(),
             DASHPAY_EXTERNAL_LABEL,
             PLATFORM_PAYMENT_LABEL
         ];
-        if probe.query_row(key, |row| row.get::<_, bool>(0))?
-            || asset_locks::has_validated_credit_lock(
-                conn,
-                wallet_id,
-                record,
-                credit_index,
-                output,
-            )?
-        {
-            owned.insert(output.script_pubkey.clone());
+        if probe.query_row(key, |row| row.get::<_, bool>(0))? {
+            owned_scripts.insert(output.script_pubkey.clone());
+        } else {
+            non_pool_scripts.insert(&output.script_pubkey);
+            missing_from_pool.push(credit_index);
         }
     }
-    Ok(owned)
+    // `record` was loaded via `core_state::get_tx_record`, whose decode already
+    // verified `record.txid == record.transaction.txid()` for asset-lock rows.
+    for credit_index in missing_from_pool {
+        let Ok(vout) = u32::try_from(credit_index) else {
+            break;
+        };
+        if asset_locks::has_validated_credit_lock(
+            conn,
+            wallet_id,
+            record.txid,
+            credits,
+            credit_index,
+        )? {
+            tracked_credits.insert(OutPoint::new(record.txid, vout));
+        } else {
+            break;
+        }
+    }
+    Ok((owned_scripts, tracked_credits))
 }
 
 #[cfg(test)]

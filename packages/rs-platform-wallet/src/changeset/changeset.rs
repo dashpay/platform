@@ -517,13 +517,26 @@ impl HighestUsedIndexes {
 /// ahead of the folded transaction. Contact-watch-only records never
 /// reach here (filtered at projection — see
 /// `core_bridge::is_contact_watch_only`).
+#[cfg_attr(not(any(test, feature = "test-utils")), allow(dead_code))]
 pub(crate) fn fold_same_txid_records(
     records: &mut Vec<TransactionRecord>,
     owned_credit_scripts: &BTreeSet<ScriptBuf>,
 ) {
+    let empty_tracked = BTreeSet::new();
+    fold_same_txid_records_with_tracked_credits(records, owned_credit_scripts, &empty_tracked);
+}
+
+/// Like [`fold_same_txid_records`], additionally honoring per-`(txid, index)`
+/// tracked asset-lock credit outpoints without widening script ownership
+/// across transactions or credit indices.
+pub(crate) fn fold_same_txid_records_with_tracked_credits(
+    records: &mut Vec<TransactionRecord>,
+    owned_credit_scripts: &BTreeSet<ScriptBuf>,
+    owned_tracked_credits: &BTreeSet<OutPoint>,
+) {
     fold_groups(records);
     for record in records.iter_mut() {
-        apply_wallet_accounting(record, owned_credit_scripts);
+        apply_wallet_accounting(record, owned_credit_scripts, owned_tracked_credits);
     }
 }
 

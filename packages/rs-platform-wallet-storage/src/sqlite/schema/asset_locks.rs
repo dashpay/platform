@@ -14,10 +14,9 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
 use dpp::prelude::AssetLockProof;
-use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use platform_wallet::changeset::{
-    asset_lock_credit_outputs, AssetLockChangeSet, SHIELDED_RECIPIENT_SIZE,
+    tracked_asset_lock_matches_credit, AssetLockChangeSet, SHIELDED_RECIPIENT_SIZE,
 };
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
 use platform_wallet::wallet::platform_wallet::WalletId;
@@ -28,11 +27,11 @@ use crate::sqlite::schema::blob;
 use crate::sqlite::util::safe_cast::{i64_to_u32, i64_to_u64, u64_to_i64};
 
 use {
-    dashcore::{OutPoint, TxOut},
+    dashcore::{OutPoint, TxOut, Txid},
     platform_wallet::changeset::AssetLockEntry,
     platform_wallet::wallet::asset_lock::tracked::TrackedAssetLock,
     rusqlite::Connection,
-    std::collections::BTreeMap,
+    std::collections::{BTreeMap, BTreeSet},
 };
 
 use crate::sqlite::schema::blob::impl_persistable_blob;
@@ -152,6 +151,18 @@ pub fn apply(
     wallet_id: &WalletId,
     cs: &AssetLockChangeSet,
 ) -> Result<(), WalletStorageError> {
+    apply_returning_accepted_txids(tx, wallet_id, cs).map(|_| ())
+}
+
+/// Apply `cs` and return the transaction IDs of asset-lock rows accepted by the
+/// upsert (inserted or updated), excluding rows skipped or rejected by terminal
+/// lifecycle guards.
+pub(crate) fn apply_returning_accepted_txids(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    cs: &AssetLockChangeSet,
+) -> Result<BTreeSet<Txid>, WalletStorageError> {
+    let mut accepted_txids = BTreeSet::new();
     if !cs.asset_locks.is_empty() {
         // The upsert's WHERE clause enforces the one terminal lifecycle
         // rule: a stored `consumed` row is never overwritten by a
@@ -231,7 +242,7 @@ pub fn apply(
                     continue;
                 }
             }
-            stmt.execute(params![
+            let changed = stmt.execute(params![
                 wallet_id.as_slice(),
                 &op_bytes[..],
                 status_str(&entry.status),
@@ -247,6 +258,9 @@ pub fn apply(
                     .as_ref()
                     .map(|recipient| recipient.as_slice()),
             ])?;
+            if changed > 0 {
+                accepted_txids.insert(op.txid);
+            }
         }
     }
     if !cs.removed.is_empty() {
@@ -276,7 +290,7 @@ pub fn apply(
             stmt.execute(params![wallet_id.as_slice(), &op_bytes[..]])?;
         }
     }
-    Ok(())
+    Ok(accepted_txids)
 }
 
 /// Test-only drift guard for the `asset_locks.status` TEXT-column
@@ -489,30 +503,29 @@ pub fn status_of(
     Ok(Some(tracked.status))
 }
 
-/// Whether `wallet_id` holds a valid tracked `asset_locks` row matching
-/// `record`'s asset-lock transaction and `credit_index`-th credit output.
+/// Whether `wallet_id` holds a valid tracked `asset_locks` row matching the
+/// `credit_index`-th credit output of a transaction whose verified canonical
+/// txid is `verified_txid` and whose payload credit outputs are
+/// `credit_outputs`.
 ///
 /// Reuses [`decode_row`] under [`LoadCtx::strict`] so status drift, corrupt
-/// blobs, and outpoint/account mismatches are rejected as ownership evidence.
+/// blobs, and outpoint/account mismatches are rejected as ownership evidence,
+/// then delegates semantic matching (independent tracked-transaction hash,
+/// indexed output/amount, and proof checks) to
+/// [`tracked_asset_lock_matches_credit`].
 /// Oversized or malformed rows return `Ok(false)` rather than failing repair;
 /// SQLite errors (including transient ones) still propagate.
 pub(crate) fn has_validated_credit_lock(
     conn: &Connection,
     wallet_id: &WalletId,
-    record: &TransactionRecord,
+    verified_txid: Txid,
+    credit_outputs: &[TxOut],
     credit_index: usize,
-    credit_output: &TxOut,
 ) -> Result<bool, WalletStorageError> {
     let Ok(vout) = u32::try_from(credit_index) else {
         return Ok(false);
     };
-    let record_credits = asset_lock_credit_outputs(&record.transaction);
-    if record.transaction.txid() != record.txid
-        || record_credits.get(credit_index) != Some(credit_output)
-    {
-        return Ok(false);
-    }
-    let expected_outpoint = OutPoint::new(record.txid, vout);
+    let expected_outpoint = OutPoint::new(verified_txid, vout);
     let op_bytes = blob::encode_outpoint(&expected_outpoint)?;
     let limit = u64_to_i64(
         "asset_locks.lifecycle_blob.limit",
@@ -589,26 +602,17 @@ pub(crate) fn has_validated_credit_lock(
         return Ok(false);
     };
     if decoded_outpoint != expected_outpoint
-        || tracked.out_point != expected_outpoint
         || tracked.identity_index != typed_identity_index
         || tracked.amount != typed_amount
-        || tracked.amount != credit_output.value
-        || tracked.transaction.txid() != record.txid
-        || asset_lock_credit_outputs(&tracked.transaction) != record_credits
     {
         return Ok(false);
     }
-    match &tracked.proof {
-        Some(proof) if proof.out_point() != Some(expected_outpoint) => return Ok(false),
-        Some(AssetLockProof::Instant(instant))
-            if instant.instant_lock.txid != record.txid
-                || instant.output() != Some(credit_output) =>
-        {
-            return Ok(false);
-        }
-        Some(_) | None => {}
-    }
-    Ok(true)
+    Ok(tracked_asset_lock_matches_credit(
+        &tracked,
+        verified_txid,
+        credit_outputs,
+        credit_index,
+    ))
 }
 
 /// Status-filtered rehydration feed: every asset lock **except** terminal

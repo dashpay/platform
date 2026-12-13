@@ -73,5 +73,6 @@ pub use traits::{
     PlatformWalletPersistence, StoreAndCommitError,
 };
 pub use wallet_accounting::{
-    asset_lock_credit_outputs, is_owned, wallet_accounting, wallet_direction,
+    asset_lock_credit_outputs, is_owned, tracked_asset_lock_matches_credit, wallet_accounting,
+    wallet_accounting_with_tracked_credits, wallet_direction,
 };
