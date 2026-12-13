@@ -8,8 +8,10 @@
 //! after it. Processing a block's transitions writes no epoch record, so the state root covers
 //! every write the transitions make and nothing that holds the protocol version number.
 
+use super::execute_state_transition;
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
+use crate::execution::validation::state_transition::authorization::ExecutionInput;
 use crate::execution::validation::state_transition::state_transitions::test_helpers::{
     create_p2pqkh_address, TestAddressSigner,
 };
@@ -91,7 +93,8 @@ struct BlockOutcome {
     state_root: [u8; 32],
 }
 
-fn platform() -> TempPlatform<MockCoreRPCLike> {
+pub(in crate::execution::validation::state_transition) fn platform() -> TempPlatform<MockCoreRPCLike>
+{
     TestPlatformBuilder::new()
         .with_config(PlatformConfig {
             testing_configs: PlatformTestConfig {
@@ -105,7 +108,10 @@ fn platform() -> TempPlatform<MockCoreRPCLike> {
         .set_genesis_state()
 }
 
-fn state_at(platform: &TempPlatform<MockCoreRPCLike>, protocol_version: u32) -> PlatformState {
+pub(in crate::execution::validation::state_transition) fn state_at(
+    platform: &TempPlatform<MockCoreRPCLike>,
+    protocol_version: u32,
+) -> PlatformState {
     let mut state = platform.state.load().as_ref().clone();
     state.set_current_protocol_version_in_consensus(protocol_version);
     state
@@ -271,14 +277,18 @@ impl Twins {
 
 /// An identity with its master and critical keys (0 and 1), plus a transfer key (2), and the
 /// signer of all three.
-struct Sender {
-    identity: Identity,
-    signer: SimpleSigner,
-    critical_key: IdentityPublicKey,
-    transfer_key: IdentityPublicKey,
+pub(in crate::execution::validation::state_transition) struct Sender {
+    pub(in crate::execution::validation::state_transition) identity: Identity,
+    pub(in crate::execution::validation::state_transition) signer: SimpleSigner,
+    pub(in crate::execution::validation::state_transition) critical_key: IdentityPublicKey,
+    pub(in crate::execution::validation::state_transition) transfer_key: IdentityPublicKey,
 }
 
-fn sender(platform: &mut TempPlatform<MockCoreRPCLike>, seed: u64, credits: Credits) -> Sender {
+pub(in crate::execution::validation::state_transition) fn sender(
+    platform: &mut TempPlatform<MockCoreRPCLike>,
+    seed: u64,
+    credits: Credits,
+) -> Sender {
     let (mut identity, mut signer, critical_key) =
         setup_identity_with_system_credits(platform, seed, credits);
     let transfer_key = setup_add_key_to_identity(
@@ -301,7 +311,7 @@ fn sender(platform: &mut TempPlatform<MockCoreRPCLike>, seed: u64, credits: Cred
 }
 
 /// Signs `transition` with `key`, which names the key in the transition
-async fn signed_with(
+pub(in crate::execution::validation::state_transition) async fn signed_with(
     mut transition: StateTransition,
     signer: &SimpleSigner,
     key: &IdentityPublicKey,
@@ -330,7 +340,7 @@ fn with_tampered_signature(mut transition: StateTransition) -> StateTransition {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn transfer(
+pub(in crate::execution::validation::state_transition) async fn transfer(
     identity_id: Identifier,
     recipient_id: Identifier,
     amount: Credits,
@@ -756,7 +766,9 @@ async fn withdrawal(
 }
 
 /// A fresh one-time key and an instant asset lock proof that pays to it
-fn asset_lock(seed: u64) -> (dpp::prelude::AssetLockProof, Vec<u8>) {
+pub(in crate::execution::validation::state_transition) fn asset_lock(
+    seed: u64,
+) -> (dpp::prelude::AssetLockProof, Vec<u8>) {
     let mut rng = StdRng::seed_from_u64(seed);
     let (_, private_key) = KeyType::ECDSA_SECP256K1
         .random_public_and_private_key_data(&mut rng, PlatformVersion::latest())
@@ -769,7 +781,10 @@ fn asset_lock(seed: u64) -> (dpp::prelude::AssetLockProof, Vec<u8>) {
 }
 
 /// The transition signed with another one-time key than the asset lock's
-fn signed_with_another_one_time_key(mut transition: StateTransition, seed: u64) -> StateTransition {
+pub(in crate::execution::validation::state_transition) fn signed_with_another_one_time_key(
+    mut transition: StateTransition,
+    seed: u64,
+) -> StateTransition {
     let (_, other_private_key) = asset_lock(seed);
     let signable_bytes = transition
         .signable_bytes()
@@ -780,7 +795,10 @@ fn signed_with_another_one_time_key(mut transition: StateTransition, seed: u64) 
     transition
 }
 
-async fn identity_create(seed: u64, key_type: KeyType) -> StateTransition {
+pub(in crate::execution::validation::state_transition) async fn identity_create(
+    seed: u64,
+    key_type: KeyType,
+) -> StateTransition {
     let platform_version = PlatformVersion::latest();
     let (proof, private_key) = asset_lock(seed);
     let mut rng = StdRng::seed_from_u64(seed + 1);
@@ -820,7 +838,10 @@ async fn identity_create(seed: u64, key_type: KeyType) -> StateTransition {
     .expect("expected an identity create")
 }
 
-fn top_up(identity: &Identity, seed: u64) -> StateTransition {
+pub(in crate::execution::validation::state_transition) fn top_up(
+    identity: &Identity,
+    seed: u64,
+) -> StateTransition {
     let (proof, private_key) = asset_lock(seed);
     IdentityTopUpTransition::try_from_identity_with_private_key(
         identity,
@@ -833,7 +854,9 @@ fn top_up(identity: &Identity, seed: u64) -> StateTransition {
     .expect("expected a top up")
 }
 
-async fn address_funding(seed: u64) -> StateTransition {
+pub(in crate::execution::validation::state_transition) async fn address_funding(
+    seed: u64,
+) -> StateTransition {
     let (proof, private_key) = asset_lock(seed);
     let mut outputs = BTreeMap::new();
     outputs.insert(create_p2pqkh_address(seed as u8), None);
@@ -1017,4 +1040,61 @@ async fn should_process_limited_and_bound_keys_alike_under_both_generations() {
         results[4],
         StateTransitionExecutionResult::SuccessfulExecution { .. }
     ));
+}
+
+/// Execution binds the witness to the transition it executes: a witness of another transition
+/// is refused without a fee, also one made with the same key, and the transition's own
+/// witness authorizes it.
+#[tokio::test]
+async fn should_refuse_a_witness_of_another_transition() {
+    let mut platform = platform();
+    let recipient_id = sender(&mut platform, 710, dash_to_credits!(0.1))
+        .identity
+        .id();
+    let sender = sender(&mut platform, 700, dash_to_credits!(1.0));
+    let id = sender.identity.id();
+    let key = &sender.transfer_key;
+    let state = state_at(&platform, TEST_PROTOCOL_VERSION_7);
+    let platform_ref = PlatformRef {
+        drive: &platform.drive,
+        state: &state,
+        config: &platform.config,
+        core_rpc: &platform.core_rpc,
+    };
+    let execute = |transition: &StateTransition, authorization: &StateTransition| {
+        execute_state_transition(
+            &platform_ref,
+            &BlockInfo::default(),
+            &ExecutionInput::from_legacy_form(transition),
+            authorization,
+            None,
+            &TEST_PLATFORM_V7,
+        )
+        .expect("expected the transition to be processed")
+    };
+
+    let transfer_of = |amount| transfer(id, recipient_id, amount, 1, key.id(), &sender.signer, key);
+    let first_transfer = transfer_of(1_000_000).await;
+    let second_transfer = transfer_of(2_000_000).await;
+    let refused = execute(&first_transfer, &second_transfer);
+    assert_matches!(
+        refused.errors.as_slice(),
+        [ConsensusError::SignatureError(
+            SignatureError::InvalidStateTransitionSignatureError(_)
+        )]
+    );
+    assert!(refused.data.is_none());
+    assert!(execute(&first_transfer, &first_transfer).is_valid_with_data());
+
+    let first_top_up = top_up(&sender.identity, 720);
+    let second_top_up = top_up(&sender.identity, 730);
+    let refused = execute(&first_top_up, &second_top_up);
+    assert_matches!(
+        refused.errors.as_slice(),
+        [ConsensusError::SignatureError(
+            SignatureError::BasicECDSAError(_)
+        )]
+    );
+    assert!(refused.data.is_none());
+    assert!(execute(&first_top_up, &first_top_up).is_valid_with_data());
 }

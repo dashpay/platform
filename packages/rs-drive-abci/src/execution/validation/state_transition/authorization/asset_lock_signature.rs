@@ -15,8 +15,9 @@ use dpp::version::PlatformVersion;
 pub trait AssetLockSignatureAuthorization {
     /// Valid, or the refusal without a fee of a signature over `signable_bytes_hash` that does
     /// not verify with the key whose hash is `public_key_hash`: the key of the asset lock output
-    /// that execution read. `signable_bytes_hash` is the hash of the transition's signable
-    /// bytes that execution computed while validating the asset lock.
+    /// that execution read. `signable_bytes_hash` is the hash execution computed of the
+    /// signable bytes of the transition it reads, so the signature authorizes that transition
+    /// and nothing else.
     fn authorize_asset_lock_signature(
         &self,
         signable_bytes_hash: &[u8],

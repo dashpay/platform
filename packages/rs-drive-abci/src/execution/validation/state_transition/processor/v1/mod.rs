@@ -51,7 +51,7 @@ use drive::state_transition_action::StateTransitionAction;
 use std::collections::BTreeMap;
 
 #[cfg(test)]
-mod tests;
+pub(in crate::execution::validation::state_transition) mod tests;
 
 /// Processes a state transition in the legacy form, which carries its witness: the transition
 /// itself is the input of the authorization step, and its copy without the witness the input

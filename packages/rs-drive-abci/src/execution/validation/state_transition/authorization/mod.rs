@@ -3,17 +3,22 @@
 //! Authorization is a predicate over the transaction, its witness and the state: it answers
 //! that the transition is authorized, or refuses it without a fee, and nothing else. Execution
 //! is everything else, including the state reads authorization shares with it (the signing
-//! identity and its key, the output of an asset lock) and every fee operation. Its input,
-//! [`ExecutionInput`], holds no witness bytes, so what a node executes, charges and stores
-//! cannot depend on a witness: a node that executes a transition without its witness reaches
-//! the same result as one that verified it.
+//! identity and its key, the output of an asset lock) and every fee operation.
 //!
-//! Execution asks the authorization step to verify each signature at the point where it has
-//! read the key the signature is checked against, the point where a generation that reads the
-//! signature itself verified it. A transition in the legacy form carries its witness, so it
-//! authorizes itself: [`StateTransition`](dpp::state_transition::StateTransition) and the kinds
-//! that carry an asset lock signature implement the authorization traits by verifying the
-//! signature they hold.
+//! Two signatures are authorization's: the identity signature of an identity-signed transition,
+//! and the signature made with the key of the asset lock that funds an identity create, an
+//! identity top up or an address funding from asset lock. The execution input,
+//! [`ExecutionInput`], holds neither, so what execution reads, charges and stores cannot depend
+//! on them. The address witnesses, the proofs of possession of added keys, the asset lock
+//! signature of a shield from asset lock and the shielded bundles are in it, read by the
+//! execution checks that verify them.
+//!
+//! Execution asks the authorization step to verify each of the two signatures at the point
+//! where it has read the key the signature is checked against, the point where a generation
+//! that reads the signature itself verified it, and over the bytes of the transition it reads.
+//! A transition in the legacy form carries its witness, so it authorizes itself:
+//! [`StateTransition`](dpp::state_transition::StateTransition) and the kinds that carry an
+//! asset lock signature implement the authorization traits with the signature they hold.
 
 mod asset_lock_signature;
 mod execution_input;

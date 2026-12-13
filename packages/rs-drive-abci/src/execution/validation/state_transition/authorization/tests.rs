@@ -1,56 +1,80 @@
-//! The execution input holds no witness, and execution reads and charges the same with the
-//! witness as without it.
+//! The execution input holds neither signature the authorization step verifies, execution
+//! reads and charges the same with the witness as without it, and a witness authorizes only
+//! the transition execution reads.
 
-use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::error::Error;
+use crate::execution::types::execution_operation::ValidationOperation;
 use crate::execution::types::state_transition_execution_context::{
     StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
 };
+use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
     AssetLockSignatureAuthorization, ExecutionInput, IdentitySignatureAuthorization,
 };
 use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::ValidateStateTransitionIdentitySignature;
+use crate::execution::validation::state_transition::identity_create::StateTransitionActionTransformerForIdentityCreateTransitionV0;
 use crate::execution::validation::state_transition::identity_top_up::StateTransitionIdentityTopUpTransitionActionTransformer;
-use crate::execution::validation::state_transition::state_transitions::tests::{
-    setup_add_key_to_identity, setup_identity_with_system_credits,
+use crate::execution::validation::state_transition::processor::v1::tests::{
+    address_funding, identity_create, platform, sender, signed_with_another_one_time_key,
+    state_at, top_up, transfer,
 };
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform::PlatformRef;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
 use crate::rpc::core::MockCoreRPCLike;
-use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
+use crate::test::helpers::setup::TempPlatform;
 use assert_matches::assert_matches;
 use dpp::consensus::signature::SignatureError;
 use dpp::consensus::ConsensusError;
-use dpp::dashcore::{Network, PrivateKey};
+use dpp::dash_to_credits;
+use dpp::data_contract::document_type::action_fees::ContractFeePot;
+use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, KeyType, PartialIdentity};
 use dpp::platform_value::BinaryData;
-use dpp::prelude::ConsensusValidationResult;
+use dpp::prelude::{AssetLockProof, ConsensusValidationResult};
 use dpp::serialization::Signable;
 use dpp::state_transition::address_funding_from_asset_lock_transition::v0::AddressFundingFromAssetLockTransitionV0;
 use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
 use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
 use dpp::state_transition::address_funds_transfer_transition::AddressFundsTransferTransition;
+use dpp::state_transition::batch_transition::{BatchTransition, BatchTransitionV1};
+use dpp::state_transition::contract_fee_claim_transition::v0::ContractFeeClaimTransitionV0;
+use dpp::state_transition::contract_fee_claim_transition::ContractFeeClaimTransition;
+use dpp::state_transition::contract_user_moderation_transition::v0::ContractUserModerationTransitionV0;
+use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationTransition;
+use dpp::state_transition::data_contract_create_transition::{
+    DataContractCreateTransition, DataContractCreateTransitionV0,
+};
+use dpp::state_transition::data_contract_update_transition::{
+    DataContractUpdateTransition, DataContractUpdateTransitionV0,
+};
 use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::v0::IdentityCreditTransferToAddressesTransitionV0;
+use dpp::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
 use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
 use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
-use dpp::state_transition::identity_topup_transition::methods::IdentityTopUpTransitionMethodsV0;
+use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+use dpp::state_transition::identity_key_limits_update_transition::v0::IdentityKeyLimitsUpdateTransitionV0;
+use dpp::state_transition::identity_key_limits_update_transition::IdentityKeyLimitsUpdateTransition;
 use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+use dpp::state_transition::masternode_vote_transition::v0::MasternodeVoteTransitionV0;
+use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
+use dpp::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAssetLockTransitionV1;
+use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
+use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
+use dpp::state_transition::shield_from_identity_transition::ShieldFromIdentityTransition;
 use dpp::state_transition::StateTransition;
-use dpp::tests::fixtures::instant_asset_lock_proof_fixture;
+use dpp::tests::fixtures::get_data_contract_fixture;
 use dpp::validation::SimpleConsensusValidationResult;
-use dpp::version::PlatformVersion;
+use dpp::version::{DefaultForPlatformVersion, PlatformVersion, TryFromPlatformVersioned};
 use platform_version::version::mocks::v7_test::{TEST_PLATFORM_V7, TEST_PROTOCOL_VERSION_7};
-use rand::prelude::StdRng;
-use rand::SeedableRng;
-use simple_signer::signer::SimpleSigner;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Authorizes every transition, as a node that executes a transition without its witness
 /// relies on the authorization another step made.
@@ -59,6 +83,7 @@ struct WitnessOmitted;
 impl IdentitySignatureAuthorization for WitnessOmitted {
     fn authorize_identity_signature(
         &self,
+        _transition: &StateTransition,
         _signing_key: &IdentityPublicKey,
         _platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
@@ -83,12 +108,48 @@ fn signed<T: Into<StateTransition>>(transition: T) -> StateTransition {
     state_transition
 }
 
-/// The execution input of each kind that carries a signature of its own holds every byte of the
-/// transition but the signature, and the bytes the signature covers are the same, so the hash
-/// execution charges for and verifies against is the transition's.
-#[test]
-fn should_take_out_only_the_signature_of_the_transition() {
-    let transitions = [
+/// One transition of each kind whose signature the authorization step verifies: the twelve
+/// identity-signed kinds and the three funded by an asset lock whose execution asks for it.
+fn transitions_with_a_moved_signature() -> Vec<StateTransition> {
+    let platform_version = PlatformVersion::latest();
+    let contract = DataContractInSerializationFormat::try_from_platform_versioned(
+        get_data_contract_fixture(None, 0, platform_version.protocol_version).data_contract_owned(),
+        platform_version,
+    )
+    .expect("expected a contract");
+    vec![
+        signed(DataContractCreateTransition::V0(
+            DataContractCreateTransitionV0 {
+                data_contract: contract.clone(),
+                identity_nonce: 1,
+                user_fee_increase: 0,
+                signature_public_key_id: 1,
+                signature: Default::default(),
+            },
+        )),
+        signed(DataContractUpdateTransition::V0(
+            DataContractUpdateTransitionV0 {
+                identity_contract_nonce: 1,
+                data_contract: contract,
+                user_fee_increase: 0,
+                signature_public_key_id: 1,
+                signature: Default::default(),
+            },
+        )),
+        signed(BatchTransition::V1(BatchTransitionV1 {
+            signature_public_key_id: 1,
+            ..Default::default()
+        })),
+        signed(IdentityCreditWithdrawalTransitionV1 {
+            amount: 5,
+            signature_public_key_id: 2,
+            ..Default::default()
+        }),
+        signed(IdentityUpdateTransition::from(IdentityUpdateTransitionV0 {
+            revision: 2,
+            signature_public_key_id: 1,
+            ..Default::default()
+        })),
         signed(IdentityCreditTransferTransition::from(
             IdentityCreditTransferTransitionV0 {
                 amount: 5,
@@ -97,21 +158,79 @@ fn should_take_out_only_the_signature_of_the_transition() {
                 ..Default::default()
             },
         )),
-        signed(IdentityUpdateTransition::from(IdentityUpdateTransitionV0 {
-            revision: 2,
+        signed(MasternodeVoteTransition::V0(MasternodeVoteTransitionV0 {
+            nonce: 1,
             signature_public_key_id: 1,
             ..Default::default()
         })),
-        signed(IdentityTopUpTransition::from(
-            IdentityTopUpTransitionV0::default(),
+        signed(IdentityCreditTransferToAddressesTransition::V0(
+            IdentityCreditTransferToAddressesTransitionV0 {
+                nonce: 1,
+                signature_public_key_id: 2,
+                ..Default::default()
+            },
+        )),
+        signed(ShieldFromIdentityTransition::V0(
+            ShieldFromIdentityTransitionV0 {
+                identity_id: [1; 32].into(),
+                amount: 5,
+                actions: vec![],
+                anchor: [2; 32],
+                proof: vec![3],
+                binding_signature: [4; 64],
+                nonce: 1,
+                user_fee_increase: 0,
+                signature_public_key_id: 1,
+                signature: Default::default(),
+            },
+        )),
+        signed(IdentityKeyLimitsUpdateTransition::V0(
+            IdentityKeyLimitsUpdateTransitionV0 {
+                signature_public_key_id: 1,
+                ..Default::default()
+            },
+        )),
+        signed(ContractUserModerationTransition::V0(
+            ContractUserModerationTransitionV0 {
+                signature_public_key_id: 1,
+                ..Default::default()
+            },
+        )),
+        signed(ContractFeeClaimTransition::V0(
+            ContractFeeClaimTransitionV0 {
+                owner_id: [1; 32].into(),
+                data_contract_id: [2; 32].into(),
+                identity_contract_nonce: 1,
+                pot: ContractFeePot::Owner,
+                user_fee_increase: 0,
+                signature_public_key_id: 1,
+                signature: Default::default(),
+            },
         )),
         signed(IdentityCreateTransition::from(
             IdentityCreateTransitionV0::default(),
         )),
+        signed(IdentityTopUpTransition::from(
+            IdentityTopUpTransitionV0::default(),
+        )),
         signed(AddressFundingFromAssetLockTransition::from(
             AddressFundingFromAssetLockTransitionV0::default(),
         )),
-    ];
+    ]
+}
+
+/// The execution input of each of the fifteen kinds whose signature the authorization step
+/// verifies holds every byte of the transition but that signature, and the bytes the signature
+/// covers are the same, so the hash execution charges for and verifies against is the
+/// transition's.
+#[test]
+fn should_take_out_only_the_signature_of_the_transition() {
+    let transitions = transitions_with_a_moved_signature();
+    let kinds = transitions
+        .iter()
+        .map(|transition| transition.name())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(kinds.len(), 15);
     for transition in transitions {
         let input = ExecutionInput::from_legacy_form(&transition);
         assert_eq!(
@@ -125,7 +244,12 @@ fn should_take_out_only_the_signature_of_the_transition() {
         );
         let mut without_signature = transition.clone();
         without_signature.set_signature(BinaryData::default());
-        assert_eq!(input.state_transition(), &without_signature);
+        assert_eq!(
+            input.state_transition(),
+            &without_signature,
+            "{}",
+            transition.name()
+        );
         assert_eq!(
             input
                 .state_transition()
@@ -144,6 +268,33 @@ fn should_take_out_only_the_signature_of_the_transition() {
     }
 }
 
+/// A shield from asset lock keeps its asset lock signature: execution verifies it in the
+/// transform that verifies its shielded bundle.
+#[test]
+fn should_leave_the_asset_lock_signature_of_a_shield_from_asset_lock() {
+    let transition = signed(ShieldFromAssetLockTransition::V1(
+        ShieldFromAssetLockTransitionV1 {
+            asset_lock_proof: AssetLockProof::default(),
+            actions: vec![],
+            value_balance: 5,
+            anchor: [2; 32],
+            proof: vec![3],
+            binding_signature: [4; 64],
+            surplus_output: None,
+            signature: Default::default(),
+        },
+    ));
+    let input = ExecutionInput::from_legacy_form(&transition);
+    assert_eq!(input.state_transition(), &transition);
+    assert_eq!(
+        input
+            .state_transition()
+            .signature()
+            .map(|signature| signature.len()),
+        Some(65)
+    );
+}
+
 /// A transition with no signature of its own, here one spent from addresses, is left as it is:
 /// its witnesses are read by the execution check that verifies them.
 #[test]
@@ -156,66 +307,15 @@ fn should_leave_a_transition_without_a_signature_of_its_own_as_it_is() {
     );
 }
 
-fn platform() -> TempPlatform<MockCoreRPCLike> {
-    TestPlatformBuilder::new()
-        .with_config(PlatformConfig {
-            testing_configs: PlatformTestConfig {
-                disable_instant_lock_signature_verification: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .with_latest_protocol_version()
-        .build_with_mock_rpc()
-        .set_genesis_state()
-}
-
-fn state_at(platform: &TempPlatform<MockCoreRPCLike>, protocol_version: u32) -> PlatformState {
-    let mut state = platform.state.load().as_ref().clone();
-    state.set_current_protocol_version_in_consensus(protocol_version);
-    state
-}
-
-async fn signed_transfer(
-    sender: &Identity,
-    signer: &SimpleSigner,
-    key: &IdentityPublicKey,
-) -> StateTransition {
-    let mut transition: StateTransition =
-        IdentityCreditTransferTransition::from(IdentityCreditTransferTransitionV0 {
-            identity_id: sender.id(),
-            recipient_id: [9; 32].into(),
-            amount: 100_000,
-            nonce: 1,
-            user_fee_increase: 0,
-            signature_public_key_id: key.id(),
-            signature: Default::default(),
-        })
-        .into();
-    let signable_bytes = transition
-        .signable_bytes()
-        .expect("expected signable bytes");
-    transition.set_signature(
-        signer
-            .sign(key, &signable_bytes)
-            .await
-            .expect("expected to sign"),
-    );
-    transition
-}
-
-type IdentitySignedOutcome = (
-    ConsensusValidationResult<dpp::identity::PartialIdentity>,
-    StateTransitionExecutionContext,
-);
-
 fn identity_signed_check(
     platform: &TempPlatform<MockCoreRPCLike>,
     transition: &StateTransition,
     authorization: &dyn IdentitySignatureAuthorization,
     platform_version: &PlatformVersion,
-) -> IdentitySignedOutcome {
-    use dpp::version::DefaultForPlatformVersion;
+) -> (
+    ConsensusValidationResult<PartialIdentity>,
+    StateTransitionExecutionContext,
+) {
     let mut execution_context =
         StateTransitionExecutionContext::default_for_platform_version(platform_version)
             .expect("expected an execution context");
@@ -233,28 +333,36 @@ fn identity_signed_check(
     (result, execution_context)
 }
 
+fn assert_refused_signature(result: &ConsensusValidationResult<PartialIdentity>) {
+    assert_matches!(
+        result.errors.as_slice(),
+        [ConsensusError::SignatureError(
+            SignatureError::InvalidStateTransitionSignatureError(_)
+        )]
+    );
+    assert!(result.data.is_none());
+}
+
 /// Generation 3 fetches, refuses and charges what generation 2 does, from execution: the
 /// operations it charges for a transition are the same whether the signature is verified from
 /// the transition or not verified at all, so a node that executes without the witness charges
-/// the same fee.
+/// the same fee. The signature authorizes only the transition it was made for.
 #[tokio::test]
 async fn should_charge_the_identity_signature_check_from_execution_whatever_the_witness() {
     let platform_version = PlatformVersion::latest();
     let mut platform = platform();
-    let (mut identity, mut signer, _) =
-        setup_identity_with_system_credits(&mut platform, 41, 10_000_000_000);
-    let transfer_key = setup_add_key_to_identity(
-        &mut platform,
-        &mut identity,
-        &mut signer,
-        42,
-        2,
-        Purpose::TRANSFER,
-        SecurityLevel::CRITICAL,
-        KeyType::ECDSA_SECP256K1,
-        None,
-    );
-    let transition = signed_transfer(&identity, &signer, &transfer_key).await;
+    let sender = sender(&mut platform, 41, dash_to_credits!(1.0));
+    let id = sender.identity.id();
+    let transition = transfer(
+        id,
+        [9; 32].into(),
+        100_000,
+        1,
+        sender.transfer_key.id(),
+        &sender.signer,
+        &sender.transfer_key,
+    )
+    .await;
     let input = ExecutionInput::from_legacy_form(&transition);
 
     let (generation_2, generation_2_context) =
@@ -299,95 +407,162 @@ async fn should_charge_the_identity_signature_check_from_execution_whatever_the_
         input.state_transition(),
         &TEST_PLATFORM_V7,
     );
-    assert_matches!(
-        refused.errors.as_slice(),
-        [ConsensusError::SignatureError(
-            SignatureError::InvalidStateTransitionSignatureError(_)
-        )]
+    assert_refused_signature(&refused);
+
+    // A valid signature of another transfer, by the same key, does not authorize this one
+    let other_transfer = transfer(
+        id,
+        [9; 32].into(),
+        200_000,
+        1,
+        sender.transfer_key.id(),
+        &sender.signer,
+        &sender.transfer_key,
+    )
+    .await;
+    let (refused, _) = identity_signed_check(
+        &platform,
+        input.state_transition(),
+        &other_transfer,
+        &TEST_PLATFORM_V7,
     );
-    assert!(refused.data.is_none());
+    assert_refused_signature(&refused);
 }
 
-/// Generation 1 of the top up's transform validates the asset lock and charges for its
-/// signature as generation 0 does, from execution, and builds the same action, whether the
-/// signature is verified from the transition or not verified at all.
-#[tokio::test]
-async fn should_charge_the_asset_lock_signature_from_execution_whatever_the_witness() {
-    let platform_version = PlatformVersion::latest();
-    let mut platform = platform();
-    let (identity, _, _) = setup_identity_with_system_credits(&mut platform, 43, 1_000_000);
-    let mut rng = StdRng::seed_from_u64(44);
-    let (_, private_key) = KeyType::ECDSA_SECP256K1
-        .random_public_and_private_key_data(&mut rng, platform_version)
-        .expect("expected a key");
-    let asset_lock_proof = instant_asset_lock_proof_fixture(
-        Some(PrivateKey::from_byte_array(&private_key, Network::Testnet).expect("a key")),
-        None,
-    );
-    let transition = IdentityTopUpTransition::try_from_identity_with_private_key(
-        &identity,
-        asset_lock_proof,
-        private_key.as_slice(),
-        0,
-        platform_version,
-        None,
-    )
-    .expect("expected a top up");
-    let input = ExecutionInput::from_legacy_form(&transition);
-
-    let transform = |transition: &StateTransition,
-                     authorization: &dyn AssetLockSignatureAuthorization,
-                     state: &PlatformState| {
-        let StateTransition::IdentityTopUp(top_up) = transition else {
-            panic!("expected a top up");
-        };
-        let platform_version = state
-            .current_platform_version()
-            .expect("expected a platform version");
-        let platform_ref = PlatformRef {
-            drive: &platform.drive,
-            state,
-            config: &platform.config,
-            core_rpc: &platform.core_rpc,
-        };
-        let mut execution_context = {
-            use dpp::version::DefaultForPlatformVersion;
-            StateTransitionExecutionContext::default_for_platform_version(platform_version)
-                .expect("expected an execution context")
-        };
-        let result = top_up
-            .transform_into_action_for_identity_top_up_transition(
+/// The result and the operations of the transform of `transition`, a transition funded by an
+/// asset lock, at the version of `state`.
+fn transform(
+    platform: &TempPlatform<MockCoreRPCLike>,
+    transition: &StateTransition,
+    authorization: &dyn AssetLockSignatureAuthorization,
+    state: &PlatformState,
+) -> (String, Vec<ValidationOperation>) {
+    let platform_version = state
+        .current_platform_version()
+        .expect("expected a platform version");
+    let platform_ref = PlatformRef {
+        drive: &platform.drive,
+        state,
+        config: &platform.config,
+        core_rpc: &platform.core_rpc,
+    };
+    let mut execution_context =
+        StateTransitionExecutionContext::default_for_platform_version(platform_version)
+            .expect("expected an execution context");
+    let signable_bytes = transition
+        .signable_bytes()
+        .expect("expected signable bytes");
+    let result = match transition {
+        StateTransition::IdentityCreate(identity_create) => identity_create
+            .transform_into_action_for_identity_create_transition(
                 &platform_ref,
-                transition
-                    .signable_bytes()
-                    .expect("expected signable bytes"),
+                signable_bytes,
                 authorization,
                 ValidationMode::Validator,
                 &mut execution_context,
                 None,
-            )
-            .expect("expected the transform to run");
-        (
-            format!("{result:?}"),
-            execution_context.operations_consume(),
-        )
-    };
+            ),
+        StateTransition::IdentityTopUp(top_up) => top_up
+            .transform_into_action_for_identity_top_up_transition(
+                &platform_ref,
+                signable_bytes,
+                authorization,
+                ValidationMode::Validator,
+                &mut execution_context,
+                None,
+            ),
+        StateTransition::AddressFundingFromAssetLock(address_funding) => address_funding
+            .transform_into_action_for_address_funding_from_asset_lock_transition(
+                &platform_ref,
+                signable_bytes,
+                BTreeMap::new(),
+                authorization,
+                ValidationMode::Validator,
+                &mut execution_context,
+                None,
+            ),
+        transition => panic!("{} is not funded by an asset lock", transition.name()),
+    }
+    .expect("expected the transform to run");
+    (
+        format!("{result:?}"),
+        execution_context.operations_consume(),
+    )
+}
 
-    let latest_state = state_at(&platform, platform_version.protocol_version);
-    let split_state = state_at(&platform, TEST_PROTOCOL_VERSION_7);
-    let generation_0 = transform(&transition, &transition, &latest_state);
-    let with_witness = transform(input.state_transition(), &transition, &split_state);
-    let without_witness = transform(input.state_transition(), &WitnessOmitted, &split_state);
+/// Generation 1 of the transform validates the asset lock and charges for its signature as
+/// generation 0 does, from execution, and builds the same action, whether the signature is
+/// verified from the transition or not verified at all; a signature of another transition is
+/// refused.
+fn assert_asset_lock_signature_charged_from_execution(
+    platform: &TempPlatform<MockCoreRPCLike>,
+    transition: &StateTransition,
+    other_transition: &StateTransition,
+) {
+    let input = ExecutionInput::from_legacy_form(transition);
+    let latest_state = state_at(platform, PlatformVersion::latest().protocol_version);
+    let split_state = state_at(platform, TEST_PROTOCOL_VERSION_7);
 
-    assert!(generation_0.0.contains("IdentityTopUpAction"));
+    let generation_0 = transform(platform, transition, transition, &latest_state);
+    let with_witness = transform(platform, input.state_transition(), transition, &split_state);
+    let without_witness = transform(
+        platform,
+        input.state_transition(),
+        &WitnessOmitted,
+        &split_state,
+    );
+
+    assert!(generation_0.0.contains("errors: []"), "{}", generation_0.0);
+    assert!(generation_0
+        .1
+        .iter()
+        .any(|operation| matches!(operation, ValidationOperation::SignatureVerification(_))));
     assert_eq!(with_witness, generation_0);
     assert_eq!(without_witness, generation_0);
 
-    // The execution input carries no signature, so it cannot authorize itself
-    let refused = transform(
-        input.state_transition(),
-        input.state_transition(),
-        &split_state,
+    // The execution input carries no signature, so it cannot authorize itself, and a signature
+    // of another transition does not authorize this one
+    for authorization in [input.state_transition(), other_transition] {
+        let refused = transform(
+            platform,
+            input.state_transition(),
+            authorization,
+            &split_state,
+        );
+        assert!(refused.0.contains("BasicECDSAError"), "{}", refused.0);
+    }
+}
+
+#[tokio::test]
+async fn should_charge_the_asset_lock_signature_of_an_identity_create_from_execution() {
+    let platform = platform();
+    assert_asset_lock_signature_charged_from_execution(
+        &platform,
+        &identity_create(44, KeyType::ML_DSA_65_HASH256).await,
+        &signed_with_another_one_time_key(
+            identity_create(44, KeyType::ML_DSA_65_HASH256).await,
+            45,
+        ),
     );
-    assert!(refused.0.contains("BasicECDSAError"), "{}", refused.0);
+}
+
+#[tokio::test]
+async fn should_charge_the_asset_lock_signature_of_an_identity_top_up_from_execution() {
+    let mut platform = platform();
+    let identity = sender(&mut platform, 46, dash_to_credits!(0.1)).identity;
+    assert_asset_lock_signature_charged_from_execution(
+        &platform,
+        &top_up(&identity, 47),
+        &top_up(&identity, 48),
+    );
+}
+
+#[tokio::test]
+async fn should_charge_the_asset_lock_signature_of_an_address_funding_from_execution() {
+    let platform = platform();
+    assert_asset_lock_signature_charged_from_execution(
+        &platform,
+        &address_funding(49).await,
+        &signed_with_another_one_time_key(address_funding(49).await, 50),
+    );
 }

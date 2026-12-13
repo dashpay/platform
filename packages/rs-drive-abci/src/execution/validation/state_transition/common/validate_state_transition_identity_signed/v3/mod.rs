@@ -201,7 +201,7 @@ impl ValidateStateTransitionIdentitySignatureV3 for StateTransition {
         ));
 
         let authorization_result =
-            authorization.authorize_identity_signature(public_key, platform_version)?;
+            authorization.authorize_identity_signature(self, public_key, platform_version)?;
         if !authorization_result.is_valid() {
             return Ok(ConsensusValidationResult::new_with_errors(
                 authorization_result.errors,
