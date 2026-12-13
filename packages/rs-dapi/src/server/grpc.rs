@@ -34,8 +34,8 @@ const GRPC_REQUEST_TIME_SAFETY_MARGIN: Duration = Duration::from_millis(50);
 // dying here with tonic's generic decode-limit status. The largest
 // legitimate payloads are `getPathElements` (MAX_PATH_QUERY_BYTES,
 // 64 KiB of raw components, ~65 KiB encoded) and broadcast state
-// transitions (`max_state_transition_size`, 65,535 bytes from protocol
-// version 16, 20 KiB before).
+// transitions (up to 112,000 bytes for contract creates and updates
+// from protocol version 16, plus the protobuf envelope).
 const MAX_PLATFORM_DECODING_BYTES: usize = 128 * 1024; // 128 KiB
 // Same principle for Core: sized above the largest app-layer budget
 // (raw transaction wire cap, 400 KB) plus envelope overhead.
@@ -277,9 +277,23 @@ fn parse_grpc_timeout_header(headers: &HeaderMap) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dapi_grpc::Message;
+    use dapi_grpc::platform::v0::BroadcastStateTransitionRequest;
+    use dpp::version::PLATFORM_VERSIONS;
     use std::future::Future;
     use std::sync::{Arc, Mutex};
     use std::task::{Context, Poll};
+
+    #[test]
+    fn should_fit_every_contract_transition_with_its_request_framing() {
+        for version in PLATFORM_VERSIONS {
+            let limit = version.system_limits.max_contract_state_transition_size as usize;
+            let request = BroadcastStateTransitionRequest {
+                state_transition: vec![0; limit],
+            };
+            assert!(request.encoded_len() <= MAX_PLATFORM_DECODING_BYTES);
+        }
+    }
 
     #[derive(Clone)]
     struct SlowService;

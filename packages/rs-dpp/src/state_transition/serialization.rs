@@ -173,7 +173,7 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine;
     use platform_value::string_encoding::Encoding;
-    use platform_value::{Identifier, Value};
+    use platform_value::{platform_value, BinaryData, Identifier, Value};
     use crate::bls::native_bls::NativeBlsModule;
     use crate::data_contract::accessors::v0::DataContractV0Getters;
     use crate::identity::state_transition::AssetLockProved;
@@ -185,7 +185,15 @@ mod tests {
     use crate::serialization::PlatformMessageSignable;
     use crate::serialization::Signable;
     use crate::serialization::{PlatformDeserializableUntrusted, PlatformSerializable};
-    use crate::state_transition::data_contract_create_transition::DataContractCreateTransition;
+    use crate::contract_group::{
+        ContractGroupMember, ContractGroupMembership, ContractGroupRegistration,
+    };
+    use crate::data_contract::document_type::definition::DocumentTypeDefinition;
+    use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+    use crate::state_transition::data_contract_create_transition::{
+        DataContractCreateTransition, DataContractCreateTransitionV0, DataContractCreateTransitionV1,
+    };
+    use crate::state_transition::validate_state_transition_bytes_size;
     use crate::state_transition::data_contract_update_transition::{
         DataContractUpdateTransition, DataContractUpdateTransitionV0,
     };
@@ -483,6 +491,146 @@ mod tests {
         let recovered_state_transition = StateTransition::deserialize_from_bytes_untrusted(&bytes)
             .expect("expected to deserialize state transition");
         assert_eq!(state_transition, recovered_state_transition);
+    }
+
+    /// Keep the string length prefix at five bytes while measuring the overhead.
+    fn sized_contract(size: usize) -> DataContractInSerializationFormat {
+        let version = PlatformVersion::latest();
+        let fixture = get_data_contract_fixture(None, 1, version.protocol_version);
+        let mut format = DataContractInSerializationFormat::try_from_data_contract_for_transition(
+            fixture.data_contract(),
+            version,
+        )
+        .unwrap();
+        let set_length = |format: &mut DataContractInSerializationFormat, len| {
+            let DataContractInSerializationFormat::V3(typed) = format else {
+                panic!("typed contract")
+            };
+            let definition = |comment: String| {
+                let schema = platform_value!({
+                    "type": "object",
+                    "properties": {"p": {"type": "string", "position": 0, "$comment": comment}},
+                    "additionalProperties": false
+                });
+                DocumentTypeDefinition::try_from_schema(&schema, version).unwrap()
+            };
+            let member = definition(String::new());
+            for i in 0..16 {
+                typed
+                    .document_definitions
+                    .insert(format!("d{i:063}"), member.clone());
+            }
+            typed
+                .document_definitions
+                .insert("padding".into(), definition("x".repeat(len)));
+        };
+        let encoded = |contract: &DataContractInSerializationFormat| {
+            bincode::encode_to_vec(contract, PLATFORM_BINCODE_CONFIG)
+                .unwrap()
+                .len()
+        };
+        set_length(&mut format, size);
+        let overhead = encoded(&format) - size;
+        set_length(&mut format, size - overhead);
+        assert_eq!(encoded(&format), size);
+        format
+    }
+
+    #[test]
+    fn should_fit_a_full_contract_with_group_fields_and_the_largest_signature() {
+        let version = PlatformVersion::latest();
+        let data_contract = sized_contract(100_000);
+        let grouped = StateTransition::DataContractCreate(DataContractCreateTransition::V1(
+            DataContractCreateTransitionV1 {
+                data_contract: data_contract.clone(),
+                identity_nonce: u64::MAX,
+                user_fee_increase: u16::MAX,
+                signature_public_key_id: u32::MAX,
+                signature: BinaryData::new(vec![0; 7_856]),
+                contract_group: Some(ContractGroupRegistration {
+                    admins: (0..16).map(|i| Identifier::from([i; 32])).collect(),
+                    name: Some("𐀀".repeat(64)),
+                    description: Some("𐀀".repeat(256)),
+                }),
+                contract_group_memberships: (0..16)
+                    .map(|i| ContractGroupMembership {
+                        contract_group_id: Identifier::from([i; 32]),
+                        member: ContractGroupMember::DocumentType(format!("d{i:063}")),
+                    })
+                    .collect(),
+            },
+        ));
+        let bytes = grouped.serialize_to_bytes().unwrap();
+        assert_eq!(&bytes[..2], &[0, 1]);
+        assert_eq!(bytes.len() - 100_000, 11_249);
+        validate_state_transition_bytes_size(&bytes, version).unwrap();
+        assert_eq!(
+            StateTransition::deserialize_from_bytes_untrusted_exact(&bytes).unwrap(),
+            grouped
+        );
+
+        // ECDSA, ML-DSA-44, ML-DSA-65, its hybrid and hash forms, and SLH-DSA.
+        for signature_size in [65, 2_420, 3_309, 3_405, 5_261, 7_856] {
+            let signature = BinaryData::new(vec![0; signature_size]);
+            let create = StateTransition::DataContractCreate(DataContractCreateTransition::V0(
+                DataContractCreateTransitionV0 {
+                    data_contract: data_contract.clone(),
+                    identity_nonce: u64::MAX,
+                    user_fee_increase: u16::MAX,
+                    signature_public_key_id: u32::MAX,
+                    signature: signature.clone(),
+                },
+            ));
+            let update = StateTransition::DataContractUpdate(DataContractUpdateTransition::V0(
+                DataContractUpdateTransitionV0 {
+                    data_contract: data_contract.clone(),
+                    identity_contract_nonce: u64::MAX,
+                    user_fee_increase: u16::MAX,
+                    signature_public_key_id: u32::MAX,
+                    signature,
+                },
+            ));
+            for (transition, tag) in [(create, 0), (update, 1)] {
+                let bytes = transition.serialize_to_bytes().unwrap();
+                assert_eq!(&bytes[..2], &[tag, 0]);
+                validate_state_transition_bytes_size(&bytes, version).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn should_reserve_one_byte_for_the_tag_when_decoding_an_untagged_contract() {
+        let limit = STATE_TRANSITION_MAX_ENCODED_BYTES;
+        let create = |size| {
+            DataContractCreateTransition::V0(DataContractCreateTransitionV0 {
+                data_contract: sized_contract(size),
+                identity_nonce: 1,
+                user_fee_increase: 0,
+                signature_public_key_id: 0,
+                signature: BinaryData::new(vec![0; 65]),
+            })
+        };
+        let overhead = create(100_000).serialize_to_bytes().unwrap().len() - 100_000;
+        for len in [limit - 1, limit] {
+            let transition = create(len - overhead);
+            let body = transition.serialize_to_bytes().unwrap();
+            assert_eq!(body.len(), len);
+            let decoded = StateTransition::deserialize_untagged_untrusted_exact(
+                StateTransitionType::DataContractCreate,
+                &body,
+            );
+            if len < limit {
+                assert_eq!(
+                    decoded.unwrap(),
+                    StateTransition::DataContractCreate(transition)
+                );
+            } else {
+                assert!(matches!(
+                    decoded,
+                    Err(ProtocolError::MaxEncodedBytesReachedError { .. })
+                ));
+            }
+        }
     }
 
     #[test]
@@ -843,11 +991,7 @@ mod tests {
 
     #[test]
     fn deserialize_crafted_vec_exceeding_limit_is_rejected() {
-        // Craft a payload with a Vec<u8> claiming 200,000 bytes — exceeds the
-        // 100,000 byte budget configured on StateTransition.
-        // The limit causes bincode to reject the read (either as Io/LimitExceeded
-        // or UnexpectedEnd depending on the exact code path). Either way, the
-        // deserialization must fail safely without OOM.
+        // A truncated vector must fail even without a decoder byte budget.
         let payload = craft_oversized_vec_payload(200_000);
         let result = StateTransition::deserialize_from_bytes_untrusted(&payload);
         assert!(

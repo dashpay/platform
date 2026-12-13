@@ -51,6 +51,7 @@ use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
@@ -267,8 +268,8 @@ pub(in crate::data_contract) enum SchemaRules {
     /// rules of its own and the grammar it adds.
     Protocol15,
     /// Protocol version 15's with document permissions (`check_document_type_schema` 3):
-    /// `permissions` among the keys of a document schema, and `$actorId` naming the writer
-    /// wherever a reference may name `$ownerId`.
+    /// `permissions` among the keys of a document schema, `$actorId` naming the writer
+    /// wherever a reference may name `$ownerId`, and `$actorId` a property a rule reads.
     Protocol15WithPermissions,
 }
 
@@ -284,8 +285,9 @@ pub(super) fn check_document_type_schema(
 }
 
 /// [`check_document_type_schema`] of `check_document_type_schema` 3: the same rules, with
-/// `permissions` among the keys of a document schema and `$actorId` naming the writer wherever
-/// a reference may name `$ownerId` ([`SchemaRules::Protocol15WithPermissions`]).
+/// `permissions` among the keys of a document schema, `$actorId` naming the writer wherever a
+/// reference may name `$ownerId`, and `$actorId` a property a rule reads
+/// ([`SchemaRules::Protocol15WithPermissions`]).
 pub(super) fn check_document_type_schema_admitting_permissions(
     root: &Value,
     platform_version: &PlatformVersion,
@@ -452,11 +454,13 @@ pub(super) fn check_validation_schema(
 pub(super) fn check_definition_validation_schema(
     definition: &DocumentTypeDefinitionV0,
     definitions: Option<&SortedMap<Property>>,
+    shared: Option<&mut SharedValidation<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentSchemaValidator, ProtocolError> {
     with_compiled_patterns(DocumentSchemaValidator::try_from_definition(
         definition,
         definitions,
+        shared,
         platform_version,
     ))
 }
@@ -527,6 +531,14 @@ impl Checker<'_> {
     fn is_writer_name(&self, text: &str) -> bool {
         text == "$ownerId"
             || (self.rules == SchemaRules::Protocol15WithPermissions && text == ACTOR_ID)
+    }
+
+    /// Whether `text`, a property a rule of `propertyConstraints` or `deleteConstraints` reads,
+    /// is `$actorId`, the identity signing the write, which a rule reads under
+    /// [`SchemaRules::Protocol15WithPermissions`] alone, never through `$old.`: the parse
+    /// selected beside it (`parse_property_constraints` 2) reads it as an identifier.
+    fn is_rule_actor(&self, text: &str) -> bool {
+        self.rules == SchemaRules::Protocol15WithPermissions && text == ACTOR_ID
     }
 }
 

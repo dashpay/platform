@@ -11,6 +11,7 @@ mod delete_constraints;
 mod deletion;
 mod derived_index_values;
 mod distinct_from;
+mod document_permissions;
 mod document_ttl;
 mod dpns;
 mod dpns_v3;

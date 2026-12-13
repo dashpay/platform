@@ -41,6 +41,7 @@ use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
+use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use dpp::data_contract::document_type::{DocumentType, DocumentTypeRef};
 use dpp::document::document_methods::DocumentMethodsV0;
 use dpp::document::property_names::CREATED_AT;
@@ -601,17 +602,27 @@ impl IdentityWallet {
         Ok(key)
     }
 
-    /// Refuse, before anything is signed, a document that `owner_identity_id`
-    /// does not own: Platform would refuse the transition.
-    fn require_document_owner(
+    /// The creation options a write of `document` by `identity_id` is signed with: the
+    /// default ones when `identity_id` owns it; ones naming `identity_id` as the signer when
+    /// it does not and `document_type` declares permissions (protocol version 16), whose
+    /// rules Platform judges. A write of another identity's document of a type without
+    /// permissions is refused before anything is signed: sent, it would only be a paid
+    /// refusal.
+    fn document_write_options(
         document: &Document,
-        owner_identity_id: &Identifier,
-    ) -> Result<(), PlatformWalletError> {
-        if document.owner_id() == *owner_identity_id {
-            Ok(())
+        document_type: DocumentTypeRef<'_>,
+        identity_id: &Identifier,
+    ) -> Result<StateTransitionCreationOptions, PlatformWalletError> {
+        if document.owner_id() == *identity_id {
+            Ok(StateTransitionCreationOptions::default())
+        } else if document_type.permissions().is_some() {
+            Ok(StateTransitionCreationOptions {
+                signer_identity_id: Some(*identity_id),
+                ..Default::default()
+            })
         } else {
             Err(PlatformWalletError::InvalidParameter(format!(
-                "Document {} is owned by {}, not by {owner_identity_id}",
+                "Document {} is owned by {}, not by {identity_id}",
                 document.id(),
                 document.owner_id()
             )))
@@ -629,7 +640,12 @@ impl IdentityWallet {
     /// [`Self::select_document_signing_key`]), broadcasts via
     /// `Sdk::document_replace` on the platform-wallet 8 MB worker stack,
     /// and returns the confirmed `Document`. A document the owner does not
-    /// hold is refused before anything is signed.
+    /// hold is refused before anything is signed. On a document type with permissions (protocol version 16)
+    /// `owner_identity_id` may be another identity of the wallet the type's rules may grant
+    /// the action: the write is signed as it, with its own key and contract nonce, and
+    /// Platform judges the rules. On such a type the returned document is the state the
+    /// write was proved to leave, not proof that this submission executed: another
+    /// identity's write may leave the same document.
     pub async fn replace_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -659,7 +675,8 @@ impl IdentityWallet {
         let mut document = self
             .fetch_current_document(&data_contract, document_type_name, document_id)
             .await?;
-        Self::require_document_owner(&document, owner_identity_id)?;
+        let write_options =
+            Self::document_write_options(&document, document_type.as_ref(), owner_identity_id)?;
 
         // Parse + sanitize the new properties, then overwrite the
         // fetched document's property map. The system fields (id, owner,
@@ -697,7 +714,8 @@ impl IdentityWallet {
                         Arc::clone(data_contract),
                         document_type_name.to_string(),
                         document.clone(),
-                    );
+                    )
+                    .with_state_transition_creation_options(write_options);
                     self.sdk
                         .document_replace(builder, &signing_key, &SignerRef(signer))
                         .await
@@ -974,7 +992,12 @@ impl IdentityWallet {
     /// security level allows, the key's contract bounds admit and `signer`
     /// can sign with (see [`Self::select_document_signing_key`]). A
     /// document the owner does not hold is refused before anything is
-    /// signed.
+    /// signed. On a document type with permissions (protocol version 16)
+    /// `owner_identity_id` may be another identity of the wallet the type's rules may grant
+    /// the action: the write is signed as it, with its own key and contract nonce, and
+    /// Platform judges the rules. On such a type the returned document is the state the
+    /// write was proved to leave, not proof that this submission executed: another
+    /// identity's write may leave the same document.
     pub async fn transfer_document_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -1020,7 +1043,11 @@ impl IdentityWallet {
         let mut document = self
             .fetch_current_document(&data_contract, document_type_name, document_id)
             .await?;
-        Self::require_document_owner(&document, owner_identity_id)?;
+        let write_options = Self::document_write_options(
+            &document,
+            document_type_of(&data_contract, document_type_name)?.as_ref(),
+            owner_identity_id,
+        )?;
         document.increment_revision().map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(
                 "Failed to increment document revision: {e}"
@@ -1051,7 +1078,8 @@ impl IdentityWallet {
                         document_type_name.to_string(),
                         document.clone(),
                         *recipient_id,
-                    );
+                    )
+                    .with_state_transition_creation_options(write_options);
                     self.sdk
                         .document_transfer(builder, &signing_key, &SignerRef(signer))
                         .await
@@ -1082,7 +1110,12 @@ impl IdentityWallet {
     ///
     /// Signed with the owner's key, chosen as in
     /// [`Self::transfer_document_with_signer`]. A document the owner does
-    /// not hold is refused before anything is signed.
+    /// not hold is refused before anything is signed. On a document type with permissions (protocol version 16)
+    /// `owner_identity_id` may be another identity of the wallet the type's rules may grant
+    /// the action: the write is signed as it, with its own key and contract nonce, and
+    /// Platform judges the rules. On such a type the returned document is the state the
+    /// write was proved to leave, not proof that this submission executed: another
+    /// identity's write may leave the same document.
     pub async fn set_document_price_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -1128,7 +1161,11 @@ impl IdentityWallet {
         let mut document = self
             .fetch_current_document(&data_contract, document_type_name, document_id)
             .await?;
-        Self::require_document_owner(&document, owner_identity_id)?;
+        let write_options = Self::document_write_options(
+            &document,
+            document_type_of(&data_contract, document_type_name)?.as_ref(),
+            owner_identity_id,
+        )?;
         document.increment_revision().map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(
                 "Failed to increment document revision: {e}"
@@ -1159,7 +1196,8 @@ impl IdentityWallet {
                         document_type_name.to_string(),
                         document.clone(),
                         price as Credits,
-                    );
+                    )
+                    .with_state_transition_creation_options(write_options);
                     self.sdk
                         .document_set_price(builder, &signing_key, &SignerRef(signer))
                         .await
@@ -1992,6 +2030,105 @@ mod tests {
             "{error:?}"
         );
         assert!(signer.0.lock().unwrap().is_empty());
+    }
+
+    /// A contract whose `note` type anyone may replace, transfer and reprice (protocol
+    /// version 16 permissions), so an identity other than the owner may sign those writes.
+    fn contract_granting_others() -> DataContract {
+        DataContractFactory::new(PlatformVersion::latest().protocol_version)
+            .unwrap()
+            .create_with_value_config(
+                Identifier::from([1; 32]),
+                1,
+                platform_value!({
+                    "note": {
+                        "type": "object",
+                        "documentsMutable": true,
+                        "canBeDeleted": true,
+                        "transferable": 1,
+                        "tradeMode": 1,
+                        "signatureSecurityLevelRequirement": SecurityLevel::HIGH as u8,
+                        "properties": {"message": {"type": "string", "maxLength": 64, "position": 0}},
+                        "additionalProperties": false,
+                        "permissions": {
+                            "anyoneCreates": {
+                                "roles": "$authenticated", "actions": ["create"], "fields": ["*"]
+                            },
+                            "anyoneManages": {
+                                "roles": "$authenticated",
+                                "actions": ["replace"],
+                                "fields": ["*"]
+                            },
+                            "anyoneMoves": {
+                                "roles": "$authenticated",
+                                "actions": ["transfer", "update_price"]
+                            }
+                        }
+                    }
+                }),
+                None,
+                None,
+            )
+            .unwrap()
+            .data_contract_owned()
+    }
+
+    /// On a type with permissions the rules, which Platform judges, decide who may replace,
+    /// transfer or reprice a document: a write of a document another identity owns is signed
+    /// with the wallet identity's own key and contract nonce and sent, not refused before.
+    #[tokio::test]
+    async fn should_sign_a_write_of_another_identitys_document_where_permissions_decide() {
+        let contract = contract_granting_others();
+        let note_id = Identifier::from(NOTE_ID);
+        let wallet_key = auth_key(1, SecurityLevel::CRITICAL, KeyType::ECDSA_SECP256K1);
+
+        macro_rules! assert_signed_as_the_wallet_identity {
+            ($name:literal, |$wallet:ident, $signer:ident| $operation:expr) => {{
+                // The mock answers the wallet identity's nonce, and only that one
+                let wallet = trading_wallet(&contract, Some(owner())).await;
+                let $wallet = wallet.identity();
+                let signer = RecordingSigner::default();
+                let $signer = &signer;
+                let error = $operation
+                    .await
+                    .map(drop)
+                    .expect_err(concat!($name, ": the mock answers no broadcast"));
+                assert!(
+                    format!("{error:?}").contains("BroadcastStateTransitionRequest"),
+                    "{}: {error:?}",
+                    $name
+                );
+                assert_eq!(*signer.0.lock().unwrap(), vec![wallet_key.clone()], $name);
+            }};
+        }
+
+        assert_signed_as_the_wallet_identity!("replace", |wallet, signer| wallet
+            .replace_document_with_signer(
+                &owner(),
+                &contract.id(),
+                "note",
+                &note_id,
+                r#"{"message":"hello"}"#,
+                signer
+            ));
+        assert_signed_as_the_wallet_identity!("transfer", |wallet, signer| wallet
+            .transfer_document_with_signer(
+                &owner(),
+                &contract.id(),
+                "note",
+                &note_id,
+                &Identifier::from([0x77; 32]),
+                signer
+            ));
+        assert_signed_as_the_wallet_identity!("set price", |wallet, signer| wallet
+            .set_document_price_with_signer(
+                &owner(),
+                &contract.id(),
+                "note",
+                &note_id,
+                1_000,
+                signer
+            ));
     }
 
     /// No document write names a key: the wallet signs with the first

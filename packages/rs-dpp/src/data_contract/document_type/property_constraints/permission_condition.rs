@@ -1,6 +1,6 @@
-//! The `when` of a document permission rule: one `propertyConstraints` condition, parsed with
-//! one more identifier operand, `$actorId` ([`ACTOR_ID`]), the identity that signs the
-//! transition, and held to two more rules.
+//! The `when` of a document permission rule: one `propertyConstraints` condition, whose
+//! grammar reads `$actorId` ([`ACTOR_ID`]), the identity that signs the transition, as an
+//! identifier operand, held to two more rules.
 //!
 //! * **Absent values are guarded.** A condition reads a property the document leaves out as
 //!   0, or as equal to nothing, which for a permission would be a grant by accident. So every
@@ -19,14 +19,13 @@
 //!   condition reads a document a reference points at.
 
 use super::{
-    parse_condition, single_entry, ConstraintComparison, ContainsNeedle, EqualityKind,
+    actor_operand_parsed, parse_condition, single_entry, ConstraintComparison, EqualityKind,
     ParseContext, PropertyConstraint, PropertyRead, ABS, ABSENT, ADD, ALL_OF, ANY_OF, BYTE_AT,
     BYTE_LENGTH, CONST, CONTAINS, COUNT, COUNT_OF, COUNT_PRESENT, DIVIDE, ENDS_WITH, IF_ABSENT,
     IF_THEN, IF_THEN_ELSE, IN, LENGTH, MAX, MIN, MODULO, MULTIPLY, NOT, NOT_IN, POWER, PRESENT,
     REFERENCED, STARTS_WITH, STORED_DOCUMENT_PREFIX, SUBTRACT, SUM_OF,
 };
 use crate::data_contract::document_type::permissions::{DocumentAction, ACTOR_ID};
-use crate::document::property_names::OWNER_ID;
 use crate::ProtocolError;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
@@ -35,7 +34,7 @@ use std::fmt::Write;
 
 /// Reads the `when` `condition` of a permission rule of the document type
 /// `document_type_name` granting `actions`, with the grammar and the shape rules of a
-/// `propertyConstraints` condition ([`super::parse_property_constraint_condition`]), plus
+/// `propertyConstraints` condition ([`super::parse_property_constraint_condition`]), which reads
 /// `$actorId` as an identifier operand, and holds it to the rules of this module.
 /// `property_kind` is as there; `absent_able` says whether a path the condition reads, through
 /// `$old.` or not, names a value the document may leave out; `contested` whether the type has
@@ -62,15 +61,26 @@ pub(in crate::data_contract) fn parse_permission_condition(
         .schema
         .parse_permission_condition
     {
-        Some(0) => Ok(parse_permission_condition_v0(
-            condition,
-            actions,
-            contested,
-            document_type_name,
-            property_kind,
-            absent_able,
-            platform_version,
-        )),
+        Some(0) => {
+            // The `when` reads `$actorId` through the rule grammar the version selects: a table
+            // pairing this generation with a rule parse that does not read it is mis-built
+            if !actor_operand_parsed(platform_version).unwrap_or(false) {
+                return Err(ProtocolError::CorruptedCodeExecution(
+                    "parse_permission_condition 0 is selected beside a \
+                     parse_property_constraints generation that does not read $actorId"
+                        .to_string(),
+                ));
+            }
+            Ok(parse_permission_condition_v0(
+                condition,
+                actions,
+                contested,
+                document_type_name,
+                property_kind,
+                absent_able,
+                platform_version,
+            ))
+        }
         None => Err(ProtocolError::UnknownVersionError(
             "parse_permission_condition is not active at a protocol version whose parser reads \
              permissions"
@@ -94,20 +104,10 @@ fn parse_permission_condition_v0(
     absent_able: &dyn Fn(&str) -> bool,
     platform_version: &PlatformVersion,
 ) -> Result<PropertyConstraint, String> {
-    // The grammar of this generation reads `$actorId`, the identity signing the transition,
-    // as an identifier operand, which no other condition does
-    let with_actor = |path: &str| {
-        if path == ACTOR_ID {
-            Some(EqualityKind::Identifier)
-        } else {
-            property_kind(path)
-        }
-    };
-    let context = ParseContext {
-        document_type_name,
-        property_kind: &with_actor,
-        platform_version,
-    };
+    // `$actorId`, the identity signing the transition, is an identifier operand of the rule
+    // grammar the version selects (`parse_property_constraints` 2), which every version
+    // selecting this generation selects
+    let context = ParseContext::new(document_type_name, property_kind, platform_version)?;
     let parsed = parse_condition(condition, &mut String::new(), 0, &context)?;
     if let Some(error) = action_read_error(&parsed, actions, contested) {
         return Err(error);
@@ -427,92 +427,6 @@ impl GuardWalk<'_, '_> {
         let walked = walk(self);
         self.at.truncate(parent);
         walked
-    }
-}
-
-impl PropertyConstraint {
-    /// The condition with every identifier read of `$actorId` read as `$ownerId` instead: what
-    /// the reads of a permission condition are checked as against the document type, both
-    /// being identifiers the system gives a condition and never properties of the document.
-    pub(in crate::data_contract) fn with_actor_read_as_owner(&self) -> PropertyConstraint {
-        let owner = |path: &String| {
-            if path == ACTOR_ID {
-                OWNER_ID.to_string()
-            } else {
-                path.clone()
-            }
-        };
-        match self {
-            PropertyConstraint::IdentifierCompare {
-                comparison,
-                path,
-                value,
-            } => PropertyConstraint::IdentifierCompare {
-                comparison: *comparison,
-                path: owner(path),
-                value: *value,
-            },
-            PropertyConstraint::IdentifierCompareProperties {
-                comparison,
-                left,
-                right,
-            } => PropertyConstraint::IdentifierCompareProperties {
-                comparison: *comparison,
-                left: owner(left),
-                right: owner(right),
-            },
-            PropertyConstraint::IdentifierIn { path, values } => PropertyConstraint::IdentifierIn {
-                path: owner(path),
-                values: values.clone(),
-            },
-            PropertyConstraint::Contains {
-                array,
-                needle: ContainsNeedle::IdentifierProperty(path),
-            } => PropertyConstraint::Contains {
-                array: array.clone(),
-                needle: ContainsNeedle::IdentifierProperty(owner(path)),
-            },
-            PropertyConstraint::AnyOf(conditions) => PropertyConstraint::AnyOf(
-                conditions
-                    .iter()
-                    .map(PropertyConstraint::with_actor_read_as_owner)
-                    .collect(),
-            ),
-            PropertyConstraint::AllOf(conditions) => PropertyConstraint::AllOf(
-                conditions
-                    .iter()
-                    .map(PropertyConstraint::with_actor_read_as_owner)
-                    .collect(),
-            ),
-            PropertyConstraint::Not(condition) => {
-                PropertyConstraint::Not(Box::new(condition.with_actor_read_as_owner()))
-            }
-            PropertyConstraint::NotIn(condition) => {
-                PropertyConstraint::NotIn(Box::new(condition.with_actor_read_as_owner()))
-            }
-            PropertyConstraint::IfThen {
-                condition,
-                then,
-                otherwise,
-            } => PropertyConstraint::IfThen {
-                condition: Box::new(condition.with_actor_read_as_owner()),
-                then: Box::new(then.with_actor_read_as_owner()),
-                otherwise: otherwise
-                    .as_ref()
-                    .map(|otherwise| Box::new(otherwise.with_actor_read_as_owner())),
-            },
-            // Every other condition compares no identifier path
-            PropertyConstraint::Compare { .. }
-            | PropertyConstraint::In { .. }
-            | PropertyConstraint::TextCompare { .. }
-            | PropertyConstraint::TextCompareProperties { .. }
-            | PropertyConstraint::TextIn { .. }
-            | PropertyConstraint::TextAffix { .. }
-            | PropertyConstraint::BytesAffix { .. }
-            | PropertyConstraint::Contains { .. }
-            | PropertyConstraint::Present(_)
-            | PropertyConstraint::Absent(_) => self.clone(),
-        }
     }
 }
 
