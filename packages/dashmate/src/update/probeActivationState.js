@@ -1,5 +1,6 @@
 import { promises as fsPromises } from 'fs';
 import semver from 'semver';
+import { pinnedImage, samePinnedImage } from './pinnedImage.js';
 
 import getConfigFormatVersion from '../config/configFile/getConfigFormatVersion.js';
 import { DASHMATE_HELPER_DOCKER_IMAGE, DASHMATE_VERSION } from '../constants.js';
@@ -146,6 +147,8 @@ export function readHelperImageVersion(image) {
 
   // A string with no tag at all is not an image tagged with a version, even
   // when it reads like one.
+  const pin = pinnedImage(image);
+  if (pin) { return pin.tag && semver.valid(pin.tag); }
   const colon = image.lastIndexOf(':');
 
   if (colon === -1) {
@@ -181,7 +184,10 @@ function isOpaqueImageRef(image) {
 async function classifyRunningHelper(container, { expectedHelperImage, docker, getExpectedImageId }) {
   const rawImage = isNonEmptyString(container?.Image) ? container.Image : null;
 
-  if (rawImage !== null && !isOpaqueImageRef(rawImage)) {
+  if (pinnedImage(rawImage) && pinnedImage(expectedHelperImage)) {
+    return { kind: samePinnedImage(rawImage, expectedHelperImage) ? 'match' : 'mismatch', runningImage: rawImage };
+  }
+  if (rawImage !== null && !isOpaqueImageRef(rawImage) && !pinnedImage(expectedHelperImage)) {
     if (rawImage === expectedHelperImage) {
       return { kind: 'match', runningImage: rawImage };
     }

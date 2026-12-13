@@ -1,4 +1,5 @@
 import semver from 'semver';
+import { pinnedImage } from './pinnedImage.js';
 import {
   DASHMATE_VERSION, NETWORK_LOCAL, NETWORK_MAINNET, NETWORK_TESTNET,
 } from '../constants.js';
@@ -87,7 +88,11 @@ export async function inspectRunningVersion(containers, docker, signal) {
   }
 
   const [helper] = helpers;
-  const readTag = (image) => parseVersion(/^(?:docker\.io\/)?dashpay\/dashmate-helper:(.+)$/.exec(image)?.[1]);
+  const readTag = (image) => {
+    const pin = pinnedImage(image);
+    if (pin) { return pin.repository === 'dashpay/dashmate-helper' ? parseVersion(pin.tag) : null; }
+    return parseVersion(/^(?:docker\.io\/)?dashpay\/dashmate-helper:([^@]+)$/.exec(image)?.[1]);
+  };
   const version = readTag(helper.Image);
   if (version || !docker || !helper.Id) {
     return { core, version };

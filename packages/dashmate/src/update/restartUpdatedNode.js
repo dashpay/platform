@@ -1,5 +1,6 @@
 import { Listr } from 'listr2';
 import lockfile from 'proper-lockfile';
+import { pinnedImage, samePinnedImage } from './pinnedImage.js';
 import inspectDockerImage from '../docker/inspectDockerImage.js';
 import isOneOffContainer from '../docker/isOneOffContainer.js';
 import withAbort from '../util/withAbort.js';
@@ -67,7 +68,10 @@ async function probeNode(config, docker, dockerCompose, signal) {
 
   const { Image: image } = helper;
   const inspectOptions = signal ? [{ abortSignal: signal }] : [];
-  const inspected = !image || IMAGE_ID.test(image)
+  const bothPinned = pinnedImage(image) && pinnedImage(DASHMATE_HELPER_DOCKER_IMAGE);
+  const inspectId = !image || IMAGE_ID.test(image)
+    || (!bothPinned && (pinnedImage(image) || pinnedImage(DASHMATE_HELPER_DOCKER_IMAGE)));
+  const inspected = inspectId
     ? await withAbort(signal, () => docker.getContainer(helper.ID).inspect(...inspectOptions))
     : null;
   if ((inspected?.Config.Image ?? image) === 'dashmate-helper:local') {
@@ -80,7 +84,7 @@ async function probeNode(config, docker, dockerCompose, signal) {
 
   // A tag name recorded at container creation can now point to a different
   // image. When Compose omits the name or shows an ID, compare image content.
-  let current = image === DASHMATE_HELPER_DOCKER_IMAGE;
+  let current = image === DASHMATE_HELPER_DOCKER_IMAGE || samePinnedImage(image, DASHMATE_HELPER_DOCKER_IMAGE);
   if (inspected) {
     const { Id: expectedId } = await inspectDockerImage(docker, DASHMATE_HELPER_DOCKER_IMAGE, { signal });
     if (!inspected.Image || !expectedId) {
