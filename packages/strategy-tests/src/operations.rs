@@ -212,6 +212,11 @@ pub enum DocumentAction {
 
     /// Transfer document ownership to a random identity.
     DocumentActionTransferRandom,
+
+    /// Replace an existing document with new random field values, signed by a random identity
+    /// other than its owner, as a document type's permissions may let one do. Only the Drive
+    /// ABCI strategy tests generate it.
+    DocumentActionReplaceRandomByAnotherIdentity,
 }
 
 /// A document operation to be executed during strategy tests.

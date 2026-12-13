@@ -1,3 +1,6 @@
+use dpp::consensus::ConsensusError;
+use dpp::data_contract::document_type::permissions::ChangeSet;
+use dpp::fee::Credits;
 pub mod transformer;
 
 use dpp::data_contract::document_type::property_constraints::{
@@ -74,6 +77,30 @@ pub struct DocumentReplaceTransitionActionV0 {
     /// `sumOf` totals, each as it will be once this write is done, and the system values of
     /// the stored version it replaces, which a rule reads through `$old.`.
     pub property_constraint_reads: Option<Box<PropertyConstraintReads>>,
+    /// The owner of the stored document, when the replace is written in its name by another
+    /// identity, which document permissions grant from protocol version 16; `None` when the
+    /// signer owns it.
+    pub stored_owner_id: Option<Identifier>,
+    /// Whoever holds the stored document's storage, as its storage flags name, when read;
+    /// `None` for the owner.
+    pub storage_holder_id: Option<Identifier>,
+    /// The bar (a ban or a live suspension) contract moderation let this action through
+    /// under, on a document type with permissions: the action then goes on only for the
+    /// document's owner. `None` when no bar applies.
+    pub bar: Option<ConsensusError>,
+    /// What the replace changes, as a document type's permissions judge it, and the document
+    /// it replaces, which the decision reads: computed where the action is built on a type
+    /// with permissions; `None` on any other type. Boxed, since only such a replace holds them.
+    pub judged: Option<Box<JudgedReplace>>,
+}
+
+/// What a permission decision on a replace reads that the replace does not carry otherwise.
+#[derive(Debug, Clone)]
+pub struct JudgedReplace {
+    /// What the replace changes, as the decision judges it
+    pub change_set: ChangeSet,
+    /// The document the replace replaces, as stored
+    pub stored: Document,
 }
 
 /// document replace transition action accessors v0
@@ -147,6 +174,38 @@ pub trait DocumentReplaceTransitionActionAccessorsV0 {
 
     /// Sets the system values of the stored version this write replaces, once it is read
     fn set_stored_system_values(&mut self, values: StoredSystemValues);
+
+    /// The owner of the stored document the replace is written in the name of, `None` when the
+    /// signer owns it
+    fn stored_owner_id(&self) -> Option<Identifier>;
+
+    /// Whoever holds the stored document's storage, `None` for its owner
+    fn storage_holder_id(&self) -> Option<Identifier>;
+
+    /// The bar contract moderation let the replace through under, on a document type with
+    /// permissions; `None` when no bar applies
+    fn bar(&self) -> Option<&ConsensusError>;
+
+    /// Records the bar contract moderation let the replace through under
+    fn set_bar(&mut self, bar: ConsensusError);
+
+    /// What a permission decision on the replace reads, on a type with permissions
+    fn judged(&self) -> Option<&JudgedReplace>;
+
+    /// Records what a permission decision on the replace reads
+    fn set_judged(&mut self, judged: JudgedReplace);
+
+    /// Keeps the stored document's listing at `price`: a replace carries only schema
+    /// properties, so without this it writes the document without one
+    fn keep_price(&mut self, price: Credits);
+
+    /// Writes the replace in the name of `stored_owner_id`, the stored document's owner, its
+    /// storage held by `storage_holder_id`
+    fn set_written_in_the_name_of(
+        &mut self,
+        stored_owner_id: Identifier,
+        storage_holder_id: Option<Identifier>,
+    );
 }
 
 /// document from replace transition v0

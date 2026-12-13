@@ -5,12 +5,16 @@ use std::os::raw::c_char;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
+use platform_wallet::changeset::PersistenceCapabilities;
 use platform_wallet::PlatformWalletManager;
 
 use crate::error::{PlatformWalletFFIResult, PlatformWalletFFIResultCode};
 use crate::event_handler::{EventExtensionCallbacks, EventHandlerCallbacks, FFIEventHandler};
-use crate::persistence::{FFIPersister, PersistenceCallbacks};
+use crate::persistence::{FFIPersister, PersistenceCallbacks, PersistenceExtensionCallbacks};
+use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
 use crate::runtime::runtime;
+use crate::types::FFINetwork;
+use crate::wallet_restore_types::{AccountSpecFFI, WalletRestoreEntryFFI};
 use crate::xpub_render::platform_wallet_free_string;
 
 /// A manager over a mock SDK with no-op persistence and event callbacks:
@@ -32,6 +36,92 @@ pub(crate) fn noop_persister() -> FFIPersister {
         on_changeset_end_fn: Some(end),
         ..Default::default()
     })
+}
+
+/// A persister of a host that stores the wallet's `P2pqkh` platform
+/// addresses: it wires and declares everything
+/// `PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES` needs, takes every
+/// write and holds no wallet to restore.
+pub(crate) fn p2pqkh_storing_persister() -> FFIPersister {
+    use std::ffi::c_void;
+
+    unsafe extern "C" fn begin(_: *mut c_void, _: *const u8) -> i32 {
+        0
+    }
+    unsafe extern "C" fn end(_: *mut c_void, _: *const u8, _: bool) -> i32 {
+        0
+    }
+    unsafe extern "C" fn wallet_metadata(
+        _: *mut c_void,
+        _: *const u8,
+        _: FFINetwork,
+        _: *const u8,
+        _: u32,
+    ) -> i32 {
+        0
+    }
+    unsafe extern "C" fn account_registrations(
+        _: *mut c_void,
+        _: *const u8,
+        _: *const AccountSpecFFI,
+        _: usize,
+    ) -> i32 {
+        0
+    }
+    unsafe extern "C" fn no_wallets(
+        _: *mut c_void,
+        entries: *mut *const WalletRestoreEntryFFI,
+        count: *mut usize,
+    ) -> i32 {
+        *entries = std::ptr::null();
+        *count = 0;
+        0
+    }
+    unsafe extern "C" fn free_no_wallets(
+        _: *mut c_void,
+        _: *const WalletRestoreEntryFFI,
+        _: usize,
+    ) {
+    }
+    unsafe extern "C" fn persist_addresses(
+        _: *mut c_void,
+        _: *const u8,
+        _: *const P2pqkhAddressEntryFFI,
+        _: usize,
+    ) -> i32 {
+        0
+    }
+    unsafe extern "C" fn load_addresses(
+        _: *mut c_void,
+        _: *const u8,
+        out_entries: *mut *const P2pqkhAddressEntryFFI,
+        out_count: *mut usize,
+    ) -> i32 {
+        *out_entries = std::ptr::null();
+        *out_count = 0;
+        0
+    }
+    unsafe extern "C" fn free_addresses(_: *mut c_void, _: *const P2pqkhAddressEntryFFI, _: usize) {
+    }
+    FFIPersister::new_with_persistence_capabilities_and_extensions(
+        PersistenceCallbacks {
+            on_changeset_begin_fn: Some(begin),
+            on_changeset_end_fn: Some(end),
+            on_persist_wallet_metadata_fn: Some(wallet_metadata),
+            on_persist_account_registrations_fn: Some(account_registrations),
+            on_load_wallet_list_fn: Some(no_wallets),
+            on_load_wallet_list_free_fn: Some(free_no_wallets),
+            ..Default::default()
+        },
+        PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES
+            .union(PersistenceCapabilities::ATOMIC_CHANGESETS),
+        PersistenceExtensionCallbacks {
+            persist_p2pqkh_addresses: Some(persist_addresses),
+            load_wallet_p2pqkh_addresses: Some(load_addresses),
+            load_wallet_p2pqkh_addresses_free: Some(free_addresses),
+            ..Default::default()
+        },
+    )
 }
 
 /// [`mock_manager`] over `persister`.

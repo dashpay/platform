@@ -88,6 +88,7 @@ use dpp::consensus::state::document::referenced_document_type_requirement_not_me
 use dpp::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
 use dpp::consensus::state::document::document_sum_overflow_error::DocumentSumOverflowError;
 use dpp::consensus::state::document::private_document_bucket_not_found_error::PrivateDocumentBucketNotFoundError;
+use dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionNotPermittedError;
 use dpp::consensus::state::document::private_document_entry_size_mismatch_error::PrivateDocumentEntrySizeMismatchError;
 use dpp::consensus::basic::document::{
     DuplicatePrivateDocumentEntryError, InvalidPrivateDocumentEntryCountError,
@@ -856,6 +857,9 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::DocumentSumOverflowError(e) => {
             generic_consensus_error!(DocumentSumOverflowError, e).into()
+        }
+        StateError::DocumentActionNotPermittedError(e) => {
+            generic_consensus_error!(DocumentActionNotPermittedError, e).into()
         }
         StateError::StateTransitionRefusedByEmergencySwitchError(e) => {
             generic_consensus_error!(StateTransitionRefusedByEmergencySwitchError, e).into()
