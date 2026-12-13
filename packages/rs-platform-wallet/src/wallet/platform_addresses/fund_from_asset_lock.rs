@@ -1852,6 +1852,7 @@ mod tests {
             wallet
                 .platform()
                 .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+                .await
                 .expect("an address derived at registration")
         } else {
             wallet
@@ -2041,6 +2042,7 @@ mod tests {
                 .expect("wallet handle")
                 .platform()
                 .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+                .await
                 .expect("an address derived at registration")
         };
 

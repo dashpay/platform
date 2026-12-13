@@ -142,6 +142,7 @@ pub const CONTRACT_VERSIONS_V6: DPPContractVersions = DPPContractVersions {
             canonical_contested_index_values: Some(0), // new: identifier index values of a contest are written as identifiers
             fill_generated_properties: Some(0), // new: a created or replaced document that leaves out a `generatedFrom` property whose params it supplies gets the property generated on arrival; None before this version leaves the data as sent
             validate_generated_from: Some(0), // new: `validate_generated_from_properties` refuses a document whose `generatedFrom` property is not what its function generates from its params, or is present without them (DocumentPropertyNotGeneratedError, 10424); None before this version returns an empty result
+            authorize_document_action: None,
         },
     },
     token_versions: TokenVersions {

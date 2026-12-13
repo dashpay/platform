@@ -100,7 +100,7 @@ The keyword search system contract indexes each contract by its keywords and des
 | **On update** | The keys below are fixed, with the exceptions each one names (`DataContractConfigUpdateError`, 40002) |
 | **Errors** | `DataContractConfigUpdateError` (40002), `DataContractIsReadonlyError` (40001) |
 
-`$formatVersion` is the config's own version: `"0"` before protocol version 9, `"1"` from 9, and `"2"` from 14, which adds `moderation`. From protocol version 14 every new contract carries config version 2, moderated or not, and an older contract moves to it with its next update.
+`$formatVersion` is the config's own version: `"0"` before protocol version 9, `"1"` from 9, `"2"` from 14, which adds `moderation`, and `"3"` from 16, which adds `roles`, the shared roles that document types' `permissions` name. From protocol version 14 version 2 is the default, the version a contract built at the running protocol version (by a client SDK or the contract factory) gives a config that names none, moderated or not, and version 1 stays admitted; a `config` in a serialized contract always names its `$formatVersion`. From protocol version 16 a config declaring `roles` is version 3, and the default stays version 2. From that version an update never lowers a contract's config version.
 
 ### `canBeDeleted`
 
@@ -183,7 +183,7 @@ The width also decides what a summed property may be: see [Counts, Sums and Aver
 
 | | |
 |---|---|
-| **Where** | `config` (config version 2) |
+| **Where** | `config` (config version 2 or later) |
 | **Value** | object: `banlist`, `suspensions`, `warnings` (booleans, default `false`) and `moderators` |
 | **Default** | absent: the contract is not moderated |
 | **Since** | protocol version 14 |

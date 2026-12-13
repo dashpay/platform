@@ -109,11 +109,17 @@ mod tests {
                     moderated_at: None,
                     moderated_by: None,
                     property_constraint_reads: None,
+                    stored_owner_id: None,
+                    storage_holder_id: None,
+                    bar: None,
+                    judged: None,
                 }),
             ),
-            DocumentTransitionActionType::Delete => DocumentTransitionAction::DeleteAction(
-                DocumentDeleteTransitionAction::V0(DocumentDeleteTransitionActionV0 { base }),
-            ),
+            DocumentTransitionActionType::Delete => {
+                DocumentTransitionAction::DeleteAction(DocumentDeleteTransitionAction::V0(
+                    DocumentDeleteTransitionActionV0 { base, bar: None },
+                ))
+            }
             other => panic!("not an order write: {other:?}"),
         }
     }

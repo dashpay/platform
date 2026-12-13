@@ -128,9 +128,12 @@ pub fn transition_protocol_requirement(
     transition: &StateTransition,
 ) -> Option<ProtocolRequirement> {
     match transition {
-        StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {
-            Some(private_document_create_requirement())
-        }
+        // Version 1, which names a bucket, from protocol version 16, and version 0 from 15:
+        // from the transition's own range, as consensus applies it
+        StateTransition::PrivateDocumentCreateFromShieldedPool(_) => Some(ProtocolRequirement {
+            protocol_version: *transition.active_version_range().start(),
+            ..private_document_create_requirement()
+        }),
         StateTransition::ShieldFromIdentity(_) => Some(shield_from_identity_requirement()),
         StateTransition::IdentityTopUpFromShieldedPool(_) => {
             Some(identity_top_up_from_shielded_pool_requirement())
@@ -1199,5 +1202,70 @@ mod tests {
         };
         assert_eq!(documents.len(), 1);
         assert_eq!(documents.get(&Identifier::from([9u8; 32])), Some(&None));
+    }
+}
+
+#[cfg(test)]
+mod transition_protocol_requirement_tests {
+    use super::*;
+    use dpp::platform_value::{BinaryData, Identifier};
+    use dpp::shielded::SerializedAction;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+
+    fn action() -> SerializedAction {
+        SerializedAction {
+            nullifier: [1; 32],
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 216],
+            cv_net: [5; 32],
+            spend_auth_sig: [6; 64],
+        }
+    }
+
+    /// A private document create of version 0 is broadcast from protocol version 15, and one
+    /// of version 1, which names a bucket, from 16, bucket 0 included: a node before 16
+    /// refuses it, so the SDK refuses to send it there.
+    #[test]
+    fn should_require_protocol_16_for_a_private_create_naming_a_bucket() {
+        let v0 = StateTransition::PrivateDocumentCreateFromShieldedPool(
+            PrivateDocumentCreateFromShieldedPoolTransition::V0(
+                PrivateDocumentCreateFromShieldedPoolTransitionV0 {
+                    data_contract_id: Identifier::from([2; 32]),
+                    document_type_name: "secret".to_string(),
+                    entries: vec![BinaryData::new(vec![7; 64])],
+                    actions: vec![action()],
+                    value_balance: 1_000,
+                    anchor: [8; 32],
+                    proof: vec![9; 100],
+                    binding_signature: [10; 64],
+                },
+            ),
+        );
+        let v1 = StateTransition::PrivateDocumentCreateFromShieldedPool(
+            PrivateDocumentCreateFromShieldedPoolTransition::V1(
+                PrivateDocumentCreateFromShieldedPoolTransitionV1 {
+                    data_contract_id: Identifier::from([2; 32]),
+                    document_type_name: "secret".to_string(),
+                    bucket: 0,
+                    entries: vec![BinaryData::new(vec![7; 64])],
+                    actions: vec![action()],
+                    value_balance: 1_000,
+                    anchor: [8; 32],
+                    proof: vec![9; 100],
+                    binding_signature: [10; 64],
+                },
+            ),
+        );
+        assert_eq!(
+            transition_protocol_requirement(&v0).map(|requirement| requirement.protocol_version),
+            Some(15)
+        );
+        assert_eq!(
+            transition_protocol_requirement(&v1).map(|requirement| requirement.protocol_version),
+            Some(16)
+        );
     }
 }

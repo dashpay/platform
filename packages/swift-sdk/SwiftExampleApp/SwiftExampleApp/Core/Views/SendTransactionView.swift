@@ -343,6 +343,21 @@ struct SendTransactionView: View {
                         .foregroundColor(.secondary)
                 }
             }
+
+            if flow == .shieldedToCore {
+                // The withdrawal pays the SDK's default Core fee rate (Rust
+                // owns the value); from protocol version 14 that Core fee
+                // comes out of the amount, so the L1 payout is lower.
+                HStack {
+                    Text("Core fee rate:")
+                    Spacer()
+                    Text("\(WithdrawalFees.defaultCoreFeePerByte) duffs/byte")
+                        .foregroundColor(.secondary)
+                }
+                Text("From protocol version 14 the Core fee comes out of the amount.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         }
     }
 

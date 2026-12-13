@@ -260,6 +260,7 @@ fn make_create_v0() -> DocumentCreateTransitionActionV0 {
         consumed_documents: Vec::new(),
         derived_index_values: None,
         decision_proposal: None,
+        change_set: None,
     }
 }
 
@@ -361,6 +362,7 @@ fn test_create_action_take_current_store_contest_info_none() {
 fn make_delete_v0() -> DocumentDeleteTransitionActionV0 {
     DocumentDeleteTransitionActionV0 {
         base: test_document_base(),
+        bar: None,
     }
 }
 
@@ -412,6 +414,10 @@ fn make_replace_v0() -> DocumentReplaceTransitionActionV0 {
         moderated_at: None,
         moderated_by: None,
         property_constraint_reads: Default::default(),
+        stored_owner_id: None,
+        storage_holder_id: None,
+        bar: None,
+        judged: None,
     }
 }
 
@@ -526,6 +532,7 @@ fn make_transfer_v0() -> DocumentTransferTransitionActionV0 {
         base: test_document_base(),
         document: test_document(),
         property_constraint_reads: Default::default(),
+        stored_document: None,
     }
 }
 
@@ -569,6 +576,7 @@ fn make_purchase_v0() -> DocumentPurchaseTransitionActionV0 {
         original_owner_id: Identifier::from([0xDD; 32]),
         price: 5000,
         property_constraint_reads: Default::default(),
+        stored_document: None,
     }
 }
 
@@ -622,6 +630,8 @@ fn make_update_price_v0() -> DocumentUpdatePriceTransitionActionV0 {
         base: test_document_base(),
         document: test_document(),
         property_constraint_reads: Default::default(),
+        storage_holder_id: None,
+        stored_document: None,
     }
 }
 
@@ -2661,6 +2671,7 @@ fn test_all_purchases_amount_multiple_document_purchases() {
             original_owner_id: Identifier::from([0xDD; 32]),
             price: 3000,
             property_constraint_reads: Default::default(),
+            stored_document: None,
         })
         .into();
     batch.set_transitions(vec![
@@ -2966,6 +2977,7 @@ fn stamp_test_create_action(protocol_version: u32) -> DocumentCreateTransitionAc
         consumed_documents: Vec::new(),
         derived_index_values: None,
         decision_proposal: None,
+        change_set: None,
     })
 }
 
@@ -3001,6 +3013,10 @@ fn stamp_test_replace_action(protocol_version: u32) -> DocumentReplaceTransition
         moderated_at: None,
         moderated_by: None,
         property_constraint_reads: Default::default(),
+        stored_owner_id: None,
+        storage_holder_id: None,
+        bar: None,
+        judged: None,
     })
 }
 
@@ -3462,6 +3478,7 @@ mod erase_action {
         BatchedTransitionAction::DocumentAction(DocumentTransitionAction::DeleteAction(
             DocumentDeleteTransitionAction::V0(DocumentDeleteTransitionActionV0 {
                 base: test_document_base(),
+                bar: None,
             }),
         ))
     }
@@ -3600,6 +3617,7 @@ fn should_preserve_shielded_token_payment_when_deleting_with_lifecycle_conversio
         }));
         let action = DocumentDeleteTransitionAction::V0(DocumentDeleteTransitionActionV0 {
             base: base.into(),
+            bar: None,
         });
         for generation in [0, 1] {
             let mut version = PlatformVersion::latest().clone();
@@ -3643,4 +3661,295 @@ fn should_preserve_shielded_token_payment_when_deleting_with_lifecycle_conversio
             }
         }
     }
+}
+
+// ============================================================
+// A replace or a price update written in the document owner's name
+// ============================================================
+
+/// What a document conversion wrote for one write: the identity whose nonce it bumps, the
+/// owner of the document it writes, the owner keying its `$ownerId` index paths, and the
+/// identity its storage flags name.
+#[derive(Debug, PartialEq, Eq)]
+struct WrittenInTheOwnersName {
+    nonce_of: [u8; 32],
+    document_owner: Identifier,
+    index_owner: [u8; 32],
+    storage_flags_owner: Option<[u8; 32]>,
+}
+
+fn written_in_the_owners_name(
+    operations: &[crate::util::batch::DriveOperation],
+) -> WrittenInTheOwnersName {
+    use crate::util::batch::{DocumentOperationType, DriveOperation, IdentityOperationType};
+    use crate::util::object_size_info::DocumentInfo;
+    let nonce_of = operations
+        .iter()
+        .find_map(|operation| match operation {
+            DriveOperation::IdentityOperation(
+                IdentityOperationType::UpdateIdentityContractNonce { identity_id, .. },
+            ) => Some(*identity_id),
+            _ => None,
+        })
+        .expect("the write bumps a nonce");
+    let (document, flags, index_owner) = operations
+        .iter()
+        .find_map(|operation| match operation {
+            DriveOperation::DocumentOperation(DocumentOperationType::UpdateDocument {
+                owned_document_info,
+                ..
+            }) => match &owned_document_info.document_info {
+                DocumentInfo::DocumentOwnedInfo((document, flags)) => Some((
+                    document.clone(),
+                    flags.clone(),
+                    owned_document_info
+                        .owner_id
+                        .expect("an owner keys the index paths"),
+                )),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the write updates the document");
+    WrittenInTheOwnersName {
+        nonce_of,
+        document_owner: document.owner_id(),
+        index_owner,
+        storage_flags_owner: flags.and_then(|flags| flags.owner_id().copied()),
+    }
+}
+
+/// The operations a conversion writes for `action` signed by `signer`, at `version`.
+fn converted(
+    action: DocumentTransitionAction,
+    signer: Identifier,
+    version: &PlatformVersion,
+) -> Vec<crate::util::batch::DriveOperation<'static>> {
+    use crate::state_transition_action::action_convert_to_operations::DriveHighLevelOperationConverter;
+    BatchTransitionAction::V0(BatchTransitionActionV0 {
+        owner_id: signer,
+        transitions: vec![BatchedTransitionAction::DocumentAction(action)],
+        ..Default::default()
+    })
+    .into_high_level_drive_operations(&BlockInfo::default().epoch, version)
+    .expect("the action converts")
+}
+
+/// `version` with the replace conversion, the price update conversion or both at the given
+/// generations.
+fn with_conversions(replace: u16, update_price: u16) -> PlatformVersion {
+    let mut version = PlatformVersion::latest().clone();
+    let conversions = &mut version
+        .drive
+        .methods
+        .state_transitions
+        .convert_to_high_level_operations;
+    conversions.document_replace_transition = replace;
+    conversions.document_update_price_transition = update_price;
+    version
+}
+
+const SIGNER: Identifier = Identifier::new([0x51; 32]);
+const STORED_OWNER: Identifier = Identifier::new([0x52; 32]);
+const STORAGE_HOLDER: Identifier = Identifier::new([0x53; 32]);
+
+/// A replace or a price update by the owner, the only writer before document permissions,
+/// carries no stored owner or storage holder: the conversions of protocol version 16 write
+/// exactly what their predecessors write for it, with and without a token cost, and with the
+/// pricing history record the domain type keeps.
+#[test]
+fn should_write_an_owners_replace_and_price_update_as_the_previous_generations_do() {
+    use dpp::tokens::token_amount_on_contract_token::DocumentActionTokenEffect;
+
+    for token_cost in [
+        None,
+        Some((
+            Identifier::from([8; 32]),
+            DocumentActionTokenEffect::TransferTokenToContractOwner,
+            9,
+        )),
+        Some((
+            Identifier::from([8; 32]),
+            DocumentActionTokenEffect::BurnToken,
+            9,
+        )),
+    ] {
+        let mut base = test_document_base_v0();
+        base.token_cost = token_cost;
+        let mut replaced = make_replace_v0();
+        replaced.base = DocumentBaseTransitionAction::V0(base.clone());
+        let shipped = DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(
+            replaced.clone(),
+        ));
+        // Protocol version 16 names the stored owner on every replace it judges: here the signer
+        replaced.stored_owner_id = Some(SIGNER);
+        let judged =
+            DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(replaced));
+        assert_eq!(
+            format!("{:?}", converted(judged, SIGNER, &with_conversions(1, 2))),
+            format!("{:?}", converted(shipped, SIGNER, &with_conversions(0, 2))),
+            "replace with token cost {token_cost:?}"
+        );
+        let mut priced = make_update_price_v0();
+        priced.base = DocumentBaseTransitionAction::V0(base);
+        priced.document = Document::V0(DocumentV0 {
+            owner_id: SIGNER,
+            properties: BTreeMap::from([("$price".to_string(), Value::U64(100))]),
+            ..DocumentV0::default()
+        });
+        let update_price = DocumentTransitionAction::UpdatePriceAction(
+            DocumentUpdatePriceTransitionAction::V0(priced),
+        );
+        let written = converted(update_price.clone(), SIGNER, &with_conversions(1, 2));
+        assert!(
+            written.iter().any(|operation| matches!(
+                operation,
+                crate::util::batch::DriveOperation::DocumentOperation(
+                    crate::util::batch::DocumentOperationType::DocumentHistory { .. }
+                )
+            )),
+            "the domain type keeps its pricing history"
+        );
+        assert_eq!(
+            format!("{written:?}"),
+            format!(
+                "{:?}",
+                converted(update_price, SIGNER, &with_conversions(1, 1))
+            ),
+            "price update with token cost {token_cost:?}"
+        );
+    }
+    let mut owners_replace = make_replace_v0();
+    owners_replace.stored_owner_id = Some(SIGNER);
+    assert_eq!(
+        written_in_the_owners_name(&converted(
+            DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(
+                owners_replace
+            )),
+            SIGNER,
+            &with_conversions(1, 2)
+        )),
+        WrittenInTheOwnersName {
+            nonce_of: SIGNER.to_buffer(),
+            document_owner: SIGNER,
+            index_owner: SIGNER.to_buffer(),
+            storage_flags_owner: Some(SIGNER.to_buffer()),
+        }
+    );
+}
+
+/// A replace or a price update by someone other than the document's owner is written in the
+/// owner's name: the owner keeps the document and keys its `$ownerId` index paths, its storage
+/// stays with whoever holds it, and the signer's nonce is bumped.
+#[test]
+fn should_write_a_grantees_replace_and_price_update_in_the_owners_name() {
+    let mut replace = make_replace_v0();
+    replace.stored_owner_id = Some(STORED_OWNER);
+    replace.storage_holder_id = Some(STORAGE_HOLDER);
+    let expected = WrittenInTheOwnersName {
+        nonce_of: SIGNER.to_buffer(),
+        document_owner: STORED_OWNER,
+        index_owner: STORED_OWNER.to_buffer(),
+        storage_flags_owner: Some(STORAGE_HOLDER.to_buffer()),
+    };
+    assert_eq!(
+        written_in_the_owners_name(&converted(
+            DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(
+                replace.clone()
+            )),
+            SIGNER,
+            &with_conversions(1, 2)
+        )),
+        expected
+    );
+    // The generation before writes it in the signer's name
+    assert_eq!(
+        written_in_the_owners_name(&converted(
+            DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(
+                replace.clone()
+            )),
+            SIGNER,
+            &with_conversions(0, 1)
+        )),
+        WrittenInTheOwnersName {
+            nonce_of: SIGNER.to_buffer(),
+            document_owner: SIGNER,
+            index_owner: SIGNER.to_buffer(),
+            storage_flags_owner: Some(SIGNER.to_buffer()),
+        }
+    );
+    // Without a storage holder read, the owner holds the storage
+    replace.storage_holder_id = None;
+    assert_eq!(
+        written_in_the_owners_name(&converted(
+            DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(replace)),
+            SIGNER,
+            &with_conversions(1, 2)
+        )),
+        WrittenInTheOwnersName {
+            storage_flags_owner: Some(STORED_OWNER.to_buffer()),
+            ..expected
+        }
+    );
+
+    let mut priced = make_update_price_v0();
+    priced.document = Document::V0(DocumentV0 {
+        owner_id: STORED_OWNER,
+        properties: BTreeMap::from([("$price".to_string(), Value::U64(100))]),
+        ..DocumentV0::default()
+    });
+    priced.storage_holder_id = Some(STORAGE_HOLDER);
+    // The generation before keys the paths and the flags by the signer
+    let before = written_in_the_owners_name(&converted(
+        DocumentTransitionAction::UpdatePriceAction(DocumentUpdatePriceTransitionAction::V0(
+            priced.clone(),
+        )),
+        SIGNER,
+        &with_conversions(1, 1),
+    ));
+    assert_eq!(
+        (before.index_owner, before.storage_flags_owner),
+        (SIGNER.to_buffer(), Some(SIGNER.to_buffer()))
+    );
+    assert_eq!(
+        written_in_the_owners_name(&converted(
+            DocumentTransitionAction::UpdatePriceAction(DocumentUpdatePriceTransitionAction::V0(
+                priced
+            )),
+            SIGNER,
+            &with_conversions(1, 2)
+        )),
+        WrittenInTheOwnersName {
+            nonce_of: SIGNER.to_buffer(),
+            document_owner: STORED_OWNER,
+            index_owner: STORED_OWNER.to_buffer(),
+            storage_flags_owner: Some(STORAGE_HOLDER.to_buffer()),
+        }
+    );
+}
+
+/// Protocol version 16 names the stored document's owner on every replace it judges, so a
+/// replace reaching the conversion without one was built by no validation: it is an internal
+/// error, never a write in the signer's name.
+#[test]
+fn should_refuse_to_convert_a_replace_naming_no_stored_owner() {
+    use crate::error::drive::DriveError;
+    use crate::error::Error;
+    use crate::state_transition_action::action_convert_to_operations::DriveHighLevelOperationConverter;
+
+    let converted = BatchTransitionAction::V0(BatchTransitionActionV0 {
+        owner_id: SIGNER,
+        transitions: vec![BatchedTransitionAction::DocumentAction(
+            DocumentTransitionAction::ReplaceAction(make_replace()),
+        )],
+        ..Default::default()
+    })
+    .into_high_level_drive_operations(&BlockInfo::default().epoch, &with_conversions(1, 2));
+    assert!(
+        matches!(
+            converted,
+            Err(Error::Drive(DriveError::CorruptedCodeExecution(_)))
+        ),
+        "expected an internal error, got {converted:?}"
+    );
 }

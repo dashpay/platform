@@ -57,8 +57,8 @@ use super::property_equality_kind;
 /// the contract has compiled: a role this type names is compiled only if no type before it
 /// named it.
 ///
-/// This parser is reachable only from a protocol version whose tables select it; none does
-/// yet, only the mock version exercising document permissions (`TEST_PLATFORM_V5`).
+/// This parser is reachable only from a protocol version whose tables select it: protocol
+/// version 16.
 #[allow(clippy::too_many_arguments)]
 fn try_from_schema_generation_5(
     data_contract_id: Identifier,

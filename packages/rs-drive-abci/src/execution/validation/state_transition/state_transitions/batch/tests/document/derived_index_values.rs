@@ -140,6 +140,7 @@ fn should_record_the_derived_values_the_reference_validation_read() {
         .validate_document_references(
             &data,
             replier,
+            replier,
             Some(replier),
             &DocumentSystemValues::default(),
             None,
