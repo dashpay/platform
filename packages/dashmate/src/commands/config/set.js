@@ -3,7 +3,8 @@ import ConfigBaseCommand from '../../oclif/command/ConfigBaseCommand.js';
 import Config from '../../config/Config.js';
 import InvalidOptionPathError from '../../config/errors/InvalidOptionPathError.js';
 import { NETWORK_LOCAL } from '../../constants.js';
-import { getAutoUpdateActivation } from '../../update/autoUpdateScheduler.js';
+import detectInstallMethod, { INSTALL_METHODS } from '../../update/detectInstallMethod.js';
+import { getAutoUpdateActivation, NPM_MIGRATION } from '../../update/autoUpdateScheduler.js';
 import ensureTenderdashNodeKey from '../../tenderdash/ensureTenderdashNodeKey.js';
 
 export default class ConfigSetCommand extends ConfigBaseCommand {
@@ -65,7 +66,7 @@ Sets a configuration option in the default config
 
     try {
       value = JSON.parse(optionValue);
-    } catch (e) {
+    } catch {
       value = optionValue;
     }
 
@@ -75,6 +76,14 @@ Sets a configuration option in the default config
     // on exit would write a snapshot that is already out of date, reverting
     // anything saved in between.
     const configName = config.getName();
+    const requestedMode = {
+      dashmate: value?.autoUpdate?.mode,
+      'dashmate.autoUpdate': value?.mode,
+      'dashmate.autoUpdate.mode': value,
+    }[optionPath];
+    if (requestedMode && requestedMode !== 'off' && (await detectInstallMethod()).method === INSTALL_METHODS.NPM) {
+      throw new Error(NPM_MIGRATION);
+    }
     let network;
 
     configFileRepository.update((freshConfigFile) => {

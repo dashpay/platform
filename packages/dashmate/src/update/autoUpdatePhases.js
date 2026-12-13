@@ -8,11 +8,8 @@ import { AUTO_UPDATE_DEADLINE_EXCEEDED, preStopBudget } from './autoUpdateDeadli
 import { parseVersion } from '../util/remoteInput.js';
 import { AUTO_UPDATE_MODES, isUpdateWithinPolicy } from './autoUpdatePolicy.js';
 import {
-  checkSoak, getRecoveryMessage, INTERRUPTED_RESTART, readState, recordConfigOutcome, writeState,
+  getRecoveryMessage, INTERRUPTED_RESTART, readState, recordConfigOutcome, writeState,
 } from './autoUpdateState.js';
-import { INSTALL_METHODS } from './detectInstallMethod.js';
-import { PACKAGE_LAUNCH_REFUSED, PACKAGE_STATE } from './upgradePackage.js';
-import { CANDIDATE_STATE } from './resolveUpdateCandidate.js';
 
 export const MAX_DKG_WAIT_MS = 4 * 3600000;
 
@@ -103,72 +100,6 @@ export async function inspectRunningVersion(containers, docker, signal) {
   const inspectOptions = signal ? [{ abortSignal: signal }] : [];
   const inspected = await withAbort(signal, () => container.inspect(...inspectOptions));
   return { core, version: readTag(inspected.Config?.Image) };
-}
-
-export async function updatePackage({
-  updater, installMethod, mode, seenFile, dryRun = false, assertLock = () => {}, authorize, deadline,
-}) {
-  const deb = installMethod.method === INSTALL_METHODS.DEB;
-  let candidate;
-  let replacing = false;
-  try {
-    const rootAccess = deb && !dryRun ? await updater.ensureRootAccess() : null;
-    if (deb && !dryRun) {
-      const refresh = await updater.refreshAptLists({ rootAccess });
-      if (refresh.state !== 'refreshed') {
-        return { outcome: 'unknown', packageState: PACKAGE_STATE.UNCHANGED, message: refresh.message };
-      }
-    }
-
-    candidate = await updater.resolveUpdateCandidate({ installMethod, policy: mode });
-    const newerOutsidePolicy = candidate.details?.newerOutsidePolicy ?? null;
-    if (candidate.state !== CANDIDATE_STATE.UPDATE_AVAILABLE) {
-      return {
-        outcome: candidate.state, packageState: PACKAGE_STATE.UNCHANGED, message: candidate.message, newerOutsidePolicy,
-      };
-    }
-
-    assertLock();
-    if (!checkSoak(seenFile, candidate, { dryRun })) {
-      return { outcome: 'soaking', message: `Soaking Dashmate ${candidate.installableVersion} for six hours.`, newerOutsidePolicy };
-    }
-
-    if (dryRun) {
-      return { outcome: 'update-available', message: candidate.message, newerOutsidePolicy };
-    }
-
-    assertLock();
-    const remaining = deadline === undefined ? 30 * 60000 : deadline - Date.now();
-    if (remaining <= 0) {
-      return { outcome: 'deferred', message: 'The tick ran out of time before package installation.', newerOutsidePolicy };
-    }
-    replacing = true;
-    await updater.upgradePackage({
-      installTimeoutMs: Math.min(30 * 60000, remaining),
-      ...(authorize ? { authorizeBeforeLaunch: () => authorize(candidate) } : {}),
-      installMethod: installMethod.method,
-      version: candidate.installableVersion,
-      expectedDebVersion: deb ? candidate.packageVersion : null,
-      binPath: installMethod.binPath,
-      npmGlobalPrefix: installMethod.evidence?.npmGlobalPrefix,
-      registryUrl: candidate.details?.registryUrl,
-      rootAccess,
-    });
-    return { outcome: 'upgraded', newerOutsidePolicy };
-  } catch (error) {
-    let outcome = replacing ? 'failed' : 'unknown';
-    if (error.code === PACKAGE_LAUNCH_REFUSED) {
-      outcome = 'outside-policy';
-    } else if (error.code === AUTO_UPDATE_DEADLINE_EXCEEDED) {
-      outcome = 'deferred';
-    }
-    return {
-      outcome,
-      packageState: replacing ? (error.packageState ?? PACKAGE_STATE.UNCERTAIN) : PACKAGE_STATE.UNCHANGED,
-      message: error.message,
-      newerOutsidePolicy: candidate?.details?.newerOutsidePolicy ?? null,
-    };
-  }
 }
 
 export async function applyUpdates(configs, {

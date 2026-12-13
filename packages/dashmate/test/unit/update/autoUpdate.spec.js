@@ -2,13 +2,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import sinon from 'sinon';
-import * as scheduler from '../../../src/update/autoUpdateScheduler.js';
 import * as state from '../../../src/update/autoUpdateState.js';
 import * as supervisor from '../../../src/update/autoUpdateSupervisor.js';
 import * as phases from '../../../src/update/autoUpdatePhases.js';
 import { isUpdateWithinPolicy } from '../../../src/update/autoUpdatePolicy.js';
 import { DASHMATE_VERSION } from '../../../src/constants.js';
-import { INSTALL_METHODS } from '../../../src/update/detectInstallMethod.js';
 
 describe('auto-update', () => {
   let directory;
@@ -16,43 +14,6 @@ describe('auto-update', () => {
     directory = fs.mkdtempSync(path.join(os.tmpdir(), 'dashmate-auto-update-'));
   });
   afterEach(() => fs.rmSync(directory, { recursive: true, force: true }));
-
-  it('should soak an exact package version for six elapsed hours and reset on change', () => {
-    const file = path.join(directory, '.auto-update.json');
-    const first = { source: 'apt', packageVersion: '5.2.1-1' };
-    const now = 1000;
-    const sixHours = 6 * 3600000;
-    expect(state.checkSoak(file, first, { now })).to.equal(false);
-    expect(state.checkSoak(file, first, { now: now + sixHours - 1 })).to.equal(false);
-    expect(state.checkSoak(file, first, { now: now + sixHours })).to.equal(true);
-    const next = { ...first, packageVersion: '5.2.1-2' };
-    expect(state.checkSoak(file, next, { now: now + sixHours, dryRun: true })).to.equal(false);
-    expect(state.checkSoak(file, first, { now: now + sixHours, dryRun: true })).to.equal(true);
-    expect(state.checkSoak(file, next, { now: now + sixHours })).to.equal(false);
-    expect(state.checkSoak(file, next, { now: now + sixHours, dryRun: true })).to.equal(false);
-  });
-
-  it('should soak alternating patch and minor candidates independently on a shared deb host', () => {
-    const file = path.join(directory, 'seen.json');
-    const patch = { source: 'apt', packageVersion: '5.2.1-1' };
-    const minor = { source: 'apt', packageVersion: '5.3.0-1' };
-    const sixHours = 6 * 3600000;
-    expect(state.checkSoak(file, patch, { now: 1000 })).to.equal(false);
-    expect(state.checkSoak(file, minor, { now: 2000 })).to.equal(false);
-    expect(state.checkSoak(file, patch, { now: 1000 + sixHours })).to.equal(true);
-    expect(state.checkSoak(file, minor, { now: 2000 + sixHours })).to.equal(true);
-  });
-
-  it('should restart npm soak when switching registry mirrors for the same version', () => {
-    const file = path.join(directory, 'state.json');
-    const candidate = (registryUrl) => ({
-      source: 'npm-registry', packageVersion: '5.2.1', details: { registryUrl },
-    });
-    state.checkSoak(file, candidate('https://registry.npmjs.org/'), { now: 1000 });
-    expect(state.checkSoak(file, candidate('https://mirror.example/'), {
-      now: 1000 + 6 * 3600000,
-    })).to.equal(false);
-  });
 
   it('should refuse a preexisting symlink or user-owned supervisor state directory', function it() {
     const stateDir = '/var/lib/dashmate-auto-update';
@@ -65,19 +26,6 @@ describe('auto-update', () => {
     stat.withArgs(stateDir).returns({ isDirectory: () => true, uid: 0, mode: 0o700 });
     expect(() => supervisor.prepareDebStateDirectory()).not.to.throw();
     expect(mkdir.calledWithExactly(stateDir, { mode: 0o700 })).to.equal(true);
-  });
-
-  it('should generate a stable six-hourly cron offset specific to each host', () => {
-    const options = { home: '/home/ubuntu/.dashmate', node: '/opt/bin/node', dashmate: "/opt/it's/bin/dashmate" };
-    const generate = (machineId) => scheduler.getCronLine({ ...options, machineId });
-    expect(generate('machine-a')).to.equal(generate('machine-a'));
-    expect(new Set(Array.from({ length: 100 }, (_, i) => generate(`machine-${i}`))).size).to.be.greaterThan(75);
-    const [minute, hours] = generate('machine-b').split(' ');
-    expect(+minute).to.be.within(0, 59);
-    const [h, ...later] = hours.split(',').map(Number);
-    expect(h).to.be.within(0, 5);
-    expect(later).to.deep.equal([h + 6, h + 12, h + 18]);
-    expect(generate('machine-b')).to.include("'/opt/it'\\''s/bin/dashmate' auto-update");
   });
 
   it('should reject option-like names, UID 0 aliases and unknown accounts before user dispatch', async () => {
@@ -291,102 +239,6 @@ describe('auto-update', () => {
     expect(phases.combineHomePlans([owner]).mode).to.equal('off');
     expect(phases.combineHomePlans([owner], true).mode).to.equal('minor');
     expect(phases.combineHomePlans([owner, { ...peer, veto: true }], true).mode).to.equal('off');
-  });
-
-  it('should preview package selection without refreshing apt, writing soak state or upgrading', async () => {
-    const seenFile = path.join(directory, 'seen.json');
-    const updater = {
-      ensureRootAccess: sinon.stub().resolves({}),
-      refreshAptLists: sinon.stub().rejects(new Error('No network')),
-      resolveUpdateCandidate: sinon.stub().resolves({
-        state: 'update-available',
-        source: 'apt',
-        packageVersion: '5.2.1-1',
-        installableVersion: '5.2.1',
-      }),
-      upgradePackage: sinon.stub(),
-    };
-    const options = { updater, installMethod: { method: INSTALL_METHODS.DEB }, mode: 'patch', seenFile };
-    expect((await phases.updatePackage({ ...options, dryRun: true })).outcome).to.equal('soaking');
-    expect(updater.refreshAptLists.called).to.equal(false);
-    expect(updater.upgradePackage.called).to.equal(false);
-    expect(fs.existsSync(seenFile)).to.equal(false);
-    expect((await phases.updatePackage(options)).outcome).to.equal('unknown');
-  });
-
-  it('should preserve the installer state and report replacement failure', async () => {
-    const seenFile = path.join(directory, 'seen.json');
-    for (const packageState of ['unapproved', 'unverified', 'uncertain', 'unchanged']) {
-      const candidate = {
-        state: 'update-available', source: 'apt', packageVersion: '5.2.1-1', installableVersion: '5.2.1',
-      };
-      state.checkSoak(seenFile, candidate, { now: Date.now() - 6 * 3600000 });
-      const result = await phases.updatePackage({
-        updater: {
-          ensureRootAccess: sinon.stub().resolves({}),
-          refreshAptLists: sinon.stub().resolves({ state: 'refreshed' }),
-          resolveUpdateCandidate: sinon.stub().resolves(candidate),
-          upgradePackage: sinon.stub().rejects(Object.assign(new Error('Installer failed'), { packageState })),
-        },
-        installMethod: { method: INSTALL_METHODS.DEB },
-        mode: 'patch',
-        seenFile,
-      });
-      expect(result).to.include({ outcome: 'failed', packageState, message: 'Installer failed' });
-    }
-  });
-
-  it('should reauthorize a soaked package before calling the installer', async () => {
-    const seenFile = path.join(directory, 'seen.json');
-    const candidate = {
-      state: 'update-available', source: 'apt', packageVersion: '5.2.1-1', installableVersion: '5.2.1',
-    };
-    const upgradePackage = sinon.stub().callsFake(async ({ authorizeBeforeLaunch }) => {
-      expect(await authorizeBeforeLaunch()).to.equal(null);
-      throw Object.assign(new Error('Policy refused launch'), {
-        code: 'PACKAGE_LAUNCH_REFUSED', packageState: 'unchanged',
-      });
-    });
-    const authorize = sinon.stub().resolves(null);
-    state.checkSoak(seenFile, candidate, { now: Date.now() - 6 * 3600000 });
-    const result = await phases.updatePackage({
-      updater: {
-        ensureRootAccess: sinon.stub().resolves({}),
-        refreshAptLists: sinon.stub().resolves({ state: 'refreshed' }),
-        resolveUpdateCandidate: sinon.stub().resolves(candidate),
-        upgradePackage,
-      },
-      installMethod: { method: INSTALL_METHODS.DEB },
-      mode: 'patch',
-      seenFile,
-      authorize,
-    });
-    expect(authorize.calledOnceWithExactly(candidate)).to.equal(true);
-    expect(upgradePackage.calledOnce).to.equal(true);
-    expect(result.outcome).to.equal('outside-policy');
-  });
-
-  it('should limit unattended npm installation to the remaining tick budget', async () => {
-    const seenFile = path.join(directory, 'seen.json');
-    const candidate = {
-      state: 'update-available',
-      source: 'npm-registry',
-      packageVersion: '5.2.1',
-      installableVersion: '5.2.1',
-      details: { registryUrl: 'https://registry.npmjs.org/' },
-    };
-    const upgradePackage = sinon.stub().resolves();
-    state.checkSoak(seenFile, candidate, { now: Date.now() - 6 * 3600000 });
-    const result = await phases.updatePackage({
-      updater: { resolveUpdateCandidate: sinon.stub().resolves(candidate), upgradePackage },
-      installMethod: { method: INSTALL_METHODS.NPM },
-      mode: 'patch',
-      seenFile,
-      deadline: Date.now() + 1000,
-      authorize: async () => () => {},
-    });
-    expect(result.outcome).to.equal('upgraded');
-    expect(upgradePackage.firstCall.firstArg.installTimeoutMs).to.be.within(1, 1000);
   });
 
   it('should require final releases even when applying from a prerelease', () => {

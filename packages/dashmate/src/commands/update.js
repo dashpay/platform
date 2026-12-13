@@ -10,6 +10,7 @@ import chalk from 'chalk';
 import { Listr } from 'listr2';
 import graceful from 'node-graceful';
 import semver from 'semver';
+import { exactPrerelease } from '../update/installVerifiedPackage.js';
 
 import {
   DASHMATE_VERSION, NETWORK_LOCAL, NETWORK_MAINNET, NETWORK_TESTNET, OUTPUT_FORMATS, SSL_PROVIDERS,
@@ -113,6 +114,7 @@ export default class UpdateCommand extends ConfigBaseCommand {
       exclusive: ['upgrade'],
       default: false,
     }),
+    prerelease: Flags.string({ dependsOn: ['upgrade'], description: 'install this exact beta or rc from the testing suite' }),
     upgrade: Flags.boolean({
       description: 'upgrade dashmate within its current major version, then apply it',
       exclusive: ['apply'],
@@ -450,12 +452,20 @@ export default class UpdateCommand extends ConfigBaseCommand {
     docker, dockerCompose, explicit, flags, interactive,
   }) {
     const {
-      detectInstallMethod, resolveUpdateCandidate, ensureRootAccess, refreshAptLists, upgradePackage,
+      detectInstallMethod, resolveUpdateCandidate, manualPackageUpgrade, upgradePackage,
     } = this.container.resolve('packageUpdater');
     const installMethod = await detectInstallMethod();
     const isDeb = installMethod.method === INSTALL_METHODS.DEB;
+    if (flags.prerelease !== undefined) {
+      exactPrerelease(flags.prerelease);
+      if (!isDeb) { throw new Error('--prerelease requires a .deb installation.'); }
+    }
+    if (installMethod.method === INSTALL_METHODS.NPM) {
+      if (!interactive) { throw new Error('npm upgrades require an interactive terminal.'); }
+      process.stderr.write('The npm channel is not signature-verified.\n');
+    }
     // Only the terminal offer uses cached apt lists. An explicit deb upgrade can refresh first.
-    let candidate = explicit && isDeb ? null : await resolveUpdateCandidate({ installMethod });
+    const candidate = explicit && isDeb ? null : await resolveUpdateCandidate({ installMethod, ...(isDeb ? { policy: 'major' } : {}) });
 
     if (!explicit && !await this.offerUpdate(config, {
       docker, dockerCompose, candidate, isDeb,
@@ -480,43 +490,6 @@ export default class UpdateCommand extends ConfigBaseCommand {
     this.container.resolve('configFileRepository').release();
     this.holdsConfigLock = false;
 
-    let rootAccess = null;
-    if (isDeb) {
-      try {
-        rootAccess = await ensureRootAccess({ interactive });
-      } catch (e) {
-        process.stderr.write(`${e.message}\nRun ${recoveryCommand} after upgrading manually.\n`);
-        this.packageOutcome = 'failed';
-        return explicit;
-      }
-    }
-
-    if (isDeb) {
-      const refresh = await refreshAptLists({ rootAccess });
-      if (refresh.state !== 'refreshed') {
-        const details = ['apt-update (package unchanged)', refresh.message, refresh.output,
-          ...refresh.instructions].filter(Boolean).join('\n');
-        process.stderr.write(`${details}\n`);
-        this.packageOutcome = 'unknown';
-        return explicit;
-      }
-      candidate = await resolveUpdateCandidate({ installMethod });
-      this.packageOutcome = this.reportCandidate(candidate, approvedMajor, config.getName());
-      if (this.packageOutcome) {
-        return explicit;
-      }
-      try {
-        rootAccess = await ensureRootAccess({
-          interactive,
-          expectedDebVersion: candidate.packageVersion,
-        });
-      } catch (e) {
-        process.stderr.write(`${e.message}\nRun ${recoveryCommand} after upgrading manually.\n`);
-        this.packageOutcome = 'failed';
-        return explicit;
-      }
-    }
-
     // Wait for replacement to finish. Once the apply child exists it owns cancellation.
     graceful.clear();
     ['SIGINT', 'SIGTERM', 'SIGHUP'].forEach((signal) => {
@@ -524,6 +497,24 @@ export default class UpdateCommand extends ConfigBaseCommand {
         this.applyChild?.kill(signal);
       });
     });
+    if (isDeb) {
+      let result;
+      try {
+        result = await manualPackageUpgrade(approvedMajor, flags.prerelease);
+      } catch (error) {
+        process.stderr.write(`${error.message}\nRun ${recoveryCommand} after checking the installation.\n`);
+        this.packageOutcome = 'failed';
+        return false;
+      }
+      if (result.outcome === 'up-to-date') {
+        this.packageOutcome = 'up-to-date';
+        return explicit;
+      }
+      if (result.outcome !== 'upgraded' || !semver.valid(result.version)) { throw new Error('Unexpected package installer result.'); }
+      await this.handOff(result.version, flags);
+      return false;
+    }
+
     let installed;
     try {
       installed = await upgradePackage({
@@ -533,7 +524,6 @@ export default class UpdateCommand extends ConfigBaseCommand {
         binPath: installMethod.binPath,
         npmGlobalPrefix: installMethod.evidence?.npmGlobalPrefix,
         registryUrl: candidate.details?.registryUrl,
-        rootAccess,
       });
     } catch (e) {
       await writeBeforeExit(`${e.step ?? 'package upgrade'} (package ${e.packageState ?? 'uncertain'})\n`

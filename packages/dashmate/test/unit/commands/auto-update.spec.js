@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import dotenv from 'dotenv';
 import lockfile from 'proper-lockfile';
+import { DASHMATE_VERSION } from '../../../src/constants.js';
 import BaseCommand from '../../../src/oclif/command/BaseCommand.js';
 import AutoUpdateCommand from '../../../src/commands/auto-update.js';
 import HomeDir from '../../../src/config/HomeDir.js';
@@ -322,6 +323,7 @@ parsedFlags: { format: 'json' },
       const execute = this.sinon.stub().rejects(new Error('systemd unavailable'));
       const sharedPlan = command.sharedPlan.bind(command);
       this.sinon.stub(command, 'sharedPlan').callsFake((options) => sharedPlan({ ...options, execute }));
+      this.sinon.stub(command, 'installedVersion').resolves(DASHMATE_VERSION);
       const replace = this.sinon.stub(command, 'packagePhase');
       const config = { getName: () => 'owner', get: (key) => (key === 'network' ? 'testnet' : 'patch') };
       this.sinon.stub(command, 'readConfigs').resolves({ configs: [config], listContainers: async () => [] });

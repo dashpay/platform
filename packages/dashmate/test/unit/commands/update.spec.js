@@ -1083,8 +1083,7 @@ describe('Update command', () => {
       updater = {
         detectInstallMethod: this.sinon.stub().resolves(installed),
         resolveUpdateCandidate: this.sinon.stub().resolves(candidate()),
-        ensureRootAccess: this.sinon.stub().resolves({ elevation: 'sudo' }),
-        refreshAptLists: this.sinon.stub().resolves({ state: 'refreshed' }),
+        manualPackageUpgrade: this.sinon.stub().resolves({ outcome: 'upgraded', version: next }),
         upgradePackage: this.sinon.stub().resolves({ version: next }),
       };
       services = {
@@ -1164,8 +1163,7 @@ describe('Update command', () => {
 
         expect(stderr).to.contain(`the newest ${semver.major(next)}.x, currently ${next}`);
         expect(stderr).to.contain('DKG-safe');
-        expect(updater.ensureRootAccess).not.to.have.been.called();
-        expect(updater.refreshAptLists).not.to.have.been.called();
+        expect(updater.manualPackageUpgrade).not.to.have.been.called();
         expect(updater.upgradePackage).not.to.have.been.called();
         // The offer is probed for once. Declining it is followed by the
         // helper's own listing, which says when the node still needs the restart.
@@ -1221,27 +1219,10 @@ describe('Update command', () => {
       selectDeb();
       const refreshed = semver.inc(nextMajor, 'patch');
       updater.resolveUpdateCandidate.onFirstCall().resolves(candidate(nextMajor));
-      updater.resolveUpdateCandidate.onSecondCall().resolves(candidate(refreshed));
-      updater.upgradePackage.resolves({ version: refreshed });
+      updater.manualPackageUpgrade.resolves({ outcome: 'upgraded', version: refreshed });
       await run({ format: 'plain' }, () => input.end('yes\n'));
-
-      expect(stderr).to.contain('major');
-      expect(updater.ensureRootAccess.args).to.deep.equal([
-        [{ interactive: true }],
-        [{ interactive: true, expectedDebVersion: refreshed }],
-      ]);
-      expect(updater.upgradePackage.firstCall.firstArg).to.include({
-        installMethod: 'deb', version: refreshed, expectedDebVersion: refreshed,
-      });
-      sandbox.assert.callOrder(
-        repository.release,
-        updater.ensureRootAccess,
-        updater.refreshAptLists,
-        graceful.clear,
-        updater.upgradePackage,
-        spawn,
-        exit,
-      );
+      expect(updater.manualPackageUpgrade).to.have.been.calledOnceWithExactly(semver.major(nextMajor), undefined);
+      sandbox.assert.callOrder(repository.release, updater.manualPackageUpgrade, spawn, exit);
       expect(command.holdsConfigLock).to.equal(false);
       expect(updateNode).not.to.have.been.called();
     });
@@ -1256,13 +1237,14 @@ describe('Update command', () => {
       expect(stderr).to.contain('dashmate update --upgrade');
       expect(stderr).to.contain('restart');
       expect(repository.write).to.have.been.calledOnce();
-      expect(updater.ensureRootAccess).not.to.have.been.called();
+      expect(updater.manualPackageUpgrade).not.to.have.been.called();
       expect(updater.upgradePackage).not.to.have.been.called();
       expect(spawn).not.to.have.been.called();
     });
 
     it('should apply an up-to-date package in the same process', async () => {
-      updater.resolveUpdateCandidate.resolves({ state: 'up-to-date' });
+      selectDeb();
+      updater.manualPackageUpgrade.resolves({ outcome: 'up-to-date' });
       const result = await run({ upgrade: true });
 
       expect(result.dashmate.package).to.equal('up-to-date');
@@ -1273,25 +1255,24 @@ describe('Update command', () => {
 
     it('should refresh current apt lists on explicit upgrade and reload config before falling back to apply', async () => {
       selectDeb();
-      updater.resolveUpdateCandidate.resolves({ state: 'up-to-date' });
+      updater.manualPackageUpgrade.resolves({ outcome: 'up-to-date' });
       const result = await run({ upgrade: true });
 
       expect(result.dashmate.package).to.equal('up-to-date');
       sandbox.assert.callOrder(
         repository.release,
-        updater.refreshAptLists,
+        updater.manualPackageUpgrade,
         repository.acquire,
         repository.readAndMigrate,
         updateNode,
         repository.write,
       );
       expect(spawn).not.to.have.been.called();
-      expect(graceful.clear).not.to.have.been.called();
     });
 
     it('should persist certificate changes against the config reloaded after apt refresh', async () => {
       selectDeb();
-      updater.resolveUpdateCandidate.resolves({ state: 'up-to-date' });
+      updater.manualPackageUpgrade.resolves({ outcome: 'up-to-date' });
       const before = {
         ...services.configFile,
         getDefaultConfigName: () => config.getName(),
@@ -1327,88 +1308,26 @@ describe('Update command', () => {
       expect(certificateWrite.firstCall.firstArg).to.equal(after);
     });
 
-    it('should apply what is installed and fail when a new major is available', async () => {
-      updater.resolveUpdateCandidate.resolves(candidate(nextMajor));
-      const result = await run({ upgrade: true });
-
-      expect(stderr).to.contain('from a terminal');
-      expect(result.ok).to.equal(false);
-      expect(process.exitCode).to.equal(1);
-      expect(repository.write).to.have.been.calledOnce();
+    it('should refuse a non-interactive npm upgrade', async () => {
+      await expect(run({ upgrade: true })).to.be.rejectedWith('interactive terminal');
       expect(updater.upgradePackage).not.to.have.been.called();
     });
 
-    it('should reject a different major discovered by the refresh', async () => {
+    it('should stop before apply if the verified installer fails', async () => {
       selectDeb();
-      updater.resolveUpdateCandidate.resolves(candidate(nextMajor));
-      const result = await run({ upgrade: true });
-
-      expect(result.ok).to.equal(false);
-      sandbox.assert.callOrder(updater.refreshAptLists, updater.resolveUpdateCandidate);
-      expect(updater.upgradePackage).not.to.have.been.called();
+      updater.manualPackageUpgrade.rejects(new Error('Dash apt source unavailable'));
+      await run({ upgrade: true });
+      expect(stderr).to.contain('Dash apt source unavailable');
+      expect(process.exitCode).to.equal(1);
+      expect(repository.write).not.to.have.been.called();
       expect(spawn).not.to.have.been.called();
-    });
-
-    it('should apply what is installed and fail when the candidate is unknown', async () => {
-      selectDeb();
-      updater.resolveUpdateCandidate.resolves({
-        state: 'unknown',
-        message: "Dash's apt repository is not enabled",
-        updateInstructions: 'Install with apt',
-      });
-      const result = await run({ upgrade: true });
-
-      expect(stderr).to.contain("Dash's apt repository is not enabled");
-      expect(stderr).to.contain('Install with apt');
-      expect(result.dashmate.package).to.equal('unknown');
-      expect(result.ok).to.equal(false);
-      expect(process.exitCode).to.equal(1);
-      expect(repository.write).to.have.been.calledOnce();
-      sandbox.assert.callOrder(updater.refreshAptLists, updater.resolveUpdateCandidate);
-    });
-
-    it('should apply what is installed and fail when sudo is refused', async () => {
-      selectDeb();
-      updater.ensureRootAccess.rejects(Object.assign(new Error('sudo apt-get update\nsudo apt-get install --only-upgrade dashmate'), {
-        step: 'root-access', packageState: 'unchanged',
-      }));
-      const result = await run({ upgrade: true, 'non-interactive': true });
-
-      expect(stderr).to.contain('sudo apt-get update');
-      expect(stderr).to.contain('sudo apt-get install --only-upgrade dashmate');
-      expect(result.ok).to.equal(false);
-      expect(repository.write).to.have.been.calledOnce();
-      expect(updater.ensureRootAccess).to.have.been.calledOnceWithExactly({ interactive: false });
-      expect(updater.refreshAptLists).not.to.have.been.called();
-    });
-
-    it('should apply the installed release and report an unknown package when apt refresh fails', async () => {
-      selectDeb();
-      updater.refreshAptLists.resolves({
-        state: 'unknown',
-        message: 'Could not refresh apt package lists',
-        output: 'Repository unreachable',
-        instructions: ['sudo apt-get update'],
-      });
-      const result = await run({ upgrade: true });
-
-      expect(stderr).to.contain('apt-update (package unchanged)');
-      expect(stderr).to.contain('Repository unreachable');
-      expect(stderr).to.contain('sudo apt-get update');
-      expect(result.dashmate.package).to.equal('unknown');
-      expect(result.ok).to.equal(false);
-      expect(process.exitCode).to.equal(1);
-      expect(repository.write).to.have.been.calledOnce();
-      expect(updater.upgradePackage).not.to.have.been.called();
-      expect(spawn).not.to.have.been.called();
-      expect(graceful.clear).not.to.have.been.called();
     });
 
     it('should exit without applying or handing off after a package failure', async () => {
       updater.upgradePackage.rejects(Object.assign(new Error('npm output\nsudo npm install -g dashmate'), {
         step: 'npm-install', packageState: 'uncertain',
       }));
-      await run({ upgrade: true });
+      await run({ upgrade: true, format: 'plain' });
 
       expect(stderr).to.contain('npm-install');
       expect(stderr).to.contain('uncertain');
@@ -1437,36 +1356,16 @@ describe('Update command', () => {
     });
 
     it('should pass DASHMATE_EXPECTED_VERSION to the handoff child', async () => {
-      await run({ upgrade: true });
-
-      const { env } = spawn.firstCall.args[2];
-      expect(env.DASHMATE_EXPECTED_VERSION).to.equal(next);
-    });
-
-    it('should not restart the node when apt refresh fails after accepting an interactive upgrade offer', async () => {
       selectDeb();
-      updater.resolveUpdateCandidate.resolves(candidate());
-      updater.refreshAptLists.resolves({
-        state: 'unknown',
-        message: 'Could not refresh apt package lists',
-        output: 'Repository unreachable',
-        instructions: ['sudo apt-get update'],
-      });
-
-      await run({ format: 'plain' }, () => input.end('y\n'));
-
-      expect(stderr).to.contain('apt-update (package unchanged)');
-      expect(process.exitCode).to.equal(1);
-      expect(repository.write).not.to.have.been.called();
-      expect(updateNode).not.to.have.been.called();
-      expect(spawn).not.to.have.been.called();
+      await run({ upgrade: true });
+      expect(spawn.firstCall.args[2].env.DASHMATE_EXPECTED_VERSION).to.equal(next);
     });
 
     it('should install from the same npm registry that supplied the candidate', async () => {
       const registryUrl = 'https://registry.example/';
       updater.resolveUpdateCandidate.resolves({ ...candidate(), details: { registryUrl } });
 
-      await run({ upgrade: true });
+      await run({ upgrade: true, format: 'plain' });
 
       expect(updater.upgradePackage.firstCall.firstArg).to.include({
         registryUrl,
@@ -1484,7 +1383,7 @@ describe('Update command', () => {
       });
       await command.init();
 
-      await run({ upgrade: true });
+      await run({ upgrade: true, format: 'plain' });
 
       const { env } = spawn.firstCall.args[2];
       expect(env.DASHMATE_TRUSTED_SETTING).to.equal('original');
@@ -1492,24 +1391,11 @@ describe('Update command', () => {
       expect(env).not.to.have.property('DASHMATE_DOTENV_ONLY');
     });
 
-    it('should authorize the exact apt install command after refreshing lists', async () => {
+    it('should pass only the approved major and exact requested prerelease to the root command', async () => {
       selectDeb();
-      const refreshed = semver.inc(DASHMATE_VERSION, 'patch');
-      const refreshAccess = { elevation: 'sudo', authenticated: true, stage: 'refresh' };
-      const installAccess = { elevation: 'sudo', authenticated: true, stage: 'install' };
-      updater.ensureRootAccess.onFirstCall().resolves(refreshAccess);
-      updater.ensureRootAccess.onSecondCall().resolves(installAccess);
-      updater.resolveUpdateCandidate.onFirstCall().resolves(candidate(refreshed));
-      updater.resolveUpdateCandidate.onSecondCall().resolves(candidate(refreshed));
-      updater.upgradePackage.resolves({ version: refreshed });
-
-      await run({ format: 'plain' }, () => input.end('y\n'));
-
-      expect(updater.ensureRootAccess.args).to.deep.equal([
-        [{ interactive: true }],
-        [{ interactive: true, expectedDebVersion: refreshed }],
-      ]);
-      expect(updater.upgradePackage.firstCall.firstArg.rootAccess).to.equal(installAccess);
+      await run({ upgrade: true, prerelease: '5.3.0-rc.2' });
+      expect(updater.manualPackageUpgrade).to.have.been.calledOnceWithExactly(semver.major(DASHMATE_VERSION), '5.3.0-rc.2');
+      expect(updater.resolveUpdateCandidate).not.to.have.been.called();
     });
 
     it('should warn about down services in an interactive update when the helper is already current', async () => {
@@ -1536,7 +1422,7 @@ describe('Update command', () => {
         installableVersion: DASHMATE_VERSION,
         packageVersion: `${DASHMATE_VERSION}-2`,
       });
-      updater.upgradePackage.resolves({ version: DASHMATE_VERSION });
+      updater.manualPackageUpgrade.resolves({ outcome: 'upgraded', version: DASHMATE_VERSION });
 
       await run({ upgrade: true });
 
@@ -1546,13 +1432,14 @@ describe('Update command', () => {
     });
 
     it('should ignore cancellation during package replacement and forward it during apply', async () => {
+      selectDeb();
       const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
       const signalParent = () => signals.forEach((name) => process.on.withArgs(name).firstCall.args[1]());
 
-      updater.upgradePackage.callsFake(async () => {
+      updater.manualPackageUpgrade.callsFake(async () => {
         signalParent();
         expect(child.kill).not.to.have.been.called();
-        return { version: next };
+        return { outcome: 'upgraded', version: next };
       });
       spawn.callsFake(() => {
         queueMicrotask(() => {
@@ -1569,6 +1456,7 @@ describe('Update command', () => {
     });
 
     it('should inherit stdio, carry the apply flags and previous version, and exit with the child status', async () => {
+      selectDeb();
       spawn.callsFake(() => {
         queueMicrotask(() => child.emit('exit', 42, null));
         return child;
@@ -1604,7 +1492,7 @@ describe('Update command', () => {
       sandbox.assert.callOrder(
         repository.release,
         graceful.clear,
-        updater.upgradePackage,
+        updater.manualPackageUpgrade,
         spawn,
         exit,
       );
@@ -1616,6 +1504,7 @@ describe('Update command', () => {
     });
 
     it('should pin the resolved default config and exit 1 when the child is signalled', async () => {
+      selectDeb();
       spawn.callsFake(() => {
         queueMicrotask(() => child.emit('exit', null, 'SIGTERM'));
         return child;
@@ -1629,6 +1518,7 @@ describe('Update command', () => {
     });
 
     it('should report how to apply the new version when the child cannot spawn', async () => {
+      selectDeb();
       spawn.callsFake(() => {
         queueMicrotask(() => child.emit('error', new Error('ENOENT')));
         return child;
@@ -2765,6 +2655,7 @@ describe('Update command', () => {
         'config',
         'format',
         'non-interactive',
+        'prerelease',
         'skip-certificate-check',
         'upgrade',
         'verbose',

@@ -1,7 +1,6 @@
 import fs from 'node:fs';
 import { DASHMATE_VERSION } from '../constants.js';
 import renderConfigFlag from '../util/renderConfigFlag.js';
-import { normalizeNpmRegistry } from './npmRegistry.js';
 
 export const AUTO_UPDATE_STATE = '.auto-update.json';
 export const INTERRUPTED_RESTART = 'interrupted-restart';
@@ -15,9 +14,6 @@ export function getRecoveryMessage(name, { stopped, coreRunning, masternode } = 
   }
   return `Run ${command} to recover the interrupted restart.`;
 }
-const SOAK_MS = 6 * 3600000;
-const SEEN_RETENTION_MS = 7 * 24 * 3600000;
-
 const OUTCOMES = new Set([
   'off', 'up-to-date', 'update-available', 'upgraded', 'package-skipped', 'soaking',
   'unknown', 'failed', 'deferred', 'applied', INTERRUPTED_RESTART, 'not-running',
@@ -57,30 +53,6 @@ export function writeState(file, state) {
   fs.rmSync(temp, { force: true });
   fs.writeFileSync(temp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600, flag: 'wx', flush: true });
   fs.renameSync(temp, file);
-}
-
-export function checkSoak(file, { source, packageVersion, details }, {
-  now = Date.now(), dryRun = false,
-} = {}) {
-  const registry = source === 'npm-registry' ? normalizeNpmRegistry(details?.registryUrl) : null;
-  if (source === 'npm-registry' && registry === null) {
-    throw new Error('Could not identify the npm registry for package soak.');
-  }
-
-  const state = readState(file);
-  const key = JSON.stringify([source, registry, packageVersion]);
-  const seen = Object.fromEntries(Object.entries(state.seen ?? {})
-    .filter(([, entry]) => Number.isSafeInteger(entry?.firstSeenAt)
-      && Number.isSafeInteger(entry.lastSeenAt)
-      && entry.firstSeenAt <= entry.lastSeenAt && entry.lastSeenAt <= now
-      && now - entry.lastSeenAt < SEEN_RETENTION_MS));
-  const firstSeenAt = seen[key]?.firstSeenAt ?? now;
-  if (!dryRun) {
-    seen[key] = { firstSeenAt, lastSeenAt: now };
-    writeState(file, { ...state, seen });
-  }
-
-  return now - firstSeenAt >= SOAK_MS;
 }
 
 export function recordConfigOutcome(file, name, result) {

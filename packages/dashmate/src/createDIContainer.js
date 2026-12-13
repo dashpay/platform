@@ -92,7 +92,8 @@ import reindexNodeTaskFactory from './listr/tasks/reindexNodeTaskFactory.js';
 import updateNodeFactory from './update/updateNodeFactory.js';
 import detectInstallMethod from './update/detectInstallMethod.js';
 import resolveUpdateCandidate from './update/resolveUpdateCandidate.js';
-import upgradePackage, { ensureRootAccess, refreshAptLists } from './update/upgradePackage.js';
+import manualPackageUpgrade from './update/manualPackageUpgrade.js';
+import upgradePackage from './update/upgradePackage.js';
 
 import generateHDPrivateKeys from './util/generateHDPrivateKeys.js';
 import getOperatingSystemInfoFactory from './util/getOperatingSystemInfoFactory.js';
@@ -214,7 +215,7 @@ export default async function createDIContainer(options = {}, { signal } = {}) {
   container.register({
     updateNode: asFunction(updateNodeFactory).singleton(),
     packageUpdater: asValue({
-      detectInstallMethod, resolveUpdateCandidate, upgradePackage, ensureRootAccess, refreshAptLists,
+      detectInstallMethod, resolveUpdateCandidate, upgradePackage, manualPackageUpgrade,
     }),
   });
 

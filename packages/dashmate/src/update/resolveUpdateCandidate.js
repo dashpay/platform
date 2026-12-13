@@ -548,21 +548,22 @@ function readAptVersions(stdout) {
     if (version) {
       versions.push({ packageVersion: version[1], priority: Number(version[2]), sources: [] });
     } else {
-      const source = /^ {7,}(-?\d+)\s+(\S+)/.exec(line);
+      const source = /^ {7,}(-?\d+)\s+(\S+)(?:\s+([^/\s]+)\/[^\s]+)?/.exec(line);
       if (source && source[2] !== '/var/lib/dpkg/status') {
-        versions.at(-1)?.sources.push({ uri: source[2], priority: Number(source[1]) });
+        versions.at(-1)?.sources.push({ uri: source[2], suite: source[3], priority: Number(source[1]) });
       }
     }
   }
   return versions;
 }
 
-async function resolveAptPolicy(base, stdout, aptDetails, { runCommand, policy }) {
+async function resolveAptPolicy(base, stdout, aptDetails, { runCommand, policy, prerelease, suites }) {
   const details = { ...aptDetails, newerOutsidePolicy: null };
   const versions = readAptVersions(stdout);
   const installed = versions.find((row) => row.packageVersion === details.installedPackageVersion);
   const cleanSources = ({ sources }) => sources.length > 0
-    && sources.every(({ uri, priority }) => uri === DASH_APT_REPOSITORY && priority > 0);
+    && sources.every(({ uri, priority, suite: rowSuite }) => uri === DASH_APT_REPOSITORY
+      && priority > 0 && (!suites || suites.includes(rowSuite)));
   const properties = { source: CANDIDATE_SOURCE.APT, details };
 
   const unknown = (reason, message) => result(
@@ -590,7 +591,8 @@ async function resolveAptPolicy(base, stdout, aptDetails, { runCommand, policy }
   let selected;
   for (const row of versions) {
     const version = debVersionToApplicationVersion(row.packageVersion);
-    if (!isFinalRelease(version) || semver.lt(version, base.currentVersion) || row.priority <= 0
+    if ((prerelease ? version !== prerelease : !isFinalRelease(version)) || semver.lt(version, base.currentVersion)
+      || row.priority <= 0
       || row.priority < installed.priority || row.packageVersion === installed.packageVersion
       || !cleanSources(row)) {
       continue;
@@ -605,7 +607,7 @@ async function resolveAptPolicy(base, stdout, aptDetails, { runCommand, policy }
     if (!newer) {
       continue;
     }
-    if (!isUpdateWithinPolicy(base.currentVersion, version, policy, true)) {
+    if (!prerelease && !isUpdateWithinPolicy(base.currentVersion, version, policy, true)) {
       if (details.newerOutsidePolicy === null || semver.gt(version, details.newerOutsidePolicy)) {
         details.newerOutsidePolicy = version;
       }
@@ -651,7 +653,7 @@ async function resolveAptPolicy(base, stdout, aptDetails, { runCommand, policy }
  * @param {Object} options
  * @return {Promise<UpdateCandidate>}
  */
-async function resolveFromApt(base, { runCommand, policy }) {
+async function resolveFromApt(base, { runCommand, policy, prerelease, suites }) {
   const details = {
     installedPackageVersion: null,
     // set when apt reported an Installed field that is not a package version, since that field
@@ -707,7 +709,7 @@ async function resolveFromApt(base, { runCommand, policy }) {
   }
 
   if (policy !== undefined) {
-    return resolveAptPolicy(base, stdout, details, { runCommand, policy });
+    return resolveAptPolicy(base, stdout, details, { runCommand, policy, prerelease, suites });
   }
 
   const candidateField = readPolicyField(stdout, 'Candidate');
@@ -1220,7 +1222,7 @@ export default async function resolveUpdateCandidate(options = {}) {
       detect = detectInstallMethod,
       registryUrl = null,
       distTag = NPM_DIST_TAG,
-      policy,
+      policy, prerelease, suites,
     } = options;
 
     base.currentVersion = currentVersion;
@@ -1264,7 +1266,7 @@ export default async function resolveUpdateCandidate(options = {}) {
         );
       }
 
-      return await resolveFromApt(base, { runCommand, policy });
+      return await resolveFromApt(base, { runCommand, policy, prerelease, suites });
     }
 
     if (installMethod.method === INSTALL_METHODS.NPM) {

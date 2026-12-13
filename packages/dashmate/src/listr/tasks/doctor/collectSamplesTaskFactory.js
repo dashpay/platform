@@ -3,6 +3,7 @@ import { Listr } from 'listr2';
 import path from 'path';
 import process from 'process';
 import si from 'systeminformation';
+import detectInstallMethod from '../../../update/detectInstallMethod.js';
 import obfuscateConfig, { REDACTED_VALUE } from '../../../config/obfuscateConfig.js';
 import createSecretScrubber from '../../../doctor/createSecretScrubber.js';
 import getSampleFreeTextFields from '../../../doctor/getSampleFreeTextFields.js';
@@ -368,6 +369,9 @@ export default function collectSamplesTaskFactory(
             // Operating system info
             const osInfo = await getOperatingSystemInfo();
 
+            if (/debian|ubuntu/i.test(osInfo.osInfo?.distro ?? '')) {
+              osInfo.dashmateInstallMethod = (await detectInstallMethod()).method;
+            }
             ctx.samples.setSystemInfo(osInfo);
           },
         },

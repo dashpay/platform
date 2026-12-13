@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Flags } from '@oclif/core';
 import { asValue } from 'awilix';
 import lockfile from 'proper-lockfile';
+import { debVersionToApplicationVersion } from '../update/debVersion.js';
 
 import BaseCommand from '../oclif/command/BaseCommand.js';
 import HomeDir from '../config/HomeDir.js';
@@ -12,7 +13,7 @@ import { getComposeProjectName } from '../config/generateEnvsFactory.js';
 import { DASHMATE_VERSION, OUTPUT_FORMATS } from '../constants.js';
 import detectInstallMethod, { INSTALL_METHODS } from '../update/detectInstallMethod.js';
 import {
-  applyUpdates, combineHomePlans, listRunningContainers, planUpdate, updatePackage,
+  applyUpdates, combineHomePlans, listRunningContainers, planUpdate,
 } from '../update/autoUpdatePhases.js';
 import { assertSupportedInstall, AUTO_UPDATE_REQUIREMENTS } from '../update/autoUpdateScheduler.js';
 import {
@@ -27,7 +28,8 @@ import { isUsableAbsolutePath } from '../update/npmRegistry.js';
 import readAutoUpdateConfigs from '../update/readAutoUpdateConfigs.js';
 import { assertRunningReplicas } from '../update/restartUpdatedNode.js';
 import rootApplyHome from '../update/rootApplyHome.js';
-import upgradePackage, { ensureRootAccess, PACKAGE_STATE, refreshAptLists } from '../update/upgradePackage.js';
+import { PACKAGE_STATE } from '../update/upgradePackage.js';
+import installVerifiedPackage, { configuredPackage } from '../update/installVerifiedPackage.js';
 import resolveUpdateCandidate from '../update/resolveUpdateCandidate.js';
 import { AUTO_UPDATE_DEADLINE_EXCEEDED, preStopBudget } from '../update/autoUpdateDeadline.js';
 import withAbort from '../util/withAbort.js';
@@ -50,6 +52,10 @@ export default class AutoUpdateCommand extends BaseCommand {
   };
 
   cancellation = new AbortController();
+
+  async installedVersion() {
+    return debVersionToApplicationVersion((await configuredPackage()).version);
+  }
 
   async detectInstall() {
     return detectInstallMethod();
@@ -279,6 +285,9 @@ export default class AutoUpdateCommand extends BaseCommand {
   }
 
   async authorizePackage(candidate, deadline) {
+    if (this.deb && !enabledTimerUsers().has(this.account?.name ?? 'root')) {
+      return null;
+    }
     const planDeadline = Math.min(deadline, Date.now() + 60000);
     const budget = preStopBudget(planDeadline, this.cancellation.signal);
     const leases = [];
@@ -407,18 +416,22 @@ export default class AutoUpdateCommand extends BaseCommand {
   }
 
   async packagePhase(mode, deadline) {
-    return updatePackage({
-      updater: {
-        ensureRootAccess, refreshAptLists, resolveUpdateCandidate, upgradePackage,
-      },
-      installMethod: this.install,
-      mode,
-      seenFile: this.deb ? path.join(DEB_STATE_DIR, 'auto-update-seen.json') : this.stateFile,
-      dryRun: this.dryRun,
-      assertLock: () => this.assertLock(),
-      deadline,
-      authorize: (candidate) => this.authorizePackage(candidate, deadline),
-    });
+    if (!this.dryRun) {
+      try {
+        return await installVerifiedPackage({
+          mode: 'unattended',
+policy: mode,
+assertLock: () => this.assertLock(),
+          authorize: (candidate) => this.authorizePackage(candidate, deadline),
+        });
+      } catch (error) {
+        return { outcome: 'failed', message: error.message };
+      }
+    }
+    const candidate = await resolveUpdateCandidate({ installMethod: this.install, policy: mode });
+    return {
+      outcome: candidate.state, message: candidate.message, newerOutsidePolicy: candidate.details?.newerOutsidePolicy,
+    };
   }
 
   assertLock() {
@@ -516,6 +529,11 @@ export default class AutoUpdateCommand extends BaseCommand {
       return;
     }
 
+    if (this.deb && !this.dryRun) {
+      if (await this.installedVersion() !== (packageResult.version ?? DASHMATE_VERSION)) {
+        throw new Error('Installed package changed before apply.');
+      }
+    }
     const environment = {
       ...this.environment,
       DASHMATE_AUTO_UPDATE_PACKAGE: JSON.stringify(packageResult),
