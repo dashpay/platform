@@ -3,13 +3,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { RELEASE_SIGNERS, validateSigners } from '../../packages/dashmate/src/update/release/policy.js';
+import { RELEASE_POLICY, RELEASE_SIGNERS, signerKeyrings, validateSigners } from '../../packages/dashmate/src/update/release/policy.js';
 
 export const keyringDir = fileURLToPath(new URL('../../packages/dashmate/release-keys/', import.meta.url));
 
-export function lintReleaseKeys(signers = RELEASE_SIGNERS, directory = keyringDir, now = new Date()) {
+export function lintReleaseKeys(
+  signers = RELEASE_SIGNERS,
+  directory = keyringDir,
+  now = new Date(),
+  allowUnpopulated = false,
+) {
   validateSigners(signers);
-  const expected = signers.map(({ id }) => `${id}.gpg`).sort();
+  if (signers.length < RELEASE_POLICY.threshold && !(allowUnpopulated && signers.length === 0)) {
+    throw new Error(`At least ${RELEASE_POLICY.threshold} enrolled release signers are required.`);
+  }
+  const rings = signers.flatMap(signerKeyrings);
+  const expected = rings.map(({ name }) => name).sort();
   const actual = fs.readdirSync(directory).filter((file) => file !== 'README.md').sort();
   if (JSON.stringify(expected) !== JSON.stringify(actual)) { throw new Error('Release keys differ from pinned signers'); }
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'release-key-lint-'));
@@ -22,8 +31,8 @@ export function lintReleaseKeys(signers = RELEASE_SIGNERS, directory = keyringDi
       ['--batch', '--no-options', '--homedir', home, ...args, file],
       { env: { PATH: process.env.PATH, LC_ALL: 'C' }, encoding: 'utf8', timeout: 15000, maxBuffer: 262144 },
     );
-    for (const signer of signers) {
-      const file = path.join(directory, `${signer.id}.gpg`);
+    for (const { name, primary: expectedPrimary } of rings) {
+      const file = path.join(directory, name);
       if (!fs.lstatSync(file).isFile() || ![0x98, 0x99, 0xc6].includes(fs.readFileSync(file)[0])) {
         throw new Error('Expected binary public keyring');
       }
@@ -42,10 +51,10 @@ export function lintReleaseKeys(signers = RELEASE_SIGNERS, directory = keyringDi
         if (!['pub', 'sub'].includes(row[0])) { continue; }
         const fingerprint = rows[index + 1];
         if (fingerprint?.[0] !== 'fpr' || seen.has(fingerprint[9])
-          || (row[0] === 'pub' && (signer.openpgp.length !== 1 || !signer.openpgp.includes(fingerprint[9])))
+          || (row[0] === 'pub' && expectedPrimary !== fingerprint[9])
           || ['r', 'e', 'd', 'i'].includes(row[1]) || (row[6] && !(Number(row[6]) * 1000 > cutoff.getTime()))
           || !['1', '19', '22'].includes(row[3]) || (row[3] === '1' && Number(row[2]) < 3072)
-          || (row[0] === 'sub' && row[11] !== 's')) { throw new Error(`Unacceptable release key in ${signer.id}`); }
+          || (row[0] === 'sub' && row[11] !== 's')) { throw new Error(`Unacceptable release key in ${name}`); }
         seen.add(fingerprint[9]);
       }
     }
@@ -54,4 +63,9 @@ export function lintReleaseKeys(signers = RELEASE_SIGNERS, directory = keyringDi
   }
 }
 
-if (import.meta.main) { lintReleaseKeys(); }
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  const allow = args.length === 1 && args[0] === '--allow-unpopulated-signers';
+  if (args.length && !allow) { throw new Error('Unknown keyring validation option'); }
+  lintReleaseKeys(RELEASE_SIGNERS, keyringDir, new Date(), allow);
+}

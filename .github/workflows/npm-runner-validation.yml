@@ -36,6 +36,10 @@ jobs:
         with:
           node-version: '24.14.1'
 
+      - name: Validate release keyring layout before signer enrollment
+        run: node scripts/release/lint_release_keys.mjs --allow-unpopulated-signers
+        if: github.event_name == 'pull_request'
+
       - name: Test runner selection and release caller restrictions
         run: python3 -m unittest discover -s .github/scripts/tests -v
   dashmate-debian-installer:

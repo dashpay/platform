@@ -351,15 +351,16 @@ done
 # Validate attached approvals before reading either private key. Reuse a valid
 # partial approval on retry, since both signature schemes can produce new bytes.
 verify_remote() {
-  local dest="$1" assets file id
+  local dest="$1" assets file id state size
   mkdir "${dest}"
   cp "${DIR}/SHA256SUMS" "${dest}/SHA256SUMS"
   assets="$(release_assets)"
-  while IFS=$'\t' read -r file id; do
+  while IFS=$'\t' read -r file id state size; do
     [ -n "${file}" ] || continue
     [[ "${file}" =~ ^SHA256SUMS\.([a-z0-9-]+\.(asc|slhdsa)|asc)$ ]] || fail "Unexpected signature asset"
+    [[ "${state}" == uploaded && "${size}" =~ ^[1-9][0-9]{0,4}$ && "${size}" -le 16384 ]] || fail "Invalid signature asset state or size: ${file}"
     gh api -H 'Accept: application/octet-stream' "repos/${REPO}/releases/assets/${id}" > "${dest}/${file}"
-  done < <(echo "${assets}" | awk -F'\t' '$1 == "SHA256SUMS.asc" && $2 == "starter" && $6 == "0" {next} $1 ~ /^SHA256SUMS\./ {print $1 "\t" $5}')
+  done < <(echo "${assets}" | awk -F'\t' '$1 == "SHA256SUMS.asc" && $2 == "starter" && $6 == "0" {next} $1 ~ /^SHA256SUMS\./ {print $1 "\t" $5 "\t" $2 "\t" $6}')
   node "${SCRIPT_DIR}/verify_dashmate_assets.mjs" attached "${dest}" "${GPGV}" >/dev/null
 }
 SIGNED="${WORK_DIR}/signed"

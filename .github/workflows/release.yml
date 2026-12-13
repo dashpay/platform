@@ -837,7 +837,8 @@ jobs:
           echo "dashmate slh-dsa known-answer: $hash $ARCH $version pass"
 
   # SHA256SUMS for the packages the release legs recorded. Maintainers sign it
-  # out of band and attach the signature as SHA256SUMS.asc. Nothing is checked
+  # with their enrolled OpenPGP and SLH-DSA keys. The finalizer publishes
+  # SHA256SUMS.asc after verifying two distinct approvals. Nothing is checked
   # out or installed here and no action runs: everything is the runner's gh
   # and coreutils.
   release-dashmate-checksums:

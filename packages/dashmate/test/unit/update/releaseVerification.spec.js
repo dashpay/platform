@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { generateKeyPairSync, sign, verify } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { detachedPacket, validStatus } from '../../../src/update/release/openpgp.js';
+import { detachedPacket, validStatus, verifyOpenPgp } from '../../../src/update/release/openpgp.js';
 import { parseManifest } from '../../../src/update/release/manifest.js';
 import { checkKnownAnswer, importSlhKey, RELEASE_CONTEXT, verifySlh } from '../../../src/update/release/slhDsa.js';
 import verifyRelease from '../../../src/update/release/verifyRelease.js';
@@ -87,6 +87,25 @@ describe('release verification', () => {
       }
     });
   }
+  for (const scheme of ['openpgp', 'slhDsa']) {
+    it(`should propagate ${scheme} verifier environment failures`, () => {
+      const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'release-test-'));
+      try {
+        const fail = () => { throw new Error(scheme === 'openpgp' ? 'Unsafe release keyring path' : 'SLH-DSA known-answer test failed'); };
+        const pair = { asc: Buffer.from('signature'), slhdsa: Buffer.from('signature') };
+        assert.throws(() => verifyRelease(manifest, new Map([[signer.id, pair]]), {
+          directory, signers: [signer], openpgp: () => true, [scheme]: fail,
+        }), (error) => error.verifierUnavailable && /keyring path|known-answer/.test(error.message));
+      } finally {
+        fs.rmSync(directory, { recursive: true });
+      }
+    });
+  }
+  it('should name the gpgv package when the system verifier is missing', () => {
+    assert.throws(() => verifyOpenPgp(signer, Buffer.from(armor(packet)), {
+      gpgv: '/missing-gpgv-test', directory: os.tmpdir(), keyringDir: os.tmpdir(),
+    }), /Install the gpgv package/);
+  });
   it('should reject a signer with only one of two schemes', () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'release-test-'));
     try {

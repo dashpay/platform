@@ -39,6 +39,10 @@ FULL_PATH=$(realpath "$0")
 DIR_PATH=$(dirname "$FULL_PATH")
 ROOT_PATH=$(dirname "$DIR_PATH")
 
+if [ "$COMMAND" = deb ]; then
+  node "$ROOT_PATH/scripts/release/lint_release_keys.mjs"
+fi
+
 node --input-type=module - "$ROOT_PATH" <<'JS'
 import {readFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
@@ -338,7 +342,6 @@ yarn oclif pack $COMMAND $FLAGS
 
 if [ "$COMMAND" = "deb" ]
 then
-  node "$ROOT_PATH/scripts/release/lint_release_keys.mjs"
   rewrite_deb_versions "dist/deb"
 fi
 

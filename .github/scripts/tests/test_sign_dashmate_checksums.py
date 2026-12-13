@@ -101,7 +101,7 @@ def not_found():
 def asset(name, data, uploader):
     release['assets'] = [a for a in release['assets'] if a['name'] != name]
     release['assets'].append({'id': max(a['id'] for a in release['assets']) + 1, 'name': name,
-                              'state': 'uploaded', 'uploader': {'login': uploader},
+                              'state': 'uploaded', 'uploader': {'login': uploader}, 'size': len(data),
                               'digest': 'sha256:' + hashlib.sha256(data).hexdigest()})
     with open(os.path.join(files, name), 'wb') as handle:
         handle.write(data)
@@ -422,6 +422,13 @@ class ReleaseFixture(unittest.TestCase):
                 process.stdout.write(pair.publicKey.export({type:'spki',format:'der'}).subarray(18).toString('hex'));
             """, str(cls.keys / (primary + '.pem'))], text=True)
             signers.append(dict(id=signer, openpgp=[primary], slhDsaSha2128s=[public], legacyPublisher=True))
+        # Enroll an overlapping primary for the first signer under the same identity.
+        cls.rotated = subprocess.check_output([*gpg, '--status-fd', '1', '--quick-gen-key',
+                                               'rotation@example.invalid', 'ed25519', 'sign', 'never'], text=True).split()[-1]
+        first = signers[0]
+        (rings / 'first.gpg').rename(rings / ('first.' + first['openpgp'][0] + '.gpg'))
+        (rings / ('first.' + cls.rotated + '.gpg')).write_bytes(subprocess.check_output([*gpg, '--export', cls.rotated]))
+        first['openpgp'].append(cls.rotated)
         policy = package / 'src/update/release/policy.js'
         policy.write_text(policy.read_text().replace('Object.freeze([])', 'Object.freeze(' + json.dumps(signers) + ')'))
         subprocess.run(['node', cls.script.parent / 'lint_release_keys.mjs'], check=True)
@@ -540,6 +547,16 @@ class ReleaseFixture(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('jq'), 'needs jq')
 class SignDashmateChecksumsTests(ReleaseFixture):
+    def test_empty_policy_requires_explicit_validation_mode(self):
+        script = self.script.parent / 'lint_release_keys.mjs'
+        # This checkout has enrolled fixture keys. Test the empty policy independently of production enrollment.
+        invocation = ['node', '--input-type=module', '-e',
+                      "import {lintReleaseKeys} from " + json.dumps(script.as_uri()) + ";"
+                      "lintReleaseKeys([], process.argv[1], new Date(), process.argv[2] === 'allow');", str(self.tmp / 'empty')]
+        (self.tmp / 'empty').mkdir()
+        self.assertNotEqual(subprocess.run(invocation, capture_output=True).returncode, 0)
+        subprocess.run([*invocation, 'allow'], check=True)
+
     def test_should_read_the_job_log_with_any_gh_version(self):
         # gh 2.105 refuses a log with the runner's colour codes unless told to allow them; older
         # versions do not know that option.
@@ -575,6 +592,24 @@ class SignDashmateChecksumsTests(ReleaseFixture):
         result = self.sign(f'--tag={TAG}', f'--key={spaced}', COMMIT)
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_rotated_primary_still_counts_as_one_signer(self):
+        result = self.sign(f'--tag={TAG}', f'--key={self.rotated}', COMMIT, '--upload')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        verify = ['node', self.verifier, 'final', self.files, shutil.which('gpgv')]
+        self.assertIn('Insufficient hybrid', subprocess.run(verify, capture_output=True, text=True).stderr)
+        result = self.sign(f'--tag={TAG}', f'--key={SECOND_KEY}', COMMIT, '--upload')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.check_output(verify, text=True), 'first')
+
+    def test_should_refuse_incomplete_or_oversized_signature_before_download(self):
+        for state, size in [('starter', 15), ('uploaded', 16385), ('uploaded', 0)]:
+            with self.subTest(state=state, size=size):
+                row = dict(name='SHA256SUMS.first.asc', state=state, size=size, uploader={'login': 'test'},
+                           digest='sha256:' + 'a' * 64)
+                self.release(self.packages, extra_assets=[row])
+                self.assertRefused(self.sign(), 'Invalid signature asset state or size')
+                self.assertFalse(any('application/octet-stream' in call for call in self.calls('gh')))
 
     def test_should_dispatch_only_after_readback_and_allow_a_second_signer(self):
         def upload(key):

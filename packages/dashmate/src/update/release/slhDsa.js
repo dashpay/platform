@@ -35,12 +35,22 @@ export function checkKnownAnswer() {
 let checked = false;
 export function verifySlh(signer, file, manifest) {
   if (!checked) {
-    checkKnownAnswer();
+    try {
+      checkKnownAnswer();
+    } catch (cause) {
+      throw new Error('SLH-DSA release known-answer test failed. Check the bundled Node runtime.', { cause });
+    }
     checked = true;
   }
-  const match = /^dashmate-sig-v1 slh-dsa-sha2-128s ([0-9a-f]{64}) ([a-zA-Z0-9+/=]+)\n$/.exec(ascii(file));
-  if (!match || !signer.slhDsaSha2128s.includes(match[1])) { return false; }
-  const signature = strictBase64(match[2]);
+  let match;
+  let signature;
+  try {
+    match = /^dashmate-sig-v1 slh-dsa-sha2-128s ([0-9a-f]{64}) ([a-zA-Z0-9+/=]+)\n$/.exec(ascii(file));
+    if (!match || !signer.slhDsaSha2128s.includes(match[1])) { return false; }
+    signature = strictBase64(match[2]);
+  } catch {
+    return false;
+  }
   return signature.length === 7856
     && verify(null, manifest, { key: importSlhKey(match[1]), context: RELEASE_CONTEXT }, signature);
 }

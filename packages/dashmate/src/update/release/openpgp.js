@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { signerKeyrings } from './policy.js';
 import { ascii, strictBase64 } from './manifest.js';
 
 export function detachedPacket(armor) {
@@ -54,20 +55,36 @@ function assertKeyring(file) {
 }
 
 export function verifyOpenPgp(signer, armor, { directory, keyringDir, manifestFile, gpgv = '/usr/bin/gpgv' }) {
-  const packet = detachedPacket(armor);
-  const keyring = path.resolve(keyringDir, `${signer.id}.gpg`);
-  if (process.getuid() === 0) { assertKeyring(keyring); }
+  let packet;
+  try {
+    packet = detachedPacket(armor);
+  } catch {
+    return false;
+  }
+  try {
+    fs.accessSync(gpgv, fs.constants.X_OK);
+  } catch (cause) {
+    throw new Error('Cannot execute gpgv. Install the gpgv package and retry.', { cause });
+  }
+  const rings = signerKeyrings(signer).map(({ name }) => path.resolve(keyringDir, name));
+  for (const ring of rings) {
+    fs.accessSync(ring, fs.constants.R_OK);
+    if (process.getuid() === 0) { assertKeyring(ring); }
+  }
   const home = fs.mkdtempSync(path.join(directory, 'gpgv-'));
   try {
     const signature = path.join(directory, `${signer.id}.sig`);
     fs.writeFileSync(signature, packet, { mode: 0o600, flag: 'wx' });
     const stdout = execFileSync('/usr/bin/env', [
       '-i', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL=C', gpgv,
-      '--homedir', home, '--keyring', keyring, '--status-fd', '1', '--', signature, manifestFile,
+      '--homedir', home, ...rings.flatMap((ring) => ['--keyring', ring]), '--status-fd', '1', '--', signature, manifestFile,
     ], { cwd: '/', env: {}, encoding: 'utf8', maxBuffer: 32768, timeout: 10000, stdio: ['ignore', 'pipe', 'pipe'] });
     return validStatus(stdout, signer);
   } catch (error) {
-    if (typeof error.status === 'number' && error.status !== 0) { return false; }
+    if ([126, 127].includes(error.status) || error.code === 'ENOENT') {
+      throw new Error('Cannot execute gpgv. Install the gpgv package and retry.', { cause: error });
+    }
+    if (error.status === 1 || (error.status === 2 && /^\[GNUPG:\] (ERRSIG|NO_PUBKEY|NODATA) /m.test(error.stdout))) { return false; }
     throw error;
   } finally {
     fs.rmSync(home, { recursive: true, force: true });

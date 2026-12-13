@@ -7,7 +7,7 @@ import { RELEASE_POLICY, RELEASE_SIGNERS, validateSigners } from './policy.js';
 
 export function verifyAttached(manifest, signatures, {
   directory, keyringDir = '/usr/lib/dashmate/release-keys', signers = RELEASE_SIGNERS,
-  openpgp = verifyOpenPgp, requireAll = false,
+  openpgp = verifyOpenPgp, slhDsa = verifySlh, requireAll = false,
 }) {
   validateSigners(signers);
   const files = parseManifest(manifest);
@@ -17,19 +17,19 @@ export function verifyAttached(manifest, signatures, {
   for (const signer of signers) {
     const pair = signatures.get(signer.id);
     if (!pair) { continue; }
+    let checks;
     try {
-      const checks = {
+      checks = {
         openpgp: pair.asc && openpgp(signer, pair.asc, { directory, keyringDir, manifestFile }),
-        'slh-dsa-sha2-128s': pair.slhdsa && verifySlh(signer, pair.slhdsa, manifest),
+        'slh-dsa-sha2-128s': pair.slhdsa && slhDsa(signer, pair.slhdsa, manifest),
       };
-      if (requireAll && ((pair.asc && !checks.openpgp) || (pair.slhdsa && !checks['slh-dsa-sha2-128s']))) {
-        throw new Error('Invalid attached release signature');
-      }
-      if (RELEASE_POLICY.requiredSchemes.every((scheme) => checks[scheme])) { approved.push(signer.id); }
     } catch (error) {
-      if (requireAll) { throw error; }
-      // Other signers can still meet the threshold when this signer has expired or rotated.
+      throw Object.assign(error, { verifierUnavailable: true });
     }
+    if (requireAll && ((pair.asc && !checks.openpgp) || (pair.slhdsa && !checks['slh-dsa-sha2-128s']))) {
+      throw new Error('Invalid attached release signature');
+    }
+    if (RELEASE_POLICY.requiredSchemes.every((scheme) => checks[scheme])) { approved.push(signer.id); }
   }
   return { files, approved };
 }

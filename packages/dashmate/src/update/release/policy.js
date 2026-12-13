@@ -1,5 +1,5 @@
 // Enroll each hardware-token primary alongside its dedicated SLH-DSA public key.
-// The matching binary public keyring is shipped in release-keys/<id>.gpg.
+// Each primary has its own binary public keyring, including during rotation.
 export const RELEASE_SIGNERS = Object.freeze([]);
 export const RELEASE_POLICY = Object.freeze({
   threshold: 2,
@@ -21,4 +21,10 @@ export function validateSigners(signers) {
       keys.add(key);
     }
   }
+}
+
+export function signerKeyrings(signer) {
+  return signer.openpgp.map((primary) => ({
+    primary, name: signer.openpgp.length === 1 ? `${signer.id}.gpg` : `${signer.id}.${primary}.gpg`,
+  }));
 }
