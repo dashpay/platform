@@ -328,11 +328,15 @@ The first three limits come from the meta-schema, the rest from `SystemLimits`: 
 | `max_field_value_size` | 5120 bytes | any one value a document stores (`DocumentFieldMaxSizeExceededError`, 10417) |
 | `max_elected_moderated_field_value_size` | 64,000 bytes (protocol version 16) | any one value of a document whose type an elected moderation team can clear, in place of `max_field_value_size` (see [Contract Moderation](data-model/contract-moderation.md#larger-values-on-elected-moderation)) |
 | `max_typed_array_items` | 1024 | a typed array's `maxItems` |
-| `max_references_per_document` | 256 | references one document carries |
-| `max_reference_operands` | 4 | operands in one `anyOf` or `allOf` of a reference |
-| `max_reference_expression_depth` | 4 | nesting of reference expressions |
+| `max_references_per_document` | 256 | references one document carries; from protocol version 16, on a type with [`permissions`](contract-keywords/permissions.md), with the leaves of every role its rules name |
+| `max_reference_operands` | 4 | operands in one `anyOf` or `allOf` of a reference or a role |
+| `max_reference_expression_depth` | 4 | nesting of reference and role expressions |
 | `max_property_constraints` | 16 | rules in one `propertyConstraints` |
 | `max_property_constraint_nodes` | 32 | nodes in one rule |
+| `max_permission_rules_per_document_type` | 16 (protocol version 16) | rules in one type's [`permissions`](contract-keywords/permissions.md) |
+| `max_contract_roles` | 16 (protocol version 16) | roles in [`config.roles`](contract-keywords/permissions.md#configroles) |
+| `max_role_delegation_depth` | 4 (protocol version 16) | the chain of roles a role is [closed](contract-keywords/permissions.md#open-and-closed-roles) through; a longer chain, or a cycle, makes the role open rather than refusing the contract |
+| `max_role_classification_steps` | 2,000,000 (protocol version 16) | the steps registration takes to check a contract's roles and classify them open or closed |
 | `max_choose_first_candidates` | 1000 | commitments a create reads for a [`chooseFirst`](contract-keywords/refers-to-lookup.md#choosing-the-first-commitment-choosefirst) |
 | `max_document_type_requirement_slots` | 4 | slots a [`documentTypeRequirements`](contract-keywords/refers-to-dynamic.md#documenttyperequirements) may declare |
 | `max_document_type_requirement_condition_nodes` | 16 | conditions in one slot's [`when`](contract-keywords/refers-to-dynamic.md#a-condition-on-the-property-when), each string an `in` or a `notIn` lists counted |

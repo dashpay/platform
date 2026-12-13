@@ -282,7 +282,7 @@ What a `contract` reference requires of the referenced contract beyond existing.
 | | `"electionOpen"` | the contract declares an elected team, and its own `electionDelay`, counted from the contract's creation, has passed at the block time of the write (or it declares no delay) |
 | `minimumAgeSeconds` | integer, 1 to 4294967295 | the contract's recorded creation time is at least that many seconds before the block time of the write |
 | `minimumSecondsSinceUpdate` | integer, 1 to 4294967295 | the same, counted from the later of its creation and its last update |
-| `owner` | `"self"` | the contract is owned by the writer of the referring document |
+| `owner` | `"self"` | the contract is owned by the owner of the referring document: its writer, or on a type with [`permissions`](permissions.md), where a grantee may write it, its owner |
 | | `"other"` | the contract is owned by anyone else |
 | `readonly` | `true` | the contract's config is `readonly`: it can never be updated again |
 | `keepsHistory` | `true` | the contract's config keeps history |

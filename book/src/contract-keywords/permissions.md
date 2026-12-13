@@ -105,7 +105,9 @@ A wiki whose pages anyone may draft and whose authors keep their pages, while ed
 - **Default deny.** On a type that declares `permissions`, an action is allowed only if a rule grants it. `{}` locks the type, creation included.
 - **Rules never widen what the type can do.** A rule may grant only what the type's capabilities allow (`documentsMutable`, `canBeDeleted`, `canBeErased`, `transferable`, `tradeMode`), and a permitted write still meets every data keyword of the type: `propertyConstraints`, `immutable`, references, unique indexes, `deleteConstraints`, token costs and action fees.
 - **Who decides.** The candidates are the rules, in name order, that grant the action and, for a create or a replace, cover every top-level property it sets or changes. Rules never combine: a replace changing `title` and `text` needs one rule covering both. Among the candidates, the first whose subject needs no state read (`$contractOwner`, `$owner`, `$creator`, `$authenticated`) and names the actor, with a `when` that holds, permits. Otherwise each role the remaining candidates name is looked up once, and the first whose role the actor holds, with a `when` that holds, permits. A `when` that reads a value it is not given, or faults (an overflow, a division by zero), does not hold.
-- **A refusal** is `DocumentActionNotPermittedError` (40156). It names the document, the type, the action and the actor, and why: no rule granting the action covers what it writes, or none permits the actor. A refusal certain without reading state (no rule granting the action covers what it writes, or none could name the actor whatever the roles and totals) is made when the transition is checked for the mempool: the transition never enters it, so nothing is paid and no nonce is spent. So is a refusal of a batch whose signer can pay only through a gas sponsor, which the mempool check judges in full, when it holds as the batch is broadcast. If the state changes while such a batch waits, for example when its signer loses a role, the recheck drops it unpaid, and that refusal does not come back to the broadcast: the wait for its result gets none. Any other refusal is made in the block, as a state error: the transition is paid for and its nonce is spent.
+- **A refusal** is `DocumentActionNotPermittedError` (40156). It names the document, the type, the action and the actor, and why: no rule granting the action covers what it writes, or none permits the actor. A refusal certain without reading state (no rule granting the action covers what it writes, or none could name the actor whatever the roles and totals) is made when the transition is checked for the mempool: the transition never enters it, so nothing is paid and no nonce is spent. So is a refusal of a batch whose signer can pay only through a gas sponsor, which the mempool check judges in full, when it holds as the batch is broadcast. If the state changes while such a batch waits, for example when its signer loses a role, the recheck drops it unpaid, and that refusal does not come back to the broadcast: the wait for its result gets none. Any other refusal is made in the block, as a state error: the transition is paid for and its nonce is spent. A delete carries no owner, so until the stored document is read a rule naming `$owner` may name any signer: on a type whose only `delete` rules name `$owner`, a delete signed by someone else is refused in the block.
+- **What a replace changes.** A replace is judged by the top-level properties it changes against the stored document. A `transient` property the replace sends is never stored, so it always counts as changed: a rule granting such a replace lists it in `fields` (or is `["*"]`). A replace that changes nothing still needs a rule granting `replace` that permits the actor.
+- **Contested creates.** A create that opens or joins a [contest](contested.md) is judged once, when it is submitted, with the roles and conditions as they are then. The award at the end of the contest inserts the winning document without judging the rules again.
 - **The actor.** `$actorId` is always the identity that signs the transition: on a transfer the sender, on a purchase the buyer. A grantee signs with its own key and identity contract nonce, and storage stays with whoever held it. A replace, a delete or a price update leaves the document with its owner; a transfer makes the recipient its owner, whoever signs.
 - **Totals in a `when`** (`countOf`, `sumOf`) are read as they will be once the action is done, and each is a billed read, as in `propertyConstraints`.
 - **What a `when` reads.** On a create, the written document. On a replace, the written document and, through `$old.`, the stored one; on a transfer, a purchase or a price update, the document as it will be and the stored one. On a delete, the stored document by plain paths, as `deleteConstraints` reads it, and on an erase, which is judged on its first transition only, the newest retained revision. A rule granting `delete` or `erase` beside another action may read no path of the document, since its plain paths would mean different documents.
@@ -115,7 +117,7 @@ A wiki whose pages anyone may draft and whose authors keep their pages, while ed
 
 All refusals are `InvalidContractStructure` (10231).
 
-- At most 16 rules per type. A rule's `roles`, `actions` and `fields` hold no repeats, every field names a top-level property of the type, `"*"` is not mixed with names, and no field is one the type's moderators change.
+- At most 16 rules per type (`max_permission_rules_per_document_type`). Each role the rules name counts, by its leaves, against the type's budget of 256 references (`max_references_per_document`), beside the type's own references: a role is looked up for every action it judges. A rule's `roles`, `actions` and `fields` hold no repeats, every field names a top-level property of the type, `"*"` is not mixed with names, and no field is one the type's moderators change.
 - Every action is a capability of the type: `replace` needs `documentsMutable`, `delete` needs `canBeDeleted: true`, `erase` needs `canBeErased`, `transfer` needs `transferable`, `update_price` and `purchase` need a `tradeMode`.
 - `$owner` and `$creator` are refused in a rule granting `create`, since on a create both are the writer: use `$authenticated`. `$creator` is refused on a transferable or tradeable type that records no creator id (see [System Properties](system-properties.md)).
 - Every `@<role>` names a role of `config.roles`, which must meet the rules of [roles](#configroles) for this type. A rule naming an [open role](#open-and-closed-roles) outside `create` must carry the owner check.
@@ -136,7 +138,7 @@ A role is declared once, in the contract's config, and every document type of th
 | | |
 |---|---|
 | **Where** | `config` (config version 3) |
-| **Value** | An object of roles by name (a letter, then up to 63 letters, digits, `_` or `-`). Each role is a declaration in the grammar of an `ownerRefersTo`, with its own `"$formatVersion": "0"` |
+| **Value** | An object of at most 16 roles (`max_contract_roles`) by name (a letter, then up to 63 letters, digits, `_` or `-`). Each role is a declaration in the grammar of an `ownerRefersTo`, with its own `"$formatVersion": "0"` |
 | **Default** | Absent: no roles |
 | **Since** | protocol version 16 |
 | **On update** | Fixed: adding, removing or changing a role is refused (`DataContractConfigUpdateError`, 40002). Roles are compared as written, key order and number forms included, so leave `roles` out of an update's config: the contract keeps its own. |
@@ -154,20 +156,31 @@ A role holds the actor when its lookup finds a document for them:
 - **`$actorId` names the actor.** Write `"$actorId"` wherever a role names who acts: a `findBy` source, a `where` value, a `notEqual` or `contains` bound. Roles refuse `"."` and refuse `"$ownerId"` and `"$creatorId"` as values, since on a type with permissions those mean the document's owner and creator. As keys on the found side they are fine: `{ "$ownerId": "$actorId" }` reads "the found document belongs to the actor".
 - **No `type`.** Whether the membership type's documents are permanent or deletable is inferred from it. A deletable membership is looked up on every action, so deleting a member's document removes the role at once.
 - **A membership with a `ttl`** stops holding the role at its expiry: a role source document past its [`ttl`](ttl.md) no longer counts for the role, even before the cleanup removes it, as an expired document is already refused for writes: a leaf that finds it evaluates to false, and another branch of an `anyOf` can still grant the role. An ordinary `refersTo` existence check still finds the document until removal. Other conditions, including `chooseFirst`, continue to apply.
-- **Values from the document acted on** come from the written document on a create and from the stored one on every other action, so a grantee cannot repoint the role in the same write. Every such property must be required, frozen once written, and not a field the type's moderators change.
+- **A role only looks up who holds it.** A leaf declaring `type`, `consume` or `constraints` is refused, and so is a `findBy` computed by a function (a commitment, not a membership), a contract or type named from the acted-on document (`"$self.<property>"`), and the keywords of other reference targets (`contractRequirements`, `keyIdProperty`, `identityProperty`, `keyRequirements`, `documentTypeRequirements`). A `findBy` reads each property of the acted-on document for one key at most, and no `where` ordering compares `"$actorId"`.
+- **Values from the document acted on** come from the written document on a create and from the stored one on every other action, so a grantee cannot repoint the role in the same write. Every such property must be stored (not `transient`), required, frozen once written, and not a field the type's moderators change.
+- **Times of the document acted on.** A `where` may bound a value by a time or height of the acted-on document only through `$createdAt`, `$createdAtBlockHeight` or `$createdAtCoreBlockHeight`, which never change, and only one the type naming the role lists in `required`. Its other times and heights change with every write.
 - **`where`** takes the entries of a [`refersTo` `where`](refers-to.md#where). All entries must hold. `notEqual` a constant holds when the found document lacks the property.
 - **`contractId`** on a leaf names another contract ([below](#roles-in-another-contract)).
 - A role's lookup is billed like a reference's, once per role per action.
+
+### The membership type
+
+The document type a leaf finds its members in, the **membership type**, is held to rules of its own at registration (`InvalidContractStructure`, 10231; for a role naming another contract they are checked against that contract's stored state):
+
+- It is permanent or deletable: not `indexOnly`, not `private`, and not a type whose documents leave state only through a moderator's recorded removal (see the three document references in [References](refers-to.md)).
+- The keys a `findBy` finds members by are frozen once written on it: its documents are never replaced, or `immutable` lists each key without a condition. `$id`, `$creatorId` and the creation times never change; `$ownerId` counts as frozen only on a type whose documents never change hands.
+- Nothing the role reads of it, a `findBy` key, a `where` property or an `inList` list, sits under a field its moderators change (`moderatorAbilities.changeFields`), or moderators could grant or revoke the role on documents they do not own. Such a role is refused, not made open.
+- A `where` equality valued `"$actorId"` faces `$ownerId`, `$creatorId` or an identifier property of the membership type; a `notEqual` bounded by `"$actorId"` faces an identifier property, and a `contains` an array of identifiers.
 
 ### Open and closed roles
 
 A role is only as strong as the type its members' documents live in. A leaf is **closed** when only trusted subjects can put a member into it or change what it reads:
 
 - its membership type is in this contract and never changes hands;
-- every rule that may create a membership document, or change a property the leaf reads, names only `$contractOwner` or closed roles (on a type without permissions: `creationRestrictionMode: 1`);
-- none of those properties is a field the type's moderators change.
+- every rule that may create a membership document, or change a property the leaf reads, names only `$contractOwner` or closed roles (on a type without permissions: `creationRestrictionMode: 1`). `$owner` and `$creator` in those rules count as trusted only when every create rule of the membership type names only `$contractOwner`: only then is every membership document's owner the contract owner;
+- a property the leaf reads that a `generatedFrom` function fills changes with the function's parameters, which then count as read too, and none of them is a field the membership type's moderators change.
 
-A role is closed when every leaf is. Every other role is **open**, a profile anyone creates for themselves included. A closed role may be closed through other closed roles, the contract owner appointing admins and admins enrolling members, up to a chain of 4. A longer chain or a cycle (members enrolling members) makes a role open; it is not an error.
+A by-id leaf (`findBy: { "$id": ... }`) is never closed for the whole contract: at most it is closed [within a scope](#roles-closed-within-a-scope). A role is closed when every leaf is. Every other role is **open**, a profile anyone creates for themselves included. A closed role may be closed through other closed roles, the contract owner appointing admins and admins enrolling members, up to a chain of 4. A longer chain or a cycle (members enrolling members) makes a role open; it is not an error.
 
 An open role may appear in any `create` rule: a self-made membership lets its holder create their own documents. In any other rule it must carry the **owner check**, the rule's whole `when` or a direct child of a top-level `allOf`, so that it acts only on the actor's own documents:
 
@@ -181,7 +194,22 @@ An open role may appear in any `create` rule: a self-made membership lets its ho
 A rule naming an open role lists actions from one row only.
 
 - **No cascade.** Removing an admin does not remove the members that admin enrolled; their documents stay until someone with the right deletes them or, on a membership type that declares a `ttl`, until they expire. A role whose `where` holds `{ "$ownerId": "$actorId" }` admits the owner of the found document, and keeps admitting someone who created such a document as an admin after they stop being one, until the document is deleted or, where its type declares a `ttl`, expires.
-- **Scopes.** A role may be closed relative to a scope document instead: the owner of a repository or a team, found by id (`findBy: { "$id": "<scope property>" }` with `where: { "$ownerId": "$actorId" }`), appoints staff who act on documents naming that scope only. The scope type must never change hands or disappear. Staff outlive nothing: deleting a staff document removes that member, as does its expiry where the staff type declares a `ttl`, and nothing else does. A document joins a scope by naming it, and leaves only by being deleted. Roles closed contract-wide may also appoint staff within any scope.
+
+### Roles closed within a scope
+
+A role may be closed relative to a scope document instead of the whole contract: the owner of a repository or a team appoints staff who act on documents naming that scope only. Two kinds of leaf make such a role:
+
+- **The scope owner.** A by-id leaf, alone in its role: `findBy: { "$id": "<scope property>" }` with `where: { "$ownerId": "$actorId" }`, finding a type of this contract whose documents never disappear (`canBeDeleted: false`, no `ttl`, no moderator delete) and never change hands. The scope property is the role's **scope key**.
+- **Staff.** A `findBy` leaf that binds the scope: one of its keys is filled from the scope key of the acted-on document (`"repositoryId": "repositoryId"`), beside the actor (`"identityId": "$actorId"`). The staff type is a type of this contract that never changes hands, and on it that key is required, frozen once written and not a field its moderators change. Every rule that may create a staff document, or change what the leaf reads, names only `$contractOwner`, roles closed contract-wide, or roles closed relative to that same key on the staff type, the scope owner's role included. `$owner` and `$creator` count there only when every create rule of the staff type names only the scope owner's role. A staff lookup that does not bind the scope key is not closed relative to it, so a staff document of one repository never answers for another.
+
+What follows from it:
+
+- **Where a scope role acts.** A role closed relative to a scope key acts on other people's documents of a type that holds that key required and frozen, as every type naming the role must ([above](#configroles)), and is looked up with the scope that document names. Elsewhere it counts as open: as a subject in the rules of another membership type, a role closed only within a scope does not close a role for the whole contract.
+- **Chains.** The scope owner counts as 1 in the chain of 4. Staff appointing staff of the same role is a cycle, which makes that role open: "maintainers add maintainers" needs a second role, such as a lead maintainer the scope owner appoints, whose holders appoint maintainers.
+- **The contract's authority.** Roles closed contract-wide may also appoint staff within any scope: that is the one authority over a scope besides its owner.
+- **No cascade.** The scope type never changes hands or disappears, so a scope owner can neither hand a scope over nor lose it. Deleting a staff document removes that member, as does its expiry where the staff type declares a `ttl`, and nothing else does. A document joins a scope by naming it, and leaves only by being deleted.
+
+The [forge example](#a-forge-repository-owners-appoint-maintainers) puts it together.
 
 ### Roles in another contract
 
@@ -287,6 +315,236 @@ Where the decision is the same, three things differ:
 - **Errors.** `ReferencedEntityNotFoundError` (40120), `ReferencedDocumentPropertyMismatchError` (40127) and `DocumentCreationNotAllowedError` (10416) become `DocumentActionNotPermittedError` (40156).
 - **When.** `creationRestrictionMode` is refused in advanced structure, so the mempool turns it away. A create rule refuses in the mempool too when no rule could permit the create whatever the roles and totals, and nothing is paid; a refusal that depends on a role or a total is a paid state error in the block, unless the signer can pay only through a gas sponsor, when the mempool check refuses it unpaid too, at broadcast or, if the state changes while it waits, by dropping it on recheck.
 - **Cost.** A role reads state on every action it judges, where `ownerRefersTo` with a permanent target reads nothing on replace.
+
+## More examples
+
+### A collectible marketplace
+
+Anyone lists an item, curators the contract owner appoints review it, and an item changes hands only once it is cleared:
+
+```json
+"config": {
+  "roles": {
+    "curator": { "$formatVersion": "0", "documentType": "curators", "findBy": { "identityId": "$actorId" } }
+  }
+},
+"documentSchemas": {
+  "curators": {
+    "type": "object",
+    "documentsMutable": false,
+    "canBeDeleted": true,
+    "indices": [{ "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true }],
+    "properties": { "identityId": { "type": "identifier", "position": 0 } },
+    "required": ["identityId"],
+    "additionalProperties": false,
+    "permissions": {
+      "ownerAppoints": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
+      "ownerRemoves": { "roles": "$contractOwner", "actions": ["delete"] }
+    }
+  },
+  "item": {
+    "type": "object",
+    "documentsMutable": true,
+    "canBeDeleted": false,
+    "transferable": 1,
+    "tradeMode": 1,
+    "properties": {
+      "title": { "type": "string", "maxLength": 120, "position": 0 },
+      "curation": { "type": "string", "enum": ["unreviewed", "cleared", "rejected"], "maxLength": 10, "position": 1 }
+    },
+    "required": ["title", "curation"],
+    "additionalProperties": false,
+    "propertyConstraints": {
+      "changesHandsOnlyWhenCleared": {
+        "ifThen": [
+          { "allOf": [{ "greaterThan": ["$old.$revision", 0] }, { "notEqual": ["$ownerId", "$old.$ownerId"] }] },
+          { "equal": ["curation", { "const": "cleared" }] }
+        ]
+      }
+    },
+    "permissions": {
+      "anyoneLists": {
+        "roles": "$authenticated",
+        "actions": ["create"],
+        "fields": ["*"],
+        "when": { "equal": ["curation", { "const": "unreviewed" }] }
+      },
+      "ownerEditsTitle": { "roles": "$owner", "actions": ["replace"], "fields": ["title"] },
+      "curatorsReview": { "roles": "@curator", "actions": ["replace"], "fields": ["curation"] },
+      "ownerTransfers": { "roles": "$owner", "actions": ["transfer"] },
+      "ownerReprices": {
+        "roles": "$owner",
+        "actions": ["update_price"],
+        "when": { "equal": ["$old.curation", { "const": "cleared" }] }
+      },
+      "anyoneBuys": { "roles": "$authenticated", "actions": ["purchase"] }
+    }
+  }
+}
+```
+
+- `curatorsReview` lets curators set `curation` on items they do not own. The owner cannot: no rule of theirs covers it. A curator's write leaves the item with its owner and records the curator as `$editorId`.
+- `ownerReprices` conditions the repricing itself: only the owner reprices, and only a cleared item.
+- "Changes hands only when cleared" binds everyone, the owner who transfers and the buyer who purchases alike, so it is a `propertyConstraints` rule on the change of owner, not a `when`. The `$old.$revision` guard keeps it off creates. A create has no stored version: `$old.$ownerId` equals no identifier, so the `notEqual` holds on every create, while `$old.$revision` reads 0. Without the guard every create would need `curation` to be `cleared`, which `anyoneLists` refuses, and no item could ever be listed.
+
+### A club: admins enrol members
+
+The contract owner appoints admins, admins enrol members, and members post events:
+
+```json
+"config": {
+  "roles": {
+    "admin": { "$formatVersion": "0", "documentType": "admin", "findBy": { "identityId": "$actorId" } },
+    "member": { "$formatVersion": "0", "documentType": "member", "findBy": { "identityId": "$actorId" } }
+  }
+},
+"documentSchemas": {
+  "admin": {
+    "type": "object",
+    "documentsMutable": false,
+    "canBeDeleted": true,
+    "indices": [{ "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true }],
+    "properties": { "identityId": { "type": "identifier", "position": 0 } },
+    "required": ["identityId"],
+    "additionalProperties": false,
+    "permissions": {
+      "ownerAppoints": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] },
+      "ownerRemoves": { "roles": "$contractOwner", "actions": ["delete"] }
+    }
+  },
+  "member": {
+    "type": "object",
+    "documentsMutable": true,
+    "canBeDeleted": true,
+    "indices": [{ "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true }],
+    "immutable": ["identityId"],
+    "properties": {
+      "identityId": { "type": "identifier", "position": 0 },
+      "nickname": { "type": "string", "maxLength": 32, "position": 1 }
+    },
+    "required": ["identityId"],
+    "additionalProperties": false,
+    "permissions": {
+      "adminsEnrol": { "roles": "@admin", "actions": ["create"], "fields": ["*"] },
+      "adminsRename": { "roles": "@admin", "actions": ["replace"], "fields": ["nickname"] },
+      "adminsRemove": { "roles": "@admin", "actions": ["delete"] }
+    }
+  },
+  "event": {
+    "type": "object",
+    "documentsMutable": true,
+    "canBeDeleted": true,
+    "properties": {
+      "title": { "type": "string", "maxLength": 120, "position": 0 },
+      "startsAt": { "type": "integer", "minimum": 0, "position": 1 }
+    },
+    "required": ["title", "startsAt"],
+    "additionalProperties": false,
+    "permissions": {
+      "membersPost": { "roles": "@member", "actions": ["create"], "fields": ["*"] },
+      "organiserEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
+      "organiserCancels": { "roles": "$owner", "actions": ["delete"] },
+      "adminsCancel": { "roles": "@admin", "actions": ["delete"] }
+    }
+  }
+}
+```
+
+- `admin` is closed directly: only the contract owner creates admin documents.
+- `member` is closed through `admin`, a chain of 2: only admins create member documents, and nobody can change `identityId`, the only property the role reads. Admins may rename members, but `nickname` is not read by the role.
+- Both roles are closed, so they may act on other people's documents: `adminsCancel` deletes any member's event.
+- Removing an admin leaves the members they enrolled in place. Another admin may remove them.
+
+### A forge: repository owners appoint maintainers
+
+Anyone creates a repository and becomes its owner. The owner appoints maintainers, who triage every issue of that repository and never one of another. Issue authors edit their own issues:
+
+```json
+"config": {
+  "roles": {
+    "repoOwner": {
+      "$formatVersion": "0",
+      "documentType": "repository",
+      "findBy": { "$id": "repositoryId" },
+      "where": { "$ownerId": "$actorId" }
+    },
+    "maintainer": {
+      "$formatVersion": "0",
+      "documentType": "maintainer",
+      "findBy": { "repositoryId": "repositoryId", "identityId": "$actorId" }
+    }
+  }
+},
+"documentSchemas": {
+  "repository": {
+    "type": "object",
+    "documentsMutable": true,
+    "canBeDeleted": false,
+    "properties": {
+      "name": { "type": "string", "maxLength": 100, "position": 0 },
+      "description": { "type": "string", "maxLength": 500, "position": 1 }
+    },
+    "required": ["name"],
+    "additionalProperties": false,
+    "permissions": {
+      "anyoneCreates": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+      "ownerEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] }
+    }
+  },
+  "maintainer": {
+    "type": "object",
+    "documentsMutable": false,
+    "canBeDeleted": true,
+    "indices": [
+      { "name": "byRepoAndIdentity", "properties": [{ "repositoryId": "asc" }, { "identityId": "asc" }], "unique": true }
+    ],
+    "properties": {
+      "repositoryId": { "type": "identifier", "position": 0 },
+      "identityId": { "type": "identifier", "position": 1 }
+    },
+    "required": ["repositoryId", "identityId"],
+    "additionalProperties": false,
+    "permissions": {
+      "repoOwnerAppoints": { "roles": "@repoOwner", "actions": ["create"], "fields": ["*"] },
+      "repoOwnerRemoves": { "roles": "@repoOwner", "actions": ["delete"] }
+    }
+  },
+  "issue": {
+    "type": "object",
+    "documentsMutable": true,
+    "canBeDeleted": true,
+    "immutable": ["repositoryId"],
+    "properties": {
+      "repositoryId": { "type": "identifier", "position": 0 },
+      "title": { "type": "string", "maxLength": 200, "position": 1 },
+      "body": { "type": "string", "maxLength": 20000, "position": 2 },
+      "labels": { "type": "array", "items": { "type": "string", "maxLength": 32 }, "maxItems": 10, "position": 3 },
+      "state": { "type": "string", "enum": ["open", "closed"], "maxLength": 6, "position": 4 }
+    },
+    "required": ["repositoryId", "title", "state"],
+    "additionalProperties": false,
+    "permissions": {
+      "anyoneOpens": {
+        "roles": "$authenticated",
+        "actions": ["create"],
+        "fields": ["*"],
+        "when": { "equal": ["state", { "const": "open" }] }
+      },
+      "authorEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["title", "body"] },
+      "authorDeletes": { "roles": "$owner", "actions": ["delete"] },
+      "staffTriage": { "roles": ["@repoOwner", "@maintainer"], "actions": ["replace"], "fields": ["labels", "state"] },
+      "staffRemoves": { "roles": ["@repoOwner", "@maintainer"], "actions": ["delete"] }
+    }
+  }
+}
+```
+
+Both roles are [closed relative to `repositoryId`](#roles-closed-within-a-scope):
+
+- `repoOwner` is the scope owner: it finds the repository by id and names the actor as its owner. `repository` documents are never deleted, carry no `ttl`, have no moderators and never change hands.
+- `maintainer` binds `repositoryId` and finds the actor by `identityId`. On `maintainer`, which never changes hands, `repositoryId` is required and frozen, since the type is not mutable. Its only create rule names `@repoOwner`, looked up with the maintainer document's own `repositoryId`, so only the owner of a repository appoints its maintainers.
+- `issue` holds `repositoryId` required and immutable, so `staffTriage` and `staffRemoves` may act on other people's issues. A maintainer of one repository who edits an issue of another is refused: the lookup keys on the issue's repository and finds nothing.
+- Maintainers cannot add maintainers here. Adding `@maintainer` to `repoOwnerAppoints` would make the role open, and `staffTriage` would then be refused at registration. That needs a second role, a lead maintainer `@repoOwner` appoints, named in the maintainer type's create rule.
 
 ## In the client SDKs
 
