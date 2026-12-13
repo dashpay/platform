@@ -1399,7 +1399,7 @@ fn verified_instant_locks(
 }
 
 /// The lock row stored as verified for `txid`, if any.
-fn verified_instant_lock(
+pub(super) fn verified_instant_lock(
     conn: &Connection,
     wallet_id: &WalletId,
     txid: &dashcore::Txid,

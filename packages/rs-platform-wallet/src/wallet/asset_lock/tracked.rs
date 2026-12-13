@@ -8,7 +8,9 @@
 //! Private keys are NOT stored here — they are re-derived from
 //! `funding_type` + `identity_index` via the key-wallet's `Wallet`.
 
-use dashcore::{OutPoint, Transaction};
+use dashcore::ephemerealdata::instant_lock::InstantLock;
+use dashcore::{OutPoint, Transaction, Txid};
+use dpp::identity::state_transition::asset_lock_proof::instant::InstantAssetLockProof;
 use dpp::prelude::AssetLockProof;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -164,6 +166,39 @@ pub struct TrackedAssetLock {
     /// funding type and for shielded locks tracked before the recipient was
     /// recorded (those keep accepting the resuming caller's recipient).
     pub shielded_recipient: Option<ShieldedRecipientRaw>,
+}
+
+impl TrackedAssetLock {
+    /// Restore a cached InstantSend proof only from verified evidence for
+    /// this funding transaction. Broadcast keeps its inputs reserved and
+    /// makes resume probe for local finality before attempting a resend.
+    pub fn restore_instant_proof<E>(
+        &mut self,
+        verified_lock: impl FnOnce(&Txid) -> Result<Option<InstantLock>, E>,
+    ) -> Result<(), E> {
+        if self.status.is_consumed() || matches!(self.proof, Some(AssetLockProof::Chain(_))) {
+            return Ok(());
+        }
+        if self.status != AssetLockStatus::InstantSendLocked
+            && !matches!(self.proof, Some(AssetLockProof::Instant(_)))
+        {
+            return Ok(());
+        }
+        if let Some(lock) = verified_lock(&self.out_point.txid)?
+            .filter(|lock| lock.txid == self.out_point.txid && lock.txid == self.transaction.txid())
+        {
+            self.proof = Some(AssetLockProof::Instant(InstantAssetLockProof::new(
+                lock,
+                self.transaction.clone(),
+                self.out_point.vout,
+            )));
+            self.status = AssetLockStatus::InstantSendLocked;
+        } else {
+            self.proof = None;
+            self.status = AssetLockStatus::Broadcast;
+        }
+        Ok(())
+    }
 }
 
 impl From<&TrackedAssetLock> for AssetLockEntry {

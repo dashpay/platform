@@ -1,16 +1,19 @@
 //! Lean startup snapshot for [`IdentityManager`](crate::wallet::identity::IdentityManager).
 //!
-//! Mirrors the persistable buckets of `IdentityManager` as a plain data
-//! struct — no methods, no invariants, no live handles — so persisters
-//! can round-trip it without dragging in the manager's business logic.
+//! Mirrors the persistable buckets of `IdentityManager` so persisters can
+//! restore and reconcile the snapshot without constructing live handles.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
+use dashcore::Txid;
 use dpp::prelude::Identifier;
+use key_wallet::managed_account::transaction_record::TransactionRecord;
 
 use crate::changeset::IdentityScanStateEntry;
-use crate::wallet::identity::ManagedIdentity;
-use crate::wallet::identity::RegistrationIndex;
+use crate::wallet::identity::network::sent_payment_status_for_record;
+use crate::wallet::identity::{
+    ManagedIdentity, PaymentDirection, PaymentStatus, RegistrationIndex,
+};
 use crate::wallet::platform_wallet::WalletId;
 
 /// Restored [`IdentityManager`](crate::wallet::identity::IdentityManager)
@@ -39,6 +42,34 @@ pub struct IdentityManagerStartState {
 }
 
 impl IdentityManagerStartState {
+    /// A legacy identity snapshot can still say Confirmed after its
+    /// transaction lost its only evidence of finality. Reopen just those
+    /// sends for reconciliation. Missing history says nothing about a send.
+    pub fn reconcile_sent_payment_finality(&mut self, records: &[TransactionRecord]) {
+        let pending: HashSet<_> = records
+            .iter()
+            .filter(|record| sent_payment_status_for_record(record) == PaymentStatus::Pending)
+            .map(|record| record.txid)
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+        for managed in self
+            .wallet_identities
+            .values_mut()
+            .flat_map(BTreeMap::values_mut)
+        {
+            for (id, payment) in managed.dashpay_payments_mut() {
+                if payment.direction == PaymentDirection::Sent
+                    && payment.status == PaymentStatus::Confirmed
+                    && id.parse::<Txid>().is_ok_and(|txid| pending.contains(&txid))
+                {
+                    payment.status = PaymentStatus::Pending;
+                }
+            }
+        }
+    }
+
     /// Drop the private contact request scan state every restored identity
     /// carries (its read position and its contacts' shielded addresses), as a
     /// load does for a backend that does not attest

@@ -623,8 +623,10 @@ impl SqlitePersister {
         prune_backups_in(dir, policy)
     }
 
-    /// One asset lock's persisted status by outpoint, `Consumed` rows
-    /// included, or `None` when `wallet_id` stored none for it.
+    /// One asset lock's effective status by outpoint, `Consumed` rows
+    /// included, or `None` when `wallet_id` stored none for it. As on load,
+    /// a resumable InstantSend lock without matching verified evidence
+    /// reads as `Broadcast`.
     ///
     /// `load()` does not rehydrate a consumed lock without an operation ID,
     /// so a lock missing from the live wallet after a reopen may have been
@@ -1923,8 +1925,9 @@ fn load_wallet_snapshot(
     // the FFI persister), so signing works immediately post-load
     // without a key sync. `ClientWalletStartState.contacts` /
     // `.identity_keys` stay empty — nothing is layered on afterwards.
-    let identity_manager =
+    let mut identity_manager =
         schema::identities::load_prekeyed(conn, &wallet_id, ctx).map_err(PersistenceError::from)?;
+    identity_manager.reconcile_sent_payment_finality(&core_state.records);
     let unused_asset_locks = schema::asset_locks::load_unconsumed(conn, &wallet_id, ctx)
         .map_err(PersistenceError::from)?;
     // Used addresses drive the reuse guard: a used-then-emptied

@@ -544,6 +544,13 @@ the lock must have `verified = 1` and name the transaction in the row key.
 Otherwise the payment reads as unconfirmed, even if its stored record
 contains an InstantSend lock.
 
+The wallet also reconciles two separately stored snapshots on load.
+A confirmed DashPay send whose Core record now reads as mempool returns
+to pending. A resumable asset lock with an InstantSend proof uses the
+verified lock for its funding transaction to rebuild the proof. Without
+that evidence it returns to `Broadcast` and keeps the funding transaction
+and reservations. ChainLock proofs and terminal receipts remain intact.
+
 - PK: `(wallet_id, txid)`.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
 

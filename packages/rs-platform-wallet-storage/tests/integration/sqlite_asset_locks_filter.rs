@@ -488,7 +488,8 @@ fn should_read_an_asset_locks_status_by_outpoint_including_consumed_after_reopen
     );
     assert_eq!(
         p2.asset_lock_status(&w, &live).unwrap(),
-        Some(AssetLockStatus::InstantSendLocked)
+        Some(AssetLockStatus::Broadcast),
+        "an unbacked InstantSend label must wait for a proof"
     );
     assert_eq!(p2.asset_lock_status(&w, &op(0x32)).unwrap(), None);
     assert_eq!(
@@ -615,6 +616,7 @@ fn should_not_see_a_buffered_lock_until_its_flush() {
     persister.flush(w).unwrap();
     assert_eq!(
         persister.asset_lock_status(&w, &buffered).unwrap(),
-        Some(AssetLockStatus::InstantSendLocked)
+        Some(AssetLockStatus::Broadcast),
+        "an unbacked InstantSend label must wait for a proof"
     );
 }

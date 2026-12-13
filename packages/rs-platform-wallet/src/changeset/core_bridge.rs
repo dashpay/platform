@@ -1722,21 +1722,7 @@ async fn build_core_changeset(
                 collect_usage_deltas(wallet_manager, wallet_id, vec![&**record]).await;
             let mut folded = owned.clone();
             fold_same_txid_records(&mut folded);
-            // A transaction that arrives with its lock (the lock came
-            // first) carries it only in its record's context: no
-            // `TransactionInstantLocked` follows. Store it as the lock event
-            // would, or the persisted row reloads as unconfirmed.
-            let instant_locks_for_non_final_records = folded
-                .iter()
-                .filter_map(|record| match &record.context {
-                    TransactionContext::InstantSend(lock) if lock.txid == record.txid => {
-                        Some((record.txid, lock.clone()))
-                    }
-                    _ => None,
-                })
-                .collect();
             CoreChangeSet {
-                instant_locks_for_non_final_records,
                 // New UTXOs from the owned slices only (a watch-only
                 // chain's outputs are the contact's coins); spends
                 // from ALL slices, so a contact spending an output a
@@ -10499,9 +10485,31 @@ mod instant_lock_storage_tests {
             }
         }
         let mut stored = CoreChangeSet::default();
+        let mut detected = false;
+        let mut announced = false;
         while let Ok(event) = events.try_recv() {
-            stored.merge(build_core_changeset(&manager, &event).await);
+            let cs = build_core_changeset(&manager, &event).await;
+            match &event {
+                WalletEvent::TransactionDetected { record, .. } if record.txid == lock.txid => {
+                    detected = true;
+                    assert!(cs.instant_locks_for_non_final_records.is_empty());
+                }
+                WalletEvent::TransactionInstantLocked { txid, .. } if *txid == lock.txid => {
+                    assert!(detected);
+                    assert_eq!(
+                        cs.instant_locks_for_non_final_records.get(txid),
+                        Some(&lock)
+                    );
+                    announced = true;
+                }
+                _ => {}
+            }
+            stored.merge(cs);
         }
+        assert!(
+            announced,
+            "both delivery orders emit an explicit lock event"
+        );
         (stored.instant_locks_for_non_final_records, lock)
     }
 

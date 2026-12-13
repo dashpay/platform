@@ -21,7 +21,7 @@ use platform_wallet::wallet::platform_wallet::WalletId;
 
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{LoadCtx, LoadSite};
-use crate::sqlite::schema::blob;
+use crate::sqlite::schema::{blob, core_state};
 
 use {
     dashcore::OutPoint, platform_wallet::changeset::AssetLockEntry,
@@ -457,7 +457,7 @@ pub fn status_of(
     let status: String = row.get(5)?;
     let operation_id: Option<Vec<u8>> = row.get(6)?;
     let shielded_recipient: Option<Vec<u8>> = row.get(7)?;
-    let (_, _, tracked) = decode_row(
+    let (_, _, mut tracked) = decode_row(
         &op_bytes,
         account_index,
         &blob_bytes,
@@ -466,6 +466,8 @@ pub fn status_of(
         shielded_recipient,
         ctx,
     )?;
+    tracked
+        .restore_instant_proof(|txid| core_state::verified_instant_lock(conn, wallet_id, txid))?;
     Ok(Some(tracked.status))
 }
 
@@ -496,7 +498,7 @@ pub fn load_unconsumed(
         let status: String = row.get(5)?;
         let operation_id: Option<Vec<u8>> = row.get(6)?;
         let shielded_recipient: Option<Vec<u8>> = row.get(7)?;
-        let (acct, outpoint, tracked) = decode_row(
+        let (acct, outpoint, mut tracked) = decode_row(
             &op_bytes,
             account_index,
             &blob_bytes,
@@ -508,6 +510,9 @@ pub fn load_unconsumed(
         if tracked.status.is_consumed() && tracked.operation_id.is_none() {
             continue;
         }
+        tracked.restore_instant_proof(|txid| {
+            core_state::verified_instant_lock(conn, wallet_id, txid)
+        })?;
         out.entry(acct).or_default().insert(outpoint, tracked);
     }
     Ok(out)

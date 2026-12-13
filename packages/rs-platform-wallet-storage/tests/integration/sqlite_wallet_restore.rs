@@ -93,7 +93,9 @@ fn registration(wallet: &Wallet, info: &ManagedWalletInfo) -> PlatformWalletChan
     }
 }
 
-async fn manager(persister: SqlitePersister) -> PlatformWalletManager<SqlitePersister> {
+async fn manager(
+    persister: impl Into<Arc<SqlitePersister>>,
+) -> PlatformWalletManager<SqlitePersister> {
     let manager = PlatformWalletManager::new(
         Arc::new(
             dash_sdk::SdkBuilder::new_mock()
@@ -101,7 +103,7 @@ async fn manager(persister: SqlitePersister) -> PlatformWalletManager<SqlitePers
                 .build()
                 .unwrap(),
         ),
-        Arc::new(persister),
+        persister.into(),
         Arc::new(NoopHandler),
     );
     manager
@@ -2229,3 +2231,5 @@ async fn should_restore_only_coins_with_matching_verified_instant_locks() {
     drop(wm);
     assert!(manager.shutdown().await.all_clean());
 }
+
+mod verified_lock_restore;

@@ -151,14 +151,14 @@ pub struct CoreChangeSet {
     /// `InstantSend`, or `InBlock` context — anything `InChainLockedBlock`
     /// is excluded since chain-lock finality already supersedes IS).
     ///
-    /// Populated from `WalletEvent::TransactionInstantLocked`, and from a
-    /// `TransactionDetected` record that arrived with its lock (the lock
-    /// came first). Only supply verified locks here. The pinned dash-spv
+    /// Populated from `WalletEvent::TransactionInstantLocked` in both
+    /// delivery orders. Only supply verified locks here. The pinned dash-spv
     /// queues locks awaiting quorum data and delivers them after verification.
     /// SQLite trusts this map and does not verify signatures on reload.
-    /// Chain-locked records skip this map entirely — by the time a
-    /// transaction is chain-locked it's final, and IS-lock state is
-    /// no longer informative.
+    ///
+    /// Before replaying a serialized changeset from an older or unknown
+    /// producer, clear this map or reverify its locks. The serialized field
+    /// predates verified-only delivery and carries no verification flag.
     pub instant_locks_for_non_final_records: BTreeMap<Txid, InstantLock>,
 
     /// From `WalletEvent::BlockProcessed.height` — advance the wallet's
@@ -799,8 +799,14 @@ impl Merge for CoreChangeSet {
         // IS-lock map: last-write-wins per txid. A second IS-lock for
         // the same txid (e.g. a follow-up event re-confirming the lock)
         // overwrites — the lock object itself is canonical.
-        self.instant_locks_for_non_final_records
-            .extend(other.instant_locks_for_non_final_records);
+        // Filter before replacement so a miskeyed update cannot erase a
+        // valid lock still waiting for its first flush.
+        self.instant_locks_for_non_final_records.extend(
+            other
+                .instant_locks_for_non_final_records
+                .into_iter()
+                .filter(|(txid, lock)| *txid == lock.txid),
+        );
 
         // Height watermarks: monotonic-max. A later changeset can only
         // advance the watermark, never roll it back. `None` means
