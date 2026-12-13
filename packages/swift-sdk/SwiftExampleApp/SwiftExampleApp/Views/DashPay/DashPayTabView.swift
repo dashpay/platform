@@ -324,6 +324,7 @@ struct DashPayTabView: View {
                         DashPayProfileEditorView(
                             identityId: identity.identityId,
                             walletId: identity.wallet?.walletId,
+                            network: identity.network,
                             existing: ownProfile,
                             onSaved: { [savedFor = identity.identityId] saved in
                                 // A save that ends after the tab switched

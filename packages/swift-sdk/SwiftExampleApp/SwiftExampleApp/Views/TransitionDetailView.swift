@@ -938,7 +938,7 @@ struct TransitionDetailView: View {
       )
     }
 
-    let network = appState.sdk?.network ?? appState.currentNetwork
+    let network = ownerIdentity.network
 
     // Derive + validate + Keychain-persist the new keys, then build
     // their IdentityPubkey rows (no broadcast yet). Mirrors the exact
