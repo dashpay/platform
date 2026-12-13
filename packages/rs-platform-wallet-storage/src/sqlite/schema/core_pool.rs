@@ -928,7 +928,8 @@ struct PendingPlatformNodePool {
 ///
 /// Validation runs in strict priority order: typed blob-size and
 /// structural/width checks across all typed rows first, then typed
-/// curve/script/shared-insert.
+/// curve/shared-insert checks (deferring only the first Strict typed
+/// script-decode error until all typed rows validate).
 fn restore_platform_node_typed_rows(
     rows: &mut Rows<'_>,
     log: &PoolLogContext<'_>,
@@ -1001,10 +1002,12 @@ fn restore_platform_node_typed_rows(
         });
     }
 
-    // Phase 2: validate typed curves, report any typed script-decode errors,
+    // Phase 2: validate typed curves, tolerate typed script-decode errors
+    // (deferring only the first Strict error until all typed rows pass),
     // and insert through the shared platform-node owner before touching
     // `reserved_at` or keyless rows.
     let mut deferred = Vec::with_capacity(staged.len());
+    let mut first_script_err = None;
     for row in staged {
         match row {
             StagedPlatformNodeRow::Keyless(keyless) => {
@@ -1031,7 +1034,7 @@ fn restore_platform_node_typed_rows(
                         if used_raw == 1 {
                             continue;
                         }
-                        ctx.tolerate_at(
+                        if let Err(err) = ctx.tolerate_at(
                             LoadSite::UndecodableAddressScript,
                             SiteCoords {
                                 wallet_id: Some(*log.wallet_id),
@@ -1041,7 +1044,9 @@ fn restore_platform_node_typed_rows(
                                 detail: Some(&log.pool_type),
                             },
                             WalletStorageError::from(source),
-                        )?;
+                        ) {
+                            first_script_err.get_or_insert(err);
+                        }
                         continue;
                     }
                 };
@@ -1068,6 +1073,9 @@ fn restore_platform_node_typed_rows(
                 });
             }
         }
+    }
+    if let Some(err) = first_script_err {
+        return Err(err);
     }
 
     Ok(PendingPlatformNodePool {
