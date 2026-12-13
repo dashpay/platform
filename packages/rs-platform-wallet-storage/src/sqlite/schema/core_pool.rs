@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 
 use key_wallet::account::{derivation::AccountDerivation, AccountType};
+use key_wallet::transaction_checking::DerivedAddressInfo;
 use key_wallet::AddressInfo;
 use rusqlite::{params, Connection, Transaction};
 
@@ -84,6 +85,22 @@ const INSERT_POOL_ROW_SQL: &str = "INSERT INTO core_address_pool \
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
      ON CONFLICT DO NOTHING";
 
+// Authoritative Used flips advance an existing Available or Reserved row
+// monotonically without inserting missing rows or mutating stored key
+// material. Full coordinates, script, and compatible key material must match.
+const MARK_POOL_ROW_USED_SQL: &str = "UPDATE core_address_pool \
+     SET used = 1, \
+         reserved_at = NULL \
+     WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
+       AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
+       AND pool_type = ?7 AND address_index = ?8 \
+       AND script = ?9 \
+       AND ((public_key IS NULL AND key_type IS NULL) \
+            OR (public_key IS NOT NULL AND key_type IS NOT NULL \
+                AND ((?10 IS NULL AND ?11 IS NULL) \
+                     OR (public_key = ?10 AND key_type = ?11)))) \
+       AND (used = 0 OR reserved_at IS NOT NULL)";
+
 const TYPED_POOL_CONFLICT_SQL: &str = "SELECT EXISTS( \
         SELECT 1 FROM core_address_pool \
         WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
@@ -120,7 +137,7 @@ pub fn apply_pools(
     wallet_id: &WalletId,
     pools: &[AccountAddressPoolEntry],
 ) -> Result<(), WalletStorageError> {
-    apply_pool_rows(tx, wallet_id, pools, PoolWrite::Snapshot)
+    apply_pool_rows(tx, wallet_id, pools, PoolWrite::Snapshot).map(|_| ())
 }
 
 /// How [`apply_pool_rows`] writes its rows.
@@ -134,20 +151,41 @@ enum PoolWrite {
     Evidence,
 }
 
+fn validated_pool_key(
+    public_key: Option<&PublicKeyType>,
+) -> Result<(Option<&[u8]>, Option<i64>), WalletStorageError> {
+    let key_type = public_key.map(key_type_to_i64);
+    let (bytes, expected_key_len): (Option<&[u8]>, Option<usize>) = match public_key {
+        None => (None, None),
+        Some(PublicKeyType::ECDSA(bytes)) => (Some(bytes.as_slice()), Some(ECDSA_PUBLIC_KEY_LEN)),
+        Some(PublicKeyType::EdDSA(bytes)) => (Some(bytes.as_slice()), Some(EDDSA_PUBLIC_KEY_LEN)),
+        Some(PublicKeyType::BLS(bytes)) => (Some(bytes.as_slice()), Some(BLS_PUBLIC_KEY_LEN)),
+    };
+    if let (Some(bytes), Some(expected_key_len)) = (bytes, expected_key_len) {
+        blob::check_fixed_width(
+            i64::try_from(bytes.len()).unwrap_or(i64::MAX),
+            expected_key_len,
+            "core_address_pool.public_key has the wrong length for key_type",
+        )?;
+    }
+    Ok((bytes, key_type))
+}
+
 fn apply_pool_rows(
     tx: &Transaction<'_>,
     wallet_id: &WalletId,
     pools: &[AccountAddressPoolEntry],
     write: PoolWrite,
-) -> Result<(), WalletStorageError> {
+) -> Result<bool, WalletStorageError> {
     if pools.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let mut conflict_stmt = tx.prepare_cached(TYPED_POOL_CONFLICT_SQL)?;
     let mut upsert_stmt = tx.prepare_cached(match write {
         PoolWrite::Snapshot => UPSERT_POOL_SQL,
         PoolWrite::Evidence => INSERT_POOL_ROW_SQL,
     })?;
+    let mut mutated = false;
     for entry in pools {
         // `account_type` discriminates accounts that collapse to the same
         // `(account_index, key_class)` sentinel (e.g. `IdentityRegistration`
@@ -173,27 +211,7 @@ fn apply_pool_rows(
                     address_index: info.index,
                 });
             }
-            let key_type = info.public_key.as_ref().map(key_type_to_i64);
-            let (public_key, expected_key_len): (Option<&[u8]>, Option<usize>) =
-                match info.public_key.as_ref() {
-                    None => (None, None),
-                    Some(PublicKeyType::ECDSA(bytes)) => {
-                        (Some(bytes.as_slice()), Some(ECDSA_PUBLIC_KEY_LEN))
-                    }
-                    Some(PublicKeyType::EdDSA(bytes)) => {
-                        (Some(bytes.as_slice()), Some(EDDSA_PUBLIC_KEY_LEN))
-                    }
-                    Some(PublicKeyType::BLS(bytes)) => {
-                        (Some(bytes.as_slice()), Some(BLS_PUBLIC_KEY_LEN))
-                    }
-                };
-            if let (Some(public_key), Some(expected_key_len)) = (public_key, expected_key_len) {
-                blob::check_fixed_width(
-                    i64::try_from(public_key.len()).unwrap_or(i64::MAX),
-                    expected_key_len,
-                    "core_address_pool.public_key has the wrong length for key_type",
-                )?;
-            }
+            let (public_key, key_type) = validated_pool_key(info.public_key.as_ref())?;
             let conflicts = conflict_stmt.query_row(
                 params![
                     wallet_id.as_slice(),
@@ -229,7 +247,7 @@ fn apply_pool_rows(
                     crate::sqlite::util::safe_cast::u64_to_i64("core_address_pool.reserved_at", at)
                 })
                 .transpose()?;
-            upsert_stmt.execute(params![
+            let changed = upsert_stmt.execute(params![
                 wallet_id.as_slice(),
                 account_type,
                 account_index,
@@ -244,58 +262,131 @@ fn apply_pool_rows(
                 key_type,
                 reserved_at,
             ])?;
+            if changed > 0 {
+                mutated = true;
+            }
         }
     }
-    Ok(())
+    Ok(mutated)
 }
 
-/// Insert the pool rows of the wallet's own keys that `cs`'s asset-lock
-/// credits pay, so the repair's credit ownership sees what the live
-/// projection saw. Rows already stored are left untouched: the projection
-/// reads a wallet snapshot that may be older than a stored reservation. See
-/// [`PoolWrite::Evidence`] for a row contradicting stored key material.
+fn apply_used_flips(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    used: &[DerivedAddressInfo],
+) -> Result<bool, WalletStorageError> {
+    if used.is_empty() {
+        return Ok(false);
+    }
+    let mut stmt = tx.prepare_cached(MARK_POOL_ROW_USED_SQL)?;
+    let mut mutated = false;
+    for entry in used {
+        if !entry.info.is_used() {
+            continue;
+        }
+        let account_type = accounts::account_type_db_label(&entry.account_type);
+        let account_index = i64::from(accounts::account_index(&entry.account_type));
+        let key_class = i64::from(accounts::account_key_class(&entry.account_type));
+        let (user_identity_id, friend_identity_id) =
+            accounts::account_dashpay_ids(&entry.account_type);
+        let pool_type = pool_type_to_i64(entry.pool_type);
+        let script_pubkey = entry.info.address.script_pubkey();
+        if script_pubkey.as_bytes().is_empty() {
+            return Err(WalletStorageError::EmptyPoolAddressScript {
+                account_type,
+                address_index: entry.info.index,
+            });
+        }
+        let (public_key, key_type) = validated_pool_key(entry.info.public_key.as_ref())?;
+        let changed = stmt.execute(params![
+            wallet_id.as_slice(),
+            account_type,
+            account_index,
+            key_class,
+            user_identity_id.as_slice(),
+            friend_identity_id.as_slice(),
+            pool_type,
+            i64::from(entry.info.index),
+            script_pubkey.as_bytes(),
+            public_key,
+            key_type,
+        ])?;
+        if changed > 0 {
+            mutated = true;
+        }
+    }
+    Ok(mutated)
+}
+
+/// Apply `cs`'s credit-key ownership evidence and authoritative `Used` flips
+/// to `core_address_pool`, returning `true` when any pool row was inserted or
+/// updated.
+///
+/// Historical evidence for keys paid by `cs.records`' asset-lock credits is
+/// insert-only (`ON CONFLICT DO NOTHING`), so an older `Available` or
+/// `Reserved` snapshot never overwrites an existing row or reservation.
+/// Authoritative `Used` entries in `cs.addresses_marked_used` then advance any
+/// matching durable row (even in a record-free changeset) monotonically to
+/// `used = 1` and clear `reserved_at` when full coordinates, script, and key
+/// material are compatible. See [`PoolWrite::Evidence`] for a row contradicting
+/// stored key material.
 pub(super) fn apply_credit_key_rows(
     tx: &Transaction<'_>,
     wallet_id: &WalletId,
     cs: &CoreChangeSet,
-) -> Result<(), WalletStorageError> {
+) -> Result<bool, WalletStorageError> {
+    let mut mutated = false;
     let credits: BTreeSet<_> = cs
         .records
         .iter()
         .flat_map(|record| asset_lock_credit_outputs(&record.transaction))
         .map(|output| &output.script_pubkey)
         .collect();
-    if credits.is_empty() {
-        return Ok(());
+    if !credits.is_empty() {
+        // Order strongest-state-first for fresh inserts within one batch: a key
+        // derived and used (or reserved) in the same batch lands directly with
+        // its post-batch state when no row exists yet.
+        let used = cs
+            .addresses_marked_used
+            .iter()
+            .filter(|entry| {
+                entry.info.is_used() && credits.contains(&entry.info.address.script_pubkey())
+            })
+            .map(|entry| AccountAddressPoolEntry {
+                account_type: entry.account_type,
+                pool_type: entry.pool_type,
+                addresses: vec![entry.info.clone()],
+            });
+        let reserved = cs
+            .reserved_credit_keys
+            .iter()
+            .filter(|entry| credits.contains(&entry.info.address.script_pubkey()))
+            .map(|entry| AccountAddressPoolEntry {
+                account_type: entry.account_type,
+                pool_type: entry.pool_type,
+                addresses: vec![entry.info.clone()],
+            });
+        let derived = cs
+            .addresses_derived
+            .iter()
+            .filter(|derived| credits.contains(&derived.address.script_pubkey()))
+            .map(|derived| AccountAddressPoolEntry {
+                account_type: derived.account_type,
+                pool_type: derived.pool_type,
+                addresses: vec![AddressInfo {
+                    address: derived.address.clone(),
+                    public_key: Some(PublicKeyType::ECDSA(derived.public_key.to_bytes())),
+                    index: derived.derivation_index,
+                    // The writer stores only the key, index, script and state.
+                    path: Default::default(),
+                    state: AddressState::Available,
+                }],
+            });
+        let rows: Vec<_> = used.chain(reserved).chain(derived).collect();
+        mutated |= apply_pool_rows(tx, wallet_id, &rows, PoolWrite::Evidence)?;
     }
-    let derived = cs
-        .addresses_derived
-        .iter()
-        .filter(|derived| credits.contains(&derived.address.script_pubkey()))
-        .map(|derived| AccountAddressPoolEntry {
-            account_type: derived.account_type,
-            pool_type: derived.pool_type,
-            addresses: vec![AddressInfo {
-                address: derived.address.clone(),
-                public_key: Some(PublicKeyType::ECDSA(derived.public_key.to_bytes())),
-                index: derived.derivation_index,
-                // The writer stores only the key, index, script and state.
-                path: Default::default(),
-                state: AddressState::Available,
-            }],
-        });
-    let used = cs
-        .addresses_marked_used
-        .iter()
-        .chain(&cs.reserved_credit_keys)
-        .filter(|used| credits.contains(&used.info.address.script_pubkey()))
-        .map(|used| AccountAddressPoolEntry {
-            account_type: used.account_type,
-            pool_type: used.pool_type,
-            addresses: vec![used.info.clone()],
-        });
-    let rows: Vec<_> = derived.chain(used).collect();
-    apply_pool_rows(tx, wallet_id, &rows, PoolWrite::Evidence)
+    mutated |= apply_used_flips(tx, wallet_id, &cs.addresses_marked_used)?;
+    Ok(mutated)
 }
 
 /// One restored typed-pool row: `(address_index, script_bytes, public_key, used)`.

@@ -81,11 +81,22 @@ pub fn apply(
     wallet_id: &WalletId,
     cs: &CoreChangeSet,
 ) -> Result<(), WalletStorageError> {
+    apply_reporting_pool_changes(tx, wallet_id, cs).map(|_| ())
+}
+
+/// Apply a `CoreChangeSet` inside a transaction and report whether it inserted
+/// or updated any `core_address_pool` row.
+pub(crate) fn apply_reporting_pool_changes(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    cs: &CoreChangeSet,
+) -> Result<bool, WalletStorageError> {
     // Before the records: their repair reads credit ownership from the pool.
-    // Other `addresses_derived` entries are NOT persisted — the pool
-    // snapshot (`account_address_pools`) is the derived-address source used
-    // to resolve UTXO ownership during rehydration.
-    core_pool::apply_credit_key_rows(tx, wallet_id, cs)?;
+    // This also advances matching durable rows for `addresses_marked_used`
+    // (even in a record-free changeset). Other `addresses_derived` entries are
+    // NOT persisted — the pool snapshot (`account_address_pools`) is the
+    // derived-address source used to resolve UTXO ownership during rehydration.
+    let pool_mutated = core_pool::apply_credit_key_rows(tx, wallet_id, cs)?;
     if !cs.records.is_empty() {
         let mut stmt = tx.prepare_cached(
             "INSERT INTO core_transactions \
@@ -253,7 +264,7 @@ pub fn apply(
             collect_finalized_tombstones(tx, wallet_id)?;
         }
         core_history::apply(tx, wallet_id, cs)?;
-        return Ok(());
+        return Ok(pool_mutated);
     }
 
     // The surviving claims are a property of the whole changeset, not of any
@@ -417,7 +428,7 @@ pub fn apply(
         collect_finalized_tombstones(tx, wallet_id)?;
     }
     core_history::apply(tx, wallet_id, cs)?;
-    Ok(())
+    Ok(pool_mutated)
 }
 
 /// The union of every input outpoint claimed by a surviving
