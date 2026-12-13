@@ -659,9 +659,21 @@ public class PlatformWalletManager: ObservableObject {
     var signerNetwork: Network?
 
     /// The identity document signer for the auto-accept drain, built for the
-    /// network captured at `configure`. Nil without persistence.
+    /// network captured at `configure`. Nil without persistence, and nil when
+    /// `configure` was given no network: a signer of a guessed network would
+    /// refuse every identity key whose breadcrumb is another network's path.
+    /// Without a signer the drain skips auto-accept.
     func autoAcceptIdentitySigner() -> KeychainSigner? {
-        guard let modelContainer, let signerNetwork else { return nil }
+        guard let modelContainer else { return nil }
+        guard let signerNetwork else {
+            SDKLogger.event(
+                "auto_accept_signer_unavailable",
+                category: .lifecycle,
+                severity: .warning,
+                fields: ["reason": .publicText("no_network")]
+            )
+            return nil
+        }
         return KeychainSigner(modelContainer: modelContainer, network: signerNetwork)
     }
 
@@ -1304,7 +1316,9 @@ public class PlatformWalletManager: ObservableObject {
         )
     }
 
-    /// Configure with a raw Sdk pointer (advanced usage).
+    /// Configure with a raw Sdk pointer (advanced usage). Pass `network`
+    /// together with `modelContainer`: without it the unlock-time DashPay
+    /// drain has no identity signer and skips auto-accept.
     public func configure(
         sdkPointer: UnsafeRawPointer,
         modelContainer: ModelContainer? = nil,
