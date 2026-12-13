@@ -1082,7 +1082,11 @@ impl PlatformWallet {
         sync_fault: Arc<std::sync::atomic::AtomicBool>,
         durable_cursors: crate::changeset::DurableCursors,
     ) -> Self {
-        let persister = WalletPersister::new(core.wallet_id(), persister);
+        let persister = WalletPersister::for_registration(
+            core.wallet_id(),
+            persister,
+            Arc::clone(core.generation()),
+        );
         let headers: Arc<dyn BlockHeaderSource> = core.broadcaster.clone();
         let locator = Arc::new(DapiSpvLocator::new(Arc::clone(&core.sdk), headers));
         let core = Arc::new(core);
