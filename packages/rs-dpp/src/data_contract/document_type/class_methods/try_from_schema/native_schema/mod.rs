@@ -51,6 +51,7 @@ use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
@@ -453,11 +454,13 @@ pub(super) fn check_validation_schema(
 pub(super) fn check_definition_validation_schema(
     definition: &DocumentTypeDefinitionV0,
     definitions: Option<&SortedMap<Property>>,
+    shared: Option<&mut SharedValidation<'_>>,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentSchemaValidator, ProtocolError> {
     with_compiled_patterns(DocumentSchemaValidator::try_from_definition(
         definition,
         definitions,
+        shared,
         platform_version,
     ))
 }

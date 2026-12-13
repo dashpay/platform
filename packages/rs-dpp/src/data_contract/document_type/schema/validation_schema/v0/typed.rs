@@ -29,6 +29,10 @@
 //! ([`MAX_DEFINITION_DEPTH`](crate::data_contract::document_type::definition::v0::nested::MAX_DEFINITION_DEPTH)).
 
 use super::*;
+#[cfg(test)]
+use crate::data_contract::document_type::class_methods::shared_validation::testing::{
+    IDENTIFIERS, UNCACHED,
+};
 use crate::data_contract::document_type::definition::v0::abilities::Immutable;
 use crate::data_contract::document_type::definition::v0::property::{
     names_no_definition, referred_definition_name, EncryptedFor as DeclaredEncryptedFor, Literal,
@@ -41,13 +45,16 @@ use crate::data_contract::document_type::definition::v0::rule::{
     AggregateBinding, AggregateFilter, CountOf, Expression, Operation, Rule, SumOf,
 };
 use crate::data_contract::document_type::definition::v0::support::OrderedMap;
+use crate::data_contract::document_type::definition::SchemaDefinitions;
 use crate::data_contract::document_type::property::{EncryptedForRecipient, EncryptionScheme};
+use std::ptr;
 
 impl ValidationSchema {
     /// Generation 0 of the builder of a typed definition: [`Self::try_from_definition`].
     pub(in crate::data_contract::document_type::schema::validation_schema) fn try_from_definition_v0(
         definition: &DocumentTypeDefinitionV0,
         definitions: Option<&SortedMap<Property>>,
+        shared: Option<&mut SharedValidation<'_>>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         // The schema a definition writes back to always converts to the JSON the validator
@@ -59,7 +66,7 @@ impl ValidationSchema {
             ..Default::default()
         };
         let root_node = written.build_root(&mut reached)?;
-        written.refuse_identifiers_that_may_move_a_reference()?;
+        written.refuse_identifiers_that_may_move_a_reference(shared)?;
         let mut references = BTreeMap::new();
         // As the builder of a schema: each definition a reference reaches is built once in
         // each reading that reaches it, and every reference reaching it shares the node
@@ -217,11 +224,38 @@ impl<'a> Written<'a> {
 
     /// `refuse_identifiers_that_may_move_a_reference` on the written schema. Its root holds no
     /// `$id`: a definition has no such keyword there.
-    fn refuse_identifiers_that_may_move_a_reference(&self) -> Result<(), DataContractError> {
-        self.refuse_identifiers_that_are_not_plain_names()
+    fn refuse_identifiers_that_may_move_a_reference(
+        &self,
+        shared: Option<&mut SharedValidation<'_>>,
+    ) -> Result<(), DataContractError> {
+        self.refuse_identifiers_that_are_not_plain_names()?;
+        let Some(definitions) = self.definitions else {
+            return Ok(());
+        };
+        // Only the shared map is independent of the document type. Keep it
+        // available for reference resolution even after its identifiers pass.
+        #[cfg(test)]
+        let shared = shared.filter(|_| !UNCACHED.get());
+        let shared = shared.filter(|checks| {
+            let SchemaDefinitions::V0(entries) = checks.definitions;
+            ptr::eq(entries, definitions)
+        });
+        if shared
+            .as_ref()
+            .is_some_and(|checks| checks.identifiers_checked)
+        {
+            return Ok(());
+        }
+        #[cfg(test)]
+        IDENTIFIERS.set(IDENTIFIERS.get() + 1);
+        refuse_identifiers_of_properties(definitions.iter())?;
+        if let Some(checks) = shared {
+            checks.identifiers_checked = true;
+        }
+        Ok(())
     }
 
-    /// `refuse_identifiers_that_are_not_plain_names` on the written schema, in the order it
+    /// `refuse_identifiers_that_are_not_plain_names` on the document type, in the order it
     /// is written: every `$id` the schema holds as text, outside the values of `enum` and
     /// `const` and of any entry so named. Only a property's `$id`, an example, a `findBy` or
     /// a `where` of a reference, and the filter of an aggregate of a rule can hold one; the
@@ -255,9 +289,6 @@ impl<'a> Written<'a> {
             .flatten()
         {
             refuse_identifiers_of_reference(reference)?;
-        }
-        if let Some(definitions) = self.definitions {
-            refuse_identifiers_of_properties(definitions.iter())?;
         }
         Ok(())
     }

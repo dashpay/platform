@@ -4,6 +4,8 @@
 //! its schemas build, records the same validation operations, is refused where they are
 //! refused, reads back from its bytes and its JSON, and stores as any contract does.
 
+mod shared_definitions;
+
 use super::DataContractInSerializationFormatV3;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
