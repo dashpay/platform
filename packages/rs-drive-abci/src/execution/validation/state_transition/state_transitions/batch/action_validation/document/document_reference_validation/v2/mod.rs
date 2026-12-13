@@ -94,7 +94,10 @@ use crate::platform_types::platform::PlatformStateRef;
 /// source, a function param, a `where` equality on the writer and a `notEqual` or `contains`
 /// bound. Wherever it names `$ownerId` it reads `owner_id`, as generation 1 reads the writer,
 /// and so do an `identityProperty: "$ownerId"` and a contract's `owner` requirement. The two
-/// are never read one for the other.
+/// are never read one for the other. Unlike generation 1 it bills an `inList` list, for a
+/// reference or a permission role leaf: each element of the list is billed
+/// `where_list_credits_per_element` on its first collection, before membership is checked, so a
+/// refused lookup pays for the collection too.
 ///
 /// It is intended to be called via the higher-level `DocumentReferenceValidation` dispatcher
 /// that selects the version; `deletable_document_reference_target_is_gone` stays generation
