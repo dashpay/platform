@@ -72,6 +72,18 @@ describe('Config set command', () => {
     );
   }
 
+  it('should classify the stored image after replacing its docker or service parent', async function it() {
+    const stderr = this.sinon.stub(process.stderr, 'write');
+    const core = structuredClone(config.getStoredOptions().core);
+    core.docker.image = 'example/core:custom';
+    core.docker.allowUnverified = true;
+    for (const [option, value] of [['core.docker', core.docker], ['core', core]]) {
+      stderr.resetHistory();
+      await run(option, JSON.stringify(value));
+      expect(stderr.args.flat().join(' ')).to.include('Next update for core: the custom image will run unverified');
+    }
+  });
+
   it('should preserve stdout and print scheduler activation on stderr when enrolled', async function it() {
     this.sinon.stub(command, 'autoUpdateActivation').resolves('sudo systemctl enable --now dashmate-auto-update@owner.timer');
     const stdout = this.sinon.stub(console, 'log');

@@ -101,17 +101,21 @@ Sets a configuration option in the default config
       // Enabling platform on a fullnode, or leaving masternode mode, needs a
       // node identity saved before the service files are rendered.
       ensureTenderdashNodeKey(freshConfig);
-      const service = Object.entries(servicePaths).find(([, base]) => optionPath === `${base}.docker.image`);
-      if (service) {
-        const [key, base] = service;
-        const image = freshConfig.get(optionPath);
-        const { lock } = loadImageLock();
+      const affected = Object.entries(servicePaths).filter(([, base]) => {
+        const imagePath = `${base}.docker.image`;
+        return imagePath === optionPath || imagePath.startsWith(`${optionPath}.`);
+      });
+      const lock = affected.length ? loadImageLock().lock : null;
+      for (const [key, base] of affected) {
+        const imagePath = `${base}.docker.image`;
+        const image = freshConfig.get(imagePath);
+        const stored = freshConfig.getStored(imagePath);
         const track = splitReference(image);
         if (!track.digest) { track.tag ??= 'latest'; }
         let requirement;
         if (freshConfig.get(`${base}.docker`).build?.enabled) {
           requirement = 'the service uses its local build';
-        } else if (isLockDefault(key, value, image, lock.images[key])) {
+        } else if (isLockDefault(key, stored, image, lock.images[key])) {
           requirement = 'the package image lock supplies the digest';
         } else if (track.repository === 'dashpay/dashd' && appliesOverride(track, lock.images.core.override)) {
           requirement = 'the package Core override supplies the digest';

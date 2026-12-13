@@ -21,6 +21,8 @@ const ALLOWED_RAW_READERS = {
   'src/tenderdash/ensureTenderdashNodeKey.js': 1,
   // equality compares what the operator chose, not what it resolves to
   'src/config/Config.js': null,
+  // Replacing a parent object can reset a derived image to its stored null default.
+  'src/commands/config/set.js': 1,
   // reset restores stored intent
   'src/listr/tasks/resetNodeTaskFactory.js': 2,
   // Platform setup works on a copy of the config, which it saves in its place
