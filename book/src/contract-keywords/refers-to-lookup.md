@@ -90,7 +90,7 @@ A `permanentDocument` found by `findBy` never dangles. Its referenced documents 
 
 - when the property itself changed (for a typed array, only the elements the stored list did not hold);
 - when a property `findBy` reads changed, and then every value, every element included;
-- when the referring value of a `where` entry changed, or on every replace for a `where` entry whose value is the writer (`"$ownerId"` or `"$actorId"`);
+- when the referring value of a `where` entry changed, or on every replace for a `where` entry whose value is the writer (`"$ownerId"` or `"$actorId"`), a `notEqual` or `contains` bounded by the writer, or an ordering bounded by `$updatedAt`, `$transferredAt` or one of their heights (the full list is in [On replace](refers-to.md#on-replace));
 - on every replace when a key part reads `"$actorId"`: on a type with permissions the identity signing one replace may not be the one that signed the last.
 
 A key part read from `"$ownerId"` never triggers a check: only a type whose documents keep their owner may read it.

@@ -57,7 +57,7 @@ Documents are already stored by id, so an index may not name `$id`. A reference'
 | **Value** | An identifier: the id of an identity |
 | **Recorded** | Always |
 | **Since** | protocol version 1 |
-| **Errors** | `DocumentOwnerIdMismatchError` (40102): a replace, transfer, price update or delete signed by an identity that does not own the document |
+| **Errors** | `DocumentOwnerIdMismatchError` (40102): a replace, transfer, price update or delete signed by an identity that does not own the document, on a type without [`permissions`](permissions.md) |
 
 The owner is the identity that created the document, until a transfer or a purchase hands it to another. On a type without [`permissions`](permissions.md) only the owner may replace, transfer, reprice or delete it with a document transition; on a type with permissions its rules decide, and a refusal is `DocumentActionNotPermittedError` (40156). A document can also leave by other paths, a moderators' deletion or an expired [`ttl`](ttl.md); see [Deletion](deletion.md).
 

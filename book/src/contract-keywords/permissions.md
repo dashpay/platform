@@ -165,7 +165,7 @@ A role holds the actor when its lookup finds a document for them:
 
 ### The membership type
 
-The document type a leaf finds its members in, the **membership type**, is held to rules of its own at registration (`InvalidContractStructure`, 10231; for a role naming another contract they are checked against that contract's stored state, and a breach is `ReferencedDocumentLookupInvalidError`, 40137):
+The document type a leaf finds its members in, the **membership type**, is held to rules of its own at registration (`InvalidContractStructure`, 10231; for a role naming another contract they are checked against that contract's stored state, with the reference errors listed [above](#configroles), for example `ReferencedDocumentLookupInvalidError` (40137) for a key that may change):
 
 - It is permanent or deletable: not `indexOnly`, not `private`, and not a type whose documents leave state only through a moderator's recorded removal (see the three document references in [References](refers-to.md)).
 - The keys a `findBy` finds members by are frozen once written on it: its documents are never replaced, or `immutable` lists each key without a condition. `$id`, `$creatorId` and the creation times never change; `$ownerId` counts as frozen only on a type whose documents never change hands.
@@ -208,7 +208,7 @@ What follows from it:
 - **Several leaves.** An `anyOf` or `allOf` role is closed relative to a scope key only when every leaf is closed contract-wide or relative to that same key: staff leaves closed relative to different keys leave the role open.
 - **Chains.** The scope owner counts as 1 in the chain of 4. Staff appointing staff of the same role is a cycle, which makes that role open: "maintainers add maintainers" needs a second role, such as a lead maintainer the scope owner appoints, whose holders appoint maintainers.
 - **The contract's authority.** Roles closed contract-wide may also appoint staff within any scope: that is the one authority over a scope besides its owner.
-- **No cascade.** The scope type never changes hands or disappears, so a scope owner can neither hand a scope over nor lose it. Deleting a staff document removes that member, as does its expiry where the staff type declares a `ttl`, or a change to a value the staff leaf reads, by someone the staff type's rules let make it; deleting other staff does not. A document joins a scope by naming it, and leaves only by being deleted.
+- **No cascade.** The scope type never changes hands or disappears, so a scope owner can neither hand a scope over nor lose it. A staff leaf stops matching when its document is deleted, expires (where the staff type declares a `ttl`) or no longer meets its `where` conditions; another branch of an `anyOf` may still grant the role. Deleting other staff does not end a membership. A document joins a scope by naming it, and leaves only by being deleted.
 
 The [forge example](#a-forge-repository-owners-appoint-maintainers) puts it together.
 
