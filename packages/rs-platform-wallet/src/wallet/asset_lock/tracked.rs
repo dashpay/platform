@@ -187,6 +187,12 @@ impl TrackedAssetLock {
         if let Some(lock) = verified_lock(&self.out_point.txid)?
             .filter(|lock| lock.txid == self.out_point.txid && lock.txid == self.transaction.txid())
         {
+            // A scan observation deliberately has no proof. Attaching one
+            // would make it look like a live operation and prevent later
+            // ChainLock enrichment from marking it RecoveredFromChain.
+            if self.proof.is_none() {
+                return Ok(());
+            }
             self.proof = Some(AssetLockProof::Instant(InstantAssetLockProof::new(
                 lock,
                 self.transaction.clone(),

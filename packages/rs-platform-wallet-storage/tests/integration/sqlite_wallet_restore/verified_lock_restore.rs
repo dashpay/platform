@@ -1,9 +1,11 @@
 //! Reopen a wallet whose identity and funding snapshots still assert
 //! InstantSend finality from before the verified column existed.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
+use dashcore::constants::genesis_block;
+use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::transaction::special_transaction::TransactionPayload;
 use dashcore::{BlockHash, ScriptBuf, Transaction, TxIn};
@@ -18,9 +20,12 @@ use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundin
 use platform_wallet::changeset::{
     AssetLockChangeSet, AssetLockEntry, IdentityChangeSet, IdentityEntry,
 };
+use platform_wallet::key_wallet_manager::WalletInterface;
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
 use platform_wallet::wallet::identity::{ManagedIdentity, PaymentEntry, PaymentStatus};
 use platform_wallet::PlatformWalletError;
+use platform_wallet_storage::sqlite::schema::blob;
+use platform_wallet_storage::LoadPolicy;
 
 use super::*;
 
@@ -150,7 +155,7 @@ fn should_reopen_only_unconfirmed_sent_payments_on_upgrade() {
         .unwrap();
     rewind_to_v025(&store);
     drop(store);
-    let store = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+    let store = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
     let payments = || {
         store.load().unwrap().wallets[&w]
             .identity_manager
@@ -166,6 +171,29 @@ fn should_reopen_only_unconfirmed_sent_payments_on_upgrade() {
         .unwrap();
     expected.get_mut(&tx.txid().to_string()).unwrap().status = PaymentStatus::Confirmed;
     assert_eq!(payments(), expected);
+
+    // In recovery a higher id wins the same registration slot. The displaced
+    // identity still exposes its payments, including the legacy verdict.
+    let mut winner = IdentityEntry::from_managed(&managed);
+    winner.id = Identifier::from([99; 32]);
+    winner.wallet_id = Some(w);
+    store.lock_conn_for_test().execute(
+        "INSERT INTO identities (identity_id, wallet_id, identity_index, entry_blob) VALUES (?1, ?2, 0, ?3)",
+        (winner.id.as_slice(), w.as_slice(), blob::encode(&winner).unwrap()),
+    ).unwrap();
+    store
+        .lock_conn_for_test()
+        .execute("UPDATE core_instant_locks SET verified = 0", [])
+        .unwrap();
+    drop(store);
+    let recovery = SqlitePersister::open(
+        SqlitePersisterConfig::new(path).with_load_policy(LoadPolicy::Recovery),
+    )
+    .unwrap();
+    let state = recovery.load().unwrap();
+    let displaced = &state.wallets[&w].identity_manager.out_of_wallet_identities[&id];
+    expected.get_mut(&tx.txid().to_string()).unwrap().status = PaymentStatus::Pending;
+    assert_eq!(displaced.dashpay().payments, expected);
 }
 
 #[test]
@@ -194,8 +222,7 @@ fn should_keep_a_matching_lock_across_two_stores_and_one_manual_flush() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn should_wait_on_a_legacy_asset_lock_and_resume_with_only_the_reverified_proof() {
+fn registration_funding() -> (Wallet, ManagedWalletInfo, Transaction) {
     let wallet = Wallet::from_seed_bytes(
         [76; 64],
         Network::Testnet,
@@ -216,6 +243,12 @@ async fn should_wait_on_a_legacy_asset_lock_and_resume_with_only_the_reverified_
             script_pubkey: address.script_pubkey(),
         }]),
     ));
+    (wallet, info, tx)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_wait_on_a_legacy_asset_lock_and_resume_with_only_the_reverified_proof() {
+    let (wallet, info, tx) = registration_funding();
     let op = OutPoint::new(tx.txid(), 0);
     let verified = lock_for(&tx);
     let mut old = verified.clone();
@@ -300,4 +333,73 @@ async fn should_wait_on_a_legacy_asset_lock_and_resume_with_only_the_reverified_
         AssetLockProof::Instant(InstantAssetLockProof::new(verified, tx, 0))
     );
     assert!(second.shutdown().await.all_clean());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_keep_lock_first_observations_proofless_until_resume_or_chain_lock() {
+    let (wallet, info, observed) = registration_funding();
+    let w = wallet.wallet_id;
+    let mut resumed = observed.clone();
+    resumed.input[0].previous_output.vout = 1;
+    let observation = OutPoint::new(observed.txid(), 0);
+    let explicit = OutPoint::new(resumed.txid(), 0);
+    let (store, _tmp, path) = common::fresh_persister();
+    store.store(w, registration(&wallet, &info)).unwrap();
+    {
+        let first = manager(store).await;
+        let wm = first.wallet_manager_arc();
+        for tx in [&observed, &resumed] {
+            wm.write()
+                .await
+                .process_mempool_transaction(tx, Some(lock_for(tx)))
+                .await;
+        }
+        assert!(first.shutdown().await.all_clean());
+    }
+    let store = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap());
+    let second = manager(Arc::clone(&store)).await;
+    let wm = second.wallet_manager_arc();
+    {
+        let guard = wm.read().await;
+        let locks = &guard.get_wallet_info(&w).unwrap().tracked_asset_locks;
+        for op in [observation, explicit] {
+            assert_eq!(locks[&op].status, AssetLockStatus::InstantSendLocked);
+            assert!(locks[&op].proof.is_none());
+        }
+    }
+
+    // Only the explicit operation should acquire a cached InstantSend proof.
+    let handle = second.get_wallet(&w).await.unwrap();
+    let (proof, _) = handle
+        .asset_locks()
+        .resume_asset_lock(&explicit, Some(Duration::ZERO))
+        .await
+        .unwrap();
+    assert_eq!(
+        proof,
+        AssetLockProof::Instant(InstantAssetLockProof::new(lock_for(&resumed), resumed, 0))
+    );
+
+    let mut block = genesis_block(Network::Testnet);
+    block.txdata = vec![observed];
+    let hash = block.block_hash();
+    {
+        let mut guard = wm.write().await;
+        guard
+            .process_block_for_wallets(&block, hash, 10, &BTreeSet::from([w]))
+            .await;
+        guard.apply_chain_lock(ChainLock {
+            block_height: 10,
+            block_hash: hash,
+            signature: [0; 96].into(),
+        });
+    }
+    assert!(second.shutdown().await.all_clean());
+    let state = store.load().unwrap();
+    let lock = &state.wallets[&w].unused_asset_locks[&0][&observation];
+    assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
+    assert!(!lock.status.is_resumable());
+    assert!(
+        matches!(&lock.proof, Some(AssetLockProof::Chain(proof)) if proof.out_point == observation && proof.core_chain_locked_height == 10)
+    );
 }

@@ -58,6 +58,7 @@ impl IdentityManagerStartState {
             .wallet_identities
             .values_mut()
             .flat_map(BTreeMap::values_mut)
+            .chain(self.out_of_wallet_identities.values_mut())
         {
             for (id, payment) in managed.dashpay_payments_mut() {
                 if payment.direction == PaymentDirection::Sent

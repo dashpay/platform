@@ -839,6 +839,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// - **`Broadcast`**: defensively re-broadcasts and waits for a proof.
     /// - **`InstantSendLocked` / `ChainLocked`**: uses the existing proof
     ///   (upgrading a stale IS-lock to a ChainLock proof if necessary).
+    ///   A proof-less InstantSend observation reads the local record on demand.
     ///
     /// After obtaining the proof, advances the tracked lock status and
     /// re-derives the one-time credit-output derivation path from the
@@ -1781,6 +1782,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         Err(e) => return Err(e),
                     }
                 };
+                self.validate_or_upgrade_proof(proof, account_index, out_point)
+                    .await?
+            }
+            (AssetLockStatus::InstantSendLocked, _) if existing_proof.is_none() => {
+                // A scan observation stays proof-less until an explicit
+                // resume. Probe the current record without rebroadcasting
+                // or relying on the persisted status as evidence.
+                let proof = self.wait_for_proof(out_point, Some(Duration::ZERO)).await?;
                 self.validate_or_upgrade_proof(proof, account_index, out_point)
                     .await?
             }

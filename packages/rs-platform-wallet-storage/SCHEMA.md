@@ -549,7 +549,9 @@ A confirmed DashPay send whose Core record now reads as mempool returns
 to pending. A resumable asset lock with an InstantSend proof uses the
 verified lock for its funding transaction to rebuild the proof. Without
 that evidence it returns to `Broadcast` and keeps the funding transaction
-and reservations. ChainLock proofs and terminal receipts remain intact.
+and reservations. A scan observation without a cached proof stays proof-less
+until explicit resume or ChainLock promotion. ChainLock proofs and terminal
+receipts remain intact.
 
 - PK: `(wallet_id, txid)`.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
