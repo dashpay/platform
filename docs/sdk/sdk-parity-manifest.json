@@ -200,7 +200,9 @@
     "dash_sdk_addresses_fetch_public_keys": "packages/rs-sdk-ffi/src/address/queries/public_keys.rs",
     "dash_sdk_address_fetch_info": "packages/rs-sdk-ffi/src/address/queries/info.rs",
     "dash_sdk_addresses_fetch_infos": "packages/rs-sdk-ffi/src/address/queries/infos.rs",
-    "dash_sdk_decode_platform_address": "packages/rs-sdk-ffi/src/address/mod.rs"
+    "dash_sdk_decode_platform_address": "packages/rs-sdk-ffi/src/address/mod.rs",
+    "dash_sdk_contract_group_get_info": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
+    "platform_wallet_fetch_identity_public_keys": "packages/rs-platform-wallet-ffi/src/managed_identity.rs"
   },
   "capabilities": [
     {
@@ -4032,6 +4034,192 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "SYS-13",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "groups.contract_group_info_read",
+      "title": "Read a contract group's owner, admins, name and description with a proof",
+      "area": "example_app",
+      "shared_apis": [
+        "dash_sdk_contract_group_get_info"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "SDK.getContractGroupInfo (FFI/PlatformQueryExtensions.swift) returns the FFI's JSON as a dictionary and throws SDKError.notFound on the FFI's proved absence; PlatformQueryOffMainTests checks that a failed fetch is not reported as an absence and that a malformed id is refused before anything is sent. The example app reaches it from the Platform Queries catalog (Get Contract Group Info), which no gate has run against a network. The read keeps nothing, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "Sdk.groups.contractGroupInfo (PlatformQueries.kt) wraps the read through rs-unified-sdk-jni's QueriesNative.contractGroupGetInfo and decodes the FFI's JSON one to one into ContractGroupInfo (base58 ids); null is the FFI's proved absence, and a group that was not read throws (JVM decoding tests; ContractGroupInfoFfiTest checks the symbol, the descriptor and the argument refusals on a device). KotlinExampleApp reaches it from the Platform Queries catalog (Get Contract Group Info), which shows a proved absence as Swift's \"Contract group not found\"; no gate has run it against a network. The read keeps nothing, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
+          "id": "test_get_contract_group_info_with_admins",
+          "command": "cargo test -p rs-sdk-ffi --lib group::queries::contract_group_info",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
+          "id": "test_get_contract_group_info_single_owner",
+          "command": "cargo test -p rs-sdk-ffi --lib group::queries::contract_group_info",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
+          "id": "test_get_contract_group_info_rejects_malformed_ids",
+          "command": "cargo test -p rs-sdk-ffi --lib group::queries::contract_group_info",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformQueryOffMainTests.swift",
+          "id": "testOffMainQueriesSurfaceFFIErrors",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/PlatformQueryOffMainTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformQueryOffMainTests.swift",
+          "id": "testContractGroupInfoRejectsAMalformedId",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/PlatformQueryOffMainTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/ContractGroupInfoDecodingTest.kt",
+          "id": "shouldDecodeAGroupWithAdminsANameAndADescription",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ContractGroupInfoDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/ContractGroupInfoDecodingTest.kt",
+          "id": "shouldDecodeASingleOwnerGroupWithoutNameOrDescription",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ContractGroupInfoDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/ContractGroupInfoDecodingTest.kt",
+          "id": "shouldRefuseMalformedJsonInsteadOfReturningAnEmptyGroup",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ContractGroupInfoDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractGroupInfoFfiTest.kt",
+          "id": "shouldRefuseAMalformedContractGroupIdBeforeTheNetwork",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.ContractGroupInfoFfiTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "identities.public_keys_with_block_time_read",
+      "title": "Read an identity's public keys with the block time of their proof and each key's expiry at it",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_fetch_identity_public_keys"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/identity_public_keys.rs",
+          "id": "should_encode_a_found_identity_as_the_golden_blob",
+          "command": "cargo test -p rs-unified-sdk-jni --lib identity_public_keys",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/identity_public_keys.rs",
+          "id": "should_encode_an_absent_identity_with_its_block_time_and_no_keys",
+          "command": "cargo test -p rs-unified-sdk-jni --lib identity_public_keys",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/FetchIdentityPublicKeysTests.swift",
+          "id": "testShouldReturnTheRecordedKeysWithTheProofBlockTime",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/FetchIdentityPublicKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/FetchIdentityPublicKeysTests.swift",
+          "id": "testShouldRefuseAnIdThatIsNot32Bytes",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/FetchIdentityPublicKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/FetchedIdentityPublicKeysDecodingTest.kt",
+          "id": "shouldDecodeAFoundIdentityWithItsKeysAndBlockTime",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*FetchedIdentityPublicKeysDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/FetchedIdentityPublicKeysDecodingTest.kt",
+          "id": "shouldDecodeAnAbsentIdentityAsNullKeysWithItsBlockTime",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*FetchedIdentityPublicKeysDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/FetchedIdentityPublicKeysDecodingTest.kt",
+          "id": "shouldRefuseAKeyWithAnUnknownPurposeLevelOrTypeNamingItsIndex",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*FetchedIdentityPublicKeysDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FetchedIdentityPublicKeysFfiTest.kt",
+          "id": "shouldRefuseAnIdentityIdThatIsNot32BytesBeforeTheNetwork",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.FetchedIdentityPublicKeysFfiTest",
           "covers_restart": false
         }
       ]
