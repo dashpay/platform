@@ -21,6 +21,7 @@
 //! so an app can find a broken rule before paying for a refused transition.
 
 use crate::error::{WasmDppError, WasmDppResult};
+use crate::utils::define_own_property;
 use dpp::consensus::ConsensusError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::basic::document::PropertyConstraintViolation;
@@ -31,7 +32,10 @@ use dpp::data_contract::document_type::property_constraints::{
     AggregateKind, DocumentSystemValues, PropertyRead, StoredVersion,
 };
 use dpp::document::{Document, DocumentV0Getters};
-use dpp::platform_value::Value;
+use dpp::platform_value::{Identifier, Value};
+use dpp::state_transition::batch_transition::methods::{
+    DocumentWriteKind, StateTransitionCreationOptions,
+};
 use dpp::version::PlatformVersion;
 use js_sys::{Array, BigInt, Object, Reflect};
 use wasm_bindgen::JsValue;
@@ -288,9 +292,9 @@ export type DocumentPropertyConstraint = {
   rule: PropertyConstraintCondition;
   /**
    * Every property of the document type the rule reads, in declared order,
-   * one of the stored version under its `$old.` path; `$ownerId` and
-   * `$old.$ownerId` are no properties and are not listed, and neither is a
-   * value of a referenced document (`readsReferenced`).
+   * one of the stored version under its `$old.` path; `$ownerId`,
+   * `$old.$ownerId` and `$actorId` are no properties and are not listed, and
+   * neither is a value of a referenced document (`readsReferenced`).
    */
   reads: Array<{ path: string; kind: PropertyConstraintReadKind }>;
   /**
@@ -299,6 +303,12 @@ export type DocumentPropertyConstraint = {
    * too.
    */
   readsOwner: boolean;
+  /**
+   * Whether the rule reads `$actorId`, the identity signing the write
+   * (protocol version 16). `checkDocumentPropertyConstraints` judges it only
+   * as far as it can tell who will sign.
+   */
+  readsActor: boolean;
   /**
    * The system values the rule reads, in declared order, of either version. A
    * price update is judged against a rule reading the update's, a transfer or
@@ -411,11 +421,11 @@ pub(crate) fn integer_to_js(integer: i128) -> JsValue {
     }
 }
 
-/// A declared rule as JS, the JSON it was declared as. Not through
-/// `serde_json`: a rule may compare with any 64-bit literal, and the JSON
-/// conversion throws on one past `Number.MAX_SAFE_INTEGER`, which would hide
-/// every rule of the type.
-fn rule_to_js(value: &Value, rule: &str) -> WasmDppResult<JsValue> {
+/// A declared rule as JS, the JSON it was declared as, `rule` named in an
+/// error as a rule of `keyword`. Not through `serde_json`: a rule may compare
+/// with any 64-bit literal, and the JSON conversion throws on one past
+/// `Number.MAX_SAFE_INTEGER`, which would hide every rule of the type.
+pub(crate) fn rule_to_js(value: &Value, keyword: &str, rule: &str) -> WasmDppResult<JsValue> {
     Ok(match value {
         Value::Text(text) => JsValue::from_str(text),
         Value::Bool(flag) => JsValue::from_bool(*flag),
@@ -437,7 +447,7 @@ fn rule_to_js(value: &Value, rule: &str) -> WasmDppResult<JsValue> {
         Value::Array(items) => {
             let array = Array::new();
             for item in items {
-                array.push(&rule_to_js(item, rule)?);
+                array.push(&rule_to_js(item, keyword, rule)?);
             }
             array.into()
         }
@@ -446,16 +456,18 @@ fn rule_to_js(value: &Value, rule: &str) -> WasmDppResult<JsValue> {
             for (key, entry) in entries {
                 let key = key.as_text().ok_or_else(|| {
                     WasmDppError::generic(format!(
-                        "the propertyConstraints rule '{rule}' has a key that is not a string"
+                        "the {keyword} rule '{rule}' has a key that is not a string"
                     ))
                 })?;
-                set_field(&object, key, &rule_to_js(entry, rule)?, rule)?;
+                // A key may be any property name, `__proto__` included, which only an own
+                // property keeps
+                define_own_property(&object, key, rule_to_js(entry, keyword, rule)?)?;
             }
             object.into()
         }
         other => {
             return Err(WasmDppError::generic(format!(
-                "the propertyConstraints rule '{rule}' holds {other}, which is not JSON"
+                "the {keyword} rule '{rule}' holds {other}, which is not JSON"
             )));
         }
     })
@@ -489,10 +501,15 @@ pub(crate) fn property_constraints_for_document_type(
                      schema"
                 ))
             })?;
-        set_field(&object, "rule", &rule_to_js(declared, name)?, name)?;
+        set_field(
+            &object,
+            "rule",
+            &rule_to_js(declared, "propertyConstraints", name)?,
+            name,
+        )?;
 
         let reads = Array::new();
-        for (path, read) in constraint.own_property_reads() {
+        for (path, read) in constraint.document_property_reads() {
             let entry = Object::new();
             set_field(&entry, "path", &JsValue::from_str(path), name)?;
             set_field(
@@ -508,6 +525,12 @@ pub(crate) fn property_constraints_for_document_type(
             &object,
             "readsOwner",
             &JsValue::from_bool(constraint.reads_owner()),
+            name,
+        )?;
+        set_field(
+            &object,
+            "readsActor",
+            &JsValue::from_bool(constraint.reads_actor()),
             name,
         )?;
         let reads_system = Array::new();
@@ -576,10 +599,19 @@ pub(crate) fn property_constraints_for_document_type(
 /// are unknown until the block, so a rule reading one is not judged, and so is
 /// a rule reading a `countOf` or `sumOf` total, or a value of a referenced
 /// document, which no client reads from state here, or a stored version or
-/// revision it is not given.
+/// revision it is not given. `$actorId` is the identity the transition
+/// builders sign the write as, told `signer`
+/// (`StateTransitionCreationOptions::write_signer_id`): the owner of
+/// `document` on a create, and `signer` or that owner on any other write, where
+/// a `signer` other than the owner needs `document_type` to declare permissions
+/// and no one is judged as acting without them. Not told which write it is, it
+/// is judged only when both would sign as the same identity, while `$ownerId`
+/// stays the stored owner on a replace.
 fn system_values_for_write(
+    document_type: DocumentTypeRef<'_>,
     document: &Document,
     stored: Option<StoredVersion>,
+    signer: Option<Identifier>,
 ) -> DocumentSystemValues {
     // Milliseconds since the epoch, a whole number well inside a `u64`
     let now = js_sys::Date::now() as u64;
@@ -602,6 +634,29 @@ fn system_values_for_write(
             ..DocumentSystemValues::of_document(document)
         },
     };
+    let options = StateTransitionCreationOptions {
+        signer_identity_id: signer,
+        ..Default::default()
+    };
+    // A signer the protocol version or the type refuses signs nothing, so nothing is judged as
+    // acting
+    let signer_as = |write| {
+        options
+            .write_signer_id(
+                write,
+                document_type,
+                document.owner_id(),
+                PlatformVersion::desired(),
+            )
+            .ok()
+    };
+    let (create, stored_write) = (DocumentWriteKind::Create, DocumentWriteKind::StoredDocument);
+    let actor_id = match &stored {
+        Some(StoredVersion::Absent) => signer_as(create),
+        Some(StoredVersion::Present(_)) => signer_as(stored_write),
+        None => signer_as(create)
+            .filter(|create_signer| Some(*create_signer) == signer_as(stored_write)),
+    };
     DocumentSystemValues {
         created_at: values.created_at.or(Some(now)),
         updated_at: Some(now),
@@ -609,6 +664,7 @@ fn system_values_for_write(
         updated_at_block_height: None,
         updated_at_core_block_height: None,
         stored,
+        actor_id,
         ..values
     }
 }
@@ -618,14 +674,16 @@ fn system_values_for_write(
 /// properties with every `generatedFrom` property generated from its params,
 /// as the transition builders send them (a rule reading one generated from
 /// state, `sys.tokens`, which they leave out, is not judged), its owner for `$ownerId`, its system
-/// times and heights as [`system_values_for_write`] estimates them, and
-/// `stored`, the version it replaces, for the paths through `$old.`, judged by
-/// the code consensus judges with (`validate_property_constraints`).
-/// `undefined` when it meets them all.
+/// times and heights as [`system_values_for_write`] estimates them, `stored`,
+/// the version it replaces, for the paths through `$old.`, and `signer`, the
+/// identity signing the write, for `$actorId`, judged by the code consensus
+/// judges with (`validate_property_constraints`). `undefined` when it meets
+/// them all.
 pub(crate) fn check_property_constraints(
     document_type: DocumentTypeRef<'_>,
     document: &Document,
     stored: Option<StoredVersion>,
+    signer: Option<Identifier>,
 ) -> WasmDppResult<JsValue> {
     let constraints = document_type.property_constraints();
     if constraints.is_empty() {
@@ -635,7 +693,7 @@ pub(crate) fn check_property_constraints(
     document_type.regenerate_generated_properties(&mut properties, PlatformVersion::desired())?;
     let result = document_type.validate_property_constraints(
         &Value::from(properties),
-        &system_values_for_write(document, stored),
+        &system_values_for_write(document_type, document, stored, signer),
         PlatformVersion::desired(),
     )?;
     let Some(ConsensusError::BasicError(BasicError::DocumentPropertyConstraintViolatedError(

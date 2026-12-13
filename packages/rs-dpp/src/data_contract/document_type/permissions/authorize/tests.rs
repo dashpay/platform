@@ -207,6 +207,8 @@ struct Case {
     admitted: BTreeSet<String>,
     moderator_fields: BTreeSet<String>,
     barred: bool,
+    /// The stored document's creator, where its type records one.
+    creator: Option<Identifier>,
     /// The time and heights a replace stamps as `$updatedAt`, `$updatedAtBlockHeight` and
     /// `$updatedAtCoreBlockHeight`, where its type requires them.
     written_stamps: (Option<u64>, Option<u64>, Option<u32>),
@@ -222,6 +224,7 @@ impl Case {
             admitted: BTreeSet::new(),
             moderator_fields: BTreeSet::new(),
             barred: false,
+            creator: None,
             written_stamps: (None, None, None),
         }
     }
@@ -235,6 +238,7 @@ impl Case {
             admitted: BTreeSet::new(),
             moderator_fields: BTreeSet::new(),
             barred: false,
+            creator: None,
             written_stamps: (None, None, None),
         }
     }
@@ -248,6 +252,7 @@ impl Case {
             admitted: BTreeSet::new(),
             moderator_fields: BTreeSet::new(),
             barred: false,
+            creator: None,
             written_stamps: (None, None, None),
         }
     }
@@ -317,7 +322,7 @@ impl Case {
             action: self.action,
             actor_id: self.actor,
             owner_id: self.owner(),
-            creator_id: None,
+            creator_id: self.creator,
             contract_owner_id: Identifier::new(CONTRACT_OWNER),
             change_set: change_set.as_ref(),
             moderator_fields: &self.moderator_fields,
@@ -659,6 +664,167 @@ fn should_refuse_before_reads_only_what_no_rule_could_permit() {
             "{action}"
         );
     }
+}
+
+/// A keepsake its creator and the contract owner may discard.
+fn keepsakes() -> DataContract {
+    contract(json!({
+        "keepsake": {
+            "type": "object",
+            "documentsMutable": true,
+            "canBeDeleted": true,
+            "properties": {
+                "name": { "type": "string", "maxLength": 50, "position": 0 }
+            },
+            "required": ["name"],
+            "additionalProperties": false,
+            "permissions": {
+                "creatorDiscards": { "roles": "$creator", "actions": ["delete"] },
+                "contractOwnerDiscards": { "roles": "$contractOwner", "actions": ["delete"] }
+            }
+        }
+    }))
+}
+
+/// `$creator` names the document's creator, read without state, and its owner where no creator
+/// is recorded: a keepsake the author made and the editor now owns is the author's to discard,
+/// not the editor's, in the decision and in the refusal before reads, which can not tell who
+/// either is before the document is read. The contract owner is named by its own subject.
+#[test]
+fn should_name_the_creator_and_not_the_owner_by_creator() {
+    let contract = keepsakes();
+    let permissions = contract
+        .document_types()
+        .get("keepsake")
+        .expect("the keepsake type")
+        .permissions()
+        .expect("permissions");
+    let handed_on = stored_document(EDITOR, properties(&[("name", "Ring".into())]));
+    let discard = |actor: Identifier, creator: Option<Identifier>| {
+        let mut case = Case::of_stored(DocumentAction::Delete, actor, handed_on.clone());
+        case.creator = creator;
+        case
+    };
+    let refusal = |case: &Case, owner_known: bool| {
+        let empty = BTreeMap::new();
+        let moderator_fields = BTreeSet::new();
+        let data = Value::Null;
+        let system = DocumentSystemValues::default();
+        let request = AuthorizationRequest {
+            action: case.action,
+            actor_id: case.actor,
+            owner_id: case.owner(),
+            creator_id: case.creator,
+            contract_owner_id: Identifier::new(CONTRACT_OWNER),
+            change_set: None,
+            moderator_fields: &moderator_fields,
+            acted_on: &empty,
+            data: &data,
+            system: &system,
+            stored: None,
+            barred: false,
+        };
+        permissions
+            .refusal_before_reads(&request, owner_known, PlatformVersion::latest())
+            .expect("the decision runs")
+    };
+
+    let cases = [
+        (
+            AUTHOR,
+            Some(AUTHOR),
+            true,
+            "the creator, who no longer owns it",
+        ),
+        (
+            EDITOR,
+            Some(AUTHOR),
+            false,
+            "the owner, who did not create it",
+        ),
+        (
+            EDITOR,
+            None,
+            true,
+            "the owner, where no creator is recorded",
+        ),
+        (
+            AUTHOR,
+            None,
+            false,
+            "no creator recorded, and not the owner",
+        ),
+    ];
+    for (actor, creator, permitted, because) in cases {
+        let case = discard(actor, creator);
+        let mut resolver = Resolver::with_members();
+        assert_eq!(
+            case.decide(permissions, &mut resolver),
+            if permitted {
+                permitted_by("creatorDiscards")
+            } else {
+                NOT_PERMITTED
+            },
+            "{because}"
+        );
+        assert!(resolver.role_reads.is_empty(), "{because}: no role read");
+        assert_eq!(
+            refusal(&case, true),
+            (!permitted).then_some(DocumentActionRefusal::NotPermitted),
+            "{because}, before reads"
+        );
+        assert_eq!(
+            refusal(&case, false),
+            None,
+            "{because}: the creator may be anyone before the document is read"
+        );
+    }
+
+    let by_the_contract_owner = discard(Identifier::new(CONTRACT_OWNER), Some(AUTHOR));
+    assert_eq!(
+        by_the_contract_owner.decide(permissions, &mut Resolver::with_members()),
+        permitted_by("contractOwnerDiscards")
+    );
+    assert_eq!(
+        refusal(&by_the_contract_owner, true),
+        None,
+        "the contract owner is named before any read"
+    );
+}
+
+/// A replace an owner who moderates makes of nothing but what its moderation admitted is
+/// moderation's write, and still judged for the listing: it drops the price only where the
+/// owner may reprice the stored item, and keeps it otherwise.
+#[test]
+fn should_judge_the_listing_of_an_owners_moderator_only_change() {
+    let listed = stored_document(AUTHOR, item(false, "a", Some(500)));
+    let annotated = |contract: &DataContract| {
+        let permissions = contract
+            .document_types()
+            .get("item")
+            .expect("the item type")
+            .permissions()
+            .expect("permissions");
+        let mut case = Case::replace(AUTHOR, listed.clone(), item(false, "b", None));
+        case.admitted = BTreeSet::from(["notes".to_string()]);
+        case.decide(permissions, &mut Resolver::with_members())
+    };
+    assert_eq!(
+        annotated(&shop(serde_json::Value::Null)),
+        AuthorizationDecision::ModeratorFieldsOnly {
+            price: PriceEffect::Kept
+        },
+        "no rule lets the owner reprice: the listing stays"
+    );
+    assert_eq!(
+        annotated(&shop(
+            json!({ "roles": "$owner", "actions": ["update_price"] })
+        )),
+        AuthorizationDecision::ModeratorFieldsOnly {
+            price: PriceEffect::Dropped
+        },
+        "ownerPrices lets the owner reprice: the replace ends the listing"
+    );
 }
 
 /// A priced item: its owner edits, a curator edits its notes, and the owner reprices it only

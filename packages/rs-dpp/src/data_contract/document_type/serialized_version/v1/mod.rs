@@ -7,6 +7,7 @@
 //! This module is frozen once released: a change to what is stored, or to how it is read back,
 //! is a new generation.
 
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters, PermissionFields,
     PermissionRule, PermissionSubject, RoleTarget,
@@ -225,12 +226,14 @@ impl DocumentTypeInSerializationFormatV1 {
     pub(super) fn try_from_document_type(
         document_type: DocumentTypeRef,
         contract_definitions: ContractSchemaDefinitions,
+        shared: Option<&mut SharedValidation<'_>>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         Ok(DocumentTypeInSerializationFormatV1 {
             base: DocumentTypeInSerializationFormatV0::try_from_document_type(
                 document_type,
                 contract_definitions,
+                shared,
                 platform_version,
             )?,
             permissions: document_type.permissions().map(StoredPermissions::from),
