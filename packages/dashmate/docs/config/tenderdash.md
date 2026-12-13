@@ -112,10 +112,15 @@ The mempool handles pending transactions before they are added to blocks:
 | `platform.drive.tenderdash.mempool.ttlDuration` | Time-to-live duration for transactions | `0s` | `60s` |
 | `platform.drive.tenderdash.mempool.ttlNumBlocks` | Time-to-live in number of blocks | `0` | `10` |
 
-Tenderdash's cap on a single transaction (`max-tx-bytes`) is not an option. Dashmate renders
-it as `65535`, the largest state transition Platform admits (from protocol version 16; `20480`
-before), and Drive holds each protocol version to its own size. A node that keeps a smaller
-value does not take larger transactions into its mempool and drops the peers that relay them.
+Dashmate renders `max-tx-bytes = 113024` in Tenderdash's `config.toml`. This leaves
+1,024 bytes of headroom for peer messages above the largest transaction. Drive enforces
+20,480 bytes through protocol version 15. From version 16, contract creates and updates
+may take 112,000 bytes and all other transitions may take 65,535.
+
+Verify the rendered file after restarting and before protocol version 16 activates.
+A node with a smaller limit may refuse large transactions and disconnect peers relaying
+them. Tenderdash caches invalid transactions, so a transaction rejected before activation
+may need to be signed again with fresh bytes after the active version changes.
 
 `size` and `maxTxsBytes` together are the node's budget for pending transactions: the memory
 they take, the work of checking each of them again after every block, and the bytes relayed to
