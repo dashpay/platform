@@ -4349,10 +4349,13 @@ mod commit_reveal_lookup_tests {
 
     /// Alice's reveal of a commitment made in the platform's last block, [`COMMIT_HEIGHT`],
     /// whose gas the contract owner pays. Alice holds the token the reveal costs and
-    /// `alice_credits`: with none, she relies on the sponsor.
+    /// `alice_credits`: with none, she relies on the sponsor. With `naming_the_preorder`, the
+    /// reveal names the preorder it consumes under `preorderId`
+    /// ([`domain_created_after_its_preorder`]).
     async fn sponsored_reveal_after_a_commit_in_the_last_block(
         fixture: &mut CommitRevealFixture,
         alice_credits: Credits,
+        naming_the_preorder: bool,
     ) -> StateTransition {
         let platform_version = fixture.platform_version;
 
@@ -4373,12 +4376,16 @@ mod commit_reveal_lookup_tests {
             .expect("expected to add the contract owner");
 
         let salt = [0x11; 32];
-        fixture
+        let preorder = fixture
             .commit(Who::Alice, salt, "al1ce.dash", COMMIT_HEIGHT)
             .await;
         let last = block(COMMIT_HEIGHT);
         fast_forward_to_block(&fixture.platform, last.time_ms, last.height, 0, 0, false);
 
+        let mut values = subdomain("Alice", "al1ce", "dash", salt);
+        if naming_the_preorder {
+            values.push(("preorderId", Value::Identifier(preorder.id().to_buffer())));
+        }
         let token_id: Identifier = calculate_token_id(fixture.contract.id().as_bytes(), 0).into();
         add_tokens_to_identity(&fixture.platform, token_id, fixture.id(Who::Alice), 1);
         fixture.set_balance(Who::Alice, alice_credits);
@@ -4389,7 +4396,7 @@ mod commit_reveal_lookup_tests {
                 &contract,
                 Who::Alice,
                 "domain",
-                &subdomain("Alice", "al1ce", "dash", salt),
+                &values,
                 &[],
                 Some(TokenPaymentInfo::V0(TokenPaymentInfoV0 {
                     payment_token_contract_id: None,
@@ -4411,7 +4418,8 @@ mod commit_reveal_lookup_tests {
     #[tokio::test]
     async fn should_keep_a_sponsored_reveal_valid_for_the_next_block_on_recheck() {
         let mut fixture = CommitRevealFixture::new_with(domain_gas_sponsored_by_contract_owner);
-        let reveal = sponsored_reveal_after_a_commit_in_the_last_block(&mut fixture, 0).await;
+        let reveal =
+            sponsored_reveal_after_a_commit_in_the_last_block(&mut fixture, 0, false).await;
 
         assert_eq!(
             fixture.check_tx(&reveal),
@@ -4433,16 +4441,19 @@ mod commit_reveal_lookup_tests {
 
     /// Check tx builds a sponsored batch at the block it would join, as it judges it there:
     /// the heights the batch's documents are stamped with are the next block's. A `domain`
-    /// whose rule needs a creation height of at least [`REVEAL_HEIGHT`], revealed while the
-    /// last block is [`COMMIT_HEIGHT`], is admitted on the first check and every recheck, as
-    /// the next block accepts it.
+    /// whose rules need a creation height of at least [`REVEAL_HEIGHT`] and after its
+    /// preorder's, revealed while the last block is [`COMMIT_HEIGHT`], the preorder's, is
+    /// admitted on the first check and every recheck, as the next block accepts it. A recheck
+    /// judges again only the rules reading a referenced document, so the rule reading the
+    /// preorder's height is the one that sees the height a recheck stamps.
     #[tokio::test]
     async fn should_stamp_a_sponsored_batch_with_the_next_blocks_height_on_check_tx() {
         let mut fixture = CommitRevealFixture::new_with(|contract| {
             domain_gas_sponsored_by_contract_owner(contract);
             domain_created_from_the_reveal_height(contract);
+            domain_created_after_its_preorder(contract);
         });
-        let reveal = sponsored_reveal_after_a_commit_in_the_last_block(&mut fixture, 0).await;
+        let reveal = sponsored_reveal_after_a_commit_in_the_last_block(&mut fixture, 0, true).await;
 
         assert_eq!(
             fixture.check_tx(&reveal),
@@ -4452,7 +4463,8 @@ mod commit_reveal_lookup_tests {
         assert_eq!(
             fixture.check_tx_at(&reveal, Recheck).0,
             Vec::<u32>::new(),
-            "a recheck at the same committed state stamps it too"
+            "a recheck at the same committed state stamps it too: the domain is created after \
+             its preorder"
         );
         assert_matches!(
             fixture.process(&reveal, REVEAL_HEIGHT),
@@ -4474,6 +4486,30 @@ mod commit_reveal_lookup_tests {
         });
     }
 
+    /// On top of [`domain_created_from_the_reveal_height`], which records the domain's
+    /// creation height, a `domain` naming the preorder it consumes under `preorderId`, and a
+    /// rule needing its creation height above that preorder's. The rule reads a referenced
+    /// document, so a recheck judges it again. It reads through `preorderId`, a stored
+    /// reference, as a rule may not read through the transient `preorderSalt`.
+    fn domain_created_after_its_preorder(contract: &mut serde_json::Value) {
+        let domain = &mut contract["documentSchemas"]["domain"];
+        domain["properties"]["preorderId"] = serde_json::json!({
+            "type": "array",
+            "byteArray": true,
+            "minItems": 32,
+            "maxItems": 32,
+            "contentMediaType": "application/x.dash.dpp.identifier",
+            "refersTo": { "type": "deletableDocument", "documentType": "preorder" },
+            "position": 4
+        });
+        domain["propertyConstraints"]["createdAfterItsPreorder"] = serde_json::json!({
+            "greaterThan": [
+                "$createdAtBlockHeight",
+                { "referenced": ["preorderId", "$createdAtBlockHeight"] }
+            ]
+        });
+    }
+
     /// A signer who can pay the fee floor does not rely on the contract owner who pays the
     /// gas of their reveal, so check tx does not validate its state, but it still judges the
     /// heights the batch's documents are stamped with: they are the next block's, the block
@@ -4487,9 +4523,12 @@ mod commit_reveal_lookup_tests {
             domain_gas_sponsored_by_contract_owner(contract);
             domain_created_from_the_reveal_height(contract);
         });
-        let reveal =
-            sponsored_reveal_after_a_commit_in_the_last_block(&mut fixture, dash_to_credits!(0.5))
-                .await;
+        let reveal = sponsored_reveal_after_a_commit_in_the_last_block(
+            &mut fixture,
+            dash_to_credits!(0.5),
+            false,
+        )
+        .await;
 
         assert_eq!(
             fixture.check_tx(&reveal),
