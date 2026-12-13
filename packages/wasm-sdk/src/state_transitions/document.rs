@@ -7,7 +7,7 @@ use crate::sdk::WasmSdk;
 use crate::settings::PutSettingsInput;
 use dash_sdk::dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dash_sdk::dpp::data_contract::document_type::DocumentType;
-use dash_sdk::dpp::document::{Document, DocumentV0Getters, DocumentV0Setters, INITIAL_REVISION};
+use dash_sdk::dpp::document::{Document, DocumentV0Getters, DocumentV0Setters};
 use dash_sdk::dpp::fee::Credits;
 use dash_sdk::dpp::identity::IdentityPublicKey;
 use dash_sdk::dpp::platform_value::Identifier;
@@ -17,7 +17,9 @@ use dash_sdk::platform::documents::transitions::{
     DocumentDeleteTransitionBuilder, DocumentEraseTransitionBuilder,
 };
 use dash_sdk::platform::transition::purchase_document::PurchaseDocument;
-use dash_sdk::platform::transition::put_document::PutDocument;
+use dash_sdk::platform::transition::put_document::{
+    ensure_a_replace_keeps_its_signer, PutDocument,
+};
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::transfer_document::TransferDocument;
 use dash_sdk::platform::transition::update_price_of_document::UpdatePriceOfDocument;
@@ -118,36 +120,6 @@ fn apply_signer_identity_option(
     };
     creation_options_of(settings).signer_identity_id = Some(signer_identity_id.into());
     Ok(())
-}
-
-/// Refuses a replace that names a signer other than the document's owner while the document
-/// carries no revision past the initial one: such a document is put as a create, which only its
-/// owner signs, so the named signer would be dropped and the owner's nonce reserved for a create
-/// signed with the signer's key.
-fn refuse_replace_by_another_identity_at_initial_revision(
-    document: &Document,
-    settings: &Option<PutSettings>,
-) -> Result<(), WasmSdkError> {
-    let signer_identity_id = settings
-        .as_ref()
-        .and_then(|settings| settings.state_transition_creation_options.as_ref())
-        .and_then(|creation_options| creation_options.signer_identity_id);
-    let put_as_a_create = document
-        .revision()
-        .is_none_or(|revision| revision == INITIAL_REVISION);
-    match signer_identity_id {
-        Some(signer_identity_id)
-            if signer_identity_id != document.owner_id() && put_as_a_create =>
-        {
-            Err(WasmSdkError::invalid_argument(format!(
-                "a replace signed by {signer_identity_id}, which does not own the document, needs \
-                 the stored revision + 1; the document carries revision {:?}, which is put as a \
-                 create only its owner signs",
-                document.revision()
-            )))
-        }
-        _ => Ok(()),
-    }
 }
 
 fn apply_action_fee_agreement_option(
@@ -535,7 +507,15 @@ impl WasmSdk {
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
         apply_action_fee_agreement_option(&options, &mut settings)?;
         apply_signer_identity_option(&options, &mut settings)?;
-        refuse_replace_by_another_identity_at_initial_revision(&document, &settings)?;
+        // A grantee's replace of a document still at the initial revision would be put as a
+        // create its owner signs: rs-sdk refuses it, as an invalid argument
+        ensure_a_replace_keeps_its_signer(
+            &document,
+            settings
+                .as_ref()
+                .and_then(|settings| settings.state_transition_creation_options.as_ref())
+                .and_then(|creation_options| creation_options.signer_identity_id),
+        )?;
         let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
 
         // Fetch the data contract (using cache)
@@ -1443,7 +1423,6 @@ mod tests {
     use super::*;
     use dash_sdk::dpp::data_contract::document_type::action_fees::agreement::v0::DocumentActionFeeAgreementV0;
     use dash_sdk::dpp::data_contract::document_type::action_fees::agreement::DocumentActionFeeAgreement;
-    use dash_sdk::dpp::document::DocumentV0;
     use dash_sdk::dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use dash_sdk::dpp::version::PlatformVersion;
 
@@ -1494,51 +1473,6 @@ mod tests {
         );
         let settings = builder.settings.expect("the other settings are kept");
         assert!(settings.state_transition_creation_options.is_none());
-    }
-
-    /// A replace by an identity other than the owner must carry the stored revision + 1: at the
-    /// initial revision, or none, the document would be put as a create signed as its owner.
-    #[test]
-    fn should_refuse_a_replace_by_another_identity_at_the_initial_revision() {
-        let owner = Identifier::new([2; 32]);
-        let grantee = Identifier::new([9; 32]);
-        let document_at = |revision: Option<u64>| -> Document {
-            let mut document: Document = DocumentV0::default().into();
-            document.set_owner_id(owner);
-            document.set_revision(revision);
-            document
-        };
-        let signed_by = |signer: Option<Identifier>| {
-            let mut settings = None;
-            if let Some(signer) = signer {
-                creation_options_of(&mut settings).signer_identity_id = Some(signer);
-            }
-            settings
-        };
-
-        for revision in [None, Some(1)] {
-            let error = refuse_replace_by_another_identity_at_initial_revision(
-                &document_at(revision),
-                &signed_by(Some(grantee)),
-            )
-            .expect_err("a grantee's replace at the initial revision is refused");
-            assert!(
-                error.to_string().contains("revision"),
-                "the error names the revision: {error}"
-            );
-            for signer in [None, Some(owner)] {
-                refuse_replace_by_another_identity_at_initial_revision(
-                    &document_at(revision),
-                    &signed_by(signer),
-                )
-                .expect("the owner may still put the document as a create");
-            }
-        }
-        refuse_replace_by_another_identity_at_initial_revision(
-            &document_at(Some(2)),
-            &signed_by(Some(grantee)),
-        )
-        .expect("a grantee replaces at the stored revision + 1");
     }
 
     #[test]
