@@ -2619,3 +2619,255 @@ async fn should_not_extend_asset_lock_funding_gap_without_confirmed_matching_cre
         topup_addrs[5].script_pubkey()
     );
 }
+
+/// Chronology, same-block persisted positions, and independent duplicate
+/// protection hold end-to-end across SQLite restarts and the public
+/// `build_asset_lock_transaction` path.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_enforce_chronology_same_height_and_duplicate_protection_across_restart() {
+    use platform_wallet::test_support::funded_wallet_manager_with_outputs;
+
+    let (persister, _dir, path) = common::fresh_persister();
+    let persister = Arc::new(persister);
+
+    let (manager, wallet_id, _generation, signer) =
+        funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[10_000]).await;
+    let mut events = manager.write().await.take_persistence_receiver().unwrap();
+
+    let (wallet, bip44_address, topup_addrs, reg_addrs) = {
+        let mut wm = manager.write().await;
+        let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
+        let wallet_clone = wallet.clone();
+        let bip44_xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
+        let bip44_address = info
+            .core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap()
+            .next_receive_address(Some(&bip44_xpub))
+            .unwrap();
+
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 0,
+                    }),
+                    account_registrations: wallet
+                        .accounts
+                        .all_accounts()
+                        .into_iter()
+                        .map(|account| AccountRegistrationEntry {
+                            account_type: account.account_type,
+                            account_xpub: account.account_xpub,
+                        })
+                        .collect(),
+                    account_address_pools: snapshot_initial_pools(info),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+
+        let topup_addrs =
+            derive_probe_addresses(wallet, info, AccountType::AssetLockAddressTopUp, 11);
+        let reg_addrs = derive_probe_addresses(wallet, info, AccountType::IdentityRegistration, 11);
+        (wallet_clone, bip44_address, topup_addrs, reg_addrs)
+    };
+
+    let funding = spend_of(
+        &[outside(91)],
+        vec![pay(2_000_000, &bip44_address), pay(500_000, &bip44_address)],
+    );
+    mine(&manager, wallet_id, funding.clone(), 99).await;
+    persist_events(&manager, &persister, &mut events).await;
+
+    // 1. Height 100 (older) pays out-of-window AssetLockAddressTopUp[5]; height 101 (later)
+    //    pays in-window AssetLockAddressTopUp[0]. Both are funded by the wallet so both
+    //    records persist in SQLite.
+    let mut prev_outpoint = OutPoint::new(funding.txid(), 0);
+    let mut prev_value = 2_000_000u64;
+    let lock_old_idx5 = {
+        let wm = manager.read().await;
+        make_signed_asset_lock(
+            &wallet,
+            &wm.get_wallet_info(&wallet_id).unwrap().core_wallet,
+            (prev_outpoint, prev_value),
+            60_000,
+            &bip44_address,
+            &topup_addrs[5],
+        )
+    };
+    prev_outpoint = OutPoint::new(lock_old_idx5.txid(), 1);
+    prev_value = lock_old_idx5.output[1].value;
+    mine(&manager, wallet_id, lock_old_idx5, 100).await;
+    persist_events(&manager, &persister, &mut events).await;
+
+    let lock_new_idx0 = {
+        let wm = manager.read().await;
+        make_signed_asset_lock(
+            &wallet,
+            &wm.get_wallet_info(&wallet_id).unwrap().core_wallet,
+            (prev_outpoint, prev_value),
+            60_000,
+            &bip44_address,
+            &topup_addrs[0],
+        )
+    };
+    prev_outpoint = OutPoint::new(lock_new_idx0.txid(), 1);
+    prev_value = lock_new_idx0.output[1].value;
+    mine(&manager, wallet_id, lock_new_idx0, 101).await;
+    persist_events(&manager, &persister, &mut events).await;
+
+    // Mark local rows 1..=4 Used on disk so only index 5 (if wrongly left Available)
+    // or indices >= 6 (if wrongly unlocked via height 100) could be issued.
+    {
+        let conn = persister.lock_conn_for_test();
+        conn.execute(
+            "UPDATE core_address_pool SET used = 1, reserved_at = NULL \
+             WHERE wallet_id = ?1 AND account_type = 'asset_lock_address_topup' \
+               AND address_index BETWEEN 1 AND 4",
+            params![wallet_id.as_slice()],
+        )
+        .unwrap();
+    }
+    drop(events);
+    drop(manager);
+    drop(persister);
+
+    let reopened = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    let restarted = hydrated_manager(Arc::clone(&reopened)).await;
+    assert!(!reopened.last_load_degradation().degraded);
+    {
+        let pw = restarted.get_wallet(&wallet_id).await.unwrap();
+        let err = pw
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::AssetLockAddressTopUp,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("older out-of-window index 5 must neither be reissued nor unlock 6..=10");
+        assert!(
+            err.to_string().contains("No unused addresses available"),
+            "unexpected error: {err}"
+        );
+    }
+
+    // 2. Confirm AssetLockAddressTopUp[1] at height 102 (advancing frontier to 6) AND
+    //    confirm a single multi-tx block at height 103 with true persisted positions
+    //    (pos 0 -> IdentityRegistration[0], pos 1 -> IdentityRegistration[5]).
+    {
+        let wm_arc = restarted.wallet_manager_arc();
+        let lock_idx1 = {
+            let wm = wm_arc.read().await;
+            make_signed_asset_lock(
+                &wallet,
+                &wm.get_wallet_info(&wallet_id).unwrap().core_wallet,
+                (prev_outpoint, prev_value),
+                60_000,
+                &bip44_address,
+                &topup_addrs[1],
+            )
+        };
+        prev_outpoint = OutPoint::new(lock_idx1.txid(), 1);
+        prev_value = lock_idx1.output[1].value;
+        mine(&wm_arc, wallet_id, lock_idx1, 102).await;
+
+        let reg_tx0 = {
+            let wm = wm_arc.read().await;
+            make_signed_asset_lock(
+                &wallet,
+                &wm.get_wallet_info(&wallet_id).unwrap().core_wallet,
+                (prev_outpoint, prev_value),
+                60_000,
+                &bip44_address,
+                &reg_addrs[0],
+            )
+        };
+        let reg_tx5 = {
+            let wm = wm_arc.read().await;
+            make_signed_asset_lock(
+                &wallet,
+                &wm.get_wallet_info(&wallet_id).unwrap().core_wallet,
+                (OutPoint::new(reg_tx0.txid(), 1), reg_tx0.output[1].value),
+                60_000,
+                &bip44_address,
+                &reg_addrs[5],
+            )
+        };
+        let block = Block {
+            header: Header {
+                version: Version::default(),
+                prev_blockhash: BlockHash::from_byte_array([103; 32]),
+                merkle_root: TxMerkleNode::all_zeros(),
+                time: 103,
+                bits: CompactTarget::from_consensus(0x1d00ffff),
+                nonce: 0,
+            },
+            txdata: vec![reg_tx0, reg_tx5],
+        };
+        wm_arc
+            .write()
+            .await
+            .process_block_for_wallets(
+                &block,
+                block.block_hash(),
+                103,
+                &BTreeSet::from([wallet_id]),
+            )
+            .await;
+    }
+    assert!(restarted.shutdown().await.all_clean());
+    {
+        let conn = reopened.lock_conn_for_test();
+        conn.execute(
+            "UPDATE core_address_pool SET used = 1, reserved_at = NULL \
+             WHERE wallet_id = ?1 AND account_type = 'identity_registration' \
+               AND address_index BETWEEN 1 AND 4",
+            params![wallet_id.as_slice()],
+        )
+        .unwrap();
+    }
+    drop(restarted);
+    drop(reopened);
+
+    let reopened2 = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    let restarted2 = hydrated_manager(Arc::clone(&reopened2)).await;
+    assert!(!reopened2.last_load_degradation().degraded);
+    let pw2 = restarted2.get_wallet(&wallet_id).await.unwrap();
+
+    // AssetLockAddressTopUp frontier reached 6, with index 5 protected as Used -> selects index 6.
+    let (_topup_tx6, topup_path6) = pw2
+        .asset_locks()
+        .build_asset_lock_transaction(
+            60_000,
+            0,
+            AssetLockFundingType::AssetLockAddressTopUp,
+            0,
+            &signer,
+        )
+        .await
+        .expect("frontier 6 with protected index 5 must select index 6");
+    assert_eq!(credit_path_index(&topup_path6), 6);
+
+    // IdentityRegistration chained pos 0 (index 0) -> pos 1 (index 5) -> frontier 10 -> selects index 6.
+    let (_reg_tx6, reg_path6) = pw2
+        .asset_locks()
+        .build_asset_lock_transaction(
+            60_000,
+            0,
+            AssetLockFundingType::IdentityRegistration,
+            0,
+            &signer,
+        )
+        .await
+        .expect("true persisted forward block positions must chain 0 -> 5 -> 10 across restart");
+    assert_eq!(credit_path_index(&reg_path6), 6);
+}
