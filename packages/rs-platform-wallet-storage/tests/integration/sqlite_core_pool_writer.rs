@@ -2433,77 +2433,93 @@ fn should_not_skip_unreadable_platform_node_script_when_used_is_two() {
     let healthy = typed_platform_node_info(0xEC, 0, 0x95);
     let damaged = typed_platform_node_info(0xEC, 1, 0x96);
 
-    for policy in [LoadPolicy::Strict, LoadPolicy::Recovery] {
-        let (_tmp, path) = {
-            let (persister, tmp, path) = fresh_persister();
-            persister
-                .store(
-                    w,
-                    PlatformWalletChangeSet {
-                        wallet_metadata: Some(WalletMetadataEntry {
-                            network: Network::Testnet,
-                            wallet_group_id: [0; 32],
-                            birth_height: 1,
-                        }),
-                        provider_key_account_registrations: vec![provider_platform_registration(
-                            &wallet,
-                        )],
-                        account_address_pools: vec![provider_platform_pool_entry(vec![
-                            healthy.clone(),
-                            damaged.clone(),
-                        ])],
-                        ..Default::default()
-                    },
-                )
-                .expect("store platform-node rows");
-            (tmp, path)
-        };
+    for (case, update_sql) in [
+        (
+            "typed used=2",
+            "UPDATE core_address_pool SET used = 2, script = X'6A' \
+             WHERE wallet_id = ?1 AND address_index = 1",
+        ),
+        (
+            "keyless used=2",
+            "UPDATE core_address_pool \
+             SET used = 2, script = X'6A', public_key = NULL, key_type = NULL \
+             WHERE wallet_id = ?1 AND address_index = 1",
+        ),
+        (
+            "keyless used=1",
+            "UPDATE core_address_pool \
+             SET used = 1, script = X'6A', public_key = NULL, key_type = NULL \
+             WHERE wallet_id = ?1 AND address_index = 1",
+        ),
+    ] {
+        for policy in [LoadPolicy::Strict, LoadPolicy::Recovery] {
+            let (_tmp, path) = {
+                let (persister, tmp, path) = fresh_persister();
+                persister
+                    .store(
+                        w,
+                        PlatformWalletChangeSet {
+                            wallet_metadata: Some(WalletMetadataEntry {
+                                network: Network::Testnet,
+                                wallet_group_id: [0; 32],
+                                birth_height: 1,
+                            }),
+                            provider_key_account_registrations: vec![
+                                provider_platform_registration(&wallet),
+                            ],
+                            account_address_pools: vec![provider_platform_pool_entry(vec![
+                                healthy.clone(),
+                                damaged.clone(),
+                            ])],
+                            ..Default::default()
+                        },
+                    )
+                    .expect("store platform-node rows");
+                (tmp, path)
+            };
 
-        let persister =
-            SqlitePersister::open(SqlitePersisterConfig::new(&path).with_load_policy(policy))
-                .expect("open persister");
-        {
-            let conn = persister.lock_conn_for_test();
-            conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
-                .expect("disable check constraints for corruption fixture");
-            let updated = conn
-                .execute(
-                    "UPDATE core_address_pool SET used = 2, script = X'6A' \
-                     WHERE wallet_id = ?1 AND address_index = 1",
-                    rusqlite::params![w.as_slice()],
-                )
-                .expect("corrupt row with used = 2 and unreadable script");
-            assert_eq!(updated, 1);
-            conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
-                .expect("re-enable check constraints");
-        }
-
-        match policy {
-            LoadPolicy::Strict => {
-                let err = wallet_storage_error(
-                    persister
-                        .load()
-                        .expect_err("Strict must reject used=2 unreadable script"),
-                );
-                assert_eq!(err.error_kind_str(), "address_decode");
-                assert!(
-                    matches!(*err, WalletStorageError::AddressDecode { .. }),
-                    "expected AddressDecode, got {err:?}"
-                );
+            let persister =
+                SqlitePersister::open(SqlitePersisterConfig::new(&path).with_load_policy(policy))
+                    .expect("open persister");
+            {
+                let conn = persister.lock_conn_for_test();
+                conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+                    .expect("disable check constraints for corruption fixture");
+                let updated = conn
+                    .execute(update_sql, rusqlite::params![w.as_slice()])
+                    .expect("corrupt row with unreadable script");
+                assert_eq!(updated, 1, "{case}");
+                conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+                    .expect("re-enable check constraints");
             }
-            LoadPolicy::Recovery => {
-                let restored = loaded_provider_platform_infos(&persister, &w);
-                assert_eq!(restored.len(), 1, "healthy row must survive");
-                assert_eq!(restored[0].index, 0);
-                assert_eq!(restored[0].public_key, healthy.public_key);
-                assert_eq!(
-                    persister
-                        .last_load_degradation()
-                        .by_site
-                        .get(&LoadSite::UndecodableAddressScript),
-                    Some(&1),
-                    "Recovery must count the used=2 unreadable script"
-                );
+
+            match policy {
+                LoadPolicy::Strict => {
+                    let err = wallet_storage_error(
+                        persister
+                            .load()
+                            .expect_err("Strict must reject unreadable platform-node script"),
+                    );
+                    assert_eq!(err.error_kind_str(), "address_decode", "{case}");
+                    assert!(
+                        matches!(*err, WalletStorageError::AddressDecode { .. }),
+                        "{case}: expected AddressDecode, got {err:?}"
+                    );
+                }
+                LoadPolicy::Recovery => {
+                    let restored = loaded_provider_platform_infos(&persister, &w);
+                    assert_eq!(restored.len(), 1, "{case}: healthy row must survive");
+                    assert_eq!(restored[0].index, 0, "{case}");
+                    assert_eq!(restored[0].public_key, healthy.public_key, "{case}");
+                    assert_eq!(
+                        persister
+                            .last_load_degradation()
+                            .by_site
+                            .get(&LoadSite::UndecodableAddressScript),
+                        Some(&1),
+                        "{case}: Recovery must count the unreadable script exactly once"
+                    );
+                }
             }
         }
     }
@@ -2928,6 +2944,228 @@ fn should_preserve_platform_node_validation_priority_across_rows() {
                 }
             ),
             "wrong-curve error at index 1 must beat earlier keyless unreadable script, got {err:?}"
+        );
+        drop(strict);
+
+        let recovery = SqlitePersister::open(
+            SqlitePersisterConfig::new(&path).with_load_policy(LoadPolicy::Recovery),
+        )
+        .expect("open recovery");
+        let state = recovery.load().expect("Recovery isolates sick wallet");
+        assert!(!state.wallets.contains_key(&sick_id));
+        assert!(state.wallets.contains_key(&healthy_id));
+        assert_eq!(
+            recovery
+                .last_load_degradation()
+                .wallets_degraded
+                .get(&sick_id)
+                .copied(),
+            Some("blob_decode")
+        );
+    }
+
+    // 3. Index 0 has an oversized typed key and another row has an out-of-range
+    //    `address_index > u32::MAX`: routing hardened platform-node pools before
+    //    the ordinary max-index `u32` cast keeps Phase 1a `BlobTooLarge` ahead
+    //    of `IntegerRange`.
+    {
+        let sick_wallet = Wallet::from_seed_bytes(
+            [0xFA; 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("sick wallet");
+        let healthy_wallet = Wallet::from_seed_bytes(
+            [0xFB; 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("healthy wallet");
+        let sick_id = sick_wallet.wallet_id;
+        let healthy_id = healthy_wallet.wallet_id;
+        let row0 = typed_platform_node_info(0xFA, 0, 0xA5);
+        let row1 = typed_platform_node_info(0xFA, 1, 0xA6);
+        let oversized_len = SIZE_LIMIT_BYTES + 1;
+        let out_of_range_index = i64::from(u32::MAX) + 1;
+        let (persister, _tmp, path) = fresh_persister();
+        persister
+            .store(
+                sick_id,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 1,
+                    }),
+                    provider_key_account_registrations: vec![provider_platform_registration(
+                        &sick_wallet,
+                    )],
+                    account_address_pools: vec![provider_platform_pool_entry(vec![row0, row1])],
+                    ..Default::default()
+                },
+            )
+            .expect("store sick wallet");
+        persister
+            .store(
+                healthy_id,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 1,
+                    }),
+                    provider_key_account_registrations: vec![provider_platform_registration(
+                        &healthy_wallet,
+                    )],
+                    ..Default::default()
+                },
+            )
+            .expect("store healthy sibling");
+        {
+            let conn = persister.lock_conn_for_test();
+            assert_eq!(
+                conn.execute(
+                    "UPDATE core_address_pool SET public_key = zeroblob(?1) \
+                     WHERE wallet_id = ?2 AND address_index = 0",
+                    rusqlite::params![oversized_len as i64, sick_id.as_slice()],
+                )
+                .expect("corrupt row 0 with oversized public_key"),
+                1
+            );
+            assert_eq!(
+                conn.execute(
+                    "UPDATE core_address_pool SET address_index = ?1 \
+                     WHERE wallet_id = ?2 AND address_index = 1",
+                    rusqlite::params![out_of_range_index, sick_id.as_slice()],
+                )
+                .expect("corrupt row 1 with out-of-range address_index"),
+                1
+            );
+        }
+        drop(persister);
+
+        let strict = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("open strict");
+        let err = wallet_storage_error(strict.load().expect_err("Strict must reject"));
+        assert_eq!(err.error_kind_str(), "blob_too_large");
+        assert!(
+            matches!(
+                *err,
+                WalletStorageError::BlobTooLarge {
+                    len_bytes,
+                    limit_bytes,
+                } if len_bytes == oversized_len && limit_bytes == SIZE_LIMIT_BYTES
+            ),
+            "typed oversized key at index 0 must beat out-of-range address_index, got {err:?}"
+        );
+        drop(strict);
+
+        let recovery = SqlitePersister::open(
+            SqlitePersisterConfig::new(&path).with_load_policy(LoadPolicy::Recovery),
+        )
+        .expect("open recovery");
+        let state = recovery.load().expect("Recovery isolates sick wallet");
+        assert!(!state.wallets.contains_key(&sick_id));
+        assert!(state.wallets.contains_key(&healthy_id));
+        assert_eq!(
+            recovery
+                .last_load_degradation()
+                .wallets_degraded
+                .get(&sick_id)
+                .copied(),
+            Some("blob_too_large")
+        );
+    }
+
+    // 4. Index 0 has a wrong-curve typed key and a keyless row sits above
+    //    `u32::MAX`: typed validation must still run before the keyless row's
+    //    index cast, so the wrong-curve error beats `IntegerRange`.
+    {
+        let sick_wallet = Wallet::from_seed_bytes(
+            [0xFC; 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("sick wallet");
+        let healthy_wallet = Wallet::from_seed_bytes(
+            [0xFD; 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("healthy wallet");
+        let sick_id = sick_wallet.wallet_id;
+        let healthy_id = healthy_wallet.wallet_id;
+        let row0 = typed_platform_node_info(0xFC, 0, 0xA7);
+        let row1 = typed_platform_node_info(0xFC, 1, 0xA8);
+        let out_of_range_index = i64::from(u32::MAX) + 1;
+        let (persister, _tmp, path) = fresh_persister();
+        persister
+            .store(
+                sick_id,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 1,
+                    }),
+                    provider_key_account_registrations: vec![provider_platform_registration(
+                        &sick_wallet,
+                    )],
+                    account_address_pools: vec![provider_platform_pool_entry(vec![row0, row1])],
+                    ..Default::default()
+                },
+            )
+            .expect("store sick wallet");
+        persister
+            .store(
+                healthy_id,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 1,
+                    }),
+                    provider_key_account_registrations: vec![provider_platform_registration(
+                        &healthy_wallet,
+                    )],
+                    ..Default::default()
+                },
+            )
+            .expect("store healthy sibling");
+        {
+            let conn = persister.lock_conn_for_test();
+            assert_eq!(
+                conn.execute(
+                    "UPDATE core_address_pool SET key_type = 0, public_key = zeroblob(33) \
+                     WHERE wallet_id = ?1 AND address_index = 0",
+                    rusqlite::params![sick_id.as_slice()],
+                )
+                .expect("corrupt row 0 to correctly sized ECDSA"),
+                1
+            );
+            assert_eq!(
+                conn.execute(
+                    "UPDATE core_address_pool \
+                     SET address_index = ?1, public_key = NULL, key_type = NULL \
+                     WHERE wallet_id = ?2 AND address_index = 1",
+                    rusqlite::params![out_of_range_index, sick_id.as_slice()],
+                )
+                .expect("corrupt row 1 to keyless row above u32::MAX"),
+                1
+            );
+        }
+        drop(persister);
+
+        let strict = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("open strict");
+        let err = wallet_storage_error(strict.load().expect_err("Strict must reject"));
+        assert_eq!(err.error_kind_str(), "blob_decode");
+        assert!(
+            matches!(
+                *err,
+                WalletStorageError::BlobDecode {
+                    reason: "provider platform pool row does not carry an EdDSA public key"
+                }
+            ),
+            "typed wrong-curve error at index 0 must beat keyless out-of-range index, got {err:?}"
         );
         drop(strict);
 

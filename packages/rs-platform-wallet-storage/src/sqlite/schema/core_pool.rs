@@ -1076,7 +1076,9 @@ fn restore_platform_node_pool(
                 let address = match row.script.into_decoded()? {
                     Ok(address) => address,
                     Err(source) => {
-                        if row.used_raw? != 0 {
+                        // Match `load_used_addresses_with_ctx`'s `used = 1` filter so
+                        // `used = 1` is not double-counted while other nonzero values still report.
+                        if row.used_raw? == 1 {
                             continue;
                         }
                         ctx.tolerate_at(
@@ -1255,15 +1257,6 @@ pub(crate) fn restore_pools(
         }
         for pool in account.managed_account_type_mut().address_pools_mut() {
             let pool_type = pool.pool_type();
-            let pool_rows = params![
-                wallet_id.as_slice(),
-                label,
-                account_index,
-                key_class,
-                user.as_slice(),
-                friend.as_slice(),
-                pool_type_to_i64(pool_type)
-            ];
             if one_time {
                 one_time_pools.insert((
                     label.to_string(),
@@ -1274,23 +1267,15 @@ pub(crate) fn restore_pools(
                     pool_type_to_i64(pool_type),
                 ));
             }
-            let (highest_stored, stored): (Option<i64>, i64) =
-                highest_stored_index.query_row(pool_rows, |row| Ok((row.get(0)?, row.get(1)?)))?;
-            if let Some(highest_stored) = highest_stored {
-                derive_towards(
-                    pool,
-                    key_source,
-                    i64_to_u32("core_address_pool.address_index", highest_stored)?,
-                    // Saturating: a larger count only widens the budget.
-                    u32::try_from(stored).unwrap_or(u32::MAX),
-                )?;
-            }
             let log = PoolLogContext {
                 wallet_id,
                 account_type: &account_type,
                 contact: contact.as_deref(),
                 pool_type,
             };
+            // Route hardened platform-node pools before the ordinary max-index
+            // `u32` cast and derivation so the bounded typed decoder retains
+            // validation priority over out-of-range indices.
             if account_type == AccountType::ProviderPlatformKeys
                 && pool_type == AddressPoolType::AbsentHardened
             {
@@ -1306,6 +1291,26 @@ pub(crate) fn restore_pools(
                 ])?;
                 restored_reservations += restore_platform_node_pool(&mut rows, &log, pool, ctx)?;
                 continue;
+            }
+            let pool_rows = params![
+                wallet_id.as_slice(),
+                label,
+                account_index,
+                key_class,
+                user.as_slice(),
+                friend.as_slice(),
+                pool_type_to_i64(pool_type)
+            ];
+            let (highest_stored, stored): (Option<i64>, i64) =
+                highest_stored_index.query_row(pool_rows, |row| Ok((row.get(0)?, row.get(1)?)))?;
+            if let Some(highest_stored) = highest_stored {
+                derive_towards(
+                    pool,
+                    key_source,
+                    i64_to_u32("core_address_pool.address_index", highest_stored)?,
+                    // Saturating: a larger count only widens the budget.
+                    u32::try_from(stored).unwrap_or(u32::MAX),
+                )?;
             }
             let mut stale_rows = 0;
             let mut beyond_budget = 0usize;
@@ -2374,7 +2379,7 @@ mod tests {
             Some(key0),
             AddressState::Available,
         )
-        .expect("seed typed slot 0");
+        .expect("pre-populate typed slot 0");
 
         let label = accounts::account_type_db_label(&AccountType::ProviderPlatformKeys);
         for (index, address, reserved_at) in [(0i64, &addr0, 777i64), (1i64, &addr1, 888i64)] {
