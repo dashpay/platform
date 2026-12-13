@@ -971,7 +971,7 @@ struct ScannedTypedRow {
 
 enum ScannedPlatformNodeRow {
     Typed(ScannedTypedRow),
-    Keyless(Box<ScannedKeylessRow>),
+    Keyless(ScannedKeylessRow),
 }
 
 enum StagedPlatformNodeRow {
@@ -1067,12 +1067,12 @@ fn scan_platform_node_row(row: &Row<'_>, network: Network) -> ScannedPlatformNod
             used_raw,
             reserved_at,
         }),
-        None => ScannedPlatformNodeRow::Keyless(Box::new(ScannedKeylessRow {
+        None => ScannedPlatformNodeRow::Keyless(ScannedKeylessRow {
             index_raw,
             script,
             used_raw,
             reserved_at,
-        })),
+        }),
     }
 }
 
@@ -1128,7 +1128,7 @@ fn restore_platform_node_pool(
     for row in scanned {
         let row = match row {
             ScannedPlatformNodeRow::Keyless(keyless) => {
-                staged.push(StagedPlatformNodeRow::Keyless(keyless));
+                staged.push(StagedPlatformNodeRow::Keyless(Box::new(keyless)));
                 continue;
             }
             ScannedPlatformNodeRow::Typed(typed) => typed,
