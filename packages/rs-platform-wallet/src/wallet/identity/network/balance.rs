@@ -16,6 +16,7 @@ use tokio::time::{sleep, timeout};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::state::managed_identity::ManagedIdentity;
+use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::BlockTime;
 
 use super::IdentityWallet;
@@ -216,12 +217,44 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let mut info = self.core.ledger().write().await.map_err(|_| {
             PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
         })?;
+        self.save_owed_identity_records_in(&mut info);
         let managed = info
             .identity_manager
             .wallet_identity_mut(&self.core.wallet_id, identity_id)
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
         self.persist_refreshed_balance(managed, balance, BlockTime::from(metadata))?;
         Ok(managed.identity.balance())
+    }
+
+    /// Store the identity records and removals an earlier save was refused
+    /// ([`IdentityManager::save_owed`](crate::wallet::identity::IdentityManager)). The wallet's
+    /// periodic passes and each balance refresh call it, so a store that refused a change is
+    /// handed it again without waiting for the identity to change once more.
+    pub(crate) async fn save_owed_identity_records(&self) {
+        let owes = self
+            .core
+            .ledger()
+            .read()
+            .await
+            .is_ok_and(|info| info.identity_manager.owes_the_store());
+        if !owes {
+            return;
+        }
+        if let Ok(mut info) = self.core.ledger().write().await {
+            self.save_owed_identity_records_in(&mut info);
+        }
+    }
+
+    fn save_owed_identity_records_in(&self, info: &mut PlatformWalletInfo) {
+        let still_owed = info.identity_manager.save_owed(&self.persister);
+        if still_owed > 0 {
+            tracing::warn!(
+                wallet_id = %hex::encode(self.core.wallet_id),
+                still_owed,
+                "identity records the store refused are still not stored; they are stored \
+                 again with the next pass"
+            );
+        }
     }
 
     fn persist_refreshed_balance(

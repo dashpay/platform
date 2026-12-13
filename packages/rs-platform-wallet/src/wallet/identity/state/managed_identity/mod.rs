@@ -6,6 +6,7 @@ mod dashpay;
 mod identity_ops;
 mod key_exchanges;
 mod sync;
+mod unsaved;
 
 pub(crate) use contact_requests::{freshness, predates, SentContactRequestOutcome};
 pub use dashpay::{DashPayState, PrivateContact};
@@ -80,6 +81,8 @@ pub struct ManagedIdentity {
     /// buckets and the exchanges it opened. Module-private like `dashpay`: reads go through
     /// [`Self::key_exchanges`].
     key_exchanges: KeyExchangeBook,
+
+    unsaved: unsaved::Unsaved,
 }
 
 impl ManagedIdentity {

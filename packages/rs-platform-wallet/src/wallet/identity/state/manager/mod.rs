@@ -52,6 +52,10 @@ pub struct IdentityManager {
     identity_scan_states: BTreeMap<WalletId, IdentityScanStateEntry>,
 
     retained_private_payment_markers: BTreeSet<Identifier>,
+
+    /// Identities removed from the wallet whose removal the store has not taken. Stored again
+    /// with the next removal and by [`Self::save_owed`]; dropped when the identity is added back.
+    unsaved_removals: BTreeSet<Identifier>,
 }
 
 impl From<IdentityManagerStartState> for IdentityManager {
@@ -84,6 +88,7 @@ impl From<IdentityManagerStartState> for IdentityManager {
             location_index,
             identity_scan_states: scan_states,
             retained_private_payment_markers: BTreeSet::new(),
+            unsaved_removals: BTreeSet::new(),
         }
     }
 }
