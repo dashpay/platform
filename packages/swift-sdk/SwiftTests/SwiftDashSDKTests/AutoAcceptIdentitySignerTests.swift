@@ -31,11 +31,19 @@ final class AutoAcceptIdentitySignerTests: XCTestCase {
     }
 
     func testADrainedWalletGetsItsOwnNetworkOverTheConfiguredOne() async throws {
+        // Every network the Swift side holds from configure is mainnet; only
+        // the Rust wallet, built on the regtest SDK, knows regtest.
         let sdk = try SDK(network: .regtest, contextProvider: .spv)
-        let manager = try PlatformWalletManager(sdk: sdk, modelContainer: DashModelContainer.createInMemory())
+        let innerSdk = try XCTUnwrap(dash_sdk_get_inner_sdk_ptr(try XCTUnwrap(sdk.handle)))
+        let manager = PlatformWalletManager()
+        try manager.configure(
+            sdkPointer: UnsafeRawPointer(innerSdk),
+            modelContainer: DashModelContainer.createInMemory(),
+            network: .mainnet
+        )
         let wallet = try await manager.createWallet(
             mnemonic: try Mnemonic.generate(wordCount: 12), network: .regtest, name: nil, createDefaultAccounts: false)
-        manager.signerNetwork = .mainnet
+        XCTAssertEqual(manager.signerNetwork, .mainnet)
         XCTAssertEqual(manager.autoAcceptIdentitySigner(for: wallet)?.network, .regtest)
         _ = await manager.shutdown()
     }
