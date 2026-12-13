@@ -1089,8 +1089,8 @@ fn should_match_a_u16_array_against_a_list_given_as_bytes_after_the_wire() {
 }
 
 /// A committed transition decodes as its block's protocol version decoded it: bytes left over
-/// after it are ignored by the first generation of the raw transition decoder and refused by
-/// the second. A generation this build does not know has rules it does not know either, so it
+/// after it are ignored by generation 0 of the raw transition decoder and refused by
+/// generations 1 and 2. A generation this build does not know has rules it does not know either, so it
 /// is refused, as execution refuses it, and not read with today's.
 #[test]
 fn should_decode_a_committed_transition_by_the_generation_its_block_decoded_with() {
@@ -1110,7 +1110,7 @@ fn should_decode_a_committed_transition_by_the_generation_its_block_decoded_with
         version
     };
 
-    for generation in [0, 1] {
+    for generation in [0, 1, 2] {
         let version = with_generation(generation);
         assert!(
             decode_committed_state_transition(&exact, &version).is_ok(),
@@ -1118,11 +1118,13 @@ fn should_decode_a_committed_transition_by_the_generation_its_block_decoded_with
         );
     }
     assert!(decode_committed_state_transition(&padded, &with_generation(0)).is_ok());
-    assert!(decode_committed_state_transition(&padded, &with_generation(1)).is_err());
+    for generation in [1, 2] {
+        assert!(decode_committed_state_transition(&padded, &with_generation(generation)).is_err());
+    }
     for bytes in [&exact, &padded] {
         assert!(matches!(
-            decode_committed_state_transition(bytes, &with_generation(2)),
-            Err(ProtocolError::UnknownVersionMismatch { received: 2, .. })
+            decode_committed_state_transition(bytes, &with_generation(3)),
+            Err(ProtocolError::UnknownVersionMismatch { received: 3, .. })
         ));
     }
 }

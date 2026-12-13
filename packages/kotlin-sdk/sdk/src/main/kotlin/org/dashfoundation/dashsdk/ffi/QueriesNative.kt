@@ -79,13 +79,15 @@ internal object QueriesNative {
     /**
      * The `propertyConstraints` rules (protocol version 14) of [documentType]
      * as a JSON array in name order, each
-     * `{"name", "rule", "reads": [{"path", "kind"}], "readsOwner", "readsSystem", "readsStored", "readsTotals", "readsReferenced"}`:
+     * `{"name", "rule", "reads": [{"path", "kind"}], "readsOwner", "readsActor", "readsSystem", "readsStored", "readsTotals", "readsReferenced"}`:
      * `kind` is `value`, `presence`, `text`, `identifier`, `length`, `count`,
      * `elements` or `bytes`, a property of the stored version listed under
      * its `$old.` path, `readsSystem` names the system values the rule reads
      * (`$createdAt`, `$updatedAtBlockHeight`, `$revision`, `$old.$updatedAt`,
      * ...), `readsStored` says whether it reads the stored version through
-     * `$old.` (missing from a library built before it),
+     * `$old.` (missing from a library built before it), `readsActor`
+     * whether it reads `$actorId`, the identity signing the write, which
+     * `reads` leaves out (missing from a library built before it),
      * `readsTotals` lists its `countOf` and `sumOf` totals as
      * `{"kind", "documentType", "property" (a sumOf only), "filter"}`, and
      * `readsReferenced` the values it reads of the documents the type's

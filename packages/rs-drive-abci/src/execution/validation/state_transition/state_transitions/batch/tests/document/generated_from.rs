@@ -903,6 +903,7 @@ mod generated_from_tests {
                 creator_id: None,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
                 property_constraint_reads: Default::default(),
                 stored_owner_id: None,
                 storage_holder_id: None,

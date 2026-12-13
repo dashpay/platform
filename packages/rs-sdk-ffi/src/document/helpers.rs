@@ -131,7 +131,8 @@ pub unsafe fn convert_token_payment_info(
 ///
 /// # Safety
 /// - `ffi_options` may be null; when non-null it must be a valid pointer to a `DashSDKStateTransitionCreationOptions`
-///   that remains valid for the duration of the call.
+///   that remains valid for the duration of the call, whose `signer_identity_id`, when non-null, points to 32
+///   readable bytes.
 pub unsafe fn convert_state_transition_creation_options(
     ffi_options: *const DashSDKStateTransitionCreationOptions,
 ) -> Option<StateTransitionCreationOptions> {
@@ -170,8 +171,13 @@ pub unsafe fn convert_state_transition_creation_options(
         } else {
             Some(options.contest_fund)
         },
-        // Signs as the document's owner: these options do not name another signer
-        signer_identity_id: None,
+        signer_identity_id: if options.signer_identity_id.is_null() {
+            None
+        } else {
+            Some(Identifier::new(
+                *(options.signer_identity_id as *const [u8; 32]),
+            ))
+        },
     })
 }
 
@@ -187,7 +193,27 @@ mod tests {
             method_feature_version: 0,
             base_feature_version: 0,
             contest_fund,
+            signer_identity_id: std::ptr::null(),
         }
+    }
+
+    /// A grantee signs as itself, so the options must carry its id to the builders, which
+    /// reserve its identity contract nonce; null leaves the document's owner signing.
+    #[test]
+    fn should_carry_the_signer_identity_only_when_it_is_given() {
+        let unset = unsafe { convert_state_transition_creation_options(&creation_options(0)) };
+        assert_eq!(unset.and_then(|options| options.signer_identity_id), None);
+
+        let signer = [7u8; 32];
+        let given = DashSDKStateTransitionCreationOptions {
+            signer_identity_id: signer.as_ptr(),
+            ..creation_options(0)
+        };
+        let given = unsafe { convert_state_transition_creation_options(&given) };
+        assert_eq!(
+            given.and_then(|options| options.signer_identity_id),
+            Some(Identifier::new(signer))
+        );
     }
 
     #[test]
