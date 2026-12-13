@@ -201,7 +201,8 @@
     "dash_sdk_address_fetch_info": "packages/rs-sdk-ffi/src/address/queries/info.rs",
     "dash_sdk_addresses_fetch_infos": "packages/rs-sdk-ffi/src/address/queries/infos.rs",
     "dash_sdk_decode_platform_address": "packages/rs-sdk-ffi/src/address/mod.rs",
-    "dash_sdk_contract_group_get_info": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs"
+    "dash_sdk_contract_group_get_info": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
+    "platform_wallet_fetch_identity_public_keys": "packages/rs-platform-wallet-ffi/src/managed_identity.rs"
   },
   "capabilities": [
     {
@@ -4130,6 +4131,95 @@
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractGroupInfoFfiTest.kt",
           "id": "shouldRefuseAMalformedContractGroupIdBeforeTheNetwork",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.ContractGroupInfoFfiTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "identities.public_keys_with_block_time_read",
+      "title": "Read an identity's public keys with the block time of their proof and each key's expiry at it",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_fetch_identity_public_keys"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/identity_public_keys.rs",
+          "id": "should_encode_a_found_identity_as_the_golden_blob",
+          "command": "cargo test -p rs-unified-sdk-jni --lib identity_public_keys",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/identity_public_keys.rs",
+          "id": "should_encode_an_absent_identity_with_its_block_time_and_no_keys",
+          "command": "cargo test -p rs-unified-sdk-jni --lib identity_public_keys",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/FetchIdentityPublicKeysTests.swift",
+          "id": "testShouldReturnTheRecordedKeysWithTheProofBlockTime",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/FetchIdentityPublicKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/FetchIdentityPublicKeysTests.swift",
+          "id": "testShouldRefuseAnIdThatIsNot32Bytes",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/FetchIdentityPublicKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/FetchedIdentityPublicKeysDecodingTest.kt",
+          "id": "shouldDecodeAFoundIdentityWithItsKeysAndBlockTime",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*FetchedIdentityPublicKeysDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/FetchedIdentityPublicKeysDecodingTest.kt",
+          "id": "shouldDecodeAnAbsentIdentityAsNullKeysWithItsBlockTime",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*FetchedIdentityPublicKeysDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/FetchedIdentityPublicKeysDecodingTest.kt",
+          "id": "shouldRefuseAKeyWithAnUnknownPurposeLevelOrTypeNamingItsIndex",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*FetchedIdentityPublicKeysDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FetchedIdentityPublicKeysFfiTest.kt",
+          "id": "shouldRefuseAnIdentityIdThatIsNot32BytesBeforeTheNetwork",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.FetchedIdentityPublicKeysFfiTest",
           "covers_restart": false
         }
       ]
