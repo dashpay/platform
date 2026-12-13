@@ -858,7 +858,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       the writer, and shared roles name the actor so. Document reference validation 2
 ///       (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) is handed the actor beside the owner a lookup
 ///       reads, and checks a document write against such a reference with the identity
-///       signing it; every place naming `$ownerId` reads the owner as before.
+///       signing it; every place naming `$ownerId` reads the owner as before. It bills each
+///       element of a list an `inList` reference or role leaf collects
+///       (`where_list_credits_per_element`), once per list for a write's references and once
+///       for a permission decision's role leaves, before the check.
 ///     - `parse_property_constraints` 2 reads `$actorId` in a `propertyConstraints` or
 ///       `deleteConstraints` rule and in the `when` of an `immutable` entry, as an identifier
 ///       compared by `equal`, `notEqual`, `in`, `notIn` and `contains` (the needle of an

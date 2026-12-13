@@ -30,9 +30,13 @@ mod document_permissions_tests {
         StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
     };
     use crate::execution::validation::state_transition::batch::action_validation::document::document_permissions::judge_asset_action;
+    use crate::execution::types::execution_operation::ValidationOperation;
+    use crate::execution::validation::state_transition::batch::action_validation::document::document_reference_validation::{
+        role_leaf_holds, RoleLeafReads,
+    };
     use crate::platform_types::platform::{PlatformRef, PlatformStateRef};
     use dpp::data_contract::document_type::permissions::{
-        DocumentAction, DocumentTypePermissionsGetters,
+        DocumentAction, DocumentTypePermissionsGetters, RoleTarget,
     };
     use drive::query::document_history_drive_query::{
         DocumentHistoryDriveQuery, DocumentHistoryFilter,
@@ -46,7 +50,9 @@ mod document_permissions_tests {
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
     use dpp::data_contract::config::moderation::ContractModerationReason;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::data_contract::document_type::property_constraints::DocumentSystemValues;
     use dpp::document::{Document, DocumentV0Setters};
+    use dpp::fee::fee_result::FeeResult;
     use dpp::identifier::Identifier;
     use dpp::identity::signer::Signer;
     use dpp::identity::IdentityPublicKey;
@@ -64,6 +70,7 @@ mod document_permissions_tests {
     };
     use serde_json::json;
     use simple_signer::signer::SimpleSigner;
+    use std::collections::BTreeMap;
     use std::sync::Arc;
 
     /// One identity, its key and signer, and the identity contract nonce it last used.
@@ -2402,5 +2409,198 @@ mod document_permissions_tests {
         let bought = setup.stored("badge", id).expect("the badge");
         assert_eq!(bought.owner_id(), setup.editor.id);
         assert_eq!(bought.editor_id(), None, "a purchase names no editor");
+    }
+
+    /// A role leaf checking the actor against a list (`inList`) bills the list's collection as a
+    /// `listElement` reference does: `where_list_credits_per_element` for each element, before
+    /// the actor is looked up, whether it is listed or not, and once for a decision's reads
+    /// however many times its leaves check against the list.
+    #[tokio::test]
+    async fn should_bill_the_collection_of_the_list_a_role_leaf_reads_once() {
+        let platform_version = PlatformVersion::latest();
+        let mut platform = TestPlatformBuilder::new()
+            .build_with_mock_rpc()
+            .set_genesis_state();
+        let platform_state = platform.state.load_full();
+        let (keeper, keeper_signer, keeper_key) =
+            setup_identity(&mut platform, 9801, dash_to_credits!(1.0));
+        let (member, _, _) = setup_identity(&mut platform, 9802, dash_to_credits!(1.0));
+        let (stranger, _, _) = setup_identity(&mut platform, 9803, dash_to_credits!(1.0));
+        let mut rng = StdRng::seed_from_u64(9800);
+
+        let club = contract_json(
+            json!({ "rosterMember": versioned_role(json!({
+                "documentType": "roster",
+                "findBy": { "$id": "rosterId" },
+                "inList": "members"
+            })) }),
+            serde_json::Value::Null,
+            json!({
+                "roster": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "properties": {
+                        "members": { "type": "array", "maxItems": 4, "items": {
+                            "type": "array",
+                            "byteArray": true,
+                            "minItems": 32,
+                            "maxItems": 32,
+                            "contentMediaType": "application/x.dash.dpp.identifier"
+                        }, "position": 0 }
+                    },
+                    "required": ["members"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "keeperLists": { "roles": "$contractOwner", "actions": ["create"], "fields": ["*"] }
+                    }
+                },
+                "pin": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "immutable": ["rosterId"],
+                    "properties": {
+                        "rosterId": { "type": "identifier", "position": 0 },
+                        "label": { "type": "string", "maxLength": 63, "position": 1 }
+                    },
+                    "required": ["rosterId", "label"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "rosterMembersRelabel": { "roles": "@rosterMember", "actions": ["replace"], "fields": ["label"] }
+                    }
+                }
+            }),
+        );
+        let mut club = DataContract::from_value(
+            to_value(club).expect("the club converts"),
+            true,
+            platform_version,
+        )
+        .expect("expected the club to register");
+        club.set_owner_id(keeper.id());
+        platform
+            .drive
+            .apply_contract(
+                &club,
+                BlockInfo::default(),
+                true,
+                StorageFlags::optional_default_as_cow(),
+                None,
+                platform_version,
+            )
+            .expect("expected to apply the club");
+        // Three elements, one repeated: the collection reads all three
+        let listed = [keeper.id(), member.id(), member.id()];
+        let (roster, result) = create_document(
+            &platform,
+            &platform_state,
+            &club,
+            "roster",
+            &[(
+                "members",
+                Value::Array(
+                    listed
+                        .iter()
+                        .map(|id| Value::Identifier(id.to_buffer()))
+                        .collect(),
+                ),
+            )],
+            keeper.id(),
+            &keeper_key,
+            2,
+            &keeper_signer,
+            &mut rng,
+            platform_version,
+        )
+        .await;
+        assert_successful(&result, "the keeper lists three members");
+
+        let pin = club.document_type_for_name("pin").expect("the pin type");
+        let Some(RoleTarget::Lookup(leaf)) = pin
+            .permissions()
+            .and_then(|permissions| permissions.roles.get("rosterMember"))
+        else {
+            panic!("expected the rosterMember leaf");
+        };
+        let acted_on = BTreeMap::from([
+            (
+                "rosterId".to_string(),
+                Value::Identifier(roster.id().to_buffer()),
+            ),
+            ("label".to_string(), Value::from("hello")),
+        ]);
+        let state = platform.state.load();
+        let platform_ref = PlatformStateRef {
+            drive: &platform.drive,
+            state: &state,
+            config: &platform.config,
+        };
+        let per_element = platform_version
+            .fee_version
+            .document_reference
+            .where_list_credits_per_element;
+        let collection = ValidationOperation::PrecalculatedOperation(
+            FeeResult::new_from_processing_fee(listed.len() as u64 * per_element),
+        );
+        // `checks` actors checked in turn against one decision's reads: whether each holds the
+        // leaf, and the operations billed
+        let decide = |actors: &[Identifier]| {
+            let mut reads = RoleLeafReads::default();
+            let mut execution_context =
+                StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                    .expect("expected an execution context");
+            let held: Vec<bool> = actors
+                .iter()
+                .map(|actor| {
+                    role_leaf_holds(
+                        &club,
+                        pin,
+                        &acted_on,
+                        keeper.id(),
+                        *actor,
+                        &DocumentSystemValues::default(),
+                        leaf,
+                        actor.to_buffer(),
+                        "rosterMember",
+                        &mut reads,
+                        &platform_ref,
+                        &BlockInfo::default(),
+                        None,
+                        &mut execution_context,
+                        platform_version,
+                    )
+                    .expect("expected the leaf to resolve")
+                })
+                .collect();
+            (held, execution_context.operations_slice().to_vec())
+        };
+
+        let (held, billed) = decide(&[member.id()]);
+        assert_eq!(held, vec![true]);
+        let collections = |billed: &[ValidationOperation]| {
+            billed
+                .iter()
+                .filter(|operation| **operation == collection)
+                .count()
+        };
+        assert_eq!(
+            collections(&billed),
+            1,
+            "the member's check collects the list"
+        );
+
+        let (held, refused) = decide(&[stranger.id()]);
+        assert_eq!(held, vec![false]);
+        assert_eq!(refused, billed, "an actor not listed pays the same");
+
+        let (held, twice) = decide(&[member.id(), stranger.id()]);
+        assert_eq!(held, vec![true, false]);
+        assert_eq!(
+            collections(&twice),
+            1,
+            "a second check against the same list is a set lookup"
+        );
     }
 }
