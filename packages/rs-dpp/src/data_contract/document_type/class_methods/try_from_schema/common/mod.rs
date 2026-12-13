@@ -23,12 +23,17 @@ use crate::data_contract::config::v0::DataContractConfigGettersV0;
 use crate::data_contract::config::v2::DataContractConfigGettersV2;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_value_error;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
+use crate::data_contract::document_type::class_methods::shared_validation::TypedBuild;
 use crate::data_contract::document_type::definition::v0::abilities as definition_abilities;
 use crate::data_contract::document_type::definition::v0::index::Index as DefinedIndex;
 use crate::data_contract::document_type::definition::v0::property::Property as DefinedProperty;
 use crate::data_contract::document_type::definition::v0::rule::Rule as DefinedRule;
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
+#[cfg(feature = "validation")]
+use crate::data_contract::document_type::definition::SchemaDefinitions;
 use crate::data_contract::document_type::index::{
     reads_through_reference, Index, IndexGrammarAdmissions, IntegerRangeKeyType,
 };
@@ -604,7 +609,7 @@ pub(super) fn parse_document_type_core(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    typed: Option<TypedSource<'_>>,
+    build: Option<TypedBuild<'_, '_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool, // we don't need to validate if loaded from state
@@ -614,6 +619,7 @@ pub(super) fn parse_document_type_core(
     generation: &ParserGeneration,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentTypeV1, ProtocolError> {
+    let typed = build.as_ref().map(|build| build.source);
     let ctx = CoreParseContext {
         data_contract_id,
         data_contract_system_version,
@@ -658,9 +664,12 @@ pub(super) fn parse_document_type_core(
     #[cfg(feature = "validation")]
     if full_validation {
         match (ctx.definition, &root_schema) {
-            (Some(definition), _) => {
-                validate_document_type_definition(&ctx, definition, validation_operations)?
-            }
+            (Some(definition), _) => validate_document_type_definition(
+                &ctx,
+                definition,
+                build.and_then(|build| build.shared),
+                validation_operations,
+            )?,
             (None, Some(root_schema)) => validate_document_type_schema(
                 &ctx,
                 root_schema,
@@ -800,16 +809,38 @@ fn validate_document_type_schema(
 fn validate_document_type_definition(
     ctx: &CoreParseContext<'_>,
     definition: &DocumentTypeDefinitionV0,
+    mut shared: Option<(&mut SharedValidation<'_>, u64)>,
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
 ) -> Result<(), ProtocolError> {
     validate_document_type_name(ctx.name)?;
 
-    validate_definition_depth_and_account_for_size(
-        Some(definition),
-        ctx.definitions,
-        validation_operations,
-        ctx.platform_version,
-    )?;
+    let mut definitions_to_check = ctx.definitions;
+    let mut accepted_size = None;
+    if let Some((shared, size)) = &mut shared {
+        let SchemaDefinitions::V0(entries) = shared.definitions;
+        if shared
+            .depth
+            .accepts(definition, entries, ctx.platform_version)?
+        {
+            accepted_size = Some(*size);
+        }
+        if shared.grammar_checked {
+            definitions_to_check = None;
+        }
+    }
+    if let Some(size) = accepted_size {
+        // The exact walk would bill this same encoded size through DefinitionSizeBilling.
+        validation_operations.extend(std::iter::once(
+            ProtocolValidationOperation::DocumentTypeSchemaValidationForSize(size),
+        ));
+    } else {
+        validate_definition_depth_and_account_for_size(
+            Some(definition),
+            ctx.definitions,
+            validation_operations,
+            ctx.platform_version,
+        )?;
+    }
 
     // Checked with the rules the native check of the same generation makes of the schema the
     // definition writes back to
@@ -824,13 +855,13 @@ fn validate_document_type_definition(
         0 | 1 => typed_schema_check::check_document_type_definition(
             ctx.name,
             definition,
-            ctx.definitions,
+            definitions_to_check,
             ctx.platform_version,
         ),
         3 => typed_schema_check::check_document_type_definition_admitting_permissions(
             ctx.name,
             definition,
-            ctx.definitions,
+            definitions_to_check,
             ctx.platform_version,
         ),
         version => Err(ProtocolError::UnknownVersionMismatch {
@@ -838,7 +869,11 @@ fn validate_document_type_definition(
             known_versions: vec![0, 1, 3],
             received: version,
         }),
+    }?;
+    if let Some((shared, _)) = shared {
+        shared.grammar_checked = true;
     }
+    Ok(())
 }
 
 /// The error of a parse of a schema without the root schema it builds: one is built for every

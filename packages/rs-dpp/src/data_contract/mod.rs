@@ -435,9 +435,9 @@ fn decode_serialization_format_trusted<C: Config>(
 /// from protocol version 16 it takes up to 65,535 bytes, and registration refuses the longer
 /// contract one carries (`DataContractMaxSerializedSizeExceededError`). The bound is on
 /// what the decoder is given, so a longer contract is refused before its definitions are
-/// decoded or checked for their one form, and it is what bounds the walk of registration that
-/// runs before a document type is built, which visits the contract's definitions once for
-/// each document type. Bytes that follow a contract within that size are left to the caller.
+/// decoded or checked for their one form. Registration reads the shared definitions once
+/// and checks each document type against them. Bytes that follow a contract within that
+/// size are left to the caller.
 fn decode_serialization_format_untrusted<C: Config>(
     data: &[u8],
     config: C,
