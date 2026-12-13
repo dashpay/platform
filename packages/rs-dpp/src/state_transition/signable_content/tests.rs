@@ -2,11 +2,14 @@ use super::{
     decode_state_transition_content_prefix_untrusted_in_version,
     decode_state_transition_content_untrusted_in_version,
 };
+use crate::address_funds::PlatformAddress;
 use crate::consensus::basic::BasicError;
 use crate::consensus::ConsensusError;
 use crate::data_contract::serialized_version::DataContractInSerializationFormat;
+use crate::fee::Credits;
 use crate::identity::contract_bounds::ContractBounds;
 use crate::identity::{KeyType, Purpose, SecurityLevel};
+use crate::prelude::AddressNonce;
 use crate::serialization::{PlatformSerializable, Signable, SignableContent};
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
@@ -22,6 +25,7 @@ use crate::state_transition::data_contract_update_transition::{
     DataContractUpdateTransition, DataContractUpdateTransitionV0,
 };
 use crate::state_transition::identity_create_transition::IdentityCreateTransition;
+use crate::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
 use crate::state_transition::identity_update_transition::IdentityUpdateTransition;
 use crate::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
 use crate::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
@@ -420,6 +424,22 @@ fn should_round_trip_the_signable_bytes_of_every_kind_and_generation() {
     }
     assert_eq!(kinds.len(), 30, "every kind has a fixture: {kinds:?}");
     assert_eq!(transitions.len(), 35);
+    // The content starts with the kind and its generation, so 35 fixtures cover 35 generations
+    // only if each starts with a pair of its own, whatever its label says.
+    let generations: BTreeSet<(u8, u8)> = transitions
+        .iter()
+        .map(|(label, transition)| {
+            let bytes = transition
+                .signable_bytes()
+                .unwrap_or_else(|e| panic!("{label}: signable bytes: {e}"));
+            (bytes[0], bytes[1])
+        })
+        .collect();
+    assert_eq!(
+        generations.len(),
+        35,
+        "every fixture is a generation of its own: {generations:?}"
+    );
 }
 
 /// The batch of generation 1 holding every document and token transition is a fixture of
@@ -485,6 +505,45 @@ fn assert_refused_as_not_canonical(bytes: &[u8]) {
         error.to_string().contains("not the one encoding"),
         "unexpected error: {error}"
     );
+}
+
+/// The content of an identity top up from addresses whose `inputs` map holds `entries`. The
+/// map is the first field of the content, after the kind and the generation.
+fn top_up_from_addresses_content(
+    entries: &[(PlatformAddress, (AddressNonce, Credits))],
+) -> Vec<u8> {
+    let mut transition = identity_topup_from_addresses_transition_fixtures::fixture();
+    let IdentityTopUpFromAddressesTransition::V0(v0) = &mut transition;
+    v0.inputs = entries.iter().cloned().collect();
+    StateTransition::from(transition)
+        .signable_bytes()
+        .expect("signable bytes")
+}
+
+/// A map is encoded with its keys in ascending order, each once. Bytes holding the same
+/// entries in another order, or one entry twice, decode to the same map and are not its one
+/// encoding.
+#[test]
+fn should_refuse_map_entries_out_of_order_or_repeated() {
+    let first = (PlatformAddress::P2pkh([0x44; 20]), (9, 750_000));
+    let second = (PlatformAddress::P2pkh([0x45; 20]), (3, 2_000));
+    let only_first = top_up_from_addresses_content(&[first]);
+    let only_second = top_up_from_addresses_content(&[second]);
+    let both = top_up_from_addresses_content(&[first, second]);
+    decode(&both).expect("the content itself decodes");
+
+    // The map length is the byte after the kind and the generation; each entry's encoding is
+    // what one more entry adds.
+    assert_eq!((only_first[2], only_second[2], both[2]), (1, 1, 2));
+    let first_entry = &only_first[3..3 + both.len() - only_second.len()];
+    let second_entry = &only_second[3..3 + both.len() - only_first.len()];
+    let rest = &only_first[3 + first_entry.len()..];
+    let content =
+        |length: u8, entries: &[&[u8]]| [&both[..2], &[length], &entries.concat(), rest].concat();
+    assert_eq!(content(2, &[first_entry, second_entry]), both);
+
+    assert_refused_as_not_canonical(&content(2, &[second_entry, first_entry]));
+    assert_refused_as_not_canonical(&content(3, &[first_entry, second_entry, second_entry]));
 }
 
 #[test]
