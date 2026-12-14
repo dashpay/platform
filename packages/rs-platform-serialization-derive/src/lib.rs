@@ -468,8 +468,101 @@ fn derive_platform_deserialize(input: TokenStream, trust: DecodeTrust) -> TokenS
 /// and converted into the field's type with `From`; how it is encoded does not change.
 #[proc_macro_derive(PlatformSignable, attributes(platform_error_type, platform_signable))]
 pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(input as DeriveInput);
+    derive_content(parse_macro_input!(input as DeriveInput), false)
+}
+
+/// A second projection that inherits the signable exclusions and conversions.
+/// On fields, `#[platform_split(witness)]` omits a field and
+/// `#[platform_split(into = "Vec<ItemSplitContent>")]` projects each item.
+/// On variants, `#[platform_split]` delegates to another split enum and
+/// `#[platform_split(fields)]` wraps a split struct. An unmarked variant
+/// keeps its signable encoding and decoder.
+#[proc_macro_derive(PlatformSplitContent, attributes(platform_split))]
+pub fn derive_platform_split_content(input: TokenStream) -> TokenStream {
+    let mut input = parse_macro_input!(input as DeriveInput);
+    if let Err(error) = prepare_split_content(&mut input) {
+        return error.to_compile_error().into();
+    }
+    derive_content(input, true)
+}
+
+// Translate only the split derive's own copy of the fields. The legacy derive
+// never sees a changed exclusion, conversion or decoding type.
+fn prepare_split_content(input: &mut DeriveInput) -> syn::Result<()> {
+    match &mut input.data {
+        Data::Struct(data) => {
+            for field in &mut data.fields {
+                for attr in field
+                    .attrs
+                    .iter_mut()
+                    .filter(|a| a.path().is_ident("platform_split"))
+                {
+                    *attr = match attr.parse_args::<Meta>()? {
+                        Meta::Path(path) if path.is_ident("witness") => {
+                            syn::parse_quote!(#[platform_signable(exclude_from_sig_hash)])
+                        }
+                        Meta::NameValue(item) if item.path.is_ident("into") => {
+                            let Expr::Lit(syn::ExprLit {
+                                lit: Lit::Str(value),
+                                ..
+                            }) = &item.value
+                            else {
+                                return Err(syn::Error::new_spanned(
+                                    item,
+                                    "expected a vector type string",
+                                ));
+                            };
+                            let ty = value.parse::<syn::TypePath>()?;
+                            if !ty.path.segments.first().is_some_and(|s| s.ident == "Vec") {
+                                return Err(syn::Error::new_spanned(value, "expected Vec<...>"));
+                            }
+                            syn::parse_quote!(#[platform_signable(#item)])
+                        }
+                        _ => return Err(syn::Error::new_spanned(attr, "expected witness or into")),
+                    };
+                }
+            }
+        }
+        Data::Enum(data) => {
+            for variant in &data.variants {
+                for attr in variant
+                    .attrs
+                    .iter()
+                    .filter(|a| a.path().is_ident("platform_split"))
+                {
+                    if !matches!(attr.meta, Meta::Path(_))
+                        && !attr.parse_args::<Path>()?.is_ident("fields")
+                    {
+                        return Err(syn::Error::new_spanned(
+                            attr,
+                            "expected platform_split or platform_split(fields)",
+                        ));
+                    }
+                }
+            }
+        }
+        Data::Union(_) => {
+            return Err(syn::Error::new_spanned(
+                &input.ident,
+                "a union cannot be split content",
+            ))
+        }
+    }
+    Ok(())
+}
+
+fn derive_content(input: DeriveInput, split: bool) -> TokenStream {
     let name = &input.ident;
+    let intermediate_name = if split {
+        format_ident!("{}SplitContent", name)
+    } else {
+        format_ident!("{}Signable", name)
+    };
+    let visibility = if split {
+        quote!(pub(crate))
+    } else {
+        quote!(pub)
+    };
 
     let error_type = input
         .attrs
@@ -522,8 +615,6 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                     })
                 });
 
-            let intermediate_name = syn::Ident::new(&format!("{}Signable", name), name.span());
-
             let mut intermediate_fields = Vec::new();
             let mut field_conversions = Vec::new();
             let mut field_mapping = Vec::new();
@@ -534,7 +625,12 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                 .iter()
                 .map(|field| {
                     let ident = &field.ident;
-                    quote! { #ident: Default::default() }
+                    // Fixed-size signatures have no Default implementation for every length.
+                    if split && matches!(field.ty, syn::Type::Array(_)) {
+                        quote! { #ident: std::array::from_fn(|_| Default::default()) }
+                    } else {
+                        quote! { #ident: Default::default() }
+                    }
                 })
                 .collect();
 
@@ -703,9 +799,23 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                 (quote! {bincode::Encode}, quote! {})
             };
 
+            let signable_impl = (!split).then(|| quote! {
+                impl #impl_generics crate::serialization::Signable for #name #ty_generics #where_clause {
+                    fn signable_bytes(&self) -> Result<Vec<u8>, #error_type> {
+                        let config = platform_serialization::PLATFORM_BINCODE_CONFIG;
+
+                        let intermediate : #intermediate_name = self.into();
+
+                        bincode::encode_to_vec(intermediate, config).map_err(|e| {
+                            #error_type::PlatformSerializationError(format!("unable to serialize to produce sig hash {}: {}", stringify!(#name), e))
+                        })
+                    }
+                }
+            });
+
             quote! {
                 #[derive(Debug, Clone, #auto_derive_bincode)]
-                pub struct #intermediate_name<'a> #impl_generics {
+                #visibility struct #intermediate_name<'a> #impl_generics {
                     #( #intermediate_fields, )*
                 }
 
@@ -727,17 +837,7 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
 
                 #manually_derive_bincode
 
-                impl #impl_generics crate::serialization::Signable for #name #ty_generics #where_clause {
-                    fn signable_bytes(&self) -> Result<Vec<u8>, #error_type> {
-                        let config = platform_serialization::PLATFORM_BINCODE_CONFIG;
-
-                        let intermediate : #intermediate_name = self.into();
-
-                        bincode::encode_to_vec(intermediate, config).map_err(|e| {
-                            #error_type::PlatformSerializationError(format!("unable to serialize to produce sig hash {}: {}", stringify!(#name), e))
-                        })
-                    }
-                }
+                #signable_impl
 
                 // Reads the fields back in the order they are encoded in, each with its own
                 // untrusted decoder, owning what it reads.
@@ -755,8 +855,20 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
             }
         }
         Data::Enum(data) => {
-            let intermediate_name = syn::Ident::new(&format!("{}Signable", name), name.span());
-
+            let nested_split = |variant: &syn::Variant| {
+                split
+                    && variant
+                        .attrs
+                        .iter()
+                        .any(|attr| attr.path().is_ident("platform_split"))
+            };
+            let inner_name = |variant: &syn::Variant, ident: &Ident| {
+                if nested_split(variant) {
+                    format_ident!("{}SplitContent", ident)
+                } else {
+                    format_ident!("{}Signable", ident)
+                }
+            };
             let transformed_variants = data
                 .variants
                 .iter()
@@ -770,9 +882,7 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                                 .map(|field| {
                                     if let syn::Type::Path(type_path) = &field.ty {
                                         let last_segment = type_path.path.segments.last().unwrap();
-                                        let new_name = format!("{}Signable", last_segment.ident);
-                                        let new_ident =
-                                            syn::Ident::new(&new_name, last_segment.ident.span());
+                                        let new_ident = inner_name(variant, &last_segment.ident);
                                         quote! { #new_ident<'a> }
                                     } else {
                                         panic!("Unsupported field type in enum variant");
@@ -818,10 +928,7 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                             .segments
                             .last()
                             .expect("a type path has a last segment");
-                        syn::Ident::new(
-                            &format!("{}Signable", last_segment.ident),
-                            last_segment.ident.span(),
-                        )
+                        inner_name(variant, &last_segment.ident)
                     }
                     _ => panic!("Unsupported field type in enum variant"),
                 };
@@ -843,11 +950,22 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                     panic!("Each enum variant must contain exactly one field");
                 }
 
+                let encode_inner = if !nested_split(variant) {
+                    quote! { inner.signable_bytes()? }
+                } else if variant.attrs.iter().any(|attr| attr.path().is_ident("platform_split") && matches!(attr.meta, Meta::Path(_))) {
+                    quote! { inner.split_content_bytes()? }
+                } else {
+                    return quote! {
+                        #name::#variant_ident(inner) => crate::serialization::SignableContent::signable_content_bytes(
+                            &#intermediate_name::#variant_ident(inner.into())
+                        )?
+                    };
+                };
                 quote! {
                     #name::#variant_ident(ref inner) => {
                         let mut buf = bincode::encode_to_vec(&(#i as u16), config)
                             .map_err(|e| #error_type::PlatformSerializationError(e.to_string()))?;
-                        let inner_signable_bytes = inner.signable_bytes()?;
+                        let inner_signable_bytes = #encode_inner;
                         buf.extend(inner_signable_bytes);
                         buf
                     }
@@ -894,9 +1012,20 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                 quote! {}
             };
 
+            let (implementation, method) = if split {
+                (
+                    quote! { impl #name },
+                    quote! { pub(crate) fn split_content_bytes },
+                )
+            } else {
+                (
+                    quote! { impl #impl_generics crate::serialization::Signable for #name #ty_generics #where_clause },
+                    quote! { fn signable_bytes },
+                )
+            };
             quote! {
                 #[derive(Debug, Clone, bincode::Encode, derive_more::From)]
-                pub enum #intermediate_name<'a> #impl_generics {
+                #visibility enum #intermediate_name<'a> #impl_generics {
                     #( #transformed_variants, )*
                 }
 
@@ -910,8 +1039,8 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
 
                 #derive_into_clause
 
-                impl #impl_generics crate::serialization::Signable for #name #ty_generics #where_clause {
-                    fn signable_bytes(&self) -> Result<Vec<u8>, #error_type> {
+                #implementation {
+                    #method(&self) -> Result<Vec<u8>, #error_type> {
                         let config = platform_serialization::PLATFORM_BINCODE_CONFIG;
 
                         let signable_bytes = match self {
@@ -1038,7 +1167,8 @@ fn decode_as_type(field: &syn::Field) -> Option<syn::Type> {
 
 #[cfg(test)]
 mod tests {
-    use super::refuse_unknown_field_keys;
+    use super::{prepare_split_content, refuse_unknown_field_keys};
+    use quote::quote;
     use syn::{parse_quote, Field, FieldsNamed};
 
     fn field(fields: FieldsNamed) -> Field {
@@ -1077,5 +1207,57 @@ mod tests {
             #[platform_signable(exclude_from_sighash)]
             signature: Vec<u8>
         })));
+    }
+    #[test]
+    fn should_project_only_the_split_copy_of_the_signable_fields() {
+        let original = parse_quote! {
+            struct Bundle {
+                #[platform_signable(exclude_from_sig_hash)]
+                signature: Vec<u8>,
+                #[platform_split(into = "Vec<ActionSplitContent>")]
+                actions: Vec<Action>,
+                #[platform_split(witness)]
+                proof: Vec<u8>,
+            }
+        };
+        let mut split: syn::DeriveInput = original;
+        prepare_split_content(&mut split).unwrap();
+        let expected = quote! {
+            struct Bundle {
+                #[platform_signable(exclude_from_sig_hash)]
+                signature: Vec<u8>,
+                #[platform_signable(into = "Vec<ActionSplitContent>")]
+                actions: Vec<Action>,
+                #[platform_signable(exclude_from_sig_hash)]
+                proof: Vec<u8>,
+            }
+        };
+        assert_eq!(quote!(#split).to_string(), expected.to_string());
+    }
+
+    #[test]
+    fn should_reject_misspelled_split_attributes() {
+        for mut input in [
+            parse_quote!(
+                struct Bundle {
+                    #[platform_split(witnes)]
+                    proof: Vec<u8>,
+                }
+            ),
+            parse_quote!(
+                struct Bundle {
+                    #[platform_split(into = "Action")]
+                    actions: Vec<Action>,
+                }
+            ),
+            parse_quote!(
+                enum Transition {
+                    #[platform_split(field)]
+                    V0(Fields),
+                }
+            ),
+        ] {
+            assert!(prepare_split_content(&mut input).is_err());
+        }
     }
 }

@@ -19,7 +19,7 @@ use dashcore::signer;
 #[cfg(feature = "state-transition-validation")]
 use dashcore::signer::double_sha;
 use platform_serialization_derive::{
-    PlatformDeserializeTrusted, PlatformSerialize, PlatformSignable,
+    PlatformDeserializeTrusted, PlatformSerialize, PlatformSignable, PlatformSplitContent,
 };
 use platform_version::version::feature_initial_protocol_versions::{
     CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION,
@@ -169,6 +169,7 @@ use crate::state_transition::identity_create_from_addresses_transition::{
 use crate::state_transition::identity_create_from_shielded_pool_transition::accessors::IdentityCreateFromShieldedPoolTransitionAccessorsV0;
 use crate::state_transition::identity_create_from_shielded_pool_transition::{
     IdentityCreateFromShieldedPoolTransition, IdentityCreateFromShieldedPoolTransitionSignable,
+    IdentityCreateFromShieldedPoolTransitionSplitContent,
 };
 use crate::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use crate::state_transition::identity_create_transition::{
@@ -189,6 +190,7 @@ use crate::state_transition::identity_key_limits_update_transition::{
 };
 use crate::state_transition::identity_top_up_from_shielded_pool_transition::{
     IdentityTopUpFromShieldedPoolTransition, IdentityTopUpFromShieldedPoolTransitionSignable,
+    IdentityTopUpFromShieldedPoolTransitionSplitContent,
 };
 use crate::state_transition::identity_topup_from_addresses_transition::{
     IdentityTopUpFromAddressesTransition, IdentityTopUpFromAddressesTransitionSignable,
@@ -206,37 +208,45 @@ use crate::state_transition::masternode_vote_transition::MasternodeVoteTransitio
 use crate::state_transition::private_document_create_from_shielded_pool_transition::{
     PrivateDocumentCreateFromShieldedPoolTransition,
     PrivateDocumentCreateFromShieldedPoolTransitionSignable,
+    PrivateDocumentCreateFromShieldedPoolTransitionSplitContent,
 };
 use crate::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::state_transition::shield_from_asset_lock_transition::{
     ShieldFromAssetLockTransition, ShieldFromAssetLockTransitionSignable,
+    ShieldFromAssetLockTransitionSplitContent,
 };
 use crate::state_transition::shield_from_identity_transition::{
     ShieldFromIdentityTransition, ShieldFromIdentityTransitionSignable,
+    ShieldFromIdentityTransitionSplitContent,
 };
 use crate::state_transition::shield_transition::{ShieldTransition, ShieldTransitionSignable};
 use crate::state_transition::shielded_transfer_transition::{
     ShieldedTransferTransition, ShieldedTransferTransitionSignable,
+    ShieldedTransferTransitionSplitContent,
 };
 use crate::state_transition::shielded_withdrawal_transition::{
     ShieldedWithdrawalTransition, ShieldedWithdrawalTransitionSignable,
+    ShieldedWithdrawalTransitionSplitContent,
 };
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::state_transitions::document::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use crate::state_transition::state_transitions::ensure_carried_definitions_in_one_form;
 use crate::state_transition::token_purchase_from_shielded_pool_transition::{
     TokenPurchaseFromShieldedPoolTransition, TokenPurchaseFromShieldedPoolTransitionSignable,
+    TokenPurchaseFromShieldedPoolTransitionSplitContent,
 };
 use crate::state_transition::token_shielded_transfer_with_shielded_fee_transition::{
     TokenShieldedTransferWithShieldedFeeTransition,
     TokenShieldedTransferWithShieldedFeeTransitionSignable,
+    TokenShieldedTransferWithShieldedFeeTransitionSplitContent,
 };
 use crate::state_transition::token_unshield_with_shielded_fee_transition::{
     TokenUnshieldWithShieldedFeeTransition, TokenUnshieldWithShieldedFeeTransitionSignable,
+    TokenUnshieldWithShieldedFeeTransitionSplitContent,
 };
 use crate::state_transition::unshield_transition::{
-    UnshieldTransition, UnshieldTransitionSignable,
+    UnshieldTransition, UnshieldTransitionSignable, UnshieldTransitionSplitContent,
 };
 use crate::voting::vote_polls::VotePoll;
 use crate::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
@@ -666,6 +676,7 @@ fn check_size(
     PlatformSerialize,
     PlatformDeserializeTrusted,
     PlatformSignable,
+    PlatformSplitContent,
     From,
     PartialEq,
     DecodeUntrusted,
@@ -716,19 +727,30 @@ pub enum StateTransition {
     AddressFundingFromAssetLock(AddressFundingFromAssetLockTransition),
     AddressCreditWithdrawal(AddressCreditWithdrawalTransition),
     Shield(ShieldTransition),
+    #[platform_split]
     ShieldedTransfer(ShieldedTransferTransition),
+    #[platform_split]
     Unshield(UnshieldTransition),
+    #[platform_split]
     ShieldFromAssetLock(ShieldFromAssetLockTransition),
+    #[platform_split]
     ShieldedWithdrawal(ShieldedWithdrawalTransition),
+    #[platform_split]
     IdentityCreateFromShieldedPool(IdentityCreateFromShieldedPoolTransition),
+    #[platform_split]
     ShieldFromIdentity(ShieldFromIdentityTransition),
+    #[platform_split]
     IdentityTopUpFromShieldedPool(IdentityTopUpFromShieldedPoolTransition),
     IdentityKeyLimitsUpdate(IdentityKeyLimitsUpdateTransition),
     ContractUserModeration(ContractUserModerationTransition),
     ContractFeeClaim(ContractFeeClaimTransition),
+    #[platform_split]
     TokenShieldedTransferWithShieldedFee(TokenShieldedTransferWithShieldedFeeTransition),
+    #[platform_split]
     TokenUnshieldWithShieldedFee(TokenUnshieldWithShieldedFeeTransition),
+    #[platform_split]
     TokenPurchaseFromShieldedPool(TokenPurchaseFromShieldedPoolTransition),
+    #[platform_split]
     PrivateDocumentCreateFromShieldedPool(PrivateDocumentCreateFromShieldedPoolTransition),
 }
 

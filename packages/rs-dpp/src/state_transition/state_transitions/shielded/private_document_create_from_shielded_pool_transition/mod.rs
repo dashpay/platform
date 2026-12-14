@@ -8,9 +8,15 @@ pub mod v1;
 mod version;
 
 use crate::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
-use crate::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0Signable;
+use crate::state_transition::private_document_create_from_shielded_pool_transition::v0::{
+    PrivateDocumentCreateFromShieldedPoolTransitionV0Signable,
+    PrivateDocumentCreateFromShieldedPoolTransitionV0SplitContent,
+};
 use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
-use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1Signable;
+use crate::state_transition::private_document_create_from_shielded_pool_transition::v1::{
+    PrivateDocumentCreateFromShieldedPoolTransitionV1Signable,
+    PrivateDocumentCreateFromShieldedPoolTransitionV1SplitContent,
+};
 use crate::state_transition::StateTransitionFieldTypes;
 
 pub type PrivateDocumentCreateFromShieldedPoolTransitionLatest =
@@ -31,6 +37,7 @@ use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
 use platform_serialization_derive::{
     PlatformDeserializeTrusted, PlatformDeserializeUntrusted, PlatformSerialize, PlatformSignable,
+    PlatformSplitContent,
 };
 #[cfg(feature = "state-transitions")]
 use platform_version::version::PlatformVersion;
@@ -55,6 +62,7 @@ use serde::{Deserialize, Serialize};
     PlatformDeserializeUntrusted,
     PlatformSerialize,
     PlatformSignable,
+    PlatformSplitContent,
     PlatformVersioned,
     From,
     PartialEq,
@@ -76,9 +84,11 @@ use serde::{Deserialize, Serialize};
 )]
 pub enum PrivateDocumentCreateFromShieldedPoolTransition {
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
+    #[platform_split(fields)]
     V0(PrivateDocumentCreateFromShieldedPoolTransitionV0),
     /// Names the bucket of the type its entries go to (protocol version 16).
     #[cfg_attr(feature = "serde-conversion", serde(rename = "1"))]
+    #[platform_split(fields)]
     V1(PrivateDocumentCreateFromShieldedPoolTransitionV1),
 }
 
