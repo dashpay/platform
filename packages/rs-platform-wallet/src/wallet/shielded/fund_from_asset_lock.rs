@@ -111,6 +111,15 @@ pub(crate) fn ensure_shield_batch_fits(
     Ok(())
 }
 
+/// What the funded phase hands to the bookkeeping that follows Platform's acceptance.
+struct FundedShield<T> {
+    landed: T,
+    drain_operation_id: Option<[u8; 16]>,
+    proof_out_point: OutPoint,
+    asset_lock_value_credits: Credits,
+    pool_fee_credits: Credits,
+}
+
 impl PlatformWallet {
     /// Fund the shielded pool from a Core L1 asset lock, with the
     /// asset-lock proof signed by an external
@@ -369,7 +378,6 @@ impl PlatformWallet {
                     }
                     None => requested_recipient,
                 }
->>>>>>> 0da01da676 (fix(platform-wallet): restore current base compatibility)
             }
             _ => requested_recipient,
         };
@@ -843,8 +851,7 @@ impl PlatformWallet {
                 // A drain completes only when the verified proof attests the lock
                 // was consumed in full. Checked before any history is written: a
                 // drain left pending must not carry a Confirmed row for a bundle a
-                // later resume may replace. The next resume completes it from
-                // Platform's verdict.
+                // later resume may replace.
                 if drain_operation_id.is_some() && !landed.fully_consumed {
                     tracing::warn!(
                         outpoint = %proof_out_point,
