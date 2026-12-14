@@ -80,7 +80,7 @@ impl std::fmt::Debug for StoredKeyExchange {
 
 /// What an identity knows of the key exchanges: where its reading of each bucket has got to,
 /// and the exchanges it has opened.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct KeyExchangeBook {
     /// The position of the next entry to read in each bucket the identity reads. A bucket
     /// absent here starts at 0: nothing proves where the identity's history in it begins, so
@@ -88,6 +88,17 @@ pub struct KeyExchangeBook {
     pub(crate) cursors: BTreeMap<u8, u64>,
     /// The exchanges opened and checked, keyed by initiator and exchange id.
     pub(crate) exchanges: BTreeMap<(Identifier, [u8; 32]), StoredKeyExchange>,
+}
+
+// The exchanges are keyed by their ids, which link every use of an exchange, so the keys are
+// not printed: only the exchanges, whose own `Debug` leaves the id out.
+impl std::fmt::Debug for KeyExchangeBook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyExchangeBook")
+            .field("cursors", &self.cursors)
+            .field("exchanges", &self.exchanges.values().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 impl KeyExchangeBook {

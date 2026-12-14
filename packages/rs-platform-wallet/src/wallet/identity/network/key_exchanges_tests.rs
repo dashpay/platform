@@ -14,6 +14,7 @@ use dash_sdk::platform::proved_identity::ProvedIdentity;
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::SeedableRng;
 use dpp::identity::contract_bounds::ContractBounds;
+use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::{KeyType, Purpose, SecurityLevel};
@@ -867,6 +868,45 @@ fn should_not_print_an_exchange_id() {
         format!("{sent:?}"),
         "KeyExchangeSent { bucket: 108, initiator_key_id: 2, recipient_key_id: 3, .. }"
     );
+    // The book keys its exchanges by id: it prints the exchanges, never the keys
+    let mut book = KeyExchangeBook::default();
+    book.advance(108, 1);
+    book.record(stored.clone());
+    assert_eq!(
+        format!("{book:?}"),
+        format!("KeyExchangeBook {{ cursors: {{108: 1}}, exchanges: [{stored:?}] }}")
+    );
+}
+
+/// An exchange the wallet cannot open again is named in the error by where its entry is,
+/// never by its id.
+#[tokio::test]
+async fn should_not_name_an_exchange_by_its_id_when_it_does_not_open() {
+    let alice = Party::new(0xAB, &[(5, 0x45)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let exchange_id = [0xA7; 32];
+    let stored = StoredKeyExchange {
+        exchange_id,
+        initiator_id: alice.id,
+        recipient_id: Identifier::new([2; 32]),
+        initiator_key_id: 1,
+        recipient_key_id: 3,
+        bucket: 108,
+        position: 4,
+        block_height: 500,
+        block_time_ms: APPENDED_AT,
+        entry: vec![0xEE; KEY_EXCHANGE_ENTRY_LEN],
+    };
+    let message = wallet
+        .identity()
+        .key_exchange_secret(&alice.id, &stored, &crypto)
+        .await
+        .expect_err("noise does not open")
+        .to_string();
+    assert!(message.contains("position 4 of bucket 108"), "{message}");
+    assert!(!message.contains(&hex::encode(exchange_id)), "{message}");
+    assert!(!message.contains(&format!("{exchange_id:?}")), "{message}");
 }
 
 /// An entry's parties are read for the keys it names only: a party too large to read whole

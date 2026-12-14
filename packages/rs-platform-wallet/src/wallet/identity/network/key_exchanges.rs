@@ -36,18 +36,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::key_exchange::{
-    key_exchange_recipient_key, open_key_exchange_with_secret, recipient_keys_to_try,
-    KeyExchangeCheck, KeyExchangeEntry, KeyExchangeError, KeyExchangePage, ProvedKeys,
-    UnverifiedKeyExchange,
+    key_exchange_recipient_key, open_key_exchange_as_recipient_with, open_key_exchange_with_secret,
+    KeyExchangeCheck, KeyExchangeEntry, KeyExchangePage, ProvedKeys, RecipientDecapsulation,
+    RecipientOpening, UnverifiedKeyExchange,
 };
 use dash_sdk::platform::proved_identity::ProvedIdentity;
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dpp::prelude::{Identifier, TimestampMillis};
 use platform_encryption::{
-    key_exchange_bucket, key_exchange_column, key_exchange_entry_parts, KeyExchangeEnvelopeError,
-    KEY_EXCHANGE_BUCKETS, KEY_EXCHANGE_KEM_CIPHERTEXT_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN,
+    key_exchange_bucket, key_exchange_column, key_exchange_entry_parts, KEY_EXCHANGE_BUCKETS,
+    KEY_EXCHANGE_KEM_CIPHERTEXT_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN,
 };
 use zeroize::Zeroizing;
 
@@ -441,14 +440,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: KeyExchangeCryptoProvider + Sync,
     {
         let bucket = entry.bucket;
-        let kem_ciphertext = match key_exchange_entry_parts(&entry.data) {
-            Ok(parts) => *parts.kem_ciphertext,
-            Err(e) => {
-                tracing::debug!(bucket, position = entry.position, error = %e,
-                    "key exchange entry of another format; passed over");
-                return Ok(OpenedEntry::PassedOver);
-            }
-        };
+        if let Err(e) = key_exchange_entry_parts(&entry.data) {
+            tracing::debug!(bucket, position = entry.position, error = %e,
+                "key exchange entry of another format; passed over");
+            return Ok(OpenedEntry::PassedOver);
+        }
         let mut opened: Option<UnverifiedKeyExchange> = None;
         if bucket >> 4 == reader.row {
             if let Some(secret) = crypto
@@ -473,35 +469,45 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 || source.identity(reader.id),
             )
             .await?;
-            if proved_own.proved_at_height < entry.block_height {
-                return Ok(OpenedEntry::NotYetProvable);
-            }
-            let Some(own) = proved_own.identity.as_ref() else {
-                return Ok(OpenedEntry::PassedOver);
-            };
-            for key in recipient_keys_to_try(own, entry.block_time_ms) {
-                match crypto
-                    .key_exchange_decapsulate(reader.identity_index, key, &kem_ciphertext)
-                    .await?
-                {
-                    KeyExchangeDecapsulation::Secret(secret) => {
-                        match open_key_exchange_with_secret(entry, secret, Some(key.id())) {
-                            Ok(unverified) => {
-                                opened = Some(unverified)
-                                    .filter(|unverified| unverified.recipient_id() == reader.id);
-                                break;
-                            }
-                            // Encapsulated to another of the reader's keys.
-                            Err(KeyExchangeError::Envelope(
-                                KeyExchangeEnvelopeError::BodyDoesNotOpen,
-                            )) => continue,
-                            Err(_) => break,
-                        }
+            // The SDK holds the recipient's opening rules: the proof's height, the keys tried,
+            // a ciphertext that is not one, and the recipient the entry names. The private keys
+            // stay in `crypto`, which decapsulates.
+            let identity_index = reader.identity_index;
+            let opening =
+                open_key_exchange_as_recipient_with(entry, &proved_own, |key, kem_ciphertext| {
+                    let key = key.clone();
+                    let kem_ciphertext = *kem_ciphertext;
+                    async move {
+                        Ok::<_, PlatformWalletError>(
+                            match crypto
+                                .key_exchange_decapsulate(identity_index, &key, &kem_ciphertext)
+                                .await?
+                            {
+                                KeyExchangeDecapsulation::Secret(secret) => {
+                                    RecipientDecapsulation::Secret(secret)
+                                }
+                                KeyExchangeDecapsulation::KeyNotHeld => {
+                                    RecipientDecapsulation::NotHeld
+                                }
+                                KeyExchangeDecapsulation::InvalidCiphertext => {
+                                    RecipientDecapsulation::InvalidCiphertext
+                                }
+                            },
+                        )
                     }
-                    // A key this seed does not hold: another may be.
-                    KeyExchangeDecapsulation::KeyNotHeld => continue,
-                    KeyExchangeDecapsulation::InvalidCiphertext => break,
+                })
+                .await?;
+            match opening {
+                Ok(RecipientOpening::Opened(unverified)) => opened = Some(*unverified),
+                Ok(
+                    RecipientOpening::NotYetProvable { .. }
+                    | RecipientOpening::KeyUnavailable { .. },
+                ) => return Ok(OpenedEntry::NotYetProvable),
+                Err(e) if e.is_callers_own_failure() => {
+                    return Err(PlatformWalletError::Sdk(e.into()))
                 }
+                // Not an exchange written to the reader: passed over below
+                Err(_) => {}
             }
         }
         let Some(unverified) = opened else {
@@ -676,11 +682,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .cloned();
             (identity_index, key)
         };
+        // The exchange is named by where its entry is, never by its id, which links every use
+        // of the exchange
         let unopened = || {
             PlatformWalletError::KeyDerivation(format!(
-                "the key exchange {} of {} does not open with this wallet's keys",
-                hex::encode(exchange.exchange_id),
-                exchange.initiator_id
+                "the key exchange of {} at position {} of bucket {} does not open with this \
+                 wallet's keys",
+                exchange.initiator_id, exchange.position, exchange.bucket
             ))
         };
         if exchange.is_initiated_by(owner_id) {
