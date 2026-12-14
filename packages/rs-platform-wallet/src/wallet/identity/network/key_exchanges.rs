@@ -38,9 +38,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dash_sdk::platform::dashpay::ProvedIdentity;
 use dash_sdk::platform::key_exchange::{
     key_exchange_recipient_key, open_key_exchange_with_secret, recipient_keys_to_try,
-    KeyExchangeCheck, KeyExchangeError, UnverifiedKeyExchange,
+    KeyExchangeCheck, KeyExchangeEntry, KeyExchangeError, KeyExchangePage, UnverifiedKeyExchange,
 };
-use dash_sdk::platform::private_document_entries::{PrivateDocumentEntries, PrivateDocumentEntry};
 use dash_sdk::platform::Fetch;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -120,7 +119,7 @@ pub(crate) trait KeyExchangeSource: Send + Sync {
         &self,
         bucket: u8,
         start_position: u64,
-    ) -> Result<PrivateDocumentEntries, PlatformWalletError>;
+    ) -> Result<KeyExchangePage, PlatformWalletError>;
     /// The identity `id` as the network proves it, with the height of the block its proof is
     /// of: one proved fetch, which a node may serve from the block before the latest.
     async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError>;
@@ -136,7 +135,7 @@ impl KeyExchangeSource for dash_sdk::Sdk {
         &self,
         bucket: u8,
         start_position: u64,
-    ) -> Result<PrivateDocumentEntries, PlatformWalletError> {
+    ) -> Result<KeyExchangePage, PlatformWalletError> {
         Ok(self.fetch_key_exchange_page(bucket, start_position).await?)
     }
 
@@ -308,7 +307,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                             continue;
                         }
                         let exchange = match self
-                            .open_entry(source, crypto, reader, bucket, entry, &mut identities)
+                            .open_entry(source, crypto, reader, entry, &mut identities)
                             .await?
                         {
                             OpenedEntry::Exchange(exchange) => *exchange,
@@ -401,8 +400,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(readers)
     }
 
-    /// `entry` of `bucket` opened and checked for `reader`, `None` when it is not an exchange
-    /// the reader is a party to, or does not check: in the reader's row, one its recovery
+    /// `entry`, of the bucket its page was proved for, opened and checked for `reader`, `None`
+    /// when it is not an exchange the reader is a party to, or does not check: in the reader's row, one its recovery
     /// secret opens and that names it as initiator; in its column, one a key it could have been
     /// written to at the entry's append time opens and that names it as recipient. Both are
     /// then checked against the two identities as the network proves them, at that time.
@@ -411,13 +410,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         source: &dyn KeyExchangeSource,
         crypto: &C,
         reader: &Reader,
-        bucket: u8,
-        entry: &PrivateDocumentEntry,
+        entry: &KeyExchangeEntry,
         identities: &mut BTreeMap<Identifier, ProvedIdentity>,
     ) -> Result<OpenedEntry, PlatformWalletError>
     where
         C: KeyExchangeCryptoProvider + Sync,
     {
+        let bucket = entry.bucket;
         let kem_ciphertext = match key_exchange_entry_parts(&entry.data) {
             Ok(parts) => *parts.kem_ciphertext,
             Err(e) => {
@@ -432,7 +431,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .open_key_exchange_recovery(reader.identity_index, &entry.data)
                 .await?
             {
-                opened = open_key_exchange_with_secret(&entry.data, secret, None)
+                opened = open_key_exchange_with_secret(entry, secret, None)
                     .ok()
                     .filter(|unverified| unverified.initiator_id() == reader.id);
             }
@@ -456,7 +455,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     .await?
                 {
                     KeyExchangeDecapsulation::Secret(secret) => {
-                        match open_key_exchange_with_secret(&entry.data, secret, Some(key.id())) {
+                        match open_key_exchange_with_secret(entry, secret, Some(key.id())) {
                             Ok(unverified) => {
                                 opened = Some(unverified)
                                     .filter(|unverified| unverified.recipient_id() == reader.id);
@@ -492,7 +491,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             entry.block_height,
         )
         .await?;
-        match unverified.verify(&initiator, &recipient, bucket, entry) {
+        match unverified.verify(&initiator, &recipient) {
             Ok(KeyExchangeCheck::Verified(exchange)) => {
                 Ok(OpenedEntry::Exchange(Box::new(StoredKeyExchange {
                     exchange_id: exchange.exchange_id,

@@ -9,6 +9,7 @@ use dash_sdk::platform::key_exchange::{
     key_exchange_buckets_to_scan, prepare_key_exchange, SealedKeyExchange,
     KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
 };
+use dash_sdk::platform::private_document_entries::{PrivateDocumentEntries, PrivateDocumentEntry};
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::SeedableRng;
 use dpp::identity::contract_bounds::ContractBounds;
@@ -285,7 +286,7 @@ impl KeyExchangeSource for TestSource {
         &self,
         bucket: u8,
         start_position: u64,
-    ) -> Result<PrivateDocumentEntries, PlatformWalletError> {
+    ) -> Result<KeyExchangePage, PlatformWalletError> {
         if *self.failing_page.lock().unwrap() == Some((bucket, start_position)) {
             return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(
                 "the node did not answer".to_string(),
@@ -297,15 +298,18 @@ impl KeyExchangeSource for TestSource {
             .push((bucket, start_position));
         let entries = self.buckets.get(&bucket).cloned().unwrap_or_default();
         let total_count = entries.len() as u64;
-        Ok(PrivateDocumentEntries {
-            entries: entries
-                .into_iter()
-                .skip(start_position as usize)
-                .take(self.page_size)
-                .collect(),
-            total_count,
-            chunk_power: None,
-        })
+        Ok(KeyExchangePage::new(
+            bucket,
+            PrivateDocumentEntries {
+                entries: entries
+                    .into_iter()
+                    .skip(start_position as usize)
+                    .take(self.page_size)
+                    .collect(),
+                total_count,
+                chunk_power: None,
+            },
+        ))
     }
 
     async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError> {
