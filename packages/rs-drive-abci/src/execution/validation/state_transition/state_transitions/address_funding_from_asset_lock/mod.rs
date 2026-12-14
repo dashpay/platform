@@ -19,6 +19,8 @@ use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::advanced_structure::v0::AddressFundingFromAssetLockStateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::transform_into_action::v0::AddressFundingFromAssetLockStateTransitionTransformIntoActionValidationV0;
+use crate::execution::validation::state_transition::address_funding_from_asset_lock::transform_into_action::v1::AddressFundingFromAssetLockStateTransitionTransformIntoActionValidationV1;
+use crate::execution::validation::state_transition::authorization::AssetLockSignatureAuthorization;
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
@@ -27,12 +29,16 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 
 /// A trait to transform into an action for address funding from asset lock
 pub trait StateTransitionAddressFundingFromAssetLockTransitionActionTransformer {
-    /// Transform into an action for address funding from asset lock
+    /// Transform into an action for address funding from asset lock. `authorization` verifies
+    /// the asset lock signature from generation 1; generation 0 verifies the signature the
+    /// transition carries.
+    #[allow(clippy::too_many_arguments)]
     fn transform_into_action_for_address_funding_from_asset_lock_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
         signable_bytes: Vec<u8>,
         inputs_with_remaining_balance: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -47,6 +53,7 @@ impl StateTransitionAddressFundingFromAssetLockTransitionActionTransformer
         platform: &PlatformRef<C>,
         signable_bytes: Vec<u8>,
         inputs_with_remaining_balance: BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -69,10 +76,20 @@ impl StateTransitionAddressFundingFromAssetLockTransitionActionTransformer
                 tx,
                 platform_version,
             ),
+            1 => self.transform_into_action_v1(
+                platform,
+                signable_bytes,
+                inputs_with_remaining_balance,
+                authorization,
+                validation_mode,
+                execution_context,
+                tx,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "address funding from asset lock transition: transform_into_action"
                     .to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
