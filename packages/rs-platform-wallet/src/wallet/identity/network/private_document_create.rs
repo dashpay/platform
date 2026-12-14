@@ -1,4 +1,4 @@
-//! Creating an entry of any private document type (protocol version 15).
+//! Creating an entry of a single-bucket private document type (protocol version 15).
 //!
 //! One of the wallet's identities seals an entry to a key of any identity
 //! ([`IdentityWallet::seal_private_document_entry`]), and the wallet appends
@@ -41,6 +41,7 @@ use secp256k1::PublicKey;
 use zeroize::Zeroizing;
 
 use super::document::document_properties_from_json;
+use super::private_documents::ensure_one_private_document_bucket;
 use super::{identity_auth_derivation_path_for_type, ContactCryptoProvider, IdentityWallet};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -273,7 +274,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(SenderCandidates { identity, keys })
     }
 
-    /// Seal `new`, an entry of any private document type, from the wallet's
+    /// Seal `new`, an entry of a single-bucket private document type, from the wallet's
     /// identity `new.sender_identity_id` to the key `new.recipient_key_id`
     /// of the identity `new.recipient_identity_id`, for the wallet to append
     /// to the type's store.
@@ -314,6 +315,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .sdk
             .fetch_private_document_contract(new.data_contract_id, &new.document_type_name)
             .await?;
+        ensure_one_private_document_bucket(
+            &contract,
+            new.data_contract_id,
+            &new.document_type_name,
+        )?;
         let document_type = contract
             .document_type_for_name(&new.document_type_name)
             .map_err(|error| PlatformWalletError::InvalidParameter(error.to_string()))?;
@@ -417,6 +423,8 @@ mod tests {
     use crate::wallet::platform_wallet::PlatformWallet;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{IdentityPublicKey, KeyType, SecurityLevel};
+    use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
+    use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
     use key_wallet::Network;
     use platform_encryption::{
         PrivateDocumentAuthMode, PrivateDocumentRecipientKeys, PrivateDocumentTarget,
@@ -604,6 +612,39 @@ mod tests {
                 "{refused:?}"
             );
         }
+    }
+
+    /// The generic create path seals before reserving shielded notes. A routed
+    /// exchange must fail even earlier, before fetching Bob or asking the signer.
+    #[tokio::test]
+    async fn should_refuse_to_seal_a_key_exchange_with_the_generic_writer() {
+        let alice = identity(ALICE_PHRASE, ALICE, true);
+        let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
+        let contract =
+            load_system_data_contract(SystemDataContract::KeyExchange, PlatformVersion::latest())
+                .expect("the key exchange contract");
+        let new = NewPrivateDocumentEntry {
+            data_contract_id: contract.id(),
+            document_type_name: key_exchange::NAME.to_owned(),
+            properties_json: serde_json::json!({ "exchangeId": vec![7u8; 32] }).to_string(),
+            ..new_entry(PrivateDocumentSenderAuth::Anonymous, "hello")
+        };
+        let mut sdk = (*wallet.identity().sdk).clone();
+        sdk.mock()
+            .expect_fetch(new.data_contract_id, Some(contract))
+            .await
+            .expect("contract expectation");
+
+        let refused = wallet
+            .identity()
+            .seal_private_document_entry(&NoKeys, &new)
+            .await
+            .expect_err("the generic writer can only write to a single store");
+        assert!(
+            matches!(&refused, PlatformWalletError::InvalidParameter(message)
+                if message.contains(key_exchange::NAME) && message.contains("256 buckets")),
+            "{refused:?}"
+        );
     }
 
     /// Properties that are not JSON, or not a JSON object, are the caller's
