@@ -423,12 +423,15 @@ async function installCandidate(prepared, options, installed, receipt, {
     if (prepared.fallback) { await fallbackGuard(run); }
     const current = await installedPackage(run);
     if (current.held || current.version !== installed.version) { throw new Error('Installed package changed or is held'); }
-    const remaining = unattended && options.deadline !== undefined ? options.deadline - Date.now() : 1800000;
-    const timeout = Math.min(1800000, remaining);
-    if (timeout <= 0) { return { outcome: 'deferred', message: 'The tick ran out of time before package installation.' }; }
     lease?.assertHeld();
     options.assertLock();
     staged = publishEvidence(evidence, prepared.hash, prepared.evidence);
+    // Staging takes time, so the lease, the lock and the deadline are checked after it.
+    lease?.assertHeld();
+    options.assertLock();
+    const remaining = unattended && options.deadline !== undefined ? options.deadline - Date.now() : 1800000;
+    const timeout = Math.min(1800000, remaining);
+    if (timeout <= 0) { return { outcome: 'deferred', message: 'The tick ran out of time before package installation.' }; }
     writeState(receipt, { version: packageVersion, arch: current.arch, previous: current.version });
     const result = await transaction('/usr/bin/apt-get', aptArgs, {
       cwd: '/', env: aptEnvironment, timeout, onSpawn() { spawned = true; releaseLeases(); },

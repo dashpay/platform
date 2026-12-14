@@ -55,7 +55,8 @@ describe('apt hook verifier', () => {
   const refused = (data, pattern) => assert.rejects(check(data), (error) => {
     assert.ok(error.refusal, error.stack);
     const message = refusalLine(error);
-    assert.match(message, pattern);
+    // a temporary path may hold regular expression metacharacters, so a function checks it literally
+    if (typeof pattern === 'function') { pattern(message); } else { assert.match(message, pattern); }
     assert.doesNotMatch(message, /\n/);
     // every refusal stops the whole apt run, so it names the way past it exactly once
     assert.ok(message.endsWith(`${HOLD}.`), message);
@@ -262,13 +263,18 @@ describe('apt hook verifier', () => {
     it('should refuse a symlink to a genuine package', async () => {
       const link = path.join(archives, 'link.deb');
       fs.symlinkSync(deb, link);
-      await refused(input(line('5.2.1-1', link)), new RegExp(`the path of its package file passes through the symlink ${link}.*dashmate update --upgrade`));
+      await refused(input(line('5.2.1-1', link)), (message) => {
+        assert.ok(message.includes(`the path of its package file passes through the symlink ${link}. `), message);
+        assert.match(message, /dashmate update --upgrade/);
+      });
     });
 
     it('should refuse a symlinked directory above the package and name it', async () => {
       const linked = path.join(base, 'linked');
       fs.symlinkSync(archives, linked);
-      await refused(input(line('5.2.1-1', path.join(linked, path.basename(deb)))), new RegExp(`passes through the symlink ${linked}\\.`));
+      await refused(input(line('5.2.1-1', path.join(linked, path.basename(deb)))), (message) => {
+        assert.ok(message.includes(`passes through the symlink ${linked}. `), message);
+      });
       assert.equal(calls.filter(([kind]) => kind === 'fetch').length, 0);
     });
 
@@ -283,17 +289,14 @@ describe('apt hook verifier', () => {
     it('should refuse a package file other users can write', async () => {
       fs.chmodSync(deb, 0o646);
       await refused(input(line()), /can be written by other users/);
-      // a group other than root's may not write it, whatever group this test runs in
-      const { gid } = fs.statSync(deb);
-      fs.chmodSync(deb, 0o664);
-      services.rootGid = gid + 1;
-      await refused(input(line()), /can be written by other users/);
+      assert.equal(calls.filter(([kind]) => kind === 'fetch').length, 0);
     });
 
-    it('should accept a package file that only root\'s group may also write', async () => {
+    it('should refuse a package file its group can write, even root\'s group', async () => {
+      // members of root's group need not be root, and dpkg opens the file again after the hook
       fs.chmodSync(deb, 0o664);
-      services.rootGid = fs.statSync(deb).gid;
-      await check(input(line()));
+      await refused(input(line()), /can be written by other users/);
+      assert.equal(calls.filter(([kind]) => kind === 'fetch').length, 0);
     });
 
     it('should refuse to work in a state directory that root does not own', async () => {
@@ -404,7 +407,7 @@ describe('apt hook verifier', () => {
 
     it('should not take staged evidence on trust', async () => {
       fs.writeFileSync(path.join(staged, 'SHA256SUMS.bob.slhdsa'), 'bad');
-      await refused(input(line()), /could not fetch the release signatures/);
+      await refused(input(line()), /two maintainers did not sign the manifest of release 5\.2\.1 \(Insufficient hybrid release signatures\); GitHub fallback failed \(could not fetch the release signatures from GitHub \(connect ECONNREFUSED\)\)/);
       assert.equal(parsed().length, 0);
     });
 
@@ -433,6 +436,29 @@ describe('apt hook verifier', () => {
         await refused(input(line()), /could not fetch the release signatures from GitHub \(connect ECONNREFUSED\)/);
         assert.equal(calls.filter(([kind]) => kind === 'fetch').length, 1);
         assert.equal(parsed().length, 0);
+      });
+    });
+
+    describe('when the staged manifest does not name the package digest', () => {
+      beforeEach(() => {
+        fs.writeFileSync(path.join(staged, 'SHA256SUMS'), `${'e'.repeat(64)}  dashmate_5.2.1-1_amd64.deb\n`);
+      });
+
+      it('should keep the digest refusal when GitHub cannot be reached', async () => {
+        await refused(input(line()), /dashmate 5\.2\.1-1 was not installed: its SHA-256 is not in the release manifest that two maintainers signed; GitHub fallback failed \(could not fetch the release signatures from GitHub \(connect ECONNREFUSED\)\)\. Nothing was changed\. Do not install this file by other means; report it\./);
+        assert.equal(calls.filter(([kind]) => kind === 'fetch').length, 1);
+        assert.equal(parsed().length, 0);
+      });
+
+      it('should accept the package when the manifest on GitHub names its digest', async () => {
+        services.fetch = async (url, options) => {
+          calls.push(['fetch', url, options]);
+          if (!assets[url]) { throw notFound(); }
+          return assets[url];
+        };
+        assert.deepEqual(await check(input(line())), { version: '5.2.1-1', hash: sha256(bytes) });
+        assert.equal(calls.filter(([kind]) => kind === 'verify').length, 2);
+        assert.equal(parsed().length, 1);
       });
     });
 
