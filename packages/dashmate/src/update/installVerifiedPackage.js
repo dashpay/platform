@@ -6,7 +6,7 @@ import { DASHMATE_VERSION } from '../constants.js';
 import { isUpdateWithinPolicy } from './autoUpdatePolicy.js';
 import { readState, writeState } from './autoUpdateState.js';
 import { DEB_STATE_DIR, SUPERVISOR_ENV } from './packageEnvironment.js';
-import { debVersionToApplicationVersion } from './debVersion.js';
+import { debAssetName, debVersionToApplicationVersion } from './debVersion.js';
 import resolveUpdateCandidate, { defaultRunCommand } from './resolveUpdateCandidate.js';
 import verifyRelease from './release/verifyRelease.js';
 import { AUTO_UPDATE_DEADLINE_EXCEEDED } from './autoUpdateDeadline.js';
@@ -14,6 +14,7 @@ import { defaultRunTransaction, PACKAGE_LAUNCH_REFUSED, PACKAGE_STATE, sanitizeO
 import { dashSources, assertFallbackAllowed } from './release/aptPolicy.js';
 import { prepareLocalInstall } from './release/localDeb.js';
 import { RELEASE_SIGNERS } from './release/policy.js';
+import { EVIDENCE_LAYOUT } from './release/aptHook.js';
 import {
   APT_POOL, clampRetryAt, fetchRelease, FEED_LIMIT, GITHUB, PACKAGE_LIMIT, releaseVersions,
 } from './release/fetchRelease.js';
@@ -118,15 +119,79 @@ export function packageFailure(error) {
   };
 }
 
-function privateDirectory(directory) {
+function privateDirectory(directory, uid = 0) {
   // eslint-disable-next-line no-bitwise
   const fd = fs.openSync(directory, fs.constants.O_NOFOLLOW | fs.constants.O_DIRECTORY);
   try {
     const stat = fs.fstatSync(fd);
     // eslint-disable-next-line no-bitwise
-    if (stat.uid !== 0 || (stat.mode & 0o777) !== 0o700) { throw new Error('Unsafe package transaction directory'); }
+    if (stat.uid !== uid || (stat.mode & 0o777) !== 0o700) { throw new Error('Unsafe package transaction directory'); }
   } finally {
     fs.closeSync(fd);
+  }
+}
+
+/**
+ * Create a private directory under the package state directory, or empty the one a previous
+ * run left behind, such as after a crash.
+ */
+export function emptyPrivateDirectory(directory, uid = 0) {
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  privateDirectory(directory, uid);
+  for (const dead of fs.readdirSync(directory)) {
+    fs.rmSync(path.join(directory, dead), { recursive: true, force: true });
+  }
+}
+
+function syncDirectory(directory) {
+  const fd = fs.openSync(directory, fs.constants.O_RDONLY);
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+/**
+ * Publish the verified evidence of a package where the apt hook finds it by the package's
+ * SHA-256, so the hook can check this install without the network. The files are written
+ * into a `.new-` directory, synced, and renamed into place, so the hook sees all or nothing.
+ *
+ * @return {string} the published directory, for the caller to remove
+ */
+export function publishEvidence(root, hash, { manifest, signatures }) {
+  if (!/^[0-9a-f]{64}$/.test(hash)) { throw new Error('Invalid package digest'); }
+  const layout = path.join(root, EVIDENCE_LAYOUT);
+  for (const directory of [root, layout]) {
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    fs.chmodSync(directory, 0o700);
+  }
+  const staging = fs.mkdtempSync(path.join(layout, '.new-'));
+  try {
+    const files = [['SHA256SUMS', manifest]];
+    for (const [id, pair] of signatures) {
+      for (const ext of ['asc', 'slhdsa']) {
+        if (pair[ext]) { files.push([`SHA256SUMS.${id}.${ext}`, pair[ext]]); }
+      }
+    }
+    for (const [name, bytes] of files) {
+      const fd = fs.openSync(path.join(staging, name), 'wx', 0o600);
+      try {
+        fs.writeFileSync(fd, bytes);
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+    }
+    syncDirectory(staging);
+    const target = path.join(layout, hash);
+    fs.rmSync(target, { recursive: true, force: true });
+    fs.renameSync(staging, target);
+    syncDirectory(layout);
+    return target;
+  } catch (error) {
+    fs.rmSync(staging, { recursive: true, force: true });
+    throw error;
   }
 }
 
@@ -158,7 +223,7 @@ async function verifiedCandidate(version, packageVersion, arch, directory, state
   const { files } = verify(manifest, signatures, { directory: staging, signers });
   let name;
   if (packageVersion) {
-    name = `dashmate_${packageVersion.replace(/^\d+:/, '').replace(/~+/g, '.')}_${arch}.deb`;
+    name = debAssetName(packageVersion, arch);
   } else {
     const prefix = `dashmate_${version}-`;
     const suffix = `_${arch}.deb`;
@@ -175,7 +240,9 @@ async function verifiedCandidate(version, packageVersion, arch, directory, state
   const observedPackage = packageVersion ?? name.slice('dashmate_'.length, name.lastIndexOf('_'));
   seen[hash] = { firstSeenAt: first, lastSeenAt: now, version, packageVersion: observedPackage };
   writeState(stateFile, { ...state, seen });
-  return { version, packageVersion, name, hash: files.get(name), age: now - first, root };
+  return {
+    version, packageVersion, name, hash: files.get(name), age: now - first, root, evidence: { manifest, signatures },
+  };
 }
 
 function aptFailure(result) {
@@ -218,9 +285,9 @@ async function downloadPackage(url, file, candidate, installed, { run, fetch }, 
   const fields = await run('/usr/bin/dpkg-deb', ['--field', file, 'Package', 'Architecture', 'Version']);
   const debVersion = packageVersion ?? /^Version: (.+)$/m.exec(fields)?.[1];
   const expected = [`Architecture: ${installed.arch}`, 'Package: dashmate', `Version: ${debVersion}`];
-  const filenameVersion = debVersion?.replace(/^\d+:/, '').replace(/~+/g, '.');
   if (fields.trimEnd().split('\n').sort().join('\n') !== expected.join('\n')
-    || debVersionToApplicationVersion(debVersion) !== version || name !== `dashmate_${filenameVersion}_${installed.arch}.deb`) {
+    || debVersionToApplicationVersion(debVersion) !== version || !debVersion
+    || name !== debAssetName(debVersion, installed.arch)) {
     throw Object.assign(new Error('Package control fields do not match verified identity'), { packageMismatch: true });
   }
   return debVersion;
@@ -302,10 +369,14 @@ async function prepareCandidate(candidate, options, directory, installed, { run,
     rebuild: candidate.rebuild,
     fallback: !candidate.fromApt,
     note,
+    hash: candidate.hash,
+    evidence: candidate.evidence,
   };
 }
 
-async function installCandidate(prepared, options, installed, receipt, { run, transaction, fallbackGuard }) {
+async function installCandidate(prepared, options, installed, receipt, {
+  run, transaction, fallbackGuard, evidence,
+}) {
   const { aptArgs, version, packageVersion } = prepared;
   await run('/usr/bin/dpkg', ['--compare-versions', packageVersion, 'gt', installed.version]);
   options.assertLock();
@@ -318,6 +389,7 @@ async function installCandidate(prepared, options, installed, receipt, { run, tr
   }
   let release;
   let spawned = false;
+  let staged;
   let stage = 'apt-install';
   const releaseLeases = () => {
     release ??= Promise.resolve().then(() => lease?.release());
@@ -337,6 +409,7 @@ async function installCandidate(prepared, options, installed, receipt, { run, tr
     if (timeout <= 0) { return { outcome: 'deferred', message: 'The tick ran out of time before package installation.' }; }
     lease?.assertHeld();
     options.assertLock();
+    staged = publishEvidence(evidence, prepared.hash, prepared.evidence);
     writeState(receipt, { version: packageVersion, arch: current.arch, previous: current.version });
     const result = await transaction('/usr/bin/apt-get', aptArgs, {
       cwd: '/', env: aptEnvironment, timeout, onSpawn() { spawned = true; releaseLeases(); },
@@ -364,6 +437,7 @@ async function installCandidate(prepared, options, installed, receipt, { run, tr
     }
     throw error;
   } finally {
+    if (staged) { fs.rmSync(staged, { recursive: true, force: true }); }
     if (release) { await release.catch(() => {}); }
     else { await releaseLeases(); }
   }
@@ -373,7 +447,7 @@ async function installCandidate(prepared, options, installed, receipt, { run, tr
 export async function runVerifiedTransaction(options, directory, {
   run = defaultRunCommand, resolve = resolveUpdateCandidate, fetch = fetchRelease,
   verify = verifyRelease, signers = RELEASE_SIGNERS, transaction = defaultRunTransaction,
-  stateDir = DEB_STATE_DIR, fallbackGuard = assertFallbackAllowed,
+  stateDir = DEB_STATE_DIR, fallbackGuard = assertFallbackAllowed, evidence = path.join(stateDir, 'evidence'),
 } = {}) {
   const receipt = path.join(stateDir, 'package-install.json');
   const stateFile = path.join(stateDir, 'releases.json');
@@ -521,7 +595,9 @@ export async function runVerifiedTransaction(options, directory, {
     if (feedError) { notes.push(`Could not check GitHub releases: ${sanitizeOutput(feedError.message)}`); }
     if (prepared.note) { notes.push(prepared.note); }
     const result = prepared.outcome ? prepared
-      : await installCandidate(prepared, options, installed, receipt, { run, transaction, fallbackGuard });
+      : await installCandidate(prepared, options, installed, receipt, {
+        run, transaction, fallbackGuard, evidence,
+      });
     const message = [result.message, ...notes].filter(Boolean).join(' ') || undefined;
     return { ...result, newerOutsidePolicy, message };
   } catch (error) {
@@ -546,9 +622,9 @@ export default async function installVerifiedPackage(options) {
   options.assertLock();
   privateDirectory(DEB_STATE_DIR);
   const parent = path.join(DEB_STATE_DIR, 'transaction');
-  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
-  privateDirectory(parent);
-  for (const dead of fs.readdirSync(parent)) { fs.rmSync(path.join(parent, dead), { recursive: true, force: true }); }
+  // Evidence a crashed run staged for the apt hook goes with its transaction.
+  emptyPrivateDirectory(parent);
+  emptyPrivateDirectory(path.join(DEB_STATE_DIR, 'evidence'));
   const directory = fs.mkdtempSync(path.join(parent, 'package-'));
   try {
     privateDirectory(directory);

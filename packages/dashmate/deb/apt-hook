@@ -1,0 +1,25 @@
+#!/bin/sh
+# Answers one question: does this apt run unpack a package named dashmate?
+# Any doubt is an error, and an error is never read as "no".
+set -uf
+IFS=' '
+nl='
+'
+fail() { echo "dashmate apt hook: $1. Nothing was installed. See 'The apt hook' in the dashmate update guide." >&2; exit 1; }
+IFS= read -r line || fail 'no hook input'
+[ "$line" = 'VERSION 3' ] || fail 'apt did not use hook protocol 3'
+while :; do
+  IFS= read -r line || fail 'hook input ended before the package list'
+  [ -n "$line" ] || break
+done
+pending=
+while IFS= read -r line || [ -n "$line" ]; do
+  case $line in dashmate|'dashmate '*) ;; *) continue ;; esac
+  set -- $line
+  if [ $# -eq 9 ] && [ "$1 $2 $3 $4 $5 $6 $7 $8 $9" = "$line" ]; then
+    case $9 in '**CONFIGURE**'|'**REMOVE**') continue ;; esac
+  fi
+  pending="$pending$line$nl"
+done
+[ -n "$pending" ] || exit 0
+printf '%s' "$pending" | env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/dashmate apt-verify

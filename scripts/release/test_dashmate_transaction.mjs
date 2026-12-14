@@ -18,6 +18,8 @@ const signers = primaries.map((primary, i) => {
   fs.writeFileSync(path.join(assets, `SHA256SUMS.${id}.slhdsa`), `dashmate-sig-v1 slh-dsa-sha2-128s ${key} ${signature}\n`);
   return { id, openpgp: [primary], slhDsaSha2128s: [key] };
 });
+// The apt hook's fixture verifier reads the same signers.
+fs.writeFileSync(path.join(work, 'signers.json'), JSON.stringify(signers));
 const options = { mode: 'unattended', policy: 'patch', assertLock() {}, authorize: () => ({ assertHeld() {}, release() {} }) };
 const observations = path.join(work, 'releases.json');
 let refreshed;
