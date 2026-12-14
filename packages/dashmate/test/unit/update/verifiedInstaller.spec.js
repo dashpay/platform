@@ -730,6 +730,35 @@ describe('verified package transaction', () => {
       assert.ok(!calls.includes('apt install'));
     });
 
+    it('should report a GitHub connection reset after a pool failure without rediscovering or backing off', async () => {
+      const { fetch } = services;
+      services.fetch = async (url, settings) => {
+        if (url.startsWith(pool)) {
+          calls.push(url);
+          throw Object.assign(new Error('Release source returned HTTP 503'), { status: 503, nextAttempt: Date.now() + 600000 });
+        }
+        if (url.endsWith('.deb')) {
+          calls.push(url);
+          fs.writeFileSync(settings.destination, 'partial', { flag: 'wx' });
+          throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+        }
+        return fetch(url, settings);
+      };
+      assert.equal((await install(timer())).outcome, 'soaking');
+      age(7);
+      await assert.rejects(install(timer()), (error) => {
+        assert.doesNotMatch(error.message, /No package matches/);
+        assert.match(error.message, /HTTP 503/);
+        assert.match(error.message, /ECONNRESET/);
+        assert.ok(!error.aptUnusable);
+        return true;
+      });
+      assert.equal(calls.filter((call) => call === githubDeb(next)).length, 1);
+      assert.ok(!calls.includes('pin check'));
+      assert.ok(!calls.includes('apt install'));
+      assert.equal(backoff(), undefined);
+    });
+
     it('should install a newer verified GitHub release at once when a replayed apt index offers nothing', async () => {
       services.resolve = async () => ({ state: 'up-to-date' });
       const result = await install();
