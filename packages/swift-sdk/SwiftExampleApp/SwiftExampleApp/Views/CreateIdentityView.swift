@@ -1209,7 +1209,7 @@ struct CreateIdentityView: View {
         // via `dash_sdk_sign_with_mnemonic_and_path` and zeroes the
         // buffers immediately. The mnemonic stays in Keychain; the
         // derivation path lives on `PersistentPlatformAddress`.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: platformState.currentNetwork)
         // What this submission was started with. The pickers stay live
         // while the keys are derived, and keys derived for one selection
         // are never submitted with another.
