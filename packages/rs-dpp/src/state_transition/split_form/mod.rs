@@ -1,5 +1,6 @@
 //! Transaction and witness codecs for the split form of a state transition.
 
+mod bundle;
 mod codec;
 mod slots;
 mod types;

@@ -16,6 +16,8 @@ pub use max_actions_per_transition::{
 pub use memo::{ShieldedMemo, MEMO_PAYLOAD_SIZE, MEMO_SIZE};
 
 use bincode::{Decode, DecodeUntrusted, Encode};
+#[cfg(feature = "state-transitions")]
+use platform_serialization_derive::PlatformSplitContent;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
 
@@ -236,6 +238,7 @@ pub struct OrchardBundleParams {
     derive(Serialize, Deserialize),
     serde(rename_all = "camelCase")
 )]
+#[cfg_attr(feature = "state-transitions", derive(PlatformSplitContent))]
 pub struct SerializedAction {
     /// Unique tag derived from the spent note's position and spending key.
     /// Published on-chain to prevent double-spends: if this nullifier already
@@ -285,6 +288,7 @@ pub struct SerializedAction {
         all(feature = "serde-conversion", not(feature = "json-conversion")),
         serde(with = "crate::serialization::serde_bytes")
     )]
+    #[cfg_attr(feature = "state-transitions", platform_split(witness))]
     pub spend_auth_sig: [u8; 64],
 }
 

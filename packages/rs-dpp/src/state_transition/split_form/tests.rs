@@ -1,3 +1,5 @@
+mod shielded;
+
 use super::*;
 use crate::identity::KeyType;
 use crate::serialization::{PlatformSerializable, Signable};
@@ -191,17 +193,17 @@ fn should_join_every_eligible_kind_and_generation_with_or_without_its_sidecar() 
 }
 
 #[test]
-fn should_refuse_every_address_input_and_shielded_kind_on_both_paths() {
+fn should_refuse_every_address_input_kind_including_shield_on_both_paths() {
     let mut seen = std::collections::BTreeSet::new();
     for (_, st) in every_kind_and_generation() {
         let kind = st.signable_bytes().unwrap()[0];
-        if matches!(kind, 10..=22 | 26..=29) {
+        if matches!(kind, 10..=15) {
             assert!(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).is_err());
             assert_refused(&st, &[1, 0, 0], None);
             seen.insert(kind);
         }
     }
-    assert_eq!(seen.len(), 17);
+    assert_eq!(seen.len(), 6);
 }
 
 #[test]
