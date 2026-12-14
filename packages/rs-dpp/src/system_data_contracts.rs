@@ -114,11 +114,9 @@ impl ConfigurationForSystemContract for SystemDataContract {
                 config.set_sized_integer_types_enabled(false);
                 Ok(config)
             }
-            // `recipientKeyIndex` is stored as the four bytes of a key id.
+            // No integer property: the default config
             SystemDataContract::KeyExchange => {
-                let mut config = DataContractConfig::default_for_version(platform_version)?;
-                config.set_sized_integer_types_enabled(true);
-                Ok(config)
+                DataContractConfig::default_for_version(platform_version)
             }
         }
     }
@@ -2395,20 +2393,18 @@ mod token_market_tests {
 #[cfg(all(test, feature = "key-exchange-contract", feature = "validation"))]
 mod key_exchange_tests {
     use super::*;
+    use crate::consensus::basic::BasicError;
+    use crate::consensus::ConsensusError;
     use crate::data_contract::accessors::v0::DataContractV0Getters;
     use crate::data_contract::document_type::accessors::{
         DocumentTypeV0Getters, DocumentTypeV2Getters,
     };
-    use crate::data_contract::document_type::{
-        decode_private_document_payload, encode_private_document_payload, DocumentTypeRef,
-    };
+    use crate::data_contract::document_type::DocumentTypeRef;
     use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
     use crate::document::transfer::Transferable;
     use crate::nft::TradeMode;
     use crate::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
     use crate::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
-    use platform_value::Value;
-    use std::collections::BTreeMap;
 
     /// The key exchange contract, registered as the chain registers it, under full validation.
     fn contract() -> DataContract {
@@ -2459,27 +2455,50 @@ mod key_exchange_tests {
             .private_document()
             .expect("private exchange")
             .entry_size() as usize;
-        // The SDK also needs the exchange id, version, identities, key ids,
-        // recovery data, authentication tags and padding inside the fixed slot.
+        // The SDK also needs the version, identities, key ids, bucket, recovery
+        // data, authentication tags and padding inside the fixed slot.
         let primitives =
             ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE + ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE;
         assert_eq!(entry_size, primitives + 578);
     }
 
+    /// The entry holds no document property (the exchange id is derived from the secret), but
+    /// the type declares `exchangeId`: a document type with no properties does not register.
     #[test]
-    fn should_round_trip_the_private_exchange_id_in_the_client_payload() {
-        let contract = contract();
-        let document_type = document_type(&contract);
-        let properties = BTreeMap::from([(
-            key_exchange::properties::EXCHANGE_ID.to_string(),
-            Value::Bytes32([0x42; 32]),
-        )]);
-        let encoded = encode_private_document_payload(document_type, properties.clone())
-            .expect("encode exchange payload");
-        let decoded =
-            decode_private_document_payload(document_type, &encoded, PlatformVersion::latest())
-                .expect("decode exchange payload");
-        assert_eq!(decoded, properties);
+    fn should_need_a_declared_property_to_register_the_private_type() {
+        let platform_version = PlatformVersion::latest();
+        let source = SystemDataContract::KeyExchange
+            .source(platform_version)
+            .expect("the source");
+        let mut document_schemas = source.document_schemas;
+        let schema = document_schemas[key_exchange::NAME]
+            .as_object_mut()
+            .expect("the type's schema");
+        schema.insert("properties".to_string(), serde_json::json!({}));
+        schema.remove("required");
+        let result = DataContractFactory::new(platform_version.protocol_version)
+            .expect("a factory")
+            .create_own_with_id(
+                Identifier::from(source.id_bytes),
+                Identifier::from(source.owner_id_bytes),
+                0,
+                document_schemas.into(),
+                Some(
+                    SystemDataContract::KeyExchange
+                        .configuration_in_platform_version(platform_version)
+                        .expect("the configuration"),
+                ),
+                None,
+            );
+        assert!(matches!(
+            result,
+            Err(ProtocolError::ConsensusError(error))
+                if matches!(
+                    error.as_ref(),
+                    ConsensusError::BasicError(BasicError::JsonSchemaError(error))
+                        if error.keyword() == "minProperties"
+                )
+        ));
     }
 
     #[test]

@@ -18,12 +18,14 @@ wallet verifies both signature components. The two parties can then derive
 application keys from the same secret. The recipient needs no second exchange
 to reply.
 
-The type describes one required plaintext property inside the encrypted
-entry, `exchangeId` at position 0. It is a fresh random 32-byte value chosen by
-the sender. Clients authenticate the envelope, check the identities and key
-IDs, and keep this ID private. The chain checks the size and destination
-store. It cannot check the contents. The bucket, timing and number of entries
-remain visible.
+Registration requires a property, so the schema declares `exchangeId`.
+Each party derives this 32-byte ID as `SHA-256("Dash/KeyExchange/v1/id" || ss)`
+from the shared secret `ss`. The signature covers the ID and the entry omits
+it. Use the [exchange layout](../../docs/protocol/key-exchange.md#entry-layout-format-version-1).
+The generic private-document encoder cannot build an exchange. Clients check
+the identities and key IDs and keep the exchange ID private. The chain checks
+the size and destination store. It cannot check the contents. The bucket,
+timing and number of entries remain visible.
 
 Wallets use 16 sender rows and 16 recipient columns. Scan one column for
 incoming entries and add the outgoing row for recovery. Use verified bucket

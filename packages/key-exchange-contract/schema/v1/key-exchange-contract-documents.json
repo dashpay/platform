@@ -15,7 +15,7 @@
         "byteArray": true,
         "minItems": 32,
         "maxItems": 32,
-        "description": "A fresh random identifier inside the encrypted exchange",
+        "description": "Derived from the exchange's secret and not stored in the entry: docs/protocol/key-exchange.md defines the entry format, not the generic private-document encoding",
         "position": 0
       }
     },

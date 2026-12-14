@@ -28,13 +28,22 @@ are a valid exchange. The private entry fee applies with no identity-key read.
 An identity balance alone cannot pay for the append. A request in a different
 contract requires its own shielded transition.
 
-The schema describes the client payload inside the encrypted entry. Its only
-property, `exchangeId`, is required at position 0 and holds 32 random bytes
-chosen afresh by the initiator. Clients must authenticate this value with the
-exchange. A wallet identifies an exchange by the authenticated initiator's
-identity and `exchangeId` together. A different sender could choose the same
-ID. Reject conflicting reuse of an ID by the same initiator. A new exchange
-between the same pair uses a new ID.
+Registration requires at least one declared property. The schema declares
+`exchangeId` at position 0. The entry omits this field and uses the
+[exchange layout](#entry-layout-format-version-1) below. The generic
+private-document encoder cannot produce this layout.
+
+Each party derives the 32-byte exchange ID from the shared secret `ss`.
+
+```text
+exchangeId = SHA-256("Dash/KeyExchange/v1/id" || ss)
+```
+
+Concatenate the ASCII label, without a terminator or length prefix, and the
+32 raw bytes of `ss`. A fresh encapsulation gives the same pair a new secret
+and a new ID. A wallet can index exchanges by the authenticated initiator's
+identity and `exchangeId`. For `ss` of 32 copies of `0x11`, `exchangeId` is
+`78b6c00524c78024e5537b79d584c665292afb2b1338f6ae373f339e42c18bbb`.
 
 ## Keys for a new exchange
 
@@ -72,7 +81,7 @@ added later. This example leaves the SDK's registration defaults unchanged.
 2. Encapsulate to the recipient's key. The initiator and recipient obtain
    the same 32-byte secret `ss` by encapsulation and decapsulation. Authenticate
    the parties, their key IDs, the encapsulation, the format, the bucket and
-   the private exchange ID with the composite signature.
+   the exchange ID derived from `ss` with the composite signature.
 3. A verified `getPrivateDocumentEntries` page proves the entry's
    `block_height` and `block_time_ms` in Drive's 16-byte header. After
    decryption, require a proof for **each identity** at or after that
@@ -97,14 +106,66 @@ when a key was added or the order of registration and append within a block.
 The reader therefore checks the keys in the proved state without claiming
 that they were eligible at the instant of append.
 
-Place a format byte first in the encrypted plaintext and reject unknown
-versions. Pad inside authenticated encryption so the full entry is always
-5,120 bytes. The 1,137-byte encapsulation and 3,405-byte composite signature
-leave 578 bytes for the ID, version, key information, recovery, tags and
-padding. The [companion Rust SDK change](https://github.com/dashpay/platform/pull/6809)
-specifies the private envelope encoding and test vector. A private DashPay request
-uses a separate encrypted entry. Legacy requests remain readable, with no
-public fallback for new hybrid requests.
+A private DashPay request uses a separate encrypted entry. Legacy requests
+remain readable, with no public fallback for new hybrid requests.
+
+### Entry layout, format version 1
+
+The [companion Rust SDK change](https://github.com/dashpay/platform/pull/6809)
+implements this layout. `H` is SHA-256, `||` concatenates raw bytes, and every
+derived key is 32 bytes. Both seals use a 12-byte all-zero nonce and include
+a 16-byte authentication tag. Associated data covers the bytes preceding each
+seal, starting at offset 0.
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 1 | Format version, `1`, in clear |
+| 1 | 1,137 | `kem_ciphertext`, in clear |
+| 1,138 | 48 | `recovery` = ChaCha20-Poly1305(`rk`, nonce 0, first 1,138 bytes, `ss`) |
+| 1,186 | 3,934 | `body` = ChaCha20-Poly1305(`ek`, nonce 0, first 1,186 bytes, plaintext) |
+
+```text
+rk = H("Dash/KeyExchange/v1/recovery" || recovery secret || version || kem_ciphertext)
+ek = H("Dash/KeyExchange/v1/entry" || ss || version)
+```
+
+The plaintext of `body` occupies 3,918 bytes. Offsets start at its first byte.
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 32 | Initiator identity ID |
+| 32 | 32 | Recipient identity ID |
+| 64 | 4 | Initiator key ID (type 11), u32 little endian |
+| 68 | 4 | Recipient key ID (type 13), u32 little endian |
+| 72 | 1 | Bucket |
+| 73 | 3,405 | Composite signature over `m` |
+| 3,478 | 440 | Zero padding |
+
+The initiator signs `m` as an identity key signs data. Use the raw 32-byte
+contract and identity IDs and the UTF-8 bytes of `keyExchange` for `type`.
+`u32le` encodes a four-byte unsigned integer in little-endian order.
+
+```text
+m = H("Dash/KeyExchange/v1/sign" || version || contract id || u32le(len(type)) || type
+      || bucket || exchangeId || initiator id || recipient id || u32le(initiator key id)
+      || u32le(recipient key id) || H(kem_ciphertext) || H(recovery))
+```
+
+A reader derives `exchangeId` after decapsulation or sender recovery and
+includes it in `m` when verifying the signature. This binds the signature
+to the shared secret without transmitting the ID.
+
+The clear version byte is authenticated by both seals and the signature.
+Reject an unknown version, nonzero padding or a bucket different from the one
+the entry was read from. Use fresh encapsulation randomness for every entry,
+including retries, so each key is used only once with the zero nonce.
+
+Enumerate the recipient's type-13 keys bound to `keyExchange` in the proved
+identity. The current contract-key reference can miss older keys. Apply the
+proof-height and key-status checks above. Each candidate can cost one
+decapsulation and one authentication check of the 3,934-byte body per entry.
+Decapsulation alone cannot identify the right key. The key that authenticates
+the body must match the recipient key ID inside it.
 
 ### Sender recovery
 
@@ -137,6 +198,29 @@ of each digest's first byte. For a recovery secret of 32 copies of `0x11`,
 a sender ID of 32 copies of `0x22` and a recipient ID of 32 copies of `0x33`,
 the digests begin with `0x63` and `0xc4`. Row 6 and column 12 give bucket
 108 (`0x6c`).
+
+The following fixed inputs reproduce a version 1 entry.
+
+| Input | Value |
+| --- | --- |
+| Recovery secret | 32 × `0x11` |
+| Initiator ID | 32 × `0x22` |
+| Recipient ID | 32 × `0x33` |
+| Recipient type-13 private key | 112 × `0x44` (64-byte ML-KEM seed, then the P-384 scalar), key ID 3, bound to `keyExchange` |
+| Initiator type-11 private key | 80 × `0x55` (32-byte ML-DSA-65 seed, then the P-384 scalar), key ID 2, `AUTHENTICATION` `HIGH` |
+| Encapsulation randomness | 80 × `0x77` |
+
+Both signature components are deterministic. The recipient and the recovering
+initiator obtain the same secret and ID. The application key below uses this
+contract, type `keyExchange` and the initiator as writer.
+
+| Output | Value |
+| --- | --- |
+| Bucket | 108 |
+| SHA-256 of the 5,120-byte entry | `36cd3a154bbc70219e4158c9efa7fada6f109b2c1517c68cfb16eff5757840b2` |
+| `ss` | `df890bcc4bf27de883432d92c362298276f458ce4780a33321e1fc743237450f` |
+| `exchangeId` | `6a0691df6d5ffb49d4faa87885ffe1479bf01802848030b213112808f93fd17c` |
+| Application key | `d332263f2af89f9cef08047edf1b6e1fbd2a94fcee802b4fdf543b8ff7dd7514` |
 
 Rotating an identity key leaves these coordinates unchanged. The public
 column narrows the possible recipients. The row is visible in each bucket
@@ -178,11 +262,11 @@ key = SHA-256("Dash/KeyExchange/v1/use" || ss || exchangeId || contract id
 ```
 
 Here `||` concatenates bytes without separators. The label is ASCII with no
-terminator or length. The secret, private exchange ID, application contract
-ID and writer's identity ID each occupy 32 raw bytes. The document type is
-the UTF-8 name in the application contract, prefixed by its byte length as a
-four-byte little-endian integer. The writer is the party sending the
-application message, which can be either party to the exchange.
+terminator or length. The secret, the exchange ID derived from it, the
+application contract ID and the writer's identity ID each occupy 32 raw bytes.
+The document type is the UTF-8 name in the application contract, prefixed by
+its byte length as a four-byte little-endian integer. The writer is the party
+sending the application message, which can be either party to the exchange.
 
 The two parties can derive both directions. Authentication under a derived
 symmetric key alone cannot prove which party wrote a message. Keep any

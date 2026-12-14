@@ -22,7 +22,7 @@ describe('Key Exchange Contract', () => {
     expect(schema.keyExchange.canBeDeleted).to.equal(false);
   });
 
-  it('should describe only the exchange identifier inside the encrypted payload', () => {
+  it('should declare only the 32-byte exchange identifier in the schema', () => {
     const { properties, required, additionalProperties } = schema.keyExchange;
     expect(Object.keys(properties)).to.deep.equal(['exchangeId']);
     expect(required).to.deep.equal(['exchangeId']);
