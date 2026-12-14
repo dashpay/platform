@@ -56,6 +56,7 @@ use crate::version::system_limits::SystemLimits;
 ///   carry over 500,000 stores.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
+    max_witness_size: None,
     max_contract_state_transition_size: 112_000,
     max_expanded_definitions_size: Some(262_144), // changed: a contract's document types expand to at most 256 KiB, every reference to a definition written out
     max_elected_moderated_field_value_size: Some(64_000), // changed: a value of a document an elected team may delete takes up to 64,000 bytes

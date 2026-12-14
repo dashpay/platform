@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use super::broadcast::{
     convert_proof_result, require_execution_proved, BroadcastStateTransition, WaitForOutcome,
 };
+use super::broadcast_request::TransitionSubmission;
 use super::put_settings::PutSettings;
 use crate::platform::Fetch;
 use crate::Error;
@@ -22,7 +23,7 @@ use dpp::voting::votes::Vote;
 use dpp::ProtocolError;
 
 /// Waitable trait provides a way to wait for a response of a state transition after it has been broadcast and
-/// receive altered objects.
+/// receive altered objects. The transition must have been sent in the legacy form.
 ///
 /// This is a simple convenience trait wrapping the [`BroadcastStateTransition::wait_for_response`] method.
 #[async_trait::async_trait]
@@ -73,7 +74,7 @@ impl Waitable for Document {
     }
 }
 
-/// Waits for the proof of a document batch and returns the document it left
+/// Waits for the proof of a legacy-form document batch and returns the document it left
 /// together with the credit balance of the batch's owner after it: from
 /// protocol version 14 the proof carries both, read from one state, and the
 /// verified outcome hands the balance out; a proof made at an earlier version
@@ -108,12 +109,36 @@ pub(crate) async fn wait_for_document_and_owner_balance_with_metadata(
     execution_proof_required: bool,
 ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
     let doc_id = single_document_id(&state_transition)?;
-
     let (outcome, metadata) = state_transition
         .wait_for_outcome_with_metadata(sdk, settings)
         .await?;
     document_and_owner_balance(outcome, doc_id, execution_proof_required)
         .map(|(document, owner_balance)| (document, owner_balance, metadata))
+}
+
+impl TransitionSubmission<'_> {
+    pub(crate) async fn wait_for_document(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        execution_proof_required: bool,
+    ) -> Result<Document, Error> {
+        self.wait_for_document_with_metadata(sdk, settings, execution_proof_required)
+            .await
+            .map(|(document, _, _)| document)
+    }
+
+    pub(crate) async fn wait_for_document_with_metadata(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+        execution_proof_required: bool,
+    ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
+        let doc_id = single_document_id(self.transition)?;
+        let (outcome, metadata) = self.wait_for_outcome(sdk, settings).await?;
+        document_and_owner_balance(outcome, doc_id, execution_proof_required)
+            .map(|(document, owner_balance)| (document, owner_balance, metadata))
+    }
 }
 
 /// The document a verified batch outcome proves, with the owner's balance the
@@ -198,18 +223,28 @@ impl Waitable for Identity {
         state_transition: StateTransition,
         settings: Option<PutSettings>,
     ) -> Result<Self, Error> {
-        let result: Result<Self, Error> = state_transition.wait_for_response(sdk, settings).await;
+        TransitionSubmission::for_legacy_wait(&state_transition)?
+            .wait_for_identity(sdk, settings)
+            .await
+    }
+}
 
-        match result {
-            Ok(identity) => Ok(identity),
+impl TransitionSubmission<'_> {
+    pub(super) async fn wait_for_identity(
+        &self,
+        sdk: &Sdk,
+        settings: Option<PutSettings>,
+    ) -> Result<Identity, Error> {
+        match self.wait_for_execution::<Identity>(sdk, settings).await {
+            Ok((identity, _)) => Ok(identity),
             // TODO: We need to refactor sdk Error to be able to retrieve gRPC error code and identify conflicts
             Err(Error::AlreadyExists(_)) => {
-                let identity_id = if let StateTransition::IdentityCreate(st) = state_transition {
+                let identity_id = if let StateTransition::IdentityCreate(st) = self.transition {
                     st.identity_id()
                 } else {
                     return Err(Error::Generic(format!(
                         "expected identity create state transition, got {:?}",
-                        state_transition.name()
+                        self.transition.name()
                     )));
                 };
 

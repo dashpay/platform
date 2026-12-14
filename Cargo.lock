@@ -2521,10 +2521,13 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "mockall",
+ "nix",
  "nonempty",
+ "orchard",
  "platform-version",
  "prost",
  "rand 0.8.8",
+ "rayon",
  "regex",
  "reopen",
  "rocksdb",
@@ -5615,6 +5618,7 @@ dependencies = [
  "secp256k1 0.33.1",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

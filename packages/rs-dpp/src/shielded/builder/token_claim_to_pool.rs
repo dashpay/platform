@@ -6,12 +6,15 @@ use crate::data_contract::associated_token::token_distribution_key::TokenDistrib
 use crate::identity::signer::Signer;
 use crate::identity::IdentityPublicKey;
 use crate::prelude::{Identifier, IdentityNonce, UserFeeIncrease};
-use crate::shielded::{token_pool_output_only_extra_sighash_data, OrchardBundleParams};
+use crate::shielded::{
+    token_pool_output_only_extra_sighash_data, OrchardBundleParams, TokenClaimToPoolBundle,
+};
 use crate::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
 use crate::state_transition::batch_transition::methods::v1::DocumentsBatchTransitionMethodsV1;
 use crate::state_transition::batch_transition::BatchTransition;
 use crate::state_transition::StateTransition;
 use crate::ProtocolError;
+use platform_version::version::feature_initial_protocol_versions::TOKEN_CLAIM_TO_POOL_V1_INITIAL_PROTOCOL_VERSION;
 use platform_version::version::PlatformVersion;
 
 use super::{build_output_only_bundle, serialize_authorized_bundle, OrchardProver};
@@ -96,11 +99,16 @@ pub async fn build_token_claim_to_pool_transition<
         token_contract_position,
         distribution_type,
         claim_up_to,
-        OrchardBundleParams {
-            actions: sb.actions,
-            anchor: sb.anchor,
-            proof: sb.proof,
-            binding_signature: sb.binding_signature,
+        TokenClaimToPoolBundle {
+            amount: (platform_version.protocol_version
+                >= TOKEN_CLAIM_TO_POOL_V1_INITIAL_PROTOCOL_VERSION)
+                .then_some(amount),
+            bundle: OrchardBundleParams {
+                actions: sb.actions,
+                anchor: sb.anchor,
+                proof: sb.proof,
+                binding_signature: sb.binding_signature,
+            },
         },
         public_note,
         identity_public_key,

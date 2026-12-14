@@ -19,7 +19,7 @@ The keys of each cost object:
 | `amount` | integer, 1 to 281474976710655 | required | How many tokens the action costs |
 | `contractId` | identifier (32 bytes) | this contract | The contract whose token is charged, when it is not this one |
 | `effect` | `0` transfer to the contract owner, `1` burn | `0` | What happens to the tokens paid |
-| `gasFeesPaidBy` | `0` document owner, `1` contract owner, `2` prefer contract owner | `0` | Who the contract owner offers to have pay the gas of this action (acted on from protocol version 14) |
+| `gasFeesPaidBy` | `0` document owner (the signer, see [Who pays the gas](#who-pays-the-gas-gasfeespaidby)), `1` contract owner, `2` prefer contract owner | `0` | Who the contract owner offers to have pay the gas of this action (acted on from protocol version 14) |
 | `optional` | boolean | `false` | `true` lets a transition skip the token and pay the gas in credits instead (protocol version 14) |
 
 ## Example
@@ -79,7 +79,7 @@ When the transition is processed:
 
 Every state read is charged, including on refusal. From protocol version 14, the issuer metadata and, for an external token, its contract are read only when the recipient is frozen. A transparent owner self-payment retains the payer freeze and balance checks and makes no transfer, so it performs neither the pause nor recipient checks. A [payment from the shielded pool](../data-model/token-shielded-pools.md#documents-paid-from-the-pool) retains its separate pool validation.
 
-The signer pays: the creator for a create, the owner for a replace, delete, transfer or price update, and the buyer for a purchase.
+The signer pays: the creator for a create, the owner for a replace, delete, transfer or price update, and the buyer for a purchase. On a type with [`permissions`](permissions.md) a replace, delete, transfer or price update may be signed by an identity the rules grant it, and that identity pays, not the owner.
 
 ## `effect`: transfer or burn
 

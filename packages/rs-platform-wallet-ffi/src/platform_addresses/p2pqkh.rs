@@ -440,7 +440,7 @@ mod tests {
     /// mnemonic's seed, with a manager over `persister`.
     fn wallet_handle_on(persister: FFIPersister) -> Handle {
         let manager = mock_manager_with(persister);
-        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the seed");
+        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
         let wallet = runtime().block_on(async {
             manager
                 .create_wallet_from_seed_bytes(
@@ -726,7 +726,7 @@ mod tests {
     #[test]
     fn should_offer_no_receive_address_through_a_handle_kept_past_the_wallets_removal() {
         let manager = mock_manager_with(p2pqkh_storing_persister());
-        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the seed");
+        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
         let wallet = runtime().block_on(async {
             manager
                 .create_wallet_from_seed_bytes(

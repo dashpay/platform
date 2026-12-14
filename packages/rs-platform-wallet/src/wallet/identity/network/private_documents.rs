@@ -782,12 +782,11 @@ pub(super) fn ensure_one_private_document_bucket(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
+    use crate::changeset::PlatformWalletPersistence;
     use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::test_support::NoopTestPersister;
     use crate::wallet::identity::network::SeedCryptoProvider;
-    use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
+    use crate::wallet::platform_wallet::PlatformWallet;
     use crate::PlatformWalletManager;
     use dash_sdk::error::ContextProviderError;
     use dash_sdk::platform::private_document_entries::{
@@ -894,27 +893,6 @@ pub(super) mod tests {
     const SIGNING_KEY_ID: KeyID = 0;
     pub(crate) const ENCRYPTION_KEY_ID: KeyID = 1;
     pub(crate) const DECRYPTION_KEY_ID: KeyID = 2;
-
-    /// A backend that keeps nothing.
-    pub(crate) struct NoPersistence;
-
-    impl PlatformWalletPersistence for NoPersistence {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
 
     struct NoopEventHandler;
     impl EventHandler for NoopEventHandler {}
@@ -1118,7 +1096,10 @@ pub(super) mod tests {
     pub(crate) async fn wallet(
         phrase: &str,
         own: &Identity,
-    ) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+    ) -> (
+        PlatformWalletManager<NoopTestPersister>,
+        Arc<PlatformWallet>,
+    ) {
         wallet_with(phrase, own, Some(contract()), Some(contract())).await
     }
 
@@ -1129,7 +1110,10 @@ pub(super) mod tests {
         own: &Identity,
         held: Option<DataContract>,
         proved: Option<DataContract>,
-    ) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+    ) -> (
+        PlatformWalletManager<NoopTestPersister>,
+        Arc<PlatformWallet>,
+    ) {
         wallet_on_provider(
             phrase,
             own,
@@ -1148,8 +1132,11 @@ pub(super) mod tests {
         own: &Identity,
         provider: HeldContract,
         proved: Option<DataContract>,
-    ) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
-        wallet_on_backend(Arc::new(NoPersistence), phrase, own, provider, proved).await
+    ) -> (
+        PlatformWalletManager<NoopTestPersister>,
+        Arc<PlatformWallet>,
+    ) {
+        wallet_on_backend(Arc::new(NoopTestPersister), phrase, own, provider, proved).await
     }
 
     /// [`wallet`], on the backend `persistence`: one that keeps the shielded
