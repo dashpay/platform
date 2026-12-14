@@ -20,10 +20,8 @@ use crate::data_contract::config::v3::DataContractConfigGettersV3;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::class_methods::compile_role::RoleCompilations;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
-use crate::data_contract::document_type::class_methods::try_from_schema::typed_properties::TypedSource;
+use crate::data_contract::document_type::class_methods::shared_validation::TypedBuild;
 use crate::data_contract::document_type::class_methods::validate_permissions::validate_document_type_permissions;
-use crate::data_contract::document_type::definition::v0::property::Property;
-use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::{
     DocumentTypeDefinition, DocumentTypeDefinitionV0,
 };
@@ -36,7 +34,7 @@ use crate::data_contract::document_type::property_constraints::{
     is_rule_name, parse_permission_condition, stored_version_path,
 };
 use crate::data_contract::document_type::v2::DocumentTypeV2;
-use crate::data_contract::document_type::{ContestedPatterns, DocumentType};
+use crate::data_contract::document_type::DocumentType;
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{TokenConfiguration, TokenContractPosition};
 use crate::validation::operations::ProtocolValidationOperation;
@@ -50,7 +48,7 @@ use super::property_equality_kind;
 /// Parses a document type schema through the generation-5 grammar: generation 4's, then the
 /// type's `permissions`.
 ///
-/// `typed` is the typed definition the type is built from, with the contract's typed
+/// `build` supplies the typed definition the type is built from, with the contract's typed
 /// definitions, when it is built from one: every stage of generation 4 reads it, and
 /// `permissions` is read from it too, as the definition writes it ([`written_permissions`]).
 /// Otherwise `permissions` is read from `schema`. `roles` holds the shared roles the build of
@@ -67,7 +65,7 @@ fn try_from_schema_generation_5(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    typed: Option<TypedSource<'_>>,
+    build: Option<TypedBuild<'_, '_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     roles: &mut RoleCompilations,
@@ -75,6 +73,7 @@ fn try_from_schema_generation_5(
     validation_operations: &mut impl Extend<ProtocolValidationOperation>,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentTypeV2, ProtocolError> {
+    let typed = build.as_ref().map(|build| build.source);
     let mut document_type = super::v4::try_from_schema_generation_4(
         data_contract_id,
         data_contract_system_version,
@@ -82,7 +81,7 @@ fn try_from_schema_generation_5(
         name,
         schema,
         schema_defs,
-        typed,
+        build,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -166,27 +165,23 @@ impl DocumentType {
     }
 
     /// The generation-5 parse for a document type built from its typed definition: every
-    /// stage reads `definition` and the contract's `definitions`, its `permissions` included,
-    /// and is handed no schema and no `$defs`. The document type keeps `definition` and holds no
-    /// schema, as generation 4 builds one. `contested_patterns` says whether the patterns of its
-    /// contested indexes are compiled as they are read. `roles` holds the shared roles the build
-    /// of the contract has compiled.
+    /// stage reads the typed source in `build`, including its permissions. The document type
+    /// keeps its definition, while the successful checks and compiled roles stay with the build.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::data_contract::document_type::class_methods) fn try_from_definition_through_generation_5(
         data_contract_id: Identifier,
         data_contract_system_version: u16,
         contract_config_version: u16,
         name: &str,
-        definition: &DocumentTypeDefinitionV0,
-        definitions: Option<&SortedMap<Property>>,
+        build: TypedBuild<'_, '_>,
         token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
         data_contact_config: &DataContractConfig,
         roles: &mut RoleCompilations,
         full_validation: bool,
-        contested_patterns: ContestedPatterns,
         validation_operations: &mut impl Extend<ProtocolValidationOperation>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        let definition = build.source.definition;
         let (not_read, not_read_defs) = super::v3::schema_not_read();
         try_from_schema_generation_5(
             data_contract_id,
@@ -195,11 +190,7 @@ impl DocumentType {
             name,
             not_read,
             not_read_defs.as_ref(),
-            Some(TypedSource {
-                definition,
-                definitions,
-                contested_patterns,
-            }),
+            Some(build),
             token_configurations,
             data_contact_config,
             roles,

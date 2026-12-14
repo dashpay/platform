@@ -12,6 +12,7 @@ use crate::platform_types::state_transitions_processing_result::StateTransitionE
 use crate::rpc::core::MockCoreRPCLike;
 use crate::test::helpers::setup::TempPlatform;
 use assert_matches::assert_matches;
+use dpp::bincode;
 use dpp::block::block_info::BlockInfo;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
@@ -30,6 +31,7 @@ use dpp::data_contract::errors::DataContractError;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::identity::identity_nonce::IDENTITY_NONCE_VALUE_FILTER;
 use dpp::identity::{IdentityPublicKey, SecurityLevel};
+use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::platform_value::{platform_value, Value};
 use dpp::prelude::Identifier;
 use dpp::serialization::PlatformSerializable;
@@ -470,6 +472,44 @@ pub(in crate::execution) fn regex_format_schema() -> Value {
     })
 }
 
+/// A property's comment survives the typed format and does not affect compatibility.
+pub(in crate::execution) fn pad_contract(
+    contract: &mut DataContractInSerializationFormat,
+    target: usize,
+    version: &PlatformVersion,
+) {
+    let add = |contract: &mut DataContractInSerializationFormat, length| {
+        let DataContractInSerializationFormat::V3(v3) = contract else {
+            panic!("typed contract")
+        };
+        let comment = "x".repeat(length);
+        v3.document_definitions.insert(
+            "extra".into(),
+            DocumentTypeDefinition::try_from_schema(
+                &platform_value!({
+                    "type": "object",
+                    "properties": {"p": {"type": "string", "position": 0, "$comment": comment}},
+                    "additionalProperties": false
+                }),
+                version,
+            )
+            .unwrap(),
+        );
+    };
+    add(contract, target);
+    let overhead = bincode::encode_to_vec(&*contract, PLATFORM_BINCODE_CONFIG)
+        .unwrap()
+        .len()
+        - target;
+    add(contract, target - overhead);
+    assert_eq!(
+        bincode::encode_to_vec(&*contract, PLATFORM_BINCODE_CONFIG)
+            .unwrap()
+            .len(),
+        target
+    );
+}
+
 /// What `check_tx` and one block made of a transition.
 pub(in crate::execution) struct Outcome {
     /// The consensus errors `check_tx` refused the transition with, or its own error.
@@ -525,6 +565,25 @@ pub(in crate::execution) fn check_and_process(
     fetch_nonce: impl Fn(&TempPlatform<MockCoreRPCLike>) -> Option<u64>,
     platform_version: &PlatformVersion,
 ) -> Outcome {
+    check_and_process_at(
+        platform,
+        owner_id,
+        transition_bytes,
+        fetch_nonce,
+        &BlockInfo::default(),
+        platform_version,
+    )
+}
+
+/// Run the mempool and block checks with a specific inclusion time and height.
+pub(in crate::execution) fn check_and_process_at(
+    platform: &TempPlatform<MockCoreRPCLike>,
+    owner_id: Identifier,
+    transition_bytes: Vec<u8>,
+    fetch_nonce: impl Fn(&TempPlatform<MockCoreRPCLike>) -> Option<u64>,
+    block_info: &BlockInfo,
+    platform_version: &PlatformVersion,
+) -> Outcome {
     let platform_state = platform.state.load();
     let platform_ref = PlatformRef {
         drive: &platform.drive,
@@ -557,7 +616,7 @@ pub(in crate::execution) fn check_and_process(
         .process_raw_state_transitions(
             &[transition_bytes],
             &platform_state,
-            &BlockInfo::default(),
+            block_info,
             &transaction,
             platform_version,
             false,

@@ -1,4 +1,5 @@
 use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use super::broadcast_request::TransitionSubmission;
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::{
     proof_binds_document_write, wait_for_document_and_owner_balance,
@@ -22,6 +23,7 @@ use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransition
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+use dpp::state_transition::batch_transition::methods::DocumentWriteKind;
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
@@ -69,6 +71,9 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
     /// the document from protocol version 14 (a snapshot at the proof's block;
     /// `None` for a proof made at an earlier version). That is the document's
     /// owner unless the creation options name another signer.
+    ///
+    /// The default implementation expects a legacy-form broadcast from
+    /// [`put_to_platform`](Self::put_to_platform).
     #[allow(clippy::too_many_arguments)]
     async fn put_to_platform_and_wait_for_response_with_owner_balance(
         &self,
@@ -107,6 +112,9 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
     /// is indexOnly or the write is a replace on a document type with
     /// permissions. [`put_to_platform_and_wait_for_response_with_owner_balance`](Self::put_to_platform_and_wait_for_response_with_owner_balance)
     /// accepts an affected-state snapshot for any document type.
+    ///
+    /// The default implementation expects a legacy-form broadcast from
+    /// [`put_to_platform`](Self::put_to_platform).
     #[allow(clippy::too_many_arguments)]
     async fn put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
         &self,
@@ -200,18 +208,12 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         )
         .await?;
 
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        wait_after_broadcast(broadcast, async move {
-            // The proof of a write to an indexOnly document, or of a replace on a type with
-            // permissions, shows the state the write leaves, not that this write executed, and
-            // no stronger proof exists for it
-            if !proves_execution {
-                return wait_for_document_and_owner_balance(sdk, state_transition, settings)
-                    .await
-                    .map(|(document, _owner_balance)| document);
-            }
-            Self::wait_for_response(sdk, state_transition, settings).await
-        })
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
+        wait_after_broadcast(
+            broadcast,
+            submission.wait_for_document(sdk, settings, proves_execution),
+        )
         .await
     }
 
@@ -237,11 +239,14 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         )
         .await?;
 
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        wait_after_broadcast(broadcast, async move {
-            wait_for_document_and_owner_balance(sdk, state_transition, settings).await
-        })
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
+        wait_after_broadcast(
+            broadcast,
+            submission.wait_for_document_with_metadata(sdk, settings, false),
+        )
         .await
+        .map(|(document, owner_balance, _)| (document, owner_balance))
     }
 
     async fn put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
@@ -270,16 +275,12 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         )
         .await?;
 
-        let broadcast = state_transition.broadcast(sdk, settings).await;
-        wait_after_broadcast(broadcast, async move {
-            wait_for_document_and_owner_balance_with_metadata(
-                sdk,
-                state_transition,
-                settings,
-                execution_proof_required,
-            )
-            .await
-        })
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, sdk, settings).await?;
+        wait_after_broadcast(
+            broadcast,
+            submission.wait_for_document_with_metadata(sdk, settings, execution_proof_required),
+        )
         .await
     }
 }
@@ -301,6 +302,34 @@ fn is_replacement(document: &Document) -> bool {
     document
         .revision()
         .is_some_and(|revision| revision != INITIAL_REVISION)
+}
+
+/// Refuses a put of `document` its caller means as a replace, signed by `signer_identity_id`,
+/// that would be sent as a create: a document carrying no revision past the initial one is put as
+/// a create ([`is_replacement`]), and a create is signed by the document's owner, so a named
+/// signer other than the owner would be dropped. Absent or naming the owner, the signer changes
+/// nothing, and a create stays signed by its owner. Call it before putting a document meant to
+/// replace the stored one; [`PutDocument::put_to_platform`] does not, since a put of the initial
+/// revision is a genuine create.
+///
+/// Returns [`Error::InvalidRequest`] naming the revision when the put would drop the signer.
+pub fn ensure_a_replace_keeps_its_signer(
+    document: &Document,
+    signer_identity_id: Option<Identifier>,
+) -> Result<(), Error> {
+    match signer_identity_id {
+        Some(signer_identity_id)
+            if signer_identity_id != document.owner_id() && !is_replacement(document) =>
+        {
+            Err(Error::InvalidRequest(format!(
+                "a replace signed by {signer_identity_id}, which does not own the document, needs \
+                 the stored revision + 1; the document carries revision {:?}, which is put as a \
+                 create only its owner signs",
+                document.revision()
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn prepare_document_for_transition(document: &Document, document_type: &DocumentType) -> Document {
@@ -375,15 +404,16 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
 
     // A replace may be signed by an identity other than the document's owner, and reserves
     // that identity's nonce; a create is always signed by its owner
-    let signer_id = if is_replacement {
-        creation_options.unwrap_or_default().batch_owner_id(
-            document_type.as_ref(),
-            document.owner_id(),
-            sdk.version(),
-        )?
-    } else {
-        document.owner_id()
-    };
+    let signer_id = creation_options.unwrap_or_default().write_signer_id(
+        if is_replacement {
+            DocumentWriteKind::StoredDocument
+        } else {
+            DocumentWriteKind::Create
+        },
+        document_type.as_ref(),
+        document.owner_id(),
+        sdk.version(),
+    )?;
     let contract_id = document_type.data_contract_id();
     let put_settings = settings.unwrap_or_default();
     let (document_type, identity_public_key) = (&document_type, &identity_public_key);
@@ -478,6 +508,36 @@ mod tests {
 
     fn owner_id() -> Identifier {
         Identifier::from([2u8; 32])
+    }
+
+    /// A replace by an identity other than the owner must carry the stored revision + 1: at the
+    /// initial revision, or none, the document would be put as a create signed as its owner.
+    #[test]
+    fn should_refuse_a_replace_by_another_identity_at_the_initial_revision() {
+        let grantee = Identifier::from([9u8; 32]);
+        let document_at = |revision: Option<u64>| -> Document {
+            DocumentV0 {
+                owner_id: owner_id(),
+                revision,
+                ..Default::default()
+            }
+            .into()
+        };
+
+        for revision in [None, Some(INITIAL_REVISION)] {
+            let error = ensure_a_replace_keeps_its_signer(&document_at(revision), Some(grantee))
+                .expect_err("a grantee's replace at the initial revision is refused");
+            assert!(
+                matches!(&error, Error::InvalidRequest(reason) if reason.contains("revision")),
+                "the error is an invalid request naming the revision: {error}"
+            );
+            for signer in [None, Some(owner_id())] {
+                ensure_a_replace_keeps_its_signer(&document_at(revision), signer)
+                    .expect("the owner may still put the document as a create");
+            }
+        }
+        ensure_a_replace_keeps_its_signer(&document_at(Some(2)), Some(grantee))
+            .expect("a grantee replaces at the stored revision + 1");
     }
 
     #[test]

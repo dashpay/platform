@@ -120,6 +120,16 @@ pub struct DocumentV0 {
         )
     )]
     pub moderated_by: Option<Identifier>,
+    /// The identity that wrote this revision when it is not the document's owner: on a
+    /// document type with `permissions`, a replace, a price update or a transfer by an identity
+    /// the type's rules let act on another's document. `None` when the owner wrote it, and on
+    /// every document of a type without permissions. A moderator's change of the fields the
+    /// type keeps for its moderators leaves it as it was.
+    #[cfg_attr(
+        feature = "serde-conversion",
+        serde(rename = "$editorId", default, skip_serializing_if = "Option::is_none")
+    )]
+    pub editor_id: Option<Identifier>,
     /// The data contract version this document's bytes conform to — assigned
     /// by Drive when document content is (re-)supplied (create/replace) and
     /// preserved across server-side rewrites (transfer/purchase). Selects the
@@ -223,6 +233,9 @@ impl fmt::Display for DocumentV0 {
         if let Some(moderated_by) = self.moderated_by {
             write!(f, "moderated_by:{} ", moderated_by)?;
         }
+        if let Some(editor_id) = self.editor_id {
+            write!(f, "editor_id:{} ", editor_id)?;
+        }
 
         if self.properties.is_empty() {
             write!(f, "no properties")?;
@@ -261,6 +274,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
     }
 

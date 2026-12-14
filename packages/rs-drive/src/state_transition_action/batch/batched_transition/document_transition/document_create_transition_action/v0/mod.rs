@@ -347,6 +347,7 @@ impl DocumentFromCreateTransitionActionV0 for Document {
                         creator_id,
                         moderated_at: moderated.then_some(block_info.time_ms),
                         moderated_by: moderated.then_some(owner_id),
+                        editor_id: None,
                     }
                     .into()),
                     version => Err(ProtocolError::UnknownVersionMismatch {
@@ -479,6 +480,7 @@ impl DocumentFromCreateTransitionActionV0 for Document {
                         creator_id,
                         moderated_at: (*moderated).then_some(block_info.time_ms),
                         moderated_by: (*moderated).then_some(owner_id),
+                        editor_id: None,
                     }
                     .into()),
                     version => Err(ProtocolError::UnknownVersionMismatch {

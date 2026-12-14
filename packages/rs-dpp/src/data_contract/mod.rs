@@ -66,6 +66,7 @@ use crate::ProtocolError::{PlatformDeserializationError, PlatformSerializationEr
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 pub use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
 use crate::data_contract::document_type::ensure_private_document_stores_within_limit;
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
 use crate::data_contract::group::Group;
@@ -351,15 +352,20 @@ impl DataContract {
         platform_version: &PlatformVersion,
     ) -> Result<usize, ProtocolError> {
         let contract_definitions = self.contract_definitions();
+        // A mempool parse defers building validators until this measurement.
+        // Only a contract held as typed definitions has a shared map to check.
+        let mut shared = self.definitions().map(SharedValidation::new);
         let document_types = self.document_types();
         let mut size = SizeWriter::default();
         measure(&(document_types.len() as u64), &mut size)?;
         for (name, document_type) in document_types {
-            let compiled = DocumentTypeInSerializationFormat::try_from_document_type(
-                document_type.as_ref(),
-                contract_definitions,
-                platform_version,
-            )?;
+            let compiled =
+                DocumentTypeInSerializationFormat::try_from_document_type_with_shared_validation(
+                    document_type.as_ref(),
+                    contract_definitions,
+                    shared.as_mut(),
+                    platform_version,
+                )?;
             measure(name, &mut size)?;
             measure(&compiled, &mut size)?;
         }
@@ -432,12 +438,12 @@ fn decode_serialization_format_trusted<C: Config>(
 /// A contract of typed definitions (format version 3) is decoded from at most
 /// `max_serialized_size` bytes: a node stores one in no more, so a longer one is no node's. A
 /// transition, which carries the whole contract, is decoded as a transition and not here:
-/// from protocol version 16 it takes up to 65,535 bytes, and registration refuses the longer
+/// from protocol version 16 it takes up to 112,000 bytes, and registration refuses the longer
 /// contract one carries (`DataContractMaxSerializedSizeExceededError`). The bound is on
 /// what the decoder is given, so a longer contract is refused before its definitions are
-/// decoded or checked for their one form, and it is what bounds the walk of registration that
-/// runs before a document type is built, which visits the contract's definitions once for
-/// each document type. Bytes that follow a contract within that size are left to the caller.
+/// decoded or checked for their one form. Registration reads the shared definitions once
+/// and checks each document type against them. Bytes that follow a contract within that
+/// size are left to the caller.
 fn decode_serialization_format_untrusted<C: Config>(
     data: &[u8],
     config: C,

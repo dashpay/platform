@@ -79,13 +79,15 @@ internal object QueriesNative {
     /**
      * The `propertyConstraints` rules (protocol version 14) of [documentType]
      * as a JSON array in name order, each
-     * `{"name", "rule", "reads": [{"path", "kind"}], "readsOwner", "readsSystem", "readsStored", "readsTotals", "readsReferenced"}`:
+     * `{"name", "rule", "reads": [{"path", "kind"}], "readsOwner", "readsActor", "readsSystem", "readsStored", "readsTotals", "readsReferenced"}`:
      * `kind` is `value`, `presence`, `text`, `identifier`, `length`, `count`,
      * `elements` or `bytes`, a property of the stored version listed under
      * its `$old.` path, `readsSystem` names the system values the rule reads
      * (`$createdAt`, `$updatedAtBlockHeight`, `$revision`, `$old.$updatedAt`,
      * ...), `readsStored` says whether it reads the stored version through
-     * `$old.` (missing from a library built before it),
+     * `$old.` (missing from a library built before it), `readsActor`
+     * whether it reads `$actorId`, the identity signing the write, which
+     * `reads` leaves out (missing from a library built before it),
      * `readsTotals` lists its `countOf` and `sumOf` totals as
      * `{"kind", "documentType", "property" (a sumOf only), "filter"}`, and
      * `readsReferenced` the values it reads of the documents the type's
@@ -444,8 +446,9 @@ internal object QueriesNative {
     external fun systemGetCurrentQuorumsInfo(sdk: Long): String?
 
     /**
-     * Epochs info as a JSON array. [startEpoch] (decimal string) may be null
-     * to start from the current epoch. Returns JSON, or null.
+     * Epochs info as a JSON array. [startEpoch] (decimal string) may be null,
+     * which starts from epoch 0 when ascending (not from the current epoch:
+     * see [systemGetCurrentEpoch]). Returns JSON, or null.
      */
     external fun systemGetEpochsInfo(
         sdk: Long,
@@ -453,6 +456,13 @@ internal object QueriesNative {
         count: Int,
         ascending: Boolean,
     ): String?
+
+    /**
+     * The current (newest started) epoch as a JSON object with the keys [systemGetEpochsInfo]
+     * writes per epoch, read with proofs (`dash_sdk_system_get_current_epoch`). Null without an
+     * exception when Platform has no epoch yet; a failed read throws.
+     */
+    external fun systemGetCurrentEpoch(sdk: Long): String?
 
     // ── Group ─────────────────────────────────────────────────────────────
 

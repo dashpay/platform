@@ -40,8 +40,8 @@ pub(crate) struct ActedOnVersions<'a> {
 /// walk, with the actor as the value the leaf finds by and in its writer positions, and the
 /// stored owner as the lookup owner, which no role reads. A by-id leaf is resolved as the
 /// reference to the document whose id the acted-on document holds. A leaf the actor does not
-/// hold, its found document missing, its contract or type missing, or its `where` unmet, is not
-/// held; a failure of Drive is an `Err`.
+/// hold, its found document missing or past its `ttl`, its contract or type missing, or its
+/// `where` unmet, is not held; a failure of Drive is an `Err`.
 pub(crate) struct DocumentPermissionResolver<'a> {
     platform: &'a PlatformStateRef<'a>,
     block_info: &'a BlockInfo,

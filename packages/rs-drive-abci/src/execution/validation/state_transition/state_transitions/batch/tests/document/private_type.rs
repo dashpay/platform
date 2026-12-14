@@ -12,6 +12,7 @@ use dpp::data_contract::config::moderation::{
 use dpp::data_contract::config::DataContractConfig;
 use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
 use dpp::document::{Document, DocumentV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -20,6 +21,8 @@ use dpp::state_transition::contract_user_moderation_transition::methods::Contrac
 use dpp::state_transition::contract_user_moderation_transition::{
     ContractUserModerationAction, ContractUserModerationTransition,
 };
+use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
+use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::tests::json_document::json_document_to_json_value;
 use drive::drive::RootTree;
 use drive::grovedb::Element;
@@ -40,21 +43,39 @@ async fn secret_create(
     signer: &SimpleSigner,
     platform_version: &PlatformVersion,
 ) -> Vec<u8> {
-    let secret_type = contract
-        .document_type_for_name("secret")
-        .expect("expected the secret type");
+    private_create(
+        contract
+            .document_type_for_name("secret")
+            .expect("the secret type"),
+        BTreeMap::from([("note".to_string(), Value::Text("hello".to_string()))]),
+        identity,
+        key,
+        signer,
+        platform_version,
+    )
+    .await
+}
+
+async fn private_create(
+    document_type: DocumentTypeRef<'_>,
+    properties: BTreeMap<String, Value>,
+    identity: &Identity,
+    key: &IdentityPublicKey,
+    signer: &SimpleSigner,
+    platform_version: &PlatformVersion,
+) -> Vec<u8> {
     let entropy = [7u8; 32];
     let mut document = Document::V0(DocumentV0 {
         owner_id: identity.id(),
-        properties: BTreeMap::from([("note".to_string(), Value::Text("hello".to_string()))]),
+        properties,
         ..Default::default()
     });
     document
-        .set_id_for_creation(secret_type, &entropy, 1, platform_version)
+        .set_id_for_creation(document_type, &entropy, 1, platform_version)
         .expect("expected to set the document id");
     BatchTransition::new_document_creation_transition_from_document(
         document,
-        secret_type,
+        document_type,
         entropy,
         key,
         1,
@@ -274,6 +295,41 @@ async fn should_refuse_a_batch_create_on_a_private_document_type() {
         outcome,
         platform_version,
     );
+}
+
+/// A well-formed plaintext payload must not give the writer a public route around the
+/// private exchange store, even with a funded identity and a valid signature.
+#[tokio::test]
+async fn should_refuse_a_public_key_exchange_in_check_tx_and_in_a_block() {
+    let platform_version = PlatformVersion::latest();
+    let mut platform = TestPlatformBuilder::new()
+        .build_with_mock_rpc()
+        .set_genesis_state();
+    let (identity, signer, key) = setup_identity(&mut platform, 958, dash_to_credits!(1.0));
+    let contract = load_system_data_contract(SystemDataContract::KeyExchange, platform_version)
+        .expect("key exchange contract");
+    let raw = private_create(
+        contract
+            .document_type_for_name(key_exchange::NAME)
+            .expect("exchange type"),
+        BTreeMap::from([(
+            key_exchange::properties::EXCHANGE_ID.to_string(),
+            Value::Bytes32([7; 32]),
+        )]),
+        &identity,
+        &key,
+        &signer,
+        platform_version,
+    )
+    .await;
+    let (errors, result) = check_tx_and_process(&platform, raw, platform_version);
+    assert_matches!(errors.as_slice(),
+        [ConsensusError::BasicError(BasicError::DocumentTypePrivateError(e))]
+        if e.document_type_name() == key_exchange::NAME && e.data_contract_id() == contract.id());
+    assert_matches!(result,
+        StateTransitionExecutionResult::UnpaidConsensusError(
+            ConsensusError::BasicError(BasicError::DocumentTypePrivateError(e)))
+        if e.document_type_name() == key_exchange::NAME && e.data_contract_id() == contract.id());
 }
 
 /// A signer banned on a moderated contract is refused a Batch on its private type as any

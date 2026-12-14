@@ -12,6 +12,7 @@ use crate::execution::validation::state_transition::batch::{
 };
 use dpp::data_contract::config::v0::{DataContractConfigGettersV0, DataContractConfigSettersV0};
 use dpp::data_contract::config::DataContractConfig;
+use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
 use dpp::version::DefaultForPlatformVersion;
 use drive::config::DriveConfig;
 
@@ -1480,6 +1481,97 @@ async fn should_read_no_total_only_a_rule_reading_the_actor_reads_for_moderation
     .expect("the restore's totals");
     assert!(changed.is_empty() && restored.is_empty());
     assert!(context.operations_slice().is_empty(), "nothing is billed");
+}
+
+const SHARED_BADGE: &str = "sharedBadge";
+
+/// A badge whose title anyone may change, by document permissions (protocol version 16), and
+/// whose `level` moderators write.
+fn shared_badge_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "documentsMutable": true,
+        "moderatorAbilities": { "changeFields": ["level"] },
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "level": { "type": "integer", "minimum": 0, "maximum": 10, "position": 1 },
+        },
+        "required": ["title"],
+        "additionalProperties": false,
+        "permissions": {
+            "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["title"] },
+            "anyoneRetitles": { "roles": "$authenticated", "actions": ["replace"], "fields": ["title"] },
+        },
+    })
+}
+
+/// A moderator's change of the fields a type keeps for its moderators leaves `$editorId` as
+/// the last document write left it: the stranger who retitled the owner's badge stays its
+/// editor, beside the moderator's stamp.
+#[tokio::test]
+async fn should_keep_the_editor_through_a_moderators_change() {
+    let platform_version = PlatformVersion::latest();
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        platform_version,
+        |contract| add_document_type(contract, SHARED_BADGE, shared_badge_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (badge, create) = setup
+        .create_document_of_type_with(&setup.user, SHARED_BADGE, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+        })
+        .await;
+    assert_success(&setup.process(&create, &transaction));
+
+    let mut retitled = badge.clone();
+    retitled.set("title", Value::Text("second".to_string()));
+    retitled.increment_revision().expect("expected a revision");
+    let retitle = BatchTransition::new_document_replacement_transition_from_document(
+        retitled,
+        setup
+            .contract
+            .document_type_for_name(SHARED_BADGE)
+            .expect("expected the badge type"),
+        &setup.stranger.key,
+        setup.stranger.contract_nonce(),
+        0,
+        None,
+        &setup.stranger.signer,
+        platform_version,
+        Some(StateTransitionCreationOptions {
+            signer_identity_id: Some(setup.stranger.id()),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("expected the replacement");
+    assert_success(&setup.process(&retitle, &transaction));
+    let edited = setup
+        .stored_document(SHARED_BADGE, badge.id(), Some(&transaction))
+        .expect("expected the badge");
+    assert_eq!(edited.owner_id(), setup.user.id());
+    assert_eq!(edited.editor_id(), Some(setup.stranger.id()));
+
+    let raise = setup
+        .moderate(
+            &setup.moderator,
+            change_action(SHARED_BADGE, badge.id(), platform_value!({ "level": 2u64 })),
+        )
+        .await;
+    assert_success(&setup.process(&raise, &transaction));
+    let raised = setup
+        .stored_document(SHARED_BADGE, badge.id(), Some(&transaction))
+        .expect("expected the badge");
+    assert_eq!(raised.moderated_by(), Some(setup.moderator.id()));
+    assert_eq!(
+        raised.editor_id(),
+        Some(setup.stranger.id()),
+        "the moderator's change keeps the editor"
+    );
 }
 
 const SCORED_BADGE: &str = "scoredBadge";
