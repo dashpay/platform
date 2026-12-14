@@ -344,24 +344,19 @@ impl KeyExchangeSource for TestSource {
                 "the node did not answer".to_string(),
             )));
         }
-        // Every key asked for: held, or proved absent
-        let keys = self.identities.get(&id).map(|identity| {
-            key_ids
-                .iter()
-                .map(|key_id| {
-                    let held = identity
-                        .public_keys()
-                        .get(key_id)
-                        .filter(|_| !self.without_named_keys.contains(&id))
-                        .cloned();
-                    (*key_id, held)
-                })
-                .collect()
-        });
-        Ok(ProvedKeys {
-            identity_id: id,
-            keys,
-            proved_at_height: *self.proved_at_height.lock().unwrap(),
+        // Every key asked for is covered: held, or proved absent
+        let proved_at_height = *self.proved_at_height.lock().unwrap();
+        Ok(match self.identities.get(&id) {
+            None => ProvedKeys::absent(id, proved_at_height),
+            Some(_) if self.without_named_keys.contains(&id) => {
+                ProvedKeys::new(id, key_ids, BTreeMap::new(), proved_at_height)
+            }
+            Some(identity) => ProvedKeys::new(
+                id,
+                key_ids,
+                identity.public_keys().clone(),
+                proved_at_height,
+            ),
         })
     }
 }

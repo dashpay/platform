@@ -517,7 +517,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 &mut identities.keys,
                 (*id, needs.key_ids.clone()),
                 needs.at_least_height,
-                |proved: &ProvedKeys| proved.proved_at_height,
+                |proved: &ProvedKeys| proved.proved_at_height(),
                 || source.identity_keys(*id, &needs.key_ids),
             )
             .await?;
