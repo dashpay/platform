@@ -451,7 +451,7 @@ fn is_voter_identity(identity: &Identity) -> bool {
 /// identity needs an authentication key and an operator identity holds a system key, so
 /// neither is one; an owner from before owner keys existed, holding only its withdrawal key,
 /// is.
-fn is_owner_identity(identity: &Identity) -> bool {
+pub fn is_owner_identity(identity: &Identity) -> bool {
     let keys = identity.public_keys();
     !keys.is_empty()
         && keys
