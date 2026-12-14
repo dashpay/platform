@@ -37,12 +37,18 @@
 //! | Class | What the reader does | Outcomes |
 //! | --- | --- | --- |
 //! | Verified | keeps the exchange | [`KeyExchangeCheck::Verified`] |
-//! | Final | passes the entry over | [`KeyExchangeError::NotForRecipient`], `Envelope`, `WrongBucket`, `OtherRecipientKey`, `SameIdentity`, `UnusableKey`, `Signature`, `IdentityNotFound`, `IdentityUnreadable` |
-//! | Not yet | reads it again later | [`RecipientOpening::NotYetProvable`], [`RecipientOpening::KeyUnavailable`], [`KeyExchangeCheck::NotYetProvable`], and any failed read (a page, the identities) |
+//! | Final | passes the entry over | [`KeyExchangeError::NotForRecipient`], `Envelope`, `WrongBucket`, `OtherRecipientKey`, `SameIdentity`, `UnusableKey` (a named key proved absent included), `Signature`, `IdentityNotFound` |
+//! | Not yet | reads it again later | [`RecipientOpening::NotYetProvable`], [`RecipientOpening::KeyUnavailable`], [`KeyExchangeCheck::NotYetProvable`], and every failed read (a page, the identities' keys) |
 //! | The caller's own failure | fixes its keys or its call | [`KeyExchangeError::Encapsulation`] (a private key handed over that is not one), [`KeyExchangeError::OtherParties`] (identities given that the entry does not name) |
 //!
+//! A final outcome rests only on proved data or on the entry's own bytes. No failure of a read,
+//! a transport error included, is ever final: a node cannot make a reader lose an exchange.
 //! A bucket's cursor moves only past entries that ended verified or final
 //! ([`KeyExchangeCursors::advance`]): past one that is not yet read, it would skip an exchange.
+//!
+//! To check an entry, a reader reads only the keys it names of its two identities, proved
+//! ([`UnverifiedKeyExchange::add_needed`], [`Sdk::fetch_key_exchange_identities`]): one small
+//! answer per identity, however many keys the identity holds.
 //!
 //! An entry is appended with a `PrivateDocumentCreateFromShieldedPool` transition of version 1
 //! naming [`SealedKeyExchange::bucket`], paid from shielded notes:
@@ -61,10 +67,8 @@
 use crate::platform::private_document_entries::{
     PrivateDocumentEntries, PrivateDocumentEntriesQuery, PrivateDocumentEntry,
 };
-use crate::platform::proved_identity::{
-    fetch_proved_identity, prove_at_least, ProvedIdentity, PROVED_IDENTITY_FETCHES,
-};
-use crate::platform::types::identity_with_keys::cannot_be_read_whole;
+use crate::platform::proved_identity::{prove_at_least, ProvedIdentity, PROVED_IDENTITY_FETCHES};
+use crate::platform::types::identity_with_keys::IdentityWithKeysQuery;
 use crate::platform::{Fetch, FetchMany, Identifier, ProtocolRequirement};
 use crate::{Error, Sdk};
 use dpp::dashcore::key::rand::CryptoRng;
@@ -74,7 +78,9 @@ use dpp::identity::contract_bounds::{ContractBounds, DocumentTypeBoundsCheck};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::signer::Signer;
-use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{
+    Identity, IdentityPublicKey, IdentityV0, KeyID, KeyType, Purpose, SecurityLevel,
+};
 use dpp::prelude::TimestampMillis;
 use dpp::system_data_contracts::key_exchange_contract;
 use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
@@ -84,7 +90,9 @@ use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITI
 use drive::drive::document::private_document_store::private_document_store_key;
 use drive::drive::RootTree;
 use drive::grovedb::Element;
-use drive_proof_verifier::types::KeysInPath;
+use drive_proof_verifier::types::{
+    IdentityKeySelection, IdentityWithKeys, KeysInPath, SelectedIdentityKeys,
+};
 use futures::{StreamExt, TryStreamExt};
 use platform_encryption::{
     key_exchange_entry_parts, key_exchange_id, key_exchange_recovery, key_exchange_signing_message,
@@ -93,7 +101,7 @@ use platform_encryption::{
     KEY_EXCHANGE_KEM_CIPHERTEXT_LEN, KEY_EXCHANGE_RECOVERY_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN,
     KEY_EXCHANGE_SIGNATURE_LEN,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use zeroize::Zeroizing;
 
@@ -107,8 +115,8 @@ pub const KEY_EXCHANGE_COUNTS_PER_READ: usize = 64;
 /// Why a key exchange could not be written, opened or checked.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum KeyExchangeError {
-    /// The key is not one a key exchange uses on that side. Reading: final, the entry is
-    /// refused. Writing: the caller chose another key.
+    /// The key is not one a key exchange uses on that side, or the identity is proved not to
+    /// hold it. Reading: final, the entry is refused. Writing: the caller chose another key.
     #[error("key {key_id} of identity {identity} {reason}")]
     UnusableKey {
         identity: Identifier,
@@ -150,10 +158,16 @@ pub enum KeyExchangeError {
     /// appended the entry. Final.
     #[error("the identity {0} the entry names does not exist")]
     IdentityNotFound(Identifier),
-    /// An identity the entry names cannot be read whole ([`KeyExchangeIdentity::Unreadable`]),
-    /// so the entry cannot be judged, now or later. Final.
-    #[error("the identity {0} the entry names cannot be read whole")]
-    IdentityUnreadable(Identifier),
+}
+
+impl KeyExchangeError {
+    /// Whether reading an entry failed on the caller's own side (its keys, or the identities
+    /// it gave), not on the entry: the entry is not judged, and a bucket's cursor does not move
+    /// past it. Every other error of opening or checking an entry is final: the entry is
+    /// passed over.
+    pub fn is_callers_own_failure(&self) -> bool {
+        matches!(self, Self::Encapsulation(_) | Self::OtherParties { .. })
+    }
 }
 
 /// What checking an opened exchange against its two identities gives
@@ -217,29 +231,16 @@ pub enum RecipientPrivateKey {
     Unavailable,
 }
 
-/// An identity an entry is checked against, as the reader fetched it
-/// ([`Sdk::fetch_key_exchange_identities`]).
-#[derive(Clone, Debug, PartialEq)]
-pub enum KeyExchangeIdentity {
-    /// The identity, or its absence, proved at the height its proof is of.
-    Proved(ProvedIdentity),
-    /// The identity cannot be read whole: it holds more keys than a whole identity is read
-    /// with, or than one answer can carry. Reading it again gives the same failure, so an entry
-    /// naming it cannot be judged ([`KeyExchangeError::IdentityUnreadable`], final), and the
-    /// other entries of a batch are judged as usual.
-    Unreadable,
-}
-
-impl KeyExchangeIdentity {
-    /// What one read of an identity gave: an identity that cannot be read whole is
-    /// [`Self::Unreadable`], and any other failure stays an error, to read again later.
-    fn from_read(read: Result<ProvedIdentity, Error>) -> Result<Self, Error> {
-        match read {
-            Ok(proved) => Ok(Self::Proved(proved)),
-            Err(error) if cannot_be_read_whole(&error) => Ok(Self::Unreadable),
-            Err(error) => Err(error),
-        }
-    }
+/// What a reader needs of one identity to check entries against it
+/// ([`Sdk::fetch_key_exchange_identities`]): a proof at or after the block of the latest entry
+/// it checks, and the keys those entries name of it. Only these keys are read, so an
+/// identity's other keys, however many it holds, never stand in the way.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeyExchangeKeysNeeded {
+    /// The height of the latest block whose entry it checks: a proof at or after it is needed.
+    pub at_least_height: u64,
+    /// The ids of the identity's keys the entries name.
+    pub key_ids: BTreeSet<KeyID>,
 }
 
 /// One entry of a bucket of the `keyExchange` type, as a proved page gives it
@@ -928,21 +929,33 @@ impl UnverifiedKeyExchange {
         self.block_height
     }
 
-    /// [`Self::verify`] against the identities [`Sdk::fetch_key_exchange_identities`] fetched:
-    /// an identity the entry names that cannot be read whole refuses it
-    /// ([`KeyExchangeError::IdentityUnreadable`], final), and one that was not fetched is the
-    /// caller's own failure ([`KeyExchangeError::OtherParties`]).
+    /// Adds what checking this exchange needs to `needed`: each of its two identities proved at
+    /// or after the entry's block, with the key the entry names of it (the initiator's signing
+    /// key, the recipient's key). Entries of a batch add to one map, and
+    /// [`Sdk::fetch_key_exchange_identities`] reads each identity once.
+    pub fn add_needed(&self, needed: &mut BTreeMap<Identifier, KeyExchangeKeysNeeded>) {
+        for (party, key_id) in [
+            (self.initiator_id(), self.header.initiator_key_id),
+            (self.recipient_id(), self.header.recipient_key_id),
+        ] {
+            let party = needed.entry(party).or_default();
+            party.at_least_height = party.at_least_height.max(self.block_height);
+            party.key_ids.insert(key_id);
+        }
+    }
+
+    /// [`Self::verify`] against the identities [`Sdk::fetch_key_exchange_identities`] fetched.
+    /// An identity the entry names that was not fetched is the caller's own failure
+    /// ([`KeyExchangeError::OtherParties`]).
     pub fn verify_fetched(
         &self,
-        identities: &BTreeMap<Identifier, KeyExchangeIdentity>,
+        identities: &BTreeMap<Identifier, ProvedIdentity>,
     ) -> Result<KeyExchangeCheck, KeyExchangeError> {
-        let proved = |id: Identifier| match identities.get(&id) {
-            Some(KeyExchangeIdentity::Proved(proved)) => Ok(proved),
-            Some(KeyExchangeIdentity::Unreadable) => Err(KeyExchangeError::IdentityUnreadable(id)),
-            None => Err(KeyExchangeError::OtherParties {
+        let proved = |id: Identifier| {
+            identities.get(&id).ok_or(KeyExchangeError::OtherParties {
                 initiator: self.initiator_id(),
                 recipient: self.recipient_id(),
-            }),
+            })
         };
         self.verify(proved(self.initiator_id())?, proved(self.recipient_id())?)
     }
@@ -1151,6 +1164,81 @@ impl KeyExchangeCursors {
     }
 }
 
+/// [`Sdk::fetch_key_exchange_identities`] with `fetch` reading the named keys of one identity:
+/// each identity `needed` lists proved at or after its height ([`prove_at_least`]), a few at a
+/// time. Any failed read fails the batch.
+async fn key_exchange_identities<F, Fut>(
+    needed: &BTreeMap<Identifier, KeyExchangeKeysNeeded>,
+    fetch: F,
+) -> Result<BTreeMap<Identifier, ProvedIdentity>, Error>
+where
+    F: Fn(Identifier, BTreeSet<KeyID>) -> Fut + Sync,
+    Fut: std::future::Future<Output = Result<ProvedIdentity, Error>> + Send,
+{
+    let fetch = &fetch;
+    // Owned entries, as `fetch_proved_identities` takes them, so the future is `Send`
+    let needed: Vec<(Identifier, KeyExchangeKeysNeeded)> = needed
+        .iter()
+        .map(|(identity_id, needed)| (*identity_id, needed.clone()))
+        .collect();
+    futures::stream::iter(needed)
+        .map(|(identity_id, needed)| async move {
+            let read = |identity_id| fetch(identity_id, needed.key_ids.clone());
+            let proved = prove_at_least(identity_id, needed.at_least_height, &read).await?;
+            Ok((identity_id, proved))
+        })
+        .buffer_unordered(PROVED_IDENTITY_FETCHES)
+        .try_collect()
+        .await
+}
+
+/// The keys `key_ids` of the identity `identity_id`, proved: `IdentityWithKeys` reads naming
+/// them, at most as many as one answer holds each (`max_returned_elements`). A proof of the
+/// identity's absence in any read makes it absent; otherwise the keys are put together, with
+/// the height of the earliest read, which a caller holds to the entry's height.
+async fn fetch_identity_keys(
+    sdk: &Sdk,
+    identity_id: Identifier,
+    key_ids: BTreeSet<KeyID>,
+) -> Result<ProvedIdentity, Error> {
+    let per_read = (sdk.version().drive_abci.query.max_returned_elements as usize).max(1);
+    let key_ids: Vec<KeyID> = key_ids.into_iter().collect();
+    let chunks: Vec<&[KeyID]> = if key_ids.is_empty() {
+        vec![&[]]
+    } else {
+        key_ids.chunks(per_read).collect()
+    };
+    let mut identity: Option<IdentityV0> = None;
+    let mut proved_at_height = u64::MAX;
+    for chunk in chunks {
+        let query = IdentityWithKeysQuery::by_id(identity_id).with_keys(
+            IdentityKeySelection::Selected(SelectedIdentityKeys {
+                key_ids: chunk.iter().copied().collect(),
+                ..Default::default()
+            }),
+        );
+        let (read, metadata) = IdentityWithKeys::fetch_with_metadata(sdk, query, None).await?;
+        let Some(read) = read else {
+            return Ok(ProvedIdentity {
+                identity: None,
+                proved_at_height: metadata.height,
+            });
+        };
+        proved_at_height = proved_at_height.min(metadata.height);
+        let identity = identity.get_or_insert_with(|| IdentityV0 {
+            id: read.id,
+            public_keys: BTreeMap::new(),
+            balance: read.balance.unwrap_or_default(),
+            revision: read.revision,
+        });
+        identity.public_keys.extend(read.public_keys);
+    }
+    Ok(ProvedIdentity {
+        identity: identity.map(Identity::V0),
+        proved_at_height,
+    })
+}
+
 /// The gRPC method the bucket counts are read with.
 const GET_PATH_ELEMENTS_METHOD: &str = "get_path_elements";
 
@@ -1214,51 +1302,44 @@ impl Sdk {
         Ok(counts)
     }
 
-    /// The identities `needed` lists, each with the height of the latest block whose entry it
-    /// checks, proved at or after that height ([`UnverifiedKeyExchange::verify`]): fetched a
-    /// few at a time, and once more when a node served a proof from an earlier block (the SDK's
-    /// height tolerance). A proof still earlier the second time fails the fetch with the
-    /// retryable `Error::StaleNode(StaleNodeError::Height)`: the reader then checks those
-    /// entries later, and refuses none of them. The private contact request reader proves its
-    /// identities the same way. An identity that cannot be read whole is
-    /// [`KeyExchangeIdentity::Unreadable`] and fails only the entries naming it
-    /// ([`UnverifiedKeyExchange::verify_fetched`]); the rest of the batch is read as usual.
+    /// The identities `needed` lists, each with only the keys it names of it, proved at or
+    /// after the height listed ([`UnverifiedKeyExchange::add_needed`]): fetched a few at a
+    /// time, and once more when a node served a proof from an earlier block (the SDK's height
+    /// tolerance). A proof still earlier the second time fails the fetch with the retryable
+    /// `Error::StaleNode(StaleNodeError::Height)`. Every failed read fails the fetch, to read
+    /// again later: none of them refuses an entry.
     ///
-    /// The node that serves these fetches learns which identities are asked for. Fetched to
-    /// check an entry of a page it served, they let it link that entry to its two parties,
-    /// which the chain does not record. Proofs keep the answers honest; they do not hide the
-    /// questions.
+    /// Each identity is read as an `IdentityWithKeys` naming its keys, so its answer is small
+    /// however many keys it holds, and a key it does not hold is proved absent: an entry naming
+    /// one is refused ([`KeyExchangeError::UnusableKey`], final). The identities hold only the
+    /// keys asked for, and are for [`UnverifiedKeyExchange::verify_fetched`], not for use as
+    /// whole identities. The private contact request reader proves its identities against an
+    /// entry's height the same way.
+    ///
+    /// The node that serves these fetches learns which identities, and which of their keys, are
+    /// asked for. Fetched to check an entry of a page it served, they let it link that entry to
+    /// its two parties, which the chain does not record. Proofs keep the answers honest; they
+    /// do not hide the questions.
     pub async fn fetch_key_exchange_identities(
         &self,
-        needed: &BTreeMap<Identifier, u64>,
-    ) -> Result<BTreeMap<Identifier, KeyExchangeIdentity>, Error> {
-        let fetch = |identity_id| fetch_proved_identity(self, identity_id);
-        let fetch = &fetch;
-        // Owned pairs, as `fetch_proved_identities` takes them, so the future is `Send`
-        let needed: Vec<(Identifier, u64)> = needed
-            .iter()
-            .map(|(identity_id, height)| (*identity_id, *height))
-            .collect();
-        futures::stream::iter(needed)
-            .map(|(identity_id, height)| async move {
-                let read = prove_at_least(identity_id, height, fetch).await;
-                Ok((identity_id, KeyExchangeIdentity::from_read(read)?))
-            })
-            .buffer_unordered(PROVED_IDENTITY_FETCHES)
-            .try_collect()
-            .await
+        needed: &BTreeMap<Identifier, KeyExchangeKeysNeeded>,
+    ) -> Result<BTreeMap<Identifier, ProvedIdentity>, Error> {
+        key_exchange_identities(needed, |identity_id, key_ids| {
+            fetch_identity_keys(self, identity_id, key_ids)
+        })
+        .await
     }
 
-    /// The identity `identity_id` as the network proves it, read once, which a node may serve
-    /// from the block before the latest: for a reader that fetches the identities itself and
-    /// checks each proof's height against the entry's ([`KeyExchangeIdentity`]). An identity
-    /// that cannot be read whole is [`KeyExchangeIdentity::Unreadable`]; any other failure of
-    /// the read is an error, to read again later.
+    /// The keys `key_ids` of the identity `identity_id`, proved, read once, which a node may
+    /// serve from the block before the latest: for a reader that fetches the identities itself
+    /// and checks each proof's height against the entry's. A key the identity does not hold is
+    /// proved absent; any failed read is an error, to read again later.
     pub async fn fetch_key_exchange_identity(
         &self,
         identity_id: Identifier,
-    ) -> Result<KeyExchangeIdentity, Error> {
-        KeyExchangeIdentity::from_read(fetch_proved_identity(self, identity_id).await)
+        key_ids: &BTreeSet<KeyID>,
+    ) -> Result<ProvedIdentity, Error> {
+        fetch_identity_keys(self, identity_id, key_ids.clone()).await
     }
 
     /// A proved page of bucket `bucket` of the `keyExchange` type, from `start_position`.
@@ -2547,56 +2628,199 @@ mod tests {
         ));
     }
 
-    /// An identity that cannot be read whole refuses only the entries naming it, as final; one
-    /// whose read failed otherwise stays an error, to read again; one not fetched is the
-    /// caller's own failure.
-    #[test]
-    fn should_refuse_only_the_entries_naming_an_identity_that_cannot_be_read_whole() {
-        use crate::platform::types::identity_with_keys::over_budget;
+    /// The answer an `IdentityWithKeys` read naming `key_ids` gets: `identity` with only those
+    /// of its keys it holds.
+    fn holding(identity: &Identity, key_ids: &[KeyID]) -> IdentityWithKeys {
+        IdentityWithKeys {
+            id: identity.id(),
+            balance: Some(identity.balance()),
+            revision: identity.revision(),
+            public_keys: identity
+                .public_keys()
+                .iter()
+                .filter(|(key_id, _)| key_ids.contains(key_id))
+                .map(|(key_id, key)| (*key_id, key.clone()))
+                .collect(),
+            next_start_after: None,
+        }
+    }
 
+    /// The read of the keys `key_ids` of `identity_id`.
+    fn keys_query(identity_id: [u8; 32], key_ids: &[KeyID]) -> IdentityWithKeysQuery {
+        IdentityWithKeysQuery::by_id(Identifier::new(identity_id)).with_keys(
+            IdentityKeySelection::Selected(SelectedIdentityKeys {
+                key_ids: key_ids.iter().copied().collect(),
+                ..Default::default()
+            }),
+        )
+    }
+
+    /// An entry is checked against only the keys it names, each identity read as an
+    /// `IdentityWithKeys` naming them: an identity holding far more keys than the SDK reads a
+    /// whole identity with is checked the same way, and no whole identity is read (the mock,
+    /// answering none, would fail such a read). A named key proved absent refuses the entry, as
+    /// final.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_check_an_entry_against_only_the_keys_it_names() {
         let opened = open_key_exchange_as_initiator(&read(&guide_entry()), &RECOVERY_SECRET)
             .expect("it opens");
-        let proved = |identity: Identity| {
-            KeyExchangeIdentity::Proved(proved_at(&identity, APPENDED_AT_HEIGHT))
+        let mut needed = BTreeMap::new();
+        opened.add_needed(&mut needed);
+        assert_eq!(
+            needed,
+            BTreeMap::from([
+                (
+                    Identifier::new(INITIATOR_ID),
+                    KeyExchangeKeysNeeded {
+                        at_least_height: APPENDED_AT_HEIGHT,
+                        key_ids: BTreeSet::from([INITIATOR_KEY_ID]),
+                    }
+                ),
+                (
+                    Identifier::new(RECIPIENT_ID),
+                    KeyExchangeKeysNeeded {
+                        at_least_height: APPENDED_AT_HEIGHT,
+                        key_ids: BTreeSet::from([RECIPIENT_KEY_ID]),
+                    }
+                ),
+            ])
+        );
+        let sdk_answering = |initiator: IdentityWithKeys| async move {
+            let mut sdk: Sdk = crate::SdkBuilder::new_mock()
+                .with_version(PlatformVersion::latest())
+                .build()
+                .expect("a mock sdk");
+            sdk.mock().set_response_height(APPENDED_AT_HEIGHT);
+            sdk.mock()
+                .expect_fetch(
+                    keys_query(INITIATOR_ID, &[INITIATOR_KEY_ID]),
+                    Some(initiator),
+                )
+                .await
+                .expect("the initiator's key read is expected");
+            sdk.mock()
+                .expect_fetch(
+                    keys_query(RECIPIENT_ID, &[RECIPIENT_KEY_ID]),
+                    Some(holding(&recipient(), &[RECIPIENT_KEY_ID])),
+                )
+                .await
+                .expect("the recipient's key read is expected");
+            sdk
         };
-        let initiator_id = Identifier::new(INITIATOR_ID);
-        let recipient_id = Identifier::new(RECIPIENT_ID);
 
-        let both = BTreeMap::from([
-            (initiator_id, proved(initiator())),
-            (recipient_id, proved(recipient())),
-        ]);
+        let sdk = sdk_answering(holding(&initiator(), &[INITIATOR_KEY_ID])).await;
+        let fetched = sdk
+            .fetch_key_exchange_identities(&needed)
+            .await
+            .expect("the named keys are read");
         assert!(matches!(
-            opened.verify_fetched(&both),
+            opened.verify_fetched(&fetched),
             Ok(KeyExchangeCheck::Verified(_))
         ));
-        let unreadable = BTreeMap::from([
-            (initiator_id, KeyExchangeIdentity::Unreadable),
-            (recipient_id, proved(recipient())),
-        ]);
-        assert_eq!(
-            opened.verify_fetched(&unreadable).map(|_| ()),
-            Err(KeyExchangeError::IdentityUnreadable(initiator_id))
-        );
-        let missing = BTreeMap::from([(recipient_id, proved(recipient()))]);
-        assert!(matches!(
-            opened.verify_fetched(&missing),
-            Err(KeyExchangeError::OtherParties { .. })
-        ));
 
-        // How one read is classed
-        assert!(matches!(
-            KeyExchangeIdentity::from_read(Err(over_budget(&initiator_id, 15_000))),
-            Ok(KeyExchangeIdentity::Unreadable)
-        ));
-        assert!(KeyExchangeIdentity::from_read(Err(Error::Generic(
-            "the node did not answer".to_string()
-        )))
-        .is_err());
-        assert_eq!(
-            KeyExchangeIdentity::from_read(Ok(proved_at(&initiator(), APPENDED_AT_HEIGHT))).ok(),
-            Some(proved(initiator()))
+        // The initiator proved not to hold the key the entry names: refused, final
+        let sdk = sdk_answering(holding(&initiator(), &[])).await;
+        let fetched = sdk
+            .fetch_key_exchange_identities(&needed)
+            .await
+            .expect("the named keys are read");
+        let refused = opened
+            .verify_fetched(&fetched)
+            .map(|_| ())
+            .expect_err("the key is proved absent");
+        assert!(
+            matches!(refused, KeyExchangeError::UnusableKey { .. }),
+            "{refused:?}"
         );
+        assert!(!refused.is_callers_own_failure(), "final: passed over");
+    }
+
+    /// More named keys of one identity than one answer holds are read in several reads, and
+    /// put together.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_read_more_named_keys_than_one_answer_holds_in_several_reads() {
+        let per_read = PlatformVersion::latest()
+            .drive_abci
+            .query
+            .max_returned_elements as KeyID;
+        let key_ids: Vec<KeyID> = (0..=per_read).collect();
+        let many = identity(
+            INITIATOR_ID,
+            key_ids
+                .iter()
+                .map(|key_id| {
+                    key_v0(
+                        *key_id,
+                        KeyType::ECDSA_SECP256K1,
+                        Purpose::AUTHENTICATION,
+                        SecurityLevel::HIGH,
+                        None,
+                        vec![2; 33],
+                        None,
+                    )
+                })
+                .collect(),
+        );
+        let mut sdk: Sdk = crate::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("a mock sdk");
+        sdk.mock().set_response_height(APPENDED_AT_HEIGHT);
+        let (first, rest) = key_ids.split_at(per_read as usize);
+        for chunk in [first, rest] {
+            sdk.mock()
+                .expect_fetch(keys_query(INITIATOR_ID, chunk), Some(holding(&many, chunk)))
+                .await
+                .expect("each read is expected");
+        }
+        let proved = sdk
+            .fetch_key_exchange_identity(
+                Identifier::new(INITIATOR_ID),
+                &key_ids.iter().copied().collect(),
+            )
+            .await
+            .expect("read in two reads");
+        assert_eq!(proved.proved_at_height, APPENDED_AT_HEIGHT);
+        assert_eq!(
+            proved.identity.expect("it exists").public_keys().len(),
+            key_ids.len()
+        );
+    }
+
+    /// Every failed read fails the batch, a transport error and a node behind twice included,
+    /// so nothing is judged and no entry is passed over; an identity the entry names that was
+    /// not fetched is the caller's own failure.
+    #[tokio::test]
+    async fn should_leave_every_entry_unjudged_when_a_read_fails() {
+        let opened = open_key_exchange_as_initiator(&read(&guide_entry()), &RECOVERY_SECRET)
+            .expect("it opens");
+        let mut needed = BTreeMap::new();
+        opened.add_needed(&mut needed);
+        let initiator_id = Identifier::new(INITIATOR_ID);
+        for failure in ["unreachable", "behind"] {
+            let read = key_exchange_identities(&needed, |id, _| {
+                let read = match (id == initiator_id, failure) {
+                    (true, "unreachable") => Err(Error::Generic("unreachable".to_string())),
+                    (true, _) => Ok(proved_at(&initiator(), APPENDED_AT_HEIGHT - 1)),
+                    (false, _) => Ok(proved_at(&recipient(), APPENDED_AT_HEIGHT)),
+                };
+                async move { read }
+            })
+            .await;
+            assert!(read.is_err(), "{failure}");
+        }
+        let only_recipient = BTreeMap::from([(
+            Identifier::new(RECIPIENT_ID),
+            proved_at(&recipient(), APPENDED_AT_HEIGHT),
+        )]);
+        let missing = opened
+            .verify_fetched(&only_recipient)
+            .map(|_| ())
+            .expect_err("the initiator was not fetched");
+        assert!(matches!(missing, KeyExchangeError::OtherParties { .. }));
+        assert!(missing.is_callers_own_failure());
     }
 
     /// The batch fetch of a reader's identities is `Send`, so a host can spawn it.
@@ -2610,7 +2834,8 @@ mod tests {
             .expect("a mock sdk");
         let needed = BTreeMap::new();
         spawnable(sdk.fetch_key_exchange_identities(&needed));
-        spawnable(sdk.fetch_key_exchange_identity(Identifier::new(INITIATOR_ID)));
+        let key_ids = BTreeSet::new();
+        spawnable(sdk.fetch_key_exchange_identity(Identifier::new(INITIATOR_ID), &key_ids));
     }
 
     /// Two identities can hold the same key: an entry the key opens is opened only as the

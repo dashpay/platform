@@ -1,5 +1,5 @@
 use super::identity_with_keys::{
-    cannot_be_read_whole, fetch_whole_identity_within, IdentityKeysPageQuery, IdentityWithKeysQuery,
+    fetch_whole_identity_within, IdentityKeysPageQuery, IdentityWithKeysQuery,
 };
 use crate::platform::types::identity::{IdentityRequest, PublicKeyHash};
 use crate::platform::{Fetch, Query};
@@ -247,14 +247,6 @@ async fn should_hold_an_identity_read_in_one_answer_to_the_budget() {
         matches!(&error, Error::InvalidRequest(message) if message.contains("holds more than")),
         "{error:?}"
     );
-    // A reader that cannot read the identity whole tells this failure from any other
-    assert!(cannot_be_read_whole(&error), "{error:?}");
-    assert!(!cannot_be_read_whole(&Error::InvalidRequest(
-        "another request".to_string()
-    )));
-    assert!(!cannot_be_read_whole(&Error::Generic(
-        "the node did not answer".to_string()
-    )));
     let (fetched, _) = fetch_whole_identity_within(&sdk, identity.id(), 3, None)
         .await
         .expect("an identity within the budget is read");
