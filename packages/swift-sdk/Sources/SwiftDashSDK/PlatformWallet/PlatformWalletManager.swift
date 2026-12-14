@@ -663,6 +663,55 @@ public class PlatformWalletManager: ObservableObject {
     var modelContainer: ModelContainer?
     var signerNetwork: Network?
 
+    /// The identity document signer for the auto-accept drain of `wallet`,
+    /// over `storage` (the mnemonic source the drain verified). Built for
+    /// the network the wallet's Rust side runs on, which is the network the
+    /// drain derives its DashPay keys and new identities their key paths
+    /// on, so the drain and its signer agree. A wallet whose network cannot
+    /// be read is logged and signs on the configured network.
+    func autoAcceptIdentitySigner(
+        for wallet: ManagedPlatformWallet,
+        storage: WalletStorage = WalletStorage()
+    ) -> KeychainSigner? {
+        let walletNetwork: Network?
+        do {
+            walletNetwork = try wallet.coreWallet().network()
+        } catch {
+            SDKLogger.event(
+                "auto_accept_wallet_network_unreadable",
+                category: .lifecycle,
+                severity: .warning,
+                fields: ["wallet_reference": .reference(wallet.walletId)],
+                error: error
+            )
+            walletNetwork = nil
+        }
+        return autoAcceptIdentitySigner(walletNetwork: walletNetwork, storage: storage)
+    }
+
+    /// The identity document signer for a drain of a wallet on
+    /// `walletNetwork`, or on the network captured at `configure` when the
+    /// wallet's own network cannot be read. Nil without persistence, and nil
+    /// when neither network is known: a signer of a guessed network would
+    /// refuse every identity key whose breadcrumb is another network's path.
+    /// Without a signer the drain skips auto-accept.
+    func autoAcceptIdentitySigner(
+        walletNetwork: Network?,
+        storage: WalletStorage = WalletStorage()
+    ) -> KeychainSigner? {
+        guard let modelContainer else { return nil }
+        guard let network = walletNetwork ?? signerNetwork else {
+            SDKLogger.event(
+                "auto_accept_signer_unavailable",
+                category: .lifecycle,
+                severity: .warning,
+                fields: ["reason": .publicText("no_network")]
+            )
+            return nil
+        }
+        return KeychainSigner(modelContainer: modelContainer, network: network, storage: storage)
+    }
+
     /// Convenience reference; the FFI callback context's lifetime is
     /// owned by Rust (retained reference transferred at `configure`,
     /// released when its last worker drops), not by this property.
@@ -1308,7 +1357,10 @@ public class PlatformWalletManager: ObservableObject {
         )
     }
 
-    /// Configure with a raw Sdk pointer (advanced usage).
+    /// Configure with a raw Sdk pointer (advanced usage). Pass `network`
+    /// together with `modelContainer`: without it the DashPay drain of a
+    /// wallet that is not loaded yet has no identity signer and skips
+    /// auto-accept.
     public func configure(
         sdkPointer: UnsafeRawPointer,
         modelContainer: ModelContainer? = nil,
@@ -2489,9 +2541,7 @@ public class PlatformWalletManager: ObservableObject {
         // configured → the drain runs provider-only (account build / contactInfo)
         // and skips auto-accept. `KeychainSigner` is `@unchecked Sendable`;
         // captured (with the resolver) in the detached task below.
-        let identitySigner: KeychainSigner? = self.modelContainer.map {
-            KeychainSigner(modelContainer: $0, network: self.signerNetwork ?? .testnet)
-        }
+        let identitySigner = self.autoAcceptIdentitySigner(for: wallet)
 
         // Drain deferred contact-crypto in the background — it re-fetches and
         // decrypts over the network, so it must not block the caller. The

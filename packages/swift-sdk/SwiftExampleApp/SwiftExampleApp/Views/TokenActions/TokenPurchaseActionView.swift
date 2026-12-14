@@ -510,7 +510,7 @@ struct TokenPurchaseActionView: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
         let contractId = token.contractId
         // `cost(forAmount:)` applies the exact tier rule Drive validates
@@ -632,7 +632,7 @@ struct TokenPurchaseActionView: View {
         isSubmitting = true
         submitGeneration &+= 1
         let gen = submitGeneration
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
         let contractId = token.contractId
         let manager = walletManager

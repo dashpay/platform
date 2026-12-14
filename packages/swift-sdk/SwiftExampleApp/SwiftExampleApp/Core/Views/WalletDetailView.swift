@@ -117,6 +117,7 @@ struct WalletDetailView: View {
             // Balance Card
             BalanceCardView(
                 wallet: wallet,
+                network: wallet.network ?? platformState.currentNetwork,
                 onFundPlatform: { showFundPlatformAddress = true },
                 onTransferPlatform: { showTransferPlatformAddress = true },
                 onWithdrawPlatform: { showWithdrawPlatformAddress = true },
@@ -295,7 +296,7 @@ struct WalletDetailView: View {
             ReceiveAddressView(wallet: wallet)
         }
         .sheet(isPresented: $showSendTransaction) {
-            SendTransactionView(wallet: wallet)
+            SendTransactionView(wallet: wallet, network: wallet.network ?? platformState.currentNetwork)
         }
         .sheet(isPresented: $showWalletInfo) {
             WalletInfoView(wallet: wallet) {
@@ -370,6 +371,7 @@ struct WalletInfoView: View {
     @Environment(\.modelContext) var modelContext
     @EnvironmentObject var walletManager: PlatformWalletManager
     @EnvironmentObject var walletManagerStore: WalletManagerStore
+    @EnvironmentObject var platformState: AppState
     let wallet: PersistentWallet
     var onWalletDeleted: () -> Void = {}
 
@@ -701,7 +703,7 @@ struct WalletInfoView: View {
                         wallet: managed,
                         walletId: wallet.walletId,
                         identities: walletIdentities,
-                        network: wallet.network ?? .testnet
+                        network: wallet.network ?? platformState.currentNetwork
                     )
                 } else {
                     // Wallet manager hasn't loaded this wallet —
@@ -1074,6 +1076,7 @@ struct BalanceCardView: View {
 
     init(
         wallet: PersistentWallet,
+        network: Network,
         onFundPlatform: (() -> Void)? = nil,
         onTransferPlatform: (() -> Void)? = nil,
         onWithdrawPlatform: (() -> Void)? = nil,
@@ -1087,7 +1090,7 @@ struct BalanceCardView: View {
         self.onPlatformBalanceHistory = onPlatformBalanceHistory
         self.onFundShielded = onFundShielded
         let walletId = wallet.walletId
-        let walletNetworkRaw = (wallet.network ?? .testnet).rawValue
+        let walletNetworkRaw = network.rawValue
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )

@@ -50,7 +50,7 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
             newBalance.pointee = 7
             return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
         }
-        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory())
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
         let spend = Task {
             try await manager.shieldedShieldFromIdentityToRecipient(
                 walletId: Data(repeating: 1, count: 32), shieldedAccount: 5,
@@ -116,7 +116,7 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
             clearCalls.record()
             return PlatformWalletFFIResult(code: clearCode.value, message: nil)
         }
-        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory())
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
         let spend = Task {
             try await manager.shieldedShieldFromIdentityToRecipient(
                 walletId: Data(repeating: 1, count: 32), identityId: Data(repeating: 2, count: 32),
@@ -171,7 +171,7 @@ final class ShieldFromIdentityToRecipientAdmissionTests: XCTestCase {
             seen.append(memo.map { String(cString: $0) })
             return PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
         }
-        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory())
+        let signer = KeychainSigner(modelContainer: try DashModelContainer.createInMemory(), network: .testnet)
         for memo in [nil, "", "hi"] as [String?] {
             try await manager.shieldedShieldFromIdentityToRecipient(
                 walletId: Data(repeating: 1, count: 32), identityId: Data(repeating: 2, count: 32),
