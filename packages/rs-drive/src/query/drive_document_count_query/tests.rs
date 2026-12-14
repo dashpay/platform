@@ -87,6 +87,7 @@ fn insert_person_doc(
         creator_id: None,
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
     }
     .into();
 
@@ -1296,6 +1297,7 @@ fn test_compound_range_in_summed_no_proof_uses_per_in_aggregate_fanout() {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         let storage_flags = Some(Cow::Owned(StorageFlags::SingleEpoch(0)));
@@ -1574,6 +1576,7 @@ fn test_range_distinct_proof_uses_compile_time_default_query_limit_not_operator_
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         let storage_flags = Some(Cow::Owned(StorageFlags::SingleEpoch(0)));
@@ -3038,6 +3041,7 @@ mod range_countable_point_lookup_tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         let storage_flags = Some(Cow::Owned(StorageFlags::SingleEpoch(0)));
@@ -3088,6 +3092,7 @@ mod range_countable_point_lookup_tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         let storage_flags = Some(Cow::Owned(StorageFlags::SingleEpoch(0)));

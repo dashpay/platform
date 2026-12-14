@@ -1,0 +1,54 @@
+use super::slots::SlotDeclaration;
+use super::wire::ENVELOPE_MARKER;
+use crate::state_transition::StateTransition;
+use crate::util::hash::hash_single;
+
+/// Submitted bytes, or the transaction alone after its sidecar has been pruned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawStateTransition {
+    pub transaction: Vec<u8>,
+    pub witness: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum StateTransitionForm {
+    Legacy,
+    Split,
+}
+
+impl RawStateTransition {
+    /// Classifies even a malformed transaction by its first byte.
+    pub fn form(&self) -> StateTransitionForm {
+        if self.transaction.first() == Some(&ENVELOPE_MARKER) {
+            StateTransitionForm::Split
+        } else {
+            StateTransitionForm::Legacy
+        }
+    }
+
+    pub fn id(&self) -> [u8; 32] {
+        hash_single(&self.transaction)
+    }
+}
+
+#[derive(Debug)]
+pub enum DecodedStateTransition {
+    Legacy(StateTransition),
+    Split(SplitStateTransition),
+}
+
+#[derive(Debug)]
+pub enum SplitStateTransition {
+    V0(SplitStateTransitionV0),
+}
+
+#[derive(Debug)]
+pub struct SplitStateTransitionV0 {
+    /// Joined transition. With a pruned witness proofs and variable-length signatures are
+    /// empty, and fixed-size signatures are zeroed.
+    pub transition: StateTransition,
+    pub slots: Vec<SlotDeclaration>,
+    pub witness_present: bool,
+    /// Exact bytes covered by signatures, including both envelope tag bytes.
+    pub signed_part: Vec<u8>,
+}

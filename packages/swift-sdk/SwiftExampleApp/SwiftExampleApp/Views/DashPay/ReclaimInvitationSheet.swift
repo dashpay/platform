@@ -227,7 +227,7 @@ struct ReclaimInvitationSheet: View {
                         consumeInvitationVoucher: true
                     )
                 case .register:
-                    let signer = KeychainSigner(modelContainer: modelContext.container)
+                    let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
                     let identityIndex = nextUnusedIdentityIndex()
                     // Pre-broadcast local work — BEFORE the marker is set, so a
                     // failure here leaves no in-flight marker. The register arm

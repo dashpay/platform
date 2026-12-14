@@ -146,7 +146,7 @@ class TokenActionViewModel : ViewModel() {
  *
  *  - iOS: `identity.wallet?.walletId` → `walletManager.wallet(for:)`;
  *    Android: `identity.walletId` hex → `manager.wallets` map.
- *  - iOS: a per-submit `KeychainSigner(modelContainer:)`;
+ *  - iOS: a per-submit `KeychainSigner(modelContainer:network:)`;
  *    Android: the manager-owned `KeystoreSigner` via
  *    [PlatformWalletManager.signerHandle].
  *  - Signing key: iOS passes the default `signingKeyId: 0` — the FFI

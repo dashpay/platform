@@ -195,6 +195,7 @@ mod tests {
                     contract_gas_fees_paid_by: GasFeesPaidBy::default(),
                     declared_action_fee: None,
                 }),
+                bar: None,
             }),
         ))
     }

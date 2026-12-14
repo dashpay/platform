@@ -7,6 +7,7 @@ mod address_funds;
 mod batch;
 mod contract;
 mod identity;
+mod in_the_owners_name;
 mod shielded;
 mod system;
 

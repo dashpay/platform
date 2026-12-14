@@ -2090,6 +2090,7 @@ dependencies = [
  "decision-proposals-contract",
  "document-history-contract",
  "dpns-contract",
+ "key-exchange-contract",
  "keyword-search-contract",
  "masternode-reward-shares-contract",
  "moderation-charters-contract",
@@ -2423,7 +2424,6 @@ name = "dpp-default-features-tests"
 version = "5.1.1"
 dependencies = [
  "dpp",
- "platform-version",
  "strum",
 ]
 
@@ -2521,10 +2521,13 @@ dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
  "mockall",
+ "nix",
  "nonempty",
+ "orchard",
  "platform-version",
  "prost",
  "rand 0.8.8",
+ "rayon",
  "regex",
  "reopen",
  "rocksdb",
@@ -4526,6 +4529,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "key-exchange-contract"
+version = "5.1.1"
+dependencies = [
+ "base58",
+ "platform-value",
+ "platform-version",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "key-wallet"
 version = "0.47.0"
 source = "git+https://github.com/dashpay/rust-dashcore?rev=773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e#773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e"
@@ -5604,6 +5618,7 @@ dependencies = [
  "secp256k1 0.33.1",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
