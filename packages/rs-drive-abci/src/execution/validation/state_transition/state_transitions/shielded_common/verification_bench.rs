@@ -169,7 +169,7 @@ fn assert_invalid(errors: &[ConsensusError]) {
 fn time_block(
     node: &Node,
     block: &[Vec<u8>],
-    n: usize,
+    shape: &Value,
     invalid: Option<usize>,
     admission: Option<&[u8]>,
 ) {
@@ -221,14 +221,13 @@ fn time_block(
             }
         }
     }
-    report(
-        json!({
-            "path": "block", "actions": n, "transactions": block.len(),
-            "bytes": block.iter().map(Vec::len).sum::<usize>(),
-            "invalid_index": invalid, "background_calls": background_calls,
-        }),
-        &samples,
-    );
+    let mut case = shape.clone();
+    case["path"] = json!("block");
+    case["transactions"] = json!(block.len());
+    case["bytes"] = json!(block.iter().map(Vec::len).sum::<usize>());
+    case["invalid_index"] = json!(invalid);
+    case["background_calls"] = json!(background_calls);
+    report(case, &samples);
 }
 
 #[test]
@@ -239,6 +238,7 @@ fn should_measure_shielded_blocks() {
     }
     warmup_shielded_verifying_key();
     for n in [16, 2] {
+        let shape = json!({"actions": n});
         let node = setup_platform();
         let start = Instant::now();
         let mut first = prove_transfer(n, 0);
@@ -247,11 +247,11 @@ fn should_measure_shielded_blocks() {
         let mut block = vec![valid];
         set_pool_total_balance(&node, NOTE_VALUE * (count * n) as u64);
         insert_anchor_into_state(&node, &first.anchor);
-        time_block(&node, &block, n, None, None);
+        time_block(&node, &block, &shape, None, None);
         corrupt(&mut first.proof);
         let bad = encode(first);
         if n == 16 {
-            time_block(&node, std::slice::from_ref(&bad), n, Some(0), None);
+            time_block(&node, std::slice::from_ref(&bad), &shape, Some(0), None);
         }
         // Bound the number of simultaneous provers and keep them out of timed sections.
         for from in (1..count).step_by(8) {
@@ -272,13 +272,13 @@ fn should_measure_shielded_blocks() {
             );
         }
         assert_eq!(block.len(), count);
-        time_block(&node, &block, n, None, None);
+        time_block(&node, &block, &shape, None, None);
         if n == 16 {
-            time_block(&node, &block, n, None, Some(&bad));
+            time_block(&node, &block, &shape, None, Some(&bad));
             block[0] = bad;
-            time_block(&node, &block, n, Some(0), None);
+            time_block(&node, &block, &shape, Some(0), None);
             block.swap(0, count - 1);
-            time_block(&node, &block, n, Some(count - 1), None);
+            time_block(&node, &block, &shape, Some(count - 1), None);
         }
     }
 }
