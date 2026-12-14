@@ -3708,6 +3708,22 @@ fn should_hold_permissions_and_actor_reads_to_the_schema_check_admitting_them() 
         cases.push((place, reading_the_writer(place, "$actorId"), true));
         cases.push((place, reading_the_writer(place, "$actorIds"), false));
     }
+    // A rule reads the actor as it reads `$ownerId`, never through `$old.`
+    for keyword in ["propertyConstraints", "deleteConstraints"] {
+        for (read, admitted) in [
+            ("$actorId", true),
+            ("$old.$actorId", false),
+            ("$actorIds", false),
+        ] {
+            cases.push((
+                keyword,
+                with_keywords(json!({
+                    keyword: { "rule": { "notEqual": [read, "$ownerId"] } }
+                })),
+                admitted,
+            ));
+        }
+    }
     for (what, schema, admitted) in cases {
         eprintln!("case: {what}");
         let verdict = checked_both_ways_admitting_permissions(schema);

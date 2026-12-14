@@ -1381,8 +1381,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shielde
 /// `account` on `walletId` and creates an L1 withdrawal to `toCoreAddress`
 /// (Base58Check string; Rust parses it and verifies the network).
 /// `amount` is in credits — the network converts to L1 duffs at the
-/// 1000:1 rate. `coreFeePerByte` is the L1 fee rate in duffs/byte
-/// (`1` is the dashmate default).
+/// 1000:1 rate. `coreFeePerByte` is the L1 fee rate in duffs/byte: a
+/// non-zero Fibonacci number, usually `WithdrawalFees.defaultCoreFeePerByte`.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_FundingNative_shieldedWithdraw(
     mut env: JNIEnv,

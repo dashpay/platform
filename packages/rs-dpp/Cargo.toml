@@ -360,6 +360,7 @@ all-system_contracts = [
   "moderation-charters-contract",
   "decision-proposals-contract",
   "token-market-contract",
+  "key-exchange-contract",
 ]
 
 # Individual data contract features
@@ -378,6 +379,7 @@ app-connect-contract = ["data-contracts", "data-contracts/app-connect"]
 moderation-charters-contract = ["data-contracts", "data-contracts/moderation-charters"]
 decision-proposals-contract = ["data-contracts", "data-contracts/decision-proposals"]
 token-market-contract = ["data-contracts", "data-contracts/token-market"]
+key-exchange-contract = ["data-contracts", "data-contracts/key-exchange"]
 fixtures-and-mocks = ["all-system_contracts", "platform-value/json"]
 random-public-keys = ["bls-signatures", "ed25519-dalek"]
 random-identities = ["random-public-keys"]

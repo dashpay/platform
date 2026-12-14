@@ -15,6 +15,7 @@ mod create_document_types_from_definitions;
 mod create_document_types_from_document_schemas;
 mod parse_typed_array;
 mod reference_shape;
+pub(in crate::data_contract) mod shared_validation;
 mod should_use_creator_id;
 mod system_properties;
 // Writes back the schema a definition declares, for the document type to keep
