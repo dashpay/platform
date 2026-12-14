@@ -598,7 +598,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 broadcaster,
                 Arc::clone(&self.sync_fault),
                 Arc::clone(&self.durable_cursors),
-            );
+            )
+            .with_outbox(Arc::clone(&self.outbox));
 
             // Initialize the platform-address provider. If the snapshot
             // carried a slice for this wallet, restore it directly;

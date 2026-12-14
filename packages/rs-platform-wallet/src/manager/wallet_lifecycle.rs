@@ -774,7 +774,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             broadcaster,
             Arc::clone(&self.sync_fault),
             Arc::clone(&self.durable_cursors),
-        );
+        )
+        .with_outbox(Arc::clone(&self.outbox));
 
         // Before any restore: what the store holds for these addresses is
         // then added to them.

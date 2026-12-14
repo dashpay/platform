@@ -83,7 +83,9 @@ mod registration;
 mod state_transition_summary;
 mod top_up;
 mod top_up_from_addresses;
-pub(crate) use top_up_from_addresses::TopUpScope;
+pub(crate) use top_up_from_addresses::{
+    bind_to_submitted_nonces, proved_top_up, top_up_intent_key, ConfirmedTopUp, TopUpScope,
+};
 mod transfer;
 mod transfer_to_addresses;
 mod update;

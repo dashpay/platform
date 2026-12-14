@@ -325,6 +325,9 @@ impl PlatformAddressSyncManager {
                     WalletSyncOutcome::Err(e.to_string())
                 }
             };
+            // After the pass, inside the sweep: a shutdown that waits for
+            // the sweep waits for this too.
+            wallet.settle_pending_operations().await;
             summary.wallet_results.insert(wallet_id, outcome);
         }
 

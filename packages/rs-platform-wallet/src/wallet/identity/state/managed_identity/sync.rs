@@ -64,6 +64,11 @@ impl ManagedIdentity {
         true
     }
 
+    /// Whether a verified balance is still waiting to be stored durably.
+    pub(crate) fn balance_write_is_pending(&self) -> bool {
+        self.pending_balance_snapshot.is_some()
+    }
+
     /// Retry an idempotent scalar snapshot before the watermark can suppress it.
     /// The caller holds the wallet-manager write lock through commit/publication.
     pub(crate) fn retry_pending_balance(

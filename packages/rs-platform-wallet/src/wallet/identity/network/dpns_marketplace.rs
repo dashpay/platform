@@ -2409,6 +2409,7 @@ mod tests {
     use crate::changeset::{
         ClientStartState, PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
     };
+    use crate::outbox::Outbox;
     use crate::wallet::persister::WalletPersister;
     use crate::wallet::platform_wallet::WalletId;
 
@@ -4010,6 +4011,7 @@ mod tests {
             wallet_id,
             asset_locks,
             persister,
+            outbox: Arc::new(Outbox::in_memory()),
             sync_fault: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             durable_cursors: crate::changeset::DurableCursors::default(),
             generation,

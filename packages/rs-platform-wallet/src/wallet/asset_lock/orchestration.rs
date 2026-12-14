@@ -767,6 +767,8 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::WalletRemovedBeforeSend(..)
         | E::WalletRemovedBeforeKeysStored(..)
         | E::PendingOperationStore(..)
+        | E::PendingOperationInProgress { .. }
+        | E::EarlierOperationExecuted { .. }
         | E::IdentityKeysNeedNewerSdkVersion { .. }
         | E::IdentityFundingBelowMinimum { .. }
         | E::PreparedPaymentAddressTaken(..)

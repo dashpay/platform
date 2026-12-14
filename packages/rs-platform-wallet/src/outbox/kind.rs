@@ -6,10 +6,16 @@
 //! [`OperationKind`], and each of its two functions is a `match` with no
 //! wildcard arm, so a new kind does not compile until it has both.
 
-use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
-use dpp::state_transition::proof_result::StateTransitionProofResult;
+use std::collections::BTreeMap;
 
-use super::record::{OperationState, PendingOperation};
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dpp::address_funds::PlatformAddress;
+use dpp::fee::Credits;
+use dpp::prelude::{AddressNonce, Identifier};
+use dpp::state_transition::proof_result::StateTransitionProofResult;
+use tokio::sync::RwLockReadGuard;
+
+use super::record::OperationState;
 use crate::changeset::PlatformWalletChangeSet;
 use crate::error::PlatformWalletError;
 use crate::wallet::persister::{NotDurable, WalletPersister};
@@ -17,11 +23,10 @@ use crate::wallet::PlatformWallet;
 
 /// The kind of a pending operation, with what its handler needs to recognise
 /// its outcome.
-///
-/// No operation sends through the engine yet, so the only kind is the one
-/// the engine's own tests use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum OperationKind {
+    /// A top-up of an identity from Platform addresses.
+    IdentityTopUpFromAddresses(AddressTopUp),
     /// A scripted kind for the engine's tests.
     #[cfg(test)]
     Probe(Probe),
@@ -41,6 +46,63 @@ pub(crate) struct Probe {
 /// kinds start at 1.
 #[cfg(test)]
 const KIND_PROBE: u16 = 0;
+const KIND_IDENTITY_TOP_UP_FROM_ADDRESSES: u16 = 1;
+
+/// What a top-up of an identity from Platform addresses was signed over:
+/// what tells its own outcome from another transition's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AddressTopUp {
+    /// The identity topped up.
+    pub(crate) identity_id: Identifier,
+    /// Platform's balance of the identity, read before signing.
+    pub(crate) balance_before: Credits,
+    /// Each input address with the nonce it was signed with.
+    pub(crate) submitted: BTreeMap<PlatformAddress, AddressNonce>,
+}
+
+impl AddressTopUp {
+    /// The stored payload: version 1, the identity, the balance, then each
+    /// address (length-prefixed) with its nonce.
+    fn payload(&self) -> Vec<u8> {
+        let mut payload = vec![1];
+        payload.extend_from_slice(self.identity_id.as_slice());
+        payload.extend_from_slice(&self.balance_before.to_le_bytes());
+        for (address, nonce) in &self.submitted {
+            let address = address.to_bytes();
+            // A Platform address is a type byte and a hash: far under 255.
+            payload.push(address.len() as u8);
+            payload.extend_from_slice(&address);
+            payload.extend_from_slice(&nonce.to_le_bytes());
+        }
+        payload
+    }
+
+    fn decode(payload: &[u8]) -> Option<Self> {
+        let (&1, rest) = payload.split_first()? else {
+            return None;
+        };
+        let (identity_id, rest) = rest.split_first_chunk::<32>()?;
+        let (balance_before, mut rest) = rest.split_first_chunk::<8>()?;
+        let mut submitted = BTreeMap::new();
+        while let Some((&length, entry)) = rest.split_first() {
+            let (address, entry) = entry.split_at_checked(usize::from(length))?;
+            let (nonce, entry) = entry.split_first_chunk::<4>()?;
+            let address = PlatformAddress::from_bytes_exact(address).ok()?;
+            if submitted
+                .insert(address, AddressNonce::from_le_bytes(*nonce))
+                .is_some()
+            {
+                return None;
+            }
+            rest = entry;
+        }
+        Some(Self {
+            identity_id: Identifier::from(*identity_id),
+            balance_before: Credits::from_le_bytes(*balance_before),
+            submitted,
+        })
+    }
+}
 
 /// What the engine found, which a kind is asked to read.
 #[derive(Debug, Clone, Copy)]
@@ -75,6 +137,10 @@ pub(crate) enum Attribution {
     },
     /// Proved state shows the operation's effect absent, at a height at
     /// which its inputs were already consumed.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "no kind can prove an absence yet")
+    )]
     NotLanded,
     /// The kind cannot tell.
     Unknown,
@@ -91,6 +157,13 @@ pub(crate) struct DurablyApplied(());
 
 impl DurablyApplied {
     /// Store `changeset` durably through `persister`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the one kind writes through seams that store durably"
+        )
+    )]
     pub(crate) fn from_store(
         persister: &WalletPersister,
         changeset: PlatformWalletChangeSet,
@@ -113,11 +186,19 @@ impl DurablyApplied {
 pub(crate) enum ApplyError {
     /// The outcome is not known to be on disk.
     #[error("the outcome is not durably stored: {0}")]
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "made by `DurablyApplied::from_store`")
+    )]
     NotDurable(NotDurable),
     /// The wallet was removed, or re-created under its id, since the handle
     /// was taken.
     #[error("the wallet was removed before the outcome was applied")]
     WalletRemoved,
+    /// A write of the outcome was refused or failed, and left its own
+    /// obligation to be written later.
+    #[error("the outcome was not stored")]
+    NotStored,
     /// The kind could not build what it writes.
     #[error(transparent)]
     Handler(Box<PlatformWalletError>),
@@ -126,15 +207,15 @@ pub(crate) enum ApplyError {
 /// What a kind reads and writes through.
 #[derive(Clone, Copy)]
 pub(crate) struct HandlerContext<'a> {
-    /// The wallet the operation belongs to, at the generation the caller
-    /// holds the lifecycle gate of.
+    /// The wallet the operation belongs to.
     pub(crate) wallet: &'a PlatformWallet,
 }
 
 impl OperationKind {
     /// The stored tag of the kind.
     pub(crate) fn tag(&self) -> u16 {
-        match *self {
+        match self {
+            OperationKind::IdentityTopUpFromAddresses(_) => KIND_IDENTITY_TOP_UP_FROM_ADDRESSES,
             #[cfg(test)]
             OperationKind::Probe(_) => KIND_PROBE,
         }
@@ -142,7 +223,8 @@ impl OperationKind {
 
     /// The stored payload of the kind: one version byte, then its fields.
     pub(crate) fn payload(&self) -> Vec<u8> {
-        match *self {
+        match self {
+            OperationKind::IdentityTopUpFromAddresses(top_up) => top_up.payload(),
             #[cfg(test)]
             OperationKind::Probe(probe) => {
                 let (attribution, height) = match probe.attribution {
@@ -161,6 +243,9 @@ impl OperationKind {
     /// does not know the tag or cannot read the payload.
     pub(crate) fn decode(tag: u16, payload: &[u8]) -> Option<Self> {
         match tag {
+            KIND_IDENTITY_TOP_UP_FROM_ADDRESSES => {
+                AddressTopUp::decode(payload).map(OperationKind::IdentityTopUpFromAddresses)
+            }
             #[cfg(test)]
             KIND_PROBE => {
                 let &[1, attribution, stores, ref height @ ..] = payload else {
@@ -184,11 +269,16 @@ impl OperationKind {
     /// Whether `evidence` shows the operation's own outcome.
     pub(crate) async fn attribute(
         &self,
-        _context: HandlerContext<'_>,
-        _record: &PendingOperation,
-        _evidence: Evidence<'_>,
+        context: HandlerContext<'_>,
+        evidence: Evidence<'_>,
     ) -> Result<Attribution, PlatformWalletError> {
-        match *self {
+        match self {
+            OperationKind::IdentityTopUpFromAddresses(top_up) => {
+                context
+                    .wallet
+                    .attribute_address_top_up(top_up, evidence)
+                    .await
+            }
             #[cfg(test)]
             OperationKind::Probe(probe) => Ok(probe.attribution),
         }
@@ -197,18 +287,27 @@ impl OperationKind {
     /// Write `outcome` to the wallet's state. It may run more than once for
     /// one record: after a store that did not answer durable, and after a
     /// crash between the store and the record's close.
+    ///
+    /// `lifecycle` is the held lifecycle gate of the wallet's generation,
+    /// which the caller found current under it.
     pub(crate) async fn apply(
         &self,
-        _context: HandlerContext<'_>,
-        _record: &PendingOperation,
-        _outcome: &OperationState,
+        context: HandlerContext<'_>,
+        outcome: &OperationState,
+        lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Result<DurablyApplied, ApplyError> {
-        match *self {
+        match self {
+            OperationKind::IdentityTopUpFromAddresses(top_up) => {
+                context
+                    .wallet
+                    .apply_address_top_up_outcome(top_up, outcome, lifecycle)
+                    .await
+            }
             #[cfg(test)]
             OperationKind::Probe(probe) => {
                 if probe.stores {
                     DurablyApplied::from_store(
-                        _context.wallet.persister(),
+                        context.wallet.persister(),
                         PlatformWalletChangeSet::default(),
                     )
                 } else {

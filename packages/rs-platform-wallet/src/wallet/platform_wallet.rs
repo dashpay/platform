@@ -22,8 +22,8 @@ use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
     identity_create_size_for_inputs, identity_funding_fee_for_inputs,
-    refuse_keys_the_network_refuses_now, stored_input_key_refusal, IdentityFundingInputs,
-    NoStoredKeyAddressSigner, TopUpScope,
+    refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_intent_key,
+    ConfirmedTopUp, IdentityFundingInputs, NoStoredKeyAddressSigner, TopUpScope,
 };
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
@@ -49,12 +49,14 @@ use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
+use crate::outbox::record::Gate;
+use crate::outbox::Outbox;
 #[cfg(feature = "shielded")]
 use crate::validated_shielded_address;
 use crate::{DashPayProfile, PaymentAddressUpdate, ProfileUpdate};
+#[cfg(feature = "shielded")]
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dash_sdk::query_types::AddressInfos;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -444,6 +446,8 @@ pub struct PlatformWallet {
     pub(crate) asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
     /// Per-wallet persistence handle.
     persister: WalletPersister,
+    /// The operations this wallet sent and does not know the outcome of.
+    outbox: Arc<Outbox>,
     /// This generation's shared state, cloned from `PlatformWalletInfo.generation`.
     pub(crate) generation: Arc<WalletGeneration>,
     /// Per-account Orchard keysets, populated by [`bind_shielded`].
@@ -737,19 +741,45 @@ impl PlatformWallet {
     /// executed: it is reported as `PlatformWalletError::Sdk` holding
     /// `dash_sdk::Error::StateTransitionResultUnconfirmed` (it may still
     /// execute, so do not submit it again), and neither the identity balance
-    /// nor the addresses are updated from it. A later sync refreshes those
-    /// balances but does not settle this top-up: the wallet keeps no record
-    /// of it, so an unchanged balance cannot tell a lost broadcast from one
-    /// still pending (a durable pending record is dashpay/platform#4270).
+    /// nor the addresses are updated from it.
     /// So is a broadcast an endpoint refused once a dispatch may have reached
     /// it, an address-nonce refusal included: such a refusal proves nothing,
     /// so the top-up never reports
     /// [`PlatformWalletError::AddressNonceMismatch`].
     ///
+    /// The wallet keeps a record of a top-up from before it is signed until
+    /// its outcome is in the wallet's state: the exact bytes that were
+    /// broadcast, the identity, and the input addresses with their nonces.
+    /// The record is in the manager's pending operation store, so it
+    /// outlives the process when that store is a file
+    /// ([`PlatformWalletManager::with_pending_operation_store`]). While a
+    /// top-up's outcome is unknown, the record holds the identity's top-up
+    /// and the input addresses:
+    ///
+    /// - A second top-up of the same identity first looks for the first
+    ///   one's outcome, from proved reads only. If the first can never
+    ///   execute, or was charged and failed, the second goes ahead. If the
+    ///   first executed, the second is refused with
+    ///   [`PlatformWalletError::EarlierOperationExecuted`] and the wallet's
+    ///   state shows the first one's result. If the first may still
+    ///   execute, its bytes are sent once more (the same bytes never execute
+    ///   twice) and the second is refused with
+    ///   [`PlatformWalletError::PendingOperationInProgress`]. Nothing is
+    ///   signed for a refused request.
+    /// - Any other spend from one of the input addresses (a transfer, a
+    ///   withdrawal, an identity registration, a shield) is refused with
+    ///   [`PlatformWalletError::PendingOperationInProgress`] before it is
+    ///   signed: it would sign the nonce the stored bytes hold.
+    /// - Each pass of the manager's platform address sync looks for the
+    ///   outcome too, so the hold ends without a second request.
+    ///
     /// Before anything is signed or broadcast: empty or overflowing funding
     /// rows are [`PlatformWalletError::InvalidParameter`], an identity
     /// Platform does not know [`PlatformWalletError::IdentityNotFound`], and
     /// a failed lookup [`PlatformWalletError::IdentityLookupFailed`].
+    ///
+    /// [`PlatformWalletManager::with_pending_operation_store`]:
+    /// crate::PlatformWalletManager::with_pending_operation_store
     ///
     /// A wallet removed or re-created since this handle was taken is refused
     /// with [`PlatformWalletError::WalletRemovedBeforeSend`], with nothing
@@ -871,6 +901,17 @@ impl PlatformWallet {
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
     {
+        // An earlier top-up of this identity, or an earlier spend from one
+        // of these addresses, whose outcome is not known yet is settled
+        // first: its nonces decide which nonces this one may sign.
+        let inputs: Vec<(PlatformAddress, Credits)> = inputs.into_iter().collect();
+        let gates: Vec<Gate> = inputs
+            .iter()
+            .map(|(address, _)| Gate::PlatformAddress(*address))
+            .collect();
+        self.settle_earlier_operations(Some(&top_up_intent_key(identity_id)), &gates)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
         self.top_up_identity_with(
             identity_id,
             self.identity.sign_top_up_from_addresses(
@@ -913,8 +954,7 @@ impl PlatformWallet {
         send: impl FnOnce(T) -> SendFut,
     ) -> Result<Credits, PlatformWalletError>
     where
-        SendFut:
-            Future<Output = Result<(AddressInfos, Credits, ResponseMetadata), PlatformWalletError>>,
+        SendFut: Future<Output = Result<ConfirmedTopUp, PlatformWalletError>>,
     {
         let removed = || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id));
         if !self.core().is_current_generation().await {
@@ -928,15 +968,24 @@ impl PlatformWallet {
         if !self.core().is_current_generation().await {
             return Err(removed());
         }
-        let (address_infos, new_balance, metadata) = send(signed).await?;
+        let ConfirmedTopUp {
+            address_infos,
+            new_balance,
+            metadata,
+            operation,
+        } = send(signed).await?;
         let proof_height = metadata.height;
-        let new_balance = self
-            .identity
-            .record_top_up_balance(identity_id, new_balance, metadata, &lifecycle)
+        let (new_balance, applied) = self
+            .apply_confirmed_top_up(
+                identity_id,
+                &address_infos,
+                proof_height,
+                new_balance,
+                metadata,
+                &lifecycle,
+            )
             .await;
-        self.platform
-            .reconcile_address_infos(&address_infos, proof_height, "identity top-up")
-            .await;
+        self.close_confirmed_operation(operation, proof_height, applied);
         Ok(new_balance)
     }
 
@@ -1133,6 +1182,21 @@ impl PlatformWallet {
     /// Construct a PlatformWallet from a WalletManager that already contains
     /// the wallet. The wallet must have been inserted into the WalletManager
     /// before calling this.
+    /// The wallet keeping its pending operations in `outbox`, the
+    /// manager's: one store for every wallet of the manager, purged of a
+    /// wallet's records when the wallet is removed.
+    pub(crate) fn with_outbox(mut self, outbox: Arc<Outbox>) -> Self {
+        self.identity.outbox = Arc::clone(&outbox);
+        self.platform.outbox = Arc::clone(&outbox);
+        self.outbox = outbox;
+        self
+    }
+
+    /// The operations this wallet sent and does not know the outcome of.
+    pub(crate) fn outbox(&self) -> &Arc<Outbox> {
+        &self.outbox
+    }
+
     // Every argument is a shared handle the manager owns; a builder would
     // only move the same nine names behind a struct.
     #[allow(clippy::too_many_arguments)]
@@ -1192,12 +1256,17 @@ impl PlatformWallet {
         #[cfg(feature = "shielded")]
         let prepared_tip_accounts = Arc::new(std::sync::Mutex::new(BTreeMap::new()));
 
+        // A store of its own until the manager hands the wallet its own
+        // ([`Self::with_outbox`]).
+        let outbox = Arc::new(Outbox::in_memory());
+
         let identity: IdentityWallet<SpvBroadcaster> = IdentityWallet {
             sdk: Arc::clone(&sdk),
             wallet_manager: Arc::clone(&wallet_manager),
             wallet_id,
             asset_locks: Arc::clone(&asset_locks),
             persister: wallet_persister.clone(),
+            outbox: Arc::clone(&outbox),
             sync_fault,
             durable_cursors,
             generation: Arc::clone(&generation),
@@ -1234,6 +1303,7 @@ impl PlatformWallet {
             platform,
             asset_locks,
             persister: wallet_persister,
+            outbox,
             generation,
             #[cfg(feature = "shielded")]
             shielded_keys,
@@ -4621,6 +4691,10 @@ impl PlatformWallet {
             .shielded_shield_plan_for_account(payment_account)
             .await?
             .select_inputs(amount)?;
+        // Before the proof is paid for: an operation sent with an unknown
+        // outcome may still spend from these addresses, with the nonce the
+        // shield would sign.
+        self.platform.ensure_no_pending_spend(inputs.keys())?;
 
         // Clone the account's viewing keys and release the slot before
         // the proof: `shield` runs a Halo 2 proof plus a broadcast, and
@@ -5062,6 +5136,7 @@ impl Clone for PlatformWallet {
             platform: self.platform.clone(),
             asset_locks: self.asset_locks.clone(),
             persister: self.persister.clone(),
+            outbox: Arc::clone(&self.outbox),
             generation: self.generation.clone(),
             #[cfg(feature = "shielded")]
             shielded_keys: self.shielded_keys.clone(),

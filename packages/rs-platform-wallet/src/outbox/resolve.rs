@@ -158,14 +158,14 @@ impl Outbox {
 
         // Held across the generation check and the write it allows, so a
         // teardown cannot complete in between.
-        let _generation = wallet.core().generation_payment_guard().await;
+        let generation = wallet.core().generation_payment_guard().await;
         if !wallet.core().is_current_generation().await {
             return Ok(Resolution::NotApplied {
                 outcome,
                 error: ApplyError::WalletRemoved,
             });
         }
-        match record.kind.apply(context, &record, &outcome).await {
+        match record.kind.apply(context, &outcome, &generation).await {
             Ok(_durably_applied) => {
                 self.store()
                     .mark_applied(id, now())
@@ -226,7 +226,7 @@ impl Outbox {
         let attribute = |evidence| async move {
             record
                 .kind
-                .attribute(context, record, evidence)
+                .attribute(context, evidence)
                 .await
                 .map_err(|error| ResolveError::Handler(Box::new(error)))
         };

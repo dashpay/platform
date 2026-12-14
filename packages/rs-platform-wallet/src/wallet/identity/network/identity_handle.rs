@@ -47,6 +47,7 @@ use zeroize::Zeroizing;
 
 use crate::broadcaster::{SpvBroadcaster, TransactionBroadcaster};
 use crate::error::PlatformWalletError;
+use crate::outbox::Outbox;
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::crypto::{
@@ -778,6 +779,10 @@ pub struct IdentityWallet<B: TransactionBroadcaster + ?Sized = SpvBroadcaster> {
     pub(crate) asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
     /// Per-wallet persistence handle for queuing changesets.
     pub(crate) persister: crate::wallet::persister::WalletPersister,
+    /// The operations this wallet sent and does not know the outcome of
+    /// (the manager's, once [`PlatformWallet`](crate::wallet::PlatformWallet)
+    /// is given it). An address top-up is recorded in it before it is signed.
+    pub(crate) outbox: Arc<Outbox>,
     /// The manager's persistence-fault latch (see
     /// [`PlatformWalletManager::sync_fault_detected`](crate::PlatformWalletManager::sync_fault_detected)).
     /// While it is set the wallet-event adapter holds the durable
@@ -844,6 +849,7 @@ impl<B: TransactionBroadcaster + ?Sized> Clone for IdentityWallet<B> {
             wallet_id: self.wallet_id,
             asset_locks: Arc::clone(&self.asset_locks),
             persister: self.persister.clone(),
+            outbox: Arc::clone(&self.outbox),
             sync_fault: Arc::clone(&self.sync_fault),
             durable_cursors: Arc::clone(&self.durable_cursors),
             generation: Arc::clone(&self.generation),

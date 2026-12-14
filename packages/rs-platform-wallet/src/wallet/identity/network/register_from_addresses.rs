@@ -28,6 +28,7 @@ use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 
 use crate::error::PlatformWalletError;
+use crate::outbox::record::Gate;
 use crate::wallet::identity::network::key_admission::refuse_keys_the_network_refuses_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 
@@ -348,6 +349,14 @@ impl IdentityWallet {
         // now, before the inputs are spent: a registration whose keys it refuses is charged to
         // them. From protocol version 16 it refuses a lasting classical master key.
         refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values()).await?;
+
+        // An operation sent with an unknown outcome may still spend from
+        // these addresses, with the nonce this registration would sign.
+        let gates: Vec<Gate> = inputs
+            .keys()
+            .map(|address| Gate::PlatformAddress(*address))
+            .collect();
+        self.outbox.ensure_gates_free(self.wallet_id, &gates)?;
 
         // Route through the auto-fetching SDK variant so the caller
         // doesn't need to maintain its own nonce cache — Platform is
