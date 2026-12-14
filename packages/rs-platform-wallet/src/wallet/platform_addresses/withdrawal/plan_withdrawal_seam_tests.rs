@@ -1,8 +1,12 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use dpp::address_funds::PlatformAddress;
+use dash_sdk::Sdk;
+use dpp::address_funds::{AddressWitness, PlatformAddress};
+use dpp::identity::signer::Signer;
+use dpp::platform_value::BinaryData;
 use dpp::version::PlatformVersion;
+use dpp::ProtocolError;
 use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::managed_account::address_pool::{
     AddressInfo as PoolAddressInfo, AddressPool, AddressPoolType,
@@ -13,7 +17,10 @@ use key_wallet::{Network, PlatformP2PKHAddress};
 use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
-use crate::test_support::platform_address_wallet_in;
+use super::{AddressFundsFeeStrategy, CoreScript, InputSelection, PlatformWalletError};
+use crate::error::PaymentDelivery;
+use crate::test_support::{platform_address_wallet_in, TEST_PLATFORM_WALLET_MNEMONIC};
+use crate::wallet::platform_wallet::PlatformWalletInfo;
 
 /// A deterministic testnet P2PKH address for a known 20-byte hash.
 fn address_for(byte: u8) -> dashcore::Address {
@@ -331,12 +338,12 @@ async fn plan_withdrawal_finds_candidates_from_balance_map_when_pool_empty() {
 struct UnusedAddressSigner;
 
 #[async_trait::async_trait]
-impl dpp::identity::signer::Signer<PlatformAddress> for UnusedAddressSigner {
+impl Signer<PlatformAddress> for UnusedAddressSigner {
     async fn sign(
         &self,
         _key: &PlatformAddress,
         _data: &[u8],
-    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+    ) -> Result<BinaryData, ProtocolError> {
         unreachable!("a withdrawal whose planning read failed must not sign")
     }
 
@@ -344,7 +351,7 @@ impl dpp::identity::signer::Signer<PlatformAddress> for UnusedAddressSigner {
         &self,
         _key: &PlatformAddress,
         _data: &[u8],
-    ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
+    ) -> Result<AddressWitness, ProtocolError> {
         unreachable!("a withdrawal whose planning read failed must not sign")
     }
 
@@ -357,20 +364,20 @@ impl dpp::identity::signer::Signer<PlatformAddress> for UnusedAddressSigner {
 /// fails before anything is signed or broadcast, so the withdrawal ends
 /// `NotSent`; an unwrapped SDK error would read as possibly sent.
 #[tokio::test]
-async fn withdraw_with_a_failed_planning_read_is_not_sent() {
-    use super::{AddressFundsFeeStrategy, CoreScript, InputSelection, PlatformWalletError};
-    use crate::error::PaymentDelivery;
-
+async fn should_classify_a_failed_withdrawal_planning_read_as_not_sent() {
     const ACCOUNT: u32 = 0;
     let funded_byte = 0x44u8;
 
     // No `fetch_many` expectation: the planner's balance read fails.
-    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
+    let sdk = Arc::new(Sdk::new_mock());
 
-    let mut wm =
-        WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(Network::Testnet);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm
-        .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
+        .create_wallet_from_mnemonic(
+            TEST_PLATFORM_WALLET_MNEMONIC,
+            0,
+            WalletAccountCreationOptions::None,
+        )
         .expect("create wallet");
     {
         let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
