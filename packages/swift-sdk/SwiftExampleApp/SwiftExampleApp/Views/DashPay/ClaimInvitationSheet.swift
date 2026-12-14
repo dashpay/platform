@@ -195,7 +195,7 @@ struct ClaimInvitationSheet: View {
                     errorMessage = "No wallet loaded."
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
                 let identityIndex = nextUnusedIdentityIndex()
 
                 // Register the invitee's own keys exactly like a normal
@@ -281,7 +281,7 @@ struct ClaimInvitationSheet: View {
                     errorMessage = "Identity claimed, but \(prompt.username) couldn't be found to add."
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: network)
                 _ = try await wallet.sendContactRequest(
                     senderIdentityId: prompt.newIdentityId,
                     recipientIdentityId: inviterId,
