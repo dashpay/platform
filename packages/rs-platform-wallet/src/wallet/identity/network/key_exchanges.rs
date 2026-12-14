@@ -37,7 +37,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::key_exchange::{
     key_exchange_recipient_key, open_key_exchange_with_secret, recipient_keys_to_try,
-    KeyExchangeCheck, KeyExchangeEntry, KeyExchangeError, KeyExchangePage, UnverifiedKeyExchange,
+    KeyExchangeCheck, KeyExchangeEntry, KeyExchangeError, KeyExchangePage, ProvedKeys,
+    UnverifiedKeyExchange,
 };
 use dash_sdk::platform::proved_identity::ProvedIdentity;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -130,7 +131,7 @@ pub(crate) trait KeyExchangeSource: Send + Sync {
         &self,
         id: Identifier,
         key_ids: &BTreeSet<KeyID>,
-    ) -> Result<ProvedIdentity, PlatformWalletError>;
+    ) -> Result<ProvedKeys, PlatformWalletError>;
 }
 
 #[async_trait::async_trait]
@@ -155,8 +156,8 @@ impl KeyExchangeSource for dash_sdk::Sdk {
         &self,
         id: Identifier,
         key_ids: &BTreeSet<KeyID>,
-    ) -> Result<ProvedIdentity, PlatformWalletError> {
-        Ok(self.fetch_key_exchange_identity(id, key_ids).await?)
+    ) -> Result<ProvedKeys, PlatformWalletError> {
+        Ok(self.fetch_key_exchange_identity_keys(id, key_ids).await?)
     }
 }
 
@@ -288,7 +289,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .iter()
             .flat_map(|reader| reader.buckets.iter().copied())
             .collect();
-        let mut identities = ReadIdentities::new();
+        let mut identities = ReadIdentities::default();
 
         for bucket in buckets {
             let count = counts[bucket as usize];
@@ -464,8 +465,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // block, so a key added since the wallet last read the identity is tried too, and
             // one disabled in that block shows as disabled. Every key of the identity is gone
             // through, not the one the contract keys query names.
-            let proved_own =
-                proved_identity(source, identities, reader.id, None, entry.block_height).await?;
+            let proved_own = read_again_if_behind(
+                &mut identities.own,
+                reader.id,
+                entry.block_height,
+                |proved: &ProvedIdentity| proved.proved_at_height,
+                || source.identity(reader.id),
+            )
+            .await?;
             if proved_own.proved_at_height < entry.block_height {
                 return Ok(OpenedEntry::NotYetProvable);
             }
@@ -506,12 +513,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         unverified.add_needed(&mut needed);
         let mut parties = BTreeMap::new();
         for (id, needs) in &needed {
-            let fetched = proved_identity(
-                source,
-                identities,
-                *id,
-                Some(&needs.key_ids),
+            let fetched = read_again_if_behind(
+                &mut identities.keys,
+                (*id, needs.key_ids.clone()),
                 needs.at_least_height,
+                |proved: &ProvedKeys| proved.proved_at_height,
+                || source.identity_keys(*id, &needs.key_ids),
             )
             .await?;
             parties.insert(*id, fetched);
@@ -698,37 +705,39 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 }
 
-/// What one sync has read of the identities: the wallet's own whole (`None`), to try their
-/// keys, and the keys entries name of their parties.
-type ReadIdentities = BTreeMap<(Identifier, Option<BTreeSet<KeyID>>), ProvedIdentity>;
+/// What one sync has read: the wallet's own identities whole, to try their keys, and the keys
+/// entries name of their parties.
+#[derive(Default)]
+struct ReadIdentities {
+    own: BTreeMap<Identifier, ProvedIdentity>,
+    keys: BTreeMap<(Identifier, BTreeSet<KeyID>), ProvedKeys>,
+}
 
-/// `id` as the network proves it, whole or only the keys `key_ids`, read once per sync unless
-/// an entry of a later block needs a newer proof.
-async fn proved_identity(
-    source: &dyn KeyExchangeSource,
-    identities: &mut ReadIdentities,
-    id: Identifier,
-    key_ids: Option<&BTreeSet<KeyID>>,
+/// What `read` proves, kept in `kept` under `key` and read once per sync, unless an entry of a
+/// later block needs a newer proof than the one kept (`height_of` gives a proof's height). A
+/// node may serve the block before the latest: it is asked once more, then the check defers.
+async fn read_again_if_behind<K, T, Fut>(
+    kept: &mut BTreeMap<K, T>,
+    key: K,
     at_least_height: u64,
-) -> Result<ProvedIdentity, PlatformWalletError> {
-    let read_as = (id, key_ids.cloned());
-    if let Some(proved) = identities.get(&read_as) {
-        if proved.proved_at_height >= at_least_height {
+    height_of: impl Fn(&T) -> u64,
+    read: impl Fn() -> Fut,
+) -> Result<T, PlatformWalletError>
+where
+    K: Ord,
+    T: Clone,
+    Fut: std::future::Future<Output = Result<T, PlatformWalletError>>,
+{
+    if let Some(proved) = kept.get(&key) {
+        if height_of(proved) >= at_least_height {
             return Ok(proved.clone());
         }
     }
-    let read = || async {
-        match key_ids {
-            None => source.identity(id).await,
-            Some(key_ids) => source.identity_keys(id, key_ids).await,
-        }
-    };
-    // A node may serve the block before the latest: ask once more, then let the check defer
     let mut proved = read().await?;
-    if proved.proved_at_height < at_least_height {
+    if height_of(&proved) < at_least_height {
         proved = read().await?;
     }
-    identities.insert(read_as, proved.clone());
+    kept.insert(key, proved.clone());
     Ok(proved)
 }
 

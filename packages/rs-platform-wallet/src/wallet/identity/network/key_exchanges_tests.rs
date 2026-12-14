@@ -13,7 +13,6 @@ use dash_sdk::platform::private_document_entries::{PrivateDocumentEntries, Priva
 use dash_sdk::platform::proved_identity::ProvedIdentity;
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::SeedableRng;
-use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
@@ -339,27 +338,25 @@ impl KeyExchangeSource for TestSource {
         &self,
         id: Identifier,
         key_ids: &BTreeSet<KeyID>,
-    ) -> Result<ProvedIdentity, PlatformWalletError> {
+    ) -> Result<ProvedKeys, PlatformWalletError> {
         if self.failing_identities.contains(&id) {
             return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(
                 "the node did not answer".to_string(),
             )));
         }
-        let identity = self.identities.get(&id).map(|identity| {
-            let mut identity = identity.clone();
-            let kept: BTreeMap<KeyID, IdentityPublicKey> = identity
+        let keys = self.identities.get(&id).map(|identity| {
+            identity
                 .public_keys()
                 .iter()
                 .filter(|(key_id, _)| {
                     key_ids.contains(key_id) && !self.without_named_keys.contains(&id)
                 })
                 .map(|(key_id, key)| (*key_id, key.clone()))
-                .collect();
-            identity.set_public_keys(kept);
-            identity
+                .collect()
         });
-        Ok(ProvedIdentity {
-            identity,
+        Ok(ProvedKeys {
+            identity_id: id,
+            keys,
             proved_at_height: *self.proved_at_height.lock().unwrap(),
         })
     }
