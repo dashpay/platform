@@ -67,7 +67,9 @@
 use crate::platform::private_document_entries::{
     PrivateDocumentEntries, PrivateDocumentEntriesQuery, PrivateDocumentEntry,
 };
-use crate::platform::proved_identity::{prove_at_least, ProvedIdentity, PROVED_IDENTITY_FETCHES};
+use crate::platform::proved_identity::{
+    fetch_proved_identity, prove_at_least, ProvedIdentity, PROVED_IDENTITY_FETCHES,
+};
 use crate::platform::types::identity_with_keys::IdentityWithKeysQuery;
 use crate::platform::{Fetch, FetchMany, Identifier, ProtocolRequirement};
 use crate::{Error, Sdk};
@@ -839,10 +841,12 @@ pub fn recipient_keys_to_try(
 /// [`KeyExchangeError::NotForRecipient`]: the unavailable key may be the one it was written
 /// to.
 ///
-/// `recipient` is the identity as proved ([`Sdk::fetch_key_exchange_identities`]): proved at
-/// a block before the one that appended the entry, it may lack the key the entry was written
-/// to, so no key is tried and the result is [`RecipientOpening::NotYetProvable`], never
-/// [`KeyExchangeError::NotForRecipient`].
+/// `recipient` is the reader's own identity, whole, as proved
+/// ([`Sdk::fetch_key_exchange_own_identity`]): the key an entry was written to is named only
+/// inside it, so every key is tried. Never one [`Sdk::fetch_key_exchange_identities`] read,
+/// which holds only the keys asked for. Proved at a block before the one that appended the
+/// entry, it may lack the key the entry was written to, so no key is tried and the result is
+/// [`RecipientOpening::NotYetProvable`], never [`KeyExchangeError::NotForRecipient`].
 ///
 /// It fails only two ways. [`KeyExchangeError::NotForRecipient`] covers every entry the
 /// recipient cannot read, whose bytes anyone can append: one written to someone else (another
@@ -1313,8 +1317,9 @@ impl Sdk {
     /// however many keys it holds, and a key it does not hold is proved absent: an entry naming
     /// one is refused ([`KeyExchangeError::UnusableKey`], final). The identities hold only the
     /// keys asked for, and are for [`UnverifiedKeyExchange::verify_fetched`], not for use as
-    /// whole identities. The private contact request reader proves its identities against an
-    /// entry's height the same way.
+    /// whole identities: in particular not to open an entry as its recipient, which takes the
+    /// reader's own identity whole ([`Self::fetch_key_exchange_own_identity`]). The private
+    /// contact request reader proves its identities against an entry's height the same way.
     ///
     /// The node that serves these fetches learns which identities, and which of their keys, are
     /// asked for. Fetched to check an entry of a page it served, they let it link that entry to
@@ -1328,6 +1333,17 @@ impl Sdk {
             fetch_identity_keys(self, identity_id, key_ids)
         })
         .await
+    }
+
+    /// The reader's own identity `identity_id`, whole, as the network proves it, read once,
+    /// which a node may serve from the block before the latest: what
+    /// [`open_key_exchange_as_recipient`] tries every key of. The reader controls its keys, so
+    /// it is read whole; a failed read is an error, to read again later.
+    pub async fn fetch_key_exchange_own_identity(
+        &self,
+        identity_id: Identifier,
+    ) -> Result<ProvedIdentity, Error> {
+        fetch_proved_identity(self, identity_id).await
     }
 
     /// The keys `key_ids` of the identity `identity_id`, proved, read once, which a node may
@@ -2836,6 +2852,7 @@ mod tests {
         spawnable(sdk.fetch_key_exchange_identities(&needed));
         let key_ids = BTreeSet::new();
         spawnable(sdk.fetch_key_exchange_identity(Identifier::new(INITIATOR_ID), &key_ids));
+        spawnable(sdk.fetch_key_exchange_own_identity(Identifier::new(RECIPIENT_ID)));
     }
 
     /// Two identities can hold the same key: an entry the key opens is opened only as the
