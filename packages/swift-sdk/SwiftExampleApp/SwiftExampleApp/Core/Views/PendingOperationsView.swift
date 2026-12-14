@@ -210,6 +210,13 @@ struct PendingOperationsView: View {
             loadError = error.localizedDescription
             return
         }
+        // The store section already shows why nothing can be listed; the
+        // list call would only fail with the same reason.
+        if case .unavailable = storeStatus {
+            operations = nil
+            loadError = nil
+            return
+        }
         do {
             operations = try walletManager.pendingOperations(walletId: walletId)
             loadError = nil

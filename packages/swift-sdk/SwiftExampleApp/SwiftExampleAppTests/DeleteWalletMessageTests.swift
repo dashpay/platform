@@ -1,0 +1,24 @@
+import XCTest
+@testable import SwiftExampleApp
+
+/// The Delete Wallet confirmation tells the user what deleting means for
+/// operations whose outcome is not known: it removes their records, it does
+/// not cancel them.
+final class DeleteWalletMessageTests: XCTestCase {
+
+    func testShouldNotMentionPendingOperationsWhenNoneIsOpen() {
+        let message = WalletInfoView.deleteWalletMessage(openPendingOperations: 0)
+        XCTAssertTrue(message.contains("cannot be undone"))
+        XCTAssertFalse(message.contains("pending operation"))
+    }
+
+    func testShouldSayAnOpenOperationMayStillExecuteAndItsRecordIsRemoved() {
+        for count in [1, 3] {
+            let message = WalletInfoView.deleteWalletMessage(openPendingOperations: count)
+            XCTAssertTrue(message.contains("cannot be undone"), message)
+            XCTAssertTrue(message.contains("\(count) pending operation"), message)
+            XCTAssertTrue(message.contains("may already have executed or may still execute"), message)
+            XCTAssertTrue(message.contains("only removes the records"), message)
+        }
+    }
+}

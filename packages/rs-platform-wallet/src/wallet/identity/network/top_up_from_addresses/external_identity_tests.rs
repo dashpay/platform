@@ -1362,6 +1362,14 @@ impl ScriptedReads {
         }
     }
 
+    /// No node answers any read.
+    fn unreachable() -> Self {
+        Self {
+            status: Err("no available addresses to use"),
+            outcome: Err("no available addresses to use"),
+        }
+    }
+
     /// A proved block holding the transition with result `code`.
     fn in_block(record: &PendingOperation, code: u32) -> Self {
         let attempt = record.attempts.last().expect("an attempt");
@@ -1542,6 +1550,33 @@ async fn should_refuse_a_second_top_up_while_the_first_may_still_execute() {
     // Nothing new was signed, and the first one's bytes are not sent again
     // before the resume policy says they are due.
     assert_eq!(fixture.submissions().await, (broadcasts, 1, signatures));
+}
+
+/// With no node reachable, a second top-up is still told that the first is
+/// in progress, with its id: the stored record decides, and the failed read
+/// of its outcome is not what the caller gets.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_a_second_top_up_as_in_progress_when_no_outcome_can_be_read() {
+    let mut fixture = Fixture::new(true).await;
+    let record = fixture.unconfirmed_top_up().await;
+    let before = fixture.submissions().await;
+
+    let refused = fixture
+        .settle_before_a_second_top_up(&ScriptedReads::unreachable())
+        .await
+        .expect_err("refused");
+
+    assert!(
+        matches!(&refused, PlatformWalletError::PendingOperationInProgress { operation }
+            if *operation == record.id.to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
+    let after = fixture.stored(record.id);
+    assert_eq!(after.state, OperationState::Dispatched);
+    assert_eq!(after.rebroadcasts, 0);
+    assert!(fixture.address_is_held());
+    assert_eq!(fixture.submissions().await, before);
 }
 
 /// A second top-up through the public route, while nothing proves what

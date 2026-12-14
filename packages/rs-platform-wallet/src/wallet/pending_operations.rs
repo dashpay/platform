@@ -49,7 +49,9 @@ impl PlatformWallet {
     /// again without knowing the first went through. One that is still open
     /// refuses the request
     /// ([`PlatformWalletError::PendingOperationInProgress`]), and so does a
-    /// record this build cannot read that holds one of `gates`.
+    /// record this build cannot read that holds one of `gates`. One whose
+    /// outcome cannot be read now (no node reachable) is still open: the
+    /// refusal comes from the stored record, not from the failed read.
     ///
     /// Nothing is signed or sent for the new request here. Called outside
     /// the lifecycle gate, which resolving takes itself.
@@ -247,7 +249,15 @@ impl PlatformWallet {
             Err(ResolveError::WalletRemoved(_)) => Err(
                 PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id())),
             ),
-            Err(ResolveError::Source(error)) => Err(error.into()),
+            // The read did not answer (no node reachable, a node that
+            // failed): nothing is known of the operation, so it is still
+            // open. A request that meets it is told so, with its id, not
+            // handed the read's own error.
+            Err(ResolveError::Source(error)) => {
+                tracing::warn!(operation = %id, %error,
+                    "a pending operation's outcome could not be read");
+                Ok(Settled::Open)
+            }
             Err(ResolveError::Handler(error)) => Err(*error),
             Err(ResolveError::Store(error)) => Err(store_error(error)),
         }
