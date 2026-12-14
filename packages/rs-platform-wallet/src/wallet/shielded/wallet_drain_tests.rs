@@ -29,13 +29,14 @@ use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     AssetLockEntry, ClientStartState, ClientWalletStartState, PersistenceCapabilities,
-    PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+    PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::error::{PaymentDelivery, PlatformWalletError};
 use crate::events::PlatformEventManager;
 use crate::spv::SpvRuntime;
 use crate::test_support::{
-    cold_mock_sdk_on_network_at, funded_wallet_manager, pinned_mock_sdk_on_network_at, WalletSigner,
+    cold_mock_sdk_on_network_at, funded_wallet_manager, pinned_mock_sdk_on_network_at,
+    RecordingPersister, WalletSigner,
 };
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::asset_lock::{
@@ -1660,33 +1661,10 @@ async fn should_refuse_funding_before_any_lock_without_a_shielded_coordinator() 
 
 /// A host whose shielded wipe always fails, leaving a Clear's host wipe
 /// pending.
-#[derive(Default)]
-struct FailingWipePersistence;
-
-impl PlatformWalletPersistence for FailingWipePersistence {
-    fn store(
-        &self,
-        _wallet_id: [u8; 32],
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: [u8; 32]) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-
-    fn persistence_capabilities(&self) -> PersistenceCapabilities {
-        PersistenceCapabilities::SHIELDED_STATE_WIPE
-    }
-
-    fn wipe_shielded_state(&self, _network: Network) -> Result<(), PersistenceError> {
-        Err(PersistenceError::backend("simulated host wipe failure"))
-    }
+fn failing_wipe_host() -> RecordingPersister {
+    let host = RecordingPersister::new().attesting(PersistenceCapabilities::SHIELDED_STATE_WIPE);
+    host.refuse_wipes(Some(PersistenceErrorKind::Fatal));
+    host
 }
 
 /// Resuming a tracked, resumable lock refused at the shielded admission
@@ -1702,7 +1680,7 @@ async fn should_hold_a_resumed_lock_refused_while_a_host_wipe_is_pending() {
     let (wallet, _persistence, coordinator, _dir, signer) =
         signed_wallet_fixture(&lock, keys).await;
     coordinator
-        .clear(&FailingWipePersistence)
+        .clear(&failing_wipe_host())
         .await
         .expect_err("the host wipe fails");
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
@@ -1755,7 +1733,7 @@ async fn should_hold_a_resumed_lock_refused_while_a_host_wipe_is_pending_before_
     let (wallet, _persistence, coordinator, _dir, signer) =
         signed_wallet_fixture_on(&lock, keys, false, Arc::new(sdk)).await;
     coordinator
-        .clear(&FailingWipePersistence)
+        .clear(&failing_wipe_host())
         .await
         .expect_err("the host wipe fails");
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;
@@ -1802,7 +1780,7 @@ async fn should_class_a_refused_resume_of_a_recovered_lock_as_maybe_sent() {
     let (wallet, _persistence, coordinator, _dir, signer) =
         signed_wallet_fixture(&lock, keys).await;
     coordinator
-        .clear(&FailingWipePersistence)
+        .clear(&failing_wipe_host())
         .await
         .expect_err("the host wipe fails");
     let prover: &'static super::prover::CachedOrchardProver = &super::prover::CachedOrchardProver;

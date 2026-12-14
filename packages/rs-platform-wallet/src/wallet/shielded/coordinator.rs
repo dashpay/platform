@@ -4384,7 +4384,7 @@ fn unchanged<S: ShieldedStore>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_support::WipeCountingPersistence;
+    use crate::test_support::{RecordingPersister, WipeCountingPersistence};
     use crate::wallet::persister::NoPlatformPersistence;
     use crate::wallet::shielded::keys::OrchardKeySet;
     use std::time::Duration;
@@ -5684,35 +5684,6 @@ mod tests {
             .await
             .expect("register wallet");
         coordinator
-    }
-
-    /// A host that keeps every changeset it is handed, with the wallet it was
-    /// handed for.
-    #[derive(Default)]
-    struct RecordingPersistence {
-        stored: std::sync::Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
-    }
-
-    impl PlatformWalletPersistence for RecordingPersistence {
-        fn store(
-            &self,
-            wallet_id: WalletId,
-            changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            self.stored
-                .lock()
-                .expect("recording persistence mutex")
-                .push((wallet_id, changeset));
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
     }
 
     /// A token pool spend (a shielded token transfer or a token unshield)
@@ -7150,7 +7121,7 @@ mod tests {
     #[tokio::test]
     async fn should_hand_the_scan_results_of_a_registered_wallet_to_its_host() {
         let dir = temp_dir("handoff_registered");
-        let host = Arc::new(RecordingPersistence::default());
+        let host = Arc::new(RecordingPersister::new());
         let coordinator = coordinator_with_one_wallet_persisting_to(
             &dir,
             Arc::clone(&host) as Arc<dyn PlatformWalletPersistence>,
@@ -7164,7 +7135,7 @@ mod tests {
 
         assert!(discarded.is_empty());
         {
-            let stored = host.stored.lock().expect("recording persistence mutex");
+            let stored = host.stored();
             let [(wallet_id, handed)] = stored.as_slice() else {
                 panic!("the host receives one changeset, got {}", stored.len());
             };
@@ -7421,47 +7392,6 @@ mod tests {
         std::sync::Mutex<Vec<ShieldedChangeSet>>,
         std::sync::Mutex<Option<Box<dyn FnMut() + Send>>>,
     );
-
-    /// A host that wipes as [`WipeCountingPersistence`] does and notes, at
-    /// each wipe, how many of `rounds`' rounds had landed by then.
-    struct WipeAfterRounds {
-        rounds: Arc<RoundRecordingPersistence>,
-        wiped_at: std::sync::Mutex<Vec<usize>>,
-    }
-
-    impl WipeAfterRounds {
-        fn wipe_count(&self) -> usize {
-            self.wiped_at.lock().unwrap().len()
-        }
-    }
-
-    impl PlatformWalletPersistence for WipeAfterRounds {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(Default::default())
-        }
-
-        fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
-            crate::changeset::PersistenceCapabilities::SHIELDED_STATE_WIPE
-        }
-
-        fn wipe_shielded_state(&self, _network: dashcore::Network) -> Result<(), PersistenceError> {
-            let landed = self.rounds.0.lock().unwrap().len();
-            self.wiped_at.lock().unwrap().push(landed);
-            Ok(())
-        }
-    }
 
     impl PlatformWalletPersistence for RoundRecordingPersistence {
         fn store(
@@ -8188,9 +8118,16 @@ mod tests {
 
         // Clear wipes the host's rows before it returns; the host notes how
         // many rounds had landed when its wipe ran.
-        let host = WipeAfterRounds {
-            rounds: Arc::clone(&recorder),
-            wiped_at: std::sync::Mutex::new(Vec::new()),
+        let landed_at_wipe = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let host = {
+            let rounds = Arc::clone(&recorder);
+            let landed_at_wipe = Arc::clone(&landed_at_wipe);
+            RecordingPersister::new()
+                .attesting(crate::changeset::PersistenceCapabilities::SHIELDED_STATE_WIPE)
+                .on_wipe(move || {
+                    let landed = rounds.0.lock().unwrap().len();
+                    landed_at_wipe.lock().unwrap().push(landed);
+                })
         };
         let clear = coordinator.clear(&host);
         tokio::pin!(clear);
@@ -8213,7 +8150,7 @@ mod tests {
             }
         }
         assert_eq!(host.wipe_count(), 1);
-        let wiped_at = host.wiped_at.lock().unwrap()[0];
+        let wiped_at = landed_at_wipe.lock().unwrap()[0];
         spend.join().expect("spend thread").unwrap();
 
         {

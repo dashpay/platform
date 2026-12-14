@@ -48,6 +48,18 @@ impl TokenClaimToPoolTransitionAction {
                     platform_version,
                 )
             }
+            // The decoder refuses nested V1 claims below protocol version 16.
+            TokenClaimToPoolTransition::V1(v1) => Self::transform_v1(
+                drive,
+                owner_id,
+                v1,
+                approximate_without_state_for_costs,
+                transaction,
+                block_info,
+                user_fee_increase,
+                get_data_contract,
+                platform_version,
+            ),
         }
     }
 }

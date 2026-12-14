@@ -47,6 +47,8 @@ use dpp::state_transition::batch_transition::token_mint_to_pool_transition::v0::
 use dpp::state_transition::batch_transition::token_burn_from_pool_transition::v0::v0_methods::TokenBurnFromPoolTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_direct_purchase_to_pool_transition::v0::v0_methods::TokenDirectPurchaseToPoolTransitionV0Methods;
 use dpp::state_transition::batch_transition::BatchTransition;
+use dpp::state_transition::batch_transition::token_claim_to_pool_transition::v0::v0_methods::TokenClaimToPoolTransitionV0Methods;
+use dpp::state_transition::batch_transition::token_claim_to_pool_transition::v1::claim_value_balance;
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::document_base_transition::v1::v1_methods::DocumentBaseTransitionV1Methods;
 use dpp::tokens::token_payment_info::methods::v0::TokenPaymentInfoMethodsV0;
@@ -1164,9 +1166,36 @@ fn validate_batch_token_shielded_proofs(
                     &extra_sighash_data,
                 )
             }
-            // The claimable amount is only known against state, so a claim into the pool is
-            // verified in block validation only; its proof is still admitted per nonce.
-            BatchedTransitionRef::Token(TokenTransition::ClaimToPool(_)) => continue,
+            // This check runs only in CheckTx, where V1 cannot decode below protocol version 16.
+            BatchedTransitionRef::Token(TokenTransition::ClaimToPool(t)) => {
+                let Some(amount) = t.amount() else {
+                    // Version 0 can only be verified against the distribution in state.
+                    continue;
+                };
+                let value_balance = match claim_value_balance(amount) {
+                    Ok(balance) => balance,
+                    Err(error) => {
+                        return Ok(SimpleConsensusValidationResult::new_with_error(
+                            error.into(),
+                        ))
+                    }
+                };
+                let extra_sighash_data = token_pool_output_only_extra_sighash_data(
+                    TokenTransitionActionType::ClaimToPool,
+                    t.base().token_id().as_bytes(),
+                    &owner_id,
+                    platform_version,
+                )?;
+                reconstruct_and_verify_bundle(
+                    t.actions(),
+                    FLAGS_OUTPUTS_ONLY,
+                    value_balance,
+                    t.anchor(),
+                    t.proof(),
+                    t.binding_signature(),
+                    &extra_sighash_data,
+                )
+            }
             BatchedTransitionRef::Token(TokenTransition::DirectPurchaseToPool(t)) => {
                 let extra_sighash_data = token_pool_output_only_extra_sighash_data(
                     TokenTransitionActionType::DirectPurchaseToPool,

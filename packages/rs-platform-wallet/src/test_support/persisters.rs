@@ -54,6 +54,7 @@ impl RecordingStore {
 
 type Buffer = BTreeMap<WalletId, Vec<PlatformWalletChangeSet>>;
 type StartStateFactory = Box<dyn Fn() -> ClientStartState + Send + Sync>;
+type WipeHook = Box<dyn Fn() + Send + Sync>;
 
 /// A persister that records every changeset and keeps the contract of a
 /// buffering backend: a store is buffered, a flush commits the wallet's
@@ -63,7 +64,8 @@ type StartStateFactory = Box<dyn Fn() -> ClientStartState + Send + Sync>;
 ///
 /// It attests no capability unless told to, and its `load` hands back an
 /// empty start state unless given one: it records changesets, it does not
-/// rebuild a wallet from them.
+/// rebuild a wallet from them. It counts the shielded wipes it is asked for
+/// and keeps no shielded rows to delete.
 pub struct RecordingPersister {
     store: Arc<RecordingStore>,
     commits_inline: bool,
@@ -76,8 +78,12 @@ pub struct RecordingPersister {
     stored: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
     flushes: AtomicUsize,
     next_store_failure: Mutex<Option<PersistenceErrorKind>>,
+    store_refusal: Mutex<Option<PersistenceErrorKind>>,
     next_write_failure: Mutex<Option<PersistenceErrorKind>>,
     next_load_failure: Mutex<Option<PersistenceErrorKind>>,
+    wipes: AtomicUsize,
+    wipe_refusal: Mutex<Option<PersistenceErrorKind>>,
+    on_wipe: Option<WipeHook>,
 }
 
 impl Default for RecordingPersister {
@@ -106,8 +112,12 @@ impl RecordingPersister {
             stored: Mutex::default(),
             flushes: AtomicUsize::new(0),
             next_store_failure: Mutex::default(),
+            store_refusal: Mutex::default(),
             next_write_failure: Mutex::default(),
             next_load_failure: Mutex::default(),
+            wipes: AtomicUsize::new(0),
+            wipe_refusal: Mutex::default(),
+            on_wipe: None,
         }
     }
 
@@ -148,6 +158,13 @@ impl RecordingPersister {
         self
     }
 
+    /// Run `hook` in every shielded wipe that is not refused, before the
+    /// wipe returns.
+    pub fn on_wipe(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+        self.on_wipe = Some(Box::new(hook));
+        self
+    }
+
     /// The store this persister commits to.
     pub fn store_handle(&self) -> Arc<RecordingStore> {
         Arc::clone(&self.store)
@@ -157,6 +174,20 @@ impl RecordingPersister {
     /// included, in order.
     pub fn stored(&self) -> Vec<(WalletId, PlatformWalletChangeSet)> {
         locked(&self.stored).clone()
+    }
+
+    /// As [`Self::stored`], without the wallet each one was stored for.
+    pub fn stored_changesets(&self) -> Vec<PlatformWalletChangeSet> {
+        locked(&self.stored)
+            .iter()
+            .map(|(_, changeset)| changeset.clone())
+            .collect()
+    }
+
+    /// Forget what [`Self::stored`] has recorded so far, so that a test reads
+    /// only what a later step stores. The buffer and the store keep theirs.
+    pub fn clear_stored(&self) {
+        locked(&self.stored).clear();
     }
 
     /// The changesets committed for `wallet_id`, in order.
@@ -183,6 +214,13 @@ impl RecordingPersister {
         *locked(&self.next_store_failure) = Some(kind);
     }
 
+    /// Refuse every `store` (and `store_and_commit`) from now on with the
+    /// kind given, before anything of it is buffered, or take them again when
+    /// given `None`.
+    pub fn refuse_stores(&self, refusal: Option<PersistenceErrorKind>) {
+        *locked(&self.store_refusal) = refusal;
+    }
+
     /// Fail the next commit of a buffer with `kind`: the next `flush`, or the
     /// next store of a persister that commits inline or in one step.
     pub fn fail_next_write(&self, kind: PersistenceErrorKind) {
@@ -194,6 +232,17 @@ impl RecordingPersister {
         *locked(&self.next_load_failure) = Some(kind);
     }
 
+    /// How many shielded wipes were asked for, refused ones included.
+    pub fn wipe_count(&self) -> usize {
+        self.wipes.load(Ordering::SeqCst)
+    }
+
+    /// Refuse every shielded wipe from now on with the kind given, or take
+    /// them again when given `None`.
+    pub fn refuse_wipes(&self, refusal: Option<PersistenceErrorKind>) {
+        *locked(&self.wipe_refusal) = refusal;
+    }
+
     fn stage(
         &self,
         buffer: &mut Buffer,
@@ -202,6 +251,9 @@ impl RecordingPersister {
     ) -> Result<(), PersistenceError> {
         locked(&self.stored).push((wallet_id, changeset.clone()));
         if let Some(kind) = locked(&self.next_store_failure).take() {
+            return Err(refused(kind, "the store was refused"));
+        }
+        if let Some(kind) = *locked(&self.store_refusal) {
             return Err(refused(kind, "the store was refused"));
         }
         buffer.entry(wallet_id).or_default().push(changeset);
@@ -333,6 +385,18 @@ impl PlatformWalletPersistence for RecordingPersister {
             .as_ref()
             .map(|build| build())
             .unwrap_or_default())
+    }
+
+    #[cfg(feature = "shielded")]
+    fn wipe_shielded_state(&self, _network: Network) -> Result<(), PersistenceError> {
+        self.wipes.fetch_add(1, Ordering::SeqCst);
+        if let Some(kind) = *locked(&self.wipe_refusal) {
+            return Err(refused(kind, "the shielded wipe was refused"));
+        }
+        if let Some(hook) = &self.on_wipe {
+            hook();
+        }
+        Ok(())
     }
 }
 
@@ -560,6 +624,31 @@ mod tests {
         assert_eq!(refusal.kind(), Some(PersistenceErrorKind::Constraint));
         assert_eq!(persister.stored().len(), 1);
         assert!(persister.buffered(&[2; 32]).is_empty());
+    }
+
+    #[test]
+    fn should_refuse_every_store_until_told_to_take_them_again() {
+        let persister = RecordingPersister::new();
+        persister.refuse_stores(Some(PersistenceErrorKind::Fatal));
+
+        for _ in 0..2 {
+            let refusal = persister
+                .store([4; 32], PlatformWalletChangeSet::default())
+                .expect_err("the store is refused");
+            assert_eq!(refusal.kind(), Some(PersistenceErrorKind::Fatal));
+        }
+        assert!(persister.buffered(&[4; 32]).is_empty());
+
+        persister.refuse_stores(None);
+        persister
+            .store([4; 32], PlatformWalletChangeSet::default())
+            .expect("the store is taken again");
+        assert_eq!(persister.buffered(&[4; 32]).len(), 1);
+        assert_eq!(persister.stored_changesets().len(), 3);
+
+        persister.clear_stored();
+        assert!(persister.stored().is_empty());
+        assert_eq!(persister.buffered(&[4; 32]).len(), 1);
     }
 
     #[test]
