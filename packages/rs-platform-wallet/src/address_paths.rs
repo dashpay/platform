@@ -1,5 +1,9 @@
 //! BIP32 path rendering for upstream-emitted [`DerivedAddress`]
 //! event payloads.
+//!
+//! The account derivation path is followed by a pool component and the
+//! address index. External uses `0`, internal uses `1`, absent uses the
+//! unhardened index directly, and absent-hardened uses the hardened index.
 
 use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::managed_account::address_pool::AddressPoolType;
@@ -7,8 +11,7 @@ use key_wallet::Network;
 
 use crate::DerivedAddress;
 
-/// Render the BIP32 derivation path for a `DerivedAddress` event
-/// payload. See module-level docs for the path layout rules.
+/// Render the BIP32 derivation path for a `DerivedAddress` event payload.
 pub fn derivation_path_for_derived_address(derived: &DerivedAddress) -> Option<DerivationPath> {
     let network = if derived
         .address

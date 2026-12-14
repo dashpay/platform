@@ -25,6 +25,11 @@ pub(crate) fn reservation_expired(registered_height: u32, current_height: Option
     }
 }
 
+/// Release funding reservations after a definitive broadcast rejection.
+///
+/// Callers must remove resumability before this call and protection (the
+/// in-broadcast fence) only after it returns. A caller holding a pin records
+/// its released verdict on the pin before awaiting.
 pub(crate) async fn release_reservation_after_rejected_broadcast(
     wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
     wallet_id: &WalletId,
