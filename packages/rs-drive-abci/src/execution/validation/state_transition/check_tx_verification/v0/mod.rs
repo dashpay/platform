@@ -34,6 +34,7 @@ use crate::execution::validation::state_transition::processor::traits::shielded_
 };
 use crate::execution::validation::state_transition::processor::addresses_minimum_balance::StateTransitionAddressesMinimumBalanceValidationV0;
 use crate::execution::validation::state_transition::processor::advanced_structure_with_state::StateTransitionStructureKnownInStateValidationV0;
+use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
 use crate::execution::validation::state_transition::processor::identity_balance::StateTransitionIdentityBalanceValidationV0;
@@ -53,6 +54,9 @@ use drive::state_transition_action::batch::batched_transition::BatchedTransition
 use drive::state_transition_action::StateTransitionAction;
 use std::collections::BTreeMap;
 use dpp::address_funds::PlatformAddress;
+use dpp::consensus::signature::{IdentityNotFoundError, SignatureError};
+use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
+use dpp::consensus::state::state_error::StateError;
 use dpp::fee::Credits;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::AddressNonce;
@@ -302,6 +306,29 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 return Ok(ConsensusValidationResult::new_with_errors(result.errors));
             }
 
+            // Validate DataContractCreate's stateless advanced structure (contract ID derivation,
+            // and initial version on earlier protocol versions) on first admission so mismatched
+            // contract IDs are refused in the mempool rather than entering blocks as paid errors.
+            // Called directly on DataContractCreate instead of gating on
+            // `has_advanced_structure_validation_without_state()`, because IdentityUpdate's
+            // advanced structure also verifies proofs of possession, which are handled separately
+            // below. Skipped on Recheck because contract ID derivation is stateless.
+            if let StateTransition::DataContractCreate(contract_create) = state_transition {
+                let identity = maybe_identity
+                    .as_ref()
+                    .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "identity must be known to validate data contract create advanced structure",
+                )))?;
+                let result = contract_create.validate_advanced_structure(
+                    identity,
+                    &mut state_transition_execution_context,
+                    platform_version,
+                )?;
+                if !result.is_valid() {
+                    return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                }
+            }
+
             // For identity credit withdrawal and identity credit transfers we have a balance pre check that includes a
             // processing amount and the transfer amount.
             // For other state transitions we only check a min balance for an amount set per version.
@@ -324,21 +351,40 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 }
             }
 
-            // An identity update's signature does not cover the proofs of possession of the keys
-            // it adds, and from protocol version 15 a block refuses without a fee an update whose
-            // proof does not verify. The proofs are verified here, after the identity signature, so
-            // such an update does not enter the mempool, and their verification counts in the fee
-            // estimate as it does in a block. Only the proofs: an update queued behind another of
-            // the same identity carries a revision the state does not hold yet, so the revision is
-            // left to the block. Admission is not consensus, so every protocol version gets this.
-            // They are verified by generation 0, the generation identity update advanced structure
-            // validation 1 uses, so admission refuses the same proofs such a block refuses.
-            // The proofs are signatures, verified as identity create verifies the same proofs,
-            // without the check_tx proof capacity: that capacity bounds shielded proof verification,
-            // and an update that had to take it would be answered busy whenever shielded proofs
-            // hold it, while updates with a failing proof, which no fee pays for, would keep it
-            // from shielded transitions.
+            // Mempool admission policy for identity updates (non-consensus; applies to every
+            // protocol version).
+            //
+            // First, enforce `current_revision + 1 == transition.revision` against the committed
+            // identity revision already fetched during signature validation. Together with
+            // revision-keyed mempool sender deduplication (`IdentityUpdateTransitionV0::unique_identifiers`)
+            // and the matching recheck below, this keeps wrong-revision and stale updates out of
+            // the mempool instead of letting them enter blocks as paid errors.
+            //
+            // Second, verify the proofs of possession of added keys after the identity signature:
+            // the outer signature does not cover them, and from protocol version 15 a block
+            // refuses a failing proof unpaid. Verifying them here with generation 0 refuses the
+            // same invalid proofs and counts their verification in the fee estimate without taking
+            // the check_tx shielded proof capacity.
             if let StateTransition::IdentityUpdate(identity_update) = state_transition {
+                let revision = maybe_identity
+                    .as_ref()
+                    .and_then(|identity| identity.revision)
+                    .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                        "revision should exist for identity update",
+                    )))?;
+
+                if revision.checked_add(1) != Some(identity_update.revision()) {
+                    return Ok(ConsensusValidationResult::new_with_error(
+                        StateError::InvalidIdentityRevisionError(
+                            InvalidIdentityRevisionError::new(
+                                identity_update.identity_id(),
+                                revision,
+                            ),
+                        )
+                        .into(),
+                    ));
+                }
+
                 let result = identity_update.validate_added_key_proofs_of_possession_v0(
                     &state_transition.signable_bytes()?,
                     &mut state_transition_execution_context,
@@ -662,6 +708,37 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 } else {
                     None
                 };
+
+                // Mempool admission policy: evict stale identity updates whose target revision no
+                // longer matches `committed_revision + 1` after another update committed.
+                if let StateTransition::IdentityUpdate(identity_update) = state_transition {
+                    let Some(revision) = platform.drive.fetch_identity_revision(
+                        identity_update.identity_id().to_buffer(),
+                        true,
+                        None,
+                        platform_version,
+                    )?
+                    else {
+                        return Ok(ConsensusValidationResult::new_with_error(
+                            SignatureError::IdentityNotFoundError(IdentityNotFoundError::new(
+                                identity_update.identity_id(),
+                            ))
+                            .into(),
+                        ));
+                    };
+
+                    if revision.checked_add(1) != Some(identity_update.revision()) {
+                        return Ok(ConsensusValidationResult::new_with_error(
+                            StateError::InvalidIdentityRevisionError(
+                                InvalidIdentityRevisionError::new(
+                                    identity_update.identity_id(),
+                                    revision,
+                                ),
+                            )
+                            .into(),
+                        ));
+                    }
+                }
 
                 // What the first time check decided for a signer who relies on a gas sponsor
                 // holds on every recheck: the tokens or the state the batch depends on may have
@@ -1249,6 +1326,355 @@ mod tests {
                 )),
                 "expected InvalidIdentityNonceError but got: {:?}",
                 validation_result.errors
+            );
+        }
+
+        #[tokio::test]
+        async fn should_reject_data_contract_create_with_mismatched_contract_id_in_check_tx_and_keep_paid_error_in_block(
+        ) {
+            use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+            use dpp::consensus::basic::BasicError;
+            use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+            use dpp::prelude::Identifier;
+            use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
+
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+
+            let (identity, signer, key) = setup_identity(&mut platform, 959, dash_to_credits!(2.0));
+
+            let mut data_contract = json_document_to_contract_with_ids(
+                "tests/supporting_files/contract/dpns/dpns-contract-contested-unique-index.json",
+                None,
+                None,
+                false,
+                platform_version,
+            )
+            .expect("expected to get contract");
+            data_contract
+                .set_config(DataContractConfig::default_for_version(platform_version).unwrap());
+
+            let valid_transition: StateTransition =
+                DataContractCreateTransition::new_from_data_contract(
+                    data_contract.clone(),
+                    1,
+                    &identity.clone().into_partial_identity_info(),
+                    key.id(),
+                    &signer,
+                    platform_version,
+                    None,
+                )
+                .await
+                .expect("expected to create valid transition");
+
+            let valid_bytes = valid_transition
+                .serialize_to_bytes()
+                .expect("expected to serialize valid transition");
+
+            let mut bad_contract = data_contract.clone();
+            bad_contract.set_owner_id(identity.id());
+            bad_contract.set_id(Identifier::new([0xAB; 32]));
+            let bad_contract_serialized =
+                DataContractInSerializationFormat::try_from_data_contract_for_transition(
+                    &bad_contract,
+                    platform_version,
+                )
+                .expect("expected to convert bad contract for transition");
+
+            let mut invalid_transition = valid_transition.clone();
+            match &mut invalid_transition {
+                StateTransition::DataContractCreate(create) => {
+                    create.set_data_contract(bad_contract_serialized);
+                }
+                _ => panic!("expected DataContractCreate"),
+            }
+            invalid_transition
+                .sign_external(
+                    &key,
+                    &signer,
+                    None::<
+                        fn(
+                            Identifier,
+                            String,
+                        )
+                            -> Result<dpp::identity::SecurityLevel, dpp::ProtocolError>,
+                    >,
+                )
+                .await
+                .expect("expected to sign invalid transition");
+
+            let invalid_bytes = invalid_transition
+                .serialize_to_bytes()
+                .expect("expected to serialize invalid transition");
+
+            let platform_state = platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &platform.drive,
+                state: &platform_state,
+                config: &platform.config,
+                core_rpc: &platform.core_rpc,
+            };
+
+            let valid_check = platform
+                .check_tx(
+                    valid_bytes.as_slice(),
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok from check_tx for valid contract create");
+            assert!(
+                valid_check.is_valid(),
+                "valid contract create must pass CheckTx: {:?}",
+                valid_check.errors
+            );
+
+            let invalid_check = platform
+                .check_tx(
+                    invalid_bytes.as_slice(),
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok with consensus error from check_tx");
+            assert!(
+                !invalid_check.is_valid(),
+                "mismatched contract id must be rejected in CheckTx"
+            );
+            assert!(
+                matches!(
+                    invalid_check.errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidDataContractIdError(_)
+                    )]
+                ),
+                "expected InvalidDataContractIdError, got: {:?}",
+                invalid_check.errors
+            );
+
+            // Block execution remains unchanged: mismatched contract ID is still a PaidConsensusError.
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    std::slice::from_ref(&invalid_bytes),
+                    &platform_state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected block execution to succeed with PaidConsensusError");
+            assert!(
+                matches!(
+                    processing_result.execution_results().as_slice(),
+                    [StateTransitionExecutionResult::PaidConsensusError {
+                        error: ConsensusError::BasicError(
+                            BasicError::InvalidDataContractIdError(_)
+                        ),
+                        ..
+                    }]
+                ),
+                "expected PaidConsensusError(InvalidDataContractIdError) in block execution, got: {:?}",
+                processing_result.execution_results()
+            );
+        }
+
+        #[tokio::test]
+        async fn should_reject_identity_update_with_invalid_revision_in_check_tx_and_recheck() {
+            use crate::execution::validation::state_transition::state_transitions::tests::setup_identity_return_master_key;
+            use crate::platform_types::state_transitions_processing_result::StateTransitionExecutionResult;
+            use dpp::identity::signer::Signer;
+            use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
+            use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+
+            let platform_version = PlatformVersion::latest();
+            let mut platform = TestPlatformBuilder::new()
+                .build_with_mock_rpc()
+                .set_genesis_state();
+
+            let (identity, signer, _, master_key) =
+                setup_identity_return_master_key(&mut platform, 960, dash_to_credits!(1.0));
+
+            let build_signed_update = |revision: u64, nonce: u64| {
+                let identity_id = identity.id();
+                let master_key = master_key.clone();
+                let signer = signer.clone();
+                async move {
+                    let update: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
+                        identity_id,
+                        revision,
+                        nonce,
+                        add_public_keys: vec![],
+                        disable_public_keys: vec![1],
+                        user_fee_increase: 0,
+                        signature_public_key_id: master_key.id(),
+                        signature: Default::default(),
+                    }
+                    .into();
+                    let mut st: StateTransition = update.into();
+                    let signable = st.signable_bytes().expect("expected signable bytes");
+                    st.set_signature(
+                        signer
+                            .sign(&master_key, signable.as_slice())
+                            .await
+                            .expect("expected to sign"),
+                    );
+                    st.serialize_to_bytes().expect("expected to serialize")
+                }
+            };
+
+            let platform_state = platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &platform.drive,
+                state: &platform_state,
+                config: &platform.config,
+                core_rpc: &platform.core_rpc,
+            };
+
+            // Identity starts at revision 0: revisions 0, 2, and u64::MAX must be rejected on FirstTimeCheck.
+            for bad_revision in [0u64, 2, u64::MAX] {
+                let raw_tx = build_signed_update(bad_revision, 1).await;
+                let result = platform
+                    .check_tx(
+                        raw_tx.as_slice(),
+                        CheckTxLevel::FirstTimeCheck,
+                        &platform_ref,
+                        platform_version,
+                    )
+                    .expect("expected Ok with consensus error");
+                assert!(
+                    !result.is_valid(),
+                    "revision {bad_revision} must fail CheckTx"
+                );
+                assert!(
+                    matches!(
+                        result.errors.as_slice(),
+                        [ConsensusError::StateError(
+                            StateError::InvalidIdentityRevisionError(err)
+                        )] if err.current_revision() == &0
+                    ),
+                    "revision {bad_revision}: expected InvalidIdentityRevisionError(0), got: {:?}",
+                    result.errors
+                );
+            }
+
+            // Valid revision 1 passes FirstTimeCheck and Recheck.
+            let rev1_nonce1 = build_signed_update(1, 1).await;
+            let valid_first = platform
+                .check_tx(
+                    rev1_nonce1.as_slice(),
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok from FirstTimeCheck");
+            assert!(
+                valid_first.is_valid(),
+                "valid revision 1 should pass FirstTimeCheck: {:?}",
+                valid_first.errors
+            );
+            let valid_recheck = platform
+                .check_tx(
+                    rev1_nonce1.as_slice(),
+                    CheckTxLevel::Recheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok from Recheck");
+            assert!(
+                valid_recheck.is_valid(),
+                "valid revision 1 should pass Recheck: {:?}",
+                valid_recheck.errors
+            );
+
+            // Commit rev1_nonce1 so on-chain revision becomes 1.
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    std::slice::from_ref(&rev1_nonce1),
+                    &platform_state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process update");
+            assert!(
+                matches!(
+                    processing_result.execution_results().as_slice(),
+                    [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+                ),
+                "expected successful execution, got: {:?}",
+                processing_result.execution_results()
+            );
+            platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit");
+
+            // A stale revision 1 tx with a fresh nonce (nonce 2) must be evicted at Recheck
+            // because committed revision is now 1 (expected next revision is 2).
+            let stale_rev1_nonce2 = build_signed_update(1, 2).await;
+            let recheck_stale = platform
+                .check_tx(
+                    stale_rev1_nonce2.as_slice(),
+                    CheckTxLevel::Recheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok with consensus error on Recheck");
+            assert!(
+                !recheck_stale.is_valid(),
+                "stale revision 1 must be evicted on Recheck"
+            );
+            assert!(
+                matches!(
+                    recheck_stale.errors.as_slice(),
+                    [ConsensusError::StateError(
+                        StateError::InvalidIdentityRevisionError(err)
+                    )] if err.current_revision() == &1
+                ),
+                "expected InvalidIdentityRevisionError(1) on Recheck, got: {:?}",
+                recheck_stale.errors
+            );
+
+            // A fresh revision 2 tx passes FirstTimeCheck and Recheck after revision 1 has been committed.
+            let rev2_bytes = build_signed_update(2, 2).await;
+
+            let first_valid_rev2 = platform
+                .check_tx(
+                    rev2_bytes.as_slice(),
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok from FirstTimeCheck for revision 2");
+            assert!(
+                first_valid_rev2.is_valid(),
+                "revision 2 should pass FirstTimeCheck after revision 1 committed: {:?}",
+                first_valid_rev2.errors
+            );
+
+            let recheck_valid_rev2 = platform
+                .check_tx(
+                    rev2_bytes.as_slice(),
+                    CheckTxLevel::Recheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected Ok from Recheck for revision 2");
+            assert!(
+                recheck_valid_rev2.is_valid(),
+                "revision 2 should pass Recheck after revision 1 committed: {:?}",
+                recheck_valid_rev2.errors
             );
         }
     }
