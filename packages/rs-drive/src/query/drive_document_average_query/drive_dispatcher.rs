@@ -304,6 +304,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         }
         .into();
         let storage_flags = Some(Cow::Owned(StorageFlags::SingleEpoch(0)));
@@ -1991,6 +1992,7 @@ mod tests {
                 creator_id: None,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into();
             let storage_flags = Some(std::borrow::Cow::Owned(StorageFlags::SingleEpoch(0)));

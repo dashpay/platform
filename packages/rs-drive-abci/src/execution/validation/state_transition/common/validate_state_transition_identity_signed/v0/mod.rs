@@ -33,7 +33,8 @@ use lazy_static::lazy_static;
 use std::collections::HashSet;
 
 lazy_static! {
-    static ref SUPPORTED_KEY_TYPES: HashSet<KeyType> = {
+    // In place, visibility only: generation 3 reads this same set, and no code path changes.
+    pub(super) static ref SUPPORTED_KEY_TYPES: HashSet<KeyType> = {
         let mut keys = HashSet::new();
         keys.insert(KeyType::ECDSA_SECP256K1);
         keys.insert(KeyType::BLS12_381);

@@ -413,6 +413,7 @@ fn make_replace_v0() -> DocumentReplaceTransitionActionV0 {
         creator_id: Some(Identifier::from([0xCC; 32])),
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
         property_constraint_reads: Default::default(),
         stored_owner_id: None,
         storage_holder_id: None,
@@ -3012,6 +3013,7 @@ fn stamp_test_replace_action(protocol_version: u32) -> DocumentReplaceTransition
         creator_id: Some(Identifier::from([0xCC; 32])),
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
         property_constraint_reads: Default::default(),
         stored_owner_id: None,
         storage_holder_id: None,
@@ -3090,6 +3092,41 @@ fn should_stamp_fetched_contract_version_on_replace_conversion() {
         Document::try_from_owned_replace_transition_action(action, owner_id, platform_version)
             .expect("owned replace conversion");
     assert_eq!(owned.contract_version(), Some(STAMP_TEST_CONTRACT_VERSION));
+}
+
+/// The editor a replace action carries is recorded on the document by the replace conversion
+/// of protocol version 16 (generation 2) alone: generation 1, which protocol version 15
+/// selects, records none, whichever arm builds the document.
+#[test]
+fn should_record_the_editor_a_replace_carries_from_protocol_version_16() {
+    let owner_id = Identifier::from([0xDD; 32]);
+    let editor_id = Identifier::from([0xEE; 32]);
+    let platform_version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    for (platform_version, recorded) in [
+        (PlatformVersion::latest(), Some(editor_id)),
+        (platform_version_15, None),
+    ] {
+        let mut replace = stamp_test_replace_action(platform_version.protocol_version);
+        replace.set_editor_id(Some(editor_id));
+        let borrowed =
+            Document::try_from_replace_transition_action(&replace, owner_id, platform_version)
+                .expect("borrowed replace conversion");
+        let owned =
+            Document::try_from_owned_replace_transition_action(replace, owner_id, platform_version)
+                .expect("owned replace conversion");
+        assert_eq!(
+            borrowed.editor_id(),
+            recorded,
+            "{}",
+            platform_version.protocol_version
+        );
+        assert_eq!(
+            owned.editor_id(),
+            recorded,
+            "{}",
+            platform_version.protocol_version
+        );
+    }
 }
 
 /// A create drops a transient value (the DPNS `domain`'s `preorderSalt`)
@@ -3925,6 +3962,84 @@ fn should_write_a_grantees_replace_and_price_update_in_the_owners_name() {
             index_owner: STORED_OWNER.to_buffer(),
             storage_flags_owner: Some(STORAGE_HOLDER.to_buffer()),
         }
+    );
+}
+
+/// A grantee pays for its own write: the token cost of its replace or price update is taken
+/// from the signer, not from the document's owner, and the pricing history record of its price
+/// update is the signer's, under the signer's nonce.
+#[test]
+fn should_charge_a_grantees_token_cost_and_record_its_pricing_history_as_the_signers() {
+    use crate::util::batch::{DocumentOperationType, DriveOperation};
+    use dpp::tokens::token_amount_on_contract_token::DocumentActionTokenEffect;
+
+    let mut base = test_document_base_v0();
+    base.token_cost = Some((
+        Identifier::from([8; 32]),
+        DocumentActionTokenEffect::TransferTokenToContractOwner,
+        9,
+    ));
+    let base = DocumentBaseTransitionAction::V0(base);
+    let costs_of = |payer: Identifier| format!("{:?}", base.token_cost_operations(payer));
+    assert_ne!(
+        costs_of(SIGNER),
+        costs_of(STORED_OWNER),
+        "the cost names who pays it"
+    );
+    let token_costs = |written: &[DriveOperation]| {
+        let paid = base.token_cost_operations(SIGNER).len();
+        format!("{:?}", &written[written.len() - paid..])
+    };
+
+    let mut replace = make_replace_v0();
+    replace.base = base.clone();
+    replace.stored_owner_id = Some(STORED_OWNER);
+    replace.storage_holder_id = Some(STORAGE_HOLDER);
+    let written = converted(
+        DocumentTransitionAction::ReplaceAction(DocumentReplaceTransitionAction::V0(replace)),
+        SIGNER,
+        &with_conversions(1, 2),
+    );
+    assert_eq!(
+        token_costs(&written),
+        costs_of(SIGNER),
+        "the grantee pays its replace's token cost"
+    );
+
+    let mut priced = make_update_price_v0();
+    priced.base = base.clone();
+    priced.document = Document::V0(DocumentV0 {
+        owner_id: STORED_OWNER,
+        properties: BTreeMap::from([("$price".to_string(), Value::U64(100))]),
+        ..DocumentV0::default()
+    });
+    priced.storage_holder_id = Some(STORAGE_HOLDER);
+    let written = converted(
+        DocumentTransitionAction::UpdatePriceAction(DocumentUpdatePriceTransitionAction::V0(
+            priced,
+        )),
+        SIGNER,
+        &with_conversions(1, 2),
+    );
+    assert_eq!(
+        token_costs(&written),
+        costs_of(SIGNER),
+        "the grantee pays its price update's token cost"
+    );
+    let history_owners: Vec<Identifier> = written
+        .iter()
+        .filter_map(|operation| match operation {
+            DriveOperation::DocumentOperation(DocumentOperationType::DocumentHistory {
+                owner_id,
+                ..
+            }) => Some(*owner_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        history_owners,
+        vec![SIGNER],
+        "the pricing history record is the grantee's"
     );
 }
 

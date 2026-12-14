@@ -19,7 +19,7 @@ use dashcore::signer;
 #[cfg(feature = "state-transition-validation")]
 use dashcore::signer::double_sha;
 use platform_serialization_derive::{
-    PlatformDeserializeTrusted, PlatformSerialize, PlatformSignable,
+    PlatformDeserializeTrusted, PlatformSerialize, PlatformSignable, PlatformSplitContent,
 };
 use platform_version::version::feature_initial_protocol_versions::{
     CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION,
@@ -67,12 +67,19 @@ mod emergency_switches;
 mod platform_addresses;
 pub mod proof_result;
 mod serialization;
+mod signable_content;
+pub mod split_form;
 pub mod state_transitions;
 mod traits;
 #[cfg(feature = "state-transition-validation")]
 mod verify_identity_signed_signature;
 
 // pub mod state_transition_fee;
+
+pub use signable_content::{
+    decode_state_transition_content_prefix_untrusted_in_version,
+    decode_state_transition_content_untrusted_in_version,
+};
 
 use crate::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
 #[cfg(feature = "state-transition-validation")]
@@ -131,6 +138,7 @@ use crate::state_transition::batch_transition::batched_transition::document_tran
 use crate::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
+use crate::state_transition::batch_transition::TokenClaimToPoolTransition;
 use crate::state_transition::batch_transition::{BatchTransition, BatchTransitionSignable};
 use crate::state_transition::contract_fee_claim_transition::{
     ContractFeeClaimTransition, ContractFeeClaimTransitionSignable,
@@ -162,6 +170,7 @@ use crate::state_transition::identity_create_from_addresses_transition::{
 use crate::state_transition::identity_create_from_shielded_pool_transition::accessors::IdentityCreateFromShieldedPoolTransitionAccessorsV0;
 use crate::state_transition::identity_create_from_shielded_pool_transition::{
     IdentityCreateFromShieldedPoolTransition, IdentityCreateFromShieldedPoolTransitionSignable,
+    IdentityCreateFromShieldedPoolTransitionSplitContent,
 };
 use crate::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use crate::state_transition::identity_create_transition::{
@@ -182,6 +191,7 @@ use crate::state_transition::identity_key_limits_update_transition::{
 };
 use crate::state_transition::identity_top_up_from_shielded_pool_transition::{
     IdentityTopUpFromShieldedPoolTransition, IdentityTopUpFromShieldedPoolTransitionSignable,
+    IdentityTopUpFromShieldedPoolTransitionSplitContent,
 };
 use crate::state_transition::identity_topup_from_addresses_transition::{
     IdentityTopUpFromAddressesTransition, IdentityTopUpFromAddressesTransitionSignable,
@@ -199,42 +209,51 @@ use crate::state_transition::masternode_vote_transition::MasternodeVoteTransitio
 use crate::state_transition::private_document_create_from_shielded_pool_transition::{
     PrivateDocumentCreateFromShieldedPoolTransition,
     PrivateDocumentCreateFromShieldedPoolTransitionSignable,
+    PrivateDocumentCreateFromShieldedPoolTransitionSplitContent,
 };
 use crate::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Getters;
 use crate::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use crate::state_transition::shield_from_asset_lock_transition::{
     ShieldFromAssetLockTransition, ShieldFromAssetLockTransitionSignable,
+    ShieldFromAssetLockTransitionSplitContent,
 };
 use crate::state_transition::shield_from_identity_transition::{
     ShieldFromIdentityTransition, ShieldFromIdentityTransitionSignable,
+    ShieldFromIdentityTransitionSplitContent,
 };
 use crate::state_transition::shield_transition::{ShieldTransition, ShieldTransitionSignable};
 use crate::state_transition::shielded_transfer_transition::{
     ShieldedTransferTransition, ShieldedTransferTransitionSignable,
+    ShieldedTransferTransitionSplitContent,
 };
 use crate::state_transition::shielded_withdrawal_transition::{
     ShieldedWithdrawalTransition, ShieldedWithdrawalTransitionSignable,
+    ShieldedWithdrawalTransitionSplitContent,
 };
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::state_transitions::document::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use crate::state_transition::state_transitions::ensure_carried_definitions_in_one_form;
 use crate::state_transition::token_purchase_from_shielded_pool_transition::{
     TokenPurchaseFromShieldedPoolTransition, TokenPurchaseFromShieldedPoolTransitionSignable,
+    TokenPurchaseFromShieldedPoolTransitionSplitContent,
 };
 use crate::state_transition::token_shielded_transfer_with_shielded_fee_transition::{
     TokenShieldedTransferWithShieldedFeeTransition,
     TokenShieldedTransferWithShieldedFeeTransitionSignable,
+    TokenShieldedTransferWithShieldedFeeTransitionSplitContent,
 };
 use crate::state_transition::token_unshield_with_shielded_fee_transition::{
     TokenUnshieldWithShieldedFeeTransition, TokenUnshieldWithShieldedFeeTransitionSignable,
+    TokenUnshieldWithShieldedFeeTransitionSplitContent,
 };
 use crate::state_transition::unshield_transition::{
-    UnshieldTransition, UnshieldTransitionSignable,
+    UnshieldTransition, UnshieldTransitionSignable, UnshieldTransitionSplitContent,
 };
 use crate::voting::vote_polls::VotePoll;
 use crate::voting::votes::resource_vote::accessors::v0::ResourceVoteGettersV0;
 use crate::voting::votes::Vote;
 use platform_serialization::PLATFORM_BINCODE_CONFIG;
+use platform_version::version::feature_initial_protocol_versions::TOKEN_CLAIM_TO_POOL_V1_INITIAL_PROTOCOL_VERSION;
 use state_transitions::document::batch_transition::batched_transition::token_transition::TokenTransition;
 pub use state_transitions::*;
 
@@ -600,24 +619,48 @@ macro_rules! call_errorable_method_identity_signed {
 
 /// Byte budget of a serialized [`StateTransition`], as the `limit` of its `platform_serialize`
 /// attribute below declares it; the attribute takes a literal, so the number is repeated here.
-pub const STATE_TRANSITION_MAX_ENCODED_BYTES: usize = 100_000;
+pub const STATE_TRANSITION_MAX_ENCODED_BYTES: usize = 112_000;
 
-/// Checks the serialized length of a state transition against the protocol's
-/// `max_state_transition_size`: a transition of `size_bytes` is refused when
-/// it is larger (the limit itself passes), with the error Drive reports for
-/// one. Drive's decoders keep their own copy of this check; the drive-abci
-/// test `should_agree_with_the_client_size_check_at_every_protocol_version`
-/// keeps the two in step.
-///
-/// DAPI refuses an oversized transition before Drive sees it with an untyped
-/// `InvalidArgument`, so clients that need the typed error (an asset-lock
-/// flow switching from a growing InstantSend proof to a fixed-size ChainLock
-/// proof) check it with this before sending.
+/// The first byte is the bincode variant tag. Only the one-byte encodings of a contract
+/// create (0) and update (1) get the contract limit. This does not validate the encoding.
+pub fn state_transition_size_limit(bytes: &[u8], platform_version: &PlatformVersion) -> u64 {
+    match bytes.first() {
+        Some(0 | 1) => {
+            platform_version
+                .system_limits
+                .max_contract_state_transition_size
+        }
+        _ => platform_version.system_limits.max_state_transition_size,
+    }
+}
+
+/// Checks a tagged transition against the same wire limit as Drive before broadcasting.
+pub fn validate_state_transition_bytes_size(
+    bytes: &[u8],
+    platform_version: &PlatformVersion,
+) -> Result<(), StateTransitionMaxSizeExceededError> {
+    check_size(
+        bytes.len() as u64,
+        state_transition_size_limit(bytes, platform_version),
+    )
+}
+
+/// Checks a predicted size for a non-contract transition. Use
+/// [`validate_state_transition_bytes_size`] when the serialized bytes are available.
 pub fn validate_state_transition_size(
     size_bytes: u64,
     platform_version: &PlatformVersion,
 ) -> Result<(), StateTransitionMaxSizeExceededError> {
-    let max_size_bytes = platform_version.system_limits.max_state_transition_size;
+    check_size(
+        size_bytes,
+        platform_version.system_limits.max_state_transition_size,
+    )
+}
+
+fn check_size(
+    size_bytes: u64,
+    max_size_bytes: u64,
+) -> Result<(), StateTransitionMaxSizeExceededError> {
     if size_bytes > max_size_bytes {
         return Err(StateTransitionMaxSizeExceededError::new(
             size_bytes,
@@ -635,6 +678,7 @@ pub fn validate_state_transition_size(
     PlatformSerialize,
     PlatformDeserializeTrusted,
     PlatformSignable,
+    PlatformSplitContent,
     From,
     PartialEq,
     DecodeUntrusted,
@@ -667,7 +711,7 @@ pub fn validate_state_transition_size(
     serde(tag = "$type", rename_all = "camelCase")
 )]
 #[platform_serialize(unversioned)] //versioned directly, no need to use platform_version
-#[platform_serialize(limit = 100000)]
+#[platform_serialize(limit = 112000)]
 pub enum StateTransition {
     DataContractCreate(DataContractCreateTransition),
     DataContractUpdate(DataContractUpdateTransition),
@@ -685,19 +729,30 @@ pub enum StateTransition {
     AddressFundingFromAssetLock(AddressFundingFromAssetLockTransition),
     AddressCreditWithdrawal(AddressCreditWithdrawalTransition),
     Shield(ShieldTransition),
+    #[platform_split]
     ShieldedTransfer(ShieldedTransferTransition),
+    #[platform_split]
     Unshield(UnshieldTransition),
+    #[platform_split]
     ShieldFromAssetLock(ShieldFromAssetLockTransition),
+    #[platform_split]
     ShieldedWithdrawal(ShieldedWithdrawalTransition),
+    #[platform_split]
     IdentityCreateFromShieldedPool(IdentityCreateFromShieldedPoolTransition),
+    #[platform_split]
     ShieldFromIdentity(ShieldFromIdentityTransition),
+    #[platform_split]
     IdentityTopUpFromShieldedPool(IdentityTopUpFromShieldedPoolTransition),
     IdentityKeyLimitsUpdate(IdentityKeyLimitsUpdateTransition),
     ContractUserModeration(ContractUserModerationTransition),
     ContractFeeClaim(ContractFeeClaimTransition),
+    #[platform_split]
     TokenShieldedTransferWithShieldedFee(TokenShieldedTransferWithShieldedFeeTransition),
+    #[platform_split]
     TokenUnshieldWithShieldedFee(TokenUnshieldWithShieldedFeeTransition),
+    #[platform_split]
     TokenPurchaseFromShieldedPool(TokenPurchaseFromShieldedPoolTransition),
+    #[platform_split]
     PrivateDocumentCreateFromShieldedPool(PrivateDocumentCreateFromShieldedPoolTransition),
 }
 
@@ -1136,6 +1191,11 @@ mod json_convertible_tests {
                 StateTransition::deserialize_from_bytes_untrusted_exact(&tagged).expect("tagged"),
                 transition
             );
+            match &transition {
+                StateTransition::DataContractCreate(_) => assert_eq!(tagged[0], 0),
+                StateTransition::DataContractUpdate(_) => assert_eq!(tagged[0], 1),
+                _ => assert!(tagged[0] > 1),
+            }
             // The variant tags are all below 251, so bincode's varint writes them in one byte.
             let untagged = &tagged[1..];
             assert_eq!(
@@ -1281,6 +1341,17 @@ impl DataContractInSerializationFormat {
 #[allow(clippy::reversed_empty_ranges)]
 const NO_VERSION: RangeInclusive<ProtocolVersion> = 1..=0;
 
+fn batch_carries_a_version_1_claim_to_pool(batch: &BatchTransition) -> bool {
+    batch.transitions_iter().any(|transition| {
+        matches!(
+            transition,
+            BatchedTransitionRef::Token(TokenTransition::ClaimToPool(
+                TokenClaimToPoolTransition::V1(_)
+            ))
+        )
+    })
+}
+
 /// Whether a document transition of `batch_transition` has a base of version 2 or later, the
 /// format that can carry an action fee agreement.
 fn batch_carries_a_version_2_document_base(batch_transition: &BatchTransition) -> bool {
@@ -1339,23 +1410,8 @@ impl StateTransition {
             platform_value::with_value_decode_depth_limit(max_value_depth, || decode(bytes))?;
         #[cfg(all(feature = "state-transitions", feature = "validation"))]
         {
-            let active_version_range = state_transition.active_version_range();
-
-            // Tests are done with very high protocol ranges, while we could put this behind a feature,
-            // that would probably be overkill.
-            if active_version_range.contains(&platform_version.protocol_version)
-                || platform_version.protocol_version > 268435456
-            {
-                Ok(state_transition)
-            } else {
-                Err(ProtocolError::StateTransitionError(
-                    StateTransitionIsNotActiveError {
-                        state_transition_type: state_transition.name(),
-                        active_version_range,
-                        current_protocol_version: platform_version.protocol_version,
-                    },
-                ))
-            }
+            state_transition.check_active_version(platform_version)?;
+            Ok(state_transition)
         }
         // A build without `validation` holds a contract create or update to its active range,
         // the range the validating build holds every transition to: the format of the contract
@@ -1373,6 +1429,9 @@ impl StateTransition {
         // build without `validation` refused such bytes at every version; it now refuses them
         // below 16, as a network does, and decodes them from 16. A key set without such a key
         // decodes as it did.
+        //
+        // A nested version 1 claim to pool did not decode in earlier binaries. Even without
+        // `validation`, refuse it below protocol version 16 and leave version 0 unchanged.
         //
         // dpp's own tests always build with `validation` (its dev-dependency on itself enables
         // it), so this branch is tested from `packages/rs-dpp-default-features-tests`, which CI
@@ -1407,24 +1466,33 @@ impl StateTransition {
                 && !registers_a_later_key_type
                 && !names_a_later_address_type
                 && !is_a_later_private_create_version
+                && !matches!(&state_transition, StateTransition::Batch(batch) if batch_carries_a_version_1_claim_to_pool(batch))
             {
                 return Ok(state_transition);
             }
-            let active_version_range = state_transition.active_version_range();
-            // As the validating build, for the very high protocol versions of tests
-            if active_version_range.contains(&platform_version.protocol_version)
-                || platform_version.protocol_version > 268435456
-            {
-                Ok(state_transition)
-            } else {
-                Err(ProtocolError::StateTransitionError(
-                    StateTransitionIsNotActiveError {
-                        state_transition_type: state_transition.name(),
-                        active_version_range,
-                        current_protocol_version: platform_version.protocol_version,
-                    },
-                ))
-            }
+            state_transition.check_active_version(platform_version)?;
+            Ok(state_transition)
+        }
+    }
+
+    fn check_active_version(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        let active_version_range = self.active_version_range();
+        // Mock protocols exercise features outside the active ranges of network versions.
+        if active_version_range.contains(&platform_version.protocol_version)
+            || platform_version.protocol_version > 268435456
+        {
+            Ok(())
+        } else {
+            Err(ProtocolError::StateTransitionError(
+                StateTransitionIsNotActiveError {
+                    state_transition_type: self.name(),
+                    active_version_range,
+                    current_protocol_version: platform_version.protocol_version,
+                },
+            ))
         }
     }
 
@@ -1481,6 +1549,11 @@ impl StateTransition {
                 active_version_range_for_contract(data_contract_update_transition.data_contract())
             }
             StateTransition::Batch(batch_transition) => {
+                // Earlier binaries cannot decode a nested V1 claim. Below protocol version 16
+                // both that decode failure and this range check give an unpaid InvalidEncoding in a block.
+                if batch_carries_a_version_1_claim_to_pool(batch_transition) {
+                    return TOKEN_CLAIM_TO_POOL_V1_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION;
+                }
                 // Version 2 of the document base (the action fee agreement) exists from
                 // protocol version 14. Binaries from before it cannot decode one, so an
                 // earlier version rejects the batch without charging, exactly as they do.
@@ -3243,6 +3316,62 @@ impl StateTransitionStructureValidation for StateTransition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn should_allow_a_full_contract_and_its_largest_grouped_envelope() {
+        let version = PlatformVersion::latest();
+        assert_eq!(version.dpp.contract_versions.max_serialized_size, 100_000);
+        assert_eq!(STATE_TRANSITION_MAX_ENCODED_BYTES, 112_000);
+        assert!(
+            version.dpp.contract_versions.max_serialized_size as u64 + 11_249
+                <= version.system_limits.max_contract_state_transition_size
+        );
+    }
+
+    #[test]
+    fn should_choose_the_wire_limit_by_tag_and_active_protocol_version() {
+        for protocol in 1..=LATEST_VERSION {
+            let version = PlatformVersion::get(protocol).unwrap();
+            let limits = &version.system_limits;
+            let general = limits.max_state_transition_size;
+            let contract = limits.max_contract_state_transition_size;
+            assert!(contract >= general && contract <= STATE_TRANSITION_MAX_ENCODED_BYTES as u64);
+            if protocol <= 15 {
+                assert_eq!((general, contract), (20_480, 20_480));
+                assert_eq!(version.dpp.contract_versions.max_serialized_size, 65_000);
+                assert!(
+                    version
+                        .drive_abci
+                        .methods
+                        .state_transition_processing
+                        .decode_raw_state_transitions
+                        < 2
+                );
+            } else {
+                assert_eq!((general, contract), (65_535, 112_000));
+                assert_eq!(
+                    version
+                        .drive_abci
+                        .methods
+                        .state_transition_processing
+                        .decode_raw_state_transitions,
+                    2
+                );
+            }
+            assert_eq!(state_transition_size_limit(&[], version), general);
+            assert_eq!(state_transition_size_limit(&[251, 0, 0], version), general);
+            for tag in 0..=u8::MAX {
+                let limit = if tag <= 1 { contract } else { general };
+                let mut bytes = vec![tag; limit as usize];
+                assert_eq!(state_transition_size_limit(&bytes, version), limit);
+                validate_state_transition_bytes_size(&bytes, version).unwrap();
+                bytes.push(0);
+                let error = validate_state_transition_bytes_size(&bytes, version).unwrap_err();
+                assert_eq!(error.actual_size_bytes(), limit + 1);
+                assert_eq!(error.max_size_bytes(), limit);
+            }
+        }
+    }
 
     /// At every protocol version the limit itself passes, and one byte more is refused with both
     /// numbers reported as they are.
@@ -5214,6 +5343,7 @@ mod tests {
     fn should_refuse_a_contract_transition_carrying_the_stored_format_in_every_decoder() {
         use crate::serialization::{
             PlatformDeserializableTrusted, PlatformDeserializableUntrusted, PlatformSerializable,
+            Signable, SignableContent,
         };
         use crate::state_transition::state_transition_factory::StateTransitionFactory;
 
@@ -5350,6 +5480,29 @@ mod tests {
                         platform_version,
                     ),
                     "exact in version",
+                );
+            }
+            // The decoders of its signed bytes, the content a split form carries
+            let content = transition.signable_bytes().expect("signable bytes");
+            assert_refused(
+                StateTransitionSignable::decode_signable_content_untrusted(&content),
+                "content",
+            );
+            for protocol_version in 1..=LATEST_VERSION {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("platform version exists");
+                assert_refused(
+                    decode_state_transition_content_untrusted_in_version::<StateTransitionSignable>(
+                        &content,
+                        platform_version,
+                    ),
+                    "content in version",
+                );
+                assert_refused(
+                    decode_state_transition_content_prefix_untrusted_in_version::<
+                        StateTransitionSignable,
+                    >(&content, platform_version),
+                    "content prefix in version",
                 );
             }
         }

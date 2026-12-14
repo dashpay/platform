@@ -21,7 +21,7 @@ use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, BroadcastStateTransitionResponse, GetStatusRequest,
     GetStatusResponse,
 };
-use dpp::state_transition::validate_state_transition_size;
+use dpp::state_transition;
 use dpp::version::{PLATFORM_VERSIONS, PlatformVersion};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
@@ -341,6 +341,7 @@ const fn limits_are_uniform(versions: &[PlatformVersion]) -> bool {
         let first = &versions[0].system_limits;
         let other = &versions[index].system_limits;
         if other.max_state_transition_size != first.max_state_transition_size
+            || other.max_contract_state_transition_size != first.max_contract_state_transition_size
             || other.max_shielded_transition_actions != first.max_shielded_transition_actions
         {
             return false;
@@ -350,21 +351,24 @@ const fn limits_are_uniform(versions: &[PlatformVersion]) -> bool {
     true
 }
 
-/// The known protocol version with the largest `max_state_transition_size`.
+/// Fallback for unavailable status. Both limits must cover every earlier version.
 const MOST_PERMISSIVE_SIZE_VERSION: &PlatformVersion =
     &PLATFORM_VERSIONS[most_permissive_size_index(PLATFORM_VERSIONS)];
 
-/// The index in `versions` of the first version with the largest
-/// `max_state_transition_size`.
+const fn largest_limit(version: &PlatformVersion) -> u64 {
+    let limits = &version.system_limits;
+    if limits.max_contract_state_transition_size > limits.max_state_transition_size {
+        limits.max_contract_state_transition_size
+    } else {
+        limits.max_state_transition_size
+    }
+}
+
 const fn most_permissive_size_index(versions: &[PlatformVersion]) -> usize {
     let mut most_permissive = 0;
     let mut index = 1;
     while index < versions.len() {
-        if versions[index].system_limits.max_state_transition_size
-            > versions[most_permissive]
-                .system_limits
-                .max_state_transition_size
-        {
+        if largest_limit(&versions[index]) > largest_limit(&versions[most_permissive]) {
             most_permissive = index;
         }
         index += 1;
@@ -387,7 +391,7 @@ fn validate_state_transition_bytes_size(
     tx: &[u8],
     platform_version: &PlatformVersion,
 ) -> Result<(), DapiError> {
-    if let Err(e) = validate_state_transition_size(tx.len() as u64, platform_version) {
+    if let Err(e) = state_transition::validate_state_transition_bytes_size(tx, platform_version) {
         let max_size = e.max_size_bytes();
         debug!(actual = tx.len(), max_size, "State transition is too large");
         return Err(DapiError::InvalidArgument(format!(
@@ -447,6 +451,7 @@ mod tests {
         let with_limit = |limit| {
             let mut version = PlatformVersion::latest().clone();
             version.system_limits.max_state_transition_size = limit;
+            version.system_limits.max_contract_state_transition_size = limit;
             version
         };
 
@@ -466,11 +471,48 @@ mod tests {
         let mut version = PlatformVersion::latest().clone();
         version.system_limits.max_state_transition_size = 100;
 
-        assert!(validate_state_transition_bytes_size(&[1; 100], &version).is_ok());
+        assert!(validate_state_transition_bytes_size(&[2; 100], &version).is_ok());
         assert!(matches!(
-            validate_state_transition_bytes_size(&[1; 101], &version),
+            validate_state_transition_bytes_size(&[2; 101], &version),
             Err(DapiError::InvalidArgument(message)) if message.contains("maximum size of 100 bytes")
         ));
+    }
+
+    #[test]
+    fn should_check_the_contract_limit_at_the_active_version_or_fall_back_on_missing_status() {
+        let old = status_with_current_version(15);
+        let current = status_with_current_version(16);
+        for (status, admits) in [(Some(&old), false), (Some(&current), true), (None, true)] {
+            let version = active_platform_version(status).unwrap_or(MOST_PERMISSIVE_SIZE_VERSION);
+            for tag in [0, 1, 2] {
+                let tx = vec![tag; 100_000];
+                assert_eq!(
+                    validate_state_transition_bytes_size(&tx, version).is_ok(),
+                    admits && tag < 2
+                );
+            }
+        }
+        for version in PLATFORM_VERSIONS {
+            for tag in [0, 2] {
+                assert!(
+                    state_transition::state_transition_size_limit(&[tag], version)
+                        <= state_transition::state_transition_size_limit(
+                            &[tag],
+                            MOST_PERMISSIVE_SIZE_VERSION
+                        )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn should_compare_contract_limits_even_when_general_limits_match() {
+        let first = PlatformVersion::latest().clone();
+        let mut second = first.clone();
+        second.system_limits.max_contract_state_transition_size += 1;
+        let versions = [first, second];
+        assert!(!limits_are_uniform(&versions));
+        assert_eq!(most_permissive_size_index(&versions), 1);
     }
 
     #[test]

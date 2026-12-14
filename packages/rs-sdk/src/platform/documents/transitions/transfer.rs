@@ -106,6 +106,7 @@ impl DocumentTransferTransitionBuilder {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         Self::new(data_contract, document_type_name, document, recipient_id)

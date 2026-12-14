@@ -39,9 +39,9 @@ use rs_sdk_ffi::{
     dash_sdk_identity_fetch_keys_remaining_budgets, dash_sdk_identity_fetch_nonce,
     dash_sdk_identity_fetch_public_keys, dash_sdk_identity_fetch_token_balances,
     dash_sdk_protocol_version_get_upgrade_state, dash_sdk_protocol_version_get_upgrade_vote_status,
-    dash_sdk_refresh_protocol_version, dash_sdk_system_get_current_quorums_info,
-    dash_sdk_system_get_epochs_info, dash_sdk_system_get_path_elements,
-    dash_sdk_system_get_prefunded_specialized_balance,
+    dash_sdk_refresh_protocol_version, dash_sdk_system_get_current_epoch,
+    dash_sdk_system_get_current_quorums_info, dash_sdk_system_get_epochs_info,
+    dash_sdk_system_get_path_elements, dash_sdk_system_get_prefunded_specialized_balance,
     dash_sdk_system_get_total_credits_in_platform, dash_sdk_token_get_contract_info,
     dash_sdk_token_get_direct_purchase_prices,
     dash_sdk_token_get_perpetual_distribution_last_claim,
@@ -1321,8 +1321,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemG
     })
 }
 
-/// Epochs info as a JSON array. `startEpoch` (decimal string) may be null to
-/// start from the current epoch. Returns JSON, or null.
+/// Epochs info as a JSON array. `startEpoch` (decimal string) may be null,
+/// which starts from epoch 0 when ascending (not from the current epoch: use
+/// `systemGetCurrentEpoch`). Returns JSON, or null.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemGetEpochsInfo(
     mut env: JNIEnv,
@@ -1344,6 +1345,26 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemG
                 ascending != 0,
             )
         };
+        unsafe { unwrap_string(env, result) }
+            .map(|s| s.into_raw())
+            .unwrap_or(ptr::null_mut())
+    })
+}
+
+/// The current (newest started) epoch as one JSON object with the keys
+/// `systemGetEpochsInfo` writes per epoch (`index`, `first_block_time`,
+/// `first_block_height`, `first_core_block_height`, `fee_multiplier_permille`,
+/// `protocol_version`), read with proofs through
+/// `dash_sdk_system_get_current_epoch`. Null without an exception when
+/// Platform has no epoch yet; a failed read throws.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_systemGetCurrentEpoch(
+    mut env: JNIEnv,
+    _class: JClass,
+    sdk: jlong,
+) -> jstring {
+    guard(&mut env, ptr::null_mut(), |env| {
+        let result = unsafe { dash_sdk_system_get_current_epoch(sdk as *const SDKHandle) };
         unsafe { unwrap_string(env, result) }
             .map(|s| s.into_raw())
             .unwrap_or(ptr::null_mut())

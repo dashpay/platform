@@ -71,6 +71,10 @@ const RAW_RUNTIME_STATE =
       "reference": "workspace:packages/js-grpc-common"\
     },\
     {\
+      "name": "@dashevo/key-exchange-contract",\
+      "reference": "workspace:packages/key-exchange-contract"\
+    },\
+    {\
       "name": "@dashevo/keyword-search-contract",\
       "reference": "workspace:packages/keyword-search-contract"\
     },\
@@ -139,6 +143,7 @@ const RAW_RUNTIME_STATE =
     ["@dashevo/dpns-contract", ["workspace:packages/dpns-contract"]],\
     ["@dashevo/evo-sdk", ["workspace:packages/js-evo-sdk"]],\
     ["@dashevo/grpc-common", ["workspace:packages/js-grpc-common"]],\
+    ["@dashevo/key-exchange-contract", ["workspace:packages/key-exchange-contract"]],\
     ["@dashevo/keyword-search-contract", ["workspace:packages/keyword-search-contract"]],\
     ["@dashevo/masternode-reward-shares-contract", ["workspace:packages/masternode-reward-shares-contract"]],\
     ["@dashevo/moderation-charters-contract", ["workspace:packages/moderation-charters-contract"]],\
@@ -2898,6 +2903,22 @@ const RAW_RUNTIME_STATE =
           ["mocha-sinon", "virtual:595d7482cc8ddf98ee6aef33fc48b46393554ab5f17f851ef62e6e39315e53666c3e66226b978689aa0bc7f1e83a03081511a21db1c381362fe67614887077f9#npm:2.1.2"],\
           ["nyc", "npm:15.1.0"],\
           ["semver", "npm:7.5.3"],\
+          ["sinon", "npm:18.0.1"],\
+          ["sinon-chai", "virtual:5066f1efd4c78a5ddf1dc175fd2039811919d09bb6f7aa5f2b46141ac45f2e6a675ff6260802f91c4f0e827a9565804d3931db690e7aa741774d17536ffb79fb#npm:3.7.0"]\
+        ],\
+        "linkType": "SOFT"\
+      }]\
+    ]],\
+    ["@dashevo/key-exchange-contract", [\
+      ["workspace:packages/key-exchange-contract", {\
+        "packageLocation": "./packages/key-exchange-contract/",\
+        "packageDependencies": [\
+          ["@dashevo/key-exchange-contract", "workspace:packages/key-exchange-contract"],\
+          ["@dashevo/wasm-dpp", "workspace:packages/wasm-dpp"],\
+          ["chai", "npm:4.3.10"],\
+          ["dirty-chai", "virtual:5066f1efd4c78a5ddf1dc175fd2039811919d09bb6f7aa5f2b46141ac45f2e6a675ff6260802f91c4f0e827a9565804d3931db690e7aa741774d17536ffb79fb#npm:2.0.1"],\
+          ["eslint", "virtual:de32c10d523830f1843784ae863166d6ef2e074b6da9615f2b3296a1f90385ed3f59e274e3957326ba7cf3442d82470d9e1ec01e6720989a570c075c95d90dbc#npm:9.39.2"],\
+          ["mocha", "npm:11.1.0"],\
           ["sinon", "npm:18.0.1"],\
           ["sinon-chai", "virtual:5066f1efd4c78a5ddf1dc175fd2039811919d09bb6f7aa5f2b46141ac45f2e6a675ff6260802f91c4f0e827a9565804d3931db690e7aa741774d17536ffb79fb#npm:3.7.0"]\
         ],\
