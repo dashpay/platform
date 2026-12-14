@@ -44,29 +44,24 @@ mod external_identity_tests;
 // Top-up from platform addresses
 // ---------------------------------------------------------------------------
 
-/// How many times the fee the version requires the paying input to afford
-/// ([`top_up_fee_for_inputs`]) an automatic top-up leaves on it.
+/// What the first input of an automatic address top-up keeps to pay the fee, for each number
+/// of inputs a selection may have: `fee_reserve`, the credits the caller names, and never
+/// less than the fee `platform_version` requires the paying input to afford
+/// (`calculate_min_required_fee`, the version's own rule, raised by `user_fee_increase` in
+/// percent), below which the network refuses the top-up outright.
 ///
-/// The version's rule is a floor that counts inputs, not what Drive meters: Drive charges the
-/// paying input for the operations it runs, the verification of each input's witness among
-/// them, and a post-quantum witness costs many times an ECDSA one (the signature check of an
-/// `ML_DSA_65_ECDSA_P384` input alone is the floor's whole share for an input). No estimate of
-/// the metered fee exists for this transition (platform#3040), so the floor is doubled, which
-/// covers the witnesses of every key type an address may have. What is kept and not charged
-/// stays on the address.
-const TOP_UP_FEE_SAFETY_MULTIPLE: Credits = 2;
-
-/// What the first input of an address top-up must keep to pay the fee, submitted with
-/// `user_fee_increase` at `platform_version`, for each number of inputs a selection may have
-/// (`0..=max_address_inputs`; `Credits::MAX`, which no input can keep, for more): the fee the
-/// version requires the paying input to afford (`calculate_min_required_fee`, the version's
-/// own rule), [`TOP_UP_FEE_SAFETY_MULTIPLE`] times over, raised by the fee increase, in
-/// percent. The rule counts the inputs, not who they are, so placeholders of the right number
-/// stand in for them. It counts no stored input key: a `P2pqkh` witness that asks Platform to
-/// store its public key costs the storage on top.
+/// The caller names the reserve because nothing here can work the fee out: Drive charges the
+/// paying input what it meters for the operations it runs, storage included, which the
+/// version's rule, counting inputs alone, falls well short of, and no estimate of the metered
+/// fee exists for this transition (platform#3040). What is kept and not charged stays on the
+/// address.
 ///
-/// A fee that cannot be worked out is `Credits::MAX` too: the selection is refused.
+/// The rule counts the inputs, not who they are, so placeholders of the right number stand in
+/// for them. A selection of more inputs than a transition takes keeps what one of the most
+/// inputs keeps: the selector's cap on the inputs refuses it, with its own reason. A rule that
+/// cannot be worked out is `Credits::MAX`, which no input can keep: the selection is refused.
 pub(crate) fn top_up_fee_for_inputs(
+    fee_reserve: Credits,
     user_fee_increase: UserFeeIncrease,
     platform_version: &PlatformVersion,
 ) -> impl Fn(usize) -> Credits {
@@ -76,27 +71,32 @@ pub(crate) fn top_up_fee_for_inputs(
         PlatformAddress::P2pkh(hash)
     };
     let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
-    let fees: Vec<Credits> = (0..=max_inputs)
-        .map(|input_count| {
-            let floor = IdentityTopUpFromAddressesTransition::from(
-                IdentityTopUpFromAddressesTransitionV0 {
-                    inputs: (0..input_count)
-                        .map(|index| (placeholder(index), (0, 0)))
-                        .collect(),
-                    ..Default::default()
-                },
-            )
-            .calculate_min_required_fee(platform_version);
-            match floor {
-                Ok(floor) => {
-                    let kept = floor.saturating_mul(TOP_UP_FEE_SAFETY_MULTIPLE);
-                    kept.saturating_add(kept.saturating_mul(Credits::from(user_fee_increase)) / 100)
+    let fees: Vec<Credits> =
+        (0..=max_inputs)
+            .map(|input_count| {
+                let floor = IdentityTopUpFromAddressesTransition::from(
+                    IdentityTopUpFromAddressesTransitionV0 {
+                        inputs: (0..input_count)
+                            .map(|index| (placeholder(index), (0, 0)))
+                            .collect(),
+                        ..Default::default()
+                    },
+                )
+                .calculate_min_required_fee(platform_version);
+                match floor {
+                    Ok(floor) => fee_reserve.max(floor.saturating_add(
+                        floor.saturating_mul(Credits::from(user_fee_increase)) / 100,
+                    )),
+                    Err(_) => Credits::MAX,
                 }
-                Err(_) => Credits::MAX,
-            }
-        })
-        .collect();
-    move |input_count| fees.get(input_count).copied().unwrap_or(Credits::MAX)
+            })
+            .collect();
+    move |input_count| {
+        fees.get(input_count)
+            .or(fees.last())
+            .copied()
+            .unwrap_or(Credits::MAX)
+    }
 }
 
 /// The size, in bytes, the signed top-up of `identity_id` will have at most, submitted with

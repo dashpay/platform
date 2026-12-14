@@ -789,8 +789,14 @@ impl PlatformWallet {
     /// [`Self::top_up_identity_from_addresses`], with the funding rows selected here.
     ///
     /// The inputs give the identity exactly `amount`, and the first of them (the lowest
-    /// address, which pays the fee under `[DeductFromInput(0)]`) keeps the fee the network's
-    /// protocol version requires it to afford, raised by the fee increase of `settings`. The
+    /// address, which pays the fee under `[DeductFromInput(0)]`) keeps `fee_reserve` credits
+    /// to pay it from, and never less than the fee the network's protocol version requires it
+    /// to afford, raised by the fee increase of `settings`. The caller names the reserve:
+    /// Drive charges what it meters, storage included, and nothing on the client estimates
+    /// that for a top-up yet (platform#3040), so `None` is refused before anything is asked
+    /// of the network or the signer. A reserve below the metered fee leaves a top-up that
+    /// takes the paying address down to it refused by the network; what is kept and not
+    /// charged stays on the address. The
     /// candidates are those a transfer's automatic selection reads: the account's `P2pkh`
     /// addresses and those of its `P2pqkh` addresses `address_signer` can sign for
     /// (`can_sign_with`), the `P2pqkh` ones only where the network has the type, with their
@@ -813,12 +819,22 @@ impl PlatformWallet {
         identity_id: &Identifier,
         account_index: u32,
         amount: Credits,
+        fee_reserve: Option<Credits>,
         address_signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Credits, PlatformWalletError>
     where
         S: Signer<PlatformAddress> + Send + Sync,
     {
+        let Some(fee_reserve) = fee_reserve else {
+            return Err(PlatformWalletError::AddressOperation(
+                "An automatic top-up needs the credits its paying address keeps for the fee: \
+                 the wallet has no estimate of the fee Platform charges for a top-up, so the \
+                 caller names the reserve."
+                    .to_string(),
+            )
+            .before_dispatch());
+        };
         let user_fee_increase = settings
             .and_then(|settings| settings.user_fee_increase)
             .unwrap_or(0);
@@ -841,7 +857,11 @@ impl PlatformWallet {
                             &BTreeMap::new(),
                             |input_count| {
                                 fees.get_or_init(|| {
-                                    top_up_fee_for_inputs(user_fee_increase, self.sdk.version())
+                                    top_up_fee_for_inputs(
+                                        fee_reserve,
+                                        user_fee_increase,
+                                        self.sdk.version(),
+                                    )
                                 })(input_count)
                             },
                             top_up_size_for_inputs(*identity_id, user_fee_increase, || {

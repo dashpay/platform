@@ -36,6 +36,9 @@ use crate::{PaymentDelivery, PlatformWallet, PlatformWalletManager};
 const AMOUNT: Credits = 100_000_000;
 const TARGET: [u8; 32] = [9; 32];
 
+/// What the paying address is asked to keep for the fee.
+const RESERVE: Credits = 50_000_000;
+
 // key-wallet's `derivation_hardened` test mnemonic
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -49,13 +52,12 @@ fn target() -> Identity {
     })
 }
 
-/// The paying input keeps twice the fee the version's own rule requires of a top-up with that
-/// many inputs, raised by the fee increase in percent, and more for every further input. That
-/// covers the witness checks Drive meters for the costliest address key type on every input,
-/// which the rule's share for an input does not. A selection of more inputs than a transition
-/// takes has no fee an input could keep.
+/// The paying input keeps the reserve the caller names, and never less than the fee the
+/// version's own rule requires of a top-up with that many inputs, raised by the fee increase
+/// in percent. A selection of more inputs than a transition takes keeps what one of the most
+/// inputs keeps, so that the selector's cap on the inputs is what refuses it.
 #[test]
-fn should_keep_the_fee_the_version_requires_raised_by_the_fee_increase() {
+fn should_keep_the_reserve_the_caller_names_and_no_less_than_the_version_requires() {
     let platform_version = PlatformVersion::latest();
     let required = |inputs: &[PlatformAddress]| {
         let StateTransition::IdentityTopUpFromAddresses(top_up) = futures::executor::block_on(
@@ -84,29 +86,29 @@ fn should_keep_the_fee_the_version_requires_raised_by_the_fee_increase() {
         PlatformAddress::P2pkh([2; 20]),
     ]);
 
-    let kept = top_up_fee_for_inputs(0, platform_version);
-    assert_eq!(kept(1), 2 * one);
-    assert_eq!(kept(2), 2 * two);
     assert!(two > one);
-    assert_eq!(top_up_fee_for_inputs(100, platform_version)(1), 4 * one);
-    assert_eq!(top_up_fee_for_inputs(50, platform_version)(1), 3 * one);
+    let kept = top_up_fee_for_inputs(RESERVE, 0, platform_version);
+    assert!(RESERVE > two);
+    assert_eq!(kept(1), RESERVE);
+    assert_eq!(kept(2), RESERVE);
 
-    // What is kept above the rule's fee pays, on every input, for the signature check of
-    // the costliest key type an address may have.
-    let costliest_check = KeyType::ML_DSA_65_ECDSA_P384
-        .signature_verify_cost(platform_version)
-        .expect("a cost");
-    for inputs in 1..=4u64 {
-        let rule = one + (inputs - 1) * (two - one);
-        assert!(
-            kept(inputs as usize) - rule >= inputs * costliest_check,
-            "{inputs} inputs"
-        );
-    }
+    // A reserve below the version's rule is raised to it, and the rule by the fee increase.
+    let floor = top_up_fee_for_inputs(0, 0, platform_version);
+    assert_eq!(floor(1), one);
+    assert_eq!(floor(2), two);
+    assert_eq!(top_up_fee_for_inputs(0, 100, platform_version)(1), 2 * one);
+    assert_eq!(
+        top_up_fee_for_inputs(0, 50, platform_version)(1),
+        one + one / 2
+    );
+    assert_eq!(
+        top_up_fee_for_inputs(one + 1, 0, platform_version)(1),
+        one + 1
+    );
 
     let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
-    assert!(kept(max_inputs) < Credits::MAX);
-    assert_eq!(kept(max_inputs + 1), Credits::MAX);
+    assert_eq!(floor(max_inputs + 1), floor(max_inputs));
+    assert!(floor(max_inputs) < Credits::MAX);
 }
 
 /// The size worked out before signing is never below the size of the top-up the seed signer
@@ -286,24 +288,39 @@ async fn should_sign_a_top_up_from_the_address_the_wallet_selected() {
     let signer = SignsP2pkh::default();
 
     let error = wallet
-        .top_up_identity_from_account_addresses(&Identifier::from(TARGET), 0, AMOUNT, &signer, None)
+        .top_up_identity_from_account_addresses(
+            &Identifier::from(TARGET),
+            0,
+            AMOUNT,
+            Some(RESERVE),
+            &signer,
+            None,
+        )
         .await
         .expect_err("the mock answers no broadcast");
 
     assert_eq!(*signer.signed_for.lock().unwrap(), vec![funded], "{error}");
 }
 
-/// An account that cannot give the amount and keep the fee is refused before anything is
-/// signed: the whole balance covers the amount, but leaves the paying input no fee.
+/// An account that cannot give the amount and keep the reserve is refused before anything is
+/// signed: its balance covers the amount and the fee the version requires, and not the
+/// reserve the caller named.
 #[tokio::test(flavor = "multi_thread")]
 async fn should_refuse_a_top_up_the_account_cannot_fund_before_signing() {
-    let (wallet, _, _sdk) = wallet_with(AMOUNT).await;
+    let (wallet, _, _sdk) = wallet_with(AMOUNT + RESERVE - 1).await;
     let signer = SignsP2pkh::default();
 
     let error = wallet
-        .top_up_identity_from_account_addresses(&Identifier::from(TARGET), 0, AMOUNT, &signer, None)
+        .top_up_identity_from_account_addresses(
+            &Identifier::from(TARGET),
+            0,
+            AMOUNT,
+            Some(RESERVE),
+            &signer,
+            None,
+        )
         .await
-        .expect_err("nothing is left for the fee");
+        .expect_err("the reserve does not fit");
 
     assert_eq!(
         error.payment_delivery(),
@@ -325,7 +342,14 @@ async fn should_refuse_an_automatic_top_up_whose_signer_stores_a_public_key() {
     };
 
     let error = wallet
-        .top_up_identity_from_account_addresses(&Identifier::from(TARGET), 0, AMOUNT, &signer, None)
+        .top_up_identity_from_account_addresses(
+            &Identifier::from(TARGET),
+            0,
+            AMOUNT,
+            Some(RESERVE),
+            &signer,
+            None,
+        )
         .await
         .expect_err("a stored key is not paid for");
 
@@ -354,7 +378,14 @@ async fn should_refuse_an_amount_the_rules_refuse_before_asking_the_signer() {
     let signer = SignsP2pkh::default();
 
     let error = wallet
-        .top_up_identity_from_account_addresses(&Identifier::from(TARGET), 0, amount, &signer, None)
+        .top_up_identity_from_account_addresses(
+            &Identifier::from(TARGET),
+            0,
+            amount,
+            Some(RESERVE),
+            &signer,
+            None,
+        )
         .await
         .expect_err("too little to fund an identity with");
 
@@ -472,10 +503,61 @@ async fn should_sign_a_top_up_from_a_p2pqkh_address_the_signer_can_sign_for() {
     let signer = SignsP2pqkh::default();
 
     let error = wallet
-        .top_up_identity_from_account_addresses(&Identifier::from(TARGET), 0, AMOUNT, &signer, None)
+        .top_up_identity_from_account_addresses(
+            &Identifier::from(TARGET),
+            0,
+            AMOUNT,
+            Some(RESERVE),
+            &signer,
+            None,
+        )
         .await
         .expect_err("the mock answers no broadcast");
 
     assert!(funded.is_p2pqkh());
     assert_eq!(*signer.0.lock().unwrap(), vec![funded], "{error}");
+}
+
+/// With no reserve named the top-up is refused as not sent, before the network or the signer
+/// is asked anything: the wallet has no estimate of the fee to keep one by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_an_automatic_top_up_with_no_fee_reserve_named() {
+    let sdk = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .build()
+        .unwrap();
+    let manager = Arc::new(PlatformWalletManager::new(
+        Arc::new(sdk),
+        Arc::new(NoPlatformPersistence),
+        Arc::new(NoopEvents),
+    ));
+    let seed = Mnemonic::from_phrase(MNEMONIC)
+        .expect("valid mnemonic")
+        .to_seed("");
+    let wallet = manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &seed,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    let signer = SignsP2pkh::default();
+
+    let error = wallet
+        .top_up_identity_from_account_addresses(
+            &Identifier::from(TARGET),
+            0,
+            AMOUNT,
+            None,
+            &signer,
+            None,
+        )
+        .await
+        .expect_err("no reserve, no top-up");
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(error.to_string().contains("keeps for the fee"), "{error}");
+    assert!(signer.signed_for.lock().unwrap().is_empty());
 }
