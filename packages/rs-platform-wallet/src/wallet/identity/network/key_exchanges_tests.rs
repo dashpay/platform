@@ -10,6 +10,7 @@ use dash_sdk::platform::key_exchange::{
     KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
 };
 use dash_sdk::platform::private_document_entries::{PrivateDocumentEntries, PrivateDocumentEntry};
+use dash_sdk::platform::proved_identity::ProvedIdentity;
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::SeedableRng;
 use dpp::identity::contract_bounds::ContractBounds;
@@ -224,6 +225,8 @@ impl KeyExchangeCryptoProvider for TestCrypto {
 struct TestSource {
     buckets: BTreeMap<u8, Vec<PrivateDocumentEntry>>,
     identities: BTreeMap<Identifier, Identity>,
+    /// Identities that cannot be read whole.
+    unreadable: BTreeSet<Identifier>,
     /// The height of the block every identity is proved at: past every entry unless a test
     /// lowers it.
     proved_at_height: Mutex<u64>,
@@ -236,6 +239,7 @@ impl TestSource {
     fn new(identities: &[&Party]) -> Self {
         Self {
             buckets: BTreeMap::new(),
+            unreadable: BTreeSet::new(),
             identities: identities
                 .iter()
                 .map(|party| (party.id, party.identity()))
@@ -312,11 +316,14 @@ impl KeyExchangeSource for TestSource {
         ))
     }
 
-    async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError> {
-        Ok(ProvedIdentity {
+    async fn identity(&self, id: Identifier) -> Result<KeyExchangeIdentity, PlatformWalletError> {
+        if self.unreadable.contains(&id) {
+            return Ok(KeyExchangeIdentity::Unreadable);
+        }
+        Ok(KeyExchangeIdentity::Proved(ProvedIdentity {
             identity: self.identities.get(&id).cloned(),
             proved_at_height: *self.proved_at_height.lock().unwrap(),
-        })
+        }))
     }
 }
 
@@ -812,9 +819,52 @@ fn should_not_print_an_exchange_id() {
         initiator_key_id: 2,
         recipient_key_id: 3,
     };
-    for printed in [format!("{stored:?}"), format!("{sent:?}")] {
-        assert!(!printed.contains("exchange_id"), "{printed}");
-        assert!(!printed.contains(&hex::encode(exchange_id)), "{printed}");
-        assert!(!printed.contains(&format!("{exchange_id:?}")), "{printed}");
-    }
+    // Each formatter prints exactly these fields, so no other can show up
+    assert_eq!(
+        format!("{stored:?}"),
+        format!(
+            "StoredKeyExchange {{ initiator_id: {:?}, recipient_id: {:?}, initiator_key_id: 2, \
+             recipient_key_id: 3, bucket: 108, position: 0, block_height: 500, \
+             block_time_ms: {APPENDED_AT}, .. }}",
+            stored.initiator_id, stored.recipient_id
+        )
+    );
+    assert_eq!(
+        format!("{sent:?}"),
+        "KeyExchangeSent { bucket: 108, initiator_key_id: 2, recipient_key_id: 3, .. }"
+    );
+}
+
+/// A party whose identity cannot be read whole refuses only the entries naming it: they are
+/// passed over and the cursor moves past them, so the rest of the bucket is read, and the sync
+/// does not fail.
+#[tokio::test]
+async fn should_pass_over_an_entry_whose_party_cannot_be_read_whole() {
+    let alice = Party::new(0xA8, &[(5, 0x45)]);
+    let xavier = Party::new(0xC8, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 4);
+    source.append_exchange(&sealed);
+    source.append_noise(sealed.bucket);
+    source.unreadable.insert(xavier.id);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(report.deferred_entries, 0);
+    assert_eq!(report.entries_read, 2);
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .is_none());
+    assert_eq!(
+        persisted_cursors(&persister, &alice.id).get(&sealed.bucket),
+        Some(&2),
+        "past both entries"
+    );
 }

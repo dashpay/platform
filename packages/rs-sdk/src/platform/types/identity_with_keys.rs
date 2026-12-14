@@ -448,12 +448,25 @@ fn within_budget(identity: Identity, max_keys: usize) -> Result<Identity, Error>
     }
 }
 
-fn over_budget(id: &Identifier, max_keys: usize) -> Error {
+/// What the error of an identity over the budget says it is over: [`cannot_be_read_whole`]
+/// recognizes the error by it.
+const OVER_BUDGET: &str = "keys a whole identity is read up to";
+
+pub(crate) fn over_budget(id: &Identifier, max_keys: usize) -> Error {
     Error::InvalidRequest(format!(
-        "identity {id} holds more than the {max_keys} keys a whole identity is read up to: read \
-         the keys that are needed (IdentityWithKeys), read it page by page (IdentityKeysPage), \
-         or raise the budget (fetch_whole_identity_within)"
+        "identity {id} holds more than the {max_keys} {OVER_BUDGET}: read the keys that are \
+         needed (IdentityWithKeys), read it page by page (IdentityKeysPage), or raise the \
+         budget (fetch_whole_identity_within)"
     ))
+}
+
+/// Whether `error` is the failure of a whole identity's read because the identity is too
+/// large for this reader: it holds more keys than the budget, or the one answer holding them
+/// is more than the transport takes. Reading it again gives the same failure.
+#[cfg_attr(not(feature = "key-exchange-contract"), allow(dead_code))]
+pub(crate) fn cannot_be_read_whole(error: &Error) -> bool {
+    answer_exceeds_size_limit(error)
+        || matches!(error, Error::InvalidRequest(message) if message.contains(OVER_BUDGET))
 }
 
 /// Reads a whole identity in one answer, with the request answered with every key, and
