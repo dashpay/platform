@@ -4,7 +4,9 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
 apt-get update -qq
 apt-get install --no-install-recommends -qy gnupg gpgv dpkg-dev apt-utils ca-certificates python3 openssl
-work="$(mktemp -d)"
+# Dashmate's own installs hand apt a package from a root-only directory, and the apt hook
+# refuses a package anywhere another user could replace it, such as under /tmp.
+work="$(mktemp -d /root/dashmate-test.XXXXXX)"
 export GNUPGHOME="$work/gpg"
 install -d -m 0700 "$GNUPGHOME" "$work/transaction" "$work/verifier"
 www=/var/tmp/dashmate-fixture-web
@@ -14,10 +16,13 @@ assets="$www/dashpay/platform/releases/download/v1.0.1"
 rings=/usr/lib/dashmate/release-keys
 mkdir -p "$repo" "$assets" "$rings"
 arch="$(dpkg --print-architecture)"
+# Every fixture dashmate ships the apt hook as the real package does, outside conffiles.
 make_deb() {
   local version=$1 payload=$2 output=$3
   mkdir -p "$work/pkg/DEBIAN" "$work/pkg/usr/share/dashmate-fixture"
   printf '%s\n' "$payload" > "$work/pkg/usr/share/dashmate-fixture/payload"
+  install -D -m 0755 /source/packages/dashmate/deb/apt-hook "$work/pkg/usr/lib/dashmate/apt-hook"
+  install -D -m 0644 /source/packages/dashmate/deb/90dashmate-verify "$work/pkg/etc/apt/apt.conf.d/90dashmate-verify"
   printf 'Package: dashmate\nVersion: %s\nArchitecture: %s\nMaintainer: Test <test@example.invalid>\nDepends: gpgv\nDescription: updater integration fixture\n' "$version" "$arch" > "$work/pkg/DEBIAN/control"
   if [[ "$payload" == verified ]]; then
     sed -i '/^Depends:/s/$/, dashmate-fixture-dependency/' "$work/pkg/DEBIAN/control"
@@ -132,6 +137,41 @@ printf '{"type":"module","version":"1.0.0"}\n' > "$project/packages/dashmate/pac
   for archive in node-*.deb; do dpkg-deb -x "$archive" "$work/js"; done
   cp -R "$work/js/usr/share/nodejs/." "$project/packages/dashmate/node_modules/"
 )
-cp /source/scripts/release/test_dashmate_transaction.mjs "$project/scripts/release/"
+cp /source/scripts/release/test_dashmate_transaction.mjs /source/scripts/release/test_dashmate_apt_hook.mjs \
+  /source/scripts/release/test_dashmate_apt_verify.mjs "$project/scripts/release/"
+# The hook starts /usr/bin/dashmate with an empty environment. This one runs the real verifier
+# with the fixture signers, and records every start; a marker file makes it fail at once.
+cat > /usr/bin/dashmate <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >> /var/tmp/dashmate-stub.log
+[ ! -e /var/tmp/dashmate-stub-broken ] || exit 3
+[ "\$1" = apt-verify ] || exit 64
+NODE_EXTRA_CA_CERTS="$cert" exec /usr/local/bin/node "$project/scripts/release/test_dashmate_apt_verify.mjs" "$work/signers.json"
+STUB
+chmod 0755 /usr/bin/dashmate
 NODE_EXTRA_CA_CERTS="$cert" node "$project/scripts/release/test_dashmate_transaction.mjs" \
   "$work" "$assets" "$release" "$work/previous.deb" "$primary" "$second"
+# Dashmate's own installs above passed the hook.
+grep -qx apt-verify /var/tmp/dashmate-stub.log
+
+hookdebs="$work/hookdebs"
+mkdir -p "$hookdebs"
+for version in 1.0.2 1.0.3 1.0.4 1.0.5; do
+  make_deb "$version-1" "hook-$version" "$hookdebs/dashmate_${version}-1_${arch}.deb"
+done
+for version in 1 2; do
+  rm -rf "$work/other"
+  mkdir -p "$work/other/DEBIAN"
+  printf 'Package: dashmate-hook-other\nVersion: %s\nArchitecture: all\nMaintainer: Test <test@example.invalid>\nDescription: unrelated package whose name starts like dashmate\n' "$version" > "$work/other/DEBIAN/control"
+  dpkg-deb --build "$work/other" "$hookdebs/dashmate-hook-other_${version}_all.deb"
+done
+# Record every dpkg-deb run, by the hook and by dpkg itself, to prove which files were parsed.
+dpkg-divert --local --rename --add /usr/bin/dpkg-deb
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> /var/tmp/dpkg-deb.log\nexec /usr/bin/dpkg-deb.distrib "$@"\n' > /usr/bin/dpkg-deb
+chmod 0755 /usr/bin/dpkg-deb
+# A second protocol 3 hook copies what apt sends, so the tests can read apt's own lines.
+printf '#!/bin/sh\ncat > /var/tmp/apt-hook-input\n' > /usr/local/bin/capture-apt-hook
+chmod 0755 /usr/local/bin/capture-apt-hook
+printf 'DPkg::Pre-Install-Pkgs { "/usr/local/bin/capture-apt-hook"; };\nDPkg::Tools::Options::/usr/local/bin/capture-apt-hook::Version "3";\n' > /etc/apt/apt.conf.d/99capture-apt-hook
+NODE_EXTRA_CA_CERTS="$cert" node "$project/scripts/release/test_dashmate_apt_hook.mjs" \
+  "$work" "$www" "$hookdebs" "$work/previous.deb" "$primary" "$second"

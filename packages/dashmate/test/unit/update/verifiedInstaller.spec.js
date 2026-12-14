@@ -13,8 +13,10 @@ import { withPackageLock } from '../../../src/commands/package-upgrade.js';
 import resolveUpdateCandidate from '../../../src/update/resolveUpdateCandidate.js';
 import { parseManifest } from '../../../src/update/release/manifest.js';
 import {
-  configuredPackage, exactPrerelease, installedPackage, packageFailure, previewPackage, runVerifiedTransaction,
+  configuredPackage, emptyPrivateDirectory, exactPrerelease, installedPackage, packageFailure, previewPackage,
+  runVerifiedTransaction,
 } from '../../../src/update/installVerifiedPackage.js';
+import { verifyAptInstall } from '../../../src/update/release/aptHook.js';
 import manualPackageUpgrade from '../../../src/update/manualPackageUpgrade.js';
 import { defaultRunTransaction } from '../../../src/update/upgradePackage.js';
 import { assertFallbackAllowed, dashSources } from '../../../src/update/release/aptPolicy.js';
@@ -1039,6 +1041,94 @@ describe('verified package transaction', () => {
         'https://github.com/dashpay/platform/releases/download/v5.3.0-rc.2/dashmate_5.3.0.rc.2-1_amd64.deb',
       ));
       assert.ok(!calls.includes('pin check'));
+    });
+  });
+
+  describe('evidence staged for the apt hook', () => {
+    const alice = { id: 'alice', openpgp: ['A'.repeat(40)], slhDsaSha2128s: ['a'.repeat(64)] };
+    const layout = () => path.join(directory, 'evidence', 'v1');
+    const mode = (file) => fs.statSync(file).mode % 0o1000;
+    let atInstall;
+
+    beforeEach(() => {
+      services.signers = [alice];
+      const { fetch, run } = services;
+      services.fetch = async (url, settings) => {
+        if (url.endsWith('/SHA256SUMS.alice.asc')) { return Buffer.from('alice openpgp'); }
+        if (url.endsWith('/SHA256SUMS.alice.slhdsa')) {
+          throw Object.assign(new Error('Release source returned HTTP 404'), { status: 404 });
+        }
+        return fetch(url, settings);
+      };
+      atInstall = async () => {};
+      services.run = async (bin, args) => {
+        if (args[0] === 'install') { await atInstall(args); }
+        return run(bin, args);
+      };
+    });
+
+    it('should publish the verified evidence by package digest while apt runs and remove it afterwards', async () => {
+      atInstall = async () => {
+        assert.deepEqual(fs.readdirSync(layout()), [digest]);
+        const staged = path.join(layout(), digest);
+        for (const part of [path.join(directory, 'evidence'), layout(), staged]) { assert.equal(mode(part), 0o700); }
+        assert.deepEqual(fs.readdirSync(staged).sort(), ['SHA256SUMS', 'SHA256SUMS.alice.asc']);
+        assert.equal(fs.readFileSync(path.join(staged, 'SHA256SUMS'), 'utf8'), `${digest}  dashmate_${packageVersion}_amd64.deb\n`);
+        assert.equal(fs.readFileSync(path.join(staged, 'SHA256SUMS.alice.asc'), 'utf8'), 'alice openpgp');
+        for (const file of fs.readdirSync(staged)) { assert.equal(mode(path.join(staged, file)), 0o600); }
+        calls.push('evidence staged');
+      };
+      assert.equal((await install()).outcome, 'upgraded');
+      assert.ok(calls.includes('evidence staged'));
+      assert.deepEqual(fs.readdirSync(layout()), []);
+    });
+
+    it('should let the apt hook verify the package from the staged evidence without the network', async () => {
+      atInstall = async (args) => {
+        const deb = args.at(-1);
+        const hookRun = async (bin, hookArgs) => {
+          if (hookArgs[0] === '--print-architecture') { return 'amd64\n'; }
+          assert.deepEqual(hookArgs, ['--field', deb, 'Package', 'Architecture', 'Version']);
+          return `Package: dashmate\nArchitecture: amd64\nVersion: ${packageVersion}\n`;
+        };
+        const checked = await verifyAptInstall(Buffer.from(`dashmate ${current} amd64 none < ${packageVersion} amd64 none ${deb}\n`), {
+          run: hookRun,
+          fetch: async () => { throw new Error('offline'); },
+          verify: (manifest, signatures) => {
+            assert.equal(signatures.get('alice').asc.toString(), 'alice openpgp');
+            return { files: parseManifest(manifest) };
+          },
+          signers: [alice],
+          stateDir: directory,
+          base: directory,
+          uid: process.getuid(),
+          currentUid: process.getuid(),
+        });
+        assert.equal(checked.hash, digest);
+        calls.push('hook passed');
+      };
+      assert.equal((await install()).outcome, 'upgraded');
+      assert.ok(calls.includes('hook passed'));
+    });
+
+    it('should remove the staged evidence when apt fails', async () => {
+      atInstall = async () => {
+        assert.deepEqual(fs.readdirSync(layout()), [digest]);
+        throw new Error('Failure running script /usr/lib/dashmate/apt-hook');
+      };
+      await assert.rejects(install(), /apt-hook/);
+      assert.deepEqual(fs.readdirSync(layout()), []);
+    });
+
+    it('should empty what a crashed run left, including unfinished evidence', () => {
+      const evidence = path.join(directory, 'evidence');
+      fs.mkdirSync(path.join(evidence, 'v1', '.new-abc'), { recursive: true, mode: 0o700 });
+      fs.mkdirSync(path.join(evidence, 'v1', digest), { mode: 0o700 });
+      fs.chmodSync(evidence, 0o700);
+      emptyPrivateDirectory(evidence, process.getuid());
+      assert.deepEqual(fs.readdirSync(evidence), []);
+      fs.chmodSync(evidence, 0o755);
+      assert.throws(() => emptyPrivateDirectory(evidence, process.getuid()), /Unsafe/);
     });
   });
 });

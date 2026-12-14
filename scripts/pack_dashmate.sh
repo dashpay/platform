@@ -2,20 +2,35 @@
 
 set -e
 
-cmd_usage="Usage: pack_dashmate.sh COMMAND
+cmd_usage="Usage: pack_dashmate.sh COMMAND [--allow-unpopulated-signers]
 
   COMMANDS:
     deb       pack into debian package
     macos     pack into macOS .pkg
     tarballs  packages into tarballs
     win       create windows installer
+
+  --allow-unpopulated-signers  (deb only) build a test package before release signers are
+                               enrolled; it does not register the apt hook
 "
 COMMAND="$1"
+ALLOW_UNPOPULATED_SIGNERS=false
 
 if [ -z "$COMMAND" ]
 then
   echo "$cmd_usage"
   exit 1
+fi
+
+if [ $# -gt 1 ]
+then
+  if [ $# -eq 2 ] && [ "$COMMAND" = deb ] && [ "$2" = --allow-unpopulated-signers ]
+  then
+    ALLOW_UNPOPULATED_SIGNERS=true
+  else
+    echo "$cmd_usage"
+    exit 1
+  fi
 fi
 
 FLAGS=""
@@ -40,7 +55,11 @@ DIR_PATH=$(dirname "$FULL_PATH")
 ROOT_PATH=$(dirname "$DIR_PATH")
 
 if [ "$COMMAND" = deb ]; then
-  node "$ROOT_PATH/scripts/release/lint_release_keys.mjs"
+  if [ "$ALLOW_UNPOPULATED_SIGNERS" = true ]; then
+    node "$ROOT_PATH/scripts/release/lint_release_keys.mjs" --allow-unpopulated-signers
+  else
+    node "$ROOT_PATH/scripts/release/lint_release_keys.mjs"
+  fi
 fi
 
 node --input-type=module - "$ROOT_PATH" <<'JS'
@@ -81,6 +100,15 @@ JS
 #   - removing the package without purging it, or rolling back to a version that ships none
 #     of them, keeps them all, so the source never outlives the key it names;
 #   - purging the package removes them all.
+#
+# The repack also registers the apt hook that checks every dashmate package apt is about to
+# unpack against the signed release manifest: /etc/apt/apt.conf.d/90dashmate-verify names
+# /usr/lib/dashmate/apt-hook. The registration is deliberately not a conffile, so it shares the
+# lifecycle of the program it names: an upgrade replaces it without a question, even if it was
+# edited, and removing the package removes both, so apt never runs a hook that is gone.
+# A package without enrolled release signers would refuse every dashmate package through that
+# hook, so such a package, which only --allow-unpopulated-signers builds, ships the hook
+# program without registering it.
 rewrite_deb_versions() {
   DIST_PATH="$1"
   STAGING_PATH="tmp/rewritten"
@@ -92,6 +120,29 @@ rewrite_deb_versions() {
   APT_PREFERENCES_TARGET="etc/apt/preferences.d/dashmate.pref"
   SYSTEMD_TARGET="usr/lib/systemd/system"
   DEB_FILES="$ROOT_PATH/packages/dashmate/deb"
+  APT_HOOK_TARGET="usr/lib/dashmate/apt-hook"
+  APT_HOOK_CONFIG_TARGET="etc/apt/apt.conf.d/90dashmate-verify"
+  LINTIAN_OVERRIDES_TARGET="usr/share/lintian/overrides/dashmate"
+  RELEASE_POLICY_PATH="$ROOT_PATH/packages/dashmate/src/update/release/policy.js"
+
+  # The decision rests on the signers the package enrolls, not on the flag alone.
+  ENROLLED_SIGNERS=$(node --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const { RELEASE_POLICY, RELEASE_SIGNERS } = await import(pathToFileURL(process.argv[1]));
+    console.log(RELEASE_SIGNERS.length >= RELEASE_POLICY.threshold ? "populated" : "unpopulated");
+  ' "$RELEASE_POLICY_PATH")
+
+  if [ "${ALLOW_UNPOPULATED_SIGNERS:-false}" = true ]
+  then
+    REGISTER_APT_HOOK=false
+    echo "Building without the apt hook registration: --allow-unpopulated-signers packages are for tests only"
+  elif [ "$ENROLLED_SIGNERS" = populated ]
+  then
+    REGISTER_APT_HOOK=true
+  else
+    echo "The package enrolls fewer release signers than its threshold; its apt hook would refuse every dashmate package"
+    exit 1
+  fi
 
   if ! ls "$DIST_PATH"/*.deb > /dev/null 2>&1
   then
@@ -234,7 +285,8 @@ rewrite_deb_versions() {
     # drop what oclif put there.
     for OCLIF_PATH in DEBIAN/conffiles DEBIAN/postinst DEBIAN/prerm DEBIAN/postrm \
       "$APT_SOURCES_TARGET" "$APT_KEYRING_TARGET" "$APT_PREFERENCES_TARGET" \
-      "$SYSTEMD_TARGET/dashmate-auto-update@.timer" "$SYSTEMD_TARGET/dashmate-auto-update@.service"
+      "$SYSTEMD_TARGET/dashmate-auto-update@.timer" "$SYSTEMD_TARGET/dashmate-auto-update@.service" \
+      "$APT_HOOK_TARGET" "$APT_HOOK_CONFIG_TARGET" "$LINTIAN_OVERRIDES_TARGET"
     do
       if [ -e "$WORKSPACE_PATH/$OCLIF_PATH" ] || [ -L "$WORKSPACE_PATH/$OCLIF_PATH" ]
       then
@@ -246,8 +298,14 @@ rewrite_deb_versions() {
     # A directory oclif built as a symlink would send the files outside the package, and the
     # package would be built without them. Missing directories get an explicit mode so that
     # the build user's umask cannot reach system directories; existing ones keep oclif's.
-    for PACKAGE_DIRECTORY in etc etc/apt etc/apt/keyrings etc/apt/preferences.d etc/apt/sources.list.d \
-      usr usr/lib usr/lib/dashmate usr/lib/dashmate/release-keys usr/lib/systemd "$SYSTEMD_TARGET"
+    PACKAGE_DIRECTORIES="etc etc/apt etc/apt/keyrings etc/apt/preferences.d etc/apt/sources.list.d
+      usr usr/lib usr/lib/dashmate usr/lib/dashmate/release-keys usr/lib/systemd $SYSTEMD_TARGET"
+    if [ "$REGISTER_APT_HOOK" = true ]
+    then
+      PACKAGE_DIRECTORIES="$PACKAGE_DIRECTORIES etc/apt/apt.conf.d usr/share usr/share/lintian usr/share/lintian/overrides"
+    fi
+
+    for PACKAGE_DIRECTORY in $PACKAGE_DIRECTORIES
     do
       if [ -L "$WORKSPACE_PATH/$PACKAGE_DIRECTORY" ]
       then
@@ -274,6 +332,12 @@ rewrite_deb_versions() {
 
     install -m 0644 "$DEB_FILES/dashmate-auto-update@.timer" "$DEB_FILES/dashmate-auto-update@.service" \
       "$WORKSPACE_PATH/$SYSTEMD_TARGET/"
+    install -m 0755 "$DEB_FILES/apt-hook" "$WORKSPACE_PATH/$APT_HOOK_TARGET"
+    if [ "$REGISTER_APT_HOOK" = true ]
+    then
+      install -m 0644 "$DEB_FILES/90dashmate-verify" "$WORKSPACE_PATH/$APT_HOOK_CONFIG_TARGET"
+      install -m 0644 "$DEB_FILES/lintian-overrides" "$WORKSPACE_PATH/$LINTIAN_OVERRIDES_TARGET"
+    fi
     install -m 0755 "$DEB_FILES/postinst" "$DEB_FILES/prerm" "$DEB_FILES/postrm" "$WORKSPACE_PATH/DEBIAN/"
 
     # oclif builds the payload as root, so restore that after extracting and rebuilding
