@@ -2455,28 +2455,52 @@ mod tests {
     /// printed, for the sealed exchange or the checked one.
     #[test]
     fn should_not_show_the_secret_or_the_id_when_debug_printed() {
+        let prepared = prepare_key_exchange_with(
+            &initiator(),
+            INITIATOR_KEY_ID,
+            &recipient(),
+            RECIPIENT_KEY_ID,
+            &RECOVERY_SECRET,
+            APPENDED_AT,
+            &RANDOMNESS,
+        )
+        .expect("prepared");
+        let header = prepared.header;
+        let printed_prepared = format!("{prepared:?}");
         let sealed = guide_entry();
-        let checked = open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET)
-            .expect("it opens")
+        let unverified =
+            open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET).expect("it opens");
+        let printed_unverified = format!("{unverified:?}");
+        let checked = unverified
             .verify_proved(&initiator(), &recipient())
             .expect("it verifies");
-        // In hex, or as the byte arrays a derived formatter prints
-        let hidden = [
-            "shared_secret".to_string(),
-            "exchange_id".to_string(),
-            hex::encode(sealed.shared_secret.as_slice()),
-            hex::encode(sealed.exchange_id),
-            format!("{:?}", *sealed.shared_secret),
-            format!("{:?}", sealed.exchange_id),
-        ];
-        for printed in [format!("{sealed:?}"), format!("{checked:?}")] {
-            for hidden in &hidden {
-                assert!(
-                    !printed.contains(hidden.as_str()),
-                    "{printed} shows {hidden}"
-                );
-            }
-        }
+
+        // Each formatter prints exactly these fields, so no other can show up
+        assert_eq!(
+            printed_prepared,
+            format!("PreparedKeyExchange {{ header: {header:?}, initiator_key: 2, .. }}")
+        );
+        assert_eq!(
+            format!("{sealed:?}"),
+            "SealedKeyExchange { bucket: 108, .. }"
+        );
+        assert_eq!(
+            printed_unverified,
+            format!(
+                "UnverifiedKeyExchange {{ header: {header:?}, opened_with_key: None, \
+                 read_from_bucket: 108, block_height: {APPENDED_AT_HEIGHT}, \
+                 block_time_ms: {APPENDED_AT}, .. }}"
+            )
+        );
+        assert_eq!(
+            format!("{checked:?}"),
+            format!(
+                "KeyExchange {{ initiator_id: {:?}, recipient_id: {:?}, initiator_key_id: 2, \
+                 recipient_key_id: 3, bucket: 108, .. }}",
+                Identifier::new(INITIATOR_ID),
+                Identifier::new(RECIPIENT_ID)
+            )
+        );
     }
 
     /// A key the wallet holds but cannot hand over now is skipped, and the others are tried:
