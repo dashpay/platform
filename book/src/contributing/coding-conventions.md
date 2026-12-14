@@ -616,9 +616,12 @@ now does.
   Removing a public Swift symbol or an `extern "C"` function is ordinary
   `feat:` or `refactor:` work described in the PR body.
 - **Design documents are working artifacts.** A spec or plan written to drive
-  a change stays in the working tree and is never staged. Stage with explicit
-  paths. Facts worth keeping after merge go into a code comment, a test name,
-  or the PR description.
+  a change stays in the working tree and is never staged in this repository.
+  Stage with explicit paths. Facts worth keeping after merge go into a code
+  comment, a test name, the PR description, or a GitHub issue. When the work
+  ships, a spec with lasting value goes to the private `dashpay/design-specs`
+  repository under `platform/<topic>/`, private because specs hold cost
+  analysis, attack paths and review logs.
 - **Local gate before pushing.** The exhaustive pass is CI's job; the local
   pass is scoped to what changed:
 

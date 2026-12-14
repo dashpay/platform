@@ -130,6 +130,45 @@ pub(crate) fn first_definition_max_depth_error<'a>(
     Ok(None)
 }
 
+/// The same shortcut as the contract walk, taken lazily as each type reaches
+/// registration's depth check. Only the definitions are shared: a pointer in them
+/// can lead into a different root each time.
+#[cfg(feature = "validation")]
+#[derive(Default)]
+pub(in crate::data_contract::document_type) struct DefinitionDepth<'a>(
+    Option<SharedDefinitions<'a>>,
+);
+
+#[cfg(feature = "validation")]
+impl<'a> DefinitionDepth<'a> {
+    /// A negative answer always leaves the verdict and first error to the exact walk.
+    pub(in crate::data_contract::document_type) fn accepts(
+        &mut self,
+        definition: &DocumentTypeDefinitionV0,
+        definitions: &'a SortedMap<Property>,
+        platform_version: &PlatformVersion,
+    ) -> Result<bool, ProtocolError> {
+        if platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .validate_max_depth
+            != 2
+        {
+            return Ok(false);
+        }
+        if self.0.is_none() {
+            self.0 = SharedDefinitions::read(definitions, max_allowed_depth(platform_version));
+        }
+        let Some(shared) = &mut self.0 else {
+            return Ok(false);
+        };
+        let root = Enriched::new(Some(definition), Some(definitions), platform_version)?;
+        Ok(shared.accepts(&root))
+    }
+}
+
 /// The depth the walk refuses a map or a list past.
 fn max_allowed_depth(platform_version: &PlatformVersion) -> usize {
     platform_version

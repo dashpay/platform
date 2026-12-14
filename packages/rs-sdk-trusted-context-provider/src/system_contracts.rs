@@ -16,6 +16,7 @@ use dpp::prelude::{DataContract, Identifier};
     feature = "moderation-charters-contract",
     feature = "decision-proposals-contract",
     feature = "token-market-contract",
+    feature = "key-exchange-contract",
     feature = "all-system-contracts"
 ))]
 use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
@@ -31,21 +32,28 @@ use dpp::version::feature_initial_protocol_versions::DECISION_PROPOSALS_CONTRACT
     feature = "all-system-contracts"
 ))]
 use dpp::version::feature_initial_protocol_versions::MODERATION_CHARTERS_CONTRACT_INITIAL_PROTOCOL_VERSION;
-use dpp::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
 use dpp::version::PlatformVersion;
 use std::sync::Arc;
 
 /// Whether `id` names a system data contract that does not exist yet at
-/// `platform_version`: the token market contract before protocol version 17. A
-/// provider serves no contract under such an id, neither one preloaded into its
-/// known contracts nor one its build loads, whichever contract features it has, so
-/// each provider asks this before its known contracts.
+/// `platform_version`: the key exchange contract before protocol version 16 and the
+/// token market contract before protocol version 17. A provider serves no contract
+/// under such an id, neither one preloaded into its known contracts nor one its build
+/// loads, whichever contract features it has, so each provider asks this before its
+/// known contracts.
+///
+/// It reads the version's system contract table, where 0 means the contract does not
+/// exist, rather than comparing protocol version numbers. Every released version gets
+/// the same answer either way. A test version, whose number is above every real one,
+/// gets the answer of the table it carries.
 pub(crate) fn is_inactive_system_contract(
     id: &Identifier,
     platform_version: &PlatformVersion,
 ) -> bool {
-    *id == data_contracts::SystemDataContract::TokenMarket.id()
-        && platform_version.protocol_version < TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION
+    let contracts = &platform_version.system_data_contracts;
+    (*id == data_contracts::SystemDataContract::KeyExchange.id() && contracts.key_exchange == 0)
+        || (*id == data_contracts::SystemDataContract::TokenMarket.id()
+            && contracts.token_market == 0)
 }
 
 /// The system data contract with this id, if its cargo feature is enabled and
@@ -63,6 +71,7 @@ pub(crate) fn is_inactive_system_contract(
         feature = "moderation-charters-contract",
         feature = "decision-proposals-contract",
         feature = "token-market-contract",
+        feature = "key-exchange-contract",
         feature = "all-system-contracts"
     )),
     allow(unused_variables)
@@ -84,6 +93,7 @@ pub(crate) fn system_data_contract(
         feature = "moderation-charters-contract",
         feature = "decision-proposals-contract",
         feature = "token-market-contract",
+        feature = "key-exchange-contract",
         feature = "all-system-contracts"
     ))]
     {
@@ -232,6 +242,22 @@ pub(crate) fn system_data_contract(
             });
         }
 
+        #[cfg(any(feature = "key-exchange-contract", feature = "all-system-contracts"))]
+        // Below protocol version 16 the key exchange contract is absent
+        // (`is_inactive_system_contract`).
+        if *id == SystemDataContract::KeyExchange.id()
+            && !is_inactive_system_contract(id, platform_version)
+        {
+            return load_system_data_contract(SystemDataContract::KeyExchange, platform_version)
+                .map(|contract| Some(Arc::new(contract)))
+                .map_err(|e| {
+                    ContextProviderError::Generic(format!(
+                        "Failed to load KeyExchange contract: {}",
+                        e
+                    ))
+                });
+        }
+
         #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
         // Below protocol version 17 the token market contract is absent
         // (`is_inactive_system_contract`).
@@ -278,6 +304,41 @@ mod tests {
             .is_some());
     }
 
+    /// The shared loader serves the key exchange contract only from protocol version 16,
+    /// whatever its caller checked: before, none, without an error.
+    #[cfg(any(feature = "key-exchange-contract", feature = "all-system-contracts"))]
+    #[test]
+    fn should_load_no_key_exchange_contract_before_protocol_16() {
+        let id = data_contracts::SystemDataContract::KeyExchange.id();
+        assert!(
+            system_data_contract(&id, PlatformVersion::get(15).expect("protocol version 15"))
+                .expect("a pre-activation load does not error")
+                .is_none()
+        );
+        assert!(system_data_contract(&id, &dpp::version::v16::PLATFORM_V16)
+            .expect("the load succeeds at protocol version 16")
+            .is_some());
+    }
+
+    #[test]
+    fn should_mark_the_key_exchange_inactive_before_protocol_16() {
+        let key_exchange = data_contracts::SystemDataContract::KeyExchange.id();
+        for protocol_version in [14, 15] {
+            assert!(is_inactive_system_contract(
+                &key_exchange,
+                PlatformVersion::get(protocol_version).expect("the protocol version")
+            ));
+        }
+        assert!(!is_inactive_system_contract(
+            &key_exchange,
+            &dpp::version::v16::PLATFORM_V16
+        ));
+        assert!(!is_inactive_system_contract(
+            &key_exchange,
+            token_marketplace_version()
+        ));
+    }
+
     #[test]
     fn should_mark_only_the_token_market_inactive_before_protocol_17() {
         let pv15 = PlatformVersion::get(15).expect("protocol version 15");
@@ -296,5 +357,22 @@ mod tests {
             &data_contracts::SystemDataContract::DPNS.id(),
             pv15
         ));
+    }
+
+    /// A test version is numbered above every real protocol version. One that carries
+    /// protocol version 15's system contract table, as `TEST_PLATFORM_V4` does, has neither
+    /// the key exchange nor the token market contract, as protocol version 15 has neither.
+    #[test]
+    fn should_mark_both_inactive_in_a_test_version_with_protocol_15_contracts() {
+        let mock = &platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
+        assert!(mock.protocol_version > dpp::version::v16::PLATFORM_V16.protocol_version);
+        assert_eq!(mock.system_data_contracts.key_exchange, 0);
+        assert_eq!(mock.system_data_contracts.token_market, 0);
+        for contract in [
+            data_contracts::SystemDataContract::KeyExchange,
+            data_contracts::SystemDataContract::TokenMarket,
+        ] {
+            assert!(is_inactive_system_contract(&contract.id(), mock));
+        }
     }
 }
