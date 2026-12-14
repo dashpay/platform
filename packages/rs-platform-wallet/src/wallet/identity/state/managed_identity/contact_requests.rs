@@ -1511,27 +1511,11 @@ mod tests {
     /// A persister whose every `store` fails — pins that a mutator surfaces the
     /// failure instead of swallowing it.
     fn failing_persister() -> WalletPersister {
-        use crate::changeset::{
-            ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-        };
-        use crate::wallet::platform_wallet::WalletId;
-        struct Failing;
-        impl PlatformWalletPersistence for Failing {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Err(PersistenceError::backend("store armed to fail"))
-            }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
-        }
-        WalletPersister::new([0u8; 32], Arc::new(Failing))
+        use crate::changeset::PersistenceErrorKind;
+        use crate::test_support::RecordingPersister;
+        let backend = RecordingPersister::new();
+        backend.refuse_stores(Some(PersistenceErrorKind::Fatal));
+        WalletPersister::new([0u8; 32], Arc::new(backend))
     }
 
     /// The private scan state replayed last decides an identity's load-time
@@ -1944,29 +1928,7 @@ mod tests {
     /// losing the alias/note.
     #[test]
     fn set_contact_metadata_retry_after_failed_persist_actually_persists() {
-        use crate::changeset::{
-            ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-        };
-        use crate::wallet::platform_wallet::WalletId;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        struct Counting(Arc<AtomicUsize>);
-        impl PlatformWalletPersistence for Counting {
-            fn store(
-                &self,
-                _w: WalletId,
-                _cs: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                Ok(())
-            }
-            fn flush(&self, _w: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
-        }
+        use crate::test_support::RecordingPersister;
 
         let mut managed = create_test_identity([1u8; 32]);
         let our_id = Identifier::from([1u8; 32]);
@@ -1994,12 +1956,12 @@ mod tests {
         // Retry with the SAME metadata against a working persister. The fix
         // (persist-before-commit) leaves memory unchanged on the failed
         // attempt, so this retry must NOT short-circuit — it must re-store.
-        let count = Arc::new(AtomicUsize::new(0));
-        let working = WalletPersister::new([0u8; 32], Arc::new(Counting(count.clone())));
+        let backend = Arc::new(RecordingPersister::new());
+        let working = WalletPersister::new([0u8; 32], backend.clone());
         let r2 = managed.set_contact_metadata(&contact_id, meta, &working);
         assert!(r2.is_ok(), "retry must succeed");
         assert_eq!(
-            count.load(Ordering::SeqCst),
+            backend.stored().len(),
             1,
             "retry after a failed persist must actually re-store, not be swallowed \
              by the unchanged-equality short-circuit"

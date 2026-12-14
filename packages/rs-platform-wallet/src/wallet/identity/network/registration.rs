@@ -1162,6 +1162,7 @@ mod tests {
         ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
     };
     use crate::error::is_instant_lock_timeout;
+    use crate::test_support::RecordingPersister;
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
     use crate::wallet::identity::network::new_identity_keys;
     use crate::wallet::platform_wallet::WalletId;
@@ -1494,38 +1495,6 @@ mod tests {
         assert_eq!(error.payment_delivery(), PaymentDelivery::LockHeld(lock));
     }
 
-    /// Records nothing, but declares that it keeps an unbound top-up's
-    /// identity recipient, so an external top-up builds its lock.
-    struct RecipientRecordingPersister;
-
-    impl crate::changeset::PlatformWalletPersistence for RecipientRecordingPersister {
-        fn store(
-            &self,
-            _wallet_id: key_wallet_manager::WalletId,
-            _changeset: crate::changeset::PlatformWalletChangeSet,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(
-            &self,
-            _wallet_id: key_wallet_manager::WalletId,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            Ok(())
-        }
-
-        fn load(
-            &self,
-        ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError>
-        {
-            Ok(crate::changeset::ClientStartState::default())
-        }
-
-        fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
-            crate::changeset::PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP
-        }
-    }
-
     /// The external top-up hands the built lock's outpoint to `on_built`, so
     /// a caller can tell "nothing was built" from "this lock was built" and
     /// resume that lock instead of paying the identity again. Here the
@@ -1557,13 +1526,16 @@ mod tests {
             )
             .await
             .expect("identity expectation");
-        let wallet = crate::test_support::platform_wallet_with_sdk_and_persister(
-            wallet_manager,
-            wallet_id,
-            sdk,
-            std::sync::Arc::new(RecipientRecordingPersister),
-        )
-        .await;
+        let wallet =
+            crate::test_support::platform_wallet_with_sdk_and_persister(
+                wallet_manager,
+                wallet_id,
+                sdk,
+                std::sync::Arc::new(RecordingPersister::default().attesting(
+                    crate::changeset::PersistenceCapabilities::IDENTITY_RECIPIENT_TOP_UP,
+                )),
+            )
+            .await;
         let built = std::sync::Mutex::new(Vec::new());
         let observer = |out_point: OutPoint| built.lock().unwrap().push(out_point);
 
@@ -1994,40 +1966,17 @@ mod tests {
         assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     }
 
-    /// Records every changeset stored.
-    #[derive(Default)]
-    struct RecordingStore(Mutex<Vec<PlatformWalletChangeSet>>);
-
-    impl PlatformWalletPersistence for RecordingStore {
-        fn store(
-            &self,
-            _: WalletId,
-            changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            self.0.lock().unwrap().push(changeset);
-            Ok(())
-        }
-        fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
     /// The seed of the wallet `wallet_with_signing_keys_on` creates.
     const WALLET_SEED: [u8; 64] = [7; 64];
 
     /// The breadcrumb of the last row stored for `key_id` of `identity_id`.
     fn stored_breadcrumb(
-        store: &RecordingStore,
+        store: &RecordingPersister,
         identity_id: Identifier,
         key_id: u32,
     ) -> Option<IdentityKeyDerivationIndices> {
         store
-            .0
-            .lock()
-            .unwrap()
+            .stored_changesets()
             .iter()
             .rev()
             .find_map(|changeset| {
@@ -2049,7 +1998,7 @@ mod tests {
     async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_breadcrumbs() {
         const IDENTITY_INDEX: u32 = 1;
         for with_seed in [true, false] {
-            let store = Arc::new(RecordingStore::default());
+            let store = Arc::new(RecordingPersister::default());
             let wallet = wallet_with_signing_keys_on(
                 dash_sdk::SdkBuilder::new_mock().build().unwrap(),
                 store.clone(),
@@ -2079,7 +2028,7 @@ mod tests {
             let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
                 Ok(Zeroizing::new(WALLET_SEED))
             };
-            store.0.lock().unwrap().clear();
+            store.clear_stored();
 
             wallet
                 .finish_accepted_registration(
@@ -2110,7 +2059,7 @@ mod tests {
     #[tokio::test]
     async fn should_give_no_breadcrumb_to_a_post_quantum_key_another_seed_derived() {
         const IDENTITY_INDEX: u32 = 1;
-        let store = Arc::new(RecordingStore::default());
+        let store = Arc::new(RecordingPersister::default());
         let wallet = wallet_with_signing_keys_on(
             dash_sdk::SdkBuilder::new_mock().build().unwrap(),
             store.clone(),
@@ -2154,7 +2103,7 @@ mod tests {
     async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
         const IDENTITY_INDEX: u32 = 1;
         const OTHER_WALLET_SEED: [u8; 64] = [0x33; 64];
-        let store = Arc::new(RecordingStore::default());
+        let store = Arc::new(RecordingPersister::default());
         let wallet = wallet_with_signing_keys_on(
             dash_sdk::SdkBuilder::new_mock().build().unwrap(),
             store.clone(),
