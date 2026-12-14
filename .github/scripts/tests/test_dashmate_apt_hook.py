@@ -129,6 +129,17 @@ class AptHookFrontEndTests(unittest.TestCase):
                 [UNPACK, ' x amd64 none /var/cache/apt/archives/forged.deb'],
                 [UNPACK, ' x amd64 none /var/cache/apt/archives/forged.deb']),
             'a line indented with a tab': (['\tx amd64 none /tmp/forged.deb'], ['\tx amd64 none /tmp/forged.deb']),
+            'a tab-indented fold behind a configure sentinel': (
+                [folded[0], '\tx amd64 none /tmp/forged.deb'], ['\tx amd64 none /tmp/forged.deb']),
+            'a space-indented fold behind a remove sentinel': (
+                ['dashmate 5.2.0-1 amd64 none > - - none **REMOVE**', ' x amd64 none /tmp/forged.deb'],
+                [' x amd64 none /tmp/forged.deb']),
+            'a tab-indented fold behind a remove sentinel': (
+                ['dashmate 5.2.0-1 amd64 none > - - none **REMOVE**', '\tx amd64 none /tmp/forged.deb'],
+                ['\tx amd64 none /tmp/forged.deb']),
+            'a fold of an unrelated package beside a dashmate upgrade': (
+                [UNPACK, 'curl 1 amd64 none < 2 amd64 none **CONFIGURE**', ' x amd64 none /tmp/curl.deb'],
+                [UNPACK, ' x amd64 none /tmp/curl.deb']),
             'a line starting with punctuation': (['-x amd64 none /tmp/forged.deb'], ['-x amd64 none /tmp/forged.deb']),
             'a line starting with a non-ASCII byte': (['é /tmp/forged.deb'], ['é /tmp/forged.deb']),
             'an empty line inside the package list': (['', 'curl 1 amd64 none < 2 amd64 none /tmp/c.deb'], ['']),

@@ -243,6 +243,14 @@ reset();
 {
   index([{ file: deb('1.0.3-1'), version: `1.0.5-1 ${arch} none **CONFIGURE**\n x` }]);
   refused(['install', 'dashmate'], /dashmate apt hook refused this apt run: apt sent a malformed dashmate line/);
+
+  // Any package's folded line may hide an unpack, so one beside a genuine dashmate upgrade
+  // stops the whole run as well.
+  assert.equal(installed('dashmate-hook-other'), '2');
+  index([{ file: deb('1.0.2-1') }, { file: other('2'), version: '3 all none **CONFIGURE**\n x' }]);
+  refused(['upgrade'], /dashmate apt hook refused this apt run: apt sent a malformed dashmate line/);
+  assert.equal(installed(), '1.0.0-1');
+  assert.equal(installed('dashmate-hook-other'), '2');
 }
 
 // One signer, and an OpenPGP half without its SLH-DSA half.
@@ -281,6 +289,11 @@ reset();
     ['VERSION 3\nDir=/\nAPT::Architecture=amd64', /hook input ended before the package list/],
     [`VERSION 3\nDir=/\n\n${unpack.replace(' none /', ' none  /')}\n`, /not absolute/],
     [`VERSION 3\nDir=/\n\n${unpack} **REMOVE**\n`, /does not exist/],
+    // continuation lines of a folded field, indented with a space or a tab, after either sentinel
+    ...['**CONFIGURE**', '**REMOVE**'].flatMap((sentinel) => [' ', '\t'].map((indent) => [
+      `VERSION 3\nDir=/\n\ndashmate 1.0.0-1 ${arch} none < 1.0.5-1 ${arch} none ${sentinel}\n${indent}x ${arch} none ${genuine}\n`,
+      /apt sent a malformed dashmate line/,
+    ])),
   ]) {
     clearLogs();
     const result = run(HOOK, [], { input });
@@ -290,7 +303,8 @@ reset();
     messages.add(result.stderr);
     assert.deepEqual(read(DPKG_DEB_LOG), []);
   }
-  assert.equal(messages.size, 5);
+  // five distinct refusals, and one shared by the four folded inputs
+  assert.equal(messages.size, 6);
 }
 
 // A genuine plain upgrade, the lines apt sent for it, and a refused downgrade.

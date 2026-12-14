@@ -1198,6 +1198,31 @@ describe('verified package transaction', () => {
       assert.deepEqual(fs.readdirSync(path.join(root, 'v1')), []);
     });
 
+    it('should report the original failure when removing the published evidence also fails', () => {
+      const root = path.join(directory, 'evidence');
+      const { renameSync, fsyncSync, rmSync } = fs;
+      let renamed = false;
+      fs.renameSync = (...args) => {
+        renameSync(...args);
+        renamed = true;
+      };
+      fs.fsyncSync = (fd) => {
+        if (renamed) { throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' }); }
+        return fsyncSync(fd);
+      };
+      fs.rmSync = (target, settings) => {
+        if (renamed) { throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' }); }
+        return rmSync(target, settings);
+      };
+      try {
+        assert.throws(() => publishEvidence(root, digest, { manifest: Buffer.from('manifest'), signatures: new Map() }), /EIO/);
+      } finally {
+        fs.renameSync = renameSync;
+        fs.fsyncSync = fsyncSync;
+        fs.rmSync = rmSync;
+      }
+    });
+
     it('should purge what a crashed run left before its entry point stages new evidence', async () => {
       const leftovers = [
         path.join(layout(), '.new-crashed'),

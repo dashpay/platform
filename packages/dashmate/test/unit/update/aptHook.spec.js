@@ -223,6 +223,10 @@ describe('apt hook verifier', () => {
         ` x amd64 none ${deb}`,
       ), /malformed/],
       ['a line indented with a tab', () => input(`\tx amd64 none ${deb}`), /malformed/],
+      ['a tab-indented fold behind a remove sentinel', () => input(
+        'dashmate 5.2.0-1 amd64 none > - - none **REMOVE**',
+        `\tx amd64 none ${deb}`,
+      ), /malformed/],
       ['an empty line', () => Buffer.from(`\n${line()}\n`), /malformed/],
       ['an **ERROR** action', () => input(line('5.2.1-1', '**ERROR**')), /could not name the dashmate package file/],
       ['a relative path', () => input(line('5.2.1-1', 'archives/dashmate.deb')), /not absolute/],

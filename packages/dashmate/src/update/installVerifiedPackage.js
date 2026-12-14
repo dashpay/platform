@@ -193,7 +193,11 @@ export function publishEvidence(root, hash, { manifest, signatures }) {
     syncDirectory(layout);
     return target;
   } catch (error) {
-    fs.rmSync(written, { recursive: true, force: true });
+    try {
+      fs.rmSync(written, { recursive: true, force: true });
+    } catch {
+      // The next install purges it; the original failure is what the caller needs.
+    }
     throw error;
   }
 }
