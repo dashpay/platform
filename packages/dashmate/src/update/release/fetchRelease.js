@@ -78,7 +78,14 @@ export async function fetchRelease(url, { cap = METADATA_LIMIT, destination, tim
         });
         if (destination) {
           const handle = await fs.open(destination, 'wx', 0o600);
-          await pipeline(response, bounded, handle.createWriteStream(), { signal });
+          try {
+            await pipeline(response, bounded, handle.createWriteStream(), { signal });
+          } catch (error) {
+            // Close and remove the partial file this call created so a retry can open it again.
+            await handle.close().catch(() => {});
+            await fs.rm(destination, { force: true });
+            throw error;
+          }
           return hash.digest('hex');
         }
         await pipeline(response, bounded, async (source) => {
