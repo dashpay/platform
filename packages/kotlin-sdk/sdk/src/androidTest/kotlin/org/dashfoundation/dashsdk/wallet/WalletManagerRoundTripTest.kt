@@ -9,6 +9,7 @@ import kotlinx.coroutines.withTimeout
 import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.config.SdkConfig
+import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.ffi.VerdictRoundTestHook
 import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
@@ -541,35 +542,30 @@ class WalletManagerRoundTripTest {
     }
 
     /**
-     * A Core to shielded "Max" (a wallet drain) across a restart, offline.
+     * A Core to shielded "Max" (a wallet drain) fails closed before and after a
+     * restart while Room lacks `WALLET_DRAIN` persistence capabilities
+     * (`wallet_restore` and `asset_lock_operation_ids`).
      *
-     * The first manager shows the read paths on a fresh wallet: the preview
-     * reports nothing to shield, and the status of an operation id nobody
-     * stored is "not sent". That status is a DURABLE read, so it only
-     * succeeds when the persistence bridge attests everything a drain
-     * requires, the asset-lock operation ids included; without the two
-     * operation-id slots Rust refuses it.
-     *
-     * Then a drain's asset lock is put in the store, as the persistence
-     * callbacks leave it once a drain has built one, and a NEW manager is
-     * created over the same database: the process restart. Rust finds the
-     * lock again by its operation id, which it can only do through
-     * `onLoadAssetLockOperationId`, and reports it pending with its exact
-     * outpoint, the one thing a resume may spend. A second Max under a new
-     * id is refused while that one is unfinished, and nothing is sent.
-     *
-     * Not covered here: a drain that builds and sends a lock, which needs
-     * funds and a network (TEST_PLAN SH-18 to SH-20).
+     * The read-only drain preview remains supported before and after reload,
+     * reporting nothing to shield on a fresh wallet. By contrast,
+     * `shieldedWalletDrainStatus` throws the Rust persistence capability error
+     * naming both missing capabilities on a fresh wallet and again after a
+     * restart, even when a drain's asset lock with that operation id is seeded
+     * in Room. Starting another drain via `shieldedFundFromWalletDrain` never
+     * throws; it returns a fail-closed pending outcome with no outpoint and the
+     * same missing-capabilities error, leaving Room's `asset_locks` unchanged.
      */
     @Test
-    fun walletDrainIsFoundByItsOperationIdAfterARestartAndASecondOneIsRefused() = runBlocking {
+    fun walletDrainFailsClosedWithoutRequiredPersistenceCapabilitiesAcrossRestart() = runBlocking {
         assumeTrue("the native library has no shielded support", Sdk.hasShielded())
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val storeDir = File(context.cacheDir, "wallet-drain-round-trip-${System.nanoTime()}")
         assertTrue(storeDir.mkdirs())
         val storePath = File(storeDir, "shielded.sqlite").absolutePath
         val operationId = java.util.UUID.fromString("00112233-4455-6677-8899-aabbccddeeff")
+        val otherId = java.util.UUID.fromString("ffeeddcc-bbaa-9988-7766-554433221100")
         val lockOutPoint = org.dashfoundation.dashsdk.persistence.makeOutpoint(ByteArray(32) { 3 }, 0)
+        val lockOutPointHex = org.dashfoundation.dashsdk.persistence.encodeOutPointHex(lockOutPoint)
         try {
             val walletId: ByteArray
             PlatformWalletManager(sdk, Network.TESTNET, db, walletStorage).use { manager ->
@@ -581,6 +577,7 @@ class WalletManagerRoundTripTest {
                 ).walletId
                 manager.bindShielded(walletId, listOf(0))
 
+                // Read-only preview does not require durable drain capabilities.
                 val preview = manager.shieldedWalletDrainPreview(walletId)
                 assertEquals(WalletDrainPreview.Status.InsufficientFunds, preview.status)
                 assertEquals(0L, preview.candidateInputCount)
@@ -588,17 +585,18 @@ class WalletManagerRoundTripTest {
                 assertNull(preview.estimatedRecipientCredits)
                 assertTrue(preview.poolFeeCredits > 0)
 
-                val unknown = manager.shieldedWalletDrainStatus(walletId, operationId)
-                assertEquals(WalletDrainOutcome.State.NotSent, unknown.state)
-                assertNull(unknown.outpoint)
+                val beforeRestartFailure = runCatching {
+                    manager.shieldedWalletDrainStatus(walletId, operationId)
+                }.exceptionOrNull()
+                assertMissingWalletDrainCapabilities(beforeRestartFailure)
             }
 
-            // What the callbacks store for a drain's lock: a shielded top-up
-            // (5), already broadcast (1), with its operation id.
+            // Seed a drain's lock row in Room (shielded top-up, broadcast,
+            // with its operation id) so reload exercises the persisted-lock path.
             val lockTransaction = decodableLockTransaction()
             db.assetLockDao().upsert(
                 org.dashfoundation.dashsdk.persistence.entities.AssetLockEntity(
-                    outPointHex = org.dashfoundation.dashsdk.persistence.encodeOutPointHex(lockOutPoint),
+                    outPointHex = lockOutPointHex,
                     walletId = walletId,
                     transactionBytes = lockTransaction,
                     fundingTypeRaw = 5,
@@ -615,24 +613,28 @@ class WalletManagerRoundTripTest {
                 assertTrue(reloaded.loadPersistedWallets().isNotEmpty())
                 reloaded.bindShielded(walletId, listOf(0))
 
-                val found = reloaded.shieldedWalletDrainStatus(walletId, operationId)
-                assertEquals(WalletDrainOutcome.State.Pending, found.state)
-                assertEquals(
-                    "the exact asset lock, by the id stored with it",
-                    WalletDrainOutpoint(ByteArray(32) { 3 }, 0),
-                    found.outpoint,
-                )
-                assertNull(found.error)
+                val reloadedPreview = reloaded.shieldedWalletDrainPreview(walletId)
+                assertEquals(WalletDrainPreview.Status.InsufficientFunds, reloadedPreview.status)
+                assertEquals(0L, reloadedPreview.candidateInputCount)
+                assertEquals(0L, reloadedPreview.candidateBalanceDuffs)
+                assertNull(reloadedPreview.estimatedRecipientCredits)
+                assertTrue(reloadedPreview.poolFeeCredits > 0)
 
-                // Another id still reads as not sent: the lock is found by
-                // its own id, not by being the wallet's only lock.
-                val otherId = java.util.UUID.fromString("ffeeddcc-bbaa-9988-7766-554433221100")
-                val other = reloaded.shieldedWalletDrainStatus(walletId, otherId)
-                assertEquals(WalletDrainOutcome.State.NotSent, other.state)
-                assertNull(other.outpoint)
+                // Both the seeded operation id and an unknown id fail closed
+                // with the missing-capabilities error.
+                val seededStatusFailure = runCatching {
+                    reloaded.shieldedWalletDrainStatus(walletId, operationId)
+                }.exceptionOrNull()
+                assertMissingWalletDrainCapabilities(seededStatusFailure)
 
-                // A second Max while the first is unfinished: refused by
-                // Rust, with nothing sent under the new id.
+                val unknownStatusFailure = runCatching {
+                    reloaded.shieldedWalletDrainStatus(walletId, otherId)
+                }.exceptionOrNull()
+                assertMissingWalletDrainCapabilities(unknownStatusFailure)
+
+                // Starting another drain is refused due to missing capabilities
+                // and returns a fail-closed Pending outcome with the error beside
+                // it rather than throwing or storing a new lock.
                 val recipient = reloaded.shieldedDefaultAddress(walletId)
                 assertNotNull("the bound wallet has a shielded address", recipient)
                 val refused = reloaded.shieldedFundFromWalletDrain(
@@ -640,27 +642,53 @@ class WalletManagerRoundTripTest {
                     operationId = otherId,
                     recipientRaw43 = recipient!!,
                 )
-                assertEquals(WalletDrainOutcome.State.NotSent, refused.state)
-                assertNull(refused.outpoint)
-                assertNotNull("the refusal is returned beside the outcome", refused.error)
-                assertTrue(
-                    "Rust names the unfinished drain: ${refused.error?.message}",
-                    refused.error!!.message.orEmpty().contains("another wallet drain is pending"),
-                )
                 assertEquals(
-                    "and it stays not sent afterwards",
-                    WalletDrainOutcome.State.NotSent,
-                    reloaded.shieldedWalletDrainStatus(walletId, otherId).state,
-                )
-                assertEquals(
-                    "the first one is untouched",
+                    "missing capabilities fail closed as Pending",
                     WalletDrainOutcome.State.Pending,
-                    reloaded.shieldedWalletDrainStatus(walletId, operationId).state,
+                    refused.state,
+                )
+                assertNull("no asset lock outpoint is reported on refusal", refused.outpoint)
+                assertMissingWalletDrainCapabilities(refused.error)
+
+                val storedLocks = db.assetLockDao().observeByWallet(walletId).first()
+                assertEquals(
+                    "no new asset lock is stored when drain is refused",
+                    listOf(lockOutPointHex),
+                    storedLocks.map { it.outPointHex },
+                )
+                assertEquals("seeded lock status is untouched", 1, storedLocks.single().statusRaw)
+                assertTrue(
+                    "seeded lock operation id is untouched",
+                    operationId.toWalletDrainOperationIdBytes()
+                        .contentEquals(storedLocks.single().operationId),
                 )
             }
         } finally {
             storeDir.deleteRecursively()
         }
+    }
+
+    private fun assertMissingWalletDrainCapabilities(error: Throwable?) {
+        assertTrue(
+            "expected DashSdkError.PlatformWallet.Generic, got $error",
+            error is DashSdkError.PlatformWallet.Generic,
+        )
+        val generic = error as DashSdkError.PlatformWallet.Generic
+        assertEquals(
+            "PlatformWalletFFIResultCode::ErrorUnknown",
+            PLATFORM_WALLET_ERROR_UNKNOWN,
+            generic.nativeCode,
+        )
+        val message = generic.message.orEmpty()
+        assertTrue(
+            "missing persistence capabilities diagnostic: $message",
+            message.contains("wallet drain requires persistence capabilities"),
+        )
+        assertTrue("names missing wallet_restore: $message", message.contains("wallet_restore"))
+        assertTrue(
+            "names missing asset_lock_operation_ids: $message",
+            message.contains("asset_lock_operation_ids"),
+        )
     }
 
     /**
@@ -1023,5 +1051,8 @@ class WalletManagerRoundTripTest {
         const val HELD = 800_000L
 
         const val BLOCK_HEIGHT = 1_000
+
+        /** `PlatformWalletFFIResultCode::ErrorUnknown` (99), which `PlatformWalletError::Persistence` maps to. */
+        const val PLATFORM_WALLET_ERROR_UNKNOWN = 99
     }
 }

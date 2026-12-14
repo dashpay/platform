@@ -386,6 +386,18 @@ impl LoadCtx {
         Self::new(self.policy)
     }
 
+    /// Fold the tally of `other`, a [`for_recheck`](Self::for_recheck)
+    /// context whose read the load keeps, into this one.
+    pub(crate) fn absorb(&self, other: Self) {
+        for (site, occurrences) in other.counts.into_inner() {
+            self.count(site, occurrences);
+        }
+        self.add_unimplemented_rows(other.unimplemented_rows.get());
+        for (wallet_id, cause) in other.wallets_degraded.into_inner() {
+            self.note_wallet_degraded(wallet_id, cause);
+        }
+    }
+
     /// Context that aborts the load on any inconsistency. A production
     /// load takes its policy from the config; this is the shorthand for a
     /// caller driving a reader directly.
@@ -737,6 +749,35 @@ mod tests {
         let snapshot = ctx.degradation();
         assert!(snapshot.degraded);
         assert_eq!(snapshot.by_site.get(&LoadSite::OrphanedUtxoOwner), Some(&1));
+    }
+
+    #[test]
+    fn absorb_counts_a_kept_recheck_once_and_a_discarded_one_never() {
+        let note = |ctx: &LoadCtx| {
+            ctx.note_degraded(
+                LoadSite::OrphanedUtxoOwner,
+                SiteCoords {
+                    wallet_id: Some([7u8; 32]),
+                    account_type: &"Standard[0]",
+                    contact: None,
+                    affected: 1,
+                    detail: None,
+                },
+                "ambiguous owner",
+            )
+        };
+        let ctx = LoadCtx::recovery();
+        let discarded = ctx.for_recheck();
+        note(&discarded);
+        drop(discarded);
+        let kept = ctx.for_recheck();
+        note(&kept);
+        kept.note_wallet_degraded([7u8; 32], "sqlite");
+        ctx.absorb(kept);
+        let snapshot = ctx.degradation();
+        assert_eq!(snapshot.by_site.get(&LoadSite::OrphanedUtxoOwner), Some(&1));
+        assert_eq!(snapshot.total, 1);
+        assert_eq!(snapshot.wallets_degraded.get(&[7u8; 32]), Some(&"sqlite"));
     }
 
     #[test]

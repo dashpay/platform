@@ -99,7 +99,8 @@ public enum DashModelContainer {
             PersistentPrivateShieldedAddress.self,
             PersistentLockedOutpoint.self,
             PersistentDashpayPaymentAddresses.self,
-            PersistentTransactionAccounting.self
+            PersistentTransactionAccounting.self,
+            PersistentCoreInstantLock.self
         ]
     }
 
@@ -422,10 +423,11 @@ public enum DashSchemaV5: VersionedSchema {
 /// read from it (`contactShieldedAddress`), and the request reference its
 /// contact's outbound payment account was built from
 /// (`externalAccountReference`). Wallets store per-wallet transaction
-/// accounting (`PersistentTransactionAccounting`) and the accounting backfill
+/// accounting (`PersistentTransactionAccounting`), the accounting backfill
 /// marker (`PersistentWallet.transactionAccountingBackfilled`, default
-/// `false`). Every new column is optional or defaulted and the new entity
-/// starts empty, so a lightweight migration preserves every existing row.
+/// `false`) and raw InstantLock sidecars (`PersistentCoreInstantLock`). Every
+/// new column is optional or defaulted and the new entities start empty, so a
+/// lightweight migration preserves every existing row.
 public enum DashSchemaV6: VersionedSchema {
     public static var versionIdentifier: Schema.Version { Schema.Version(6, 0, 0) }
     public static var models: [any PersistentModel.Type] { DashModelContainer.modelTypes }

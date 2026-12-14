@@ -950,33 +950,43 @@ class FfiSmokeTest {
     }
 
     /**
-     * The asset-lock operation ids need every override they depend on. JNI
-     * wires the two slots only for a bridge that overrides the operation id
-     * store, the operation id load and the asset lock upsert (the row an id
-     * is stored on), and Rust then attests the capability only when the
-     * bridge declares it. A wallet drain reads "no lock carries this id" as
-     * "not sent", so a bridge that inherits any of the three no-ops, or does
-     * not declare the bit, must not have it; one implementing all three and
-     * declaring it has it, and the Room handler has everything a wallet
-     * drain requires (`PersistenceCapabilities::WALLET_DRAIN`).
+     * `FFIPersister` withholds `CAPABILITY_ASSET_LOCK_OPERATION_IDS` (bit 13)
+     * even when every operation-id callback override is supplied and declared,
+     * until history replay preserves durable operation tombstones. On Kotlin
+     * JNI / Room, `WALLET_RESTORE` (bit 7) is also withheld because atomic
+     * replay callbacks are not wired. Unaffected bits remain effectively
+     * attested: `TRACKED_ASSET_LOCKS` on the test bridges, and
+     * `ATOMIC_CHANGESETS`, `ASSET_LOCK_FUNDING_INDICES`,
+     * `TRACKED_ASSET_LOCKS`, `CAPABILITY_CORE_SWEEP_REMOVAL` and
+     * `CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS` on the Room handler.
      */
     @Test
-    fun assetLockOperationIdCapabilityNeedsEveryOverride() {
+    fun assetLockOperationIdAndWalletRestoreCapabilitiesAreWithheld() {
         NativeLoader.ensureLoaded()
-        val bit = NativePersistenceBridge.CAPABILITY_ASSET_LOCK_OPERATION_IDS
-        fun effective(bridge: NativePersistenceBridge): Boolean =
-            WalletManagerNative.nativeEffectivePersistenceCapabilityBits(bridge) and bit == bit
+        val operationIdBit = NativePersistenceBridge.CAPABILITY_ASSET_LOCK_OPERATION_IDS
+        val withheldDrainBits = WALLET_RESTORE or operationIdBit
+        val expectedHandlerDrainBits =
+            ATOMIC_CHANGESETS or ASSET_LOCK_FUNDING_INDICES or TRACKED_ASSET_LOCKS
 
-        assertTrue("every override", effective(OperationIdBridge.Full()))
-        assertFalse("no operation id store", effective(OperationIdBridge.WithoutStore()))
-        assertFalse("no operation id load", effective(OperationIdBridge.WithoutLoad()))
-        assertFalse("no asset lock upsert", effective(OperationIdBridge.WithoutUpsert()))
-        assertFalse(
-            "every override, not declared",
-            effective(object : OperationIdBridge.Full() {
+        val bridges = listOf(
+            "every override" to OperationIdBridge.Full(),
+            "no operation id store" to OperationIdBridge.WithoutStore(),
+            "no operation id load" to OperationIdBridge.WithoutLoad(),
+            "no asset lock upsert" to OperationIdBridge.WithoutUpsert(),
+            "every override, not declared" to object : OperationIdBridge.Full() {
                 override fun persistenceCapabilitiesBits(): Long = TRACKED_ASSET_LOCKS or WALLET_RESTORE
-            }),
+            },
         )
+        for ((label, bridge) in bridges) {
+            val effectiveBits = WalletManagerNative.nativeEffectivePersistenceCapabilityBits(bridge)
+            assertEquals("$label: operation-id bit withheld", 0L, effectiveBits and operationIdBit)
+            assertEquals("$label: wallet-restore bit withheld", 0L, effectiveBits and WALLET_RESTORE)
+            assertEquals(
+                "$label: unaffected tracked-asset-locks bit retained",
+                TRACKED_ASSET_LOCKS,
+                effectiveBits and TRACKED_ASSET_LOCKS,
+            )
+        }
 
         val db = DashDatabase.createInMemory(ApplicationProvider.getApplicationContext())
         try {
@@ -984,9 +994,27 @@ class FfiSmokeTest {
                 PlatformWalletPersistenceHandler(db, Dispatchers.Unconfined),
             )
             assertEquals(
-                "the Room handler attests everything a wallet drain requires",
-                WALLET_DRAIN,
+                "Room handler retains the unaffected WALLET_DRAIN prerequisites",
+                expectedHandlerDrainBits,
                 handlerBits and WALLET_DRAIN,
+            )
+            assertEquals(
+                "Room handler withholds wallet_restore and asset_lock_operation_ids",
+                0L,
+                handlerBits and withheldDrainBits,
+            )
+            assertEquals(
+                "Room handler lacks exactly the two withheld WALLET_DRAIN bits",
+                withheldDrainBits,
+                WALLET_DRAIN and handlerBits.inv(),
+            )
+            val unaffectedHandlerBits =
+                NativePersistenceBridge.CAPABILITY_CORE_SWEEP_REMOVAL or
+                    NativePersistenceBridge.CAPABILITY_ASSET_LOCK_SHIELDED_RECIPIENTS
+            assertEquals(
+                "Room handler retains unaffected sweep and shielded-recipient bits",
+                unaffectedHandlerBits,
+                handlerBits and unaffectedHandlerBits,
             )
         } finally {
             db.close()
@@ -1102,6 +1130,9 @@ class FfiSmokeTest {
     }
 }
 
+/** `PersistenceCapabilities::ASSET_LOCK_FUNDING_INDICES` (bit 2). */
+private const val ASSET_LOCK_FUNDING_INDICES: Long = 1L shl 2
+
 /** `PersistenceCapabilities::TRACKED_ASSET_LOCKS`. */
 private const val TRACKED_ASSET_LOCKS: Long = 1L shl 9
 
@@ -1117,7 +1148,8 @@ private const val WALLET_DRAIN: Long = 0x2285
 
 /**
  * Bridges declaring the asset-lock operation ids with some of the overrides
- * they depend on, for [FfiSmokeTest.assetLockOperationIdCapabilityNeedsEveryOverride].
+ * they depend on, for
+ * [FfiSmokeTest.assetLockOperationIdAndWalletRestoreCapabilitiesAreWithheld].
  * Each concrete class declares exactly the overrides its name says.
  */
 private abstract class OperationIdBridge : NativePersistenceBridge() {

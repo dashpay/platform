@@ -72,6 +72,7 @@ use crate::changeset::traits::PlatformWalletPersistence;
 use crate::wallet::asset_lock::sync::reconstruction;
 use crate::wallet::identity::network::sent_payment_status_for_record;
 use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
+use crate::wallet::identity::PaymentEntry;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
 /// Maximum number of `WalletEvent`s folded into a single
@@ -1770,12 +1771,16 @@ async fn build_core_changeset(
                 cs.new_utxos.extend(derive_new_utxos(r));
                 cs.spent_utxos.extend(derive_spent_utxos(r));
             }
-            // Updated records (re-confirmation, IS-lock applied to a known
-            // mempool tx, etc.) change the record's content, so re-emit it;
-            // the coins a block credits to one are added below, once the
-            // wallet has been read. Matured coinbase records create no coin:
-            // just a status update for the persister.
-            //
+            // Corrections on updated records can discover owned inputs after
+            // first observation, so emit their spent UTXOs too. Updated records
+            // (re-confirmation, IS-lock applied to a known mempool tx, etc.)
+            // change the record's content, so re-emit it; the coins a block
+            // credits to one are added below, once the wallet has been read.
+            // Matured coinbase records create no coin: just a status update for
+            // the persister.
+            for r in updated {
+                cs.spent_utxos.extend(derive_spent_utxos(r));
+            }
             // Contact watch-only records are filtered out of all three
             // lists: re-emitting one on confirmation would re-clobber the
             // funding account's row with an incoming/positive
@@ -2214,6 +2219,11 @@ fn verdict_for(
         return None;
     }
     next_sent_payment_status(entry.status, evidence)
+}
+
+/// Shared payment verdict when replay retires a conflicting transaction.
+pub fn swept_payment_status(entry: &PaymentEntry) -> Option<PaymentStatus> {
+    verdict_for(entry, SentPaymentEvidence::Swept)
 }
 
 /// Rebuild the "addresses marked used" delta plus the post-batch
@@ -4154,6 +4164,15 @@ mod contact_watch_only_projection_tests {
 
         assert_eq!(cs.records.len(), 1);
         assert_eq!(cs.records[0].direction, TransactionDirection::Outgoing);
+        assert_eq!(
+            cs.spent_utxos.len(),
+            1,
+            "updated records project recognized inputs"
+        );
+        assert!(
+            cs.new_utxos.is_empty(),
+            "updated records only project coins the wallet is read holding"
+        );
     }
 
     #[tokio::test]

@@ -110,6 +110,24 @@ pub(crate) fn apply(
     wallet_id: &WalletId,
     cs: &CoreChangeSet,
 ) -> Result<(), WalletStorageError> {
+    apply_records(tx, wallet_id, cs, false)
+}
+
+/// Project live producer spends; V022 accounting backfill never calls this path.
+pub(super) fn apply_live(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    cs: &CoreChangeSet,
+) -> Result<(), WalletStorageError> {
+    apply_records(tx, wallet_id, cs, true)
+}
+
+fn apply_records(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    cs: &CoreChangeSet,
+    attribute_spends: bool,
+) -> Result<(), WalletStorageError> {
     let mut affected: HashSet<Txid> = cs.records.iter().map(|r| r.txid).collect();
     let mut consumers = tx.prepare_cached(
         "SELECT txid FROM core_transaction_inputs WHERE wallet_id = ?1 AND outpoint = ?2",
@@ -154,7 +172,7 @@ pub(crate) fn apply(
     }
     let network = network(tx, wallet_id)?;
     for txid in affected {
-        repair_record(tx, wallet_id, &txid, network)?;
+        repair_record(tx, wallet_id, &txid, network, attribute_spends)?;
     }
     Ok(())
 }
@@ -266,11 +284,36 @@ pub(crate) fn contact_only_script(
     Ok(probe.query_row(key, |r| r.get(0))?)
 }
 
+/// Whether `script` is tracked only by DashPay external chains of contact
+/// accounts this wallet has not registered. A registered contact's coin is
+/// left to the pool restore: it stays out of the funds accounts, or is
+/// withheld from the balance once the contact's keys rotated.
+pub(crate) fn unregistered_contact_only_script(
+    conn: &Connection,
+    wallet_id: &WalletId,
+    script: &[u8],
+) -> Result<bool, WalletStorageError> {
+    if !contact_only_script(conn, wallet_id, script)? {
+        return Ok(false);
+    }
+    let mut probe = conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM core_address_pool p JOIN account_registrations a \
+             ON a.wallet_id = p.wallet_id AND a.account_type = p.account_type \
+             AND a.account_index = p.account_index AND a.key_class = p.key_class \
+             AND a.user_identity_id = p.user_identity_id \
+             AND a.friend_identity_id = p.friend_identity_id \
+         WHERE p.wallet_id = ?1 AND p.script = ?2)",
+    )?;
+    let registered: bool = probe.query_row(params![wallet_id.as_slice(), script], |r| r.get(0))?;
+    Ok(!registered)
+}
+
 fn repair_record(
     tx: &Transaction<'_>,
     wallet_id: &WalletId,
     txid: &Txid,
     network: dashcore::Network,
+    attribute_spends: bool,
 ) -> Result<(), WalletStorageError> {
     let Some(mut record) = prior_record(tx, wallet_id, txid)? else {
         return Ok(());
@@ -294,6 +337,21 @@ fn repair_record(
                     address,
                 },
             );
+            // Only the live projection attributes confirmed spends; accounting
+            // backfill stays read-only with respect to coins and reservations.
+            if attribute_spends && !matches!(record.context, TransactionContext::Mempool) {
+                tx.execute(
+                    "UPDATE core_utxos SET spent = 1, \
+                         spent_in_txid = CASE WHEN spent = 1 AND spent_in_txid IS NOT NULL \
+                             THEN spent_in_txid ELSE ?3 END \
+                     WHERE wallet_id = ?1 AND outpoint = ?2",
+                    params![
+                        wallet_id.as_slice(),
+                        blob::encode_outpoint(&input.previous_output)?,
+                        txid.as_byte_array().as_slice()
+                    ],
+                )?;
+            }
         }
     }
     let mut outputs = BTreeMap::new();
@@ -579,8 +637,14 @@ mod tests {
             .unwrap();
         let tx = conn.transaction().unwrap();
 
-        let err =
-            repair_record(&tx, &WALLET_ID, &stored.txid, dashcore::Network::Testnet).unwrap_err();
+        let err = repair_record(
+            &tx,
+            &WALLET_ID,
+            &stored.txid,
+            dashcore::Network::Testnet,
+            false,
+        )
+        .unwrap_err();
 
         assert!(
             matches!(
@@ -793,7 +857,14 @@ mod tests {
             let mut conn = wallet_db("testnet");
             store(&conn, live);
             let tx = conn.transaction().unwrap();
-            repair_record(&tx, &WALLET_ID, &live.txid, dashcore::Network::Testnet).unwrap();
+            repair_record(
+                &tx,
+                &WALLET_ID,
+                &live.txid,
+                dashcore::Network::Testnet,
+                false,
+            )
+            .unwrap();
             let repaired = prior_record(&tx, &WALLET_ID, &live.txid).unwrap().unwrap();
 
             assert_eq!(
