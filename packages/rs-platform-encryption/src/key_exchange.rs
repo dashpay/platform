@@ -191,11 +191,20 @@ pub struct KeyExchangeHeader {
 
 /// The body of an opened entry: what it names, the exchange's id derived from the secret that
 /// opened it ([`key_exchange_id`]), and the initiator's signature.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OpenedKeyExchangeBody {
     pub header: KeyExchangeHeader,
     pub exchange_id: [u8; ID_LEN],
     pub signature: Box<[u8; KEY_EXCHANGE_SIGNATURE_LEN]>,
+}
+
+impl std::fmt::Debug for OpenedKeyExchangeBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The id links every use of the exchange, so it is not printed
+        f.debug_struct("OpenedKeyExchangeBody")
+            .field("header", &self.header)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The parts of an entry that are in clear.
@@ -531,6 +540,10 @@ mod tests {
         assert_eq!(opened.header, header());
         assert_eq!(opened.exchange_id, key_exchange_id(&SHARED_SECRET));
         assert_eq!(*opened.signature, [0x99; KEY_EXCHANGE_SIGNATURE_LEN]);
+        // The id, which links every use of the exchange, is not printed
+        let printed = format!("{opened:?}");
+        assert!(!printed.contains("exchange_id"));
+        assert!(!printed.contains(&format!("{:?}", opened.exchange_id)));
 
         assert_eq!(
             open_key_exchange_recovery(&entry, &RECOVERY_SECRET).expect("it opens"),
