@@ -840,9 +840,11 @@ let wallet = try await manager.createWallet(
 
 `nil` and `""` mean no passphrase and behave as before. A wallet stored
 without one needs no migration. A wallet whose passphrase should be in the
-Keychain and is missing or unreadable does not derive or sign at all, instead
-of deriving the keys of the wallet without it. Which passphrases are accepted
-(fewer than 1024 UTF-8 bytes) is checked in Rust.
+Keychain and is missing or unreadable derives nothing from the mnemonic,
+instead of deriving the keys of the wallet without it. Signing that needs
+such a derivation fails; an identity private key already stored in the
+Keychain still signs. Which passphrases are accepted (fewer than 1024 UTF-8
+bytes) is checked in Rust.
 
 ## See Also
 

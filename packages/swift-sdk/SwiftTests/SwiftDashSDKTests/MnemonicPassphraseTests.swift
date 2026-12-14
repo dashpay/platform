@@ -368,14 +368,15 @@ final class MnemonicPassphraseTests: XCTestCase {
             try? storage.deletePassphrase(for: walletId)
             try? storage.deleteMnemonic(for: walletId)
         }
+        // Only a failed write of a plain mnemonic counts as "no Keychain":
+        // the passphrase calls are what the tests check, so a failure in
+        // one of them must fail the test instead of skipping it.
         do {
-            try storage.storeMnemonic("probe", passphrase: "probe", for: walletId)
-            _ = try storage.retrievePassphraseUTF8Bytes(for: walletId)
-            try storage.deletePassphrase(for: walletId)
-            try storage.deleteMnemonic(for: walletId)
+            try storage.storeMnemonic("probe", for: walletId)
         } catch WalletStorageError.keychainError(let status) {
             throw XCTSkip("the Keychain is not available here (OSStatus \(status))")
         }
+        try storage.deleteMnemonic(for: walletId)
         return storage
     }
 
