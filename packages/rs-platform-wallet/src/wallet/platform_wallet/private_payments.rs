@@ -334,9 +334,10 @@ impl PlatformWallet {
         .await
     }
 
-    /// Create `new`, an entry of any private document type, from one of this wallet's identities,
-    /// paying for it from `account`'s shielded notes (`PrivateDocumentCreateFromShieldedPool`, type
-    /// 29): nothing on chain names the sender or the recipient. The entry is sealed by `crypto`,
+    /// Create `new`, an entry of a single-bucket private document type, from one of this wallet's
+    /// identities, paying for it from `account`'s shielded notes
+    /// (`PrivateDocumentCreateFromShieldedPool`, type 29): nothing on chain names the sender or
+    /// the recipient. The entry is sealed by `crypto`,
     /// which keeps the sender's encryption key ([`IdentityWallet::seal_private_document_entry`],
     /// which says what is refused before anything is paid), then appended as a DashPay private
     /// contact request is paid for: notes reserved, the transition saved for a redrive before it is
