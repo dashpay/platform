@@ -5,8 +5,8 @@ use std::future::Future;
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::Identity;
-use dpp::prelude::{AddressNonce, Identifier};
+use dpp::identity::{Identity, KeyType};
+use dpp::prelude::{AddressNonce, Identifier, UserFeeIncrease};
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_transition_structure;
@@ -16,12 +16,15 @@ use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::Fetch;
 
-use dpp::address_funds::PlatformAddress;
+use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
 use dpp::fee::Credits;
+use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::identity_topup_from_addresses_transition::methods::IdentityTopUpFromAddressesTransitionMethodsV0;
+use dpp::state_transition::identity_topup_from_addresses_transition::v0::IdentityTopUpFromAddressesTransitionV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::{StateTransition, StateTransitionEstimatedFeeValidation};
+use dpp::version::PlatformVersion;
 
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
@@ -33,11 +36,136 @@ use tokio::sync::RwLockReadGuard;
 use super::*;
 
 #[cfg(test)]
+mod auto_input_tests;
+#[cfg(test)]
 mod external_identity_tests;
 
 // ---------------------------------------------------------------------------
 // Top-up from platform addresses
 // ---------------------------------------------------------------------------
+
+/// What the first input of an automatic address top-up keeps to pay the fee, for each number
+/// of inputs a selection may have: `fee_reserve`, the credits the caller names, and never
+/// less than the fee `platform_version` requires the paying input to afford
+/// (`calculate_min_required_fee`, the version's own rule, raised by `user_fee_increase` in
+/// percent), below which the network refuses the top-up outright.
+///
+/// The caller names the reserve because nothing here can work the fee out: Drive charges the
+/// paying input what it meters for the operations it runs, storage included, which the
+/// version's rule, counting inputs alone, falls well short of, and no estimate of the metered
+/// fee exists for this transition (platform#3040). What is kept and not charged stays on the
+/// address.
+///
+/// The rule counts the inputs, not who they are, so placeholders of the right number stand in
+/// for them. A selection of more inputs than a transition takes keeps what one of the most
+/// inputs keeps: the selector's cap on the inputs refuses it, with its own reason. A rule that
+/// cannot be worked out is `Credits::MAX`, which no input can keep: the selection is refused.
+pub(crate) fn top_up_fee_for_inputs(
+    fee_reserve: Credits,
+    user_fee_increase: UserFeeIncrease,
+    platform_version: &PlatformVersion,
+) -> impl Fn(usize) -> Credits {
+    let placeholder = |index: usize| {
+        let mut hash = [0u8; 20];
+        hash[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        PlatformAddress::P2pkh(hash)
+    };
+    let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
+    let fees: Vec<Credits> =
+        (0..=max_inputs)
+            .map(|input_count| {
+                let floor = IdentityTopUpFromAddressesTransition::from(
+                    IdentityTopUpFromAddressesTransitionV0 {
+                        inputs: (0..input_count)
+                            .map(|index| (placeholder(index), (0, 0)))
+                            .collect(),
+                        ..Default::default()
+                    },
+                )
+                .calculate_min_required_fee(platform_version);
+                match floor {
+                    Ok(floor) => fee_reserve.max(floor.saturating_add(
+                        floor.saturating_mul(Credits::from(user_fee_increase)) / 100,
+                    )),
+                    Err(_) => Credits::MAX,
+                }
+            })
+            .collect();
+    move |input_count| {
+        fees.get(input_count)
+            .or(fees.last())
+            .copied()
+            .unwrap_or(Credits::MAX)
+    }
+}
+
+/// The size, in bytes, the signed top-up of `identity_id` will have at most, submitted with
+/// `user_fee_increase`, for a selection of inputs: a function of the inputs and the key type
+/// of each `P2pqkh` one among them, for automatic selection to hold a selection to the size a
+/// state transition may have.
+///
+/// The size is that of the transition serialized in the form the wallet signs
+/// (`IdentityTopUpFromAddressesTransitionV0` under `[DeductFromInput(0)]`, no output), with
+/// each input's full witness in place of its signature
+/// (`AddressWitness::unsigned_placeholder`) and its nonce at its largest, so it is never below
+/// the signed top-up's size. An input with no witness whose size the address shows is an
+/// internal error: automatic selection offers none.
+///
+/// A selection whose top-up the rules of `platform_version()` refuse by its structure (an
+/// amount below the least an identity may be funded with, for one) is refused here with the
+/// rules' own error, so that the signer is not asked to sign what the wallet would then
+/// refuse: the check is the one made of the signed top-up
+/// (`ensure_valid_state_transition_structure`), and the placeholders stand in for the
+/// witnesses it counts. `platform_version` is read when a selection is sized.
+pub(crate) fn top_up_size_for_inputs<'v>(
+    identity_id: Identifier,
+    user_fee_increase: UserFeeIncrease,
+    platform_version: impl Fn() -> &'v PlatformVersion,
+) -> impl Fn(
+    &BTreeMap<PlatformAddress, Credits>,
+    &BTreeMap<PlatformAddress, KeyType>,
+) -> Result<usize, PlatformWalletError> {
+    move |inputs, p2pqkh_key_types| {
+        let input_witnesses = inputs
+            .keys()
+            .map(|address| {
+                AddressWitness::unsigned_placeholder(
+                    address,
+                    p2pqkh_key_types.get(address).copied(),
+                )
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| {
+                PlatformWalletError::AddressOperation(
+                    "Internal selection error: a selected input has no witness of a known size"
+                        .to_string(),
+                )
+            })?;
+        let top_up = StateTransition::from(IdentityTopUpFromAddressesTransition::from(
+            IdentityTopUpFromAddressesTransitionV0 {
+                inputs: inputs
+                    .iter()
+                    .map(|(address, credits)| (*address, (AddressNonce::MAX, *credits)))
+                    .collect(),
+                output: None,
+                identity_id,
+                fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                user_fee_increase,
+                input_witnesses,
+            },
+        ));
+        ensure_valid_state_transition_structure(&top_up, platform_version())
+            .map_err(|e| top_up_error(e.into()))?;
+        top_up
+            .serialize_to_bytes()
+            .map(|bytes| bytes.len())
+            .map_err(|e| {
+                PlatformWalletError::AddressOperation(format!(
+                    "could not work out the size of the identity's top-up: {e}"
+                ))
+            })
+    }
+}
 
 /// Which identities an address top-up accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -517,234 +645,4 @@ fn unconfirmed(reason: String) -> PlatformWalletError {
 }
 
 #[cfg(test)]
-mod nonce_binding_tests {
-    use super::*;
-    use crate::broadcast_outcome::track_delivery;
-    use dpp::consensus::state::address_funds::AddressInvalidNonceError;
-    use dpp::consensus::state::state_error::StateError;
-    use dpp::consensus::ConsensusError;
-    use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
-    use dpp::state_transition::StateTransition;
-
-    const FIRST: PlatformAddress = PlatformAddress::P2pkh([1; 20]);
-    const SECOND: PlatformAddress = PlatformAddress::P2pkh([2; 20]);
-
-    fn proved(nonces: &[(PlatformAddress, Option<AddressNonce>)]) -> AddressInfos {
-        AddressInfos::from_iter(nonces.iter().map(|(address, nonce)| {
-            (
-                *address,
-                nonce.map(|nonce| AddressInfo {
-                    address: *address,
-                    nonce,
-                    balance: 5,
-                }),
-            )
-        }))
-    }
-
-    const BALANCE_BEFORE: Credits = 700;
-
-    fn bind_with_balance(
-        proved_nonces: &[(PlatformAddress, Option<AddressNonce>)],
-        proved_balance: Credits,
-    ) -> Result<(AddressInfos, Credits, ResponseMetadata), PlatformWalletError> {
-        let submitted = BTreeMap::from([(FIRST, 4), (SECOND, 9)]);
-        bind_to_submitted_nonces(
-            &submitted,
-            BALANCE_BEFORE,
-            (
-                proved(proved_nonces),
-                proved_balance,
-                ResponseMetadata::default(),
-            ),
-        )
-    }
-
-    fn bind(
-        proved_nonces: &[(PlatformAddress, Option<AddressNonce>)],
-    ) -> Result<(AddressInfos, Credits, ResponseMetadata), PlatformWalletError> {
-        bind_with_balance(proved_nonces, 777)
-    }
-
-    /// A proof that shows an input address before the nonce this top-up
-    /// was signed with is a snapshot from before it executed: the top-up
-    /// may still execute, so it is reported unconfirmed, not done.
-    #[test]
-    fn should_report_a_snapshot_before_the_submitted_nonces_as_unconfirmed() {
-        for proved_nonces in [
-            [(FIRST, Some(3)), (SECOND, Some(8))],
-            [(FIRST, Some(4)), (SECOND, Some(8))],
-            [(FIRST, Some(4)), (SECOND, None)],
-        ] {
-            let result = bind(&proved_nonces);
-            assert!(
-                matches!(
-                    &result,
-                    Err(PlatformWalletError::Sdk(e)) if e.is_state_transition_result_unconfirmed()
-                ),
-                "{proved_nonces:?}: {result:?}"
-            );
-        }
-    }
-
-    /// Every input address at (or past) the nonce this top-up was signed
-    /// with: the nonces it used are consumed, so the result stands.
-    #[test]
-    fn should_keep_a_result_whose_proof_shows_the_submitted_nonces_used() {
-        for proved_nonces in [
-            [(FIRST, Some(4)), (SECOND, Some(9))],
-            [(FIRST, Some(5)), (SECOND, Some(9))],
-        ] {
-            let (_, balance, _) = bind(&proved_nonces).expect("bound to the submitted nonces");
-            assert_eq!(balance, 777);
-        }
-    }
-
-    /// The submitted nonces are used but the identity balance did not grow:
-    /// another transition this wallet signed with the same nonces took them
-    /// and paid elsewhere. This top-up did not reach the identity, so the
-    /// result is unconfirmed, not done.
-    #[test]
-    fn should_report_used_nonces_without_a_higher_identity_balance_as_unconfirmed() {
-        for proved_balance in [BALANCE_BEFORE, BALANCE_BEFORE - 1] {
-            let result = bind_with_balance(&[(FIRST, Some(4)), (SECOND, Some(9))], proved_balance);
-            assert!(
-                matches!(
-                    &result,
-                    Err(PlatformWalletError::Sdk(e)) if e.is_state_transition_result_unconfirmed()
-                ),
-                "{proved_balance}: {result:?}"
-            );
-        }
-    }
-
-    /// The baseline is Platform's balance read before signing, not a cached
-    /// one: with the cache above Platform's value (credits spent from
-    /// another device, not yet synced), a top-up that grew the identity
-    /// above Platform's balance stands, where the stale cache as baseline
-    /// would have reported it unconfirmed.
-    #[test]
-    fn should_keep_growth_over_platforms_balance_that_a_stale_cache_hides() {
-        const STALE_CACHE: Credits = 800;
-        const PROVED: Credits = 750;
-        let submitted = BTreeMap::from([(FIRST, 4), (SECOND, 9)]);
-        let proof = || {
-            (
-                proved(&[(FIRST, Some(4)), (SECOND, Some(9))]),
-                PROVED,
-                ResponseMetadata::default(),
-            )
-        };
-
-        let (_, balance, _) = bind_to_submitted_nonces(&submitted, BALANCE_BEFORE, proof())
-            .expect("growth over Platform's balance stands");
-        assert_eq!(balance, PROVED);
-        let against_cache = bind_to_submitted_nonces(&submitted, STALE_CACHE, proof());
-        assert!(
-            matches!(
-                &against_cache,
-                Err(PlatformWalletError::Sdk(e)) if e.is_state_transition_result_unconfirmed()
-            ),
-            "{against_cache:?}"
-        );
-    }
-
-    /// The submitted nonces as [`bind`] signs them, as the inputs of a
-    /// signed address spend.
-    fn spend() -> StateTransition {
-        AddressFundsTransferTransitionV0 {
-            inputs: BTreeMap::from([(FIRST, (4, 1_000)), (SECOND, (9, 1_000))]),
-            ..Default::default()
-        }
-        .into()
-    }
-
-    /// An endpoint's refusal of `FIRST` at the submitted nonce 4, expecting
-    /// `expected`.
-    fn nonce_refusal(expected: AddressNonce) -> dash_sdk::Error {
-        dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
-            ConsensusError::StateError(StateError::AddressInvalidNonceError(
-                AddressInvalidNonceError::new(FIRST, 4, expected),
-            )),
-        )))
-    }
-
-    /// An endpoint answers the FIRST broadcast dispatch with an address-nonce
-    /// refusal, the nonce already used (expected 5) or ahead of that node
-    /// (expected 3). The answer is unauthenticated and the nonce may have
-    /// been used by this very transition, so the top-up is never reported as
-    /// a safe-to-retry nonce mismatch: it waits for its result, reports a
-    /// failed wait as unconfirmed, and keeps a proof that shows it executed.
-    #[tokio::test]
-    async fn should_not_report_a_nonce_refusal_of_the_first_broadcast_as_safe_to_retry() {
-        let submitted = BTreeMap::from([(FIRST, 4), (SECOND, 9)]);
-        let transition = spend();
-        for expected in [5, 3] {
-            let delivery = || {
-                track_delivery(&transition, 2, || {
-                    std::future::ready(Err(nonce_refusal(expected)))
-                })
-            };
-
-            let mut waited = false;
-            let failed_wait = settle_top_up(&submitted, BALANCE_BEFORE, delivery().await, || {
-                waited = true;
-                std::future::ready(Err(nonce_refusal(expected)))
-            })
-            .await;
-            assert!(waited, "{expected}: the result wait must run");
-            assert!(
-                matches!(
-                    &failed_wait,
-                    Err(PlatformWalletError::Sdk(e)) if e.is_state_transition_result_unconfirmed()
-                ),
-                "{expected}: {failed_wait:?}"
-            );
-
-            let proved = settle_top_up(&submitted, BALANCE_BEFORE, delivery().await, || {
-                std::future::ready(Ok((
-                    proved(&[(FIRST, Some(4)), (SECOND, Some(9))]),
-                    777,
-                    ResponseMetadata::default(),
-                )))
-            })
-            .await;
-            assert!(matches!(&proved, Ok((_, 777, _))), "{expected}: {proved:?}");
-        }
-    }
-
-    /// A top-up refused before anything was sent never left the wallet: it
-    /// is an ordinary error and no result is waited for.
-    #[tokio::test]
-    async fn should_report_a_top_up_refused_before_sending_without_waiting() {
-        use dash_sdk::dapi_client::DapiClientError;
-
-        let submitted = BTreeMap::from([(FIRST, 4), (SECOND, 9)]);
-        let result = settle_top_up(
-            &submitted,
-            BALANCE_BEFORE,
-            BroadcastDelivery::NeverDelivered(dash_sdk::Error::DapiClientError(
-                DapiClientError::NoAvailableAddresses,
-            )),
-            || -> std::future::Ready<Result<_, dash_sdk::Error>> {
-                panic!("a top-up that was never sent must not wait")
-            },
-        )
-        .await;
-        let error = result.expect_err("a top-up never sent must fail");
-        // The SDK error alone would read as possibly sent; the emitter knows
-        // nothing left, so the host is told so instead of waiting.
-        assert_eq!(
-            error.payment_delivery(),
-            crate::error::PaymentDelivery::NotSent,
-            "{error:?}"
-        );
-        assert!(
-            matches!(
-                error.dispatched_source(),
-                PlatformWalletError::Sdk(e) if !e.is_state_transition_result_unconfirmed()
-            ),
-            "{error:?}"
-        );
-    }
-}
+mod nonce_binding_tests;

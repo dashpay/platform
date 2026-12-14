@@ -48,7 +48,11 @@ use super::{
 ///   against a reference reading `$actorId` with the identity signing it, which generation 1
 ///   is not handed: a `findBy` source, a function param, a `where` equality on the writer and a
 ///   `notEqual` or `contains` bound naming the actor read it, while every place naming
-///   `$ownerId` reads the owner as generation 1 reads the writer.
+///   `$ownerId` reads the owner as generation 1 reads the writer. It also bills the elements
+///   of a list an `inList` reference or role leaf collects, `where_list_credits_per_element`
+///   each, once per list for a write's references and once for a decision's role leaves,
+///   before the value is checked, which generation 1 does not. A role leaf finding a document
+///   past its `ttl` does not hold, whether or not the block-end cleanup has removed it.
 /// - the batch `transform_into_action`, 3 rather than 2: each document transition is transformed
 ///   by the per-document generation 1. On a document type with `permissions` a replace is not
 ///   held to the stored owner: it is written in the stored owner's name, its storage with
@@ -80,6 +84,8 @@ use super::{
 ///   document type with permissions the type's rules decide the action first, as they decide
 ///   a replace. The price update reads its own slot, which every earlier table sets to 0 as
 ///   it sets the transfer's.
+/// - the batch `token_claim_to_pool_transition_structure_validation`, 1 rather than 0:
+///   a version 1 claim signs an amount in `1..=i64::MAX`. Version 0 keeps its structure checks.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {
@@ -96,6 +102,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .masternode_vote_state_transition
             },
             batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions {
+                token_claim_to_pool_transition_structure_validation: 1, // bounds the signed amount of a version 1 claim
                 document_reference_validation: 2, // a reference reading `$actorId` reads the signer
                 transform_into_action: 3, // the per-document generation 1 on types with permissions
                 contract_moderation_gate: Some(1), // a barred deletion on a permission type carries the bar

@@ -176,7 +176,7 @@ pub trait PlatformDeserializableUntrusted {
 }
 
 /// The error for a decode of `T` that took `consumed` of `len` input bytes.
-fn refuse_left_over_bytes<T>(len: usize, consumed: usize) -> Result<(), ProtocolError> {
+pub(crate) fn refuse_left_over_bytes<T>(len: usize, consumed: usize) -> Result<(), ProtocolError> {
     if consumed == len {
         return Ok(());
     }

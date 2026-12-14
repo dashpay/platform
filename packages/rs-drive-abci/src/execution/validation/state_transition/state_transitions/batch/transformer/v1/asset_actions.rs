@@ -213,11 +213,17 @@ impl BatchTransitionJudgedAssetActionTransformerV1 for BatchTransition {
             platform_version,
         )?;
 
+        // The document records who wrote this revision when that is not its owner, never the
+        // editor of the stored one
+        let editor_id = (owner_id != stored_owner_id).then_some(owner_id);
         if result.errors.is_empty() {
             match result.data.as_mut() {
                 Some(BatchedTransitionAction::DocumentAction(
                     DocumentTransitionAction::TransferAction(transfer),
-                )) => transfer.set_stored_document(original_document.clone()),
+                )) => {
+                    transfer.set_editor_id(editor_id);
+                    transfer.set_stored_document(original_document.clone());
+                }
                 Some(BatchedTransitionAction::DocumentAction(
                     DocumentTransitionAction::UpdatePriceAction(update_price),
                 )) => {
@@ -227,6 +233,7 @@ impl BatchTransitionJudgedAssetActionTransformerV1 for BatchTransition {
                             .copied()
                             .flatten(),
                     );
+                    update_price.set_editor_id(editor_id);
                     update_price.set_stored_document(original_document.clone());
                 }
                 _ => {}
@@ -237,7 +244,8 @@ impl BatchTransitionJudgedAssetActionTransformerV1 for BatchTransition {
 }
 
 /// Records on a purchase action in `result` the stored document it buys, which the permission
-/// decision reads.
+/// decision reads, and clears the editor the bought document records: the buyer, its new
+/// owner, writes this revision.
 pub(super) fn carry_purchased_document(
     result: &mut ConsensusValidationResult<BatchedTransitionAction>,
     replaced_documents: &[Document],
@@ -250,6 +258,7 @@ pub(super) fn carry_purchased_document(
         DocumentTransitionAction::PurchaseAction(purchase),
     )) = result.data.as_mut()
     {
+        purchase.set_editor_id(None);
         if let Some(stored) = replaced_documents
             .iter()
             .find(|document| document.id() == document_id)

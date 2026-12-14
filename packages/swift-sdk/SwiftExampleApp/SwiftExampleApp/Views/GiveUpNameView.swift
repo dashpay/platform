@@ -281,7 +281,7 @@ struct GiveUpNameView: View {
         }
         submitting = method
         submitError = nil
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
         let identityId = identity.identityId
         let label = name
 

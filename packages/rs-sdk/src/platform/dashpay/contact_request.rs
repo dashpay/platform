@@ -2,9 +2,9 @@
 //!
 //! Implements DIP-15 DashPay contact request functionality
 
-use crate::platform::transition::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use crate::platform::transition::broadcast::wait_after_broadcast;
+use crate::platform::transition::broadcast_request::TransitionSubmission;
 use crate::platform::transition::put_document::prepare_document_state_transition;
-use crate::platform::transition::waitable::Waitable;
 use crate::platform::Document;
 use crate::{Error, Sdk};
 use dash_context_provider::ContextProviderError;
@@ -819,12 +819,10 @@ impl Sdk {
 
         // Submit the document to the platform, and wait for the proof of the
         // same signed transition.
-        let broadcast = state_transition.broadcast(self, None).await;
-        let platform_document = wait_after_broadcast(
-            broadcast,
-            <Document as Waitable>::wait_for_response(self, state_transition, None),
-        )
-        .await?;
+        let (submission, broadcast) =
+            TransitionSubmission::submit(&state_transition, self, None).await?;
+        let platform_document =
+            wait_after_broadcast(broadcast, submission.wait_for_document(self, None, true)).await?;
 
         // Return the result with recipient ID and account reference we saved earlier
         Ok(SendContactRequestResult {
@@ -933,6 +931,7 @@ impl Sdk {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let state_transition = prepare_document_state_transition(

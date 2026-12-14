@@ -114,6 +114,13 @@ impl ConfigurationForSystemContract for SystemDataContract {
                 config.set_sized_integer_types_enabled(false);
                 Ok(config)
             }
+            // The stored config includes this flag even though the schema has no integer
+            // properties. Keep its value stable if the default changes.
+            SystemDataContract::KeyExchange => {
+                let mut config = DataContractConfig::default_for_version(platform_version)?;
+                config.set_sized_integer_types_enabled(true);
+                Ok(config)
+            }
         }
     }
 }
@@ -271,6 +278,7 @@ mod tests {
                         contract_versions.decision_proposals == 0
                     }
                     SystemDataContract::TokenMarket => contract_versions.token_market == 0,
+                    SystemDataContract::KeyExchange => contract_versions.key_exchange == 0,
                     SystemDataContract::Withdrawals
                     | SystemDataContract::MasternodeRewards
                     | SystemDataContract::DPNS
@@ -2378,6 +2386,133 @@ mod token_market_tests {
                 PlatformVersion::get(protocol_version).expect("expected the protocol version");
             assert!(
                 load_system_data_contract(SystemDataContract::TokenMarket, platform_version)
+                    .is_err(),
+                "protocol version {protocol_version}"
+            );
+        }
+    }
+}
+
+#[cfg(all(test, feature = "key-exchange-contract", feature = "validation"))]
+mod key_exchange_tests {
+    use super::*;
+    use crate::consensus::basic::BasicError;
+    use crate::consensus::ConsensusError;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::config::v1::DataContractConfigGettersV1;
+    use crate::data_contract::document_type::accessors::{
+        DocumentTypeV0Getters, DocumentTypeV2Getters,
+    };
+    use crate::data_contract::document_type::DocumentTypeRef;
+    use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
+    use crate::document::transfer::Transferable;
+    use crate::nft::TradeMode;
+    use crate::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
+    use crate::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
+
+    /// The key exchange contract, registered as the chain registers it, under full validation.
+    fn contract() -> DataContract {
+        load_system_data_contract(SystemDataContract::KeyExchange, PlatformVersion::latest())
+            .expect("the key exchange contract registers under full validation")
+    }
+
+    fn document_type(contract: &DataContract) -> DocumentTypeRef<'_> {
+        contract
+            .document_type_for_name(key_exchange::NAME)
+            .expect("the keyExchange type")
+    }
+
+    #[test]
+    fn should_register_only_a_private_key_exchange_type() {
+        let contract = contract();
+        assert_eq!(contract.id(), key_exchange_contract::ID);
+        assert_eq!(contract.owner_id(), key_exchange_contract::OWNER_ID);
+        assert!(contract.config().sized_integer_types());
+        assert_eq!(contract.document_types().len(), 1);
+
+        let document_type = document_type(&contract);
+        let private = document_type
+            .private_document()
+            .expect("keyExchange is private");
+        assert_eq!(private.entry_size(), key_exchange::ENTRY_SIZE);
+        assert_eq!(private.buckets(), key_exchange::BUCKETS);
+        assert!(document_type.indexes().is_empty());
+        assert!(!document_type.documents_mutable());
+        assert!(!document_type.documents_can_be_deleted());
+        assert_eq!(document_type.documents_transferable(), Transferable::Never);
+        assert_eq!(document_type.trade_mode(), TradeMode::None);
+        // Any number of decryption keys may be bound to the type, with a pointer to the
+        // newest, and no encryption key: the sender needs none.
+        assert_eq!(
+            document_type.requires_identity_decryption_bounded_key(),
+            Some(StorageKeyRequirements::MultipleReferenceToLatest)
+        );
+        assert_eq!(
+            document_type.requires_identity_encryption_bounded_key(),
+            None
+        );
+    }
+
+    #[test]
+    fn should_leave_room_for_the_envelope_after_both_hybrid_primitives() {
+        let contract = contract();
+        let entry_size = document_type(&contract)
+            .private_document()
+            .expect("private exchange")
+            .entry_size() as usize;
+        // The SDK also needs the version, identities, key ids, bucket, recovery
+        // data, authentication tags and padding inside the fixed slot.
+        let primitives =
+            ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE + ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE;
+        assert_eq!(entry_size, primitives + 578);
+    }
+
+    /// The entry holds no document property (the exchange id is derived from the secret), but
+    /// the type declares `exchangeId`: a document type with no properties does not register.
+    #[test]
+    fn should_need_a_declared_property_to_register_the_private_type() {
+        let platform_version = PlatformVersion::latest();
+        let source = SystemDataContract::KeyExchange
+            .source(platform_version)
+            .expect("the source");
+        let mut document_schemas = source.document_schemas;
+        let schema = document_schemas[key_exchange::NAME]
+            .as_object_mut()
+            .expect("the type's schema");
+        schema.insert("properties".to_string(), serde_json::json!({}));
+        schema.remove("required");
+        let result = DataContractFactory::new(platform_version.protocol_version)
+            .expect("a factory")
+            .create_own_with_id(
+                Identifier::from(source.id_bytes),
+                Identifier::from(source.owner_id_bytes),
+                0,
+                document_schemas.into(),
+                Some(
+                    SystemDataContract::KeyExchange
+                        .configuration_in_platform_version(platform_version)
+                        .expect("the configuration"),
+                ),
+                None,
+            );
+        assert!(matches!(
+            result,
+            Err(ProtocolError::ConsensusError(error))
+                if matches!(
+                    error.as_ref(),
+                    ConsensusError::BasicError(BasicError::JsonSchemaError(error))
+                        if error.keyword() == "minProperties"
+                )
+        ));
+    }
+
+    #[test]
+    fn should_not_exist_before_protocol_version_16() {
+        for protocol_version in [14, 15] {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected the protocol version");
+            assert!(
+                load_system_data_contract(SystemDataContract::KeyExchange, platform_version)
                     .is_err(),
                 "protocol version {protocol_version}"
             );

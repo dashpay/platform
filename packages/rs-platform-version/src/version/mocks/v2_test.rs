@@ -650,6 +650,8 @@ pub const TEST_PLATFORM_V2: PlatformVersion = PlatformVersion {
         max_property_constraint_nodes: 32,
         max_property_constraint_aggregates: 4,
         max_state_transition_size: 20000, // Is different in this test version, not sure if this was a mistake
+        max_witness_size: None,
+        max_contract_state_transition_size: 20_000,
         // Load-bearing for state correctness, not just for throughput — see
         // SystemLimits::max_transitions_in_documents_batch. Raising it here
         // arms the defect inside drive-abci's own protocol-upgrade suite.

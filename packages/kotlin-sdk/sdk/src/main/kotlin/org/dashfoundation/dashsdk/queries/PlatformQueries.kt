@@ -539,8 +539,10 @@ class SystemQueries internal constructor(private val sdk: Sdk) {
     }
 
     /**
-     * Epochs info as a JSON array. [startEpoch] (decimal string) may be null
-     * to start from the current epoch. Returns JSON, or null.
+     * Epochs info as a JSON array. [startEpoch] (decimal string) may be null,
+     * which starts from epoch 0 when [ascending] (not from the current epoch,
+     * which an unbounded descending proved query cannot read: use
+     * [currentEpoch]). Returns JSON, or null.
      */
     suspend fun epochsInfo(
         startEpoch: String? = null,
@@ -550,6 +552,22 @@ class SystemQueries internal constructor(private val sdk: Sdk) {
         mapNativeErrors {
             QueriesNative.systemGetEpochsInfo(sdk.handle, startEpoch, count, ascending)
         }
+    }
+
+    /**
+     * The current (newest started) epoch, read with proofs — port of Swift `SDK.getCurrentEpoch()`
+     * (`FFI/PlatformQueryExtensions.swift`), over `dash_sdk_system_get_current_epoch`. A JSON
+     * object with the keys [epochsInfo] writes per epoch: `index`, `first_block_time`,
+     * `first_block_height`, `first_core_block_height`, `fee_multiplier_permille` and
+     * `protocol_version`.
+     *
+     * Returns null when Platform has no epoch yet (Swift throws there). Throws when the read
+     * fails, so a caller can tell "the network is at this version" from "nobody answered",
+     * which [refreshProtocolVersion] cannot: it returns the version it already had when its
+     * read fails.
+     */
+    suspend fun currentEpoch(): String? = sdk.queryGate.op {
+        mapNativeErrors { QueriesNative.systemGetCurrentEpoch(sdk.handle) }
     }
 
     /**

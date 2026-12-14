@@ -233,11 +233,19 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         /// private key, which Rust checks against the requested key type and
         /// data. Completes with `SigningKeyUnavailable`.
         case breadcrumbKeyTypeDiffers(requestedKeyType: UInt8, storedKeyType: UInt8)
+        /// The key's derivation breadcrumb did not sign (`derivationFailure`:
+        /// the resolver's error, or the breadcrumb's refusal), and the
+        /// stored-key lookup found no private key for it either. Completes with
+        /// `SigningKeyUnavailable`, as the lookup's `publicKeyNotFound` does.
+        /// Its description names the failure by case only
+        /// (`diagnosticName`): the associated values can carry a wallet id or
+        /// Rust's message, which stay out of the completion message.
+        indirect case noPrivateKeyAfterDerivationFailed(derivationFailure: Error)
 
         public var errorDescription: String? {
             switch self {
             case .publicKeyNotFound:
-                return "No PersistentPublicKey row matches the supplied public-key bytes."
+                return "No private key was found for the supplied public-key bytes."
             case .privateKeyMissingFromKeychain(let account):
                 return "Keychain has no entry for account '\(account)'."
             case .ffiSignerCreationFailed(let message):
@@ -278,6 +286,9 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 let stored = KeyType(rawValue: storedKeyType)?.name ?? "type \(storedKeyType)"
                 return "The signer was asked to sign for a key of type \(requested), but the key stored "
                     + "with these bytes is of type \(stored), so the wallet does not sign for it at its stored path."
+            case .noPrivateKeyAfterDerivationFailed(let derivationFailure):
+                return "No signature for this key: its derivation breadcrumb did not sign "
+                    + "(\(derivationFailure.diagnosticName)), and no private key was found for it."
             }
         }
     }
@@ -286,10 +297,10 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
 
     private let modelContainer: ModelContainer
     private let keychain: KeychainManager
-    /// Network passed to the Rust sign calls (the stored-key check and the
-    /// mnemonic resolver's derivation); it does not change a signature.
-    /// Stored here so the trampoline doesn't have to plumb it.
-    private let network: Network
+    /// The network this signer signs identity-key breadcrumbs for, passed to
+    /// the Rust sign calls (the stored-key check and the mnemonic resolver's
+    /// derivation).
+    let network: Network
     /// Background `ModelContext` pinned to this signer. Created lazily
     /// per-trampoline-call (see `lookupPrivateKey`) — SwiftData
     /// `ModelContext` instances are cheap and let us stay off the
@@ -310,7 +321,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// and sign always answer from the same store — constructing a
     /// fresh `WalletStorage()` there would desync the two when an
     /// alternative storage is injected.
-    private let mnemonicStorage: WalletStorage
+    let mnemonicStorage: WalletStorage
 
     /// Raw pointer to the FFI signer handle. Boxed by Rust and freed
     /// in `deinit`.
@@ -324,15 +335,19 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     ///     `PersistentPublicKey` rows. We store a strong reference and
     ///     spawn ad-hoc background `ModelContext`s against it from
     ///     trampoline callbacks.
-    ///   - network: forwarded to the Rust sign calls; does not affect
-    ///     signature output.
+    ///   - network: the network of the wallets whose keys this signer
+    ///     signs with. An identity key's derivation breadcrumb signs only
+    ///     when its path is that network's identity path. Mainnet has its
+    ///     own identity path and testnet, devnet and regtest share one, so a
+    ///     mainnet signer cannot sign a key of the others (or the reverse)
+    ///     when it has no stored private key for it.
     ///   - keychain: defaults to `KeychainManager.shared`.
     ///   - storage: mnemonic source for the resolver-based signing
     ///     paths. Defaults to a fresh `WalletStorage()` — overridable
     ///     for tests.
     public init(
         modelContainer: ModelContainer,
-        network: Network = .testnet,
+        network: Network,
         keychain: KeychainManager = .shared,
         storage: WalletStorage = WalletStorage()
     ) {
@@ -690,8 +705,14 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 return
             }
 
-            print(
-                "⚠️ KEYCHAIN_SIGNER_PUBLIC_KEY_MISS keyType=\(keyType) requestedBytes=\(pubkeyHex)"
+            Self.logIdentitySignFailure(
+                "identity_sign_stored_key_not_found",
+                publicKey: publicKey,
+                keyType: keyType,
+                fields: [
+                    "key_id": row.map { .integer(Int64($0.keyId)) } ?? .publicText("none"),
+                    "row_has_keychain_identifier": .boolean(row?.privateKeyKeychainIdentifier != nil),
+                ]
             )
             captured = .failure(.publicKeyNotFound)
         }
@@ -887,29 +908,44 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             )
         }
 
-        switch signIdentityKeyOnDemand(
+        let derivedResult = signIdentityKeyOnDemand(
             publicKey: publicKey,
             keyType: keyType,
             data: data
-        ) {
+        )
+        var breadcrumbFailure: Error?
+        switch derivedResult {
         case .success(let sig)?:
             return .success(sig)
         case .failure(let err)?:
-            print("⚠️ IDENTITY_SIGN_FALLBACK resolver-failed: \(err.localizedDescription)")
+            breadcrumbFailure = err
         case nil:
-            print("⚠️ IDENTITY_SIGN_FALLBACK no-breadcrumb")
+            breadcrumbFailure = nil
         }
 
         var privateKey: Data
         switch lookupIdentityPrivateKey(publicKey: publicKey, keyType: keyType) {
         case .failure(let err):
-            return .failure(err)
+            return .failure(Self.reportedLookupFailure(err, breadcrumbFailure: breadcrumbFailure))
         case .success(let priv):
             privateKey = priv
         }
         defer { privateKey.resetBytes(in: 0..<privateKey.count) }
 
         return ffiSign(keyType: keyType, publicKey: publicKey, privateKey: privateKey, data: data)
+    }
+
+    /// The error `signOnDemand` returns when the stored-key lookup fails.
+    /// A lookup that found nothing (`publicKeyNotFound`) after the key's
+    /// breadcrumb did not sign reports the breadcrumb's failure
+    /// (`noPrivateKeyAfterDerivationFailed`), with the same completion code.
+    /// Any other lookup failure, a refusal of the key's type among them, is
+    /// returned as itself.
+    static func reportedLookupFailure(_ lookupFailure: Error, breadcrumbFailure: Error?) -> Error {
+        if case .publicKeyNotFound = lookupFailure, let breadcrumbFailure {
+            return .noPrivateKeyAfterDerivationFailed(derivationFailure: breadcrumbFailure)
+        }
+        return lookupFailure
     }
 
     /// Resolved context for a platform-address signing request:
@@ -1145,8 +1181,9 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// `NotFound` (the path is not the key type's identity path, or the key
     /// derived there is another key), `mnemonicMissing` when the resolver
     /// holds no mnemonic for the wallet (`signingKeyUnavailable`),
-    /// `ffiSignFailed` for anything else. The trampoline logs it and still
-    /// falls back to the stored private key, which Rust checks against the
+    /// `ffiSignFailed` for anything else. Each failure is logged here as
+    /// `identity_sign_breadcrumb_failed`; the trampoline still falls back to
+    /// the stored private key, which Rust checks against the
     /// requested key type and data before signing.
     func signIdentityKeyOnDemand(
         publicKey: Data,
@@ -1159,10 +1196,12 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         case nil:
             return nil
         case .keyTypeDiffers(let storedKeyType)?:
-            return .failure(.breadcrumbKeyTypeDiffers(
+            let refusal = Error.breadcrumbKeyTypeDiffers(
                 requestedKeyType: keyType,
                 storedKeyType: storedKeyType
-            ))
+            )
+            Self.logBreadcrumbFailure(refusal, publicKey: publicKey, keyType: keyType)
+            return .failure(refusal)
         case .breadcrumb(let breadcrumbWalletId, let breadcrumbPath)?:
             walletId = breadcrumbWalletId
             derivationPath = breadcrumbPath
@@ -1204,21 +1243,85 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             }
         }
 
+        let failure: Error
         do {
             try result.check()
+            if let signaturePtr, signatureLen > 0 {
+                return .success(Data(bytes: signaturePtr, count: Int(signatureLen)))
+            }
+            failure = .ffiSignFailed(message: "the resolver returned no signature")
         } catch PlatformWalletError.notFound(let message, _) {
-            return .failure(.derivedKeyNotTheKey(keyType: keyType, message: message))
+            failure = .derivedKeyNotTheKey(keyType: keyType, message: message)
         } catch PlatformWalletError.signingKeyUnavailable {
             let walletHex = walletId.map { String(format: "%02x", $0) }.joined()
-            return .failure(.mnemonicMissing(walletIdHex: walletHex))
+            failure = .mnemonicMissing(walletIdHex: walletHex)
         } catch {
-            return .failure(.ffiSignFailed(message: error.localizedDescription))
+            failure = .ffiSignFailed(message: error.localizedDescription)
         }
+        Self.logBreadcrumbFailure(
+            failure,
+            publicKey: publicKey,
+            keyType: keyType,
+            fields: [
+                "wallet_reference": .reference(walletId),
+                "derivation_path": .publicText(derivationPath),
+            ]
+        )
+        return .failure(failure)
+    }
 
-        guard let signaturePtr, signatureLen > 0 else {
-            return .failure(.ffiSignFailed(message: "the resolver returned no signature"))
-        }
-        return .success(Data(bytes: signaturePtr, count: Int(signatureLen)))
+    /// Writes the breadcrumb stage's failure: `identity_sign_breadcrumb_failed`,
+    /// with the failure's case name as `reason`. The stored private key can
+    /// still sign afterwards.
+    static func logBreadcrumbFailure(
+        _ failure: Error,
+        publicKey: Data,
+        keyType: UInt8,
+        fields extra: [String: SDKLogValue] = [:]
+    ) {
+        var fields = extra
+        fields["reason"] = .publicText(failure.diagnosticName)
+        logIdentitySignFailure(
+            "identity_sign_breadcrumb_failed",
+            publicKey: publicKey,
+            keyType: keyType,
+            fields: fields
+        )
+    }
+
+    /// Writes why a stage of signing with an identity key failed to
+    /// `swift/run.log`: the derivation breadcrumb, or the stored-key lookup.
+    /// A later stage can still sign, so a breadcrumb line does not mean the
+    /// signature failed. The key is written as a per-process keyed reference,
+    /// never as its bytes: identity public keys are public Platform data, so
+    /// a plain digest could be matched to an identity by hashing candidates.
+    static func logIdentitySignFailure(
+        _ event: String,
+        publicKey: Data,
+        keyType: UInt8,
+        fields extra: [String: SDKLogValue] = [:]
+    ) {
+        SDKLogger.event(
+            event,
+            category: .lifecycle,
+            severity: .warning,
+            fields: identitySignFailureFields(publicKey: publicKey, keyType: keyType, extra: extra)
+        )
+    }
+
+    /// The fields of a `logIdentitySignFailure` line: the key's keyed
+    /// reference and type, then `extra`, which cannot replace either.
+    static func identitySignFailureFields(
+        publicKey: Data,
+        keyType: UInt8,
+        extra: [String: SDKLogValue]
+    ) -> [String: SDKLogValue] {
+        var fields: [String: SDKLogValue] = [
+            "key_reference": .keyedReference(publicKey),
+            "key_type": .unsignedInteger(UInt64(keyType)),
+        ]
+        fields.merge(extra) { own, _ in own }
+        return fields
     }
 
     /// Signs with an identity key's stored private key through
@@ -1854,8 +1957,9 @@ enum KeychainSignerCompletionErrorCode {
 }
 
 /// Classify a `KeychainSigner.Error` for the completion's structured
-/// `error_code`: the "no usable key" outcomes (missing row/scalar, a keychain
-/// entry the identifier no longer resolves, a stored private key Rust found
+/// `error_code`: the "no usable key" outcomes (missing row/scalar, a key whose
+/// breadcrumb did not sign and that has nothing stored, a keychain entry the
+/// identifier no longer resolves, a stored private key Rust found
 /// is not the key's or not of its type's size, or a breadcrumb stored for
 /// another key type than the one requested) are `signingKeyUnavailable`;
 /// everything else, a failed signature (`ffiSignFailed`) included, stays
@@ -1863,9 +1967,38 @@ enum KeychainSignerCompletionErrorCode {
 func keychainSignerCompletionErrorCode(for error: KeychainSigner.Error) -> Int32 {
     switch error {
     case .publicKeyNotFound, .privateKeyMissingFromKeychain, .storedPrivateKeyUnusable,
-        .breadcrumbKeyTypeDiffers:
+        .breadcrumbKeyTypeDiffers, .noPrivateKeyAfterDerivationFailed:
         return KeychainSignerCompletionErrorCode.signingKeyUnavailable
     default:
         return KeychainSignerCompletionErrorCode.generic
+    }
+}
+
+extension KeychainSigner.Error {
+    /// The case name, for a log line: the associated values can carry a
+    /// wallet id, an account or Rust's message, which stay out of the log.
+    var diagnosticName: String {
+        switch self {
+        case .publicKeyNotFound: return "publicKeyNotFound"
+        case .privateKeyMissingFromKeychain: return "privateKeyMissingFromKeychain"
+        case .ffiSignerCreationFailed: return "ffiSignerCreationFailed"
+        case .ffiSignFailed: return "ffiSignFailed"
+        case .modelContainerUnavailable: return "modelContainerUnavailable"
+        case .platformAddressNotFound: return "platformAddressNotFound"
+        case .derivationPathMissing: return "derivationPathMissing"
+        case .mnemonicMissing: return "mnemonicMissing"
+        case .walletIdInvalidLength: return "walletIdInvalidLength"
+        case .signWithMnemonicFailed(let tag): return "signWithMnemonicFailed(tag: \(tag))"
+        case .votingKeyNotStored: return "votingKeyNotStored"
+        case .votingKeyUnreadable(let status): return "votingKeyUnreadable(status: \(status))"
+        case .invalidVotingKey: return "invalidVotingKey"
+        case .unsupportedKeyType(let keyType): return "unsupportedKeyType(keyType: \(keyType))"
+        case .storedPrivateKeyUnusable: return "storedPrivateKeyUnusable"
+        case .derivedKeyNotTheKey: return "derivedKeyNotTheKey"
+        case .breadcrumbKeyTypeDiffers(let requested, let stored):
+            return "breadcrumbKeyTypeDiffers(requested: \(requested), stored: \(stored))"
+        case .noPrivateKeyAfterDerivationFailed(let derivationFailure):
+            return "noPrivateKeyAfterDerivationFailed(\(derivationFailure.diagnosticName))"
+        }
     }
 }
