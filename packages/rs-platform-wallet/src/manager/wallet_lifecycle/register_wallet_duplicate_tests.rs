@@ -2,6 +2,7 @@ use crate::test_support::{
     empty_manager as make_manager, prelude::*, NoopTestEventHandler as NoopEventHandler,
     NoopTestPersister as NoopPersister,
 };
+use key_wallet::wallet::Wallet;
 use std::sync::Mutex;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
@@ -76,6 +77,64 @@ async fn duplicate_register_wallet_returns_wallet_already_exists() {
         .await
         .unwrap_err();
 
+    assert_matches!(err, PlatformWalletError::WalletAlreadyExists(_));
+}
+
+/// A mnemonic created with a passphrase is the wallet of that seed, a different wallet from the
+/// same mnemonic without one, and `""` keeps the id the mnemonic had before creation took a
+/// passphrase (the id of key-wallet's passphrase-less mnemonic wallet).
+#[tokio::test]
+async fn should_create_the_wallet_of_the_passphrase_seed_and_keep_the_id_without_one() {
+    let manager = make_manager();
+    let network = Network::Testnet;
+    let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
+
+    let with_passphrase = manager
+        .create_wallet_from_mnemonic(
+            TEST_MNEMONIC,
+            "TREZOR",
+            network,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    let seed_wallet = Wallet::from_seed_bytes(
+        *mnemonic.to_seed("TREZOR"),
+        network,
+        WalletAccountCreationOptions::Default,
+    )
+    .unwrap();
+    assert_eq!(with_passphrase.wallet_id(), seed_wallet.wallet_id);
+
+    let without_passphrase = manager
+        .create_wallet_from_mnemonic(
+            TEST_MNEMONIC,
+            "",
+            network,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    assert_ne!(without_passphrase.wallet_id(), with_passphrase.wallet_id());
+    assert_eq!(
+        without_passphrase.wallet_id(),
+        Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::Default)
+            .unwrap()
+            .wallet_id,
+    );
+
+    let err = manager
+        .create_wallet_from_mnemonic(
+            TEST_MNEMONIC,
+            "TREZOR",
+            network,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::WalletAlreadyExists(_));
 }
 

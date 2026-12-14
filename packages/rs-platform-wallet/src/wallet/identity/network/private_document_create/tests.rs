@@ -11,6 +11,8 @@ use crate::{
         ContactInfoOpened, ContactInfoSealed, PrivateDocumentDirection, SeedCryptoProvider,
     },
 };
+use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
+use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use platform_encryption::{
     PrivateDocumentAuthMode, PrivateDocumentRecipientKeys, PrivateDocumentTarget,
 };
@@ -176,6 +178,36 @@ async fn should_refuse_what_cannot_be_sealed_before_the_signer() {
         assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
                 if message.contains(expected));
     }
+}
+
+/// The generic create path seals before reserving shielded notes. A routed exchange must fail
+/// even earlier, before fetching Bob or asking the signer.
+#[tokio::test]
+async fn should_refuse_to_seal_a_key_exchange_with_the_generic_writer() {
+    let alice = identity(ALICE_PHRASE, ALICE, true);
+    let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
+    let contract =
+        load_system_data_contract(SystemDataContract::KeyExchange, PlatformVersion::latest())
+            .unwrap();
+    let new = NewPrivateDocumentEntry {
+        data_contract_id: contract.id(),
+        document_type_name: key_exchange::NAME.to_owned(),
+        properties_json: serde_json::json!({ "exchangeId": vec![7u8; 32] }).to_string(),
+        ..new_entry(PrivateDocumentSenderAuth::Anonymous, "hello")
+    };
+    let mut sdk = (*wallet.identity().core.sdk).clone();
+    sdk.mock()
+        .expect_fetch(new.data_contract_id, Some(contract))
+        .await
+        .unwrap();
+
+    let refused = wallet
+        .identity()
+        .seal_private_document_entry(&NoKeys, &new)
+        .await
+        .unwrap_err();
+    assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
+            if message.contains(key_exchange::NAME) && message.contains("256 buckets"));
 }
 
 #[tokio::test]

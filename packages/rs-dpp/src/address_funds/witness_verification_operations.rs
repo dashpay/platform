@@ -1,4 +1,5 @@
-use crate::address_funds::AddressPublicKey;
+use crate::address_funds::address_public_key::scheme_sizes;
+use crate::address_funds::{AddressKeySet, AddressPublicKey, P2PQSH_HASH_SIZE};
 use crate::identity::KeyType;
 use std::collections::BTreeMap;
 
@@ -122,6 +123,56 @@ impl AddressWitnessVerificationOperations {
         }
     }
 
+    /// Operations for a P2PQKH witness of `key_type` that carries its public key, counted from
+    /// the key type alone: what [`Self::for_p2pqkh`] counts for a key of that type, whose size
+    /// the type fixes. For a caller that charges a witness it does not read. `None` for a key
+    /// type an address may not use, for which no witness verifies.
+    pub fn for_p2pqkh_of_key_type(key_type: KeyType) -> Option<Self> {
+        let (public_key_size, _) = scheme_sizes(key_type)?;
+        Some(Self {
+            keyed_signature_verifications: [(key_type, 1)].into(),
+            // The key type and the key, as `AddressPublicKey::hash_blocks` hashes them
+            public_key_hash_blocks: sha256_blocks(1 + public_key_size),
+            ..Default::default()
+        })
+    }
+
+    /// Operations for a P2PQKH witness verified with the stored public key of `key_type`,
+    /// counted from the key type alone: what [`Self::for_p2pqkh_stored_key`] counts for a
+    /// stored key of that type.
+    pub fn for_p2pqkh_stored_key_of_key_type(key_type: KeyType) -> Self {
+        Self {
+            keyed_signature_verifications: [(key_type, 1)].into(),
+            ..Default::default()
+        }
+    }
+
+    /// Operations for a P2PQSH witness whose set holds `keys`, each by its key type and
+    /// whether it signs, in the order of the set: the public key hash of each key that signs,
+    /// the hash of the set, and one signature verification for each key that signs. What the
+    /// verification of a witness of such a set counts, from the key types alone. `None` when a
+    /// key that signs is of a type a set may not hold, for which no witness verifies.
+    pub fn for_p2pqsh_of_keys(keys: &[(KeyType, bool)]) -> Option<Self> {
+        let mut operations = Self::default();
+        let mut public_key_hash_blocks = 0u16;
+        for (key_type, signs) in keys {
+            if !signs {
+                continue;
+            }
+            let (public_key_size, _) = scheme_sizes(*key_type)?;
+            public_key_hash_blocks = public_key_hash_blocks.saturating_add(sha256_blocks(
+                AddressKeySet::key_hashed_size(public_key_size),
+            ));
+            operations.count_key_set_signature(*key_type);
+        }
+        // The threshold and the number of keys, then the key type and the key hash of each
+        // key, as `AddressKeySet::hashed_size` hashes them
+        let set_hashed_size = 2 + keys.len().saturating_mul(1 + P2PQSH_HASH_SIZE);
+        operations.public_key_hash_blocks =
+            public_key_hash_blocks.saturating_add(sha256_blocks(set_hashed_size));
+        Some(operations)
+    }
+
     /// Combine operations from multiple witness verifications
     pub fn combine(&mut self, other: &Self) {
         self.ecdsa_signature_verifications = self
@@ -169,6 +220,8 @@ impl AddressWitnessVerificationOperations {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::address_funds::{AddressKeySetKey, AddressWitness, P2pqshSigningKey};
+    use platform_version::version::PlatformVersion;
 
     #[test]
     fn test_p2pkh_operations() {
@@ -258,5 +311,111 @@ mod tests {
         );
         assert_eq!(total.public_key_hash_blocks, 32);
         assert_eq!(total.total_signature_verifications(), 4);
+    }
+
+    /// The counts from a key type alone are the counts of verifying a witness of that key
+    /// type, for every key type an address may use and, for a key set, whichever of its keys
+    /// sign: a caller that charges a witness it does not read charges what verifying it costs.
+    #[test]
+    fn should_count_from_the_key_types_what_the_verification_of_the_witness_counts() {
+        let platform_version = PlatformVersion::latest();
+        let private_key = |key_type: KeyType, seed: u8| {
+            let size = if key_type == KeyType::ML_DSA_65_ECDSA_P384 {
+                80
+            } else {
+                32
+            };
+            vec![seed; size]
+        };
+        let key_types = [
+            KeyType::ML_DSA_65,
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ];
+        for key_type in key_types {
+            let public_key =
+                AddressPublicKey::from_private_key(key_type, &private_key(key_type, 3))
+                    .expect("expected a key");
+            assert_eq!(
+                AddressWitnessVerificationOperations::for_p2pqkh_of_key_type(key_type),
+                Some(AddressWitnessVerificationOperations::for_p2pqkh(
+                    &public_key
+                ))
+            );
+            assert_eq!(
+                AddressWitnessVerificationOperations::for_p2pqkh_stored_key_of_key_type(key_type),
+                AddressWitnessVerificationOperations::for_p2pqkh_stored_key(&public_key)
+            );
+        }
+        for key_type in [KeyType::ECDSA_SECP256K1, KeyType::ML_DSA_65_HASH256] {
+            assert_eq!(
+                AddressWitnessVerificationOperations::for_p2pqkh_of_key_type(key_type),
+                None
+            );
+            assert_eq!(
+                AddressWitnessVerificationOperations::for_p2pqsh_of_keys(&[(key_type, true)]),
+                None
+            );
+        }
+
+        // Two of a set of one key of each type, signed by each pair in turn
+        let signable_bytes = b"signable";
+        let private_keys: Vec<Vec<u8>> = key_types
+            .iter()
+            .enumerate()
+            .map(|(seed, key_type)| private_key(*key_type, seed as u8 + 10))
+            .collect();
+        let public_keys: Vec<Vec<u8>> = key_types
+            .iter()
+            .zip(&private_keys)
+            .map(|(key_type, private_key)| {
+                AddressKeySet::public_key_from_private_key(*key_type, private_key)
+                    .expect("expected a key")
+            })
+            .collect();
+        let set_keys: Vec<AddressKeySetKey> = key_types
+            .iter()
+            .zip(&public_keys)
+            .map(|(key_type, public_key)| AddressKeySetKey {
+                key_type: *key_type,
+                key_hash: AddressKeySet::key_hash(*key_type, public_key).expect("expected a hash"),
+            })
+            .collect();
+        let address = AddressKeySet::new(2, set_keys, platform_version)
+            .expect("expected a set")
+            .address();
+        for signers in [
+            [true, true, false],
+            [true, false, true],
+            [false, true, true],
+        ] {
+            let keys: Vec<(KeyType, P2pqshSigningKey)> = key_types
+                .iter()
+                .enumerate()
+                .map(|(index, key_type)| {
+                    let key = if signers[index] {
+                        P2pqshSigningKey::PrivateKey(&private_keys[index])
+                    } else {
+                        P2pqshSigningKey::PublicKey(&public_keys[index])
+                    };
+                    (*key_type, key)
+                })
+                .collect();
+            let witness = AddressWitness::p2pqsh_from_keys(2, &keys, signable_bytes)
+                .expect("expected a witness");
+            let verified = address
+                .verify_bytes_against_witness(&witness, None, signable_bytes, platform_version)
+                .expect("expected the witness to verify");
+            let declared: Vec<(KeyType, bool)> = key_types
+                .iter()
+                .zip(signers)
+                .map(|(key_type, signs)| (*key_type, signs))
+                .collect();
+            assert_eq!(
+                AddressWitnessVerificationOperations::for_p2pqsh_of_keys(&declared),
+                Some(verified),
+                "{signers:?}"
+            );
+        }
     }
 }

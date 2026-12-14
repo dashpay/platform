@@ -26,6 +26,7 @@ pub mod tracked;
 pub use build::AssetLockBuiltObserver;
 pub use lock_notify_handler::LockNotifyHandler;
 pub use orchestration::AssetLockFunding;
+pub use sync::recovery::AssetLockCatchUpReport;
 
 #[cfg(feature = "shielded")]
 pub(crate) fn max_asset_lock_inputs(version: &dpp::version::PlatformVersion) -> usize {

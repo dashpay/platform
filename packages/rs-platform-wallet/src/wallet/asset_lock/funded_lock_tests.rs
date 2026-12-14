@@ -402,7 +402,7 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
         0,
     )
     .await;
-    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).unwrap();
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
     let network = wallet.network();
 
     let keys = new_identity_keys(&seed, network, 0, LATEST_VERSION)
@@ -460,7 +460,7 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
 async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
     let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
     network_at_the_latest_protocol_version(&wallet).await;
-    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).unwrap();
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
     let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION).unwrap();
     let minimum_duffs = keys.funding_minimum_credits.div_ceil(1_000);
     assert!(minimum_duffs > 250_000, "{minimum_duffs}");
@@ -535,7 +535,7 @@ async fn should_refuse_a_new_lock_below_what_the_keys_need_at_the_settings_fee_i
 
     let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
     network_at_the_latest_protocol_version(&wallet).await;
-    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).unwrap();
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
     let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION).unwrap();
     let default_minimum = keys.funding_minimum_credits.div_ceil(1_000);
     let public_keys: Vec<IdentityPublicKey> = keys.keys.iter().map(|key| key.key.clone()).collect();
@@ -586,7 +586,7 @@ async fn should_refuse_a_new_lock_below_what_the_keys_need_at_the_settings_fee_i
 async fn should_refuse_a_resumed_built_lock_below_what_the_keys_need_before_sending_it() {
     let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
     network_at_the_latest_protocol_version(&wallet).await;
-    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).unwrap();
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
     let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION).unwrap();
     let minimum_duffs = keys.funding_minimum_credits.div_ceil(1_000);
     let (out_point, _) = track_lock_of(
@@ -659,7 +659,7 @@ impl SpvChannel for CountingSpvChannel {
 async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_relaying_it() {
     let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
     network_at_the_latest_protocol_version(&wallet).await;
-    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).unwrap();
+    let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
     let keys = new_identity_keys(&seed, wallet.network(), 0, LATEST_VERSION).unwrap();
     let minimum_duffs = keys.funding_minimum_credits.div_ceil(1_000);
     let (out_point, _) = track_lock_of(

@@ -561,6 +561,91 @@ impl PlatformWallet {
         .await
     }
 
+    /// Destroy `amount` of the token at `token_contract_position` of `data_contract_id` from
+    /// `account`'s notes in the token's shielded pool, with a batch `identity_id` signs and pays
+    /// for in credits (`TokenTransition::BurnFromPool`). The pool and the token's total supply
+    /// both fall by `amount`; no balance of any identity changes, and a burn cannot be undone.
+    /// `seed` supplies the transient spend authority over the notes; `identity_id` must be an
+    /// identity this wallet manages, and `signer` signs with its AUTHENTICATION key at CRITICAL
+    /// level, as its other token transitions do. No note of the credit pool is spent, and no
+    /// group takes part: a burn the token's rule gives to a group is refused.
+    ///
+    /// The refusals before anything is reserved or proved are those of
+    /// [`Self::shielded_token_transfer_from_identity`], an amount above the most one transition
+    /// takes out of a token pool, and an identity the token's manual burning rule does not let
+    /// burn by itself ([`PlatformWalletError::TokenBurnFromPoolNotPermitted`]). Every such
+    /// refusal is reported as not sent and holds no note. Platform decides what the token's
+    /// configuration does not hold (a paused token, the fewest notes its pool must keep): a burn
+    /// it refuses there, after the identity was charged, reads as
+    /// [`PlatformWalletError::ShieldedSpendUnconfirmed`].
+    ///
+    /// An accepted burn stays pending ([`ShieldedTokenSpendOutcome::Submitted`]): the proof it
+    /// comes back with shows the notes' nullifiers spent, which does not bind this burn. Its
+    /// notes stay reserved until a shielded sync has seen them spent or has shown that the burn
+    /// can no longer execute. No shielded activity entry is written.
+    ///
+    /// The lifecycle gate, the coordinator's operation guard and the configuration lock are held
+    /// as [`Self::shielded_token_transfer_from_identity`] holds them.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_burn_from_pool_from_identity<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        amount: TokenAmount,
+        signer: &S,
+        prover: P,
+    ) -> WalletResult<ShieldedTokenSpendOutcome>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let _lifecycle = self.core().generation_payment_guard().await;
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id(),
+            )));
+        }
+        let _operation = coordinator.operation_guard().await;
+        let _config = self.shielded().config.lock().await;
+        self.ensure_shielded_bound_on(coordinator)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let keyset = self
+            .derive_spend_keyset(seed, account)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let (_views, signing_key) = self
+            .token_pool_deposit_keys(
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                TokenTransitionActionType::BurnFromPool,
+                signer,
+            )
+            .await?;
+        token_burn_from_pool_from_identity(
+            &self.core().sdk,
+            coordinator.store(),
+            &TokenPoolIdentitySpender {
+                wallet_id: self.wallet_id(),
+                account,
+                identity_id: *identity_id,
+                data_contract_id: *data_contract_id,
+                token_contract_position,
+            },
+            &keyset,
+            &signing_key,
+            amount,
+            signer,
+            &prover,
+        )
+        .await
+    }
+
     /// Move `amount` of the token at `token_contract_position` of
     /// `data_contract_id` from `account`'s notes in the token's shielded pool
     /// into `recipient_id`'s token balance (`TokenUnshieldWithShieldedFee`,

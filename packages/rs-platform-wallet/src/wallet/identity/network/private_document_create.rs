@@ -1,4 +1,4 @@
-//! Creating an entry of any private document type (protocol version 15).
+//! Creating an entry of a single-bucket private document type (protocol version 15).
 
 use crate::WalletResult;
 use std::collections::BTreeMap;
@@ -27,6 +27,7 @@ use secp256k1::PublicKey;
 use zeroize::Zeroizing;
 
 use super::document::document_properties_from_json;
+use super::private_documents::ensure_one_private_document_bucket;
 use super::{identity_auth_derivation_path_for_type, ContactCryptoProvider, IdentityWallet};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
@@ -237,7 +238,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(SenderCandidates { identity, keys })
     }
 
-    /// Seal `new`, an entry of any private document type, from the wallet's identity
+    /// Seal `new`, an entry of a single-bucket private document type, from the wallet's identity
     /// `new.sender_identity_id` to the key `new.recipient_key_id` of the identity
     /// `new.recipient_identity_id`, for the wallet to append to the type's store.
     pub async fn seal_private_document_entry<C>(
@@ -259,6 +260,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .sdk
             .fetch_private_document_contract(new.data_contract_id, &new.document_type_name)
             .await?;
+        ensure_one_private_document_bucket(
+            &contract,
+            new.data_contract_id,
+            &new.document_type_name,
+        )?;
         let document_type = contract
             .document_type_for_name(&new.document_type_name)
             .map_err(|error| PlatformWalletError::InvalidParameter(error.to_string()))?;

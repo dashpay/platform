@@ -106,7 +106,7 @@ fn should_refuse_before_signing_when_no_selection_fits() {
     )
     .unwrap_err();
     assert_matches!(&error, PlatformWalletError::AddressOperation(message)
-            if message.contains("registration of") && message.contains("65535"));
+            if message.contains("state transition of") && message.contains("65535"));
 }
 
 #[test]

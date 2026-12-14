@@ -46,22 +46,64 @@ pub(crate) static REMOVE_WALLET_MIDPOINT_HOOK: std::sync::Mutex<Option<RemoveWal
     std::sync::Mutex::new(None);
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
-    /// Create a PlatformWallet from a BIP39 mnemonic phrase.
+    /// Create a PlatformWallet from a BIP39 mnemonic phrase and the wallet's
+    /// optional BIP-39 passphrase (the "25th word"; `""` for none).
+    ///
+    /// The mnemonic's language is auto-detected by trying each
+    /// supported BIP-39 wordlist in turn (see
+    /// [`parse_mnemonic_any_language`]). The passphrase is part of the seed,
+    /// so the same phrase with another passphrase is another wallet with
+    /// another id, and `""` is the wallet, and the id, this method created
+    /// before it took a passphrase. For out-of-band seed material use
+    /// [`Self::create_wallet_from_seed_bytes`].
+    ///
+    /// The passphrase is not kept: the wallet holds no key material once it is
+    /// registered, and everything derived later comes from what the host's
+    /// mnemonic resolver returns. A host that creates a wallet with a
+    /// passphrase must return the same passphrase from its resolver, or the
+    /// wallet derives the keys of another wallet.
+    ///
+    /// `birth_height_override` controls SPV's compact-filter scan
+    /// window for the new wallet. `None` (the default for fresh
+    /// wallets) resolves the birth height from SPV's current
+    /// confirmed header tip, so the scan window is `[H_now, ∞)` and
+    /// anything funded before init is invisible — **but** when SPV is
+    /// not running yet or header state is unavailable (e.g. wallet
+    /// created before the SPV client is started), it falls back to
+    /// the latest network checkpoint height, keeping the scan near
+    /// the chain head instead of rescanning from genesis. `Some(0)`
+    /// always requests a full historical scan from genesis (use
+    /// sparingly — expensive on long-lived chains, but required when
+    /// an address may have received funds before the wallet was first
+    /// registered). `Some(h)` pins the scan start to a specific block
+    /// height, useful when a known funding block is on record.
     pub async fn create_wallet_from_mnemonic(
         &self,
         mnemonic_phrase: &str,
+        passphrase: &str,
         network: Network,
         accounts: WalletAccountCreationOptions,
         birth_height_override: Option<u32>,
     ) -> WalletResult<Arc<PlatformWallet>> {
-        let mnemonic = parse_mnemonic_any_language(mnemonic_phrase)
-            .map_err(|e| PlatformWalletError::WalletCreation(format!("Invalid mnemonic: {}", e)))?;
-        let wallet = Wallet::from_mnemonic(mnemonic, network, accounts).map_err(|e| {
-            PlatformWalletError::WalletCreation(format!(
-                "Failed to create wallet from mnemonic: {}",
-                e
-            ))
-        })?;
+        // Built from the seed, not with `Wallet::from_mnemonic`: key-wallet's
+        // mnemonic wallet always derives without a passphrase. Both read the
+        // same root key off the same seed, so `""` keeps its id and accounts.
+        //
+        // The seed is wiped here, before registration: nothing after this
+        // block needs it, and registration awaits.
+        let wallet = {
+            let seed = parse_mnemonic_any_language(mnemonic_phrase)
+                .map_err(|e| {
+                    PlatformWalletError::WalletCreation(format!("Invalid mnemonic: {}", e))
+                })?
+                .to_seed(passphrase);
+            Wallet::from_seed_bytes(*seed, network, accounts).map_err(|e| {
+                PlatformWalletError::WalletCreation(format!(
+                    "Failed to create wallet from mnemonic: {}",
+                    e
+                ))
+            })?
+        };
         self.register_wallet(wallet, birth_height_override).await
     }
 

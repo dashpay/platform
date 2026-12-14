@@ -171,6 +171,48 @@ fn insert_record(info: &mut PlatformWalletInfo, record: TransactionRecord) {
         .insert(record.txid, record);
 }
 
+/// One pass, one error slot: a verdict is shown on arrival, the input-cap refusal is held back
+/// behind it, a lock that could not be sent again behind both, and the ordinary proof wait is not
+/// shown at all. The class is read through the payment-class wrapper a resume adds.
+#[test]
+fn should_rank_catch_up_failures_for_a_host_with_one_error_slot() {
+    use super::AssetLockCatchUpReport as Report;
+    let out_point = OutPoint::new(Txid::from_byte_array([1u8; 32]), 0);
+    let contested = || PlatformWalletError::AssetLockInputContested {
+        out_point,
+        input: OutPoint::new(Txid::from_byte_array([2u8; 32]), 1),
+        spent_by: Txid::from_byte_array([3u8; 32]),
+        height: None,
+    };
+    assert_eq!(Report::of_failure(&contested()), Report::AtOnce);
+    assert_eq!(
+        Report::of_failure(&PlatformWalletError::PaymentAlreadyDispatched {
+            held_lock: None,
+            source: Box::new(contested()),
+        }),
+        Report::AtOnce
+    );
+    assert_eq!(
+        Report::of_failure(&PlatformWalletError::AssetLockTooManyInputs {
+            count: 101,
+            max: 100,
+            resumed: true,
+        }),
+        Report::AfterPass
+    );
+    assert_eq!(
+        Report::of_failure(&PlatformWalletError::TransactionBroadcastUnconfirmed(
+            "no peers".to_string()
+        )),
+        Report::AfterPassLast
+    );
+    assert_eq!(
+        Report::of_failure(&PlatformWalletError::FinalityTimeout(out_point)),
+        Report::NotReported
+    );
+    assert!(Report::AtOnce < Report::AfterPass && Report::AfterPass < Report::AfterPassLast);
+}
+
 #[tokio::test]
 async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast() {
     let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;

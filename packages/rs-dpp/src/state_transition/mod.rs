@@ -67,12 +67,19 @@ mod emergency_switches;
 mod platform_addresses;
 pub mod proof_result;
 mod serialization;
+mod signable_content;
+pub mod split_form;
 pub mod state_transitions;
 mod traits;
 #[cfg(feature = "state-transition-validation")]
 mod verify_identity_signed_signature;
 
 // pub mod state_transition_fee;
+
+pub use signable_content::{
+    decode_state_transition_content_prefix_untrusted_in_version,
+    decode_state_transition_content_untrusted_in_version,
+};
 
 use crate::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
 #[cfg(feature = "state-transition-validation")]
@@ -1368,23 +1375,8 @@ impl StateTransition {
             platform_value::with_value_decode_depth_limit(max_value_depth, || decode(bytes))?;
         #[cfg(all(feature = "state-transitions", feature = "validation"))]
         {
-            let active_version_range = state_transition.active_version_range();
-
-            // Tests are done with very high protocol ranges, while we could put this behind a feature,
-            // that would probably be overkill.
-            if active_version_range.contains(&platform_version.protocol_version)
-                || platform_version.protocol_version > 268435456
-            {
-                Ok(state_transition)
-            } else {
-                Err(ProtocolError::StateTransitionError(
-                    StateTransitionIsNotActiveError {
-                        state_transition_type: state_transition.name(),
-                        active_version_range,
-                        current_protocol_version: platform_version.protocol_version,
-                    },
-                ))
-            }
+            state_transition.check_active_version(platform_version)?;
+            Ok(state_transition)
         }
         // A build without `validation` holds a contract create or update to its active range,
         // the range the validating build holds every transition to: the format of the contract
@@ -1439,21 +1431,29 @@ impl StateTransition {
             {
                 return Ok(state_transition);
             }
-            let active_version_range = state_transition.active_version_range();
-            // As the validating build, for the very high protocol versions of tests
-            if active_version_range.contains(&platform_version.protocol_version)
-                || platform_version.protocol_version > 268435456
-            {
-                Ok(state_transition)
-            } else {
-                Err(ProtocolError::StateTransitionError(
-                    StateTransitionIsNotActiveError {
-                        state_transition_type: state_transition.name(),
-                        active_version_range,
-                        current_protocol_version: platform_version.protocol_version,
-                    },
-                ))
-            }
+            state_transition.check_active_version(platform_version)?;
+            Ok(state_transition)
+        }
+    }
+
+    fn check_active_version(
+        &self,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        let active_version_range = self.active_version_range();
+        // Mock protocols exercise features outside the active ranges of network versions.
+        if active_version_range.contains(&platform_version.protocol_version)
+            || platform_version.protocol_version > 268435456
+        {
+            Ok(())
+        } else {
+            Err(ProtocolError::StateTransitionError(
+                StateTransitionIsNotActiveError {
+                    state_transition_type: self.name(),
+                    active_version_range,
+                    current_protocol_version: platform_version.protocol_version,
+                },
+            ))
         }
     }
 
@@ -5299,6 +5299,7 @@ mod tests {
     fn should_refuse_a_contract_transition_carrying_the_stored_format_in_every_decoder() {
         use crate::serialization::{
             PlatformDeserializableTrusted, PlatformDeserializableUntrusted, PlatformSerializable,
+            Signable, SignableContent,
         };
         use crate::state_transition::state_transition_factory::StateTransitionFactory;
 
@@ -5435,6 +5436,29 @@ mod tests {
                         platform_version,
                     ),
                     "exact in version",
+                );
+            }
+            // The decoders of its signed bytes, the content a split form carries
+            let content = transition.signable_bytes().expect("signable bytes");
+            assert_refused(
+                StateTransitionSignable::decode_signable_content_untrusted(&content),
+                "content",
+            );
+            for protocol_version in 1..=LATEST_VERSION {
+                let platform_version =
+                    PlatformVersion::get(protocol_version).expect("platform version exists");
+                assert_refused(
+                    decode_state_transition_content_untrusted_in_version::<StateTransitionSignable>(
+                        &content,
+                        platform_version,
+                    ),
+                    "content in version",
+                );
+                assert_refused(
+                    decode_state_transition_content_prefix_untrusted_in_version::<
+                        StateTransitionSignable,
+                    >(&content, platform_version),
+                    "content prefix in version",
                 );
             }
         }

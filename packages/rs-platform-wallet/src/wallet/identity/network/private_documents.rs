@@ -604,7 +604,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 }
 
-fn ensure_one_private_document_bucket(
+/// The generic writer always appends to bucket 0 and the reader scans only that bucket.
+/// Neither can handle a type that routes entries across multiple stores.
+pub(super) fn ensure_one_private_document_bucket(
     contract: &DataContract,
     data_contract_id: Identifier,
     document_type_name: &str,
@@ -616,9 +618,8 @@ fn ensure_one_private_document_bucket(
         .map_or(1, |private_document| private_document.buckets());
     if buckets > 1 {
         return Err(PlatformWalletError::InvalidParameter(format!(
-            "the private type \"{document_type_name}\" of contract {data_contract_id} spreads its \
-             entries over {buckets} buckets, and this reader reads only bucket 0: it does not \
-             read a type of buckets"
+            "the private type \"{document_type_name}\" of contract {data_contract_id} has \
+             {buckets} buckets, but the generic wallet supports only single-bucket types"
         )));
     }
     Ok(())

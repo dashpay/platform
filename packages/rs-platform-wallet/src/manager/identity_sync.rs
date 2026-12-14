@@ -6,7 +6,9 @@
 //! Each pass fetches balances in sequential batches, persists changes and updates the cache and
 //! last-sync timestamps. No contract nonce is fetched: resolving each token's contract requires a
 //! separate lookup. Persistence uses the zero wallet ID because token balances are keyed by
-//! identity and token, not wallet.
+//! identity and token, not wallet. The zero ID names no wallet, so a host must not resolve anything
+//! from it on this changeset (the row's network, for one): it reads that from the identity or from
+//! its own configuration.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

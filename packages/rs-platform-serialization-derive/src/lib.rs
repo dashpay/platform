@@ -456,6 +456,16 @@ fn derive_platform_deserialize(input: TokenStream, trust: DecodeTrust) -> TokenS
     }
 }
 
+/// Derives `Signable` for a struct or an enum: `signable_bytes` encodes the value without the
+/// fields marked `#[platform_signable(exclude_from_sig_hash)]`, through a generated
+/// `{Name}Signable<'a>` type holding the other fields.
+///
+/// The generated type also decodes. It implements `bincode::DecodeUntrusted<()>`, which reads
+/// a struct's fields, owned, in the order they are encoded, and an enum's variant index, as
+/// the varint its derived `bincode::Encode` writes, then the variant. It implements the marker
+/// trait `crate::serialization::SignableContent`, whose decoder accepts only the one encoding
+/// of a value. A field marked `#[platform_signable(decode_as = "Type")]` is decoded as `Type`
+/// and converted into the field's type with `From`; how it is encoded does not change.
 #[proc_macro_derive(PlatformSignable, attributes(platform_error_type, platform_signable))]
 pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
     let input = parse_macro_input!(input as DeriveInput);
@@ -500,10 +510,9 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
         Data::Struct(data) => {
             let fields = &data.fields;
 
-            let filtered_fields: Vec<&syn::Field> = fields
-                .iter()
-                .filter(|field| {
-                    !field.attrs.iter().any(|attr| {
+            let (excluded_fields, filtered_fields): (Vec<_>, Vec<_>) =
+                fields.iter().partition(|field| {
+                    field.attrs.iter().any(|attr| {
                         if attr.path().is_ident("platform_signable") {
                             let meta: Meta = attr.parse_args().expect("Unable to parse attribute");
                             meta.path().is_ident("exclude_from_sig_hash")
@@ -511,18 +520,32 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                             false
                         }
                     })
-                })
-                .collect();
+                });
 
             let intermediate_name = syn::Ident::new(&format!("{}Signable", name), name.span());
 
             let mut intermediate_fields = Vec::new();
             let mut field_conversions = Vec::new();
             let mut field_mapping = Vec::new();
+            let mut field_decoders = Vec::new();
+            // Excluded fields are supplied by the declaration, the witness or the content
+            // itself after the signed fields have been moved back into their original type.
+            let mut restored_fields: Vec<_> = excluded_fields
+                .iter()
+                .map(|field| {
+                    let ident = &field.ident;
+                    quote! { #ident: Default::default() }
+                })
+                .collect();
+
+            for field in fields {
+                refuse_unknown_field_keys(field);
+            }
 
             for field in &filtered_fields {
                 let ident = &field.ident;
                 let ty = &field.ty;
+                let decode_as = decode_as_type(field);
 
                 let conversion = field.attrs.iter().find_map(|attr| {
                     if attr.path().is_ident("platform_signable") {
@@ -587,15 +610,29 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                     }
                 });
 
+                let mut restored = quote! { self.#ident.into_owned() };
                 if let Some(into_ty) = conversion {
                     if let syn::Type::Path(type_path) = &into_ty {
                         if let Some(segment) = type_path.path.segments.first() {
                             if segment.ident == "Vec" {
+                                // The field is decoded as the vector of its signable items, so a
+                                // `decode_as` would not be read.
+                                if decode_as.is_some() {
+                                    panic!(
+                                        "#[platform_signable(decode_as = ...)] cannot be combined \
+                                         with into = \"Vec<..>\" on field `{}`",
+                                        quote! { #ident }
+                                    );
+                                }
                                 if let syn::PathArguments::AngleBracketed(angle_bracketed) =
                                     &segment.arguments
                                 {
                                     let inner_ty = angle_bracketed.args.first().unwrap();
+                                    restored = quote! { self.#ident.into_iter().map(|item| item.into_unsigned_fields()).collect() };
                                     intermediate_fields.push(quote! { #ident: Vec<#inner_ty<'a>> });
+                                    field_decoders.push(quote! {
+                                        #ident: <Vec<#inner_ty<'a>> as bincode::DecodeUntrusted<()>>::decode_untrusted(decoder)?
+                                    });
                                     field_conversions.push(quote! { #ident: original.#ident.iter().map(|x| x.into()).collect() });
                                     let ident = field.ident.as_ref().expect("Expected named field");
                                     field_mapping.push(quote! {
@@ -609,12 +646,14 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                             } else {
                                 intermediate_fields
                                     .push(quote! { #ident: std::borrow::Cow<'a, #ty> });
+                                field_decoders.push(cow_decoder(ident, ty, decode_as.as_ref()));
                                 field_conversions.push(quote! { #ident: std::borrow::Cow::<'a, #into_ty>::from(&original.#ident).into() });
                                 let ident = field.ident.as_ref().expect("Expected named field");
                                 field_mapping.push(quote! { self.#ident.encode(encoder)?; });
                             }
                         } else {
                             intermediate_fields.push(quote! { #ident: std::borrow::Cow<'a, #ty> });
+                            field_decoders.push(cow_decoder(ident, ty, decode_as.as_ref()));
                             field_conversions.push(
                                 quote! { #ident: std::borrow::Cow::Borrowed(&original.#ident) },
                             );
@@ -623,6 +662,7 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                         }
                     } else {
                         intermediate_fields.push(quote! { #ident: std::borrow::Cow<'a, #ty> });
+                        field_decoders.push(cow_decoder(ident, ty, decode_as.as_ref()));
                         field_conversions
                             .push(quote! { #ident: std::borrow::Cow::Borrowed(&original.#ident) });
                         let ident = field.ident.as_ref().expect("Expected named field");
@@ -630,11 +670,13 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                     }
                 } else {
                     intermediate_fields.push(quote! { #ident: std::borrow::Cow<'a, #ty> });
+                    field_decoders.push(cow_decoder(ident, ty, decode_as.as_ref()));
                     field_conversions
                         .push(quote! { #ident: std::borrow::Cow::Borrowed(&original.#ident) });
                     let ident = field.ident.as_ref().expect("Expected named field");
                     field_mapping.push(quote! { self.#ident.encode(encoder)?; });
                 }
+                restored_fields.push(quote! { #ident: #restored });
             }
 
             let generics = &input.generics;
@@ -675,6 +717,14 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                     }
                 }
 
+                impl<'a> #intermediate_name<'a> {
+                    /// Excluded fields start at `Default::default()`. Callers must restore or
+                    /// derive signatures, signing key IDs and identity IDs before use as a complete value.
+                    pub(crate) fn into_unsigned_fields(self) -> #name {
+                        #name { #( #restored_fields, )* }
+                    }
+                }
+
                 #manually_derive_bincode
 
                 impl #impl_generics crate::serialization::Signable for #name #ty_generics #where_clause {
@@ -688,6 +738,20 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                         })
                     }
                 }
+
+                // Reads the fields back in the order they are encoded in, each with its own
+                // untrusted decoder, owning what it reads.
+                impl<'a> bincode::DecodeUntrusted<()> for #intermediate_name<'a> {
+                    fn decode_untrusted<__D: bincode::de::UntrustedDecoder<Context = ()>>(
+                        decoder: &mut __D,
+                    ) -> Result<Self, bincode::error::DecodeError> {
+                        Ok(#intermediate_name {
+                            #( #field_decoders, )*
+                        })
+                    }
+                }
+
+                impl<'a> crate::serialization::SignableContent for #intermediate_name<'a> {}
             }
         }
         Data::Enum(data) => {
@@ -727,6 +791,47 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
 
             let variants = &data.variants;
 
+            let variant_count = u32::try_from(variants.len())
+                .expect("PlatformSignable enums have fewer than 2^32 variants");
+            if variant_count == 0 {
+                panic!("PlatformSignable cannot be derived for an enum without variants");
+            }
+            let max_variant_index = variant_count - 1;
+
+            let restored_variants = variants.iter().map(|variant| {
+                let ident = &variant.ident;
+                quote! { Self::#ident(inner) => #name::#ident(inner.into_unsigned_fields()) }
+            });
+            let variant_decoders = variants.iter().enumerate().map(|(i, variant)| {
+                let variant_ident = &variant.ident;
+                let index = u32::try_from(i).expect("variant index fits in u32");
+                let field_ty = match &variant.fields {
+                    syn::Fields::Unnamed(fields) if fields.unnamed.len() == 1 => {
+                        &fields.unnamed[0].ty
+                    }
+                    _ => panic!("Each enum variant must contain exactly one tuple field"),
+                };
+                let signable_ty = match field_ty {
+                    syn::Type::Path(type_path) => {
+                        let last_segment = type_path
+                            .path
+                            .segments
+                            .last()
+                            .expect("a type path has a last segment");
+                        syn::Ident::new(
+                            &format!("{}Signable", last_segment.ident),
+                            last_segment.ident.span(),
+                        )
+                    }
+                    _ => panic!("Unsupported field type in enum variant"),
+                };
+                quote! {
+                    #index => Ok(#intermediate_name::#variant_ident(
+                        <#signable_ty<'a> as bincode::DecodeUntrusted<()>>::decode_untrusted(decoder)?,
+                    ))
+                }
+            });
+
             let variant_arms = variants.iter().enumerate().map(|(i, variant)| {
                 let variant_ident = &variant.ident;
                 let variant_fields = match &variant.fields {
@@ -740,7 +845,8 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
 
                 quote! {
                     #name::#variant_ident(ref inner) => {
-                        let mut buf = bincode::encode_to_vec(&(#i as u16), config).unwrap();
+                        let mut buf = bincode::encode_to_vec(&(#i as u16), config)
+                            .map_err(|e| #error_type::PlatformSerializationError(e.to_string()))?;
                         let inner_signable_bytes = inner.signable_bytes()?;
                         buf.extend(inner_signable_bytes);
                         buf
@@ -794,6 +900,14 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                     #( #transformed_variants, )*
                 }
 
+                impl<'a> #intermediate_name<'a> {
+                    /// Excluded fields start at `Default::default()`. Callers must restore or
+                    /// derive signatures, signing key IDs and identity IDs before use as a complete value.
+                    pub(crate) fn into_unsigned_fields(self) -> #name {
+                        match self { #( #restored_variants, )* }
+                    }
+                }
+
                 #derive_into_clause
 
                 impl #impl_generics crate::serialization::Signable for #name #ty_generics #where_clause {
@@ -807,6 +921,30 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
                         Ok(signable_bytes)
                     }
                 }
+
+                // Reads the variant index as the derived `bincode::Encode` writes it, then the
+                // variant's content with its own untrusted decoder.
+                impl<'a> bincode::DecodeUntrusted<()> for #intermediate_name<'a> {
+                    fn decode_untrusted<__D: bincode::de::UntrustedDecoder<Context = ()>>(
+                        decoder: &mut __D,
+                    ) -> Result<Self, bincode::error::DecodeError> {
+                        let variant_index =
+                            <u32 as bincode::DecodeUntrusted<()>>::decode_untrusted(decoder)?;
+                        match variant_index {
+                            #( #variant_decoders, )*
+                            found => Err(bincode::error::DecodeError::UnexpectedVariant {
+                                type_name: stringify!(#intermediate_name),
+                                allowed: &bincode::error::AllowedEnumVariants::Range {
+                                    min: 0,
+                                    max: #max_variant_index,
+                                },
+                                found,
+                            }),
+                        }
+                    }
+                }
+
+                impl<'a> crate::serialization::SignableContent for #intermediate_name<'a> {}
             }
         }
         Data::Union(_) => panic!("PlatformSignable cannot be derived for unions"),
@@ -815,4 +953,129 @@ pub fn derive_platform_signable(input: TokenStream) -> TokenStream {
     // eprintln!("Signable variant: {}", &expanded);
 
     TokenStream::from(expanded)
+}
+
+/// The initializer of a `Cow<'a, T>` field of a generated signable type: `T` read with its own
+/// untrusted decoder and owned. With `decode_as`, the field is read as that type instead and
+/// converted into `T` with `From`, so a field can be held to what a transition may carry
+/// (a narrower decoder) while it is still encoded as `T`.
+fn cow_decoder(
+    ident: &Option<Ident>,
+    ty: &syn::Type,
+    decode_as: Option<&syn::Type>,
+) -> proc_macro2::TokenStream {
+    match decode_as {
+        Some(decode_as) => quote! {
+            #ident: std::borrow::Cow::Owned(<#ty>::from(
+                <#decode_as as bincode::DecodeUntrusted<()>>::decode_untrusted(decoder)?
+            ))
+        },
+        None => quote! {
+            #ident: std::borrow::Cow::Owned(
+                <#ty as bincode::DecodeUntrusted<()>>::decode_untrusted(decoder)?
+            )
+        },
+    }
+}
+
+/// Refuses a key of a field's `#[platform_signable(...)]` attribute that this derive does not
+/// read, so a misspelt key fails to compile instead of being ignored: `exclude_from_sig_hash`
+/// decides what a signature covers and `decode_as` narrows what untrusted bytes may decode to.
+fn refuse_unknown_field_keys(field: &syn::Field) {
+    for attr in field
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("platform_signable"))
+    {
+        let meta: Meta = attr
+            .parse_args()
+            .expect("Failed to parse 'platform_signable' attribute arguments");
+        let unknown = match &meta {
+            Meta::Path(path) => (!path.is_ident("exclude_from_sig_hash")).then_some(path),
+            Meta::NameValue(name_value) => (!name_value.path.is_ident("into")
+                && !name_value.path.is_ident("decode_as"))
+            .then_some(&name_value.path),
+            Meta::List(_) => None,
+        };
+        if let Some(path) = unknown {
+            panic!(
+                "unknown key `{}` in #[platform_signable(...)] on field `{}`",
+                quote! { #path },
+                field
+                    .ident
+                    .as_ref()
+                    .map_or_else(String::new, ToString::to_string)
+            );
+        }
+    }
+}
+
+/// The type of a field's `#[platform_signable(decode_as = "Type")]` attribute, if it has one.
+/// It changes only how the generated signable type decodes the field, never how it encodes it.
+fn decode_as_type(field: &syn::Field) -> Option<syn::Type> {
+    field.attrs.iter().find_map(|attr| {
+        if !attr.path().is_ident("platform_signable") {
+            return None;
+        }
+        match attr.parse_args::<Meta>() {
+            Ok(Meta::NameValue(name_value)) if name_value.path.is_ident("decode_as") => {
+                match name_value.value {
+                    Expr::Lit(syn::ExprLit {
+                        lit: Lit::Str(lit_str),
+                        ..
+                    }) => Some(
+                        lit_str
+                            .parse::<syn::Type>()
+                            .expect("Expected a type for 'decode_as'"),
+                    ),
+                    _ => panic!("Expected a string literal for 'decode_as'"),
+                }
+            }
+            _ => None,
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::refuse_unknown_field_keys;
+    use syn::{parse_quote, Field, FieldsNamed};
+
+    fn field(fields: FieldsNamed) -> Field {
+        fields.named.into_iter().next().expect("one field")
+    }
+
+    #[test]
+    fn should_accept_the_keys_the_derive_reads() {
+        refuse_unknown_field_keys(&field(parse_quote!({
+            #[platform_signable(exclude_from_sig_hash)]
+            signature: Vec<u8>
+        })));
+        refuse_unknown_field_keys(&field(parse_quote!({
+            #[platform_signable(decode_as = "Narrow")]
+            value: Wide
+        })));
+        refuse_unknown_field_keys(&field(parse_quote!({
+            #[platform_signable(into = "Vec<KeySignable>")]
+            keys: Vec<Key>
+        })));
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown key `decode_az`")]
+    fn should_refuse_a_misspelt_decode_as() {
+        refuse_unknown_field_keys(&field(parse_quote!({
+            #[platform_signable(decode_az = "Narrow")]
+            value: Wide
+        })));
+    }
+
+    #[test]
+    #[should_panic(expected = "unknown key `exclude_from_sighash`")]
+    fn should_refuse_a_misspelt_exclusion() {
+        refuse_unknown_field_keys(&field(parse_quote!({
+            #[platform_signable(exclude_from_sighash)]
+            signature: Vec<u8>
+        })));
+    }
 }

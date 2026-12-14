@@ -18,7 +18,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 141;
+const VARIANT_COUNT: usize = 142;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -164,6 +164,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::IdentityFundingBelowMinimum { .. } => 138,
         E::WalletRemovedBeforeKeysStored(_) => 139,
         E::CoreFundsAwaitingFinality { .. } => 140,
+        E::TokenBurnFromPoolNotPermitted { .. } => 141,
     }
 }
 
@@ -732,6 +733,14 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
                 token_id: id(),
                 identity_id: id(),
                 reason: "its manual minting rule does not authorize this identity alone",
+            },
+            NotSent,
+        ),
+        (
+            E::TokenBurnFromPoolNotPermitted {
+                token_id: id(),
+                identity_id: id(),
+                reason: "its manual burning rule does not authorize this identity alone",
             },
             NotSent,
         ),

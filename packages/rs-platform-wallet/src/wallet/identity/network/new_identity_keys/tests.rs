@@ -467,7 +467,7 @@ async fn should_refuse_to_derive_the_keys_of_a_wallet_from_another_wallets_seed(
     assert_refused_before_dispatch(&error);
 
     let seed =
-        crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC).unwrap();
+        crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
     let keys = wallet
         .identity()
         .new_identity_keys_now(&seed, 0)
@@ -479,7 +479,7 @@ async fn should_refuse_to_derive_the_keys_of_a_wallet_from_another_wallets_seed(
 #[tokio::test]
 async fn should_hand_the_keys_to_the_store_only_while_the_wallet_is_the_managers() {
     let seed =
-        crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC).unwrap();
+        crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
 
     let (_manager, wallet) = wallet_at_the_latest_version().await;
     let keys = wallet
@@ -558,7 +558,7 @@ async fn should_hand_the_keys_to_the_store_only_while_the_wallet_is_the_managers
 #[tokio::test]
 async fn should_stop_at_the_first_key_the_store_refuses() {
     let seed =
-        crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC).unwrap();
+        crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC, "").unwrap();
     let (_manager, wallet) = wallet_at_the_latest_version().await;
     let keys = wallet
         .identity()

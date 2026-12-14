@@ -53,6 +53,11 @@ pub const YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 15;
 /// exist and lookups must report it absent. Creating one of its proposals opens a yes/no vote
 /// poll.
 pub const DECISION_PROPOSALS_CONTRACT_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 15;
+/// The key exchange system contract is written to state by the upgrade to protocol version 16
+/// and registered at genesis from that version on; below it the contract does not exist and
+/// lookups must report it absent. Its recipient key is of a type that exists from the same
+/// version (`ML_KEM_768_ECDH_P384_KEY_INITIAL_PROTOCOL_VERSION`).
+pub const KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// A contact request's `encryptedShieldedAddress`, the sender's shielded payment address for
 /// the contact, exists from protocol version 15: DashPay v3, which replaces DashPay at that
 /// version, adds the property, and below it the network's contact requests have none.
