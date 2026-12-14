@@ -10244,10 +10244,18 @@ mod operation_pre_broadcast_panic_tests {
         // Pin the newest protocol version: an unpinned mock seeds at its network's protocol
         // FLOOR, whose `shielded_identity_create_denominations` set is still empty, so
         // identity-create would be rejected on the denomination long before the prover ran.
+        // Protocol 15, as testnet runs, for both the SDK and the network it has verified:
+        // v5.2-dev reads the network's verified version before an identity create is dispatched
+        // (a mock has none until one is set, as test_support's pinned_mock_sdk_on_network_at
+        // does), and from 16 Platform refuses the classical ECDSA master key this fixture's
+        // identity carries. SDK and network agree, so no spend sees the version move.
+        let protocol = PlatformVersion::get(15).expect("protocol version 15");
         let mut sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::latest())
+            .with_version(protocol)
             .build()
             .expect("mock sdk should build");
+        sdk.mock_verified_protocol_version(protocol.protocol_version)
+            .expect("a mock SDK takes a verified version");
         sdk.mock()
             .expect_fetch::<ShieldedAnchors, NoParamQuery>(
                 NoParamQuery {},
