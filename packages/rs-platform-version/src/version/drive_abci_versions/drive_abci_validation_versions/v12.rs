@@ -1,7 +1,8 @@
 use super::v11::DRIVE_ABCI_VALIDATION_VERSIONS_V11;
 use super::{
-    DriveAbciStateTransitionValidationVersion, DriveAbciStateTransitionValidationVersions,
-    DriveAbciValidationConstants, DriveAbciValidationVersions,
+    DriveAbciDocumentsStateTransitionValidationVersions, DriveAbciStateTransitionValidationVersion,
+    DriveAbciStateTransitionValidationVersions, DriveAbciValidationConstants,
+    DriveAbciValidationVersions,
 };
 
 /// Drive ABCI validation versions 12, introduced in protocol version 16 with the emergency
@@ -40,6 +41,49 @@ use super::{
 ///   same for every length up to 65,535 bytes. Past it version 0 counted a fraction of the
 ///   blocks, or none: a transition is held within 16 bits, but a stored document a moderator's
 ///   deletion or restore hashes is not.
+/// - `data_contract_reference_validation`, 1 rather than 0: contract create and update also
+///   check the leaves of the contract's shared roles (`config.roles`) against state, as they
+///   check the `refersTo` declarations of its document types.
+/// - the batch `document_reference_validation`, 2 rather than 1: a document write is checked
+///   against a reference reading `$actorId` with the identity signing it, which generation 1
+///   is not handed: a `findBy` source, a function param, a `where` equality on the writer and a
+///   `notEqual` or `contains` bound naming the actor read it, while every place naming
+///   `$ownerId` reads the owner as generation 1 reads the writer. It also bills the elements
+///   of a list an `inList` reference or role leaf collects, `where_list_credits_per_element`
+///   each, once per list for a write's references and once for a decision's role leaves,
+///   before the value is checked, which generation 1 does not. A role leaf finding a document
+///   past its `ttl` does not hold, whether or not the block-end cleanup has removed it.
+/// - the batch `transform_into_action`, 3 rather than 2: each document transition is transformed
+///   by the per-document generation 1. On a document type with `permissions` a replace is not
+///   held to the stored owner: it is written in the stored owner's name, its storage with
+///   whoever holds it, carries what the permission decision reads, and is refused before any
+///   read when no rule could permit it; a create carries its change set; a delete no rule
+///   could permit whoever owns the document is refused before any read; a delete carries the
+///   bar contract moderation let it through under; a transfer and a price update are not held
+///   to the stored owner, a price update keeps the document's storage with whoever holds it,
+///   and a transfer, a price update and a purchase no rule could permit are refused before
+///   any read and carry the stored document. Every replace names its stored owner. Every
+///   other type is transformed as before.
+/// - the batch `contract_moderation_gate`, `Some(1)` rather than `Some(0)`: a barred signer's
+///   deletion on a document type with permissions carries the bar on.
+/// - the batch create structure validation, 3 rather than 2: a create on a document type with
+///   permissions that no rule could permit is refused before its state is read.
+/// - the batch replace structure validation, 1 rather than 0: its rules and `distinctFrom`
+///   read the stored owner as `$ownerId`.
+/// - the batch create, replace and delete state validations, 4, 3 and 2 rather than 3, 2 and 1,
+///   and the erase state validation, `Some(1)` rather than `Some(0)`: on a document type with
+///   permissions the type's rules decide the action first, reading roles and totals billed
+///   to the transition, a delete and a first erase whoever owns the document; a permitted
+///   replace keeps the document's listing unless the signer may reprice it.
+/// - the batch `permission_reservation`, `Some(0)` rather than `None`: check tx reserves, for a
+///   document action on a type with permissions whose state it does not validate, an
+///   allowance for each role leaf and total the decision may read, and, for each other
+///   contract a leaf reads, the fetch of a stored contract of the most it can take, as Drive
+///   estimates it without reading state.
+/// - the batch transfer, price update and purchase state validations, 1 rather than 0: on a
+///   document type with permissions the type's rules decide the action first, as they decide
+///   a replace. The price update reads its own slot, which every earlier table sets to 0 as
+///   it sets the transfer's.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {
@@ -55,6 +99,25 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .state_transitions
                     .masternode_vote_state_transition
             },
+            batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions {
+                document_reference_validation: 2, // a reference reading `$actorId` reads the signer
+                transform_into_action: 3, // the per-document generation 1 on types with permissions
+                contract_moderation_gate: Some(1), // a barred deletion on a permission type carries the bar
+                document_create_transition_structure_validation: 3, // the read-free create refusal
+                document_replace_transition_structure_validation: 1, // the stored owner as `$ownerId`
+                document_create_transition_state_validation: 4,      // permissions decide a create
+                document_replace_transition_state_validation: 3,     // permissions decide a replace
+                document_delete_transition_state_validation: 2,      // permissions decide a delete
+                document_erase_transition_state_validation: Some(1), // permissions decide a first erase
+                document_transfer_transition_state_validation: 1, // permissions decide a transfer
+                document_update_price_transition_state_validation: 1, // permissions decide a price update
+                document_purchase_transition_state_validation: 1, // permissions decide a purchase
+                permission_reservation: Some(0), // check tx reserves the permission reads
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .batch_state_transition
+            },
+            data_contract_reference_validation: 1, // also checks the leaves of shared roles
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions
         },
         validate_emergency_switches: Some(0),

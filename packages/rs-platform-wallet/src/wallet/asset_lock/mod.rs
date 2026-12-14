@@ -29,6 +29,7 @@ pub mod tracked;
 pub use build::AssetLockBuiltObserver;
 pub use lock_notify_handler::LockNotifyHandler;
 pub use orchestration::AssetLockFunding;
+pub use sync::recovery::AssetLockCatchUpReport;
 
 /// The asset-lock input cap this protocol version holds an instant proof to
 /// (`max_asset_lock_transaction_inputs`, 100 since protocol version 11).

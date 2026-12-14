@@ -763,7 +763,8 @@ unsafe fn shielded_unshield_inner(
 /// Base58Check NUL-terminated UTF-8 string (e.g.
 /// `"yL...."` on testnet); the Rust side parses it and verifies
 /// the network matches the wallet's. `core_fee_per_byte` is the
-/// L1 fee rate in duffs/byte (`1` is the dashmate default).
+/// L1 fee rate in duffs/byte: a non-zero Fibonacci number, usually
+/// `platform_wallet_default_withdrawal_core_fee_per_byte()`.
 ///
 /// `mnemonic_resolver_handle` supplies the per-operation Orchard
 /// spend authority (see `platform_wallet_manager_shielded_transfer`).

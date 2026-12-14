@@ -2,6 +2,7 @@ package org.dashfoundation.example.ui.contracts
 
 import kotlinx.serialization.json.Json
 import org.dashfoundation.dashsdk.Sdk
+import org.dashfoundation.dashsdk.queries.ContractGroupInfo
 import org.dashfoundation.dashsdk.queries.NodeTransitionStatus
 import org.dashfoundation.dashsdk.queries.OwnerTransactionsInBlock
 import org.dashfoundation.dashsdk.queries.PlatformBlockList
@@ -282,6 +283,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
                 placeholder = "[{\"field\":\"...\",\"ascending\":true}]",
             ),
             QueryInput("limit", "Limit", required = false, placeholder = "25"),
+            QueryInput("startAfter", "Start After (base58 id)", required = false),
         ),
         diagnosticInputs = mapOf(
             "contractId" to QueryTestData.DPNS_CONTRACT_ID,
@@ -296,6 +298,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
                 whereJson = inputs["where"]?.takeIf { it.isNotBlank() },
                 orderByJson = inputs["orderBy"]?.takeIf { it.isNotBlank() },
                 limit = inputs["limit"]?.trim()?.toIntOrNull() ?: 0,
+                startAfter = inputs["startAfter"]?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
     },
@@ -1017,6 +1020,26 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
             status = inputs["status"]?.trim()?.toIntOrNull() ?: 0,
             actionId = inputs.getValue("actionId"),
         )
+    },
+    // `QueryDetailView.swift`'s getContractGroupInfo. A proved absence is shown as Swift's
+    // `SDKError.notFound` message, apart from a group that could not be read.
+    QueryDefinition(
+        name = "getContractGroupInfo",
+        label = "Get Contract Group Info",
+        description = "Get the owner, admins, name and description of a contract group",
+        inputs = listOf(
+            QueryInput(
+                "contractGroupId",
+                "Contract Group ID",
+                required = true,
+                placeholder = "Base58 encoded ID",
+            ),
+        ),
+    ) { sdk, inputs ->
+        val info = checkNotNull(
+            sdk.groups.contractGroupInfo(inputs.getValue("contractGroupId").trim()),
+        ) { "Contract group not found" }
+        CatalogJson.encodeToString(ContractGroupInfo.serializer(), info)
     },
 
     // ── System & Utility ──────────────────────────────────────────────────

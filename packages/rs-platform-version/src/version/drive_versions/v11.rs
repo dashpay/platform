@@ -1,12 +1,13 @@
 use crate::version::drive_versions::drive_address_funds_method_versions::v3::DRIVE_ADDRESS_FUNDS_METHOD_VERSIONS_V3;
 use crate::version::drive_versions::drive_contract_method_versions::{
-    DriveContractApplyMethodVersions, DriveContractMethodVersions,
+    DriveContractApplyMethodVersions, DriveContractCostsMethodVersions, DriveContractMethodVersions,
 };
 use crate::version::drive_versions::drive_identity_method_versions::{
     DriveIdentityFetchFullIdentityMethodVersions, DriveIdentityFetchMethodVersions,
     DriveIdentityKeyHashesToIdentityInsertMethodVersions, DriveIdentityKeysMethodVersions,
     DriveIdentityMethodVersions, DriveIdentityProveMethodVersions,
 };
+use crate::version::drive_versions::drive_state_transition_method_versions::v6::DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6;
 use crate::version::drive_versions::drive_verify_method_versions::v5::DRIVE_VERIFY_METHOD_VERSIONS_V5;
 use crate::version::drive_versions::drive_vote_method_versions::v5::DRIVE_VOTE_METHOD_VERSIONS_V5;
 use crate::version::drive_versions::v10::DRIVE_VERSION_V10;
@@ -60,6 +61,14 @@ use crate::version::drive_versions::{
 ///   every earlier table, read and prove an identity's balance and revision with the keys a
 ///   request names, or with one page of all its keys.
 ///   `DRIVE_VERIFY_METHOD_VERSIONS_V5`: `verify_identity_with_keys` `Some(0)`.
+/// * **A write in the document owner's name** (protocol v16 note 28):
+///   `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6`: `document_replace_transition` 1 and
+///   `document_update_price_transition` 2 write a replace and a price update in the name of
+///   the stored document's owner, its storage flags naming whoever holds its storage, and bump
+///   the signer's nonce, for the writes document permissions grant to another identity. A write
+///   by the owner is written as before. `estimated_contract_fetch_cost` `Some(0)` (`None` in
+///   every earlier table) prices, without reading state, the fetch of a stored contract of the
+///   most it can take, which check tx reserves for each other contract a permission role reads.
 ///
 /// Everything else matches `DRIVE_VERSION_V10`.
 pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
@@ -74,6 +83,10 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
             apply: DriveContractApplyMethodVersions {
                 apply_contract_with_serialization: 2, // changed in v11: an unchanged contract is told by its typed definitions
                 ..DRIVE_VERSION_V10.methods.contract.apply
+            },
+            costs: DriveContractCostsMethodVersions {
+                estimated_contract_fetch_cost: Some(0), // changed in v11: check tx reserves the fetch of another contract a permission role reads (note 28)
+                ..DRIVE_VERSION_V10.methods.contract.costs
             },
             ..DRIVE_VERSION_V10.methods.contract
         },
@@ -104,6 +117,7 @@ pub const DRIVE_VERSION_V11: DriveVersion = DriveVersion {
             },
             ..DRIVE_VERSION_V10.methods.identity
         },
+        state_transitions: DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6, // changed: a replace and a price update written in the document owner's name
         ..DRIVE_VERSION_V10.methods
     },
     ..DRIVE_VERSION_V10

@@ -933,6 +933,7 @@ impl Sdk {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let state_transition = prepare_document_state_transition(

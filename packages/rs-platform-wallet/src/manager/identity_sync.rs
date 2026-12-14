@@ -44,8 +44,8 @@
 //! [`PlatformWalletPersistence::store`] takes a `WalletId`. The
 //! changesets written here use [`WalletId::default()`] (`[0u8; 32]`)
 //! as a sentinel — token-balance persistence on the FFI / SQLite side
-//! is keyed by `(identity_id, token_id)`, so the wallet id is unused
-//! on that callback path.
+//! is keyed by `(identity_id, token_id)`. The sentinel names no wallet,
+//! so a host resolves nothing from the wallet id on that callback path.
 //!
 //! Not auto-started. Call [`IdentitySyncManager::start`] once
 //! identities are registered and the SDK is connected.
@@ -851,8 +851,10 @@ where
         // The persister API is wallet-scoped (`store(wallet_id, ..)`)
         // but this manager is identity-scoped. Use the zero-byte
         // sentinel — the FFI / SQLite token-balance write paths key
-        // their rows by `(identity_id, token_id)` and ignore the
-        // wallet id on this changeset.
+        // their rows by `(identity_id, token_id)`. The sentinel names no
+        // wallet, so a host must not resolve anything from the wallet id
+        // on this changeset (the row's network, for one): it reads that
+        // from the identity or from its own configuration.
         let sentinel: WalletId = WalletId::default();
         if let Err(e) = self.persister.store(sentinel, cs.into()) {
             tracing::error!(

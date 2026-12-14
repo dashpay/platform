@@ -86,8 +86,9 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      `DRIVE_VERIFY_METHOD_VERSIONS_V5`.
 ///
 /// 3. **A document type from its typed definition**: `CONTRACT_VERSIONS_V8` selects
-///    `try_from_definition` 0, which builds a document type from a `DocumentTypeDefinition`, the
-///    typed form of its schema, to the document type its schema builds, and
+///    `try_from_definition` 1, which builds a document type from a `DocumentTypeDefinition`, the
+///    typed form of its schema, to the document type its schema builds (through parser
+///    generation 5, note 28), and
 ///    `create_document_types_from_definitions` 0, which builds every document type of a
 ///    contract from its definitions, as serialization format version 3 holds them.
 ///    - A contract create or update transition carries its contract in format version 3
@@ -264,26 +265,19 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      key type costs what it did.
 ///    - The key type has its own emergency switch, `KeyTypeMlDsa65Hash256`, id 13 (note 2).
 ///
-/// 9. **State transitions of up to 65,535 bytes**: a serialized state transition takes at most
-///    65,535 bytes (`max_state_transition_size`, `SYSTEM_LIMITS_V6`), where every earlier
-///    version takes 20,480. The keys of notes 4, 7 and 8 sign with 3,309 and 7,856 bytes, and
-///    20,480 bytes held three signatures of the first size and two of the second. 65,535 is
-///    the largest length a 16-bit number holds, so a length a transition bounds still fits the
-///    16-bit counts and sizes the code keeps.
-///    - `decode_raw_state_transitions` 1 reads the number and is unchanged: a larger transition
-///      is refused unpaid before it is decoded (`StateTransitionMaxSizeExceededError`, 10602),
-///      in check tx and in a block. Protocol version 15 and earlier keep 20,480.
-///    - No other limit is raised, and none is added. Where 20,480 bytes was what held a
-///      quantity, its own limit holds it now: a shielded transition carries the 16 actions
-///      of `max_shielded_transition_actions` where 6 fit; an identity transition adds the 6
-///      keys of `max_public_keys_in_creation` of any type; a contract a transition carries
-///      is held to the 65,000 bytes of `max_serialized_size`, refused with
-///      `DataContractMaxSerializedSizeExceededError` (10285) where the transition's size
-///      refused it before. A private document create appends 13 entries of 4,096 bytes where
-///      2 fit, its 16 only when they are smaller; from this version an entry may take 16,384
-///      bytes (note 24), and three of those fit.
-///      A document, a token price schedule and the other containers a transition carries
-///      whole have no count of their own and grow with the transition.
+/// 9. **State transition sizes**: `SYSTEM_LIMITS_V6` allows 112,000 bytes for contract
+///    creates and updates (`max_contract_state_transition_size`) and 65,535 for all other
+///    transitions (`max_state_transition_size`), whose counts and lengths still fit 16 bits.
+///    Earlier versions allow 20,480 bytes for every transition.
+///    - `decode_raw_state_transitions` 2 selects the limit by the first byte. A larger
+///      transition is refused unpaid before decoding (`StateTransitionMaxSizeExceededError`,
+///      10602) in check tx and in a block.
+///    - A contract is held to 100,000 bytes after the node writes its time fields
+///      (`max_serialized_size`). Exceeding this cap is a paid refusal in a block
+///      (`DataContractMaxSerializedSizeExceededError`, 10285). The wire limit leaves room
+///      for the full group registration, memberships and a post-quantum signature.
+///    - A shielded transition can carry the 16 actions of `max_shielded_transition_actions`
+///      and an identity transition the 6 keys of `max_public_keys_in_creation` of any type.
 ///    - There is no per-byte fee for a transition itself: what is stored is paid per byte
 ///      stored, and each signature and each shielded action is paid per check. Where a
 ///      transition's processing hashes something (the signable bytes of an asset lock funded
@@ -292,15 +286,15 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      `DRIVE_ABCI_VALIDATION_VERSIONS_V12`), where earlier versions narrowed the length to 16
 ///      bits first; the stored document is not held to the transition size.
 ///    - Tenderdash holds a transaction to `max-tx-bytes` of its own configuration, which is
-///      not versioned. A node needs it at 65,535 before this version activates; it admits
-///      nothing new until then, since check tx refuses a transition over 20,480 bytes at
-///      protocol version 15. Dashmate renders it.
+///      not versioned. Dashmate sets it to 113,024 for peer message headroom before
+///      activation. Until then check tx refuses a transition over 20,480 bytes.
 ///
 /// 10. **What a contract's document types expand to**: a definition shared through `$defs` is
 ///     written once and built into every document type that refers to it, so a contract within
 ///     `max_serialized_size` could be built into far more than it takes. The typed definitions
 ///     of a contract's document types, each `$ref` the build follows counted at the size the
-///     definition it names expands to, take at most 262,144 bytes
+///     definition it names expands to, take at most 262,144 bytes independently of the
+///     serialized contract limit
 ///     (`max_expanded_definitions_size`, `SYSTEM_LIMITS_V6`, `None` before).
 ///    - Contract create and update refuse a contract over it before any of its definitions is
 ///      built (`create_document_types_from_definitions` 0), with
@@ -780,12 +774,31 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       what its operations meter at every entry size up to 16,384.
 ///     - A transition of 65,535 bytes (note 9) carries three entries of 16,384 bytes.
 ///
+/// 25. **The key exchange contract**: a system contract in which two identities establish one
+///     secret, for any application to use from its own documents
+///     (`SystemDataContract::KeyExchange`, `KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION`).
+///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5`'s `key_exchange: 1` selects its schema: it is
+///     registered at genesis from this version (`create_genesis_state` v1, behind a `>= 16`
+///     branch) and written to state by the upgrade to it (`transition_to_version_16`), without
+///     storage flags, as every system contract is. Below this version it does not exist.
+///     - Its only type, `keyExchange`, is private. The shielded pool pays for an append of
+///       5,120-byte entries to one of 256 buckets (note 27). The schema declares one 32-byte
+///       property, `exchangeId`, because a private type needs a property to register. Clients
+///       derive it from the shared secret. The entry omits it. A Batch cannot create a public
+///       exchange. There are no indexes, owners, references, replacements or deletions.
+///     - `requiresIdentityDecryptionBoundedKey` 2 lets a recipient bind decryption keys to the
+///       type and keeps a pointer to the newest. Clients check the recipient key (note 23),
+///       the sender's authentication and the contents. Consensus sees only the opaque entry,
+///       so there is no identity-key lookup on append and the ordinary private entry fee applies.
+///     - `parse_private_document` 1 reads the optional `buckets` in the contract's JSON source
+///       and in a schema written back from a typed definition. Protocol version 15 keeps
+///       generation 0, which accepts only `entrySize`.
+///
 /// 27. **Private document types in buckets**: a private document type may spread its entries
 ///     over up to 256 stores, its buckets (`private: { "entrySize": n, "buckets": b }`,
 ///     `max_private_document_buckets`, `SYSTEM_LIMITS_V6`), so that a reader downloads only the
 ///     buckets it needs. Which bucket an entry is for is the clients' convention: the chain
-///     never reads an entry. (Numbered 27 for now: 25 and 26 are those of the key exchange
-///     contract and DashPay's contact request, in flight.)
+///     never reads an entry. Note 26 is reserved for DashPay's contact request.
 ///     - `buckets` is an optional keyword of the typed definition of `private`, available from
 ///       this version, the first that carries definitions; a type that leaves it out has one
 ///       bucket, bucket 0. Registration refuses 0 and more than 256 (`InvalidContractStructure`)
@@ -820,26 +833,112 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       element, so one bucket's proof does not verify as another's.
 ///     - No fee number changes: the fee of a create is the same in every bucket, and it covers
 ///       what an append to the deepest of 256 buckets meters.
+///
+/// 28. **Document permissions are registered**: a document type may declare `permissions`,
+///     named rules granting the actions on its documents to subjects, and a contract may
+///     declare shared roles in its config (`config.roles`) for the rules to name. This version
+///     parses, checks, freezes and stores them; no generation it selects evaluates them on a
+///     document write, which comes with write enforcement.
+///     - Parser generation 5 (`try_from_schema` 5, `CONTRACT_VERSIONS_V8`) parses a type's
+///       `permissions`, the `when` of a rule (`parse_permission_condition` `Some(0)`), and
+///       compiles the roles its rules name (`compile_role` `Some(0)`); a type declaring none
+///       parses as with generation 4. `try_from_definition` `Some(1)` builds a definition
+///       through it, and the native schema check 3 (`check_document_type_schema`) admits the
+///       keyword.
+///     - `validate_permissions` `Some(0)` holds the rules and the roles, under full validation,
+///       to `max_permission_rules_per_document_type` (16), `max_contract_roles` (16),
+///       `max_role_delegation_depth` (4) and `max_role_classification_steps` (2,000,000), in
+///       `SYSTEM_LIMITS_V6`, and a role's leaves to the limits of a `refersTo` reference.
+///     - Config V3 carries the roles (`config` at most 3). The default stays 2: a contract
+///       carries a V3 config where it declares one, and one that does not, a system contract
+///       included, carries a V2 config as at protocol version 15, so a chain born at this
+///       version stores its contracts as a chain upgraded to it does. A contract create or
+///       update carrying a V3 config is active from this version, in format version 3; below
+///       it, and in formats 0 and 1, it is refused unpaid as not active
+///       (`StateTransitionNotActiveError`, 10603). Contract create and update check the leaves
+///       of the roles against state (`data_contract_reference_validation` 1,
+///       `DRIVE_ABCI_VALIDATION_VERSIONS_V12`).
+///     - The rules and the roles are frozen once registered: document type `validate_update` 4
+///       and `validate_config_update` 3 (`DPP_VALIDATION_VERSIONS_V7`), and
+///       `validate_schema_compatibility` 3. An update never sends a config of a lower version
+///       than the stored one.
+///     - A document type stored compiled, in a contract stored as JSON schemas (format version
+///       2), is stored in form 1 (`contract_storage_document_type_version` 1), which holds its
+///       parsed permissions.
+///     - `apply_property_reference` `Some(2)` reads `$actorId`, the identity that signs the
+///       transition, in a `refersTo` or `ownerRefersTo` `findBy` or `where` wherever it reads
+///       the writer, and shared roles name the actor so. Document reference validation 2
+///       (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) is handed the actor beside the owner a lookup
+///       reads, and checks a document write against such a reference with the identity
+///       signing it; every place naming `$ownerId` reads the owner as before. It bills each
+///       element of a list an `inList` reference or role leaf collects
+///       (`where_list_credits_per_element`), once per list for a write's references and once
+///       for a permission decision's role leaves, before the check. A role leaf does not hold by
+///       a document past its `ttl`, whether or not the block-end cleanup has removed it.
+///     - `parse_property_constraints` 2 reads `$actorId` in a `propertyConstraints` or
+///       `deleteConstraints` rule and in the `when` of an `immutable` entry, as an identifier
+///       compared by `equal`, `notEqual`, `in`, `notIn` and `contains` (the needle of an
+///       identifier array), and the native schema check 3
+///       admits it there; a document write judges such a rule with the identity signing it,
+///       the sender of a transfer and the buyer of a purchase among them. A moderator's change
+///       of fields and a restore are decided by moderation's own authority, so no such rule is
+///       judged on them. A `retractedWhen` condition, an indexOnly type's rules and a read
+///       through `$old.` do not read it.
+///     - `authorize_document_action` `Some(0)` (`CONTRACT_VERSIONS_V8`) is the decision whether
+///       a document type's permissions permit one document action by one identity, and its
+///       read-free part.
+///     - `DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6` (`DRIVE_VERSION_V11`): the replace and the
+///       price update conversions write in the name of the stored document's owner, its
+///       storage flags naming whoever holds its storage, and bump the signer's nonce. A write
+///       by the owner is written as before. `document_from_replace_transition_action` 2 records
+///       as `$editorId` the identity writing a replace when it is not the document's owner.
+///     - `$editorId`: on a document type with permissions a replace, a price update or a
+///       transfer by an identity other than the stored owner records it as the revision's
+///       editor, behind presence bit 2048 of document serialization format 3; one by the owner
+///       and a purchase record none, and a moderator's change of fields keeps the stored one.
+///       Neither indexable nor read by a rule. Only such a type sets the bit, so every document
+///       written before is serialized as before.
+///     - `verify_state_transition_was_executed_with_proof` 2 (`DRIVE_VERIFY_METHOD_VERSIONS_V5`)
+///       checks a replace on a document type with permissions against the owner and the price
+///       of the proved document, refuses a document older than the revision a transfer, a price
+///       update or a purchase gave it, checks the document a replace, a price update, a transfer
+///       and a purchase there leave at that revision, unlisted after a transfer or a purchase and
+///       its `$editorId` included, and reports every write there but a create as the affected
+///       state: the proof does not say which identity signed it. Generations 0 and 1 apply the
+///       same rules to a proof whose producer writes in the owner's name.
+///     - The batch `transform_into_action` 3, `contract_moderation_gate` `Some(1)`, create and
+///       replace structure validations 3 and 1, and create, replace, delete, erase, transfer,
+///       price update and purchase state validations 4, 3, 2, `Some(1)`, 1, 1 and 1
+///       (`DRIVE_ABCI_VALIDATION_VERSIONS_V12`) enforce a document type's permissions on every
+///       document action: the decision reads roles and totals billed to the transition, a write
+///       no rule could permit is refused before the permission reads, a grantee's replace and
+///       price update are written in the owner's name, a grantee's replace keeps the
+///       document's listing unless the grantee may reprice it, and a barred identity acts on
+///       its own documents only. A purchase keeps its listing, price and seller checks. Check
+///       tx reserves, for a document action whose state it does not validate, an allowance for
+///       each role leaf and total its decision may read, and, for each other contract a leaf
+///       reads, the fetch of a stored contract of the most it can take, estimated without
+///       state (`permission_reservation` `Some(0)`, `estimated_contract_fetch_cost` `Some(0)`).
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
-    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20)
+    drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28)
     drive_abci: DriveAbciVersion {
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
-        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
+        validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28)
         query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: max_serialized_size is 100,000 bytes (note 9), try_from_definition Some(1) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25); try_from_schema 5, parse_permission_condition, validate_permissions and compile_role Some(0), check_document_type_schema 3, apply_property_reference Some(2), validate_schema_compatibility 3, config up to V3 and compiled document type form 1 register document permissions, parse_property_constraints Some(2) reads the actor in a rule, and authorize_document_action Some(0) decides a document action under permissions (note 28)
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
-        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
+        validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // changed: a private document create of version 1 names a bucket (note 27)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores (note 27)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22); the key exchange contract (note 25)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores (note 27)
     ..PLATFORM_V15
 };
