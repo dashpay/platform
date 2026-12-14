@@ -534,8 +534,23 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
         //    verdict keeps the shortcut, so hosts that do not persist it are
         //    exactly where they were rather than paying for a scan every
         //    launch.
-        let scan_incomplete = self.identity_scan_is_incomplete(wallet_id).await;
-        match self.local_identity_id(wallet_id).await {
+        //    Both are read under one hold of the lock: a settlement that records the
+        //    wallet's first identity together with an owed scan is seen whole or not at
+        //    all, never as an identity without its verdict.
+        let (known, scan_incomplete) = {
+            let wm = self.wallet_manager.read().await;
+            match wm.get_wallet_info(wallet_id) {
+                Some(info) => (
+                    info.identity_manager
+                        .wallet_identity_ids(wallet_id)
+                        .into_iter()
+                        .next(),
+                    info.identity_manager.identity_scan_is_incomplete(wallet_id),
+                ),
+                None => (None, false),
+            }
+        };
+        match known {
             Some(known) if !scan_incomplete => tally.record_local_identity(known),
             Some(known) => {
                 tracing::info!(

@@ -1971,6 +1971,7 @@ pub(super) mod tests {
     #[derive(Default)]
     pub(crate) struct CapturingStore(
         std::sync::Mutex<Vec<crate::changeset::PlatformWalletChangeSet>>,
+        std::sync::atomic::AtomicBool,
     );
 
     impl crate::changeset::PlatformWalletPersistence for CapturingStore {
@@ -1994,9 +1995,21 @@ pub(super) mod tests {
         {
             Ok(Default::default())
         }
+        fn persistence_capabilities(&self) -> crate::changeset::PersistenceCapabilities {
+            if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                crate::changeset::PersistenceCapabilities::ATOMIC_CHANGESETS
+            } else {
+                crate::changeset::PersistenceCapabilities::NONE
+            }
+        }
     }
 
     impl CapturingStore {
+        /// Attest, from here on, that a changeset is committed or rolled back as one unit.
+        pub(crate) fn commit_changesets_whole(&self) {
+            self.1.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+
         /// Every changeset stored so far, removed from the record.
         pub(crate) fn take(&self) -> Vec<crate::changeset::PlatformWalletChangeSet> {
             std::mem::take(&mut *self.0.lock().unwrap())

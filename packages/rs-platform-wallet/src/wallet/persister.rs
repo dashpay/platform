@@ -766,6 +766,15 @@ impl WalletPersister {
         crate::changeset::persists_outbound_account_markers(self.inner.as_ref())
     }
 
+    /// Whether the backend attests that a changeset is committed or rolled back as one
+    /// unit ([`PersistenceCapabilities::ATOMIC_CHANGESETS`]). Without it, a store that
+    /// fails may still have kept part of its changeset.
+    pub(crate) fn commits_changesets_whole(&self) -> bool {
+        self.inner
+            .persistence_capabilities()
+            .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
+    }
+
     /// Whether [`Self::store_durably`] commits a store in one step on this
     /// backend ([`PlatformWalletPersistence::store_and_commit`]). Every
     /// [`NotDurable::Store`] then says nothing of the changeset was staged.

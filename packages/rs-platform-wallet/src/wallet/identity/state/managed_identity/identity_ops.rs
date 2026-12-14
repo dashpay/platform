@@ -4,7 +4,7 @@ use super::key_storage::{DpnsFetch, DpnsNameInfo, IdentityStatus};
 use super::ManagedIdentity;
 use crate::changeset::{
     IdentityChangeSet, IdentityEntry, IdentityKeyEntry, IdentityKeysChangeSet, KeyWithBreadcrumb,
-    PersistenceError,
+    PersistenceError, PlatformWalletChangeSet,
 };
 use crate::wallet::persister::WalletPersister;
 use crate::BlockTime;
@@ -493,10 +493,30 @@ impl ManagedIdentity {
         block_time: BlockTime,
         persister: &WalletPersister,
     ) -> Result<(), PersistenceError> {
+        self.store_fetched_identity_keys_with(
+            fetched,
+            decisions,
+            block_time,
+            PlatformWalletChangeSet::default(),
+            persister,
+        )
+    }
+
+    /// [`Self::store_fetched_identity_keys`], with `with` stored in the same changeset: what
+    /// must reach the store together with the identity or not at all (the consumed row of
+    /// the asset lock that created it). `with` carries no identity and no identity key.
+    pub(crate) fn store_fetched_identity_keys_with(
+        &mut self,
+        fetched: &Identity,
+        decisions: Vec<KeyWithBreadcrumb>,
+        block_time: BlockTime,
+        with: PlatformWalletChangeSet,
+        persister: &WalletPersister,
+    ) -> Result<(), PersistenceError> {
         let decisions = self.key_decisions_for_fetch(fetched, decisions);
         self.take_fetched_identity(fetched, block_time);
         let keys_cs = self.layer_keys(decisions);
-        self.store_keys_and_balance(keys_cs, persister)
+        self.store_keys_and_balance_with(keys_cs, with, persister)
     }
 
     /// The key decisions to store for `decisions` built from `fetched`, each
