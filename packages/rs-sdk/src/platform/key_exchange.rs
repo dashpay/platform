@@ -39,7 +39,7 @@
 //! | Verified | keeps the exchange | [`KeyExchangeCheck::Verified`] |
 //! | Final | passes the entry over | [`KeyExchangeError::NotForRecipient`], `Envelope`, `WrongBucket`, `OtherRecipientKey`, `SameIdentity`, `UnusableKey` (a named key proved absent included), `Signature`, `IdentityNotFound` |
 //! | Not yet | reads it again later | [`RecipientOpening::NotYetProvable`], [`RecipientOpening::KeyUnavailable`], [`KeyExchangeCheck::NotYetProvable`], and every failed read (a page, the identities' keys) |
-//! | The caller's own failure | fixes its keys or its call | [`KeyExchangeError::Encapsulation`] (a private key handed over that is not one), [`KeyExchangeError::OtherParties`] (identities given that the entry does not name) |
+//! | The caller's own failure | fixes its keys or its call | [`KeyExchangeError::Encapsulation`] (a private key handed over that is not one), [`KeyExchangeError::OtherParties`] (identities given that the entry does not name), [`KeyExchangeError::KeyNotRead`] (keys read that do not include the one the entry names) |
 //!
 //! A reader checks its candidate keys are available before it reads pages, and takes
 //! [`RecipientOpening::KeyUnavailable`] as "stop this pass": without the key it cannot tell
@@ -50,7 +50,9 @@
 //! A bucket's cursor moves only past entries that ended verified or final
 //! ([`KeyExchangeCursors::advance`]): past one that is not yet read, it would skip an exchange.
 //!
-//! To check an entry, a reader reads only the keys it names of its two identities, proved
+//! A recipient reads its own identity whole, to try each of its keys before it can open an
+//! entry ([`Sdk::fetch_key_exchange_own_identity`]). Once an entry is open, the reader checks
+//! it against only the keys it names of its two identities, proved
 //! ([`UnverifiedKeyExchange::add_needed`], [`Sdk::fetch_key_exchange_keys`]): one small
 //! answer per identity, however many keys the identity holds.
 //!
@@ -161,6 +163,11 @@ pub enum KeyExchangeError {
     /// appended the entry. Final.
     #[error("the identity {0} the entry names does not exist")]
     IdentityNotFound(Identifier),
+    /// The key the entry names of an identity is not among the keys read of it
+    /// ([`ProvedKeys`]), so nothing proves whether the identity holds it. The caller's own
+    /// failure: the entry is not judged.
+    #[error("key {key_id} of identity {identity} the entry names was not read")]
+    KeyNotRead { identity: Identifier, key_id: KeyID },
 }
 
 impl KeyExchangeError {
@@ -169,7 +176,10 @@ impl KeyExchangeError {
     /// past it. Every other error of opening or checking an entry is final: the entry is
     /// passed over.
     pub fn is_callers_own_failure(&self) -> bool {
-        matches!(self, Self::Encapsulation(_) | Self::OtherParties { .. })
+        matches!(
+            self,
+            Self::Encapsulation(_) | Self::OtherParties { .. } | Self::KeyNotRead { .. }
+        )
     }
 }
 
@@ -260,9 +270,10 @@ pub struct KeyExchangeKeysNeeded {
 pub struct ProvedKeys {
     /// The identity the keys are of.
     pub identity_id: Identifier,
-    /// The keys asked for that the identity holds; a key asked for and not here is proved
-    /// absent. `None` when the identity is proved absent.
-    pub keys: Option<BTreeMap<KeyID, IdentityPublicKey>>,
+    /// Every key asked for, and only those: the key, or `None` when the identity is proved not
+    /// to hold it. A key not in the map was not read, and proves nothing. `None` when the
+    /// identity is proved absent.
+    pub keys: Option<BTreeMap<KeyID, Option<IdentityPublicKey>>>,
     /// The height of the block the proof is of: the earliest, over several reads.
     pub proved_at_height: u64,
 }
@@ -417,19 +428,16 @@ fn unusable(identity: Identifier, key_id: KeyID, reason: impl Into<String>) -> K
     }
 }
 
-/// The key `key_id` among `keys`, the keys of `identity` that were read, if `why_not` finds
-/// nothing against it and it is in force at the block time `at_ms`. A key not among them does
-/// not exist: `keys` is a whole identity's, or a proved read naming the key.
+/// The key `key_id` of `identity`, as proved to be held (`Some`) or not (`None`), if it is held,
+/// `why_not` finds nothing against it, and it is in force at the block time `at_ms`.
 fn usable_key(
     identity: Identifier,
-    keys: &BTreeMap<KeyID, IdentityPublicKey>,
+    key: Option<&IdentityPublicKey>,
     key_id: KeyID,
     at_ms: TimestampMillis,
     why_not: fn(&IdentityPublicKey) -> Option<String>,
 ) -> Result<&IdentityPublicKey, KeyExchangeError> {
-    let key = keys
-        .get(&key_id)
-        .ok_or_else(|| unusable(identity, key_id, "does not exist"))?;
+    let key = key.ok_or_else(|| unusable(identity, key_id, "does not exist"))?;
     if let Some(reason) = why_not(key) {
         return Err(unusable(identity, key_id, reason));
     }
@@ -443,6 +451,19 @@ fn usable_key(
     Ok(key)
 }
 
+/// The key `key_id` of `identity` as `keys`, a read of some of its keys, proves it: held
+/// (`Some`) or proved absent (`None`). A key the read did not cover proves nothing, and is the
+/// caller's own failure ([`KeyExchangeError::KeyNotRead`]).
+fn named_key(
+    identity: Identifier,
+    keys: &BTreeMap<KeyID, Option<IdentityPublicKey>>,
+    key_id: KeyID,
+) -> Result<Option<&IdentityPublicKey>, KeyExchangeError> {
+    keys.get(&key_id)
+        .map(Option::as_ref)
+        .ok_or(KeyExchangeError::KeyNotRead { identity, key_id })
+}
+
 /// The key `key_id` of `identity` if an exchange can be written to it at the block time
 /// `at_ms`: [`key_exchange_recipient_keys`]'s rule.
 pub fn key_exchange_recipient_key(
@@ -452,7 +473,7 @@ pub fn key_exchange_recipient_key(
 ) -> Result<&IdentityPublicKey, KeyExchangeError> {
     usable_key(
         identity.id(),
-        identity.public_keys(),
+        identity.public_keys().get(&key_id),
         key_id,
         at_ms,
         why_not_recipient_key,
@@ -486,7 +507,7 @@ pub fn key_exchange_initiator_key(
 ) -> Result<&IdentityPublicKey, KeyExchangeError> {
     usable_key(
         identity.id(),
-        identity.public_keys(),
+        identity.public_keys().get(&key_id),
         key_id,
         at_ms,
         why_not_initiator_key,
@@ -1080,16 +1101,27 @@ impl UnverifiedKeyExchange {
                 });
             }
         }
-        usable_key(
+        // A key only a read naming it proves held or not: one not read refuses nothing
+        let recipient_key = named_key(
             recipient.identity_id,
             recipient_keys,
+            self.header.recipient_key_id,
+        )?;
+        let initiator_key = named_key(
+            initiator.identity_id,
+            initiator_keys,
+            self.header.initiator_key_id,
+        )?;
+        usable_key(
+            recipient.identity_id,
+            recipient_key,
             self.header.recipient_key_id,
             block_time_ms,
             why_not_recipient_key,
         )?;
         let initiator_key = usable_key(
             initiator.identity_id,
-            initiator_keys,
+            initiator_key,
             self.header.initiator_key_id,
             block_time_ms,
             why_not_initiator_key,
@@ -1256,7 +1288,8 @@ async fn fetch_identity_keys(
     } else {
         key_ids.chunks(per_read).collect()
     };
-    let mut keys = BTreeMap::new();
+    // Every key asked for is in the map: held, or proved absent by the read that named it
+    let mut keys: BTreeMap<KeyID, Option<IdentityPublicKey>> = BTreeMap::new();
     let mut proved_at_height = u64::MAX;
     for chunk in chunks {
         let query = IdentityWithKeysQuery::by_id(identity_id).with_keys(
@@ -1274,7 +1307,8 @@ async fn fetch_identity_keys(
             });
         };
         proved_at_height = proved_at_height.min(metadata.height);
-        keys.extend(read.public_keys);
+        let mut held = read.public_keys;
+        keys.extend(chunk.iter().map(|key_id| (*key_id, held.remove(key_id))));
     }
     Ok(ProvedKeys {
         identity_id,
@@ -1474,7 +1508,13 @@ mod tests {
     fn keys_at(identity: &Identity, height: u64) -> ProvedKeys {
         ProvedKeys {
             identity_id: identity.id(),
-            keys: Some(identity.public_keys().clone()),
+            keys: Some(
+                identity
+                    .public_keys()
+                    .iter()
+                    .map(|(key_id, key)| (*key_id, Some(key.clone())))
+                    .collect(),
+            ),
             proved_at_height: height,
         }
     }
@@ -2803,7 +2843,8 @@ mod tests {
     }
 
     /// More named keys of one identity than one answer holds are read in several reads, and
-    /// put together.
+    /// put together: every key asked for is covered, held or proved absent, whichever read
+    /// named it.
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_read_more_named_keys_than_one_answer_holds_in_several_reads() {
@@ -2812,10 +2853,12 @@ mod tests {
             .query
             .max_returned_elements as KeyID;
         let key_ids: Vec<KeyID> = (0..=per_read).collect();
+        // It holds every key asked for but 7, in the first read, and 100, in the second
         let many = identity(
             INITIATOR_ID,
             key_ids
                 .iter()
+                .filter(|key_id| ![7, per_read].contains(*key_id))
                 .map(|key_id| {
                     key_v0(
                         *key_id,
@@ -2849,7 +2892,67 @@ mod tests {
             .await
             .expect("read in two reads");
         assert_eq!(proved.proved_at_height, APPENDED_AT_HEIGHT);
-        assert_eq!(proved.keys.expect("it exists").len(), key_ids.len());
+        let keys = proved.keys.expect("it exists");
+        assert_eq!(
+            keys.keys().copied().collect::<Vec<_>>(),
+            key_ids,
+            "every key asked for is covered"
+        );
+        assert_eq!(keys[&7], None, "proved absent by the first read");
+        assert_eq!(keys[&per_read], None, "proved absent by the second read");
+        assert!(keys[&0].is_some());
+    }
+
+    /// A read of some keys is no proof about a key it did not name: checked against a read of
+    /// A/{7}, an entry naming A/2 is the caller's own failure, never refused. A read naming
+    /// A/2 that proves it absent refuses the entry, as final.
+    #[test]
+    fn should_judge_a_named_key_only_by_a_read_that_covered_it() {
+        let opened = open_key_exchange_as_initiator(&read(&guide_entry()), &RECOVERY_SECRET)
+            .expect("it opens");
+        let recipient_keys = keys_at(&recipient(), APPENDED_AT_HEIGHT);
+        let initiator_read = |keys: Vec<(KeyID, Option<IdentityPublicKey>)>| ProvedKeys {
+            identity_id: Identifier::new(INITIATOR_ID),
+            keys: Some(keys.into_iter().collect()),
+            proved_at_height: APPENDED_AT_HEIGHT,
+        };
+
+        let not_read = opened
+            .verify(
+                &initiator_read(vec![(7, Some(initiator_key(None)))]),
+                &recipient_keys,
+            )
+            .map(|_| ())
+            .expect_err("key 2 was not read");
+        assert_eq!(
+            not_read,
+            KeyExchangeError::KeyNotRead {
+                identity: Identifier::new(INITIATOR_ID),
+                key_id: INITIATOR_KEY_ID,
+            }
+        );
+        assert!(not_read.is_callers_own_failure(), "not judged");
+
+        let absent = opened
+            .verify(
+                &initiator_read(vec![(INITIATOR_KEY_ID, None)]),
+                &recipient_keys,
+            )
+            .map(|_| ())
+            .expect_err("key 2 is proved absent");
+        assert!(
+            matches!(absent, KeyExchangeError::UnusableKey { .. }),
+            "{absent:?}"
+        );
+        assert!(!absent.is_callers_own_failure(), "final");
+
+        assert!(matches!(
+            opened.verify(
+                &initiator_read(vec![(INITIATOR_KEY_ID, Some(initiator_key(None)))]),
+                &recipient_keys,
+            ),
+            Ok(KeyExchangeCheck::Verified(_))
+        ));
     }
 
     /// Every failed read fails the batch, a transport error and a node behind twice included,
