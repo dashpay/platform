@@ -796,11 +796,79 @@ describe('verified package transaction', () => {
         }
         return fetch(url, settings);
       };
-      assert.equal((await install(timer())).outcome, 'soaking');
+      const first = await install(timer());
+      assert.equal(first.outcome, 'soaking');
+      assert.match(first.message, /Could not check GitHub releases: Release source returned HTTP 503/);
       age(7);
-      assert.equal((await install(timer())).outcome, 'upgraded');
+      const result = await install(timer());
+      assert.equal(result.outcome, 'upgraded');
+      assert.match(result.message, /Could not check GitHub releases: Release source returned HTTP 503/);
       assert.equal(backoff(), undefined);
       assert.ok(calls.some((call) => call.startsWith(pool)));
+    });
+
+    describe('with an automatic update deadline', () => {
+      const poolFails = () => {
+        throw Object.assign(new Error('Release source returned HTTP 503'), { status: 503, nextAttempt: Date.now() + 600000 });
+      };
+      let githubTimeouts;
+      beforeEach(() => {
+        githubTimeouts = [];
+        const { fetch } = services;
+        services.fetch = async (url, settings = {}) => {
+          if (url.startsWith('https://github.com') && url.endsWith('.deb')) { githubTimeouts.push(settings.timeout); }
+          return fetch(url, settings);
+        };
+      });
+
+      it('should bound the GitHub retry by the time left in the tick', async () => {
+        failPool(poolFails);
+        assert.equal((await install(timer({ deadline: Date.now() + 5000 }))).outcome, 'soaking');
+        age(7);
+        assert.equal((await install(timer({ deadline: Date.now() + 5000 }))).outcome, 'upgraded');
+        assert.equal(githubTimeouts.length, 1);
+        assert.ok(githubTimeouts[0] > 0 && githubTimeouts[0] <= 5000, `GitHub timeout ${githubTimeouts[0]}`);
+      });
+
+      it('should bound a directly discovered GitHub package by the time left in the tick', async () => {
+        refresh = false;
+        services.resolve = async () => ({ state: 'up-to-date' });
+        assert.equal((await install(timer({ deadline: Date.now() + 5000 }))).outcome, 'soaking');
+        age(7);
+        assert.equal((await install(timer({ deadline: Date.now() + 5000 }))).outcome, 'upgraded');
+        assert.ok(githubTimeouts[0] > 0 && githubTimeouts[0] <= 5000, `GitHub timeout ${githubTimeouts[0]}`);
+      });
+
+      it('should defer instead of retrying GitHub when the pool used up the tick', async () => {
+        const options = timer({ deadline: Date.now() + 60000 });
+        assert.equal((await install(options)).outcome, 'soaking');
+        age(7);
+        failPool(() => {
+          options.deadline = Date.now() - 1;
+          return poolFails();
+        });
+        const result = await install(options);
+        assert.equal(result.outcome, 'deferred');
+        assert.match(result.message, /ran out of time/);
+        assert.deepEqual(githubTimeouts, []);
+        assert.ok(!calls.includes('apt install'));
+        assert.equal(backoff(), undefined);
+      });
+
+      it('should defer before downloading from the pool when the tick has already expired', async () => {
+        assert.equal((await install(timer({ deadline: Date.now() + 60000 }))).outcome, 'soaking');
+        age(7);
+        const result = await install(timer({ deadline: Date.now() - 1 }));
+        assert.equal(result.outcome, 'deferred');
+        assert.ok(!calls.some((call) => call.endsWith('.deb')));
+        assert.equal(backoff(), undefined);
+      });
+
+      it('should keep the default GitHub retry timeout on a manual upgrade', async () => {
+        failPool(poolFails);
+        assert.equal((await install()).outcome, 'upgraded');
+        assert.deepEqual(githubTimeouts, [undefined]);
+      });
     });
 
     it('should install the apt candidate when a custom pin refuses a newer GitHub release', async () => {
