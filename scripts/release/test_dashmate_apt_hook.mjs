@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { runVerifiedTransaction } from '../../packages/dashmate/src/update/installVerifiedPackage.js';
+import installVerifiedPackage from '../../packages/dashmate/src/update/installVerifiedPackage.js';
 import { defaultRunTransaction } from '../../packages/dashmate/src/update/upgradePackage.js';
 import { RELEASE_CONTEXT } from '../../packages/dashmate/src/update/release/slhDsa.js';
 
@@ -117,8 +117,14 @@ function refused(args, pattern, { parsed = [] } = {}) {
   assert.notEqual(result.status, 0, `${args.join(' ')}\n${result.stdout}\n${result.stderr}`);
   assert.match(result.stderr, pattern);
   assert.match(result.stderr, /Failure running script \/usr\/lib\/dashmate\/apt-hook/);
-  const refusals = result.stderr.split('\n').filter((line) => /^dashmate (apt hook: |.* was not installed: )/.test(line));
+  const refusals = result.stderr.split('\n')
+    .filter((line) => /^dashmate (apt hook: |apt hook refused this apt run: |.* was not installed: )/.test(line));
   assert.equal(refusals.length, 1, result.stderr);
+  // A refusal by the verifier stops every package of the run, so it names the way past it once.
+  if (!refusals[0].startsWith('dashmate apt hook: ')) {
+    assert.match(refusals[0], /run sudo apt-mark hold dashmate, retry, then run sudo apt-mark unhold dashmate\.$/);
+    assert.equal(refusals[0].split('apt-mark hold dashmate').length, 2, refusals[0]);
+  }
   assert.equal(installed(), before);
   assert.equal(installed('dashmate-hook-other'), otherBefore);
   // dpkg-deb read nothing but what the list allows: nothing before the signatures and digest passed.
@@ -137,38 +143,41 @@ publish('1.0.3', deb('1.0.3-1'), [[true, true]]);
 publish('1.0.4', deb('1.0.4-1'), [[true, true], [true, false]]);
 publish('1.0.5', deb('1.0.5-1'));
 
-// Dashmate's own install, with its evidence staged, needs no network at the dpkg boundary.
+// Dashmate's own install, through its real entry point, purges what a crashed run left, stages
+// its evidence, and needs no network at the dpkg boundary.
 {
   reset();
   clearLogs();
   const hosts = fs.readFileSync('/etc/hosts', 'utf8');
   const offline = hosts.replace('127.0.0.1 apt.services.dash.org github.com', '127.0.0.1 apt.services.dash.org\n127.0.0.2 github.com');
   assert.notEqual(offline, hosts);
+  const leftovers = [
+    path.join(STATE, 'evidence', 'v1', '.new-crashed'),
+    path.join(STATE, 'evidence', 'v1', 'f'.repeat(64)),
+    path.join(STATE, 'transaction', 'package-crashed'),
+  ];
+  for (const directory of leftovers) { fs.mkdirSync(directory, { recursive: true, mode: 0o700 }); }
+  fs.writeFileSync(path.join(leftovers[1], 'SHA256SUMS'), 'stale\n', { mode: 0o600 });
+  const genuine = sha256(fs.readFileSync(path.join(releases, 'v1.0.1', `dashmate_1.0.1-1_${arch}.deb`)));
   let staged;
-  const result = await runVerifiedTransaction(
-    { mode: 'manual', approvedMajor: 1, assertLock() {} },
-    fs.mkdtempSync(path.join(work, 'staged-')),
-    {
-      signers,
-      stateDir: fs.mkdtempSync(path.join(work, 'staged-state-')),
-      evidence: path.join(STATE, 'evidence'),
-      transaction: async (file, args, settings) => {
-        if (args[0] !== 'install') { return defaultRunTransaction(file, args, settings); }
-        staged = fs.readdirSync(path.join(STATE, 'evidence', 'v1'));
-        fs.writeFileSync('/etc/hosts', offline);
-        try {
-          return await defaultRunTransaction(file, args, settings);
-        } finally {
-          fs.writeFileSync('/etc/hosts', hosts);
-        }
-      },
+  const result = await installVerifiedPackage({ mode: 'manual', approvedMajor: 1, assertLock() {} }, {
+    signers,
+    transaction: async (file, args, settings) => {
+      if (args[0] !== 'install') { return defaultRunTransaction(file, args, settings); }
+      staged = fs.readdirSync(path.join(STATE, 'evidence', 'v1'));
+      fs.writeFileSync('/etc/hosts', offline);
+      try {
+        return await defaultRunTransaction(file, args, settings);
+      } finally {
+        fs.writeFileSync('/etc/hosts', hosts);
+      }
     },
-  );
+  });
   assert.equal(result.outcome, 'upgraded', JSON.stringify(result));
   assert.equal(installed(), '1.0.1-1');
-  assert.equal(staged.length, 1);
-  assert.match(staged[0], /^[0-9a-f]{64}$/);
+  assert.deepEqual(staged, [genuine]);
   assert.deepEqual(fs.readdirSync(path.join(STATE, 'evidence', 'v1')), []);
+  assert.deepEqual(fs.readdirSync(path.join(STATE, 'transaction')), []);
   assert.deepEqual(read(STUB_LOG), ['apt-verify']);
   assert.ok(!fs.existsSync(path.join(STATE, 'hook')));
 }
@@ -204,6 +213,7 @@ reset();
   fs.writeFileSync(tampered, bytes);
   index([{ file: tampered }]);
   refused(['install', '--only-upgrade', 'dashmate'], /dashmate 1\.0\.2-1 was not installed: its SHA-256 is not in the release manifest that two maintainers signed/);
+  refused(['dist-upgrade'], /dashmate 1\.0\.2-1 was not installed: its SHA-256 is not in the release manifest/);
 
   // A mixed run stops for every package, and holding dashmate lets the others through.
   index([{ file: tampered }, { file: other('2') }]);
@@ -226,6 +236,13 @@ reset();
   refused(['install', 'dashmate'], /dashmate 1:1\.0\.2-1 was not installed: its control fields do not match what apt announced \(the file says version 1\.0\.2-1\)/, {
     parsed: [`--field /var/cache/apt/archives/dashmate_1%3a1.0.2-1_${arch}.deb Package Architecture Version`],
   });
+}
+
+// A signed index can fold its Version field, and apt copies the fold into the hook's input:
+// the first line then looks like a configure line and the second hides the unpack.
+{
+  index([{ file: deb('1.0.3-1'), version: `1.0.5-1 ${arch} none **CONFIGURE**\n x` }]);
+  refused(['install', 'dashmate'], /dashmate apt hook refused this apt run: apt sent a malformed dashmate line/);
 }
 
 // One signer, and an OpenPGP half without its SLH-DSA half.
@@ -295,7 +312,9 @@ reset();
   index([{ file: other('2') }]);
   const local = path.join(work, 'local', path.basename(deb('1.0.2-1')));
   must('/usr/bin/apt-get', [...sources, '-y', 'install', local]);
+  // dpkg's record and the files it unpacked both say it is the named package
   assert.equal(installed(), '1.0.2-1');
+  assert.equal(fs.readFileSync('/usr/share/dashmate-fixture/payload', 'utf8'), 'hook-1.0.2\n');
   assert.ok(read(CAPTURE).includes(`dashmate 1.0.0-1 ${arch} none < 1.0.2-1 ${arch} none ${local}`), read(CAPTURE).join('\n'));
 }
 
@@ -331,6 +350,9 @@ reset();
         fs.renameSync(layout, path.join(STATE, 'evidence', 'real'));
         fs.symlinkSync(path.join(STATE, 'evidence', 'real'), layout);
       },
+      // a signer file missing
+      () => fs.rmSync(path.join(stage(), 'SHA256SUMS.signer-1.slhdsa')),
+      () => fs.rmSync(path.join(stage(), 'SHA256SUMS.signer-0.asc')),
       // a directory other users can read
       () => fs.chmodSync(stage(), 0o755),
     ]) {

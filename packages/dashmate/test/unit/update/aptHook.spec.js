@@ -51,10 +51,15 @@ describe('apt hook verifier', () => {
     return Buffer.from(manifest);
   };
   const check = (data) => verifyAptInstall(data, services);
+  const HOLD = 'run sudo apt-mark hold dashmate, retry, then run sudo apt-mark unhold dashmate';
   const refused = (data, pattern) => assert.rejects(check(data), (error) => {
     assert.ok(error.refusal, error.stack);
-    assert.match(refusalLine(error), pattern);
-    assert.doesNotMatch(refusalLine(error), /\n/);
+    const message = refusalLine(error);
+    assert.match(message, pattern);
+    assert.doesNotMatch(message, /\n/);
+    // every refusal stops the whole apt run, so it names the way past it exactly once
+    assert.ok(message.endsWith(`${HOLD}.`), message);
+    assert.equal(message.split('apt-mark hold dashmate').length, 2, message);
     return true;
   });
   const parsed = () => calls.filter(([bin]) => bin === '/usr/bin/dpkg-deb');
@@ -121,7 +126,7 @@ describe('apt hook verifier', () => {
 
   it('should refuse a tampered package before dpkg-deb reads it', async () => {
     fs.writeFileSync(deb, 'tampered dashmate 5.2.1');
-    await refused(input(line()), /dashmate 5\.2\.1-1 was not installed: its SHA-256 is not in the release manifest that two maintainers signed\. Nothing was changed\. Do not install this file by other means; report it\.$/);
+    await refused(input(line()), /dashmate 5\.2\.1-1 was not installed: its SHA-256 is not in the release manifest that two maintainers signed\. Nothing was changed\. Do not install this file by other means; report it\. To install your other packages now, run sudo apt-mark hold dashmate, retry, then run sudo apt-mark unhold dashmate\.$/);
     assert.equal(parsed().length, 0);
   });
 
@@ -211,6 +216,14 @@ describe('apt hook verifier', () => {
   describe('hook lines', () => {
     [
       ['two unpack lines', () => input(line(), line()), /more than one dashmate package/],
+      // apt copies a folded Version field from a signed index verbatim into its lines
+      ['a folded line after a genuine unpack', () => input(line(), ` x amd64 none ${deb}`), /malformed/],
+      ['a folded line behind a configure sentinel', () => input(
+        'dashmate 5.2.0-1 amd64 none < 5.9.0-1 amd64 none **CONFIGURE**',
+        ` x amd64 none ${deb}`,
+      ), /malformed/],
+      ['a line indented with a tab', () => input(`\tx amd64 none ${deb}`), /malformed/],
+      ['an empty line', () => Buffer.from(`\n${line()}\n`), /malformed/],
       ['an **ERROR** action', () => input(line('5.2.1-1', '**ERROR**')), /could not name the dashmate package file/],
       ['a relative path', () => input(line('5.2.1-1', 'archives/dashmate.deb')), /not absolute/],
       ['a control character in the path', () => input(line('5.2.1-1', `${deb}\r`)), /control character/],
@@ -245,12 +258,14 @@ describe('apt hook verifier', () => {
     it('should refuse a symlink to a genuine package', async () => {
       const link = path.join(archives, 'link.deb');
       fs.symlinkSync(deb, link);
-      await refused(input(line('5.2.1-1', link)), /not owned by root or can be written by other users.*dashmate update --upgrade/);
+      await refused(input(line('5.2.1-1', link)), new RegExp(`the path of its package file passes through the symlink ${link}.*dashmate update --upgrade`));
     });
 
-    it('should refuse a symlinked directory above the package', async () => {
-      fs.symlinkSync(archives, path.join(base, 'linked'));
-      await refused(input(line('5.2.1-1', path.join(base, 'linked', path.basename(deb)))), /not owned by root/);
+    it('should refuse a symlinked directory above the package and name it', async () => {
+      const linked = path.join(base, 'linked');
+      fs.symlinkSync(archives, linked);
+      await refused(input(line('5.2.1-1', path.join(linked, path.basename(deb)))), new RegExp(`passes through the symlink ${linked}\\.`));
+      assert.equal(calls.filter(([kind]) => kind === 'fetch').length, 0);
     });
 
     [['world-writable', 0o777], ['group-writable', 0o775], ['sticky world-writable', 0o1777]].forEach(([name, mode]) => {
@@ -264,8 +279,17 @@ describe('apt hook verifier', () => {
     it('should refuse a package file other users can write', async () => {
       fs.chmodSync(deb, 0o646);
       await refused(input(line()), /can be written by other users/);
+      // a group other than root's may not write it, whatever group this test runs in
+      const { gid } = fs.statSync(deb);
       fs.chmodSync(deb, 0o664);
+      services.rootGid = gid + 1;
       await refused(input(line()), /can be written by other users/);
+    });
+
+    it('should accept a package file that only root\'s group may also write', async () => {
+      fs.chmodSync(deb, 0o664);
+      services.rootGid = fs.statSync(deb).gid;
+      await check(input(line()));
     });
 
     it('should refuse to work in a state directory that root does not own', async () => {
@@ -450,7 +474,8 @@ describe('apt hook verifier', () => {
       services.run = async () => { throw new Error('dpkg\nfailed'); };
       const { code, stderr } = await run(input(line()));
       assert.equal(code, 1);
-      assert.equal(stderr, "dashmate apt hook could not check dashmate: dpkg failed. Nothing was changed. See 'The apt hook' in the dashmate update guide.\n");
+      assert.equal(stderr, "dashmate apt hook could not check dashmate: dpkg failed. Nothing was changed. See 'The apt hook' in the dashmate update guide. "
+        + 'To install your other packages now, run sudo apt-mark hold dashmate, retry, then run sudo apt-mark unhold dashmate.\n');
     });
   });
 });

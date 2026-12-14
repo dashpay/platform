@@ -12,9 +12,9 @@ import { DASHMATE_VERSION } from '../../../src/constants.js';
 import { withPackageLock } from '../../../src/commands/package-upgrade.js';
 import resolveUpdateCandidate from '../../../src/update/resolveUpdateCandidate.js';
 import { parseManifest } from '../../../src/update/release/manifest.js';
-import {
+import installVerifiedPackage, {
   configuredPackage, emptyPrivateDirectory, exactPrerelease, installedPackage, packageFailure, previewPackage,
-  runVerifiedTransaction,
+  publishEvidence, runVerifiedTransaction,
 } from '../../../src/update/installVerifiedPackage.js';
 import { verifyAptInstall } from '../../../src/update/release/aptHook.js';
 import manualPackageUpgrade from '../../../src/update/manualPackageUpgrade.js';
@@ -1118,6 +1118,104 @@ describe('verified package transaction', () => {
       };
       await assert.rejects(install(), /apt-hook/);
       assert.deepEqual(fs.readdirSync(layout()), []);
+    });
+
+    describe('when removing the staged evidence fails', () => {
+      const { rmSync } = fs;
+      beforeEach(() => {
+        fs.rmSync = (target, settings) => {
+          // only the removal of evidence already published, not the clearing before publishing
+          if (target === path.join(layout(), digest) && fs.existsSync(target)) {
+            throw Object.assign(new Error(`EBUSY: resource busy, rmdir '${target}'`), { code: 'EBUSY' });
+          }
+          return rmSync(target, settings);
+        };
+      });
+      afterEach(() => { fs.rmSync = rmSync; });
+
+      it('should still report the upgrade, with a warning', async () => {
+        const result = await install();
+        assert.equal(result.outcome, 'upgraded');
+        assert.match(result.message, /Could not remove the evidence staged for the apt hook .*EBUSY/);
+      });
+
+      it('should keep the apt failure and what dpkg reports after it', async () => {
+        services.transaction = async (bin, args, { onSpawn }) => {
+          if (args[0] === '--audit') { return { exitCode: 0, stdout: '', stderr: '' }; }
+          onSpawn();
+          state = `install ok installed\t${packageVersion}\tamd64\n`;
+          return { exitCode: 100, stdout: '', stderr: 'E: Sub-process /usr/bin/dpkg returned an error code (1)' };
+        };
+        await assert.rejects(install(), (error) => {
+          assert.match(error.message, /apt-get failed\. E: Sub-process/);
+          assert.doesNotMatch(error.message, /EBUSY/);
+          assert.equal(packageFailure(error).packageState, 'uncertain');
+          return true;
+        });
+      });
+
+      it('should release the leases when apt never started', async () => {
+        const approve = {
+          mode: 'unattended',
+          policy: 'patch',
+          deadline: Date.now() + 30000,
+          assertLock() {},
+          authorize: async () => ({ assertHeld() {}, release: () => calls.push('leases released') }),
+        };
+        assert.equal((await install(approve)).outcome, 'soaking');
+        const observations = path.join(directory, 'releases.json');
+        const history = JSON.parse(fs.readFileSync(observations));
+        Object.values(history.seen)[0].firstSeenAt -= 7 * 3600000;
+        fs.writeFileSync(observations, JSON.stringify(history));
+        services.transaction = async (bin, args) => {
+          if (args[0] === '--audit') { return { exitCode: 0, stdout: '', stderr: '' }; }
+          throw new Error('could not start apt-get');
+        };
+        await assert.rejects(install(approve), /could not start apt-get/);
+        assert.equal(calls.filter((call) => call === 'leases released').length, 1);
+      });
+    });
+
+    it('should remove the published evidence when syncing its directory fails after the rename', () => {
+      const root = path.join(directory, 'evidence');
+      const { renameSync, fsyncSync } = fs;
+      let renamed = false;
+      fs.renameSync = (...args) => {
+        renameSync(...args);
+        renamed = true;
+      };
+      fs.fsyncSync = (fd) => {
+        if (renamed) { throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' }); }
+        return fsyncSync(fd);
+      };
+      try {
+        assert.throws(() => publishEvidence(root, digest, { manifest: Buffer.from('manifest'), signatures: new Map() }), /EIO/);
+      } finally {
+        fs.renameSync = renameSync;
+        fs.fsyncSync = fsyncSync;
+      }
+      assert.ok(renamed);
+      assert.deepEqual(fs.readdirSync(path.join(root, 'v1')), []);
+    });
+
+    it('should purge what a crashed run left before its entry point stages new evidence', async () => {
+      const leftovers = [
+        path.join(layout(), '.new-crashed'),
+        path.join(layout(), 'f'.repeat(64)),
+        path.join(directory, 'transaction', 'package-crashed'),
+      ];
+      for (const leftover of leftovers) { fs.mkdirSync(leftover, { recursive: true, mode: 0o700 }); }
+      fs.writeFileSync(path.join(leftovers[1], 'SHA256SUMS'), 'stale\n', { mode: 0o600 });
+      atInstall = async () => {
+        assert.deepEqual(fs.readdirSync(layout()), [digest]);
+        assert.equal(fs.readdirSync(path.join(directory, 'transaction')).length, 1);
+        calls.push('purged before staging');
+      };
+      const result = await installVerifiedPackage(manual, { ...services, stateDir: directory, uid: process.getuid() });
+      assert.equal(result.outcome, 'upgraded');
+      assert.ok(calls.includes('purged before staging'));
+      assert.deepEqual(fs.readdirSync(layout()), []);
+      assert.deepEqual(fs.readdirSync(path.join(directory, 'transaction')), []);
     });
 
     it('should empty what a crashed run left, including unfinished evidence', () => {
