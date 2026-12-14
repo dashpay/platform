@@ -47,12 +47,12 @@ pub(crate) async fn fetch_proved_identity(
 }
 
 /// How many identities [`fetch_proved_identities`] fetches at once.
-pub(crate) const PROVED_IDENTITY_FETCHES: usize = 4;
+const PROVED_IDENTITY_FETCHES: usize = 4;
 
 /// `identity_id` proved at or after `height` with `fetch`: fetched once more when a node served
 /// a proof from an earlier block, then the retryable `Error::StaleNode(StaleNodeError::Height)`.
 /// A failed fetch fails with its own error.
-pub(crate) async fn prove_at_least<F, Fut>(
+async fn prove_at_least<F, Fut>(
     identity_id: Identifier,
     height: u64,
     fetch: &F,
@@ -92,18 +92,35 @@ where
     F: Fn(Identifier) -> Fut + Sync,
     Fut: std::future::Future<Output = Result<ProvedIdentity, Error>> + Send,
 {
-    let fetch = &fetch;
-    // Owned pairs: a future borrowing the map's entries through the stream's closure is not
-    // `Send` (rust-lang/rust#100013), and hosts spawn this one.
-    let needed: Vec<(Identifier, u64)> = needed
+    let needed = needed
         .iter()
-        .map(|(identity_id, height)| (*identity_id, *height))
+        .map(|(identity_id, height)| (*identity_id, *height, ()))
         .collect();
+    fetch_proved_identities_reading(needed, |identity_id, _: &()| fetch(identity_id)).await
+}
+
+/// [`fetch_proved_identities`] with `fetch` given what to read of each identity, `what`, as
+/// `needed` lists it beside the identity and its height: the key exchange reader names the
+/// keys it reads (`Sdk::fetch_key_exchange_identities`). The same batching, a few at a time,
+/// and the same rule for a stale proof, for every reader.
+pub(crate) async fn fetch_proved_identities_reading<W, F, Fut>(
+    needed: Vec<(Identifier, u64, W)>,
+    fetch: F,
+) -> Result<BTreeMap<Identifier, ProvedIdentity>, Error>
+where
+    W: Send + Sync,
+    F: Fn(Identifier, &W) -> Fut + Sync,
+    Fut: std::future::Future<Output = Result<ProvedIdentity, Error>> + Send,
+{
+    let fetch = &fetch;
+    // Owned entries: a future borrowing a map's entries through the stream's closure is not
+    // `Send` (rust-lang/rust#100013), and hosts spawn this one.
     futures::stream::iter(needed)
-        .map(|(identity_id, height)| async move {
+        .map(|(identity_id, height, what)| async move {
+            let read = |identity_id| fetch(identity_id, &what);
             Ok((
                 identity_id,
-                prove_at_least(identity_id, height, fetch).await?,
+                prove_at_least(identity_id, height, &read).await?,
             ))
         })
         .buffer_unordered(PROVED_IDENTITY_FETCHES)
