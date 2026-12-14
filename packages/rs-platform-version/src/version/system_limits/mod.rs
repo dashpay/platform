@@ -121,7 +121,7 @@ pub struct SystemLimits {
     /// Most bytes an entry of a private document type may take (`private.entrySize`, protocol
     /// version 15): 4096 in `SYSTEM_LIMITS_V5`, 16,384 from `SYSTEM_LIMITS_V6`, `None` in the
     /// earlier tables, which admit no private document type. A private create transition's
-    /// basic structure holds every entry to it as well. Read by `parse_private_document` 0 of parser generation 3
+    /// basic structure holds every entry to it as well. Read by both generations of `parse_private_document`
     /// (`apply_private_document`) under full validation: registration refuses a larger
     /// `entrySize`; a contract read back from state passed it. Drive stores each entry with a 16-byte header of its own, which
     /// this does not count.
@@ -276,6 +276,8 @@ pub struct SystemLimits {
     /// protocol version 15, then 112,000 to fit the contract, group fields and signature.
     /// Tenderdash's unversioned `max-tx-bytes` must accommodate both limits.
     pub max_contract_state_transition_size: u64,
+    /// Optional per-transition witness limit, counted inside the transition size limit.
+    pub max_witness_size: Option<u64>,
     /// Maximum number of batched transitions (document and token transitions counted together)
     /// one batch state transition may carry.
     ///

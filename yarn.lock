@@ -1848,6 +1848,20 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@dashevo/key-exchange-contract@workspace:packages/key-exchange-contract":
+  version: 0.0.0-use.local
+  resolution: "@dashevo/key-exchange-contract@workspace:packages/key-exchange-contract"
+  dependencies:
+    "@dashevo/wasm-dpp": "workspace:*"
+    chai: "npm:^4.3.10"
+    dirty-chai: "npm:^2.0.1"
+    eslint: "npm:^9.18.0"
+    mocha: "npm:^11.1.0"
+    sinon: "npm:^18.0.1"
+    sinon-chai: "npm:^3.7.0"
+  languageName: unknown
+  linkType: soft
+
 "@dashevo/keyword-search-contract@workspace:packages/keyword-search-contract":
   version: 0.0.0-use.local
   resolution: "@dashevo/keyword-search-contract@workspace:packages/keyword-search-contract"

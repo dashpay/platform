@@ -2,9 +2,6 @@ use key_wallet::wallet::managed_wallet_info::fee::FeeRate;
 use key_wallet::wallet::managed_wallet_info::transaction_builder::TransactionBuilder;
 
 /// Fee rate, in duffs per kB, of every Core transaction the wallet builds.
-///
-/// Masternodes InstantSend-lock a transaction only when its fee rate is high enough for
-/// the current mempool depth, so the old 1 duff/byte relay minimum is not enough.
 pub const CORE_FEE_RATE_DUFFS_PER_KB: u64 = 100_000;
 
 /// Returns [`CORE_FEE_RATE_DUFFS_PER_KB`] as a [`FeeRate`].
@@ -22,12 +19,10 @@ pub fn core_fee_for_size(size_bytes: u64) -> Option<u64> {
 /// Returns an empty builder priced at [`core_fee_rate`] that spends only final
 /// coins.
 ///
-/// Every Core transaction the wallet builds starts here, so none falls back to
-/// key-wallet's own default rate, and none selects a coin that is neither
-/// confirmed nor InstantSend-locked. That includes the wallet's own change in
-/// the mempool: when the send that made it never reached the network, a
-/// payment built on it is one no node accepts, and each further send extends
-/// the chain.
+/// Every Core transaction the wallet builds starts here, so none falls back to key-wallet's own
+/// default rate, and none selects a coin that is neither confirmed nor InstantSend-locked. That
+/// includes the wallet's own change in the mempool: when the send that made it never reached the
+/// network, a payment built on it is one no node accepts, and each further send extends the chain.
 pub fn core_transaction_builder() -> TransactionBuilder {
     #[expect(
         clippy::disallowed_methods,
@@ -49,7 +44,6 @@ mod tests {
                 Some(core_fee_rate().calculate_fee(size))
             );
         }
-        // The product overflows u64 here, the fee does not.
         assert_eq!(
             core_fee_for_size(1_000_000_000_000_000),
             Some(100_000_000_000_000_000)

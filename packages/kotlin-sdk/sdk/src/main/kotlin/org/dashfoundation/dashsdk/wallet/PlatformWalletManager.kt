@@ -48,6 +48,7 @@ import org.dashfoundation.dashsdk.persistence.toBase58String
 import org.dashfoundation.dashsdk.persistence.toHex
 import org.dashfoundation.dashsdk.persistence.txoReconcileOrNull
 import org.json.JSONArray
+import org.dashfoundation.dashsdk.security.AdditionalSigningKey
 import org.dashfoundation.dashsdk.security.BiometricGate
 import org.dashfoundation.dashsdk.security.IdentityKeyPrivateKeyDeriver
 import org.dashfoundation.dashsdk.security.KeystoreSigner
@@ -710,6 +711,51 @@ class PlatformWalletManager(
             }
         } finally {
             dedicated.close()
+        }
+    }
+
+    /**
+     * Runs [block] with the handle of a signer that signs with this manager's identity keys
+     * and, for the whole block, with each of [keys] too — for an operation that has to sign
+     * with keys it is adding, for example an identity update that adds an app's encryption
+     * keys, which Platform has those new keys sign too. Port of dashwallet-ios wrapping such an
+     * update in Swift `KeychainSigner.withAdditionalSigningKeys` (`FFI/KeychainSigner.swift`);
+     * see [KeystoreSigner.withAdditionalSigningKeys] for how a held key signs.
+     *
+     * The signer is made for this call only, through the same factory as this manager's own
+     * identity signers, so what signing learns about a wallet key is recorded as always; nothing
+     * is recorded about a held key. This manager's own signer ([signerHandle]) never holds
+     * [keys], so they cannot change what a concurrent wallet operation signs with. Pass the
+     * handle [block] gets wherever the operation takes a signer handle, for example
+     * `identityUpdates.update(walletHandle, identityId, addKeys, disableKeyIds, signerHandle)`.
+     * When [block] returns or throws, the held keys are zeroed and the signer is freed, so
+     * [block] must not start a signing operation that outlives it.
+     *
+     * The keys are copied; zeroing [keys]' arrays is the caller's. The manager's teardown waits
+     * for the whole call.
+     *
+     * [block]'s result is returned even when the caller is cancelled after [block] completed,
+     * as a paid call's is (`opReturningCompletedResult`), so a confirmed update is not mistaken
+     * for one that never happened and retried. The caller is still cancelled, so it must take
+     * the result before suspending again.
+     *
+     * @throws IllegalStateException once the manager is closing; and whatever [block] throws.
+     */
+    suspend fun <T> withAdditionalSigningKeys(
+        keys: List<AdditionalSigningKey>,
+        block: suspend (signerHandle: Long) -> T,
+    ): T = withAdditionalSigningKeysSigner(keys) { dedicated -> block(dedicated.nativeHandle) }
+
+    /**
+     * [withAdditionalSigningKeys], handing [block] the signer made for the call rather than its
+     * handle, so a test can sign through it and see it freed afterwards.
+     */
+    internal suspend fun <T> withAdditionalSigningKeysSigner(
+        keys: List<AdditionalSigningKey>,
+        block: suspend (signer: KeystoreSigner) -> T,
+    ): T = teardownGate.opReturningCompletedResult {
+        identityKeySigners.newSigner().use { dedicated ->
+            dedicated.withAdditionalSigningKeys(keys) { block(dedicated) }
         }
     }
 

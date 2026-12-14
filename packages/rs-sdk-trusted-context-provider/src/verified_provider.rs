@@ -3113,6 +3113,25 @@ mod tests {
             .is_some());
     }
 
+    /// The key exchange contract does not exist before protocol version 16: no contract is
+    /// served under its id then, not even one preloaded into the known contracts, whichever
+    /// contract features the build has. From 16 the preloaded one is.
+    #[test]
+    fn should_refuse_a_preloaded_key_exchange_id_before_protocol_16_in_any_build() {
+        let provider = with_sources(&["https://127.0.0.1"]).expect("a provider");
+        let id = data_contracts::SystemDataContract::KeyExchange.id();
+        provider.add_known_contract(empty_contract(id));
+
+        assert!(provider
+            .get_data_contract(&id, PlatformVersion::get(15).expect("protocol version 15"))
+            .expect("a pre-activation lookup does not error")
+            .is_none());
+        assert!(provider
+            .get_data_contract(&id, &dpp::version::v16::PLATFORM_V16)
+            .expect("the lookup succeeds at protocol version 16")
+            .is_some());
+    }
+
     /// A build loading the token market contract, with none preloaded, serves none before
     /// protocol version 17, without an error, and the system contract from 17.
     #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]

@@ -13,12 +13,14 @@ use drive::state_transition_action::StateTransitionAction;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::validation::state_transition::authorization::AssetLockSignatureAuthorization;
 
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
 
 use crate::execution::validation::state_transition::identity_top_up::structure::v0::IdentityTopUpStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::identity_top_up::transform_into_action::v0::IdentityTopUpStateTransitionStateValidationV0;
+use crate::execution::validation::state_transition::identity_top_up::transform_into_action::v1::IdentityTopUpStateTransitionTransformIntoActionV1;
 
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 
@@ -27,11 +29,13 @@ use crate::platform_types::platform_state::PlatformStateV0Methods;
 
 /// A trait to transform into a top up action
 pub trait StateTransitionIdentityTopUpTransitionActionTransformer {
-    /// Transform into a top up action
+    /// Transform into a top up action. `authorization` verifies the asset lock signature from
+    /// generation 1; generation 0 verifies the signature the transition carries.
     fn transform_into_action_for_identity_top_up_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
         signable_bytes: Vec<u8>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -43,6 +47,7 @@ impl StateTransitionIdentityTopUpTransitionActionTransformer for IdentityTopUpTr
         &self,
         platform: &PlatformRef<C>,
         signable_bytes: Vec<u8>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -64,9 +69,18 @@ impl StateTransitionIdentityTopUpTransitionActionTransformer for IdentityTopUpTr
                 tx,
                 platform_version,
             ),
+            1 => self.transform_into_action_v1(
+                platform,
+                signable_bytes,
+                authorization,
+                validation_mode,
+                execution_context,
+                tx,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity top up transition: transform_top_up_into_action".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }

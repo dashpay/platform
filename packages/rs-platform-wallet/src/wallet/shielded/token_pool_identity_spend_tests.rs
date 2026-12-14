@@ -1,8 +1,15 @@
 use dash_sdk::query_types::{ShieldedAnchors, TokenShieldedPoolQuery};
 use dash_sdk::SdkBuilder;
 use dashcore::Network;
+use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
+use dpp::data_contract::associated_token::token_configuration::v1::TokenConfigurationV1;
 use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM;
-use dpp::data_contract::DataContract;
+use dpp::data_contract::change_control_rules::authorized_action_takers::AuthorizedActionTakers;
+use dpp::data_contract::change_control_rules::v0::ChangeControlRulesV0;
+use dpp::data_contract::change_control_rules::ChangeControlRules;
+use dpp::data_contract::group::v0::GroupV0;
+use dpp::data_contract::group::Group;
+use dpp::data_contract::{DataContract, GroupContractPosition, TokenConfiguration};
 use dpp::version::feature_initial_protocol_versions::TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION;
 
 use super::*;
@@ -184,6 +191,7 @@ fn transfer_kind() -> IdentitySpendKind {
         operation: TOKEN_TRANSFER_OPERATION,
         max_notes: max_transfer_notes,
         evidence: SpendEvidence::SpentNullifiers,
+        admit: None,
     }
 }
 
@@ -702,6 +710,75 @@ async fn should_stop_sending_a_spend_again_after_the_bounded_tries() {
     assert_eq!(kept[0].rebroadcasts, MAX_REBROADCASTS);
 }
 
+/// A spend a node refuses for the fee its identity cannot pay yet uses up its first tries at
+/// once. Its nonce stays unused and its anchor recorded, so without a later try its notes
+/// would stay held after the identity is topped up.
+#[tokio::test]
+async fn should_send_a_spend_again_once_the_chain_moved_on_past_its_first_tries() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let marker = reserve(&store, 10).await.marker();
+    let broadcast_height = PROOF_HEIGHT - 2 * REBROADCAST_REFILL_BLOCKS;
+    on(&store, |conn| {
+        record_spend(conn, &spender(), marker, &built(broadcast_height))
+    })
+    .await;
+    let sdk = sdk_with(
+        PlatformVersion::latest(),
+        Answers {
+            nonce: Some(NONCE - 1),
+            anchors: Some(vec![ANCHOR]),
+            ..Answers::default()
+        },
+    )
+    .await;
+
+    for _ in 0..MAX_REBROADCASTS + 3 {
+        settle_spends(&sdk, &store).await.expect("judged");
+    }
+
+    let kept = records(&store).await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        kept[0].rebroadcasts,
+        MAX_REBROADCASTS + 2,
+        "the blocks since its broadcast allow sendings past the first tries"
+    );
+    assert_eq!(held_notes(&store).await, 1, "its notes stay held meanwhile");
+}
+
+#[tokio::test]
+async fn should_send_a_spend_once_for_the_blocks_it_missed_after_its_first_tries() {
+    let store = TestTables::new();
+    open_spend(&store).await;
+    let spend = records(&store).await.remove(0);
+    assert_eq!(
+        rebroadcasts_allowed(&spend, ANCHOR_HEIGHT + REBROADCAST_REFILL_BLOCKS - 1),
+        MAX_REBROADCASTS,
+        "nothing more before the first stretch of blocks has passed"
+    );
+    let allowed = rebroadcasts_allowed(&spend, ANCHOR_HEIGHT + 50 * REBROADCAST_REFILL_BLOCKS);
+    assert_eq!(allowed, MAX_REBROADCASTS + 50);
+
+    let mut claims = 0;
+    for _ in 0..allowed + 2 {
+        if on(&store, |conn| claim_rebroadcast(conn, &spend, allowed)).await {
+            claims += 1;
+        }
+    }
+
+    assert_eq!(
+        claims,
+        MAX_REBROADCASTS + 1,
+        "the first tries, then one sending for all the blocks that passed"
+    );
+    assert_eq!(records(&store).await[0].rebroadcasts, allowed);
+    assert!(
+        on(&store, |conn| claim_rebroadcast(conn, &spend, allowed + 1)).await,
+        "the next stretch of blocks allows the next sending"
+    );
+}
+
 #[tokio::test]
 async fn should_keep_a_spend_nothing_could_be_read_about() {
     let store = TestTables::new();
@@ -1181,7 +1258,10 @@ async fn should_not_take_back_a_spend_a_sync_took_to_send_again() {
     let marker = open_spend(&store).await;
     let spend = records(&store).await.remove(0);
 
-    let claimed = on(&store, |conn| claim_rebroadcast(conn, &spend)).await;
+    let claimed = on(&store, |conn| {
+        claim_rebroadcast(conn, &spend, MAX_REBROADCASTS)
+    })
+    .await;
     assert!(claimed, "a record with sendings left is claimed");
     let dropped = on(&store, |conn| {
         forget_unclaimed_spend(conn, spender().subwallet(), spender().token_id(), marker)
@@ -1208,7 +1288,10 @@ async fn should_send_nothing_again_for_a_spend_that_was_taken_back() {
     .await;
     assert!(dropped, "an unclaimed record is taken back");
 
-    let claimed = on(&store, |conn| claim_rebroadcast(conn, &spend)).await;
+    let claimed = on(&store, |conn| {
+        claim_rebroadcast(conn, &spend, MAX_REBROADCASTS)
+    })
+    .await;
 
     assert!(!claimed, "nothing is sent for a record that is gone");
     assert!(records(&store).await.is_empty());
@@ -1221,9 +1304,14 @@ async fn should_not_count_a_sending_that_never_left_the_wallet() {
     let spend = records(&store).await.remove(0);
 
     for _ in 0..MAX_REBROADCASTS + 2 {
-        rebroadcast(&Arc::new(sdk_without_addresses()), &store, &spend)
-            .await
-            .expect("tried");
+        rebroadcast(
+            &Arc::new(sdk_without_addresses()),
+            &store,
+            &spend,
+            MAX_REBROADCASTS,
+        )
+        .await
+        .expect("tried");
     }
     assert_eq!(
         records(&store).await[0].rebroadcasts,
@@ -1232,12 +1320,287 @@ async fn should_not_count_a_sending_that_never_left_the_wallet() {
     );
 
     let (refusing, _port) = sdk_refusing_connections();
-    rebroadcast(&Arc::new(refusing), &store, &spend)
+    rebroadcast(&Arc::new(refusing), &store, &spend, MAX_REBROADCASTS)
         .await
         .expect("tried");
     assert_eq!(
         records(&store).await[0].rebroadcasts,
         1,
         "a sending that may have reached a node is one of the bounded tries"
+    );
+}
+
+/// The spender's token with its pool, whose manual burning rule authorizes `burners`.
+fn burn_contract(burners: AuthorizedActionTakers) -> DataContract {
+    burn_contract_with_groups(burners, BTreeMap::new(), None)
+}
+
+/// A group at position 0 in which the spender's identity holds `own_power` and another
+/// member holds 1, needing `required_power` to act.
+fn group_with_the_spender(
+    own_power: u32,
+    required_power: u32,
+) -> BTreeMap<GroupContractPosition, Group> {
+    BTreeMap::from([(
+        0,
+        Group::V0(GroupV0 {
+            members: BTreeMap::from([
+                (Identifier::from(IDENTITY), own_power),
+                (Identifier::from([0x72; 32]), 1),
+            ]),
+            required_power,
+        }),
+    )])
+}
+
+/// [`burn_contract`] with `groups` and `main_control_group` as given.
+fn burn_contract_with_groups(
+    burners: AuthorizedActionTakers,
+    groups: BTreeMap<GroupContractPosition, Group>,
+    main_control_group: Option<GroupContractPosition>,
+) -> DataContract {
+    let mut configuration = TokenConfigurationV0::default_most_restrictive();
+    configuration.main_control_group = main_control_group;
+    configuration.manual_burning_rules = ChangeControlRules::V0(ChangeControlRulesV0 {
+        authorized_to_make_change: burners,
+        admin_action_takers: AuthorizedActionTakers::NoOne,
+        changing_authorized_action_takers_to_no_one_allowed: false,
+        changing_admin_action_takers_to_no_one_allowed: false,
+        self_changing_admin_action_takers_allowed: false,
+    });
+    let DataContract::V1(mut contract) = token_contract(true) else {
+        panic!("a v1 contract");
+    };
+    contract.groups = groups;
+    contract.tokens = BTreeMap::from([(
+        0,
+        TokenConfiguration::V1(TokenConfigurationV1::from_v0(configuration, true)),
+    )]);
+    DataContract::V1(contract)
+}
+
+/// The wallet answers a burn from the pool with the protocol's own reading of the token's
+/// manual burning rule, for an identity that names no group: the identity the rule names,
+/// the contract's owner when the identity is the owner, and a member whose own power
+/// completes its group's action may burn; a group that needs a second member and a main
+/// group the contract does not set may not.
+#[test]
+fn should_let_only_an_identity_the_burning_rule_authorizes_alone_burn_from_the_pool() {
+    let spender = spender();
+    let identity = Identifier::from(IDENTITY);
+
+    ensure_identity_may_burn_from_pool(
+        &burn_contract(AuthorizedActionTakers::Identity(identity)),
+        &spender,
+    )
+    .expect("the rule names the identity");
+
+    let DataContract::V1(mut owned) = burn_contract(AuthorizedActionTakers::ContractOwner) else {
+        panic!("a v1 contract");
+    };
+    owned.owner_id = identity;
+    ensure_identity_may_burn_from_pool(&DataContract::V1(owned), &spender)
+        .expect("the identity owns the contract");
+
+    for (case, burners, main_control_group) in [
+        ("its group", AuthorizedActionTakers::Group(0), None),
+        ("the main group", AuthorizedActionTakers::MainGroup, Some(0)),
+    ] {
+        let sole_power =
+            burn_contract_with_groups(burners, group_with_the_spender(2, 2), main_control_group);
+        ensure_identity_may_burn_from_pool(&sole_power, &spender)
+            .unwrap_or_else(|e| panic!("{case}: its own power completes the action: {e:?}"));
+    }
+
+    for (case, contract) in [
+        (
+            "the group needs a second member",
+            burn_contract_with_groups(
+                AuthorizedActionTakers::Group(0),
+                group_with_the_spender(1, 2),
+                None,
+            ),
+        ),
+        (
+            "the main group needs a second member",
+            burn_contract_with_groups(
+                AuthorizedActionTakers::MainGroup,
+                group_with_the_spender(1, 2),
+                Some(0),
+            ),
+        ),
+        (
+            "the contract sets no main group",
+            burn_contract_with_groups(
+                AuthorizedActionTakers::MainGroup,
+                group_with_the_spender(2, 2),
+                None,
+            ),
+        ),
+    ] {
+        let error = ensure_identity_may_burn_from_pool(&contract, &spender).expect_err("refused");
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::TokenBurnFromPoolNotPermitted { .. }
+            ),
+            "{case}: got {error:?}"
+        );
+    }
+}
+
+/// A network that serves the spender's token with `burners` as those its manual burning
+/// rule authorizes.
+fn serving_a_token_burned_by(burners: AuthorizedActionTakers) -> Answers {
+    Answers {
+        contract: Some(burn_contract(burners)),
+        ..serving(u64::MAX)
+    }
+}
+
+/// A burn of `amount` refused before its build: the refusal as the operation reported it,
+/// which sent nothing and holds no note.
+async fn refused_burn(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &RwLock<TestTables>,
+    amount: TokenAmount,
+) -> PlatformWalletError {
+    let keys = OrchardKeySet::from_seed(&[7u8; 64], Network::Testnet, 0).expect("keys");
+    let signing_key = crate::wallet::shielded::token_pool_identity::tests::authentication_key();
+    let signer = simple_signer::signer::SimpleSigner::default();
+
+    let error = token_burn_from_pool_from_identity(
+        sdk,
+        store,
+        &spender(),
+        &keys,
+        &signing_key,
+        amount,
+        &signer,
+        &UnreachableProver,
+    )
+    .await
+    .expect_err("refused before the build");
+
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    assert_eq!(held_notes(store).await, 0);
+    assert!(records(store).await.is_empty());
+    match error {
+        PlatformWalletError::RefusedBeforeDispatch { source } => *source,
+        other => other,
+    }
+}
+
+#[test]
+fn should_fit_no_more_notes_in_a_burn_than_in_a_transfer() {
+    let v14 = PlatformVersion::get(TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION)
+        .expect("the activation version");
+    let latest = PlatformVersion::latest();
+
+    let at_activation = max_burn_notes(v14).expect("a limit");
+
+    assert!(
+        at_activation >= 2,
+        "a burn of two notes fits: {at_activation}"
+    );
+    assert!(at_activation <= max_transfer_notes(v14).expect("a limit"));
+    assert_eq!(
+        max_burn_notes(latest).expect("a limit"),
+        max_bundle_actions(latest),
+        "only the action cap binds now"
+    );
+    let size =
+        |notes: usize| burn_batch_wire_size(token_pool_spend_token_actions(notes)).expect("a size");
+    assert!(validate_state_transition_size(size(at_activation), v14).is_ok());
+    assert!(validate_state_transition_size(size(at_activation + 1), v14).is_err());
+    assert!(
+        size(2) > transfer_batch_wire_size(token_pool_spend_token_actions(2)).expect("a size"),
+        "a burn also carries its amount"
+    );
+}
+
+#[tokio::test]
+async fn should_refuse_a_burn_by_an_identity_the_burning_rule_does_not_authorize() {
+    for burners in [
+        AuthorizedActionTakers::NoOne,
+        AuthorizedActionTakers::ContractOwner,
+        AuthorizedActionTakers::Identity(Identifier::from([0x72; 32])),
+        AuthorizedActionTakers::MainGroup,
+    ] {
+        let store = TestTables::new();
+        insert_notes(&store, &[note(0, 10)]).await;
+        let sdk = sdk_with(
+            PlatformVersion::latest(),
+            serving_a_token_burned_by(burners),
+        )
+        .await;
+
+        let error = refused_burn(&sdk, &store, 5).await;
+
+        assert!(
+            matches!(
+                error,
+                PlatformWalletError::TokenBurnFromPoolNotPermitted { token_id, identity_id, .. }
+                    if token_id == spender().token_id()
+                        && identity_id == Identifier::from(IDENTITY)
+            ),
+            "{burners:?}: got {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_a_burn_the_notes_do_not_cover_once_the_burning_rule_admits_the_identity() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let sdk = sdk_with(
+        PlatformVersion::latest(),
+        serving_a_token_burned_by(AuthorizedActionTakers::Identity(Identifier::from(IDENTITY))),
+    )
+    .await;
+
+    let error = refused_burn(&sdk, &store, 11).await;
+
+    assert!(
+        matches!(
+            error,
+            PlatformWalletError::TokenShieldedInsufficientBalance { .. }
+        ),
+        "got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn should_refuse_a_burn_above_the_most_one_transition_takes_out_of_a_pool() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let sdk = sdk_with(PlatformVersion::latest(), Answers::default()).await;
+
+    let error = refused_burn(&sdk, &store, MAX_DISTRIBUTION_PARAM + 1).await;
+
+    assert!(
+        matches!(error, PlatformWalletError::InvalidParameter(_)),
+        "got {error:?}"
+    );
+}
+
+#[tokio::test]
+async fn should_leave_a_transfer_to_a_holder_the_burning_rule_does_not_authorize() {
+    let store = TestTables::new();
+    insert_notes(&store, &[note(0, 10)]).await;
+    let sdk = sdk_with(
+        PlatformVersion::latest(),
+        serving_a_token_burned_by(AuthorizedActionTakers::NoOne),
+    )
+    .await;
+
+    let error = refused_spend(&sdk, &store, 11).await;
+
+    assert!(
+        matches!(
+            error,
+            PlatformWalletError::TokenShieldedInsufficientBalance { .. }
+        ),
+        "got {error:?}"
     );
 }

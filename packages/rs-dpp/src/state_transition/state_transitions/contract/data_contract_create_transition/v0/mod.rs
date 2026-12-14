@@ -46,6 +46,9 @@ pub struct DataContractCreateTransitionV0 {
         feature = "serde-conversion",
         serde(deserialize_with = "deserialize_transition_contract_format")
     )]
+    // Its signed bytes decode the contract as the transition's own decoders do, refusing the
+    // stored format.
+    #[platform_signable(decode_as = "TransitionContractFormat")]
     pub data_contract: DataContractInSerializationFormat,
     pub identity_nonce: IdentityNonce,
     pub user_fee_increase: UserFeeIncrease,

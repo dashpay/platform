@@ -168,7 +168,7 @@ impl StateTransition {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use hex::ToHex;
     use base64::engine::general_purpose::STANDARD;
     use base64::Engine;
@@ -494,7 +494,9 @@ mod tests {
     }
 
     /// Keep the string length prefix at five bytes while measuring the overhead.
-    fn sized_contract(size: usize) -> DataContractInSerializationFormat {
+    pub(in crate::state_transition) fn sized_contract(
+        size: usize,
+    ) -> DataContractInSerializationFormat {
         let version = PlatformVersion::latest();
         let fixture = get_data_contract_fixture(None, 1, version.protocol_version);
         let mut format = DataContractInSerializationFormat::try_from_data_contract_for_transition(

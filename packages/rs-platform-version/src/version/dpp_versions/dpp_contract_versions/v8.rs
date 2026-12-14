@@ -100,6 +100,8 @@ use versioned_feature_core::FeatureVersionBounds;
 ///   generation 2 converts them to JSON first. Every document gets the same verdict and,
 ///   refused, the same error; a value with no JSON form is refused with the error of the
 ///   conversion.
+/// - `schema.parse_private_document` 1: the JSON source of a system contract and the
+///   schema a client reads back can declare the same `private.buckets` as a typed definition.
 /// - `schema.integer_type_names`, `Some(0)` rather than `None`: an integer property names the
 ///   type it is stored as (`"type": "u16"`). A typed definition, which a contract transition
 ///   carries from this version, holds the name and no bare `"type": "integer"` outside
@@ -141,6 +143,7 @@ pub const CONTRACT_VERSIONS_V8: DPPContractVersions = DPPContractVersions {
         },
         schema: DocumentTypeSchemaVersions {
             integer_type_names: Some(0),
+            parse_private_document: Some(1),
             check_document_type_schema: 3, // admits `permissions` and the writer `$actorId`
             apply_property_reference: Some(2), // a reference reads `$actorId`, the signer
             parse_property_constraints: Some(2), // a rule reads `$actorId`, the signer

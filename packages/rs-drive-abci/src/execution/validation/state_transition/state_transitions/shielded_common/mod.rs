@@ -382,6 +382,9 @@ pub fn validate_minimum_pool_notes(
 }
 
 #[cfg(test)]
+mod verification_bench;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::execution::validation::state_transition::state_transitions::test_helpers::{
