@@ -187,8 +187,10 @@ internal object TransactionsNative {
      * was created with them, plus `"$createdAt"` (ms) for a type whose entries commit to it.
      * Signed via [signerHandle] with the owner key Rust selects. Bridges
      * `platform_wallet_document_delete_by_values` (Swift
-     * `ManagedPlatformWallet.deleteDocument(...propertiesJSON:signer:)`). Returns the deleted
-     * document's 32-byte id for confirmation.
+     * `ManagedPlatformWallet.deleteDocument(...propertiesJSON:signer:)`). [documentId] is the
+     * document's `$id` as a search returns it; Platform identifies an index-only document's
+     * entries by their values and does not match it. Returns [documentId] as passed in, once
+     * Platform has accepted the delete: an echo, not a confirmation of a stored row.
      */
     external fun documentDeleteByValues(
         walletHandle: Long,

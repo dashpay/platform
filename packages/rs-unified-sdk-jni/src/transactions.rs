@@ -738,8 +738,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_do
 /// is index-only and which properties are accepted are Rust's; a refusal
 /// arrives before anything is signed, as a platform-wallet error.
 ///
-/// Returns the deleted document's 32-byte id as a `byte[]`. Null after
-/// throwing on error.
+/// `documentId` is the document's `$id` as a search returns it; an index-only
+/// document's entries are identified by their values, not matched against it.
+///
+/// Returns `documentId` as passed in, as a `byte[]`, once Platform has
+/// accepted the delete: an echo of the input, not a confirmation of a stored
+/// row. Null after throwing on error.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_TransactionsNative_documentDeleteByValues(
@@ -1213,6 +1217,29 @@ mod signer_vote_signature_tests {
                 .map(String::from)
                 .to_vec(),
                 "Unit".to_string()
+            )
+        );
+    }
+
+    /// The delete by values takes seven arguments; a Kotlin declaration that drifted from
+    /// them would pass the wrong JVM values only at run time.
+    #[test]
+    fn should_declare_the_delete_by_values_as_the_export_takes_it() {
+        assert_eq!(
+            kotlin_signature_in(TRANSACTIONS_NATIVE_KT, "documentDeleteByValues"),
+            (
+                [
+                    "Long",      // wallet_handle
+                    "ByteArray", // owner_id
+                    "ByteArray", // contract_id
+                    "String",    // document_type
+                    "ByteArray", // document_id
+                    "String",    // properties_json
+                    "Long",      // signer_handle
+                ]
+                .map(String::from)
+                .to_vec(),
+                "ByteArray".to_string()
             )
         );
     }

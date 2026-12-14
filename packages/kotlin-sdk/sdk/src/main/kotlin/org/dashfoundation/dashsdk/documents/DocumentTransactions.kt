@@ -2,6 +2,7 @@ package org.dashfoundation.dashsdk.documents
 
 import org.dashfoundation.dashsdk.errors.handbackFailure
 import org.dashfoundation.dashsdk.wallet.op
+import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -226,17 +227,23 @@ class DocumentTransactions internal constructor(
      * The delete an `indexOnly` document type needs: it keeps no document row, so the
      * transition carries the values that identify its entries, and [delete] (ids only) is
      * refused for it. Any other document type is refused here before anything is signed.
-     * [documentId] is the id the create returned, and [propertiesJson] the document's own
-     * properties as it was created with them, in the create's format. A type whose entries
-     * commit to `$createdAt` also needs that timestamp as a `"$createdAt"` number of
-     * milliseconds in the same object; no other `$` field and no property the type does not
-     * declare is accepted. Rust decides all of it. Its refusals arrive as a
-     * [org.dashfoundation.dashsdk.errors.DashSdkError] whose delivery is "may have been sent",
-     * like a failed broadcast: platform-wallet raises both as the same error, so a caller
-     * cannot yet tell a refusal before signing from a delete that may have reached Platform,
-     * and should read the document's state before trying again.
+     * Take [documentId] from the document as a search returns it (its `$id`), not from the
+     * create's result: the create reports the id it built before the broadcast, which can
+     * differ from the stored one. Platform identifies the entries by their values and does not
+     * match [documentId] against them. [propertiesJson] is the document's own properties as it
+     * was created with them, in the create's format. A type whose entries commit to `$createdAt`
+     * also needs that timestamp as a `"$createdAt"` number of milliseconds in the same object;
+     * no other `$` field and no property the type does not declare is accepted. Rust decides all
+     * of it. A refusal before anything is signed (the contract or type cannot be read,
+     * [propertiesJson] is not a JSON object, or its values do not fit the type) arrives as a
+     * [org.dashfoundation.dashsdk.errors.DashSdkError] whose delivery is "not sent". A failure
+     * from signing on may have reached Platform: read the document's state before trying again.
      *
-     * @return the deleted document's 32-byte id, for confirmation.
+     * A delete Platform has confirmed is returned even when the caller is cancelled while the
+     * native call finishes, so a caller never mistakes a completed delete for a cancelled one.
+     *
+     * @return the 32-byte [documentId] that was passed in, once Platform has accepted the
+     * delete. It echoes the input: the delete returning is the confirmation, not this id.
      */
     suspend fun deleteByValues(
         walletHandle: Long,
@@ -246,7 +253,7 @@ class DocumentTransactions internal constructor(
         documentId: ByteArray,
         propertiesJson: String,
         signerHandle: Long,
-    ): ByteArray = gate.op {
+    ): ByteArray = gate.opReturningCompletedResult {
         require(ownerId.size == 32) { "ownerId must be 32 bytes" }
         require(contractId.size == 32) { "contractId must be 32 bytes" }
         require(documentId.size == 32) { "documentId must be 32 bytes" }
