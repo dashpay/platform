@@ -198,6 +198,14 @@ function poolBudget(deadline, now = Date.now()) {
   return Math.max(1000, Math.min(POOL_BUDGET, Math.floor((deadline - now) / 3)));
 }
 
+// A GitHub package transfer may use the rest of the tick, up to fetchRelease's own package limit.
+// Without a deadline the default limit applies; null means no usable time remains.
+function githubBudget(deadline, now = Date.now()) {
+  if (deadline === undefined) { return undefined; }
+  const remaining = deadline - now;
+  return remaining < 1000 ? null : Math.min(600000, remaining);
+}
+
 // Download the package and check it against the signed manifest; returns its Debian version.
 async function downloadPackage(url, file, candidate, installed, { run, fetch }, timeout) {
   const { version, packageVersion, hash, name } = candidate;
@@ -237,8 +245,10 @@ async function prepareCandidate(candidate, options, directory, installed, { run,
       throw error;
     }
   };
+  const outOfTime = { outcome: 'deferred', message: 'The tick ran out of time before downloading the verified package.' };
   let debVersion;
   let note;
+  if (githubBudget(options.deadline) === null) { return outOfTime; }
   if (candidate.fromApt) {
     const pool = `${APT_POOL}/dashmate_${packageVersion.replace(/^\d+:/, '')}_${installed.arch}.deb`;
     try {
@@ -247,8 +257,12 @@ async function prepareCandidate(candidate, options, directory, installed, { run,
       // The signed manifest names identical bytes on GitHub, and apt's policy already selected this
       // version, so retrying there needs no fallback pin check. Pool failures never set a backoff.
       const poolCause = sanitizeOutput(poolError.message);
+      const budget = githubBudget(options.deadline);
+      if (budget === null) {
+        return { ...outOfTime, message: `${outOfTime.message} The Dash apt pool package was unusable (${poolCause}).` };
+      }
       try {
-        debVersion = await download(github);
+        debVersion = await download(github, budget);
       } catch (githubError) {
         const githubCause = sanitizeOutput(githubError.message);
         if (githubError.packageMismatch) {
@@ -265,7 +279,7 @@ async function prepareCandidate(candidate, options, directory, installed, { run,
       note = `The Dash apt pool package was unusable (${poolCause}); used the identical signed package from GitHub.`;
     }
   } else {
-    debVersion = await download(github);
+    debVersion = await download(github, githubBudget(options.deadline));
   }
   const audit = await transaction('/usr/bin/dpkg', ['--audit'], { env: aptEnvironment, cwd: '/', timeout: 30000 });
   if (audit.exitCode !== 0 || audit.ioError || audit.spawnError || audit.stderr.trim() || audit.stdout.trim()) {
@@ -503,6 +517,8 @@ export async function runVerifiedTransaction(options, directory, {
       if (!refreshed || candidate.state === 'unknown') { throw new Error(candidate.message || 'Dash apt source unavailable'); }
       return { outcome: 'up-to-date', newerOutsidePolicy, message: lastError?.message };
     }
+    // Report a skipped feed check only once a result is returned; a thrown feed error speaks for itself.
+    if (feedError) { notes.push(`Could not check GitHub releases: ${sanitizeOutput(feedError.message)}`); }
     if (prepared.note) { notes.push(prepared.note); }
     const result = prepared.outcome ? prepared
       : await installCandidate(prepared, options, installed, receipt, { run, transaction, fallbackGuard });
