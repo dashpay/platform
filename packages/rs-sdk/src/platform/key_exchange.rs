@@ -175,6 +175,24 @@ pub enum RecipientOpening {
         /// The height of the block the proof given is of.
         proved_at_height: u64,
     },
+    /// No key handed over opens the entry, and a key that may was unavailable
+    /// ([`RecipientPrivateKey::Unavailable`]): nothing is judged. Open it again once the wallet
+    /// can hand that key over. This is never a refusal of the entry.
+    KeyUnavailable {
+        /// The first of the recipient's keys that was unavailable.
+        key_id: KeyID,
+    },
+}
+
+/// What a wallet hands over for one of the recipient's keys when an entry is opened
+/// ([`open_key_exchange_as_recipient`]).
+pub enum RecipientPrivateKey {
+    /// The key's private key: the 64-byte ML-KEM seed, then the 48-byte P-384 scalar.
+    Held(Zeroizing<[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE]>),
+    /// The wallet does not hold the key: it is another wallet's.
+    NotHeld,
+    /// The wallet holds the key but cannot hand it over now, while it is locked, say.
+    Unavailable,
 }
 
 /// One entry of a bucket of the `keyExchange` type, as a proved page gives it
@@ -764,9 +782,14 @@ pub fn recipient_keys_to_try(
 }
 
 /// Opens `entry`, written to `recipient`, trying the keys [`recipient_keys_to_try`] gives at
-/// the entry's block time with the private keys `private_key` hands over for them (the 64-byte
-/// ML-KEM seed, then the 48-byte P-384 scalar). A wallet whose private keys stay in a signer
-/// decapsulates itself and calls [`open_key_exchange_with_secret`] for each.
+/// the entry's block time with what `private_key` hands over for each
+/// ([`RecipientPrivateKey`]). A wallet whose private keys stay in a signer decapsulates itself
+/// and calls [`open_key_exchange_with_secret`] for each.
+///
+/// A key the wallet holds but cannot hand over now is skipped, and the others are tried. When
+/// none of them opens the entry, the result is [`RecipientOpening::KeyUnavailable`], never
+/// [`KeyExchangeError::NotForRecipient`]: the unavailable key may be the one it was written
+/// to.
 ///
 /// `recipient` is the identity as proved ([`Sdk::fetch_key_exchange_identities`]): proved at
 /// a block before the one that appended the entry, it may lack the key the entry was written
@@ -774,16 +797,15 @@ pub fn recipient_keys_to_try(
 /// [`KeyExchangeError::NotForRecipient`].
 ///
 /// It fails only two ways. [`KeyExchangeError::NotForRecipient`] covers every entry the
-/// recipient cannot read, whose bytes anyone can append: one written to someone else, one whose
-/// ciphertext is not one, one of a format this build does not read: pass it over.
+/// recipient cannot read, whose bytes anyone can append: one written to someone else (another
+/// identity holding the same key included), one whose ciphertext is not one, one of a format
+/// this build does not read: pass it over.
 /// [`KeyExchangeError::Encapsulation`] is this caller's own failure, a private key handed over
 /// that is not one.
 pub fn open_key_exchange_as_recipient(
     entry: &KeyExchangeEntry,
     recipient: &ProvedIdentity,
-    mut private_key: impl FnMut(
-        &IdentityPublicKey,
-    ) -> Option<Zeroizing<[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE]>>,
+    mut private_key: impl FnMut(&IdentityPublicKey) -> RecipientPrivateKey,
 ) -> Result<RecipientOpening, KeyExchangeError> {
     if recipient.proved_at_height < entry.block_height {
         return Ok(RecipientOpening::NotYetProvable {
@@ -798,9 +820,15 @@ pub fn open_key_exchange_as_recipient(
     let Ok(parts) = key_exchange_entry_parts(&entry.data) else {
         return Err(KeyExchangeError::NotForRecipient);
     };
+    let mut unavailable = None;
     for key in recipient_keys_to_try(recipient, entry.block_time_ms) {
-        let Some(private_key) = private_key(key) else {
-            continue;
+        let private_key = match private_key(key) {
+            RecipientPrivateKey::Held(private_key) => private_key,
+            RecipientPrivateKey::NotHeld => continue,
+            RecipientPrivateKey::Unavailable => {
+                unavailable.get_or_insert(key.id());
+                continue;
+            }
         };
         let shared_secret =
             match ml_kem_768_ecdh_p384::decapsulate(parts.kem_ciphertext, &private_key) {
@@ -814,14 +842,21 @@ pub fn open_key_exchange_as_recipient(
                 Err(e) => return Err(KeyExchangeError::Encapsulation(e.to_string())),
             };
         match open_key_exchange_with_secret(entry, shared_secret, Some(key.id())) {
-            Ok(opened) => return Ok(RecipientOpening::Opened(Box::new(opened))),
+            // Another identity may hold the same key: the entry is for the one it names
+            Ok(opened) if opened.recipient_id() == recipient.id() => {
+                return Ok(RecipientOpening::Opened(Box::new(opened)))
+            }
+            Ok(_) => return Err(KeyExchangeError::NotForRecipient),
             // Encapsulated to another of the recipient's keys, or to someone else
             Err(KeyExchangeError::Envelope(KeyExchangeEnvelopeError::BodyDoesNotOpen)) => {}
             // Opened, but not an exchange of this format
             Err(_) => return Err(KeyExchangeError::NotForRecipient),
         }
     }
-    Err(KeyExchangeError::NotForRecipient)
+    match unavailable {
+        Some(key_id) => Ok(RecipientOpening::KeyUnavailable { key_id }),
+        None => Err(KeyExchangeError::NotForRecipient),
+    }
 }
 
 impl UnverifiedKeyExchange {
@@ -1234,9 +1269,7 @@ mod tests {
     fn open_as_recipient(
         entry: &KeyExchangeEntry,
         recipient: &Identity,
-        keys: impl FnMut(
-            &IdentityPublicKey,
-        ) -> Option<Zeroizing<[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE]>>,
+        keys: impl FnMut(&IdentityPublicKey) -> RecipientPrivateKey,
     ) -> Result<UnverifiedKeyExchange, KeyExchangeError> {
         match open_key_exchange_as_recipient(
             entry,
@@ -1395,14 +1428,15 @@ mod tests {
         prepared.seal(&signature).expect("sealed")
     }
 
-    fn private_key_of(
-        key: &IdentityPublicKey,
-    ) -> Option<Zeroizing<[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE]>> {
+    fn private_key_of(key: &IdentityPublicKey) -> RecipientPrivateKey {
         let expected =
             ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(&RECIPIENT_PRIVATE_KEY)
-                .ok()?;
-        (key.data().as_slice() == expected.as_slice())
-            .then(|| Zeroizing::new(RECIPIENT_PRIVATE_KEY))
+                .expect("an encapsulation key");
+        if key.data().as_slice() == expected.as_slice() {
+            RecipientPrivateKey::Held(Zeroizing::new(RECIPIENT_PRIVATE_KEY))
+        } else {
+            RecipientPrivateKey::NotHeld
+        }
     }
 
     /// The guide's vector, byte for byte: the entry `key_exchange_entry_v1.hex` holds, in
@@ -1559,11 +1593,11 @@ mod tests {
                     .expect("a key")
             };
             if key.data().as_slice() == of(&RECIPIENT_PRIVATE_KEY).as_slice() {
-                Some(Zeroizing::new(RECIPIENT_PRIVATE_KEY))
+                RecipientPrivateKey::Held(Zeroizing::new(RECIPIENT_PRIVATE_KEY))
             } else if key.data().as_slice() == of(&other_private_key).as_slice() {
-                Some(Zeroizing::new(other_private_key))
+                RecipientPrivateKey::Held(Zeroizing::new(other_private_key))
             } else {
-                None
+                RecipientPrivateKey::NotHeld
             }
         };
         let opened = open_as_recipient(&read(&sealed), &two_keys, keys)
@@ -1597,9 +1631,9 @@ mod tests {
 
         let stranger = identity([0x34; 32], vec![recipient_key(1, &[0x46; 112], None)]);
         assert_eq!(
-            open_as_recipient(&read(&sealed), &stranger, |_| Some(Zeroizing::new(
-                [0x46; 112]
-            )))
+            open_as_recipient(&read(&sealed), &stranger, |_| RecipientPrivateKey::Held(
+                Zeroizing::new([0x46; 112])
+            ))
             .map(|_| ()),
             Err(KeyExchangeError::NotForRecipient)
         );
@@ -2221,9 +2255,9 @@ mod tests {
         let mut not_a_key = RECIPIENT_PRIVATE_KEY;
         not_a_key[64..].fill(0);
         assert!(matches!(
-            open_as_recipient(&read(&sealed), &recipient(), |_| Some(Zeroizing::new(
-                not_a_key
-            ))),
+            open_as_recipient(&read(&sealed), &recipient(), |_| RecipientPrivateKey::Held(
+                Zeroizing::new(not_a_key)
+            )),
             Err(KeyExchangeError::Encapsulation(_))
         ));
     }
@@ -2333,9 +2367,84 @@ mod tests {
             .expect("it opens")
             .verify_proved(&initiator(), &recipient())
             .expect("it verifies");
+        // In hex, or as the byte arrays a derived formatter prints
+        let hidden = [
+            "shared_secret".to_string(),
+            "exchange_id".to_string(),
+            hex::encode(sealed.shared_secret.as_slice()),
+            hex::encode(sealed.exchange_id),
+            format!("{:?}", *sealed.shared_secret),
+            format!("{:?}", sealed.exchange_id),
+        ];
         for printed in [format!("{sealed:?}"), format!("{checked:?}")] {
-            assert!(!printed.contains(&hex::encode(sealed.shared_secret.as_slice())));
-            assert!(!printed.contains(&hex::encode(sealed.exchange_id)));
+            for hidden in &hidden {
+                assert!(
+                    !printed.contains(hidden.as_str()),
+                    "{printed} shows {hidden}"
+                );
+            }
         }
+    }
+
+    /// A key the wallet holds but cannot hand over now is skipped, and the others are tried:
+    /// when none opens the entry it is left to open again, never passed over as someone
+    /// else's. A key the wallet does not hold is passed over.
+    #[test]
+    fn should_defer_opening_while_a_key_is_unavailable() {
+        let entry = read(&guide_entry());
+        assert!(matches!(
+            open_key_exchange_as_recipient(
+                &entry,
+                &proved_at(&recipient(), APPENDED_AT_HEIGHT),
+                |_| RecipientPrivateKey::Unavailable
+            ),
+            Ok(RecipientOpening::KeyUnavailable {
+                key_id: RECIPIENT_KEY_ID
+            })
+        ));
+        assert_eq!(
+            open_as_recipient(&entry, &recipient(), |_| RecipientPrivateKey::NotHeld).map(|_| ()),
+            Err(KeyExchangeError::NotForRecipient)
+        );
+        // Another key unavailable, the one the entry is written to held: it opens
+        let two_keys = identity(
+            RECIPIENT_ID,
+            vec![
+                recipient_key(RECIPIENT_KEY_ID, &RECIPIENT_PRIVATE_KEY, None),
+                recipient_key(7, &[0x45; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE], None),
+            ],
+        );
+        assert!(matches!(
+            open_key_exchange_as_recipient(
+                &entry,
+                &proved_at(&two_keys, APPENDED_AT_HEIGHT),
+                |key| if key.id() == 7 {
+                    RecipientPrivateKey::Unavailable
+                } else {
+                    private_key_of(key)
+                }
+            ),
+            Ok(RecipientOpening::Opened(_))
+        ));
+    }
+
+    /// Two identities can hold the same key: an entry the key opens is opened only as the
+    /// identity it names.
+    #[test]
+    fn should_open_an_entry_only_as_the_identity_it_names() {
+        let entry = read(&guide_entry());
+        let same_key = identity(
+            [0x34; 32],
+            vec![recipient_key(
+                RECIPIENT_KEY_ID,
+                &RECIPIENT_PRIVATE_KEY,
+                None,
+            )],
+        );
+        assert_eq!(
+            open_as_recipient(&entry, &same_key, private_key_of).map(|_| ()),
+            Err(KeyExchangeError::NotForRecipient)
+        );
+        assert!(open_as_recipient(&entry, &recipient(), private_key_of).is_ok());
     }
 }
