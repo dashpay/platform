@@ -26,12 +26,12 @@ const TRAIT_NAME: &str = "PlatformWalletPersistence";
 /// persisters do not serve there. Paths are relative to the crate.
 const ALLOWED: &[(&str, usize, &str)] = &[
     (
-        "src/changeset/core_bridge.rs",
+        "src/changeset/core_bridge/tests.rs",
         1,
         "probes what the bridge asks of a backend that attests capabilities",
     ),
     (
-        "src/changeset/flush_ledger.rs",
+        "src/changeset/flush_ledger/tests.rs",
         6,
         "flushes that fail, panic or observe the ledger from inside the flush",
     ),
@@ -41,32 +41,47 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "minimal implementations that test the trait's own defaults",
     ),
     (
-        "src/manager/load.rs",
-        8,
+        "src/manager/load/idempotent_load_tests.rs",
+        3,
         "loads that hand back a prepared wallet or fail",
     ),
     (
-        "src/manager/mod.rs",
-        4,
-        "flushes that fail or are overtaken, and a watermark read after release",
+        "src/manager/load/masternode_collateral_load_tests.rs",
+        1,
+        "loads that hand back a prepared wallet or fail",
     ),
     (
-        "src/manager/startup.rs",
+        "src/manager/load/private_payment_hold_tests.rs",
+        1,
+        "loads that hand back a prepared wallet or fail",
+    ),
+    (
+        "src/manager/load/tests.rs",
+        3,
+        "loads that hand back a prepared wallet or fail",
+    ),
+    (
+        "src/manager/startup/tests.rs",
         2,
         "backends that restore a wallet at startup",
     ),
     (
-        "src/manager/wallet_lifecycle.rs",
+        "src/manager/tests.rs",
+        4,
+        "flushes that fail or are overtaken, and a watermark read after release",
+    ),
+    (
+        "src/manager/wallet_lifecycle/persister_error_tests.rs",
         2,
         "a store that fails by changeset content, and one that races SPV",
     ),
     (
-        "src/masternode/tracked.rs",
+        "src/masternode/tracked/tests.rs",
         1,
         "keeps the tracked masternode set",
     ),
     (
-        "src/wallet/asset_lock/build.rs",
+        "src/wallet/asset_lock/build/tests.rs",
         4,
         "stores parked at a barrier, and transaction record lookups",
     ),
@@ -76,32 +91,32 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "refuses only the invitation record",
     ),
     (
-        "src/wallet/asset_lock/orchestration.rs",
+        "src/wallet/asset_lock/orchestration/tests.rs",
         1,
         "a transaction record lookup that fails",
     ),
     (
-        "src/wallet/asset_lock/sync/proof.rs",
+        "src/wallet/asset_lock/sync/proof/tests.rs",
         3,
         "transaction record lookups that answer or fail",
     ),
     (
-        "src/wallet/asset_lock/sync/recovery.rs",
+        "src/wallet/asset_lock/sync/recovery/tests.rs",
         1,
         "a record lookup interleaved with a store",
     ),
     (
-        "src/wallet/identity/network/balance.rs",
+        "src/wallet/identity/network/balance/tests.rs",
         1,
         "a backend with every durability mode, for the balance write",
     ),
     (
-        "src/wallet/identity/network/dpns_marketplace.rs",
+        "src/wallet/identity/network/dpns_marketplace/tests.rs",
         1,
         "answers the DPNS name state lookup from what it stored",
     ),
     (
-        "src/wallet/identity/network/invitation.rs",
+        "src/wallet/identity/network/invitation/tests.rs",
         2,
         "a buffer drained by another flush",
     ),
@@ -111,7 +126,7 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "refuses stores over the signing-key store",
     ),
     (
-        "src/wallet/identity/network/payments.rs",
+        "src/wallet/identity/network/payments/tests.rs",
         8,
         "hosts that reload what they stored, sequence writes or park a store",
     ),
@@ -121,34 +136,39 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "runs a check from inside the store",
     ),
     (
-        "src/wallet/identity/network/private_contact_requests.rs",
+        "src/wallet/identity/network/private_contact_requests/tests.rs",
         5,
         "backends that attest the private contact scan state and reload it",
     ),
     (
-        "src/wallet/identity/network/registration.rs",
+        "src/wallet/identity/network/registration/tests.rs",
         1,
         "refuses only identity rows",
     ),
     (
-        "src/wallet/identity/network/signing_key.rs",
+        "src/wallet/identity/network/signing_key/tests.rs",
         1,
         "a recorder with identity key lookups, shared by five test modules",
     ),
     (
-        "src/wallet/identity/state/manager/lifecycle.rs",
+        "src/wallet/identity/state/manager/lifecycle/tests.rs",
         1,
         "fails a set number of stores after a set number of successes",
     ),
     (
-        "src/wallet/outpoint_locks.rs",
+        "src/wallet/outpoint_locks/tests.rs",
         1,
         "records only the outpoint locks of a changeset",
     ),
     (
         "src/wallet/persister.rs",
-        24,
-        "the no-op persister of a standalone wallet, the flush races of the wallet persister's own tests, and recipient assignments a backend refuses before or after committing its buffer",
+        1,
+        "the no-op persister of a standalone wallet",
+    ),
+    (
+        "src/wallet/persister/tests.rs",
+        23,
+        "the flush races of the wallet persister's own tests, and recipient assignments a backend refuses before or after committing its buffer",
     ),
     (
         "src/wallet/platform_addresses/lock_order_tests.rs",
@@ -171,12 +191,12 @@ const ALLOWED: &[(&str, usize, &str)] = &[
         "records only the shielded part of a changeset",
     ),
     (
-        "src/wallet/shielded/coordinator.rs",
+        "src/wallet/shielded/coordinator/tests.rs",
         1,
         "runs a hook from inside the store",
     ),
     (
-        "src/wallet/shielded/fund_from_asset_lock.rs",
+        "src/wallet/shielded/fund_from_asset_lock/tests.rs",
         1,
         "a recorder that attests capabilities and commits inline",
     ),
