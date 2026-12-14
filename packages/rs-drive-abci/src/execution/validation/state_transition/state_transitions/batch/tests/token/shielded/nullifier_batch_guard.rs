@@ -749,7 +749,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "2eebc46db47e98e3018d5675e5ec3e3393c41aa1239f22af87b2ee2178f9a001"
+        "41f50ec6f15487c34a08188b855658636fa65d0e97107d33c6052690f5df8f50"
     );
     assert_eq!(
         pool.platform
@@ -2299,42 +2299,44 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // for 3,667). With that count put back in the text it is the hash pinned before.
         // The private key exchange contract and its 256 stores in protocol version 16
         // genesis change each state root and settled hash. No validation hash changes.
+        // The longer description of its `exchangeId`, which the stored definitions keep,
+        // moved every root again, and so every settled hash, and no validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "a7f91ab616871fd59db5b112bb82427cb3a60bf86f3c5c529001dd3d456f0a76",
+                "698f10010d724799fb1e383b935a38616e1546be987e3bbd070a3c7acc05cea7",
             ),
             "valid-payment" => (
                 "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
-                "d8d241bc4edc58ced8ab4241a12bb4ddad9d2962f3923e9e9964a81f26267173",
+                "64dfb697b336a34b4ed090a8ffc5e49cb177d23f06dc15bfc5514447705321c9",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "dac74f0eef7a854f9c6046182965fd01214977957983ee3577de5e9e9355cf3b",
+                "4e229bb954021c1d34f443f2b1c74a9962ac8bd900a4c8018864340d5f6c6ab4",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "d08d07963851d319c5874aafc358603c655dec7afc6b20d48fb6fc4e1b701d52",
+                "807613ccab25376513e90ad5f038c942988340bc245691be785ec1662bad88f6",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "6eb8ff8a5e9f8576f1329cdb476765fd02faf988ad2b2163bee2e063b2ed82b3",
+                "d5f96af193231f064088ce6361a968be8e99e008ec74a1db5fd4ce53a70ef647",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "a891843c7ca6d3479b8971ed1ce311777c3d3983e677504c3808d1e0ce65aa59",
+                "61ced069d8c1f41c736c0827a22b74b39aa3c92ea05d92f23640af7bd571817c",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "fe4024ab149af40dd09a705b57168c52f7127bf68061e2da1c91539520ebeaf4",
+                "89f3bd40bf47669dd7076fe15bbfc28425de5b6d9434c3d619ebd2ec48cae46b",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "4f2fcb2e23759f1518edb53942ddd2a045125f2f7de5074e36b1a3e31a0459a6",
+                "3f14b6a4ed9195e213aff4a022b9b905577726562d023dc1797e83b330f94b8a",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "d4a525d31ae95654e8401078ec2fb5bc7890eb6bdf5ca41231cf04ac8c079212",
+                "cbc33ff2e59d8f9086616489856432f14c6a69bba3c3d3cc1533bab6d6df650d",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

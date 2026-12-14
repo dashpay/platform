@@ -28,13 +28,22 @@ are a valid exchange. The private entry fee applies with no identity-key read.
 An identity balance alone cannot pay for the append. A request in a different
 contract requires its own shielded transition.
 
-The schema describes the client payload inside the encrypted entry. Its only
-property, `exchangeId`, is required at position 0 and holds 32 random bytes
-chosen afresh by the initiator. Clients must authenticate this value with the
-exchange. A wallet identifies an exchange by the authenticated initiator's
-identity and `exchangeId` together. A different sender could choose the same
-ID. Reject conflicting reuse of an ID by the same initiator. A new exchange
-between the same pair uses a new ID.
+The schema declares one property, `exchangeId`, because a private type must
+declare one to register. The entry does not hold it, and the generic
+private-document encoding is not the entry's format: this guide defines that
+format. Each party derives the exchange ID from the shared secret `ss` once it
+has it:
+
+```text
+exchangeId = SHA-256("Dash/KeyExchange/v1/id" || ss)
+```
+
+The label is ASCII with no terminator or length. Every encapsulation gives a
+fresh `ss`, so every exchange has its own ID, a new exchange between the same
+pair included, and only the two parties can compute it. A wallet can key an
+exchange by the authenticated initiator's identity and `exchangeId`. For `ss`
+of 32 copies of `0x11`, `exchangeId` is
+`78b6c00524c78024e5537b79d584c665292afb2b1338f6ae373f339e42c18bbb`.
 
 ## Keys for a new exchange
 
@@ -72,7 +81,7 @@ added later. This example leaves the SDK's registration defaults unchanged.
 2. Encapsulate to the recipient's key. The initiator and recipient obtain
    the same 32-byte secret `ss` by encapsulation and decapsulation. Authenticate
    the parties, their key IDs, the encapsulation, the format, the bucket and
-   the private exchange ID with the composite signature.
+   the exchange ID derived from `ss` with the composite signature.
 3. A verified `getPrivateDocumentEntries` page proves the entry's
    `block_height` and `block_time_ms` in Drive's 16-byte header. After
    decryption, require a proof for **each identity** at or after that
@@ -122,14 +131,13 @@ The 3,918-byte plaintext of `body`:
 
 | Offset | Length | Field |
 | --- | --- | --- |
-| 0 | 32 | `exchangeId` |
-| 32 | 32 | Initiator identity ID |
-| 64 | 32 | Recipient identity ID |
-| 96 | 4 | Initiator key ID (type 11), u32 little endian |
-| 100 | 4 | Recipient key ID (type 13), u32 little endian |
-| 104 | 1 | Bucket |
-| 105 | 3,405 | Composite signature over `m` |
-| 3,510 | 408 | Zero padding |
+| 0 | 32 | Initiator identity ID |
+| 32 | 32 | Recipient identity ID |
+| 64 | 4 | Initiator key ID (type 11), u32 little endian |
+| 68 | 4 | Recipient key ID (type 13), u32 little endian |
+| 72 | 1 | Bucket |
+| 73 | 3,405 | Composite signature over `m` |
+| 3,478 | 440 | Zero padding |
 
 The initiator signs `m` as an identity key signs data:
 
@@ -138,6 +146,10 @@ m = H("Dash/KeyExchange/v1/sign" || version || contract id || u32le(len(type)) |
       || bucket || exchangeId || initiator id || recipient id || u32le(initiator key id)
       || u32le(recipient key id) || H(kem_ciphertext) || H(recovery))
 ```
+
+`exchangeId` is the ID derived from `ss`, which the body does not hold. A
+reader computes it after decapsulation or recovery, then checks the signature,
+which so commits to the secret and not only to the ciphertext.
 
 The version is in clear so a reader knows how to parse a later layout, and it
 is bound as associated data of both seals and inside `m`. Refuse an entry of
@@ -210,18 +222,18 @@ An entry vector, every input fixed:
 | Recipient ID | 32 × `0x33` |
 | Recipient type-13 private key | 112 × `0x44` (64-byte ML-KEM seed, then the P-384 scalar), key ID 3, bound to `keyExchange` |
 | Initiator type-11 private key | 80 × `0x55` (32-byte ML-DSA-65 seed, then the P-384 scalar), key ID 2, `AUTHENTICATION` `HIGH` |
-| `exchangeId` | 32 × `0x66` |
 | Encapsulation randomness | 80 × `0x77` |
 
 Both halves of the composite signature are deterministic, so the entry is too:
 bucket 108, SHA-256 of the 5,120 bytes
-`decab115c3ea35258cbb47c9b2e18744dd8ba0a65dbc343f6621ae27cb7627ce`. Its hex is
+`36cd3a154bbc70219e4158c9efa7fada6f109b2c1517c68cfb16eff5757840b2`. Its hex is
 `packages/rs-sdk/src/platform/key_exchange_entry_v1.hex`. Opened as the
 recipient, with the key above, and as the initiator, with its recovery secret,
-it gives the same exchange: the IDs and key IDs above, bucket 108, and
-`ss` = `df890bcc4bf27de883432d92c362298276f458ce4780a33321e1fc743237450f`. The use
-key for the key exchange contract, `keyExchange` and the initiator as writer is
-`d9bcc8a8bbf6a38cfae579da647376bc1e018aa31ac4fa222d1b6a0ce884368e`. The test
+it gives the same exchange: the IDs and key IDs above, bucket 108,
+`ss` = `df890bcc4bf27de883432d92c362298276f458ce4780a33321e1fc743237450f` and
+`exchangeId` = `6a0691df6d5ffb49d4faa87885ffe1479bf01802848030b213112808f93fd17c`.
+The use key for the key exchange contract, `keyExchange` and the initiator as
+writer is `d332263f2af89f9cef08047edf1b6e1fbd2a94fcee802b4fdf543b8ff7dd7514`. The test
 `should_reproduce_the_guide_vector` in that module rebuilds all of it.
 
 Rotating an identity key leaves these coordinates unchanged. The public
@@ -264,8 +276,8 @@ key = SHA-256("Dash/KeyExchange/v1/use" || ss || exchangeId || contract id
 ```
 
 Here `||` concatenates bytes without separators. The label is ASCII with no
-terminator or length. The secret, private exchange ID, application contract
-ID and writer's identity ID each occupy 32 raw bytes. The document type is
+terminator or length. The secret, the exchange ID derived from it, the
+application contract ID and the writer's identity ID each occupy 32 raw bytes. The document type is
 the UTF-8 name in the application contract, prefixed by its byte length as a
 four-byte little-endian integer. The writer is the party sending the
 application message, which can be either party to the exchange.

@@ -60,7 +60,7 @@ use drive::drive::RootTree;
 use drive::grovedb::Element;
 use drive_proof_verifier::types::KeysInPath;
 use platform_encryption::{
-    key_exchange_entry_parts, key_exchange_recovery, key_exchange_signing_message,
+    key_exchange_entry_parts, key_exchange_id, key_exchange_recovery, key_exchange_signing_message,
     open_key_exchange_body, open_key_exchange_recovery, seal_key_exchange_entry,
     KeyExchangeEnvelopeError, KeyExchangeHeader, KEY_EXCHANGE_BUCKETS,
     KEY_EXCHANGE_KEM_CIPHERTEXT_LEN, KEY_EXCHANGE_RECOVERY_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN,
@@ -360,6 +360,7 @@ pub fn key_exchange_buckets_to_scan(
 /// [`Self::signing_message`].
 pub struct PreparedKeyExchange {
     header: KeyExchangeHeader,
+    exchange_id: [u8; 32],
     kem_ciphertext: Box<[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN]>,
     recovery: [u8; KEY_EXCHANGE_RECOVERY_LEN],
     shared_secret: Zeroizing<[u8; KEY_EXCHANGE_SHARED_SECRET_LEN]>,
@@ -382,7 +383,8 @@ pub struct SealedKeyExchange {
     pub entry: Vec<u8>,
     /// The bucket to append it to.
     pub bucket: u8,
-    /// The exchange's id, 32 random bytes inside the entry.
+    /// The exchange's id, derived from its secret (`platform_encryption::key_exchange_id`) and
+    /// not stored in the entry.
     pub exchange_id: [u8; 32],
     /// The secret it establishes.
     pub shared_secret: Zeroizing<[u8; KEY_EXCHANGE_SHARED_SECRET_LEN]>,
@@ -402,8 +404,10 @@ impl fmt::Debug for SealedKeyExchange {
 /// `recipient_key_id` must take them), encapsulates to the recipient's key, seals the secret
 /// for the initiator under `recovery_secret`, and computes the bucket and the message to sign.
 ///
-/// `rng` gives the exchange id and the encapsulation's randomness, fresh for every exchange, a
-/// retry included: it must be a cryptographic generator seeded by the operating system.
+/// `rng` gives the encapsulation's randomness, fresh for every exchange, a retry included: it
+/// must be a cryptographic generator seeded by the operating system. The exchange's id is
+/// derived from the secret the encapsulation gives (`platform_encryption::key_exchange_id`), so
+/// no caller chooses it.
 pub fn prepare_key_exchange(
     initiator: &Identity,
     initiator_key_id: KeyID,
@@ -413,8 +417,6 @@ pub fn prepare_key_exchange(
     at_ms: TimestampMillis,
     rng: &mut impl CryptoRng,
 ) -> Result<PreparedKeyExchange, KeyExchangeError> {
-    let mut exchange_id = [0u8; 32];
-    rng.fill_bytes(&mut exchange_id);
     let mut randomness = Zeroizing::new([0u8; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE]);
     rng.fill_bytes(randomness.as_mut_slice());
     prepare_key_exchange_with(
@@ -424,7 +426,6 @@ pub fn prepare_key_exchange(
         recipient_key_id,
         recovery_secret,
         at_ms,
-        exchange_id,
         &randomness,
     )
 }
@@ -437,7 +438,6 @@ fn prepare_key_exchange_with(
     recipient_key_id: KeyID,
     recovery_secret: &[u8; 32],
     at_ms: TimestampMillis,
-    exchange_id: [u8; 32],
     randomness: &[u8; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
 ) -> Result<PreparedKeyExchange, KeyExchangeError> {
     if initiator.id() == recipient.id() {
@@ -454,8 +454,8 @@ fn prepare_key_exchange_with(
         .into_boxed_slice()
         .try_into()
         .map_err(|_| KeyExchangeError::Encapsulation("a ciphertext of another size".to_string()))?;
+    let exchange_id = key_exchange_id(&shared_secret);
     let header = KeyExchangeHeader {
-        exchange_id,
         initiator_id: initiator.id().to_buffer(),
         recipient_id: recipient.id().to_buffer(),
         initiator_key_id,
@@ -466,12 +466,14 @@ fn prepare_key_exchange_with(
     let signing_message = key_exchange_signing_message(
         &key_exchange_contract::ID_BYTES,
         KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+        &exchange_id,
         &header,
         &kem_ciphertext,
         &recovery,
     );
     Ok(PreparedKeyExchange {
         header,
+        exchange_id,
         kem_ciphertext,
         recovery,
         shared_secret,
@@ -522,7 +524,7 @@ impl PreparedKeyExchange {
         Ok(SealedKeyExchange {
             entry,
             bucket: self.header.bucket,
-            exchange_id: self.header.exchange_id,
+            exchange_id: self.exchange_id,
             shared_secret: self.shared_secret,
         })
     }
@@ -544,6 +546,7 @@ impl PreparedKeyExchange {
 /// the caller to fetch the two identities and [`Self::verify`] it.
 pub struct UnverifiedKeyExchange {
     header: KeyExchangeHeader,
+    exchange_id: [u8; 32],
     signature: Box<[u8; KEY_EXCHANGE_SIGNATURE_LEN]>,
     kem_ciphertext: Box<[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN]>,
     recovery: [u8; KEY_EXCHANGE_RECOVERY_LEN],
@@ -562,7 +565,8 @@ impl fmt::Debug for UnverifiedKeyExchange {
 
 /// An exchange whose signature and keys are checked.
 pub struct KeyExchange {
-    /// The exchange's id. A wallet identifies an exchange by its initiator and this id.
+    /// The exchange's id, derived from its secret. A wallet identifies an exchange by its
+    /// initiator and this id; no two exchanges share one.
     pub exchange_id: [u8; 32],
     /// The identity that wrote it.
     pub initiator_id: Identifier,
@@ -631,6 +635,7 @@ pub fn open_key_exchange_with_secret(
     let body = open_key_exchange_body(entry, &shared_secret)?;
     Ok(UnverifiedKeyExchange {
         header: body.header,
+        exchange_id: body.exchange_id,
         signature: body.signature,
         kem_ciphertext,
         recovery,
@@ -692,6 +697,11 @@ pub fn open_key_exchange_as_recipient(
 }
 
 impl UnverifiedKeyExchange {
+    /// The exchange's id, derived from the secret that opened the entry.
+    pub fn exchange_id(&self) -> &[u8; 32] {
+        &self.exchange_id
+    }
+
     /// The initiator the entry names, to fetch before [`Self::verify`].
     pub fn initiator_id(&self) -> Identifier {
         Identifier::new(self.header.initiator_id)
@@ -788,6 +798,7 @@ impl UnverifiedKeyExchange {
         let message = key_exchange_signing_message(
             &key_exchange_contract::ID_BYTES,
             KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+            &self.exchange_id,
             &self.header,
             &self.kem_ciphertext,
             &self.recovery,
@@ -799,7 +810,7 @@ impl UnverifiedKeyExchange {
         )
         .map_err(|e| KeyExchangeError::Signature(e.to_string()))?;
         Ok(KeyExchangeCheck::Verified(KeyExchange {
-            exchange_id: self.header.exchange_id,
+            exchange_id: self.exchange_id,
             initiator_id: self.initiator_id(),
             recipient_id: self.recipient_id(),
             initiator_key_id: self.header.initiator_key_id,
@@ -997,7 +1008,6 @@ mod tests {
         [0x44; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE];
     const INITIATOR_PRIVATE_KEY: [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE] =
         [0x55; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
-    const EXCHANGE_ID: [u8; 32] = [0x66; 32];
     const RANDOMNESS: [u8; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE] =
         [0x77; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE];
     const INITIATOR_KEY_ID: KeyID = 2;
@@ -1166,7 +1176,6 @@ mod tests {
             RECIPIENT_KEY_ID,
             &RECOVERY_SECRET,
             APPENDED_AT,
-            EXCHANGE_ID,
             &RANDOMNESS,
         )
         .expect("prepared");
@@ -1205,6 +1214,11 @@ mod tests {
             GUIDE_SHARED_SECRET,
             "the secret"
         );
+        assert_eq!(
+            hex::encode(sealed.exchange_id),
+            GUIDE_EXCHANGE_ID,
+            "the exchange id"
+        );
 
         let as_recipient = open_key_exchange_as_recipient(
             &sealed.entry,
@@ -1220,7 +1234,8 @@ mod tests {
             .verify_proved(&initiator(), &recipient(), 108)
             .expect("it verifies");
         for opened in [&as_recipient, &as_initiator] {
-            assert_eq!(opened.exchange_id, EXCHANGE_ID);
+            assert_eq!(opened.exchange_id, key_exchange_id(&sealed.shared_secret));
+            assert_eq!(opened.exchange_id, sealed.exchange_id);
             assert_eq!(opened.initiator_id, Identifier::new(INITIATOR_ID));
             assert_eq!(opened.recipient_id, Identifier::new(RECIPIENT_ID));
             assert_eq!(
@@ -1241,11 +1256,48 @@ mod tests {
         assert_eq!(hex::encode(use_key.as_slice()), GUIDE_USE_KEY, "a use key");
     }
 
+    /// An exchange's id is derived from its secret: two exchanges to the same recipient key,
+    /// each with fresh encapsulation randomness, get different secrets and so different ids, and
+    /// the id either party reads back is the derived one.
+    #[test]
+    fn should_give_each_exchange_the_id_of_its_own_secret() {
+        let sealed = |randomness: u8| {
+            let prepared = prepare_key_exchange_with(
+                &initiator(),
+                INITIATOR_KEY_ID,
+                &recipient(),
+                RECIPIENT_KEY_ID,
+                &RECOVERY_SECRET,
+                APPENDED_AT,
+                &[randomness; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
+            )
+            .expect("prepared");
+            let signature =
+                ml_dsa_65_ecdsa_p384::sign(prepared.signing_message(), &INITIATOR_PRIVATE_KEY)
+                    .expect("signed");
+            prepared.seal(&signature).expect("sealed")
+        };
+        let first = sealed(0x77);
+        let second = sealed(0x78);
+        assert_ne!(first.exchange_id, second.exchange_id);
+        for exchange in [&first, &second] {
+            assert_eq!(
+                exchange.exchange_id,
+                key_exchange_id(&exchange.shared_secret)
+            );
+            let opened = open_key_exchange_as_initiator(&exchange.entry, &RECOVERY_SECRET)
+                .expect("the initiator opens it");
+            assert_eq!(*opened.exchange_id(), exchange.exchange_id);
+        }
+    }
+
     const GUIDE_ENTRY_SHA256: &str =
-        "decab115c3ea35258cbb47c9b2e18744dd8ba0a65dbc343f6621ae27cb7627ce";
+        "36cd3a154bbc70219e4158c9efa7fada6f109b2c1517c68cfb16eff5757840b2";
     const GUIDE_SHARED_SECRET: &str =
         "df890bcc4bf27de883432d92c362298276f458ce4780a33321e1fc743237450f";
-    const GUIDE_USE_KEY: &str = "d9bcc8a8bbf6a38cfae579da647376bc1e018aa31ac4fa222d1b6a0ce884368e";
+    const GUIDE_EXCHANGE_ID: &str =
+        "6a0691df6d5ffb49d4faa87885ffe1479bf01802848030b213112808f93fd17c";
+    const GUIDE_USE_KEY: &str = "d332263f2af89f9cef08047edf1b6e1fbd2a94fcee802b4fdf543b8ff7dd7514";
 
     /// The routing vector of the guide, and the 31 buckets an identity scans: its column and
     /// its row, the row's crossing with the column read once.
@@ -1289,7 +1341,6 @@ mod tests {
             7,
             &RECOVERY_SECRET,
             APPENDED_AT,
-            EXCHANGE_ID,
             &RANDOMNESS,
         )
         .expect("prepared");
@@ -1326,7 +1377,6 @@ mod tests {
             RECIPIENT_KEY_ID,
             &RECOVERY_SECRET,
             APPENDED_AT,
-            [0x67; 32],
             &RANDOMNESS,
         )
         .expect("prepared");
@@ -1596,7 +1646,6 @@ mod tests {
                 RECIPIENT_KEY_ID,
                 &RECOVERY_SECRET,
                 APPENDED_AT,
-                EXCHANGE_ID,
                 &RANDOMNESS,
             )
             .map(|_| ())
