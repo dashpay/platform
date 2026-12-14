@@ -306,6 +306,7 @@ mod mock_tests {
     use dpp::state_transition::identity_credit_transfer_transition::v0::IdentityCreditTransferTransitionV0;
     use dpp::state_transition::identity_credit_transfer_transition::IdentityCreditTransferTransition;
     use dpp::state_transition::StateTransition;
+    use dpp::util::hash::hash_single;
     use dpp::version::PlatformVersion;
     use drive_proof_verifier::block_proof::fixtures::{block_answer, TestQuorum};
     use rs_dapi_client::transport::TransportError;
@@ -415,7 +416,11 @@ mod mock_tests {
 
     #[tokio::test]
     async fn should_keep_the_nodes_committed_report_when_no_node_holds_the_block() {
-        let hash = transition().transaction_id().expect("hash");
+        let hash = hash_single(
+            transition()
+                .serialize_to_bytes()
+                .expect("a transfer serializes"),
+        );
         let sdk = sdk_answering(
             hash,
             committed_with_error(),
@@ -444,10 +449,10 @@ mod mock_tests {
     #[tokio::test]
     async fn should_show_the_proved_blocks_result_not_the_nodes_claim() {
         let transition = transition();
-        let hash = transition.transaction_id().expect("hash");
         let bytes = transition
             .serialize_to_bytes()
             .expect("a transfer serializes");
+        let hash = hash_single(&bytes);
         let block = block_answer(HEIGHT, &[(bytes, 0, vec![], 5)]);
         let blocks = GetBlocksResponse {
             version: Some(get_blocks_response::Version::V0(GetBlocksResponseV0 {

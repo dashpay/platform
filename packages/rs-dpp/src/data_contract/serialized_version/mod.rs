@@ -1366,7 +1366,8 @@ impl DataContractInSerializationFormat {
     /// declared and nothing derived from it: the document types are built from the definitions
     /// when the contract is read. A contract held as JSON schemas, one read back
     /// from a contract stored before protocol version 16 or a system contract built from its
-    /// JSON, is stored as protocol version 15 stores it, in format version 2. A contract with no
+    /// JSON, is stored in format version 2 as protocol version 15 stores it, its document types
+    /// compiled in the form the version selects (form 1 from 16). A contract with no
     /// document type and no `$defs` holds no schema, so it is held as definitions, none, and
     /// stored in format version 3 wherever it was read from. Nothing here reads a schema as a
     /// definition. A schema registered under earlier rules may read as

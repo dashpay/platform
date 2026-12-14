@@ -15,7 +15,8 @@ use dpp::version::PlatformVersion;
 /// protocol version 14 those are the stored bytes; at protocol version 15 the contract in
 /// format version 1, the base of format version 2; from protocol version 16 they follow the
 /// form the contract is held in. A contract held as JSON schemas is stored in format version
-/// 2, as protocol version 15 stores it, and measured in format version 1, its schemas. A
+/// 2, as protocol version 15 stores it but with its document types compiled in form 1, and
+/// measured in format version 1, its schemas. A
 /// contract held as typed definitions is stored as them alone, in format version 3, and its
 /// stored bytes are the ones measured.
 ///

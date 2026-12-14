@@ -172,6 +172,7 @@
     "platform_wallet_manager_shielded_token_mint_to_pool_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
     "platform_wallet_manager_shielded_token_transfer_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
     "platform_wallet_manager_shielded_token_unshield_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
+    "platform_wallet_manager_shielded_token_burn_from_pool_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
     "dashpay_profile_payment_address_from_string": "packages/rs-platform-wallet-ffi/src/dashpay_profile_payment_address.rs",
     "dashpay_profile_payment_address_to_string": "packages/rs-platform-wallet-ffi/src/dashpay_profile_payment_address.rs",
     "platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
@@ -200,7 +201,10 @@
     "dash_sdk_addresses_fetch_public_keys": "packages/rs-sdk-ffi/src/address/queries/public_keys.rs",
     "dash_sdk_address_fetch_info": "packages/rs-sdk-ffi/src/address/queries/info.rs",
     "dash_sdk_addresses_fetch_infos": "packages/rs-sdk-ffi/src/address/queries/infos.rs",
-    "dash_sdk_decode_platform_address": "packages/rs-sdk-ffi/src/address/mod.rs"
+    "dash_sdk_decode_platform_address": "packages/rs-sdk-ffi/src/address/mod.rs",
+    "dash_sdk_contract_group_get_info": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
+    "platform_wallet_fetch_identity_public_keys": "packages/rs-platform-wallet-ffi/src/managed_identity.rs",
+    "dash_sdk_sign_with_identity_private_key": "packages/rs-sdk-ffi/src/signer_simple.rs"
   },
   "capabilities": [
     {
@@ -4037,6 +4041,192 @@
       ]
     },
     {
+      "id": "groups.contract_group_info_read",
+      "title": "Read a contract group's owner, admins, name and description with a proof",
+      "area": "example_app",
+      "shared_apis": [
+        "dash_sdk_contract_group_get_info"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "SDK.getContractGroupInfo (FFI/PlatformQueryExtensions.swift) returns the FFI's JSON as a dictionary and throws SDKError.notFound on the FFI's proved absence; PlatformQueryOffMainTests checks that a failed fetch is not reported as an absence and that a malformed id is refused before anything is sent. The example app reaches it from the Platform Queries catalog (Get Contract Group Info), which no gate has run against a network. The read keeps nothing, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "Sdk.groups.contractGroupInfo (PlatformQueries.kt) wraps the read through rs-unified-sdk-jni's QueriesNative.contractGroupGetInfo and decodes the FFI's JSON one to one into ContractGroupInfo (base58 ids); null is the FFI's proved absence, and a group that was not read throws (JVM decoding tests; ContractGroupInfoFfiTest checks the symbol, the descriptor and the argument refusals on a device). KotlinExampleApp reaches it from the Platform Queries catalog (Get Contract Group Info), which shows a proved absence as Swift's \"Contract group not found\"; no gate has run it against a network. The read keeps nothing, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
+          "id": "test_get_contract_group_info_with_admins",
+          "command": "cargo test -p rs-sdk-ffi --lib group::queries::contract_group_info",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
+          "id": "test_get_contract_group_info_single_owner",
+          "command": "cargo test -p rs-sdk-ffi --lib group::queries::contract_group_info",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
+          "id": "test_get_contract_group_info_rejects_malformed_ids",
+          "command": "cargo test -p rs-sdk-ffi --lib group::queries::contract_group_info",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformQueryOffMainTests.swift",
+          "id": "testOffMainQueriesSurfaceFFIErrors",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/PlatformQueryOffMainTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformQueryOffMainTests.swift",
+          "id": "testContractGroupInfoRejectsAMalformedId",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/PlatformQueryOffMainTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/ContractGroupInfoDecodingTest.kt",
+          "id": "shouldDecodeAGroupWithAdminsANameAndADescription",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ContractGroupInfoDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/ContractGroupInfoDecodingTest.kt",
+          "id": "shouldDecodeASingleOwnerGroupWithoutNameOrDescription",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ContractGroupInfoDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/ContractGroupInfoDecodingTest.kt",
+          "id": "shouldRefuseMalformedJsonInsteadOfReturningAnEmptyGroup",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*ContractGroupInfoDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/ContractGroupInfoFfiTest.kt",
+          "id": "shouldRefuseAMalformedContractGroupIdBeforeTheNetwork",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.ContractGroupInfoFfiTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "identities.public_keys_with_block_time_read",
+      "title": "Read an identity's public keys with the block time of their proof and each key's expiry at it",
+      "area": "correctness",
+      "shared_apis": [
+        "platform_wallet_fetch_identity_public_keys"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/identity_public_keys.rs",
+          "id": "should_encode_a_found_identity_as_the_golden_blob",
+          "command": "cargo test -p rs-unified-sdk-jni --lib identity_public_keys",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-unified-sdk-jni/src/identity_public_keys.rs",
+          "id": "should_encode_an_absent_identity_with_its_block_time_and_no_keys",
+          "command": "cargo test -p rs-unified-sdk-jni --lib identity_public_keys",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/FetchIdentityPublicKeysTests.swift",
+          "id": "testShouldReturnTheRecordedKeysWithTheProofBlockTime",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/FetchIdentityPublicKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/FetchIdentityPublicKeysTests.swift",
+          "id": "testShouldRefuseAnIdThatIsNot32Bytes",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/FetchIdentityPublicKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/FetchedIdentityPublicKeysDecodingTest.kt",
+          "id": "shouldDecodeAFoundIdentityWithItsKeysAndBlockTime",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*FetchedIdentityPublicKeysDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/FetchedIdentityPublicKeysDecodingTest.kt",
+          "id": "shouldDecodeAnAbsentIdentityAsNullKeysWithItsBlockTime",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*FetchedIdentityPublicKeysDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/queries/FetchedIdentityPublicKeysDecodingTest.kt",
+          "id": "shouldRefuseAKeyWithAnUnknownPurposeLevelOrTypeNamingItsIndex",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*FetchedIdentityPublicKeysDecodingTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FetchedIdentityPublicKeysFfiTest.kt",
+          "id": "shouldRefuseAnIdentityIdThatIsNot32BytesBeforeTheNetwork",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.FetchedIdentityPublicKeysFfiTest",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
       "id": "voting.masternode_vote_stored_key",
       "title": "Cast masternode votes signed with a stored voting key, with raw keys only in debug builds",
       "area": "example_app",
@@ -4195,6 +4385,111 @@
           "kind": "manual",
           "file": "packages/kotlin-sdk/KotlinExampleApp/TEST_PLAN.md",
           "id": "VOTE-21",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "signer.additional_signing_keys",
+      "title": "Sign one operation with keys it is adding, held by the signer for that operation only",
+      "area": "correctness",
+      "shared_apis": [
+        "dash_sdk_sign_with_identity_private_key"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": null
+        },
+        "kotlin": {
+          "sdk": "partial",
+          "example_app": "not-applicable",
+          "restart": "not_applicable",
+          "reason": "PlatformWalletManager.withAdditionalSigningKeys holds the keys for one block on a signer made for that call only (the signer-level scope is internal, so no shared signer offers them), and signs an identity-key request for exactly their public-key bytes through dash_sdk_sign_with_identity_private_key, which refuses a private key that is not the key's. Unlike Swift, a held key does not answer a platform-address request (tag 0xFF): that is still derived from the wallet's mnemonic, because the Kotlin SDK has no raw-key signature over JNI. DashConnect's app keys are identity keys, so its login does not need it. Neither example app uses the scope; dashwallet-ios's DashConnect does, and dash-wallet's will. The keys are held in memory for one operation, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeychainSignerAdditionalSigningKeysTests.swift",
+          "id": "testAdditionalHash160KeyIsSignableWithinScopeAndUnavailableAfterwards",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/KeychainSignerAdditionalSigningKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeychainSignerAdditionalSigningKeysTests.swift",
+          "id": "testAdditionalSigningKeysAreZeroedAfterThrowingScope",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/KeychainSignerAdditionalSigningKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/KeychainSignerAdditionalSigningKeysTests.swift",
+          "id": "testScopedKeyThatIsNotTheRequestedKeysCompletesAsSigningKeyUnavailable",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/KeychainSignerAdditionalSigningKeysTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerAdditionalSigningKeysTest.kt",
+          "id": "shouldSignWithAnAdditionalKeyOnlyInsideItsScope",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeystoreSignerAdditionalSigningKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerAdditionalSigningKeysTest.kt",
+          "id": "shouldZeroHeldKeysWhenTheScopeEndsAndWhenItThrows",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeystoreSignerAdditionalSigningKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerAdditionalSigningKeysTest.kt",
+          "id": "shouldCompleteAWrongPrivateKeyAsUnavailableAndRecordNothing",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeystoreSignerAdditionalSigningKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerAdditionalSigningKeysTest.kt",
+          "id": "shouldLetTheInnermostScopeWinForTheSameKeyUntilItEnds",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeystoreSignerAdditionalSigningKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "unit",
+          "file": "packages/kotlin-sdk/sdk/src/test/kotlin/org/dashfoundation/dashsdk/security/KeystoreSignerAdditionalSigningKeysTest.kt",
+          "id": "shouldRefuseToStartAScopeOnAClosedSigner",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:testDebugUnitTest --tests '*KeystoreSignerAdditionalSigningKeysTest'",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/WithAdditionalSigningKeysTest.kt",
+          "id": "shouldSignWithAnAddedKeyOnlyThroughTheCallsOwnSigner",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/WithAdditionalSigningKeysTest.kt",
+          "id": "shouldFreeTheCallsSignerWhenTheBlockThrows",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         }
       ]
@@ -6049,6 +6344,102 @@
           "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
           "id": "should_answer_an_unknown_manager_for_an_unshield_from_identity",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_identity_spend",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "shielded.token_burn_from_pool_from_identity",
+      "title": "Burn a token from the token's shielded pool, with the fee paid by the identity that burns",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_manager_shielded_token_burn_from_pool_from_identity"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentity wraps the FFI entry point and passes the amount to Rust as given. The platform-wallet operation (wallet/shielded/token_pool_identity_spend.rs) runs the steps the identity-paid transfer runs (the network's protocol version, the token's shielded pool, the notes one batch carries, the identity's credits, the record that keeps the notes held until a shielded sync settles the spend), reads from the token's verified configuration whether its manual burning rule lets the identity burn by itself, bounds the amount to the most one transition takes out of a token pool, proves with the account's Orchard keys, signs with the identity's AUTHENTICATION key at CRITICAL level and broadcasts a batch holding TokenTransition::BurnFromPool. The SwiftExampleApp Shielded Tokens row has a Burn form. Partial: a burn the token's rule gives to a group is not supported (neither proposing one nor co-signing: the other signers would need the proposer's bundle, which Platform does not serve); the wallet takes no public note for a burn; no Shielded Activity entry is written, and there is no fee quote. Run against testnet in a simulator on 2026-12-12 (SH-34)."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "No JNI bridge, Kotlin wrapper or KotlinExampleApp control yet for platform_wallet_manager_shielded_token_burn_from_pool_from_identity. Port PlatformWalletManager.shieldedTokenBurnFromPoolFromIdentity from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletManagerShieldedSync.swift and the SwiftExampleApp ShieldedTokenBurnSheet (Core/Views/ShieldedTokenPoolsView.swift), reusing the shared Rust operation unchanged."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-34",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedTokenBurnFromPoolGuardTests.swift",
+          "id": "testIdentityIdNot32BytesThrowsInvalidParameter",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/ShieldedTokenBurnFromPoolGuardTests",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_fit_no_more_notes_in_a_burn_than_in_a_transfer",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_refuse_a_burn_by_an_identity_the_burning_rule_does_not_authorize",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_refuse_a_burn_the_notes_do_not_cover_once_the_burning_rule_admits_the_identity",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_refuse_a_burn_above_the_most_one_transition_takes_out_of_a_pool",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_leave_a_transfer_to_a_holder_the_burning_rule_does_not_authorize",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
+          "id": "should_refuse_null_pointers_of_a_burn_from_pool",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
+          "id": "should_answer_an_unknown_manager_for_a_burn_from_pool",
           "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_identity_spend",
           "covers_restart": false
         }

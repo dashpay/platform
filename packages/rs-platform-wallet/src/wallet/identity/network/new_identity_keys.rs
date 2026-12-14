@@ -1188,7 +1188,7 @@ mod tests {
         );
         assert_refused_before_dispatch(&error);
 
-        let seed = crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC)
+        let seed = crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC, "")
             .expect("the wallet's seed");
         let keys = wallet
             .identity()
@@ -1203,7 +1203,7 @@ mod tests {
     /// private keys.
     #[tokio::test]
     async fn should_hand_the_keys_to_the_store_only_while_the_wallet_is_the_managers() {
-        let seed = crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC)
+        let seed = crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC, "")
             .expect("the wallet's seed");
 
         let (_manager, wallet) = wallet_at_the_latest_version().await;
@@ -1303,7 +1303,7 @@ mod tests {
     /// A store that fails ends the hand-over with its failure: no later key reaches it.
     #[tokio::test]
     async fn should_stop_at_the_first_key_the_store_refuses() {
-        let seed = crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC)
+        let seed = crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC, "")
             .expect("the wallet's seed");
         let (_manager, wallet) = wallet_at_the_latest_version().await;
         let keys = wallet

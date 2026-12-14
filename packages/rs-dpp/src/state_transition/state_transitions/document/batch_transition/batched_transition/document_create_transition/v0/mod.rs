@@ -414,6 +414,7 @@ impl DocumentFromCreateTransitionV0 for Document {
                 creator_id,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into()),
             version => Err(ProtocolError::UnknownVersionMismatch {
@@ -531,6 +532,7 @@ impl DocumentFromCreateTransitionV0 for Document {
                 creator_id,
                 moderated_at: None,
                 moderated_by: None,
+                editor_id: None,
             }
             .into()),
             version => Err(ProtocolError::UnknownVersionMismatch {

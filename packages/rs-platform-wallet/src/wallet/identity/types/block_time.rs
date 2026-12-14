@@ -1,7 +1,4 @@
 //! Block time information for synchronization tracking
-//!
-//! This module provides the `BlockTime` struct which contains block height,
-//! core chain height, and timestamp information for tracking sync state.
 
 use dpp::prelude::{BlockHeight, CoreBlockHeight, TimestampMillis};
 
@@ -79,16 +76,12 @@ mod tests {
     fn test_is_older_than() {
         let block_time = BlockTime::new(100000, 900000, 1000);
 
-        // Not old enough
         assert_eq!(block_time.is_older_than(1050, 100), false);
 
-        // Old enough
         assert_eq!(block_time.is_older_than(1200, 100), true);
 
-        // Exactly at the threshold
         assert_eq!(block_time.is_older_than(1100, 100), false);
 
-        // Just over the threshold
         assert_eq!(block_time.is_older_than(1101, 100), true);
     }
 }

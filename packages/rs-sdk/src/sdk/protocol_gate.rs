@@ -257,7 +257,7 @@ impl Sdk {
 
     /// Enforce the gate on a mock SDK, as on a network one.
     #[cfg(all(feature = "mocks", test))]
-    pub(super) fn with_protocol_gate_enforced(mut self) -> Self {
+    pub(crate) fn with_protocol_gate_enforced(mut self) -> Self {
         self.enforce_protocol_gate_on_mock = true;
         self
     }
