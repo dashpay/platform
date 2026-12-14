@@ -266,16 +266,89 @@ pub struct KeyExchangeKeysNeeded {
 /// proof is of: what an entry is checked against ([`UnverifiedKeyExchange::verify`],
 /// [`Sdk::fetch_key_exchange_keys`]). Not an identity: never one to open an entry with, which
 /// takes the reader's own identity whole ([`Sdk::fetch_key_exchange_own_identity`]).
+///
+/// It records which keys the read covered, so a key the read did not name is never taken for
+/// one proved absent ([`ProvedKey::NotRead`]). It is built only by its constructors.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProvedKeys {
+    identity_id: Identifier,
+    /// Every key the read covered, and only those: the key, or `None` when the identity is
+    /// proved not to hold it. `None` when the identity is proved absent.
+    keys: Option<BTreeMap<KeyID, Option<IdentityPublicKey>>>,
+    proved_at_height: u64,
+}
+
+/// What a read of some keys of an identity proves of one key ([`ProvedKeys::key`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ProvedKey<'a> {
+    /// The identity holds it.
+    Held(&'a IdentityPublicKey),
+    /// The read named it, and proves the identity does not hold it.
+    Absent,
+    /// The read did not name it, or proved the identity absent: it proves nothing of the key.
+    NotRead,
+}
+
+impl ProvedKeys {
+    /// A read of the keys `covered` of the identity `identity_id`, which it proves exists, at
+    /// the height `proved_at_height`: those of `covered` it holds are in `held`, and the others
+    /// are proved absent. A key of `held` outside `covered` is left out: a read covers only
+    /// what it named.
+    pub fn new(
+        identity_id: Identifier,
+        covered: &BTreeSet<KeyID>,
+        mut held: BTreeMap<KeyID, IdentityPublicKey>,
+        proved_at_height: u64,
+    ) -> Self {
+        Self {
+            identity_id,
+            keys: Some(
+                covered
+                    .iter()
+                    .map(|key_id| (*key_id, held.remove(key_id)))
+                    .collect(),
+            ),
+            proved_at_height,
+        }
+    }
+
+    /// A read that proves the identity `identity_id` absent at the height `proved_at_height`.
+    pub fn absent(identity_id: Identifier, proved_at_height: u64) -> Self {
+        Self {
+            identity_id,
+            keys: None,
+            proved_at_height,
+        }
+    }
+
     /// The identity the keys are of.
-    pub identity_id: Identifier,
-    /// Every key asked for, and only those: the key, or `None` when the identity is proved not
-    /// to hold it. A key not in the map was not read, and proves nothing. `None` when the
-    /// identity is proved absent.
-    pub keys: Option<BTreeMap<KeyID, Option<IdentityPublicKey>>>,
+    pub fn identity_id(&self) -> Identifier {
+        self.identity_id
+    }
+
     /// The height of the block the proof is of: the earliest, over several reads.
-    pub proved_at_height: u64,
+    pub fn proved_at_height(&self) -> u64 {
+        self.proved_at_height
+    }
+
+    /// Whether the read proves the identity exists.
+    pub fn exists(&self) -> bool {
+        self.keys.is_some()
+    }
+
+    /// What the read proves of the key `key_id`.
+    pub fn key(&self, key_id: KeyID) -> ProvedKey<'_> {
+        match self.keys.as_ref().and_then(|keys| keys.get(&key_id)) {
+            Some(Some(key)) => ProvedKey::Held(key),
+            Some(None) => ProvedKey::Absent,
+            None => ProvedKey::NotRead,
+        }
+    }
+
+    /// The ids of the keys the read covered, in order: none for an identity proved absent.
+    pub fn covered(&self) -> impl Iterator<Item = KeyID> + '_ {
+        self.keys.iter().flat_map(|keys| keys.keys().copied())
+    }
 }
 
 impl ProvedAtHeight for ProvedKeys {
@@ -451,17 +524,21 @@ fn usable_key(
     Ok(key)
 }
 
-/// The key `key_id` of `identity` as `keys`, a read of some of its keys, proves it: held
-/// (`Some`) or proved absent (`None`). A key the read did not cover proves nothing, and is the
-/// caller's own failure ([`KeyExchangeError::KeyNotRead`]).
+/// The key `key_id` as `proved`, a read of some keys of an identity, proves it: held (`Some`)
+/// or proved absent (`None`). A key the read did not cover proves nothing, and is the caller's
+/// own failure ([`KeyExchangeError::KeyNotRead`]).
 fn named_key(
-    identity: Identifier,
-    keys: &BTreeMap<KeyID, Option<IdentityPublicKey>>,
+    proved: &ProvedKeys,
     key_id: KeyID,
 ) -> Result<Option<&IdentityPublicKey>, KeyExchangeError> {
-    keys.get(&key_id)
-        .map(Option::as_ref)
-        .ok_or(KeyExchangeError::KeyNotRead { identity, key_id })
+    match proved.key(key_id) {
+        ProvedKey::Held(key) => Ok(Some(key)),
+        ProvedKey::Absent => Ok(None),
+        ProvedKey::NotRead => Err(KeyExchangeError::KeyNotRead {
+            identity: proved.identity_id(),
+            key_id,
+        }),
+    }
 }
 
 /// The key `key_id` of `identity` if an exchange can be written to it at the block time
@@ -1068,14 +1145,14 @@ impl UnverifiedKeyExchange {
             }
         }
         let block_time_ms = self.block_time_ms;
-        let initiator_keys = initiator
-            .keys
-            .as_ref()
-            .ok_or_else(|| KeyExchangeError::IdentityNotFound(self.initiator_id()))?;
-        let recipient_keys = recipient
-            .keys
-            .as_ref()
-            .ok_or_else(|| KeyExchangeError::IdentityNotFound(self.recipient_id()))?;
+        for (named, proved) in [
+            (self.initiator_id(), initiator),
+            (self.recipient_id(), recipient),
+        ] {
+            if !proved.exists() {
+                return Err(KeyExchangeError::IdentityNotFound(named));
+            }
+        }
         if self.header.bucket != self.read_from_bucket {
             return Err(KeyExchangeError::WrongBucket {
                 read_from: self.read_from_bucket,
@@ -1102,16 +1179,8 @@ impl UnverifiedKeyExchange {
             }
         }
         // A key only a read naming it proves held or not: one not read refuses nothing
-        let recipient_key = named_key(
-            recipient.identity_id,
-            recipient_keys,
-            self.header.recipient_key_id,
-        )?;
-        let initiator_key = named_key(
-            initiator.identity_id,
-            initiator_keys,
-            self.header.initiator_key_id,
-        )?;
+        let recipient_key = named_key(recipient, self.header.recipient_key_id)?;
+        let initiator_key = named_key(initiator, self.header.initiator_key_id)?;
         usable_key(
             recipient.identity_id,
             recipient_key,
@@ -1288,8 +1357,9 @@ async fn fetch_identity_keys(
     } else {
         key_ids.chunks(per_read).collect()
     };
-    // Every key asked for is in the map: held, or proved absent by the read that named it
-    let mut keys: BTreeMap<KeyID, Option<IdentityPublicKey>> = BTreeMap::new();
+    // Every key asked for is covered: held, or proved absent by the read that named it
+    let mut covered = BTreeSet::new();
+    let mut held = BTreeMap::new();
     let mut proved_at_height = u64::MAX;
     for chunk in chunks {
         let query = IdentityWithKeysQuery::by_id(identity_id).with_keys(
@@ -1300,21 +1370,18 @@ async fn fetch_identity_keys(
         );
         let (read, metadata) = IdentityWithKeys::fetch_with_metadata(sdk, query, None).await?;
         let Some(read) = read else {
-            return Ok(ProvedKeys {
-                identity_id,
-                keys: None,
-                proved_at_height: metadata.height,
-            });
+            return Ok(ProvedKeys::absent(identity_id, metadata.height));
         };
         proved_at_height = proved_at_height.min(metadata.height);
-        let mut held = read.public_keys;
-        keys.extend(chunk.iter().map(|key_id| (*key_id, held.remove(key_id))));
+        covered.extend(chunk.iter().copied());
+        held.extend(read.public_keys);
     }
-    Ok(ProvedKeys {
+    Ok(ProvedKeys::new(
         identity_id,
-        keys: Some(keys),
+        &covered,
+        held,
         proved_at_height,
-    })
+    ))
 }
 
 /// The gRPC method the bucket counts are read with.
@@ -1506,17 +1573,12 @@ mod tests {
 
     /// Every key of `identity`, as proved at `height`.
     fn keys_at(identity: &Identity, height: u64) -> ProvedKeys {
-        ProvedKeys {
-            identity_id: identity.id(),
-            keys: Some(
-                identity
-                    .public_keys()
-                    .iter()
-                    .map(|(key_id, key)| (*key_id, Some(key.clone())))
-                    .collect(),
-            ),
-            proved_at_height: height,
-        }
+        ProvedKeys::new(
+            identity.id(),
+            &identity.public_keys().keys().copied().collect(),
+            identity.public_keys().clone(),
+            height,
+        )
     }
 
     /// `identity` as proved at `height`.
@@ -1968,11 +2030,7 @@ mod tests {
                 "proved at {at}"
             );
         }
-        let missing = ProvedKeys {
-            identity_id: Identifier::new(INITIATOR_ID),
-            keys: None,
-            proved_at_height: APPENDED_AT_HEIGHT,
-        };
+        let missing = ProvedKeys::absent(Identifier::new(INITIATOR_ID), APPENDED_AT_HEIGHT);
         assert!(matches!(
             opened.verify(
                 &missing,
@@ -2892,15 +2950,24 @@ mod tests {
             .await
             .expect("read in two reads");
         assert_eq!(proved.proved_at_height, APPENDED_AT_HEIGHT);
-        let keys = proved.keys.expect("it exists");
+        assert!(proved.exists());
         assert_eq!(
-            keys.keys().copied().collect::<Vec<_>>(),
+            proved.covered().collect::<Vec<_>>(),
             key_ids,
             "every key asked for is covered"
         );
-        assert_eq!(keys[&7], None, "proved absent by the first read");
-        assert_eq!(keys[&per_read], None, "proved absent by the second read");
-        assert!(keys[&0].is_some());
+        assert_eq!(
+            proved.key(7),
+            ProvedKey::Absent,
+            "proved absent by the first read"
+        );
+        assert_eq!(
+            proved.key(per_read),
+            ProvedKey::Absent,
+            "proved absent by the second read"
+        );
+        assert!(matches!(proved.key(0), ProvedKey::Held(_)));
+        assert_eq!(proved.key(per_read + 1), ProvedKey::NotRead);
     }
 
     /// A read of some keys is no proof about a key it did not name: checked against a read of
@@ -2911,10 +2978,15 @@ mod tests {
         let opened = open_key_exchange_as_initiator(&read(&guide_entry()), &RECOVERY_SECRET)
             .expect("it opens");
         let recipient_keys = keys_at(&recipient(), APPENDED_AT_HEIGHT);
-        let initiator_read = |keys: Vec<(KeyID, Option<IdentityPublicKey>)>| ProvedKeys {
-            identity_id: Identifier::new(INITIATOR_ID),
-            keys: Some(keys.into_iter().collect()),
-            proved_at_height: APPENDED_AT_HEIGHT,
+        let initiator_read = |keys: Vec<(KeyID, Option<IdentityPublicKey>)>| {
+            ProvedKeys::new(
+                Identifier::new(INITIATOR_ID),
+                &keys.iter().map(|(key_id, _)| *key_id).collect(),
+                keys.into_iter()
+                    .filter_map(|(key_id, key)| key.map(|key| (key_id, key)))
+                    .collect(),
+                APPENDED_AT_HEIGHT,
+            )
         };
 
         let not_read = opened
@@ -2952,6 +3024,21 @@ mod tests {
                 &recipient_keys,
             ),
             Ok(KeyExchangeCheck::Verified(_))
+        ));
+
+        // A key handed to the constructor outside what the read covered is left out: coverage
+        // is what the read named, never what happens to be held
+        let covering_7 = ProvedKeys::new(
+            Identifier::new(INITIATOR_ID),
+            &BTreeSet::from([7]),
+            BTreeMap::from([(INITIATOR_KEY_ID, initiator_key(None))]),
+            APPENDED_AT_HEIGHT,
+        );
+        assert_eq!(covering_7.key(INITIATOR_KEY_ID), ProvedKey::NotRead);
+        assert_eq!(covering_7.key(7), ProvedKey::Absent);
+        assert!(matches!(
+            opened.verify(&covering_7, &recipient_keys),
+            Err(KeyExchangeError::KeyNotRead { .. })
         ));
     }
 
