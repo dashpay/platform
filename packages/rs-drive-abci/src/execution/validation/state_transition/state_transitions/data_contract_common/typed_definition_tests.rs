@@ -5,10 +5,11 @@
 //! carried contract before it is parsed, each held to the error it gives schemas at protocol
 //! version 15.
 
+mod size_limits;
+
 use crate::execution::validation::state_transition::state_transitions::data_contract_common::contract_structure_test_harness::{
     add_ref_dag_document_type, assert_refused_unpaid_as_not_active, check_and_process,
-    edit_carried_schemas,
-    one_pattern_too_many, patterned_schema, resign_with_contract, Outcome, SMALL_PATTERN,
+    edit_carried_schemas, one_pattern_too_many, patterned_schema, resign_with_contract, Outcome, SMALL_PATTERN,
 };
 use crate::execution::validation::state_transition::state_transitions::tests::setup_identity;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
@@ -1205,6 +1206,8 @@ async fn should_refuse_definitions_expanding_past_the_cap_in_check_tx_as_in_a_bl
     let (paid, error) = refusal_of(&past.outcome);
     assert!(!paid);
     assert!(expanded_past_the_cap(&error), "{error:?}");
+    assert_eq!(past.outcome.nonce_before, past.outcome.nonce_after);
+    assert_eq!(past.outcome.balance_before, past.outcome.balance_after);
 }
 
 /// Adds to `carried` a definition `wide` of 100 integer properties, and `types` document types
@@ -1270,6 +1273,8 @@ async fn should_refuse_an_update_expanding_past_the_cap_unpaid_as_a_create_is() 
     let (paid, error) = refusal_of(&outcome);
     assert!(!paid);
     assert!(expanded_past_the_cap(&error), "{error:?}");
+    assert_eq!(outcome.nonce_before, outcome.nonce_after);
+    assert_eq!(outcome.balance_before, outcome.balance_after);
 }
 
 /// The stack the deep contracts below are checked on: a test thread's 2 MiB is less than an
@@ -1649,7 +1654,7 @@ fn should_give_the_same_depth_verdict_in_check_tx_and_a_block_for_a_contract_of_
                 "w",
                 platform_value!({
                     "type": "array",
-                    "items": { "type": "integer" },
+                    "items": { "type": "i64" },
                     "contains": { "$ref": "#/$defs/missing" },
                     "maxItems": 5,
                 }),
@@ -1674,7 +1679,7 @@ fn should_give_the_same_depth_verdict_in_check_tx_and_a_block_for_a_contract_of_
         assert_matches!(
             verdict_of(vec![(
                 "d",
-                nested_objects(127, platform_value!({ "type": "integer", "position": 0 })),
+                nested_objects(127, platform_value!({ "type": "i64", "position": 0 })),
             )])
             .await,
             Verdict::Refused {
@@ -1706,7 +1711,7 @@ fn should_give_the_same_first_error_in_check_tx_and_a_block_for_a_contract_of_de
                         "w",
                         platform_value!({
                             "type": "array",
-                            "items": { "type": "integer" },
+                            "items": { "type": "i64" },
                             "contains": { "$ref": "#/$defs/missing" },
                             "maxItems": 5,
                         }),
@@ -1846,7 +1851,7 @@ fn add_dense_document_types_over_the_schema_form_cap(
         wire_size + 1_000
             < platform_version(DEFINITIONS_VERSION)
                 .system_limits
-                .max_state_transition_size,
+                .max_contract_state_transition_size,
         "the transition carries {wire_size} bytes"
     );
 }
@@ -1892,11 +1897,11 @@ fn add_dense_document_types_within(
     encoded_size(carried)
 }
 
-/// The most bytes a state transition takes at protocol version `protocol_version`.
-fn max_state_transition_size(protocol_version: ProtocolVersion) -> u64 {
+/// The most bytes a contract transition takes at protocol version `protocol_version`.
+fn max_contract_state_transition_size(protocol_version: ProtocolVersion) -> u64 {
     platform_version(protocol_version)
         .system_limits
-        .max_state_transition_size
+        .max_contract_state_transition_size
 }
 
 /// Adds dense document types to `carried` up to the size Drive stores a contract at, less the
@@ -1907,7 +1912,7 @@ fn add_dense_document_types_up_to_the_stored_size_cap(
 ) {
     let wire_size = add_dense_document_types_within(carried, max_serialized_size() as u64 - 100);
     assert!(
-        wire_size > max_state_transition_size(SCHEMAS_VERSION),
+        wire_size > max_contract_state_transition_size(SCHEMAS_VERSION),
         "the definitions take {wire_size} bytes"
     );
     let stored_size = stored_definitions_size(carried);
@@ -1931,10 +1936,8 @@ fn add_dense_document_types_over_the_stored_size_cap(
         .insert("denseLast".to_string(), dense_definition(100));
     let wire_size = encoded_size(carried);
     assert!(wire_size > max_serialized_size() as u64);
-    // Only a few hundred bytes are left for the rest of the transition (its signature, nonce
-    // and key id): `check_tx` refusing it for the cap rather than for its size shows it fits.
     assert!(
-        wire_size < max_state_transition_size(DEFINITIONS_VERSION),
+        wire_size < max_contract_state_transition_size(DEFINITIONS_VERSION),
         "the transition carries {wire_size} bytes"
     );
 }
@@ -2096,10 +2099,7 @@ async fn should_register_a_create_whose_schemas_would_be_over_the_size_drive_sto
     assert_admitted(&create_dense_at_16().await);
 }
 
-/// From protocol version 16 a transition takes up to 65,535 bytes, a little more than the 65,000
-/// Drive stores a contract in, where the 20,480 bytes of a transition before held a carried
-/// contract far under that cap. A create carrying definitions up to the cap, three times what a
-/// transition carried before, is admitted and stored, alike in `check_tx` and a block.
+/// The contract transition limit leaves room for a signature around a full contract.
 #[tokio::test]
 async fn should_register_a_create_carrying_definitions_up_to_the_size_drive_stores_a_contract_at() {
     let outcome = create_at_16_with(add_dense_document_types_up_to_the_stored_size_cap).await;

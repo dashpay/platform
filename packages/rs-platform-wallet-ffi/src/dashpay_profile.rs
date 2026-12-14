@@ -12,7 +12,7 @@ use rs_sdk_ffi::{SignerHandle, VTableSigner};
 use crate::check_ptr;
 use crate::error::*;
 use crate::handle::*;
-use crate::identity_persistence::fixed_address;
+use crate::identity_persistence::{fixed_address, platform_address_buffer};
 use crate::runtime::block_on_worker;
 use crate::types::*;
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
@@ -65,7 +65,10 @@ pub struct DashPayProfileFFI {
     pub core_payment_address_is_some: bool,
     pub core_payment_address: [u8; 21],
     pub platform_payment_address_is_some: bool,
-    pub platform_payment_address: [u8; 21],
+    /// How many bytes of `platform_payment_address` are the address: 21 for
+    /// a P2PKH or P2SH address, 33 for a post-quantum one, 0 when absent.
+    pub platform_payment_address_len: u8,
+    pub platform_payment_address: [u8; 33],
     pub shielded_address_is_some: bool,
     pub shielded_address: [u8; 43],
 }
@@ -83,7 +86,8 @@ impl DashPayProfileFFI {
             core_payment_address_is_some: false,
             core_payment_address: [0; 21],
             platform_payment_address_is_some: false,
-            platform_payment_address: [0; 21],
+            platform_payment_address_len: 0,
+            platform_payment_address: [0; 33],
             shielded_address_is_some: false,
             shielded_address: [0; 43],
         }
@@ -140,8 +144,11 @@ impl DashPayProfileFFI {
         };
         let (core_payment_address, core_payment_address_is_some) =
             fixed_address(profile.core_payment_address.as_deref());
-        let (platform_payment_address, platform_payment_address_is_some) =
-            fixed_address(profile.platform_payment_address.as_deref());
+        let (
+            platform_payment_address,
+            platform_payment_address_len,
+            platform_payment_address_is_some,
+        ) = platform_address_buffer(profile.platform_payment_address.as_deref());
         let (shielded_address, shielded_address_is_some) =
             fixed_address(profile.shielded_address.as_deref());
 
@@ -156,6 +163,7 @@ impl DashPayProfileFFI {
             core_payment_address_is_some,
             core_payment_address,
             platform_payment_address_is_some,
+            platform_payment_address_len,
             platform_payment_address,
             shielded_address_is_some,
             shielded_address,
@@ -778,8 +786,38 @@ mod tests {
         assert!(ffi.shielded_address_is_some);
         drop(profile);
         assert_eq!(ffi.core_payment_address, [1; 21]);
-        assert_eq!(ffi.platform_payment_address, [2; 21]);
+        assert_eq!(ffi.platform_payment_address_len, 21);
+        assert_eq!(ffi.platform_payment_address[..21], [2; 21]);
+        assert_eq!(ffi.platform_payment_address[21..], [0; 12]);
         assert_eq!(ffi.shielded_address, [3; 43]);
+        unsafe { dashpay_profile_ffi_free(&mut ffi) };
+    }
+
+    /// A post-quantum Platform address fills the whole 33-byte buffer and
+    /// says so in its length; before the buffer was widened it did not fit
+    /// and the profile was handed over without it.
+    #[test]
+    fn should_copy_a_post_quantum_platform_address_at_its_full_length() {
+        let address = dpp::address_funds::PlatformAddress::P2pqkh([7; 32]).to_bytes();
+        let profile = DashPayProfile {
+            platform_payment_address: Some(address.clone()),
+            ..Default::default()
+        };
+        let mut ffi = DashPayProfileFFI::from_profile(&profile).expect("no NUL");
+        assert!(ffi.platform_payment_address_is_some);
+        assert_eq!(ffi.platform_payment_address_len, 33);
+        assert_eq!(ffi.platform_payment_address.to_vec(), address);
+        unsafe { dashpay_profile_ffi_free(&mut ffi) };
+
+        // Bytes that do not fit are reported absent, not truncated.
+        let profile = DashPayProfile {
+            platform_payment_address: Some(vec![2; 34]),
+            ..Default::default()
+        };
+        let mut ffi = DashPayProfileFFI::from_profile(&profile).expect("no NUL");
+        assert!(!ffi.platform_payment_address_is_some);
+        assert_eq!(ffi.platform_payment_address_len, 0);
+        assert_eq!(ffi.platform_payment_address, [0; 33]);
         unsafe { dashpay_profile_ffi_free(&mut ffi) };
     }
 

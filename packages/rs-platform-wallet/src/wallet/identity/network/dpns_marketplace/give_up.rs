@@ -756,6 +756,7 @@ impl IdentityWallet {
             &security_levels,
             &WALLET_SIGNING_KEY_TYPES,
             scope,
+            &self.sdk.stopped_key_types(),
         )?
         .cloned()
         .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {

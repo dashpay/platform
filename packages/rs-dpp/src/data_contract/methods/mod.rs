@@ -1,5 +1,6 @@
 mod equal_ignoring_time_based_fields;
 mod held_definitions;
+mod naming_integer_types;
 mod registration_cost;
 mod replace_document_schemas;
 pub mod schema;

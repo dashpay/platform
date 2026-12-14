@@ -374,8 +374,9 @@ mod tests {
             PlatformVersion::latest().protocol_version,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            3976780,
-            99807914220,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4298780,
+            99807592220,
         )
         .await;
     }
@@ -1709,8 +1710,9 @@ mod tests {
             10555700,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            4182800,
-            99802903500,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4504800,
+            99802581500,
         )
         .await;
     }
@@ -2695,8 +2697,9 @@ mod tests {
             10555700,
             // From protocol version 16 the identity's keys are ML_DSA_65 keys (a new classical key
             // is refused), whose proofs of possession and 1,952 byte data cost more to process.
-            4182800,
-            99802903500,
+            // Each of the two also pays for the hash it is found by, 161,000 credits.
+            4504800,
+            99802581500,
         )
         .await;
     }
@@ -3153,7 +3156,7 @@ mod tests {
             /// keys
             MlDsa65,
             /// The valid keys, and an ENCRYPTION key (id 3) and a DECRYPTION key (id 4) of this
-            /// ML-KEM key type
+            /// key type to encrypt to: an ML-KEM key type, or ML_KEM_768_ECDH_P384
             MlKem(KeyType),
             /// The valid keys, except that the master key and the critical key are
             /// SLH_DSA_SHA2_128S keys
@@ -4073,13 +4076,18 @@ mod tests {
         }
 
         /// An identity is created with ML-KEM keys to encrypt to beside the keys it signs with:
-        /// an ENCRYPTION and a DECRYPTION key of 1,184 bytes (ML_KEM_768) or 1,568 bytes
-        /// (ML_KEM_1024), neither with a proof of possession. check_tx admits it, and a block
+        /// an ENCRYPTION and a DECRYPTION key of 1,184 bytes (ML_KEM_768), 1,568 bytes
+        /// (ML_KEM_1024) or 1,233 bytes (ML_KEM_768_ECDH_P384, the composite with a P-384 key
+        /// exchange), neither with a proof of possession. check_tx admits it, and a block
         /// creates the identity with both keys.
         #[tokio::test]
         async fn should_create_an_identity_with_ml_kem_keys() {
             let platform_version = PlatformVersion::latest();
-            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            for key_type in [
+                KeyType::ML_KEM_768,
+                KeyType::ML_KEM_1024,
+                KeyType::ML_KEM_768_ECDH_P384,
+            ] {
                 let platform = new_platform(platform_version.protocol_version);
                 let registration = registration(Keys::MlKem(key_type), platform_version).await;
 
@@ -4127,7 +4135,11 @@ mod tests {
         async fn should_refuse_unpaid_an_identity_create_with_ml_kem_keys_before_protocol_version_16(
         ) {
             let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
-            for key_type in [KeyType::ML_KEM_768, KeyType::ML_KEM_1024] {
+            for key_type in [
+                KeyType::ML_KEM_768,
+                KeyType::ML_KEM_1024,
+                KeyType::ML_KEM_768_ECDH_P384,
+            ] {
                 let platform = new_platform(platform_version.protocol_version);
                 let registration = registration(Keys::MlKem(key_type), platform_version).await;
 

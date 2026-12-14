@@ -7,6 +7,7 @@
 //! This module is frozen once released: a change to what is stored, or to how it is read back,
 //! is a new generation.
 
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters, PermissionFields,
     PermissionRule, PermissionSubject, RoleTarget,
@@ -212,17 +213,27 @@ impl TryFrom<StoredPermissions> for DocumentPermissions {
 }
 
 impl DocumentTypeInSerializationFormatV1 {
+    /// This compiled type with each name of an integer type in what its documents are
+    /// checked against read as `integer`, as generation 0 reads them.
+    #[cfg(feature = "validation")]
+    pub(super) fn with_integer_type_names_as_integer(mut self) -> Result<Self, ProtocolError> {
+        self.base = self.base.with_integer_type_names_as_integer()?;
+        Ok(self)
+    }
+
     /// `document_type`, of a contract whose `$defs` are `contract_definitions`, compiled:
     /// generation 0's form, with the type's permissions beside it.
     pub(super) fn try_from_document_type(
         document_type: DocumentTypeRef,
         contract_definitions: ContractSchemaDefinitions,
+        shared: Option<&mut SharedValidation<'_>>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
         Ok(DocumentTypeInSerializationFormatV1 {
             base: DocumentTypeInSerializationFormatV0::try_from_document_type(
                 document_type,
                 contract_definitions,
+                shared,
                 platform_version,
             )?,
             permissions: document_type.permissions().map(StoredPermissions::from),

@@ -10,6 +10,8 @@ mod expand_property_type_shorthands;
 
 mod find_identifier_and_binary_paths;
 
+mod name_integer_types;
+
 mod definitions_root;
 pub(crate) use definitions_root::*;
 

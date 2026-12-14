@@ -14,7 +14,12 @@ import {
   keyTypeSet,
   binaryDataSetHex,
 } from './mocks/PublicKey/index.js';
-import { mlKem768SeedHex, mlKem768EncapsulationKeyHex } from './mocks/MlKem/index.js';
+import {
+  mlKem768SeedHex,
+  mlKem768EncapsulationKeyHex,
+  mlKem768EcdhP384PrivateKeyHex,
+  mlKem768EcdhP384EncapsulationKeyHex,
+} from './mocks/MlKem/index.js';
 import { fromHexString, toHexString } from './utils/hex.ts';
 
 before(async () => {
@@ -351,10 +356,29 @@ describe('IdentityPublicKey', () => {
       pubKey.keyType = keyTypeSet;
       pubKey.keyType = 'ml_dsa_44';
       expect(pubKey.keyType).to.equal('ML_DSA_44');
+    });
+
+    it('should read ML_KEM_768_ECDH_P384 from its name and from the number 13', () => {
+      const pubKey = new wasm.IdentityPublicKey({
+        keyId,
+        purpose,
+        securityLevel,
+        keyType,
+        isReadOnly: false,
+        data: binaryData,
+      });
+
+      pubKey.keyType = 13;
+      expect(pubKey.keyType).to.equal('ML_KEM_768_ECDH_P384');
+      expect(wasm.KeyType.ML_KEM_768_ECDH_P384).to.equal(13);
+
+      pubKey.keyType = keyTypeSet;
+      pubKey.keyType = 'ml_kem_768_ecdh_p384';
+      expect(pubKey.keyType).to.equal('ML_KEM_768_ECDH_P384');
 
       // The next number names no key type.
       expect(() => {
-        pubKey.keyType = 13 as never;
+        pubKey.keyType = 14 as never;
       }).to.throw(/unsupported key type/);
     });
 
@@ -626,6 +650,30 @@ describe('IdentityPublicKey', () => {
 
       // A private key of another size than the key type takes is an error, not a mismatch.
       expect(() => pubKey.validatePrivateKey(seed.slice(0, 32), wasm.Network.Testnet)).to.throw();
+    });
+
+    it('should match an ML-KEM-768 + ECDH P-384 key with the 112 byte private key it is made from', () => {
+      const data = fromHexString(mlKem768EcdhP384EncapsulationKeyHex);
+      expect(data.length).to.equal(1233);
+      const pubKey = new wasm.IdentityPublicKey({
+        keyId,
+        purpose: 'DECRYPTION',
+        securityLevel: 'MEDIUM',
+        keyType: 'ML_KEM_768_ECDH_P384',
+        isReadOnly: false,
+        data,
+      });
+      const privateKey = fromHexString(mlKem768EcdhP384PrivateKeyHex);
+      expect(privateKey.length).to.equal(112);
+
+      expect(pubKey.validatePrivateKey(privateKey, wasm.Network.Testnet)).to.equal(true);
+
+      const anotherPrivateKey = new Uint8Array(112).fill(8);
+      expect(pubKey.validatePrivateKey(anotherPrivateKey, wasm.Network.Testnet)).to.equal(false);
+
+      // The 64 byte seed of its ML-KEM-768 half alone is a private key of another size: an
+      // error, not a mismatch.
+      expect(() => pubKey.validatePrivateKey(privateKey.slice(0, 64), wasm.Network.Testnet)).to.throw();
     });
   });
 });

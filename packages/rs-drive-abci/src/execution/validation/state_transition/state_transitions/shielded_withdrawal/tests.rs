@@ -365,6 +365,87 @@ mod tests {
     }
 
     // ==========================================
+    // LARGE WITHDRAWAL TOTAL CREDITS (LargeWithdrawalTotalCreditsTooLowError)
+    // ==========================================
+
+    mod large_withdrawal_total_credits {
+        use super::*;
+        use crate::execution::validation::state_transition::state_transitions::test_helpers::raise_total_credits_to_large_withdrawal_minimum;
+        use crate::test::helpers::state_mutation_guard::check_tx_at_all_levels;
+        use dpp::dash_to_credits;
+        use dpp::serialization::PlatformSerializable;
+
+        /// A shielded withdrawal that reserves `amount` for Core, with a dummy proof: check tx
+        /// builds its action before it verifies the proof.
+        fn withdrawal_reserving(amount: u64) -> Vec<u8> {
+            create_shielded_withdrawal_transition(
+                vec![create_dummy_serialized_action()],
+                amount + withdrawal_fee(1),
+                [42u8; 32],
+                vec![0u8; 100],
+                [0u8; 64],
+                1,
+                Pooling::Never,
+                create_output_script(),
+            )
+            .serialize_to_bytes()
+            .expect("should serialize transition")
+        }
+
+        /// The first error check tx gives `withdrawal` on arrival.
+        fn first_time_check_error(
+            platform: &crate::test::helpers::setup::TempPlatform<crate::rpc::core::MockCoreRPCLike>,
+            withdrawal: &[u8],
+        ) -> ConsensusError {
+            let (_, result) = check_tx_at_all_levels(platform, withdrawal)
+                .into_iter()
+                .next()
+                .expect("expected the first time check");
+            result
+                .expect("expected check tx to run")
+                .errors
+                .into_iter()
+                .next()
+                .expect("expected an error")
+        }
+
+        /// A shielded withdrawal above the floor of the Core-anchored limit (1500 Dash) is
+        /// refused while Platform holds less than 50,000 Dash of credits. At 50,000 Dash, and
+        /// at 1500 Dash whatever Platform holds, check tx goes on to the proof.
+        #[test]
+        fn should_refuse_a_shielded_withdrawal_above_1500_dash_until_platform_holds_50000_dash() {
+            let platform = setup_platform();
+            insert_dummy_encrypted_notes(&platform, 250);
+            insert_anchor_into_state(&platform, &[42u8; 32]);
+            set_pool_total_balance(&platform, dash_to_credits!(5000));
+
+            let amount = dash_to_credits!(1500) + 1;
+            let withdrawal = withdrawal_reserving(amount);
+
+            raise_total_credits_to_large_withdrawal_minimum(&platform, 1);
+            assert_matches!(
+                first_time_check_error(&platform, &withdrawal),
+                ConsensusError::StateError(
+                    StateError::LargeWithdrawalTotalCreditsTooLowError(error)
+                ) if error.amount() == amount
+                    && error.largest_unconditional_amount() == dash_to_credits!(1500)
+                    && error.total_credits() == dash_to_credits!(50000) - 1
+                    && error.min_total_credits() == dash_to_credits!(50000)
+            );
+            assert_matches!(
+                first_time_check_error(&platform, &withdrawal_reserving(dash_to_credits!(1500))),
+                ConsensusError::StateError(StateError::InvalidShieldedProofError(_))
+            );
+
+            raise_total_credits_to_large_withdrawal_minimum(&platform, 0);
+            assert_matches!(
+                first_time_check_error(&platform, &withdrawal),
+                ConsensusError::StateError(StateError::InvalidShieldedProofError(_))
+            );
+        }
+    }
+
+    // ==========================================
     // ZK PROOF VERIFICATION TESTS (InvalidShieldedProofError)
     // ==========================================
 

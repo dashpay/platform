@@ -2,6 +2,51 @@
 
 ### Changed
 
+- **dpp (protocol version 16):** a document's properties are checked against
+  their document type's schema as the platform values they are, where they
+  were converted to JSON first. No verdict and no error changes: every
+  document is accepted or refused as before, with the same error. The check
+  takes less time, about a third to a fifth of it on the documents of mainnet
+  and testnet. New: `platform_value::Value::validating_json_error`, the error
+  `try_into_validating_json` refuses a value with, found without converting
+  it. Protocol version 15 and below are unchanged.
+- **dpp, drive (breaking, protocol version 16):** an integer property of a
+  data contract names the type it is stored as. Write `"type": "u8"`, `"u16"`,
+  `"u32"`, `"u64"`, `"i8"`, `"i16"`, `"i32"` or `"i64"` where a schema said
+  `"type": "integer"`. The type is the one named: it is no longer read off
+  `minimum`, `maximum` and `enum`, and the config's `sizedIntegerTypes` does
+  not change it. `minimum`, `maximum`, `enum` and `const` must be whole
+  numbers inside the type, and a document's value must be an integer inside
+  its range (a float such as `5.0` is refused). `"integer"` is still written
+  inside a `contains`, which stores nothing. A contract create or update built
+  at protocol version 16 from a schema that still says `"type": "integer"` for
+  a stored value is refused when the transition is built
+  (`DocumentTypeDefinition::try_from_schema`); the error names the type the
+  bounds gave before. To convert a contract written before, call the new
+  `DataContract::naming_integer_types` (or
+  `DataContractInSerializationFormat::naming_integer_types`, or
+  `DocumentType::schema_naming_integer_types` for one document schema; in
+  JavaScript, `DataContract.namingIntegerTypes(platformVersion)` of
+  `wasm-dpp2`): each integer property names the type it was stored as, so its
+  documents are stored as before. Contracts already registered need nothing:
+  the first block of protocol version 16 names their types, and an update of
+  one names the type each existing integer property has. A schema read back
+  from a contract of protocol version 16 shows the names, so a client that
+  switches on `"integer"` to find integer fields has to take the eight names
+  too. Protocol version 15 and below are unchanged, and refuse the names.
+- **dpp (breaking API):** rules and references may read `$actorId`, the
+  identity that signs the transition (protocol version 16). The Rust API
+  changes at every protocol version, though consensus changes at 16 only:
+  `LookupHashKey::preimage`, `key_value`, `writer_preimage`,
+  `check_preimage` and `ensure_evaluable`, `DocumentReferenceLookup::key_values`
+  and `first_unrevealable_lookup_key` take the actor
+  (`actor_id: Option<Identifier>`), and
+  `DocumentSystemValues` has two new fields, `actor_id` and
+  `decided_by_moderation`. Pass `Some(signer)` when the signer is known; a
+  lookup that does not read the actor may be handed `None`, and one that does
+  refuses it. A struct literal of `DocumentSystemValues` sets `actor_id` to
+  the signer (or `None`) and `decided_by_moderation` to `false`, or ends with
+  `..Default::default()`.
 - **platform-wallet (breaking):** a new identity registers the keys the
   wallet decides from the network's proved protocol version: the SDK's four
   ML_DSA_65 keys (`dash_sdk::platform::identity_keys::derive_new_identity_keys`)

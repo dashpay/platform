@@ -156,6 +156,17 @@ public final class PersistentDashpayContactRequest {
     /// `nil` default so existing rows ride the lightweight migration.
     public var contactShieldedAddress: Data? = nil
 
+    /// `EstablishedContact::external_account_reference`: the incoming
+    /// request's `accountReference` the contact's outbound payment account
+    /// was built from. **System-derived and read-only**; the Rust wallet
+    /// compares it with the live request to decide whether the account must
+    /// be rebuilt, so it is stored as handed over and handed back on
+    /// restore. Relationship-level like `paymentChannelBroken`: written on
+    /// both rows of an established contact and `nil` on pending rows.
+    /// Optional with a `nil` default so existing rows ride the lightweight
+    /// migration; a row without it has its account rebuilt once.
+    public var externalAccountReference: UInt32? = nil
+
     // MARK: - Relationships
 
     /// Owning identity — the wallet-managed identity this row's

@@ -64,7 +64,7 @@ use dpp::state_transition::proof_result::{
 };
 use dpp::state_transition::StateTransition;
 use dpp::tests::fixtures::get_data_contract_fixture;
-use dpp::tests::json_document::json_document_to_contract;
+use dpp::tests::json_document::{json_document_to_contract, written_for_protocol_version};
 use dpp::util::hash::hash_double;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
@@ -318,8 +318,12 @@ impl Setup {
         identity_nonce: IdentityNonce,
         platform_version: &PlatformVersion,
     ) -> StateTransition {
+        // The schemas of these tests say `"type": "integer"`; a contract registered from
+        // protocol version 16 names the type each integer property is stored as
+        let contract = written_for_protocol_version(self.contract.clone(), platform_version)
+            .expect("expected the contract to name its integer types");
         DataContractCreateTransition::new_from_data_contract(
-            self.contract.clone(),
+            contract,
             identity_nonce,
             &self.owner.identity.clone().into_partial_identity_info(),
             CRITICAL_KEY_ID,
@@ -333,6 +337,8 @@ impl Setup {
 
     /// A contract update carrying `contract`, signed by the owner
     async fn contract_update(&self, contract: DataContract) -> StateTransition {
+        let contract = written_for_protocol_version(contract, PlatformVersion::latest())
+            .expect("expected the contract to name its integer types");
         DataContractUpdateTransition::new_from_data_contract(
             contract,
             &self.owner.identity.clone().into_partial_identity_info(),

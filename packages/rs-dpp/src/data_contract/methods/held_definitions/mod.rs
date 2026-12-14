@@ -131,10 +131,23 @@ impl DataContract {
     /// for one declaration, which is not what two contracts holding those schemas declare. A
     /// schema that does not read as a definition is no definition's. Nothing is written back.
     ///
+    /// A definition names the type each integer property is stored as, where a schema
+    /// written before protocol version 16 says `"type": "integer"` and leaves the type to its
+    /// bounds and to the contract's `sizedIntegerTypes`. A contract held as schemas is
+    /// compared with one holding definitions with those types named
+    /// ([`Self::naming_integer_types`]): the two then declare the same where each integer
+    /// property is stored as the same type.
+    ///
     /// Compiled with the `json-conversion` feature, which reads a schema as a definition: a
     /// build without it cannot tell two forms apart, and has no answer to give.
     pub fn declares_the_same_as(&self, other: &Self, platform_version: &PlatformVersion) -> bool {
-        let (DataContract::V1(this), DataContract::V1(that)) = (self, other) else {
+        let named = self.naming_integer_types_beside(other, platform_version);
+        let other_named = other.naming_integer_types_beside(self, platform_version);
+        let (this, that) = (
+            named.as_ref().unwrap_or(self),
+            other_named.as_ref().unwrap_or(other),
+        );
+        let (DataContract::V1(this), DataContract::V1(that)) = (this, that) else {
             // The structure of protocol versions 1 to 8 holds schemas alone
             return self == other;
         };
@@ -153,14 +166,40 @@ impl DataContract {
             && beside_its_declarations(this) == beside_its_declarations(that)
     }
 
+    /// This contract with the types of its integer properties named, to compare with
+    /// `other`: `Some` where this one is held as schemas alone, which may leave those types
+    /// to their bounds, and `other` holds a definition, which names them. `None` where there
+    /// is nothing to name for the comparison, and where the types cannot be named.
+    fn naming_integer_types_beside(
+        &self,
+        other: &Self,
+        platform_version: &PlatformVersion,
+    ) -> Option<Self> {
+        let holds_a_definition = |contract: &Self| {
+            contract
+                .contract_definitions()
+                .typed()
+                .is_ok_and(|definitions| definitions.is_some())
+                || contract
+                    .document_types()
+                    .values()
+                    .any(|document_type| document_type.definition().is_some())
+        };
+        (!holds_a_definition(self) && holds_a_definition(other))
+            .then(|| self.naming_integer_types(platform_version).ok())
+            .flatten()
+    }
+
     /// This contract holding typed definitions and no JSON schema: itself when it holds
     /// definitions already, and otherwise the same contract with each schema it holds read as
-    /// the definition it declares. `None` for a schema that does not read as a definition.
+    /// the definition it declares, the type of each integer property named first
+    /// ([`Self::naming_integer_types`]). `None` for a schema that does not read as a
+    /// definition.
     pub(in crate::data_contract) fn holding_definitions(
         &self,
         platform_version: &PlatformVersion,
     ) -> Option<Self> {
-        let mut contract = self.clone();
+        let mut contract = self.naming_integer_types(platform_version).ok()?;
         let DataContract::V1(v1) = &mut contract else {
             // The structure of protocol versions 1 to 8 holds no definitions
             return self.document_types().is_empty().then_some(contract);

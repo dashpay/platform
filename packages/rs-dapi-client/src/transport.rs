@@ -13,7 +13,7 @@ pub use crate::request_settings::AppliedRequestSettings;
 use crate::{CanRetry, RequestSettings, Uri};
 use dapi_grpc::mock::Mockable;
 pub use futures::future::BoxFuture;
-pub use grpc::{older_query_version_refusal, OlderQueryVersionRefusal};
+pub use grpc::{exceeds_message_size_limit, older_query_version_refusal, OlderQueryVersionRefusal};
 use std::any;
 use std::fmt::Debug;
 use std::time::Duration;
@@ -322,6 +322,31 @@ mod tests {
                 "Expected code {:?} to be retryable",
                 code
             );
+        }
+    }
+
+    #[test]
+    fn should_tell_a_message_over_a_size_limit_from_other_statuses() {
+        use dapi_grpc::tonic::Status;
+        let over = [
+            Status::out_of_range(
+                "Error, decoded message length too large: found 5000000 bytes, the limit is: 4194304 bytes",
+            ),
+            Status::resource_exhausted(
+                "Error decompressing: size limit, of 4194304 bytes, exceeded while decompressing message",
+            ),
+        ];
+        for status in over {
+            assert!(exceeds_message_size_limit(&status), "{status:?}");
+            assert!(!status.can_retry(), "{status:?}");
+        }
+        let other = [
+            Status::out_of_range("offset out of range"),
+            Status::resource_exhausted("429"),
+            Status::internal("Error, decoded message length too large"),
+        ];
+        for status in other {
+            assert!(!exceeds_message_size_limit(&status), "{status:?}");
         }
     }
 

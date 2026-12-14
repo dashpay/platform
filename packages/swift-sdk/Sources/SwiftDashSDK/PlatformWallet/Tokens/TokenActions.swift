@@ -221,7 +221,7 @@ public enum TokenConfigChange: Sendable, Equatable {
     /// MarketplaceTradeMode(TokenTradeMode): the token's configuration for
     /// trading through Platform. Changing it places no order. Platform
     /// decides whether the token may become tradeable (it must be
-    /// transferable, and the network at protocol version 16 or later) and
+    /// transferable, and the network at protocol version 17 or later) and
     /// refuses the update otherwise; setting `notTradeable` has neither
     /// condition.
     case marketplaceTradeMode(TokenTradeMode)
@@ -993,7 +993,7 @@ extension ManagedPlatformWallet {
     /// - Throws: a refusal by Platform as
     ///   `PlatformWalletError.consensusRejection`, with its consensus code
     ///   (for making a token tradeable: 10603 on a network below protocol
-    ///   version 16, 10281 for a token that is not transferable); an update
+    ///   version 17, 10281 for a token that is not transferable); an update
     ///   that was broadcast and whose outcome is unknown as
     ///   `PlatformWalletError.transactionBroadcastUnconfirmed`.
     public func tokenUpdateConfig(

@@ -105,9 +105,15 @@ impl IdentityWallet {
         // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
         let identity = &identity;
+        let stopped = &self.sdk.stopped_key_types();
         let ((sender_balance, _receiver_balance), metadata) = signer
             .sign_with_a_usable_key(
-                || ready(wallet_credit_signing_key(identity, signer, "a credit transfer").cloned()),
+                || {
+                    ready(
+                        wallet_credit_signing_key(identity, signer, "a credit transfer", stopped)
+                            .cloned(),
+                    )
+                },
                 |signing_key| async move {
                     identity
                         .transfer_credits_with_metadata(
@@ -175,12 +181,19 @@ impl IdentityWallet {
         // sign is passed over, and the next eligible key signs: nothing was sent with the
         // first. A key the caller named is never replaced.
         let signer = &SigningAttempts::new(&signer);
+        let stopped = &self.sdk.stopped_key_types();
         signer
             .sign_with_a_usable_key(
                 || {
                     ready(
-                        credit_signing_key(identity, signing_transfer_key_to_use, signer, false)
-                            .cloned(),
+                        credit_signing_key(
+                            identity,
+                            signing_transfer_key_to_use,
+                            signer,
+                            false,
+                            stopped,
+                        )
+                        .cloned(),
                     )
                 },
                 |signing_key| async move {

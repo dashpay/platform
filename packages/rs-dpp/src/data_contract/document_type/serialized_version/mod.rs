@@ -10,6 +10,7 @@
 pub mod v0;
 pub mod v1;
 
+use crate::data_contract::document_type::class_methods::shared_validation::SharedValidation;
 use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::data_contract::document_type::{
     ContractSchemaDefinitions, DocumentType, DocumentTypeRef,
@@ -66,6 +67,21 @@ impl DocumentTypeInSerializationFormat {
         contract_definitions: ContractSchemaDefinitions,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
+        Self::try_from_document_type_with_shared_validation(
+            document_type,
+            contract_definitions,
+            None,
+            platform_version,
+        )
+    }
+
+    /// Compile a type as part of one contract-wide size measurement.
+    pub(in crate::data_contract) fn try_from_document_type_with_shared_validation(
+        document_type: DocumentTypeRef,
+        contract_definitions: ContractSchemaDefinitions,
+        shared: Option<&mut SharedValidation<'_>>,
+        platform_version: &PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
         match platform_version
             .dpp
             .contract_versions
@@ -85,6 +101,7 @@ impl DocumentTypeInSerializationFormat {
                 Ok(DocumentTypeInSerializationFormatV0::try_from_document_type(
                     document_type,
                     contract_definitions,
+                    None,
                     platform_version,
                 )?
                 .into())
@@ -92,6 +109,7 @@ impl DocumentTypeInSerializationFormat {
             1 => Ok(DocumentTypeInSerializationFormatV1::try_from_document_type(
                 document_type,
                 contract_definitions,
+                shared,
                 platform_version,
             )?
             .into()),
@@ -101,6 +119,24 @@ impl DocumentTypeInSerializationFormat {
                 received: version,
             }),
         }
+    }
+
+    /// This compiled type with each name of an integer type (`u8` to `i64`) in what its
+    /// documents are checked against read as `integer`: what a document type whose properties
+    /// name their integer types compiles to, in the form the same type compiles to from a
+    /// schema of protocol version 15 and below, which wrote `integer` and left the type to its
+    /// bounds. The two are then equal where the properties are stored as the same types. A
+    /// form to compare, not one to store.
+    #[cfg(feature = "validation")]
+    pub(crate) fn with_integer_type_names_as_integer(self) -> Result<Self, ProtocolError> {
+        Ok(match self {
+            DocumentTypeInSerializationFormat::V0(v0) => {
+                v0.with_integer_type_names_as_integer()?.into()
+            }
+            DocumentTypeInSerializationFormat::V1(v1) => {
+                v1.with_integer_type_names_as_integer()?.into()
+            }
+        })
     }
 
     /// A lower bound of the bytes `document_type` compiles to in the generation of the stored

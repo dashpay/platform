@@ -34,3 +34,15 @@ export const mlKem768EncapsulationKeyHex = [
   '7c3168905a1d3a2efd27c56594b1fe7254d2e67f7fa1872365cdde34303c03abc120940662814e7a',
   'dfe06997d652b4001fc612c2b7cfcaa0067c238a942857a4',
 ].join('');
+
+// An ML-KEM-768 + ECDH P-384 key pair (`id-MLKEM768-ECDH-P384-SHA3-256`). The private key is
+// 112 bytes of 0x07: the 64 byte ML-KEM seed above, then a 48 byte P-384 scalar. The public
+// key is 1,233 bytes: the ML-KEM-768 encapsulation key above, then the 49 byte compressed
+// point of the scalar, the one OpenSSL gives for it (`openssl ec -pubout -conv_form
+// compressed`).
+export const mlKem768EcdhP384PrivateKeyHex = '07'.repeat(112);
+export const mlKem768EcdhP384EncapsulationKeyHex = [
+  mlKem768EncapsulationKeyHex,
+  '03b01bfc4a2d7fe2095e6627cc5caf9abd153d5b551fe7f6da615da9d1bfd101e8',
+  'd191e85902c0a34eaa3a16e666880b73',
+].join('');

@@ -199,8 +199,12 @@ mod tests {
         let unvalidated =
             DataContract::versioned_deserialize_untrusted(&with_schemas, false, platform_version)
                 .expect("expected the contract to be read without validation");
+        // A definition names the type each integer property is stored as
+        let named = unvalidated
+            .naming_integer_types(platform_version)
+            .expect("expected the integer types of the contract to be named");
         let format = DataContractInSerializationFormat::try_from_data_contract_with_definitions(
-            &unvalidated,
+            &named,
             platform_version,
         )
         .expect("expected the contract as typed definitions");

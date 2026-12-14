@@ -2,6 +2,7 @@
 //! spend note's client-tree anchor is inserted explicitly. Every spend carries a real
 //! Validator-verified proof. Production batches remain capped at one.
 
+use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use super::token_shielded_pool_tests::{
     assert_tokens_conserved, assert_tokens_conserved_at_protocol_version, build_shield_bundle,
     build_spend_bundle, enable_shielded_pool, insert_token_pool_anchor, nullifier_is_spent,
@@ -748,7 +749,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "1c7af88c2756c369027fa85f2f93f0f40c61eabd424144f26107d112e46deb26"
+        "41f50ec6f15487c34a08188b855658636fa65d0e97107d33c6052690f5df8f50"
     );
     assert_eq!(
         pool.platform
@@ -1787,8 +1788,10 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
 
 #[tokio::test]
 async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_and_execution() {
-    // PROTOCOL_VERSION_16: the token market contract joins the genesis contracts tree, which
-    // changes the actual processing fee.
+    // PROTOCOL_VERSION_16: the key exchange contract joins the genesis contracts tree. A
+    // contract more changes the shape of that tree, and so what a write below it costs: the
+    // actual processing fee is 45,920 credits lower than at protocol version 15. No fee rate
+    // changed.
     run_real_single_payment_sponsor_at_protocol_version(
         PlatformVersion::latest().protocol_version,
         3_870_440,
@@ -1797,7 +1800,7 @@ async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_an
     .await;
 }
 
-/// PROTOCOL_VERSION_15: the genesis contracts tree without the token market contract. Pinned so
+/// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract. Pinned so
 /// v15 chain history stays bit-for-bit reproducible.
 #[tokio::test]
 async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_and_execution_protocol_version_15(
@@ -2200,6 +2203,15 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // rules of its types and the protocol version its cached contract was parsed under are
         // incidental Debug output; keep actions, charges and operations in the original pin.
         // Only an absent value is stripped, so a type with permission rules still moves it.
+        // The fixture's types declare no permissions, so what a permission decision reads is
+        // absent from every action, and stripping it hides no change
+        assert!(
+            pool.contract
+                .document_types()
+                .values()
+                .all(|document_type| document_type.permissions().is_none()),
+            "{case}: the fixture's types declare no permissions"
+        );
         let validation = format!(
             "{validated:?}/{:?}/{operations:?}",
             context.operations_slice()
@@ -2207,6 +2219,13 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         .replace(", documents_can_be_erased: false", "")
         .replace(", big_sums: false", "")
         .replace(", permissions: None", "")
+        // What a permission decision reads, which an action on a type without permissions
+        // carries none of
+        .replace(", change_set: None", "")
+        .replace(", judged: None", "")
+        .replace(", bar: None", "")
+        // The editor a revision records, which no write on a type without permissions records
+        .replace(", editor_id: None", "")
         // A document type built from a schema holds no typed definition
         .replace(", definition: None", "")
         .replace(&parsed_under_debug_field(version), "")
@@ -2261,42 +2280,63 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // that moved every root, and so every settled hash, and no validation hash. The tree of
         // the stored public keys of addresses, created under `[AddressBalances]` from protocol
         // version 16 (#6536), moved every root again, and again no validation hash.
+        // From protocol version 16 a contract names the type each integer property is stored
+        // as. The system contracts stored at genesis name theirs, which moved every root again,
+        // and so every settled hash. The payment cases' contract, read from its fixture with
+        // its two integer properties named (`"u64"` for `"integer"`), is 8 bytes shorter: the
+        // validation hash of the case that fetches it covers its schema and the bytes the
+        // fetch loads (3,667 for 3,675). With those two put back in the text it is the hash
+        // pinned before; the properties are stored as the type they were.
+        // The token marketplace's escrow trees and the token market contract, which a chain
+        // born at protocol version 16 held until the marketplace moved to 17, left every root
+        // again, and so every settled hash, and no validation hash.
+        // DashPay v4, the contract a chain born at protocol version 16 stores at genesis,
+        // moved every root again, and so every settled hash, and no validation hash.
+        // From protocol version 16 a document type stored compiled is in form 1, which holds its
+        // permissions. The payment cases' contract, held as schemas, is stored one byte longer
+        // for its one document type: that moved the roots of the payment cases, and the
+        // validation hash of the case that fetches it covers the bytes the fetch loads (3,668
+        // for 3,667). With that count put back in the text it is the hash pinned before.
+        // The private key exchange contract and its 256 stores in protocol version 16
+        // genesis change each state root and settled hash. No validation hash changes.
+        // The longer description of its `exchangeId`, which the stored definitions keep,
+        // moved every root again, and so every settled hash, and no validation hash.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "658967a5d2038cd5a9d665dfab7c06a3a65d0ce329e4ed62670066cb2ff134aa",
+                "698f10010d724799fb1e383b935a38616e1546be987e3bbd070a3c7acc05cea7",
             ),
             "valid-payment" => (
-                "c45968b193c120f67d1e9ff916dec97d4399b2fe6d2d3633d03dc80c50418a3a",
-                "b655e6a4218acc551c807ce7ccd26aa7633d4b4262708741802cd4db41aedcd1",
+                "4bc230496e993385fb579b67b1158a990d4b0d3d2b762c3faa3180028145c57a",
+                "64dfb697b336a34b4ed090a8ffc5e49cb177d23f06dc15bfc5514447705321c9",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "f242e9f0f5f37058f0a8b52a01720c659b783e21d32d7b98b20d980f5984542c",
+                "4e229bb954021c1d34f443f2b1c74a9962ac8bd900a4c8018864340d5f6c6ab4",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "389c4ec15f5014f613c2386c39cb33e991e766dc7b321d147563ad81a7a83e33",
+                "807613ccab25376513e90ad5f038c942988340bc245691be785ec1662bad88f6",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "4b5679d12d119c1b62898f1bf9c2a03404dda9ec6a1036b2dffe4340a01fae13",
+                "d5f96af193231f064088ce6361a968be8e99e008ec74a1db5fd4ce53a70ef647",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "c565f52116c1b97f05d479c08bd616d87e024686c70c79c67a79300bb70e2f99",
+                "61ced069d8c1f41c736c0827a22b74b39aa3c92ea05d92f23640af7bd571817c",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "1a48a70d007ad8294fa6e5461fbff16f2ad13331764ad8cbd966db0c7fbd66f7",
+                "89f3bd40bf47669dd7076fe15bbfc28425de5b6d9434c3d619ebd2ec48cae46b",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "618ab39715b1c5665dc26e0dac3e6033858c48f5df1f9dbe8ede9d30e7a49a53",
+                "3f14b6a4ed9195e213aff4a022b9b905577726562d023dc1797e83b330f94b8a",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "0dd87adc67949ce2b4d35e9218b33c33a1f596df35c6536e28495a6087180052",
+                "cbc33ff2e59d8f9086616489856432f14c6a69bba3c3d3cc1533bab6d6df650d",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

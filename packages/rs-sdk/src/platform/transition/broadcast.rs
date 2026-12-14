@@ -128,9 +128,12 @@ pub fn transition_protocol_requirement(
     transition: &StateTransition,
 ) -> Option<ProtocolRequirement> {
     match transition {
-        StateTransition::PrivateDocumentCreateFromShieldedPool(_) => {
-            Some(private_document_create_requirement())
-        }
+        // Version 1, which names a bucket, from protocol version 16, and version 0 from 15:
+        // from the transition's own range, as consensus applies it
+        StateTransition::PrivateDocumentCreateFromShieldedPool(_) => Some(ProtocolRequirement {
+            protocol_version: *transition.active_version_range().start(),
+            ..private_document_create_requirement()
+        }),
         StateTransition::ShieldFromIdentity(_) => Some(shield_from_identity_requirement()),
         StateTransition::IdentityTopUpFromShieldedPool(_) => {
             Some(identity_top_up_from_shielded_pool_requirement())
@@ -254,10 +257,11 @@ impl BroadcastStateTransition for StateTransition {
             sdk.version(),
         )
         .await;
-        if result.is_err() {
+        if let Err(error) = &result {
             if let Some(owner) = self.owner_id() {
                 sdk.refresh_identity_nonce(&owner).await;
             }
+            sdk.read_switches_after_refusal(&error.inner).await;
         }
         finish_broadcast(result)
     }
@@ -684,29 +688,37 @@ impl WaitForOutcome for StateTransition {
 
         trace!(timeout = ?wait_timeout, "wait: starting retry mechanism");
 
-        match wait_timeout {
+        let result = match wait_timeout {
             Some(timeout) => {
                 trace!(?timeout, "wait: waiting with timeout");
-                tokio::time::timeout(timeout, future)
-                    .await
-                    .map_err(|e| {
+                match tokio::time::timeout(timeout, future).await {
+                    Ok(result) => result.into_inner(),
+                    Err(e) => {
                         warn!(?timeout, "wait: timeout reached");
-                        Error::TimeoutReached(
+                        Err(Error::TimeoutReached(
                             timeout,
                             format!("Timeout waiting for result of {} (tx id: {}) affecting object {}: {:?}",
                             self.name(),
                             self.transaction_id().map(hex::encode).unwrap_or("UNKNOWN".to_string()),
                             self.unique_identifiers().join(","),
                              e),
-                        )
-                    })?
-                    .into_inner()
+                        ))
+                    }
+                }
             }
             None => {
                 trace!("wait: waiting without timeout");
                 future.await.into_inner()
             }
+        };
+        // A switch flipped after check tx took the transition refuses it in the block, so
+        // the refusal by the switch of a key type can arrive here too. The read comes after
+        // the wait's own time limit, so it cannot turn a refusal that arrived in time into
+        // a timeout.
+        if let Err(error) = &result {
+            sdk.read_switches_after_refusal(error).await;
         }
+        result
     }
 }
 
@@ -1190,5 +1202,70 @@ mod tests {
         };
         assert_eq!(documents.len(), 1);
         assert_eq!(documents.get(&Identifier::from([9u8; 32])), Some(&None));
+    }
+}
+
+#[cfg(test)]
+mod transition_protocol_requirement_tests {
+    use super::*;
+    use dpp::platform_value::{BinaryData, Identifier};
+    use dpp::shielded::SerializedAction;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+    use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+
+    fn action() -> SerializedAction {
+        SerializedAction {
+            nullifier: [1; 32],
+            rk: [2; 32],
+            cmx: [3; 32],
+            encrypted_note: vec![4; 216],
+            cv_net: [5; 32],
+            spend_auth_sig: [6; 64],
+        }
+    }
+
+    /// A private document create of version 0 is broadcast from protocol version 15, and one
+    /// of version 1, which names a bucket, from 16, bucket 0 included: a node before 16
+    /// refuses it, so the SDK refuses to send it there.
+    #[test]
+    fn should_require_protocol_16_for_a_private_create_naming_a_bucket() {
+        let v0 = StateTransition::PrivateDocumentCreateFromShieldedPool(
+            PrivateDocumentCreateFromShieldedPoolTransition::V0(
+                PrivateDocumentCreateFromShieldedPoolTransitionV0 {
+                    data_contract_id: Identifier::from([2; 32]),
+                    document_type_name: "secret".to_string(),
+                    entries: vec![BinaryData::new(vec![7; 64])],
+                    actions: vec![action()],
+                    value_balance: 1_000,
+                    anchor: [8; 32],
+                    proof: vec![9; 100],
+                    binding_signature: [10; 64],
+                },
+            ),
+        );
+        let v1 = StateTransition::PrivateDocumentCreateFromShieldedPool(
+            PrivateDocumentCreateFromShieldedPoolTransition::V1(
+                PrivateDocumentCreateFromShieldedPoolTransitionV1 {
+                    data_contract_id: Identifier::from([2; 32]),
+                    document_type_name: "secret".to_string(),
+                    bucket: 0,
+                    entries: vec![BinaryData::new(vec![7; 64])],
+                    actions: vec![action()],
+                    value_balance: 1_000,
+                    anchor: [8; 32],
+                    proof: vec![9; 100],
+                    binding_signature: [10; 64],
+                },
+            ),
+        );
+        assert_eq!(
+            transition_protocol_requirement(&v0).map(|requirement| requirement.protocol_version),
+            Some(15)
+        );
+        assert_eq!(
+            transition_protocol_requirement(&v1).map(|requirement| requirement.protocol_version),
+            Some(16)
+        );
     }
 }

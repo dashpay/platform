@@ -71,7 +71,8 @@ fn native_validator_state(contract: &DataContract) -> Option<bool> {
         .document_type_for_name("item")
         .expect("expected the document type")
         .json_schema_validator_ref()
-        .native(0)
+        // Refusing a `type` that names an integer type, as protocol version 15 builds
+        .native(0, false)
         .and_then(|slot| slot.get())
         .map(Result::is_ok)
 }
@@ -643,7 +644,8 @@ fn attempted_patterns(contract: &DataContract) -> Option<usize> {
         .document_type_for_name("item")
         .expect("expected the document type")
         .json_schema_validator_ref()
-        .native(0)
+        // Refusing a `type` that names an integer type, as protocol version 15 builds
+        .native(0, false)
         .and_then(|slot| slot.get())
         .and_then(|built| built.as_ref().ok())
         .map(DocumentSchemaValidator::attempted_patterns)

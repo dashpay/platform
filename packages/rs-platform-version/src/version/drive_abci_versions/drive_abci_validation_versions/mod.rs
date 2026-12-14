@@ -26,6 +26,11 @@ pub struct DriveAbciValidationVersions {
     /// Refuses, unpaid, a state transition a paused or switched-off emergency switch gates.
     /// `None` (not active) before protocol version 16.
     pub validate_emergency_switches: OptionalFeatureVersion,
+    /// Refuses, unpaid, a withdrawal that reserves more than the Core-anchored limit's floor
+    /// while Platform holds fewer total credits than
+    /// `SystemLimits::large_withdrawal_min_total_credits`. `None` (not active) before protocol
+    /// version 16.
+    pub validate_large_withdrawal_total_credits: OptionalFeatureVersion,
     /// How many SHA-256 blocks a hash of a number of bytes is charged for
     /// (`sha256_block_count` in drive-abci): 0 narrows the length to 16 bits before dividing
     /// it by the block size, which counts every length up to 65,535 bytes right and wraps
@@ -262,6 +267,8 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     ///   and the shared transformer does exactly what it did before it.
     /// - `Some(0)` (protocol version 14+): the gate runs for a contract whose config declares
     ///   moderation.
+    /// - `Some(1)` (protocol version 16+): generation 0, a barred signer's deletion on a document
+    ///   type with permissions carrying the bar on, for delete state validation to judge.
     pub contract_moderation_gate: OptionalFeatureVersion,
     /// Versions the
     /// `fetch_documents_for_transitions_knowing_contract_and_document_type`
@@ -344,6 +351,22 @@ pub struct DriveAbciDocumentsStateTransitionValidationVersions {
     /// Mempool admission only: a block runs document reference validation and bills what it
     /// reads.
     pub reference_lookup_reservation: FeatureVersion,
+    /// Versions what check tx reserves, for each document action of a batch whose state it does
+    /// not validate, for the permission decision a block makes on it (`permission_reservation`):
+    /// the role leaves the decision reads for the actor and the totals its rules' conditions
+    /// read.
+    ///
+    /// - `None` (protocol version 15 and below): no document type declares permissions, so no
+    ///   decision is made.
+    /// - `Some(0)` (protocol version 16+): an allowance (`lookup_query_credits_reserved`) for
+    ///   each leaf of each role a rule that may decide the action names and each total those
+    ///   rules' conditions read, once for each pass of the decision that reads it (a replace's
+    ///   rules after it, its listing's rules before it), and for each other contract those leaves
+    ///   read the fetch of a stored contract of the most it can take, as Drive estimates it without
+    ///   state (`estimated_contract_fetch_cost`).
+    ///
+    /// Mempool admission only: a block makes the decision and bills what it reads.
+    pub permission_reservation: OptionalFeatureVersion,
     pub token_mint_transition_structure_validation: FeatureVersion,
     pub token_burn_transition_structure_validation: FeatureVersion,
     pub token_transfer_transition_structure_validation: FeatureVersion,

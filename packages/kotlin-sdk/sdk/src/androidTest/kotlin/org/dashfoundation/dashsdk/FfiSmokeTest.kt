@@ -39,6 +39,7 @@ import org.dashfoundation.dashsdk.persistence.DashDatabase
 import org.dashfoundation.dashsdk.persistence.PlatformWalletPersistenceHandler
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddressKind
 import org.dashfoundation.dashsdk.tokens.DashPayPaymentAddresses
+import org.dashfoundation.dashsdk.wallet.WithdrawalFees
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -139,6 +140,16 @@ class FfiSmokeTest {
             )
         }
         assertEquals(1003, error.code)
+    }
+
+    /**
+     * The withdrawal fee-rate getter binds and reads the Rust SDK's default
+     * (`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`): the default Kotlin's shielded
+     * withdrawal passes when its caller omits the rate.
+     */
+    @Test
+    fun shouldBindTheWithdrawalFeeRateGetterAndReadTheRustDefault() {
+        assertEquals(144, WithdrawalFees.defaultCoreFeePerByte)
     }
 
     @Test
@@ -274,9 +285,10 @@ class FfiSmokeTest {
         }
         // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
         // ML_KEM_1024, ECDSA_P384 and ML_DSA_65_ECDSA_P384 (Rust does not
-        // sign either from a stored private key yet), a number that names no
+        // sign either from a stored private key yet), ML_KEM_768_ECDH_P384
+        // (which signs nothing, as an ML-KEM key), a number that names no
         // key type, the platform-address tag, and values outside a byte.
-        for (keyType in listOf(1, 3, 4, 6, 7, 10, 11, 200, 0xFF, 256, -1)) {
+        for (keyType in listOf(1, 3, 4, 6, 7, 10, 11, 13, 200, 0xFF, 256, -1)) {
             assertFalse("key type $keyType", SignerNative.identityPrivateKeySignsKeyType(keyType))
         }
     }

@@ -168,6 +168,7 @@ app-connect-contract = ["dpp/app-connect-contract"]
 moderation-charters-contract = ["dpp/moderation-charters-contract"]
 decision-proposals-contract = ["dpp/decision-proposals-contract"]
 token-market-contract = ["dpp/token-market-contract"]
+key-exchange-contract = ["dpp/key-exchange-contract"]
 
 token_reward_explanations = ["dpp/token-reward-explanations"]
 

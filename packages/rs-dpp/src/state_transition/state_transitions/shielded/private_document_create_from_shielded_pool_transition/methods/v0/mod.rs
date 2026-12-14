@@ -9,7 +9,10 @@ use platform_value::{BinaryData, Identifier};
 use platform_version::version::PlatformVersion;
 
 pub trait PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0 {
-    /// Build the transition from an already proven and signed Orchard spend bundle. The
+    /// Build the transition, appending to bucket 0 of the type, from an already proven and
+    /// signed Orchard spend bundle, as the version the platform version's table builds by
+    /// default (version 0 in every table, which names no bucket); the versioned transition's
+    /// own `try_from_bundle_in_bucket` names one. The
     /// bundle's binding signature must have been computed over the platform sighash that binds
     /// the contract, the type name and the entries (see
     /// `private_document_create_from_shielded_pool_extra_sighash_data`), and its value balance

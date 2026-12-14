@@ -140,12 +140,16 @@ fn count_type(contract: &DataContract) -> DocumentPropertyType {
 }
 
 /// `contract`, built from schemas, as a client reads it back held as typed definitions at the
-/// latest protocol version.
+/// latest protocol version: each integer property names the type it is stored as, as the
+/// definitions a node holds from protocol version 16 do.
 fn held_as_definitions(contract: &DataContract) -> DataContract {
     let platform_version = PlatformVersion::latest();
+    let named = contract
+        .naming_integer_types(platform_version)
+        .expect("expected the integer types of the contract to be named");
     let contract = DataContract::try_from_platform_versioned(
         DataContractInSerializationFormat::try_from_data_contract_with_definitions(
-            contract,
+            &named,
             platform_version,
         )
         .expect("expected the contract as definitions"),
@@ -589,18 +593,19 @@ fn should_refuse_to_write_document_types_compiled_against_defs_the_contract_does
 }
 
 /// A config written in an earlier generation that holds every value of it is the same config
-/// to a reader, and is not held against the contract.
+/// to a reader, and is not held against the contract: protocol version 15 writes a config V3
+/// declaring no roles as a V2.
 #[test]
 fn should_write_a_contract_whose_config_is_lowered_to_a_generation_holding_all_of_it() {
-    let latest = PlatformVersion::latest();
-    let mut contract = default_contract_at(counter_note(), latest);
+    let version_15 = version(15);
+    let mut contract = default_contract_at(counter_note(), version_15);
     let newest = DataContractConfig::V3(contract.config().clone().values_in_newest_generation());
     contract.set_config(newest.clone());
 
     let bytes = contract
-        .serialize_whole_to_bytes(latest)
+        .serialize_whole_to_bytes(version_15)
         .expect("expected the contract whole");
-    let read_back = read(&bytes, latest);
+    let read_back = read(&bytes, version_15);
     assert_ne!(read_back.config().version(), newest.version());
     assert_eq!(
         read_back.config().clone().values_in_newest_generation(),
@@ -622,11 +627,33 @@ fn should_write_a_contract_held_as_definitions_in_the_form_each_protocol_version
     assert_eq!(read(&bytes, latest), definitions_held);
 
     // Before, as the schemas its definitions write back to: another form, the same contract
-    let bytes = definitions_held
+    let texts_held = held_as_definitions(&default_contract_at(
+        json!({
+            "note": {
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "maxLength": 63, "position": 0 },
+                },
+                "additionalProperties": false,
+            },
+        }),
+        version(15),
+    ));
+    let bytes = texts_held
         .serialize_whole_to_bytes(version(15))
         .expect("expected the contract whole as schemas");
     assert_eq!(format_version(&bytes), 1);
     assert!(!read(&bytes, version(15)).is_held_as_definitions());
+
+    // A definition names the type an integer property is stored as (`u8`), which no schema
+    // before protocol version 16 reads: such a contract is not whole there, and is refused
+    let (protocol_version, part) =
+        part_not_whole(definitions_held.serialize_whole_to_bytes(version(15)));
+    assert_eq!(protocol_version, 15);
+    assert!(
+        matches!(&part, DataContractPartNotWhole::NotRead(error) if error.contains("u8")),
+        "{part:?}"
+    );
 }
 
 #[test]

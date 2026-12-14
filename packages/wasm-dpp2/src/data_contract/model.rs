@@ -15,6 +15,9 @@ use crate::data_contract::document_type_immutability::{
     DocumentTypeImmutablePropertiesJs, DocumentTypeImmutablePropertiesMapJs,
     immutable_properties_for_document_type,
 };
+use crate::data_contract::document_type_permissions::{
+    DocumentPermissionsJs, DocumentPermissionsMapJs, permissions_for_document_type,
+};
 use crate::data_contract::document_type_property_constraints::{
     DocumentPropertyConstraintArrayJs, DocumentPropertyConstraintMapJs,
     DocumentPropertyConstraintViolationJs, check_property_constraints,
@@ -256,14 +259,24 @@ export interface DataContractConfig {
      * list the contract keeps and who may edit them. Absent for an unmoderated contract.
      */
     moderation?: ContractModerationConfig;
+    /**
+     * The contract's shared roles (config version 3, protocol version 16), by name, which the
+     * `permissions` of its document types name as `@<name>`. Absent when the contract declares
+     * none. A contract update may not add, remove or change a role, and compares them as
+     * declared, number forms and key order included, which a role read here does not always
+     * keep (a whole number written as a float reads as an integer, and an object lists
+     * integer-like keys first). So leave `roles` out of a config given to `setConfig` for an
+     * update: the contract keeps its own.
+     */
+    roles?: Record<string, ContractRole>;
 }
 
 /**
  * The fields of a contract's config to change, as `DataContract.setConfig` takes them.
  * A field left out, or `undefined`, keeps the contract's value. `null` is taken by the
- * fields that may be absent: it removes `moderation` or a bounded key requirement, and for
- * `sizedIntegerTypes` it keeps the contract's value, as leaving it out does. A flag that is
- * always present does not take `null`.
+ * fields that may be absent: it removes `moderation`, the `roles` or a bounded key
+ * requirement, and for `sizedIntegerTypes` it keeps the contract's value, as leaving it out
+ * does. A flag that is always present does not take `null`.
  */
 export type DataContractConfigPatch = {
     [Field in Exclude<
@@ -272,13 +285,55 @@ export type DataContractConfigPatch = {
         | "requiresIdentityDecryptionBoundedKey"
         | "sizedIntegerTypes"
         | "moderation"
+        | "roles"
     >]?: DataContractConfig[Field] | undefined;
 } & {
     requiresIdentityEncryptionBoundedKey?: number | null | undefined;
     requiresIdentityDecryptionBoundedKey?: number | null | undefined;
     sizedIntegerTypes?: boolean | null | undefined;
     moderation?: ContractModerationConfig | null | undefined;
+    roles?: Record<string, ContractRole> | null | undefined;
 };
+
+/**
+ * One leaf of a shared role: the acting identity holds the role when a document of
+ * `documentType` is found for it, in this contract or in the one `contractId` names. It is
+ * the grammar of an `ownerRefersTo` declaration without `type`, which is inferred from the
+ * document type, read with `$actorId`, the identity signing the transition, where that
+ * names the writer:
+ *
+ * - `findBy`, a unique index of `documentType`: each key a property of it (or its
+ *   `$ownerId` or `$creatorId`), each value `'$actorId'` or a property of the document
+ *   acted on, read from the stored document on every action but a create;
+ * - `findBy: { $id: <property> }`, the document whose id an identifier property of the
+ *   document acted on holds, with a `where` entry valued `'$actorId'`;
+ * - `inList`, a typed array of identifiers the actor must be an element of.
+ *
+ * `where` holds what the document found must meet, as a `refersTo` `where` does, with
+ * `'$actorId'` in place of `'$ownerId'` for the writer.
+ */
+export type ContractRoleLeaf = {
+    /** Base58, or the 32 bytes as numbers, as the role declares it. */
+    contractId?: string | number[];
+    documentType: string;
+    findBy?: Record<string, string>;
+    where?: DocumentReferenceWhere;
+    inList?: string;
+};
+
+/**
+ * A shared role's declaration: a leaf, or every (`allOf`) or any (`anyOf`) of several.
+ */
+export type ContractRoleDeclaration =
+    | ContractRoleLeaf
+    | { anyOf: ContractRoleDeclaration[] }
+    | { allOf: ContractRoleDeclaration[] };
+
+/**
+ * A shared role of a contract, as `config.roles` holds it: its declaration, with the role's
+ * own `$formatVersion`.
+ */
+export type ContractRole = { $formatVersion: "0" } & ContractRoleDeclaration;
 
 /**
  * Who may ban, suspend and warn identities on a moderated contract: the owner alone, the owner
@@ -707,6 +762,31 @@ impl DataContractWasm {
         self.to_bytes_internal(platform_version.into())
     }
 
+    /// This contract with each integer property naming the type it is stored
+    /// as, for a contract written before protocol version 16.
+    ///
+    /// From protocol version 16 a property names its integer type (`"type":
+    /// "u16"`), and a contract create or update built from a schema that still
+    /// says `"type": "integer"` for a stored value is refused. A schema written
+    /// before left the type to its `minimum`, `maximum` and `enum`, and to the
+    /// config's `sizedIntegerTypes`. This returns the contract with those types
+    /// named, so that it builds the document types it built before; `toJSON`
+    /// of the result is the contract source to keep. A contract that names its
+    /// types already is returned unchanged.
+    ///
+    /// Throws below protocol version 16, where a name is no type.
+    #[wasm_bindgen(js_name = "namingIntegerTypes")]
+    pub fn naming_integer_types(
+        &self,
+        #[wasm_bindgen(js_name = "platformVersion")] platform_version: PlatformVersionLikeJs,
+    ) -> WasmDppResult<DataContractWasm> {
+        let platform_version = PlatformVersionWasm::try_from(platform_version)?;
+        Ok(self
+            .0
+            .naming_integer_types(&platform_version.into())?
+            .into())
+    }
+
     #[wasm_bindgen(js_name = "toHex")]
     pub fn to_hex(
         &self,
@@ -777,7 +857,9 @@ impl DataContractWasm {
             .config()
             .to_object()
             .map_err(|e| WasmDppError::serialization(format!("config: {}", e)))?;
-        let js_value = serialization::platform_value_to_object(&value)?;
+        // A role names the properties of its membership type as keys, which may be any
+        // property name
+        let js_value = serialization::platform_value_to_object_with_own_keys(&value)?;
         Ok(js_value.into())
     }
 
@@ -1173,6 +1255,61 @@ impl DataContractWasm {
         Ok(JsValue::from(map).into())
     }
 
+    /// The `permissions` of one document type (protocol version 16): its rules
+    /// in name order, each with the subjects it is for, the actions it grants,
+    /// the top-level fields a create or a replace it grants may write, and its
+    /// `when` as the schema declares it, and the shared roles of
+    /// `config.roles` the rules name.
+    ///
+    /// Returns `undefined` for a document type that declares no `permissions`,
+    /// whose access follows its shortcut keywords: the owner's implicit
+    /// rights, `creationRestrictionMode`, and `ownerRefersTo` or
+    /// `creatorRefersTo`. A type declaring an empty object has no rules and
+    /// grants nothing, creation included. Throws when the contract has no
+    /// document type by that name.
+    ///
+    /// Discovery only: whether an identity holds a role, and whether a `when`
+    /// reading a total holds, is read from state, so only the platform decides
+    /// an action. A refused one fails with `DocumentActionNotPermittedError`
+    /// (code 40156, `DocumentPermissionErrorCode`).
+    #[wasm_bindgen(js_name = "documentTypePermissions")]
+    pub fn document_type_permissions(
+        &self,
+        #[wasm_bindgen(js_name = "documentTypeName")] document_type_name: String,
+    ) -> WasmDppResult<DocumentPermissionsJs> {
+        let document_type = self
+            .0
+            .document_type_optional_for_name(document_type_name.as_str())
+            .ok_or_else(|| {
+                WasmDppError::invalid_argument(format!(
+                    "document type '{document_type_name}' not found in contract"
+                ))
+            })?;
+
+        Ok(match permissions_for_document_type(document_type)? {
+            Some(permissions) => JsValue::from(permissions).into(),
+            None => JsValue::UNDEFINED.into(),
+        })
+    }
+
+    /// The `permissions` of every document type that declares them, keyed by
+    /// document type name, as `documentTypePermissions` gives them. A type
+    /// declaring an empty object is listed with no rules; a type declaring
+    /// none is left out, so an empty `Map` means no document type of the
+    /// contract declares `permissions`.
+    #[wasm_bindgen(getter = "documentPermissions")]
+    pub fn document_permissions(&self) -> WasmDppResult<DocumentPermissionsMapJs> {
+        let map = js_sys::Map::new();
+
+        for (name, document_type) in self.0.document_types() {
+            if let Some(permissions) = permissions_for_document_type(document_type.as_ref())? {
+                map.set(&JsValue::from_str(name), &permissions.into());
+            }
+        }
+
+        Ok(JsValue::from(map).into())
+    }
+
     /// The first `propertyConstraints` rule `document` breaks, in name order,
     /// evaluated with the same code consensus runs on a create or replace: its
     /// properties, its owner for `$ownerId`, the revision the write records for
@@ -1199,6 +1336,15 @@ impl DataContractWasm {
     /// revision after its own, the only one consensus accepts on a replace;
     /// on a create revision 1 and the device clock.
     ///
+    /// `signerIdentityId` is the identity named to sign the write, as the
+    /// transition builders' `signerIdentityId` names it: one the document
+    /// type's `permissions` grant a replace of another identity's document. A
+    /// rule reads the identity the write is signed as as `$actorId` (protocol
+    /// version 16): on a create the document's owner, whoever is named; on a
+    /// replace the identity named, or the owner of `document`. Not told which
+    /// write it is (`storedDocument` left `undefined`), a rule reading
+    /// `$actorId` is judged only when no other identity is named.
+    ///
     /// A pre-check, so an app can refuse a document before paying for a
     /// transition consensus would refuse with
     /// `DocumentPropertyConstraintViolatedError` (code 10422). It judges the
@@ -1214,7 +1360,10 @@ impl DataContractWasm {
             unchecked_param_type = "Document | null | undefined"
         )]
         stored_document: JsValue,
+        #[wasm_bindgen(js_name = "signerIdentityId")] signer_identity_id: Option<IdentifierLikeJs>,
     ) -> WasmDppResult<DocumentPropertyConstraintViolationJs> {
+        let signer: Option<Identifier> =
+            signer_identity_id.map(Identifier::try_from).transpose()?;
         let document_contract_id: Identifier = document.data_contract_id.into();
         if document_contract_id != self.0.id() {
             return Err(WasmDppError::invalid_argument(format!(
@@ -1250,7 +1399,7 @@ impl DataContractWasm {
             Some(StoredVersion::of_document(&stored.document))
         };
 
-        Ok(check_property_constraints(document_type, &document.document, stored)?.into())
+        Ok(check_property_constraints(document_type, &document.document, stored, signer)?.into())
     }
 
     /// Whether `newContract` is an update of this contract the platform

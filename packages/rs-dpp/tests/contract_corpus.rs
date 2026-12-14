@@ -38,6 +38,41 @@ fn load(contract: &CorpusContract, platform_version: &PlatformVersion) -> DataCo
         })
 }
 
+/// [`load`], with each integer property naming the type it is stored as, as a contract of
+/// protocol version 16 declares it: the corpus holds contracts registered before, whose
+/// schemas say `"type": "integer"` and leave the type to their bounds, which no typed
+/// definition does.
+fn load_naming_integer_types(
+    contract: &CorpusContract,
+    platform_version: &PlatformVersion,
+) -> DataContract {
+    load(contract, platform_version)
+        .naming_integer_types(platform_version)
+        .unwrap_or_else(|error| {
+            panic!(
+                "{:?} contract {} does not name its integer types: {error}",
+                contract.network, contract.id
+            )
+        })
+}
+
+/// The format a corpus contract's bytes hold, its integer types named as
+/// [`load_naming_integer_types`] names them.
+fn format_naming_integer_types(
+    contract: &CorpusContract,
+    platform_version: &PlatformVersion,
+) -> DataContractInSerializationFormat {
+    let origin = format!("{:?} contract {}", contract.network, contract.id);
+    let (format, _) = dpp::bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
+        &contract.bytes,
+        PLATFORM_BINCODE_CONFIG,
+    )
+    .unwrap_or_else(|error| panic!("{origin} does not decode: {error}"));
+    format
+        .naming_integer_types(platform_version)
+        .unwrap_or_else(|error| panic!("{origin} does not name its integer types: {error}"))
+}
+
 #[test]
 fn should_hold_every_mainnet_contract_and_every_distinct_testnet_schema() {
     let corpus = contracts();
@@ -442,13 +477,8 @@ fn should_read_every_corpus_document_type_as_a_typed_definition_that_writes_its_
     let mut refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for contract in contracts() {
         let origin = format!("{:?} contract {}", contract.network, contract.id);
-        let loaded = load(&contract, platform_version);
-        let (mut format, _) =
-            dpp::bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
-                &contract.bytes,
-                PLATFORM_BINCODE_CONFIG,
-            )
-            .unwrap_or_else(|error| panic!("{origin} does not decode: {error}"));
+        let loaded = load_naming_integer_types(&contract, platform_version);
+        let mut format = format_naming_integer_types(&contract, platform_version);
 
         let mut written_schemas = BTreeMap::new();
         for (name, schema) in format.document_schemas() {
@@ -587,12 +617,8 @@ fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schem
     let (mut built, mut registered, mut refused) = (0, 0, 0);
     for contract in contracts() {
         let origin = format!("{:?} contract {}", contract.network, contract.id);
-        let loaded = load(&contract, platform_version);
-        let (format, _) = dpp::bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
-            &contract.bytes,
-            PLATFORM_BINCODE_CONFIG,
-        )
-        .unwrap_or_else(|error| panic!("{origin} does not decode: {error}"));
+        let loaded = load_naming_integer_types(&contract, platform_version);
+        let format = format_naming_integer_types(&contract, platform_version);
         let system_version = match &format {
             DataContractInSerializationFormat::V0(_) => 0,
             DataContractInSerializationFormat::V1(_) => 1,
@@ -785,7 +811,7 @@ fn should_expand_every_corpus_contract_to_far_less_than_the_cap() {
     let mut measured = 0;
     for contract in contracts() {
         let origin = format!("{:?} contract {}", contract.network, contract.id);
-        let loaded = load(&contract, platform_version);
+        let loaded = load_naming_integer_types(&contract, platform_version);
         let DataContractInSerializationFormat::V3(v3) =
             DataContractInSerializationFormat::try_from_data_contract_with_definitions(
                 &loaded,

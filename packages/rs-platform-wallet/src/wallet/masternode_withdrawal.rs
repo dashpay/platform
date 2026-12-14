@@ -44,15 +44,15 @@ use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::{Signer as CoreSigner, SignerMethod};
 
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
+use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dash_sdk::platform::Fetch;
 use dpp::identity::core_script::CoreScript;
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
 };
-use dpp::state_transition::identity_credit_withdrawal_transition::{
-    IdentityCreditWithdrawalTransition, MIN_CORE_FEE_PER_BYTE,
-};
+use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
 use dpp::withdrawal::Pooling;
@@ -124,6 +124,9 @@ pub struct MasternodeWithdrawalRequest {
     pub owner_key_hash: Option<[u8; 20]>,
     /// Amount to withdraw, in credits. Must be ≥ Platform's minimum
     /// withdrawal and a whole number of duffs (multiple of 1000 credits).
+    /// The claim pays [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`] for Core; from
+    /// protocol version 14 that fee comes out of this amount, which raises
+    /// the minimum by the asset unlock transaction's Core fee.
     pub amount_credits: u64,
     /// Which wallet key signs.
     pub signing_key: MasternodeWithdrawalKey,
@@ -491,12 +494,14 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
         expected_key_hash160: expected_hash160,
     };
     // The checks an identity withdrawal runs on its key: a CRITICAL key, enabled and unexpired,
-    // of a type Platform verifies, and OWNER only for a withdrawal to the payout address.
+    // of a type Platform verifies, and OWNER only for a withdrawal to the payout address. The
+    // key is named, so no other is chosen in its place whatever an emergency switch stops.
     credit_signing_key(
         &identity,
         Some(&identity_key),
         &identity_signer,
         destination.is_none(),
+        &StoppedKeyTypes::none(),
     )?;
 
     let definitive = |e: dash_sdk::Error| {
@@ -517,7 +522,7 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
         output_script,
         amount_credits,
         Pooling::Never,
-        MIN_CORE_FEE_PER_BYTE,
+        DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
         0,
         identity_signer,
         Some(&identity_key),

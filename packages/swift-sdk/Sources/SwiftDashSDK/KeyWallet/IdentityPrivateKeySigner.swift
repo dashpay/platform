@@ -42,9 +42,10 @@ enum IdentityPrivateKeySigner {
     /// signing anything (`dash_sdk_identity_private_key_match`, the wallet's
     /// one rule), for every key type a private key can belong to: the types
     /// ``sign(data:keyType:publicKey:privateKey:network:)`` signs for are
-    /// checked as it checks them, and EdDSA, BLS, ML-KEM, ECDSA P-384 and
-    /// ML-DSA-65 ECDSA P-384 keys by computing the key from the private key
-    /// (of 32, 48, 64 or 80 bytes, as the type takes). Rust reads
+    /// checked as it checks them, and EdDSA, BLS, ML-KEM, ML-KEM-768 ECDH
+    /// P-384, ECDSA P-384 and ML-DSA-65 ECDSA P-384 keys by computing the key
+    /// from the private key (of 32, 48, 64, 80 or 112 bytes, as the type
+    /// takes). Rust reads
     /// `privateKey` in place and keeps no copy; the caller resets it.
     static func match(
         keyType: UInt8,

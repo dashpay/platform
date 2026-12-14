@@ -87,6 +87,8 @@ use crate::consensus::state::document::referenced_document_type_private_error::R
 use crate::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
 use crate::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
 use crate::consensus::state::document::document_sum_overflow_error::DocumentSumOverflowError;
+use crate::consensus::state::document::private_document_bucket_not_found_error::PrivateDocumentBucketNotFoundError;
+use crate::consensus::state::document::document_action_not_permitted_error::DocumentActionNotPermittedError;
 use crate::consensus::state::document::private_document_entry_size_mismatch_error::PrivateDocumentEntrySizeMismatchError;
 use crate::consensus::state::document::document_delete_constraint_violated_error::DocumentDeleteConstraintViolatedError;
 use crate::consensus::state::document::referenced_document_rule_read_invalid_error::ReferencedDocumentRuleReadInvalidError;
@@ -127,6 +129,7 @@ use crate::consensus::state::emergency_switch::emergency_switch_flip_unchanged_e
 use crate::consensus::state::emergency_switch::emergency_switch_flip_change_limit_reached_error::EmergencySwitchFlipChangeLimitReachedError;
 use crate::consensus::state::emergency_switch::emergency_switch_flip_withdrawal_while_paused_error::EmergencySwitchFlipWithdrawalWhilePausedError;
 use crate::consensus::state::emergency_switch::emergency_switch_already_off_error::EmergencySwitchAlreadyOffError;
+use crate::consensus::state::withdrawal::large_withdrawal_total_credits_too_low_error::LargeWithdrawalTotalCreditsTooLowError;
 use crate::consensus::state::voting::masternode_incorrect_voter_identity_id_error::MasternodeIncorrectVoterIdentityIdError;
 use crate::consensus::state::voting::masternode_incorrect_voting_address_error::MasternodeIncorrectVotingAddressError;
 use crate::consensus::state::voting::masternode_not_found_error::MasternodeNotFoundError;
@@ -813,6 +816,20 @@ pub enum StateError {
 
     #[error(transparent)]
     EmergencySwitchAlreadyOffError(EmergencySwitchAlreadyOffError),
+
+    // A withdrawal above what the Core-anchored limit always admits, while Platform holds
+    // fewer total credits than such a withdrawal needs (protocol version 16).
+    #[error(transparent)]
+    LargeWithdrawalTotalCreditsTooLowError(LargeWithdrawalTotalCreditsTooLowError),
+
+    // A private document create naming a bucket its private document type does not have
+    // (protocol version 16).
+    #[error(transparent)]
+    PrivateDocumentBucketNotFoundError(PrivateDocumentBucketNotFoundError),
+
+    // A document type's `permissions` refuse a document action (protocol version 16).
+    #[error(transparent)]
+    DocumentActionNotPermittedError(DocumentActionNotPermittedError),
 }
 
 impl From<StateError> for ConsensusError {
@@ -827,6 +844,7 @@ mod tests {
     use crate::block::block_info::BlockInfo;
     use crate::consensus::basic::document::PropertyConstraintViolation;
     use crate::consensus::state::contract_moderation::ContractModerationCounterpartyRole;
+    use crate::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
     use crate::consensus::state::identity::identity_public_key_limit_not_set_error::KeyLimit;
     use crate::data_contract::config::moderation::{ContractModerationList, ModerationAbility};
     use crate::data_contract::document_type::action_fees::agreement::{
@@ -1833,6 +1851,33 @@ mod tests {
                 EmergencySwitchAlreadyOffError::new(EmergencySwitch::StopTransfersToCore)
             )),
             189
+        );
+        // A large withdrawal from a Platform that holds too little (protocol version 16).
+        assert_eq!(
+            discriminant_of(StateError::LargeWithdrawalTotalCreditsTooLowError(
+                LargeWithdrawalTotalCreditsTooLowError::new(4, 3, 1, 2)
+            )),
+            190
+        );
+        assert_eq!(
+            discriminant_of(StateError::PrivateDocumentBucketNotFoundError(
+                PrivateDocumentBucketNotFoundError::new(Identifier::default(), String::new(), 1, 1)
+            )),
+            191
+        );
+        // A document action its type's permissions refuse (protocol version 16): the tail of
+        // the enum.
+        assert_eq!(
+            discriminant_of(StateError::DocumentActionNotPermittedError(
+                DocumentActionNotPermittedError::new(
+                    identity_id,
+                    "page".to_string(),
+                    "replace".to_string(),
+                    identity_id,
+                    DocumentActionRefusal::NotPermitted,
+                )
+            )),
+            192
         );
     }
 }

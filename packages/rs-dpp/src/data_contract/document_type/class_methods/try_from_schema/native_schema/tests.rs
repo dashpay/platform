@@ -6,7 +6,7 @@
 use super::super::written_back_decoy;
 use super::document_type::DOCUMENT_SCHEMA_URI;
 use super::properties::IDENTIFIER_MEDIA_TYPE;
-use super::{Checker, SchemaRules};
+use super::{check_document_type_schema, Checker, SchemaRules};
 use crate::consensus::basic::json_schema_error::JsonSchemaError;
 use crate::consensus::basic::BasicError;
 use crate::consensus::codes::ErrorWithCode;
@@ -17,6 +17,7 @@ use crate::data_contract::config::moderation::{
     ContractModerationConfig, ContractModerators, ElectedModerators, InterimModerators,
     ModerationAbility, DEFAULT_ELECTION_WINDOW_SECONDS,
 };
+use crate::data_contract::config::v1::DataContractConfigGettersV1;
 use crate::data_contract::config::DataContractConfig;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::definition::v0::property::referred_definition_name;
@@ -65,7 +66,9 @@ fn meta_schema_refusal(root: &JsonValue) -> Option<String> {
 
 /// The native check of `root`.
 fn native_refusal(root: &JsonValue) -> Option<JsonSchemaError> {
-    match Checker::new(SchemaRules::Protocol15, PlatformVersion::latest()).root(root) {
+    match Checker::new(SchemaRules::Protocol15, PlatformVersion::latest())
+        .and_then(|checker| checker.root(root))
+    {
         Ok(()) => None,
         Err(ProtocolError::ConsensusError(error)) => match *error {
             ConsensusError::BasicError(BasicError::JsonSchemaError(error)) => Some(error),
@@ -94,6 +97,55 @@ pub(super) struct Case {
 }
 
 impl Case {
+    /// This case as a client of protocol version 16 writes it: each integer property naming
+    /// the type it is stored as, the one its bounds gave it under the case's config
+    /// (`DocumentType::schema_naming_integer_types`). The cases are written as schemas of
+    /// protocol version 15 and below, which say `"type": "integer"`, the form the meta-schema
+    /// check reads; a typed definition holds the name. A case whose integer types cannot be
+    /// named (its `$defs` are no map, a bound is no integer) is returned as it is.
+    pub(super) fn naming_integer_types(&self) -> Case {
+        let platform_version = PlatformVersion::latest();
+        let sized = self.config.sized_integer_types();
+        let Some(schema_defs) = self.schema_defs() else {
+            return self.clone();
+        };
+        let schema = Value::from(self.schema.clone());
+        let Ok(named_schema) = DocumentType::schema_naming_integer_types(
+            &schema,
+            schema_defs.as_ref(),
+            sized,
+            platform_version,
+        ) else {
+            return self.clone();
+        };
+        let named_defs = match &schema_defs {
+            Some(defs) => {
+                match DocumentType::schema_defs_naming_integer_types(defs, sized, platform_version)
+                {
+                    Ok(named) => named,
+                    Err(_) => return self.clone(),
+                }
+            }
+            None => None,
+        };
+        let json = |value: Value| value.try_into_validating_json().ok();
+        let mut named = self.clone();
+        if let Some(schema) = named_schema.and_then(json) {
+            named.schema = schema;
+        }
+        if let Some(defs) = named_defs {
+            let Some(defs) = defs
+                .into_iter()
+                .map(|(name, schema)| Some((name, json(schema)?)))
+                .collect::<Option<serde_json::Map<String, JsonValue>>>()
+            else {
+                return self.clone();
+            };
+            named.defs = Some(JsonValue::Object(defs));
+        }
+        named
+    }
+
     pub(super) fn schema_defs(&self) -> Option<Option<BTreeMap<String, Value>>> {
         match &self.defs {
             None => Some(None),
@@ -717,7 +769,7 @@ pub(super) fn corpus_cases() -> Vec<Case> {
 
 /// Keys a generated schema gains: every keyword the meta-schema names somewhere, and some
 /// it names nowhere.
-pub(super) const GENERATED_KEYS: [&str; 47] = [
+pub(super) const GENERATED_KEYS: [&str; 48] = [
     "type",
     "properties",
     "additionalProperties",
@@ -763,6 +815,7 @@ pub(super) const GENERATED_KEYS: [&str; 47] = [
     "unique",
     "summableOffCountIndex",
     "rankedSummable",
+    "permissions",
     "unknownKeyword",
     "a-b",
 ];
@@ -817,6 +870,7 @@ pub(super) fn generated_values() -> Vec<JsonValue> {
         json!({ "tokenPosition": 0, "amount": 1 }),
         json!({ "on": "$createdAt", "range": 1, "step": 1 }),
         json!({ "property": "a", "when": { "a": 1 } }),
+        json!({ "edit": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] } }),
     ]
 }
 
@@ -1039,6 +1093,8 @@ fn registers(case: &Case) -> bool {
 /// not read back. `None` when registration refuses the type, which the definition's reader is
 /// not held to: it reads the shape of a schema, and registration's rules decide the rest.
 fn definition_difference(case: &Case) -> Option<String> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let origin = &case.origin;
     if !registers(case) {
@@ -2516,6 +2572,8 @@ fn should_read_the_definition_a_schema_reads_as_from_the_schema_it_writes_back()
         }
     };
     for case in &cases {
+        // As a client of protocol version 16 writes it, each integer type named
+        let case = &case.naming_integer_types();
         let schema = Value::from(case.schema.clone());
         if let Ok(definition) = DocumentTypeDefinition::try_from_schema(&schema, platform_version) {
             read += 1;
@@ -2734,6 +2792,8 @@ fn refused_from_its_definition(
     case: &Case,
     full_validation: bool,
 ) -> Option<Result<ProtocolError, String>> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let schema_defs = case.schema_defs()?;
     let definition = DocumentTypeDefinition::try_from_schema(
@@ -2780,6 +2840,8 @@ fn refused_from_its_definition(
 /// schema holds them in its author's: the refusal of the definition is the refusal of the schema
 /// the definition writes back to, which holds them in the definition's order.
 fn built_both_ways(case: &Case, full_validation: bool) -> Option<(bool, Option<String>)> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let origin = &case.origin;
     let schema_defs = case.schema_defs()?;
@@ -5451,6 +5513,8 @@ enum ValidationSchemaVerdict {
 /// `$defs` its definitions write back to and the base schema added. `None` for a case that does
 /// not read as a definition, or whose definition does not write back.
 fn validation_schema_both_ways(case: &Case) -> Option<ValidationSchemaVerdict> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let origin = &case.origin;
     let schema_defs = case.schema_defs()?;
@@ -6551,6 +6615,8 @@ fn should_take_for_each_closed_keyword_the_values_the_schema_check_takes() {
     case.defs = None;
     case.schema = closed_keywords_schema();
     let verdicts = |case: &Case| {
+        // As a client of protocol version 16 writes it, each integer type named
+        let case = &case.naming_integer_types();
         let root = case
             .validating_root(platform_version)
             .expect("expected a root");
@@ -7414,6 +7480,34 @@ fn should_hold_zero_and_negative_zero_as_one_enum_member_at_every_length() {
     }
 }
 
+#[test]
+fn should_refuse_an_unknown_private_document_generation_in_the_native_check() {
+    // This declaration also passes the original grammar. Falling back to it would
+    // hide a generation the native checker does not understand.
+    let root = profile_root_with(|root| {
+        root["private"] = json!({ "entrySize": 704 });
+    });
+    let mut unknown = PlatformVersion::latest().clone();
+    unknown
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_private_document = Some(u16::MAX);
+    let refusal = check_document_type_schema(&Value::from(root), &unknown)
+        .expect_err("the native check must recognize the private declaration's generation");
+    assert!(
+        matches!(
+            refusal,
+            ProtocolError::UnknownVersionMismatch {
+                received: u16::MAX,
+                ..
+            }
+        ),
+        "{refusal}"
+    );
+}
+
 /// A rule of protocol version 15: a document schema may declare `private`, which the
 /// meta-schema refused as an unknown key, holding exactly `entrySize`, an integer from 1. The
 /// parse holds the rest of the type to what a private type may declare.
@@ -7615,13 +7709,15 @@ fn should_compile_non_lifecycle_fixtures_identically_with_parsers_three_and_four
 
 /// Parser generation 5 parses every fixture and deployed contract declaring no permissions as
 /// generation 4 does, validating or not: the same document type, the same compiled form, the same
-/// validation operations, or the same refusal. The version selecting generation 5 differs from
-/// protocol version 16 in the permission slots alone, the schema check and the reference parse
-/// included, so this compares those generations with their predecessors on what both read.
+/// validation operations, or the same refusal. The latest protocol version is compared with its
+/// own tables holding the generations before document permissions in the permission slots
+/// alone, the schema check and the reference parse included, so this compares those
+/// generations with their predecessors on what both read.
 #[test]
 fn should_compile_every_fixture_without_permissions_identically_with_parsers_four_and_five() {
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
-    let protocol_16 = PlatformVersion::get(16).expect("protocol version 16");
+    use crate::tests::fixtures::document_permissions::without_document_permissions;
+    let latest = PlatformVersion::latest();
+    let previous = without_document_permissions(latest);
     let parser = |version: &PlatformVersion| {
         version
             .dpp
@@ -7630,7 +7726,7 @@ fn should_compile_every_fixture_without_permissions_identically_with_parsers_fou
             .class_method_versions
             .try_from_schema
     };
-    assert_eq!((parser(protocol_16), parser(&TEST_PLATFORM_V5)), (4, 5));
+    assert_eq!((parser(&previous), parser(latest)), (4, 5));
     let mut compared = 0;
     for case in written_cases().into_iter().chain(corpus_cases()) {
         if case.schema.get("permissions").is_some() {
@@ -7657,24 +7753,24 @@ fn should_compile_every_fixture_without_permissions_identically_with_parsers_fou
                 );
                 (parsed, operations)
             };
-            let (at_16, operations_16) = parse(protocol_16);
-            let (at_mock, operations_mock) = parse(&TEST_PLATFORM_V5);
+            let (at_previous, operations_previous) = parse(&previous);
+            let (at_latest, operations_latest) = parse(latest);
             let origin = format!("{} (full validation {full_validation})", case.origin);
-            match (at_16, at_mock) {
+            match (at_previous, at_latest) {
                 (Ok(old), Ok(new)) => {
                     assert_eq!(old, new, "{origin}");
                     let compile = |document_type: &DocumentType| {
                         DocumentTypeInSerializationFormat::try_from_document_type(
                             document_type.as_ref(),
                             ContractSchemaDefinitions::of_schema_defs(defs.as_ref()),
-                            protocol_16,
+                            &previous,
                         )
                         .expect("the type compiles")
                         .serialize_to_bytes()
                         .expect("the compiled form serializes")
                     };
                     assert_eq!(compile(&old), compile(&new), "{origin}");
-                    assert_eq!(operations_16, operations_mock, "{origin}");
+                    assert_eq!(operations_previous, operations_latest, "{origin}");
                     compared += 1;
                 }
                 (Err(old), Err(new)) => {
@@ -7698,8 +7794,9 @@ fn should_compile_every_fixture_without_permissions_identically_with_parsers_fou
 #[test]
 fn should_diff_schemas_without_permissions_alike_in_generations_2_and_3() {
     use crate::data_contract::document_type::schema::validate_schema_compatibility;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
-    let protocol_16 = PlatformVersion::get(16).expect("protocol version 16");
+    use crate::tests::fixtures::document_permissions::without_document_permissions;
+    let latest = PlatformVersion::latest();
+    let previous = without_document_permissions(latest);
     let generation = |version: &PlatformVersion| {
         version
             .dpp
@@ -7708,10 +7805,7 @@ fn should_diff_schemas_without_permissions_alike_in_generations_2_and_3() {
             .schema
             .validate_schema_compatibility
     };
-    assert_eq!(
-        (generation(protocol_16), generation(&TEST_PLATFORM_V5)),
-        (2, 3)
-    );
+    assert_eq!((generation(&previous), generation(latest)), (2, 3));
     let mut compared = 0;
     for case in written_cases().into_iter().chain(corpus_cases()) {
         let original = &case.schema;
@@ -7743,12 +7837,7 @@ fn should_diff_schemas_without_permissions_alike_in_generations_2_and_3() {
                     .map(|result| format!("{:?}", result.errors))
                     .map_err(|error| error.to_string())
             };
-            assert_eq!(
-                judged(protocol_16),
-                judged(&TEST_PLATFORM_V5),
-                "{}",
-                case.origin
-            );
+            assert_eq!(judged(&previous), judged(latest), "{}", case.origin);
             compared += 1;
         }
     }
@@ -7787,6 +7876,8 @@ fn should_answer_the_readers_of_an_unparsed_contract_from_a_definition_as_from_i
     let mut reached: BTreeMap<&str, usize> = BTreeMap::new();
     let mut differences: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for case in &cases {
+        // As a client of protocol version 16 writes it, each integer type named
+        let case = &case.naming_integer_types();
         let schema = Value::from(case.schema.clone());
         let Ok(definition) = DocumentTypeDefinition::try_from_schema(&schema, platform_version)
         else {
@@ -7881,15 +7972,17 @@ fn should_answer_the_readers_of_an_unparsed_contract_from_a_definition_as_from_i
             .join("\n\n")
     );
     assert!(compared > corpus.len() + written.len() + 300, "{compared}");
-    assert_eq!(compared, 1856);
+    // A generated case giving an integer property a bound that is no 64-bit integer is not
+    // compared: such a property is given no type to name, and its schema reads as no definition
+    assert_eq!(compared, 1864);
     assert_eq!(
         reached,
         BTreeMap::from([
-            ("charging moderators", 6),
-            ("member order", 5),
-            ("moderator abilities", 16),
-            ("pattern refusal", 2),
-            ("requiredSince", 18),
+            ("charging moderators", 5),
+            ("member order", 3),
+            ("moderator abilities", 11),
+            ("pattern refusal", 1),
+            ("requiredSince", 22),
         ]),
         "the answers reached over {compared} cases"
     );
@@ -8148,6 +8241,8 @@ fn written_back_cases() -> (Vec<Case>, String) {
 /// The definition `case` reads as, and the contract's definitions: `None` where its schema does
 /// not read as a definition.
 fn read_as_definitions(case: &Case) -> Option<(DocumentTypeDefinition, Option<SchemaDefinitions>)> {
+    // As a client of protocol version 16 writes it, each integer type named
+    let case = &case.naming_integer_types();
     let platform_version = PlatformVersion::latest();
     let schema_defs = case.schema_defs()?;
     let definition = DocumentTypeDefinition::try_from_schema(
@@ -8185,7 +8280,7 @@ fn should_refuse_a_contract_as_one_definition_where_no_generation_walks_a_defini
     let definition = DocumentTypeDefinition::try_from_schema(
         &Value::from(json!({
             "type": "object",
-            "properties": { "a": { "type": "integer", "position": 0 } },
+            "properties": { "a": { "type": "i64", "position": 0 } },
             "additionalProperties": false,
         })),
         PlatformVersion::latest(),
@@ -8787,7 +8882,6 @@ fn build_every_definition_alike_whatever_its_core_parse_is_handed() {
 #[test]
 fn should_admit_the_actor_as_a_constant_of_the_check_generation() {
     use crate::data_contract::document_type::DocumentType;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
     let reading = |writer: &str| {
         json!({
             "type": "object",
@@ -8814,9 +8908,10 @@ fn should_admit_the_actor_as_a_constant_of_the_check_generation() {
         DocumentType::enrich_with_base_schema(Value::from(schema), None, platform_version)
             .expect("expected the schema to enrich")
     };
-    let version_16 = PlatformVersion::get(16).expect("expected protocol version 16");
-    let mock = &TEST_PLATFORM_V5;
-    for platform_version in [version_16, mock] {
+    use crate::tests::fixtures::document_permissions::without_document_permissions;
+    let latest = PlatformVersion::latest();
+    let previous = without_document_permissions(latest);
+    for platform_version in [&previous, latest] {
         let owner = root(reading("$ownerId"), platform_version);
         let actor = root(reading("$actorId"), platform_version);
         let protocol_version = platform_version.protocol_version;
@@ -8841,6 +8936,61 @@ fn should_admit_the_actor_as_a_constant_of_the_check_generation() {
     }
 }
 
+/// Whether a rule of `propertyConstraints` or `deleteConstraints` may read `$actorId` is a
+/// constant of the generation of the native check, as for a reference: generation 1 refuses
+/// it, generation 3 admits it, and neither admits it through `$old.`, which no stored version
+/// holds.
+#[test]
+fn should_admit_the_actor_in_a_rule_as_a_constant_of_the_check_generation() {
+    use crate::data_contract::document_type::DocumentType;
+    use crate::tests::fixtures::document_permissions::without_document_permissions;
+    let reading = |keyword: &str, read: &str| {
+        let mut schema = json!({
+            "type": "object",
+            "properties": {
+                "a": { "type": "string", "maxLength": 20, "position": 0 }
+            },
+            "additionalProperties": false
+        });
+        schema[keyword] = json!({ "rule": { "notEqual": [read, "$ownerId"] } });
+        schema
+    };
+    let root = |schema: JsonValue, platform_version: &PlatformVersion| {
+        DocumentType::enrich_with_base_schema(Value::from(schema), None, platform_version)
+            .expect("expected the schema to enrich")
+    };
+    let latest = PlatformVersion::latest();
+    let previous = without_document_permissions(latest);
+    for platform_version in [&previous, latest] {
+        let protocol_version = platform_version.protocol_version;
+        for keyword in ["propertyConstraints", "deleteConstraints"] {
+            let actor = root(reading(keyword, "$actorId"), platform_version);
+            let stored_actor = root(reading(keyword, "$old.$actorId"), platform_version);
+            assert!(
+                super::check_document_type_schema(&actor, platform_version).is_err(),
+                "protocol version {protocol_version}: generation 1 refuses the actor in {keyword}"
+            );
+            assert!(
+                super::check_document_type_schema_admitting_permissions(&actor, platform_version)
+                    .is_ok(),
+                "protocol version {protocol_version}: generation 3 admits the actor in {keyword}"
+            );
+            for check in [
+                super::check_document_type_schema(&stored_actor, platform_version),
+                super::check_document_type_schema_admitting_permissions(
+                    &stored_actor,
+                    platform_version,
+                ),
+            ] {
+                assert!(
+                    check.is_err(),
+                    "protocol version {protocol_version}: no generation admits $old.$actorId"
+                );
+            }
+        }
+    }
+}
+
 /// A version whose references read the actor (`apply_property_reference` 2) checks schemas
 /// with the generation of the native check admitting it (3), and only such a version selects
 /// that generation: every protocol version and mock pairs the two.
@@ -8849,14 +8999,8 @@ fn should_pair_the_reference_parse_reading_the_actor_with_the_check_admitting_it
     use platform_version::version::mocks::v2_test::TEST_PLATFORM_V2;
     use platform_version::version::mocks::v3_test::TEST_PLATFORM_V3;
     use platform_version::version::mocks::v4_test::TEST_PLATFORM_V4;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
     use platform_version::version::PLATFORM_VERSIONS;
-    let mocks = [
-        TEST_PLATFORM_V2,
-        TEST_PLATFORM_V3,
-        TEST_PLATFORM_V4,
-        TEST_PLATFORM_V5,
-    ];
+    let mocks = [TEST_PLATFORM_V2, TEST_PLATFORM_V3, TEST_PLATFORM_V4];
     let mut pairing = 0;
     for platform_version in PLATFORM_VERSIONS.iter().chain(mocks.iter()) {
         let schema = &platform_version
@@ -8878,5 +9022,30 @@ fn should_pair_the_reference_parse_reading_the_actor_with_the_check_admitting_it
     assert!(
         pairing > 0,
         "no table selects the reference parse reading the actor"
+    );
+}
+
+/// The check reads whether a `type` may name an integer type off the version table, and
+/// refuses a generation of that selector it does not know: it never falls back to the rules
+/// of a version without the names.
+#[test]
+fn should_refuse_a_generation_of_integer_type_names_the_check_does_not_know() {
+    let mut unknown = PlatformVersion::latest().clone();
+    unknown
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .integer_type_names = Some(1);
+    let root = json!({ "type": "object", "properties": {}, "additionalProperties": false });
+    let refusal = Checker::new(SchemaRules::Protocol15, &unknown)
+        .and_then(|checker| checker.root(&root))
+        .expect_err("expected an unknown generation to be refused");
+    assert!(
+        matches!(
+            refusal,
+            ProtocolError::UnknownVersionMismatch { received: 1, .. }
+        ),
+        "{refusal}"
     );
 }

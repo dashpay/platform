@@ -27,6 +27,7 @@ use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
 use crate::data_contract::document_type::action_fees::DocumentActionFees;
+use crate::data_contract::document_type::class_methods::shared_validation::TypedBuild;
 use crate::data_contract::document_type::class_methods::{
     consensus_or_protocol_data_contract_error, consensus_or_protocol_value_error,
 };
@@ -426,7 +427,7 @@ pub(super) fn try_from_schema_generation_3(
 
 /// The generation-3 parse of `schema`, from a schema or from a typed definition.
 ///
-/// `typed` is `None` for a document type registered or loaded from its schema, which is
+/// `build` is `None` for a document type registered or loaded from its schema, which is
 /// every one before protocol version 16: each stage then reads `schema` exactly as it did
 /// before this parameter existed. With a definition, `schema` is the schema that definition
 /// writes back, and a stage that has a typed reader takes its keyword from the definition's
@@ -439,7 +440,7 @@ pub(super) fn build_generation_3(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    typed: Option<TypedSource<'_>>,
+    build: Option<TypedBuild<'_, '_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool,
@@ -459,7 +460,7 @@ pub(super) fn build_generation_3(
         name,
         schema,
         schema_defs,
-        typed,
+        build,
         token_configurations,
         data_contact_config,
         full_validation,
@@ -529,7 +530,7 @@ fn parse_generation_3(
     name: &str,
     schema: Value,
     schema_defs: Option<&BTreeMap<String, Value>>,
-    typed: Option<TypedSource<'_>>,
+    mut build: Option<TypedBuild<'_, '_>>,
     token_configurations: &BTreeMap<TokenContractPosition, TokenConfiguration>,
     data_contact_config: &DataContractConfig,
     full_validation: bool,
@@ -537,6 +538,9 @@ fn parse_generation_3(
     generation: &common::ParserGeneration,
     platform_version: &PlatformVersion,
 ) -> Result<DocumentTypeV2, ProtocolError> {
+    // Only protocol version 16 builds from typed definitions. Earlier parsers
+    // continue to pass no typed source or shared checks.
+    let typed = build.as_ref().map(|build| build.source);
     let definition = typed.map(|typed| typed.definition);
     // Generation 3 refuses `-` in a document type name, as meta-schema v3
     // refuses it in a property name: the path syntax was written for word
@@ -663,7 +667,7 @@ fn parse_generation_3(
         name,
         schema,
         schema_defs,
-        typed,
+        build.as_mut(),
         token_configurations,
         data_contact_config,
         full_validation,
@@ -688,7 +692,8 @@ fn parse_generation_3(
     let private_document = if declares_private_document {
         match definition {
             Some(definition) => typed_keywords::private_document(definition, name)?,
-            None => common::parse_private_document_keyword(&v2.schema, name)?,
+            // Protocol 15 dispatches to the unchanged one-store parser.
+            None => common::parse_private_document_keyword(&v2.schema, name, platform_version)?,
         }
     } else {
         None
@@ -952,9 +957,9 @@ fn parse_generation_3(
     #[cfg(feature = "validation")]
     if full_validation {
         if let Some(validator) =
-            common::require_validation_schema(&v2.schema, schema_defs, typed, platform_version)?
+            common::require_validation_schema(&v2.schema, schema_defs, build, platform_version)?
         {
-            keep_native_validator(&v2.json_schema_validator, validator);
+            keep_native_validator(&v2.json_schema_validator, validator, platform_version)?;
         }
     }
 

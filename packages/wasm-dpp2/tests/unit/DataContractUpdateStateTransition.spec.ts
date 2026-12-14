@@ -47,16 +47,33 @@ function declarations(dataContract: InstanceType<typeof wasm.DataContract>) {
 }
 
 /**
+ * A contract as a transition of `platformVersion` carries it. The mock contracts say
+ * `"type": "integer"`, as the protocol versions below 16 read it. From protocol version 16 a
+ * contract names the type each integer property is stored as, and a transition built from one
+ * that does not is refused: `namingIntegerTypes` names them as the contract stores them.
+ */
+function writtenFor(
+  dataContract: InstanceType<typeof wasm.DataContract>,
+  platformVersion: InstanceType<typeof wasm.PlatformVersion> = PlatformVersion.latest(),
+): InstanceType<typeof wasm.DataContract> {
+  return platformVersion.version >= 16
+    ? dataContract.namingIntegerTypes(platformVersion)
+    : dataContract;
+}
+
+/**
  * The mock contract as a client holds it for a network at `protocolVersion`, the latest
- * unless given: read at protocol version 1, the version its JSON is of, and rebuilt at the
- * network's, as a contract must be before a transition for that network is built from it.
+ * unless given: read at protocol version 1, the version its JSON is of, rebuilt at the
+ * network's, as a contract must be before a transition for that network is built from it,
+ * and written for it (`writtenFor`).
  */
 function contractFor(protocolVersion?: number) {
+  const platformVersion = protocolVersion === undefined
+    ? PlatformVersion.latest()
+    : new PlatformVersion(protocolVersion);
   const dataContract = wasm.DataContract.fromJSON(value, false, new PlatformVersion(1));
-  dataContract.rebuildAt(
-    protocolVersion === undefined ? PlatformVersion.latest() : new PlatformVersion(protocolVersion),
-  );
-  return dataContract;
+  dataContract.rebuildAt(platformVersion);
+  return writtenFor(dataContract, platformVersion);
 }
 
 describe('DataContractUpdateTransition', () => {
@@ -248,9 +265,10 @@ describe('DataContractUpdateTransition', () => {
         .with.property('name', 'DataContractNotWhole');
 
       newDataContract.rebuildAt(latest);
+      const written = writtenFor(newDataContract, latest);
 
-      dataContractTransition.setDataContract(newDataContract, latest);
-      expect(new wasm.DataContractUpdateTransition(newDataContract, BigInt(1), latest))
+      dataContractTransition.setDataContract(written, latest);
+      expect(new wasm.DataContractUpdateTransition(written, BigInt(1), latest))
         .to.be.an.instanceof(wasm.DataContractUpdateTransition);
     });
   });
@@ -362,7 +380,11 @@ describe('DataContractUpdateTransition', () => {
       const latest = PlatformVersion.latest();
       const dataContract = wasm.DataContract.fromJSON(withGroupAndToken, false, latest);
       for (const version of [15, latest.version]) {
-        const transition = new wasm.DataContractUpdateTransition(dataContract, BigInt(1), new PlatformVersion(version));
+        const transition = new wasm.DataContractUpdateTransition(
+          writtenFor(dataContract, new PlatformVersion(version)),
+          BigInt(1),
+          new PlatformVersion(version),
+        );
         const { dataContract: carried } = transition.toObject();
         assertPlainCarriedContract(carried);
         expect(carried.createdAt).to.be.a('bigint');

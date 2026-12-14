@@ -1135,6 +1135,21 @@ class PlatformWalletPersistenceHandlerTest {
     }
 
     @Test
+    fun shouldReplaceTheOwnPlatformAddressWithAPostQuantumOneAtItsLength() = runTest {
+        handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
+        val identityId = ByteArray(32) { 16 }
+        val older = byteArrayOf(0x00) + ByteArray(20) { 2 }
+        val postQuantum = byteArrayOf(0x03) + ByteArray(32) { 4 }
+        persistOwnProfile(identityId, null, older, null)
+
+        persistOwnProfile(identityId, null, postQuantum, null)
+
+        val profile = db.dashpayDao().getProfile(testnet, identityId)!!
+        assertEquals(33, profile.platformPaymentAddress!!.size)
+        assertTrue(postQuantum.contentEquals(profile.platformPaymentAddress!!))
+    }
+
+    @Test
     fun shouldClearAStoredOwnAddressTheNextProfileNoLongerPublishes() = runTest {
         // The identity entry carries the whole profile document, so an
         // address it no longer carries was removed on chain (Swift
@@ -7721,6 +7736,27 @@ class PlatformWalletPersistenceHandlerTest {
         assertNull(restored.corePaymentAddress)
         assertTrue(platform.contentEquals(restored.platformPaymentAddress!!))
         assertTrue(shielded.contentEquals(restored.shieldedAddress!!))
+    }
+
+    @Test
+    fun shouldPersistAndRestoreAContactsPostQuantumPlatformAddressAtItsLength() = runTest {
+        // From protocol version 16 a profile publishes a post-quantum
+        // Platform address: type byte 2 or 3 and a 32-byte hash, 33 bytes.
+        handler.onPersistWalletMetadata(walletId, testnet, groupId, 0)
+        handler.onPersistAccountRegistration(
+            walletId, 0, 0, 0, 0, 0, ByteArray(0), ByteArray(0), ByteArray(78) { 30 },
+        )
+        val ownerId = ByteArray(32) { 36 }
+        val contactId = ByteArray(32) { 37 }
+        val platform = byteArrayOf(0x02) + ByteArray(32) { 9 }
+        seedIdentity(ownerId)
+        persistContactProfile(ownerId, contactId, platformPaymentAddress = platform)
+
+        val row = db.dashpayDao().getContactProfilesByOwner(ownerId).single()
+        assertTrue(platform.contentEquals(row.platformPaymentAddress!!))
+
+        val restored = handler.onLoadWalletList().single().identities.single().contactProfiles.single()
+        assertTrue(platform.contentEquals(restored.platformPaymentAddress!!))
     }
 
     @Test
