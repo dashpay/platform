@@ -1380,6 +1380,12 @@ pub enum PlatformWalletError {
     )]
     WalletRemovedBeforeKeysStored(String),
 
+    /// The store of pending operations (operations sent whose outcome is not known yet) failed.
+    /// What depended on it was not done: a wallet whose records could not be removed is not
+    /// removed, and an operation that could not be recorded is not sent.
+    #[error("pending operation store: {0}")]
+    PendingOperationStore(String),
+
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
     /// Distinct from [`ShieldedInsufficientBalance`](Self::ShieldedInsufficientBalance),
@@ -2098,6 +2104,7 @@ impl PlatformWalletError {
             | Self::IdentityKeysNeedNewerSdkVersion { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
+            | Self::PendingOperationStore(_)
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
@@ -2502,6 +2509,7 @@ impl PlatformWalletError {
                 | Self::IdentityKeysNeedNewerSdkVersion { .. }
                 | Self::IdentityFundingBelowMinimum { .. }
                 | Self::WalletRemovedBeforeKeysStored(_)
+                | Self::PendingOperationStore(_)
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
@@ -3622,7 +3630,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 142;
+    const VARIANT_COUNT: usize = 143;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3773,6 +3781,7 @@ mod payment_delivery_tests {
             E::WalletRemovedBeforeKeysStored(_) => 139,
             E::CoreFundsAwaitingFinality { .. } => 140,
             E::TokenBurnFromPoolNotPermitted { .. } => 141,
+            E::PendingOperationStore(_) => 142,
         }
     }
 
@@ -3803,6 +3812,7 @@ mod payment_delivery_tests {
             ),
             (E::WalletRemovedBeforeSend(s()), NotSent),
             (E::WalletRemovedBeforeKeysStored(s()), NotSent),
+            (E::PendingOperationStore(s()), NotSent),
             (
                 E::IdentityKeysNeedNewerSdkVersion {
                     sdk_version: 15,

@@ -57,6 +57,7 @@ use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 use crate::manager::shielded_sync::ShieldedSyncManager;
 use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
+use crate::outbox::{Outbox, PendingOperationStore};
 use crate::spv::SpvRuntime;
 use crate::wallet::asset_lock::LockNotifyHandler;
 use crate::wallet::core::{BalanceUpdateHandler, SpendObservationHandler};
@@ -526,6 +527,9 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     #[cfg(any(test, feature = "shielded"))]
     pub(super) event_manager: Arc<PlatformEventManager>,
     pub(super) persister: Arc<P>,
+    /// The operations this manager's wallets sent and do not know the
+    /// outcome of. A removed wallet's records are purged from it.
+    pub(super) outbox: Arc<Outbox>,
     /// Tracked (wallet-independent) masternodes for this manager's
     /// network, keyed by wire proTxHash, plus the per-node gates that
     /// serialize their refreshes. Hydrated from the persister at
@@ -648,6 +652,26 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         sdk: Arc<dash_sdk::Sdk>,
         persister: Arc<P>,
         app_handler: Arc<dyn PlatformEventHandler>,
+    ) -> Self {
+        Self::with_pending_operation_store(
+            sdk,
+            persister,
+            app_handler,
+            PendingOperationStore::in_memory(),
+        )
+    }
+
+    /// [`Self::new`], keeping the operations whose outcome is not known yet
+    /// in `pending_operations` rather than in memory, so that they are still
+    /// known after a restart ([`PendingOperationStore::open_path`]).
+    ///
+    /// The store is the manager's from here on: a removed wallet's records
+    /// are purged from it, and a removal whose purge fails is refused.
+    pub fn with_pending_operation_store(
+        sdk: Arc<dash_sdk::Sdk>,
+        persister: Arc<P>,
+        app_handler: Arc<dyn PlatformEventHandler>,
+        pending_operations: PendingOperationStore,
     ) -> Self {
         // Take the manager's lossless, unbounded persistence receiver BEFORE
         // the manager is wrapped in the shared `Arc<RwLock>` and handed to any
@@ -789,6 +813,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             #[cfg(any(test, feature = "shielded"))]
             event_manager,
             persister,
+            outbox: Arc::new(Outbox::new(pending_operations.0)),
             tracked_masternodes: std::sync::Arc::new(Default::default()),
             event_adapter_cancel,
             event_adapter_join: tokio::sync::Mutex::new(Some(event_adapter_join)),

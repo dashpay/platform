@@ -1,0 +1,330 @@
+//! Finding out what became of a dispatched operation, and writing it to the
+//! wallet's state.
+//!
+//! Only proved answers decide. A node's own word (pending, unknown, a commit
+//! no block backs) and every error of the hash lookup are passed over, and
+//! no node's answer to a rebroadcast changes a record: a node that refuses
+//! the bytes it already executed answers the same as one that refuses bytes
+//! that never ran.
+
+use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
+use dash_sdk::platform::transition::outcome::{
+    CannotExecuteReason, OutcomeEvidence, TransitionOutcome,
+};
+use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
+use dpp::serialization::PlatformDeserializableTrusted;
+use dpp::state_transition::proof_result::StateTransitionProofResult;
+use dpp::state_transition::StateTransition;
+
+use super::kind::{ApplyError, Attribution, Evidence, HandlerContext};
+use super::record::{CannotLandReason, LandedBy, OperationId, OperationState, PendingOperation};
+use super::store::OutboxStoreError;
+use super::{now, Outbox};
+use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
+use crate::error::PlatformWalletError;
+use crate::wallet::PlatformWallet;
+
+/// The proved reads the resolver decides from. The production source is the
+/// SDK; the engine's tests script one.
+pub(crate) trait OutcomeSource {
+    /// What the network shows of the transition with this hash.
+    async fn status_by_hash(
+        &self,
+        hash: [u8; 32],
+    ) -> Result<TransitionStatusByHash, dash_sdk::Error>;
+
+    /// What the transition's inputs show of it.
+    async fn outcome(
+        &self,
+        transition: &StateTransition,
+    ) -> Result<TransitionOutcome, dash_sdk::Error>;
+}
+
+impl OutcomeSource for dash_sdk::Sdk {
+    async fn status_by_hash(
+        &self,
+        hash: [u8; 32],
+    ) -> Result<TransitionStatusByHash, dash_sdk::Error> {
+        self.state_transition_status_by_hash(hash, None).await
+    }
+
+    async fn outcome(
+        &self,
+        transition: &StateTransition,
+    ) -> Result<TransitionOutcome, dash_sdk::Error> {
+        self.state_transition_outcome(transition, OutcomeEvidence::default())
+            .await
+    }
+}
+
+/// The proof the result wait returned, in the process that sent the
+/// operation.
+#[derive(Clone, Copy)]
+pub(crate) struct WaitProof<'a> {
+    /// The proved result.
+    pub(crate) result: &'a StateTransitionProofResult,
+    /// The metadata of the proof.
+    pub(crate) metadata: &'a ResponseMetadata,
+}
+
+/// Where resolving an operation left it.
+#[derive(Debug)]
+pub(crate) enum Resolution {
+    /// Its outcome is known and durably in the wallet's state. The record is
+    /// closed, and its intent key and gates are free.
+    Closed(OperationState),
+    /// It has not executed and still may. The record stays dispatched.
+    StillPossible,
+    /// Its outcome is known and recorded, and is not in the wallet's state
+    /// yet. The record stays open, and resolving it again applies it again.
+    NotApplied {
+        /// The outcome.
+        outcome: OperationState,
+        /// Why it was not applied.
+        error: ApplyError,
+    },
+}
+
+/// Why an operation could not be resolved. Its record is unchanged.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ResolveError {
+    /// The store holds no such operation.
+    #[error("no pending operation {0}")]
+    NotFound(OperationId),
+    /// The operation belongs to another wallet.
+    #[error("pending operation {0} belongs to another wallet")]
+    OtherWallet(OperationId),
+    /// Nothing of the operation was dispatched, so there is nothing to
+    /// resolve.
+    #[error("pending operation {0} was never dispatched")]
+    NotDispatched(OperationId),
+    /// The stored bytes do not decode to a transition.
+    #[error("the stored bytes of pending operation {0} do not decode")]
+    NotReplayable(OperationId),
+    /// A proved read failed.
+    #[error(transparent)]
+    Source(dash_sdk::Error),
+    /// The operation's handler failed.
+    #[error(transparent)]
+    Handler(Box<PlatformWalletError>),
+    /// The store failed.
+    #[error(transparent)]
+    Store(OutboxStoreError),
+}
+
+/// What the reads said of a dispatched operation.
+enum Finding {
+    /// Its outcome.
+    Outcome(OperationState),
+    /// It may still execute.
+    StillPossible,
+}
+
+impl Outbox {
+    /// Find out what became of the operation `id` of `wallet`, record it,
+    /// and write it to the wallet's state.
+    ///
+    /// `wait` is the proof of the result wait, when the caller has one. The
+    /// record is closed only once its outcome is durably in the wallet's
+    /// state.
+    pub(crate) async fn resolve(
+        &self,
+        source: &impl OutcomeSource,
+        wallet: &PlatformWallet,
+        id: OperationId,
+        wait: Option<WaitProof<'_>>,
+    ) -> Result<Resolution, ResolveError> {
+        let record = self.load(wallet, id)?;
+        let context = HandlerContext { wallet };
+        let outcome = match record.state {
+            OperationState::Recorded => return Err(ResolveError::NotDispatched(id)),
+            OperationState::Dispatched => match self.find(source, context, &record, wait).await? {
+                Finding::StillPossible => return Ok(Resolution::StillPossible),
+                Finding::Outcome(outcome) => {
+                    self.store()
+                        .set_outcome(id, outcome)
+                        .map_err(ResolveError::Store)?;
+                    outcome
+                }
+            },
+            outcome @ (OperationState::Landed { .. }
+            | OperationState::FailedPaid { .. }
+            | OperationState::CannotLand { .. }
+            | OperationState::Unattributed { .. }) => outcome,
+        };
+        if record.applied {
+            return Ok(Resolution::Closed(outcome));
+        }
+
+        // Held across the generation check and the write it allows, so a
+        // teardown cannot complete in between.
+        let _generation = wallet.core().generation_payment_guard().await;
+        if !wallet.core().is_current_generation().await {
+            return Ok(Resolution::NotApplied {
+                outcome,
+                error: ApplyError::WalletRemoved,
+            });
+        }
+        match record.kind.apply(context, &record, &outcome).await {
+            Ok(_durably_applied) => {
+                self.store()
+                    .mark_applied(id, now())
+                    .map_err(ResolveError::Store)?;
+                Ok(Resolution::Closed(outcome))
+            }
+            Err(error) => Ok(Resolution::NotApplied { outcome, error }),
+        }
+    }
+
+    /// Send the stored bytes of a dispatched operation once more.
+    ///
+    /// The network executes the same bytes at most once, so this is always
+    /// safe. Whatever the node answers, the record's state stays as it was:
+    /// only [`Self::resolve`] decides an outcome.
+    pub(crate) async fn rebroadcast_once(
+        &self,
+        sdk: &dash_sdk::Sdk,
+        wallet: &PlatformWallet,
+        id: OperationId,
+    ) -> Result<BroadcastDelivery, ResolveError> {
+        let record = self.load(wallet, id)?;
+        if record.state != OperationState::Dispatched {
+            return Err(ResolveError::NotDispatched(id));
+        }
+        let transition = latest_transition(&record)?;
+        let delivery = broadcast_tracking_delivery(sdk, &transition, None).await;
+        self.store()
+            .note_rebroadcast(id, now())
+            .map_err(ResolveError::Store)?;
+        Ok(delivery)
+    }
+
+    fn load(
+        &self,
+        wallet: &PlatformWallet,
+        id: OperationId,
+    ) -> Result<PendingOperation, ResolveError> {
+        let record = self
+            .store()
+            .get(id)
+            .map_err(ResolveError::Store)?
+            .ok_or(ResolveError::NotFound(id))?;
+        if record.wallet_id != wallet.wallet_id() {
+            return Err(ResolveError::OtherWallet(id));
+        }
+        Ok(record)
+    }
+
+    /// What the proved reads say of a dispatched operation.
+    async fn find(
+        &self,
+        source: &impl OutcomeSource,
+        context: HandlerContext<'_>,
+        record: &PendingOperation,
+        wait: Option<WaitProof<'_>>,
+    ) -> Result<Finding, ResolveError> {
+        let attribute = |evidence| async move {
+            record
+                .kind
+                .attribute(context, record, evidence)
+                .await
+                .map_err(|error| ResolveError::Handler(Box::new(error)))
+        };
+
+        if let Some(WaitProof { result, metadata }) = wait {
+            match attribute(Evidence::WaitProof { result, metadata }).await? {
+                Attribution::Landed { height } => {
+                    return Ok(Finding::Outcome(OperationState::Landed {
+                        height,
+                        by: LandedBy::Handler,
+                    }))
+                }
+                // The proof shows state, not that these inputs are consumed:
+                // the reads below decide.
+                Attribution::NotLanded | Attribution::Unknown => {}
+            }
+        }
+
+        for attempt in &record.attempts {
+            match source.status_by_hash(attempt.hash).await {
+                Ok(TransitionStatusByHash::InBlock {
+                    block_height,
+                    transaction,
+                    ..
+                }) => {
+                    return Ok(Finding::Outcome(if transaction.executed() {
+                        OperationState::Landed {
+                            height: block_height,
+                            by: LandedBy::Hash,
+                        }
+                    } else {
+                        OperationState::FailedPaid {
+                            height: block_height,
+                            code: transaction.code,
+                        }
+                    }))
+                }
+                // One node's word, which proves nothing.
+                Ok(TransitionStatusByHash::CommittedNotProved { .. })
+                | Ok(TransitionStatusByHash::CommittedRefuted { .. })
+                | Ok(TransitionStatusByHash::Pending { .. })
+                | Ok(TransitionStatusByHash::Unknown { .. }) => {}
+                // A network that does not serve the lookup yet, or a node
+                // that did not answer: the inputs still decide.
+                Err(error) => tracing::debug!(
+                    operation = %record.id,
+                    %error,
+                    "the status lookup by hash gave no answer"
+                ),
+            }
+        }
+
+        let transition = latest_transition(record)?;
+        let outcome = match source.outcome(&transition).await {
+            Ok(TransitionOutcome::CannotExecute(reason)) => OperationState::CannotLand {
+                reason: match reason {
+                    CannotExecuteReason::AnchorExpired => CannotLandReason::AnchorExpired,
+                    CannotExecuteReason::InputUsed => CannotLandReason::InputUsed,
+                },
+            },
+            Ok(TransitionOutcome::StillPossible { .. }) => return Ok(Finding::StillPossible),
+            Ok(TransitionOutcome::ExecutedOrSuperseded { consumed_by_height }) => {
+                match attribute(Evidence::GatesConsumed { consumed_by_height }).await? {
+                    Attribution::Landed { height } => OperationState::Landed {
+                        height,
+                        by: LandedBy::Handler,
+                    },
+                    Attribution::NotLanded => OperationState::CannotLand {
+                        reason: CannotLandReason::EffectAbsent,
+                    },
+                    Attribution::Unknown => OperationState::Unattributed { consumed_by_height },
+                }
+            }
+            // No generic read judges this transition (an asset lock funds
+            // it, say): only its handler can.
+            Err(dash_sdk::Error::InvalidRequest(_)) => {
+                match attribute(Evidence::NoGenericAnswer).await? {
+                    Attribution::Landed { height } => OperationState::Landed {
+                        height,
+                        by: LandedBy::Handler,
+                    },
+                    Attribution::NotLanded => OperationState::CannotLand {
+                        reason: CannotLandReason::EffectAbsent,
+                    },
+                    Attribution::Unknown => return Ok(Finding::StillPossible),
+                }
+            }
+            Err(error) => return Err(ResolveError::Source(error)),
+        };
+        Ok(Finding::Outcome(outcome))
+    }
+}
+
+/// The transition of the operation's latest attempt, from its stored bytes.
+fn latest_transition(record: &PendingOperation) -> Result<StateTransition, ResolveError> {
+    record
+        .attempts
+        .last()
+        .and_then(|attempt| StateTransition::deserialize_from_bytes_trusted(&attempt.bytes).ok())
+        .ok_or(ResolveError::NotReplayable(record.id))
+}

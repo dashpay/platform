@@ -1015,6 +1015,19 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         };
         let generation = Arc::clone(removed.generation());
 
+        // The wallet's pending operations go first, before anything is torn
+        // down, so that a store that cannot remove them refuses the removal
+        // with the wallet intact: a record left behind would outlive the
+        // wipe and hold its intent key against a wallet re-created under the
+        // same id. The teardown gate held here excludes every send of this
+        // generation, so none of its operations is being dispatched, and one
+        // that started before the gate finds its record gone and sends
+        // nothing. Like the other id-keyed cleanup below, this runs before
+        // the id is freed, so it cannot take a re-created wallet's records.
+        self.outbox
+            .purge_wallet(*wallet_id)
+            .map_err(|error| PlatformWalletError::PendingOperationStore(error.to_string()))?;
+
         // Every ID-keyed side-registry teardown below runs BEFORE the inner
         // wallet-manager removal frees `wallet_id`. The side registries
         // (shielded coordinator, identity-sync rows) are keyed by wallet /

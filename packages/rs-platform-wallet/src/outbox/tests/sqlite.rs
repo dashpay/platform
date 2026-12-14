@@ -1,0 +1,187 @@
+//! What only the SQLite store does: the file, its durability, and what it
+//! keeps and drops across a restart. A restart is the store dropped and the
+//! file opened again.
+
+use std::path::{Path, PathBuf};
+
+use dashcore::Network;
+use tempfile::TempDir;
+
+use super::{attempt, dispatched, gate, inserted, operation, probe, stored, CREATED_AT, WALLET};
+use crate::outbox::kind::Attribution;
+use crate::outbox::record::{LandedBy, OperationState};
+use crate::outbox::sqlite_store::SqliteOutboxStore;
+use crate::outbox::store::{InsertOutcome, OutboxStore, OutboxStoreError, CLOSED_RETENTION};
+use crate::PendingOperationStore;
+
+fn file() -> (TempDir, PathBuf) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("pending.sqlite");
+    (directory, path)
+}
+
+fn open(path: &Path) -> SqliteOutboxStore {
+    SqliteOutboxStore::open_path(path, Network::Testnet).expect("open")
+}
+
+#[test]
+fn should_commit_at_synchronous_full_with_fullfsync_on() {
+    let (_directory, path) = file();
+    let store = open(&path);
+
+    // 2 is FULL.
+    assert_eq!(store.pragma("synchronous"), 2);
+    assert_eq!(store.pragma("fullfsync"), 1);
+}
+
+#[test]
+fn should_refuse_a_second_live_store_on_the_same_file() {
+    let (_directory, path) = file();
+    let first = open(&path);
+
+    let second = SqliteOutboxStore::open_path(&path, Network::Testnet);
+
+    assert!(matches!(
+        second,
+        Err(OutboxStoreError::AlreadyOpen { path: refused }) if refused == path
+    ));
+    drop(first);
+    open(&path);
+}
+
+#[test]
+fn should_refuse_a_file_of_another_network() {
+    let (_directory, path) = file();
+    drop(open(&path));
+
+    let other = SqliteOutboxStore::open_path(&path, Network::Mainnet);
+
+    assert!(matches!(
+        other,
+        Err(OutboxStoreError::WrongNetwork { found, expected })
+            if found == Network::Testnet.to_string() && expected == Network::Mainnet.to_string()
+    ));
+    // The refusal released the file.
+    open(&path);
+}
+
+#[test]
+fn should_open_a_store_for_a_host_and_refuse_it_while_it_is_open() {
+    let (_directory, path) = file();
+    let store = PendingOperationStore::open_path(&path, Network::Testnet).expect("open");
+
+    let second = PendingOperationStore::open_path(&path, Network::Testnet);
+
+    assert!(second.is_err_and(|error| error.to_string().contains("already open")));
+    drop(store);
+}
+
+#[test]
+fn should_drop_recorded_operations_and_keep_dispatched_ones_on_reopen() {
+    let (_directory, path) = file();
+    let store = open(&path);
+    let recorded = inserted(&store, operation(WALLET, "recorded", &[gate(2)]));
+    store.record_attempt(recorded, attempt()).expect("attempt");
+    let sent = dispatched(&store, WALLET, probe(Attribution::Unknown));
+    drop(store);
+
+    let store = open(&path);
+
+    // Its dispatch was never claimed, so nothing of it left the wallet.
+    assert_eq!(store.get(recorded).expect("get"), None);
+    assert_eq!(store.gate_holder(WALLET, &[gate(2)]).expect("holder"), None);
+    assert_eq!(stored(&store, sent).state, OperationState::Dispatched);
+    assert_eq!(
+        store.gate_holder(WALLET, &[gate(1)]).expect("holder"),
+        Some((gate(1), sent))
+    );
+    assert_eq!(
+        store
+            .insert(operation(WALLET, "intent", &[]))
+            .expect("insert"),
+        InsertOutcome::IntentHeld { by: sent }
+    );
+}
+
+#[test]
+fn should_read_back_the_exact_bytes_and_hash_of_an_attempt_after_reopen() {
+    let (_directory, path) = file();
+    let store = open(&path);
+    let id = dispatched(&store, WALLET, probe(Attribution::Landed { height: 42 }));
+    let before = stored(&store, id);
+    drop(store);
+
+    let after = stored(&open(&path), id);
+
+    assert_eq!(after, before);
+    assert_eq!(after.attempts[0].bytes, attempt().bytes);
+    assert_eq!(after.attempts[0].hash, attempt().hash);
+}
+
+#[test]
+fn should_drop_closed_operations_past_the_retention_on_open() {
+    let (_directory, path) = file();
+    let closed_at = CREATED_AT + 60;
+    let store = open(&path);
+    let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
+    store
+        .set_outcome(
+            id,
+            OperationState::Landed {
+                height: 9,
+                by: LandedBy::Hash,
+            },
+        )
+        .expect("outcome");
+    store.mark_applied(id, closed_at).expect("applied");
+    drop(store);
+
+    let retention = CLOSED_RETENTION.as_secs();
+    let within = SqliteOutboxStore::open_path_at(&path, Network::Testnet, closed_at + retention)
+        .expect("open");
+    assert!(stored(&within, id).applied);
+    drop(within);
+
+    let past = SqliteOutboxStore::open_path_at(&path, Network::Testnet, closed_at + retention + 1)
+        .expect("open");
+    assert_eq!(past.get(id).expect("get"), None);
+}
+
+#[test]
+fn should_keep_an_unreadable_rows_intent_key_and_gates_held() {
+    let (_directory, path) = file();
+    let store = open(&path);
+    let id = dispatched(&store, WALLET, probe(Attribution::Unknown));
+    store.make_unreadable(id);
+    drop(store);
+
+    let store = open(&path);
+
+    // Not an operation this build can resolve, change or withdraw.
+    assert!(store.open_operations(WALLET).expect("open").is_empty());
+    let unreadable = |result: Result<(), OutboxStoreError>| {
+        matches!(result, Err(OutboxStoreError::Unreadable(_)))
+    };
+    assert!(unreadable(store.get(id).map(|_| ())));
+    assert!(unreadable(store.withdraw(id)));
+    assert!(unreadable(store.mark_applied(id, CREATED_AT)));
+    // And still in the way of what it would collide with.
+    assert_eq!(
+        store
+            .insert(operation(WALLET, "intent", &[]))
+            .expect("insert"),
+        InsertOutcome::IntentHeld { by: id }
+    );
+    assert_eq!(
+        store
+            .insert(operation(WALLET, "another", &[gate(1)]))
+            .expect("insert"),
+        InsertOutcome::GateHeld {
+            gate: gate(1),
+            by: id
+        }
+    );
+    // Removing the wallet removes it.
+    assert_eq!(store.purge_wallet(WALLET).expect("purge"), 1);
+    assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
+}
