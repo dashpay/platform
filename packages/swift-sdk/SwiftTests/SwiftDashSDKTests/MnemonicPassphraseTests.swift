@@ -511,6 +511,34 @@ final class MnemonicPassphraseTests: XCTestCase {
         XCTAssertThrowsError(try deriveThroughResolver(storage: storage))
     }
 
+    /// The state a passphrase store leaves when its mnemonic write fails over
+    /// the mnemonic of an earlier passphrase store: the old mnemonic names
+    /// the old passphrase, not the one now beside it.
+    func testStorageFailsClosedForAPassphraseTheMnemonicDoesNotName() throws {
+        let storage = try makeKeychainStorage()
+        try storage.storeMnemonic(mnemonic, passphrase: passphrase, for: walletId)
+        let account = "wallet.passphrase.\(walletId.toHexString())"
+        let item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: account
+        ]
+        XCTAssertEqual(SecItemDelete(item as CFDictionary), errSecSuccess)
+        var add = item
+        add[kSecValueData as String] = Data("another passphrase".utf8)
+        add[kSecAttrGeneric as String] = Data("bip39-passphrase:another-store".utf8)
+        XCTAssertEqual(SecItemAdd(add as CFDictionary, nil), errSecSuccess)
+
+        XCTAssertThrowsError(try storage.retrievePassphraseUTF8Bytes(for: walletId)) { error in
+            guard case WalletStorageError.keychainError(let status) = error else {
+                return XCTFail("expected keychainError, got \(error)")
+            }
+            XCTAssertEqual(status, errSecDecode)
+        }
+        XCTAssertNil(storage.seedKeychainStamp(for: walletId))
+        XCTAssertThrowsError(try deriveThroughResolver(storage: storage))
+    }
+
     func testResolverOverTheKeychainDerivesTheKeyOfTheStoredPassphrase() throws {
         let storage = try makeKeychainStorage()
         try storage.storeMnemonic(mnemonic, passphrase: passphrase, for: walletId)
