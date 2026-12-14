@@ -307,6 +307,10 @@ class IdentityUpdates internal constructor(
      * Add [addPublicKeys] and/or disable [disablePublicKeyIds] on
      * [identityId] in a single `IdentityUpdateTransition`, signed via
      * [signerHandle]. At least one of add / disable must be non-empty.
+     *
+     * An update that completed is returned even when the caller is cancelled while it runs
+     * (`opReturningCompletedResult`), so a landed update is not mistaken for one that never
+     * happened and retried; the caller is still cancelled at its next suspension point.
      */
     suspend fun update(
         walletHandle: Long,
@@ -314,7 +318,7 @@ class IdentityUpdates internal constructor(
         addPublicKeys: List<IdentityPubkey> = emptyList(),
         disablePublicKeyIds: List<Int> = emptyList(),
         signerHandle: Long,
-    ) = gate.op {
+    ) = gate.opReturningCompletedResult {
         require(identityId.size == 32) {
             "identityId must be 32 bytes, got ${identityId.size}"
         }
