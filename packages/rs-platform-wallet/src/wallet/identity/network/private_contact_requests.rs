@@ -2797,10 +2797,14 @@ mod tests {
         PlatformWalletPersistence,
     };
     use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::wallet::identity::crypto::contact_info::{
+        decode_private_data, encode_private_data, ContactInfoPrivateData,
+    };
     use crate::wallet::identity::network::contacts::RegisterExternalError;
     #[cfg(feature = "shielded")]
     use crate::wallet::identity::network::derive_ecdsa_identity_auth_keypair_from_master;
     use crate::wallet::identity::network::identity_auth_derivation_path_for_type;
+    use crate::wallet::identity::network::ContactInfoPublishOutcome;
     use crate::wallet::identity::network::SeedCryptoProvider;
     #[cfg(feature = "shielded")]
     use crate::wallet::identity::network::MASTER_KEY_INDEX;
@@ -10057,6 +10061,8 @@ mod tests {
         before_receiving_xpub: Option<Hook>,
         before_scan: Option<Hook>,
         before_page_scan: Option<Hook>,
+        /// Every `contactInfo` privateData plaintext it was asked to seal, in order.
+        sealed: Mutex<Vec<Vec<u8>>>,
     }
 
     impl HookedCrypto {
@@ -10066,6 +10072,7 @@ mod tests {
                 before_receiving_xpub: None,
                 before_scan: None,
                 before_page_scan: None,
+                sealed: Mutex::default(),
             }
         }
     }
@@ -10129,6 +10136,10 @@ mod tests {
             private_data_iv: &[u8; 16],
         ) -> Result<super::super::contact_requests::ContactInfoSealed, PlatformWalletError>
         {
+            self.sealed
+                .lock()
+                .expect("sealed")
+                .push(private_data_plaintext.to_vec());
             self.inner
                 .contact_info_seal(
                     root_path,
@@ -15906,6 +15917,199 @@ mod tests {
             format!("{published:?}").contains("BroadcastStateTransitionRequest"),
             "expected the mock's refusal of the one broadcast, got {published:?}"
         );
+    }
+
+    /// The privateData plaintext of a stored contactInfo document listing `accepted_accounts`.
+    fn stored_contact_info(accepted_accounts: Vec<u32>) -> Vec<u8> {
+        encode_private_data(&ContactInfoPrivateData {
+            alias_name: Some("Bobby".to_string()),
+            note: None,
+            display_hidden: false,
+            accepted_accounts,
+        })
+    }
+
+    /// Alice, with Bob and Carol established (DIP-15 publishes contactInfo only from two
+    /// contacts on), saves a note for Bob. With `stored_plaintext` she already holds a
+    /// contactInfo document for Bob whose privateData seals it. Returns the save's result and
+    /// every privateData plaintext the save sealed for publishing.
+    async fn save_contact_info_for_bob(
+        stored_plaintext: Option<Vec<u8>>,
+    ) -> (
+        Result<ContactInfoPublishOutcome, PlatformWalletError>,
+        Vec<Vec<u8>>,
+    ) {
+        use dash_sdk::query_types::Documents;
+
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let carol = identity(CAROL_PHRASE, CAROL);
+        let alice_crypto = HookedCrypto::new(ALICE_PHRASE);
+        let (_manager, alice_wallet) =
+            wallet(ALICE_PHRASE, &alice, &[&alice, &bob, &carol], vec![]).await;
+        {
+            let iw = alice_wallet.identity();
+            let mut wm = iw.wallet_manager.write().await;
+            let managed = wm
+                .get_wallet_info_mut(&alice_wallet.wallet_id())
+                .expect("wallet info")
+                .identity_manager
+                .managed_identity_mut(&alice.id())
+                .expect("alice");
+            let request = |sender: &Identity, recipient: &Identity| {
+                ContactRequest::new(
+                    sender.id(),
+                    recipient.id(),
+                    ENCRYPTION_KEY_ID,
+                    DECRYPTION_KEY_ID,
+                    0,
+                    vec![7u8; 96],
+                    100,
+                    BLOCK_TIME_MS,
+                )
+            };
+            for contact in [&bob, &carol] {
+                managed.add_established_contact(EstablishedContact::new(
+                    contact.id(),
+                    request(&alice, contact),
+                    request(contact, &alice),
+                ));
+            }
+        }
+        let mut stored = Documents::new();
+        if let Some(plaintext) = stored_plaintext {
+            let root_path = identity_auth_derivation_path_for_type(
+                Network::Testnet,
+                key_wallet::bip32::KeyDerivationType::ECDSA,
+                0,
+                ENCRYPTION_KEY_ID,
+            )
+            .expect("the root path");
+            let sealed = alice_crypto
+                .inner
+                .contact_info_seal(&root_path, 0, &bob.id().to_buffer(), &plaintext, &[9u8; 16])
+                .await
+                .expect("the stored document seals");
+            let doc_id = Identifier::from([0xD0; 32]);
+            stored.insert(
+                doc_id,
+                Some(Document::V0(DocumentV0 {
+                    id: doc_id,
+                    owner_id: alice.id(),
+                    properties: [
+                        (
+                            "encToUserId".to_string(),
+                            Value::Bytes32(sealed.enc_to_user_id),
+                        ),
+                        (
+                            "rootEncryptionKeyIndex".to_string(),
+                            Value::U32(ENCRYPTION_KEY_ID),
+                        ),
+                        ("derivationEncryptionKeyIndex".to_string(), Value::U32(0)),
+                        ("privateData".to_string(), Value::Bytes(sealed.private_data)),
+                    ]
+                    .into(),
+                    revision: Some(1),
+                    ..Default::default()
+                })),
+            );
+        }
+        let mut sdk = (*alice_wallet.identity().sdk).clone();
+        sdk.mock()
+            .expect_fetch_many::<Identifier, Document, _, Documents>(
+                contact_info_docs_query(&alice.id(), None).expect("the query"),
+                Some(stored),
+            )
+            .await
+            .expect("the contactInfo read");
+
+        // The mock answers no broadcast, so a save that seals ends in an error.
+        let result = alice_wallet
+            .identity()
+            .dashpay()
+            .set_contact_info_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                Some("Bob".to_string()),
+                Some("met at the conference".to_string()),
+                false,
+                &signer(ALICE_PHRASE, &alice),
+                &alice_crypto,
+            )
+            .await;
+
+        let sealed = alice_crypto.sealed.lock().expect("sealed").clone();
+        (result, sealed)
+    }
+
+    /// [`save_contact_info_for_bob`], returning the one privateData it sealed, decoded.
+    async fn contact_info_saved_for_bob(
+        stored_plaintext: Option<Vec<u8>>,
+    ) -> ContactInfoPrivateData {
+        let (_, sealed) = save_contact_info_for_bob(stored_plaintext).await;
+        assert_eq!(sealed.len(), 1, "one contactInfo payload sealed");
+        decode_private_data(&sealed[0]).expect("the sealed payload decodes")
+    }
+
+    /// Saving a contact's alias and note over a contactInfo document another client wrote
+    /// keeps the accounts that document accepted (#5657).
+    #[tokio::test]
+    async fn should_keep_stored_accepted_accounts_when_updating_contact_info() {
+        let saved = contact_info_saved_for_bob(Some(stored_contact_info(vec![3, 7]))).await;
+
+        assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
+        assert_eq!(saved.note.as_deref(), Some("met at the conference"));
+        assert_eq!(saved.accepted_accounts, vec![3, 7]);
+    }
+
+    /// The first contactInfo document for a contact accepts no accounts.
+    #[tokio::test]
+    async fn should_write_no_accepted_accounts_on_a_new_contact_info() {
+        let saved = contact_info_saved_for_bob(None).await;
+
+        assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
+        assert!(saved.accepted_accounts.is_empty());
+    }
+
+    /// A stored contactInfo document accepting no accounts is replaced by one accepting none.
+    #[tokio::test]
+    async fn should_keep_an_empty_stored_contact_info_accepted_accounts_list_empty() {
+        let saved = contact_info_saved_for_bob(Some(stored_contact_info(vec![]))).await;
+
+        assert_eq!(saved.note.as_deref(), Some("met at the conference"));
+        assert!(saved.accepted_accounts.is_empty());
+    }
+
+    /// A stored contactInfo document whose privateData this codec cannot read (another major
+    /// version) is replaced as before, accepting no accounts, rather than blocking the save.
+    #[tokio::test]
+    async fn should_replace_a_contact_info_whose_private_data_does_not_decode() {
+        let mut unreadable = (1u32 << 16).to_le_bytes().to_vec();
+        unreadable.resize(32, 0);
+        assert!(decode_private_data(&unreadable).is_err());
+
+        let saved = contact_info_saved_for_bob(Some(unreadable)).await;
+
+        assert_eq!(saved.alias_name.as_deref(), Some("Bob"));
+        assert!(saved.accepted_accounts.is_empty());
+    }
+
+    /// When the kept accounts would take the replacement past the contract's privateData cap,
+    /// the save refuses with the size error and seals nothing, rather than dropping them.
+    #[tokio::test]
+    async fn should_refuse_a_contact_info_save_when_kept_accounts_exceed_the_private_data_cap() {
+        let (result, sealed) =
+            save_contact_info_for_bob(Some(stored_contact_info(vec![1; 500]))).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(PlatformWalletError::InvalidIdentityData(message))
+                    if message.contains("exceed the contract's 2048-byte cap")
+            ),
+            "{result:?}"
+        );
+        assert!(sealed.is_empty(), "nothing sealed");
     }
 
     /// A key disabled while the host refuses the first one is not chosen next: each attempt

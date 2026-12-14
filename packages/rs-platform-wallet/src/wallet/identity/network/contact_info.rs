@@ -502,7 +502,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     /// Set alias / note / hidden for an established contact, persist
     /// locally, and publish (create or update) the corresponding
-    /// `contactInfo` document on Platform.
+    /// `contactInfo` document on Platform. An update keeps the
+    /// `acceptedAccounts` the existing document lists; a new document
+    /// lists none.
     ///
     /// DIP-15 privacy rule: with fewer than two established contacts
     /// the document write is skipped (a single contactInfo would be
@@ -539,8 +541,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             alias_name: alias,
             note,
             display_hidden,
-            // Multi-account acceptance isn't populated yet; a metadata
-            // update carries an empty `acceptedAccounts`.
+            // Filled from the existing document, if any, before publishing (step 3).
             accepted_accounts: Vec::new(),
         };
 
@@ -548,9 +549,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // would fail the broadcast against the contract's 2048-byte
         // `privateData` cap — a PERMANENT failure with no retry queue —
         // after step 1 already durably persisted the local metadata,
-        // leaving local state divergent from chain for good. Encode once
-        // here; the encrypt step below reuses these bytes.
-        let plaintext = encode_private_data_bounded(&metadata)?;
+        // leaving local state divergent from chain for good. The encrypt
+        // step below reuses these bytes unless step 3 keeps stored accounts.
+        let mut plaintext = encode_private_data_bounded(&metadata)?;
 
         let dashpay_contract = super::dashpay_contract()?;
 
@@ -673,6 +674,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .await
             {
                 Ok(opened) if opened.contact_id == contact_id.to_buffer() => {
+                    // Keep the accounts the stored document accepted: this writer
+                    // edits only alias / note / hidden.
+                    match decode_private_data(&opened.private_data) {
+                        Ok(stored) if !stored.accepted_accounts.is_empty() => {
+                            plaintext = encode_private_data_bounded(&ContactInfoPrivateData {
+                                accepted_accounts: stored.accepted_accounts,
+                                ..metadata
+                            })?;
+                        }
+                        Ok(_) => {}
+                        Err(e) => tracing::warn!(
+                            identity = %identity_id,
+                            contact = %contact_id,
+                            error = %e,
+                            "stored contactInfo privateData does not decode; its acceptedAccounts are not kept"
+                        ),
+                    }
                     existing = Some((
                         raw.doc_id,
                         raw.revision,
@@ -730,7 +748,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 &root_path,
                 derivation_index,
                 &contact_id.to_buffer(),
-                // Pre-encoded (and size-gated) in step 0.
+                // Size-gated in step 0, or in step 3 with the kept accounts.
                 &plaintext,
                 &iv,
             )
