@@ -13,6 +13,7 @@ use dash_sdk::platform::private_document_entries::{PrivateDocumentEntries, Priva
 use dash_sdk::platform::proved_identity::ProvedIdentity;
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::SeedableRng;
+use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
@@ -225,8 +226,12 @@ impl KeyExchangeCryptoProvider for TestCrypto {
 struct TestSource {
     buckets: BTreeMap<u8, Vec<PrivateDocumentEntry>>,
     identities: BTreeMap<Identifier, Identity>,
-    /// Identities that cannot be read whole.
-    unreadable: BTreeSet<Identifier>,
+    /// Identities too large to read whole: a whole read of one fails.
+    too_large: BTreeSet<Identifier>,
+    /// Identities proved to hold none of the keys an entry names.
+    without_named_keys: BTreeSet<Identifier>,
+    /// Identities whose every read fails, as a node that does not answer fails it.
+    failing_identities: BTreeSet<Identifier>,
     /// The height of the block every identity is proved at: past every entry unless a test
     /// lowers it.
     proved_at_height: Mutex<u64>,
@@ -239,7 +244,9 @@ impl TestSource {
     fn new(identities: &[&Party]) -> Self {
         Self {
             buckets: BTreeMap::new(),
-            unreadable: BTreeSet::new(),
+            too_large: BTreeSet::new(),
+            without_named_keys: BTreeSet::new(),
+            failing_identities: BTreeSet::new(),
             identities: identities
                 .iter()
                 .map(|party| (party.id, party.identity()))
@@ -316,14 +323,45 @@ impl KeyExchangeSource for TestSource {
         ))
     }
 
-    async fn identity(&self, id: Identifier) -> Result<KeyExchangeIdentity, PlatformWalletError> {
-        if self.unreadable.contains(&id) {
-            return Ok(KeyExchangeIdentity::Unreadable);
+    async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError> {
+        if self.failing_identities.contains(&id) || self.too_large.contains(&id) {
+            return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(
+                "the identity was not read whole".to_string(),
+            )));
         }
-        Ok(KeyExchangeIdentity::Proved(ProvedIdentity {
+        Ok(ProvedIdentity {
             identity: self.identities.get(&id).cloned(),
             proved_at_height: *self.proved_at_height.lock().unwrap(),
-        }))
+        })
+    }
+
+    async fn identity_keys(
+        &self,
+        id: Identifier,
+        key_ids: &BTreeSet<KeyID>,
+    ) -> Result<ProvedIdentity, PlatformWalletError> {
+        if self.failing_identities.contains(&id) {
+            return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(
+                "the node did not answer".to_string(),
+            )));
+        }
+        let identity = self.identities.get(&id).map(|identity| {
+            let mut identity = identity.clone();
+            let kept: BTreeMap<KeyID, IdentityPublicKey> = identity
+                .public_keys()
+                .iter()
+                .filter(|(key_id, _)| {
+                    key_ids.contains(key_id) && !self.without_named_keys.contains(&id)
+                })
+                .map(|(key_id, key)| (*key_id, key.clone()))
+                .collect();
+            identity.set_public_keys(kept);
+            identity
+        });
+        Ok(ProvedIdentity {
+            identity,
+            proved_at_height: *self.proved_at_height.lock().unwrap(),
+        })
     }
 }
 
@@ -835,11 +873,10 @@ fn should_not_print_an_exchange_id() {
     );
 }
 
-/// A party whose identity cannot be read whole refuses only the entries naming it: they are
-/// passed over and the cursor moves past them, so the rest of the bucket is read, and the sync
-/// does not fail.
+/// An entry's parties are read for the keys it names only: a party too large to read whole
+/// is checked like any other, and its exchange kept.
 #[tokio::test]
-async fn should_pass_over_an_entry_whose_party_cannot_be_read_whole() {
+async fn should_keep_an_exchange_from_a_party_too_large_to_read_whole() {
     let alice = Party::new(0xA8, &[(5, 0x45)]);
     let xavier = Party::new(0xC8, &[(5, 0x48)]);
     let (wallet, persister) = wallet_of(&[&alice]).await;
@@ -847,24 +884,98 @@ async fn should_pass_over_an_entry_whose_party_cannot_be_read_whole() {
     let mut source = TestSource::new(&[&alice, &xavier]);
     let sealed = xavier.write_to(&alice, 5, 4);
     source.append_exchange(&sealed);
-    source.append_noise(sealed.bucket);
-    source.unreadable.insert(xavier.id);
+    source.too_large.insert(xavier.id);
 
     let report = wallet
         .identity()
         .sync_key_exchanges_from(&source, &crypto)
         .await
         .expect("synced");
-    assert_eq!(report.exchanges_opened, 0);
-    assert_eq!(report.deferred_entries, 0);
-    assert_eq!(report.entries_read, 2);
+    assert_eq!(report.exchanges_opened, 1);
     assert!(book_of(&wallet, &alice.id)
         .await
         .exchange(&xavier.id, &sealed.exchange_id)
-        .is_none());
+        .is_some());
     assert_eq!(
         persisted_cursors(&persister, &alice.id).get(&sealed.bucket),
+        Some(&1)
+    );
+}
+
+/// A party proved not to hold the key an entry names refuses that entry, as final: in a
+/// bucket holding it and an exchange from a party read as usual, the first is passed over,
+/// the second kept, and the cursor moves past both.
+#[tokio::test]
+async fn should_pass_over_an_entry_whose_named_key_is_proved_absent() {
+    let alice = Party::new(0xA9, &[(5, 0x45)]);
+    let xavier = Party::new(0xC9, &[(5, 0x48)]);
+    // A second writer in xavier's row, so both exchanges land in one bucket
+    let yolanda = (0u8..=255)
+        .filter(|byte| ![0xA9, 0xC9].contains(byte))
+        .map(|byte| Party::new(byte, &[(5, 0x49)]))
+        .find(|party| party.row() == xavier.row())
+        .expect("a party in the same row");
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier, &yolanda]);
+    let from_xavier = xavier.write_to(&alice, 5, 4);
+    let from_yolanda = yolanda.write_to(&alice, 5, 5);
+    assert_eq!(from_xavier.bucket, from_yolanda.bucket);
+    source.append_exchange(&from_xavier);
+    source.append_exchange(&from_yolanda);
+    source.without_named_keys.insert(xavier.id);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.entries_read, 2);
+    assert_eq!(report.exchanges_opened, 1);
+    assert_eq!(report.deferred_entries, 0);
+    let book = book_of(&wallet, &alice.id).await;
+    assert!(book
+        .exchange(&xavier.id, &from_xavier.exchange_id)
+        .is_none());
+    assert!(book
+        .exchange(&yolanda.id, &from_yolanda.exchange_id)
+        .is_some());
+    assert_eq!(
+        persisted_cursors(&persister, &alice.id).get(&from_xavier.bucket),
         Some(&2),
         "past both entries"
     );
+}
+
+/// A party whose read fails is never passed over: the sync fails and no cursor moves, so the
+/// next sync reads the entry again and keeps it.
+#[tokio::test]
+async fn should_not_pass_over_an_entry_whose_party_read_failed() {
+    let alice = Party::new(0xAA, &[(5, 0x45)]);
+    let xavier = Party::new(0xCA, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 7);
+    source.append_exchange(&sealed);
+    source.failing_identities.insert(xavier.id);
+
+    let failed = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert_eq!(
+        persisted_cursors(&persister, &alice.id).get(&sealed.bucket),
+        None,
+        "no cursor moved"
+    );
+
+    source.failing_identities.clear();
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced once the read succeeds");
+    assert_eq!(report.exchanges_opened, 1, "read again, and kept");
 }
