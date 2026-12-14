@@ -204,14 +204,16 @@ async function downloadPackage(url, file, candidate, installed, { run, fetch }, 
   const actual = await fetch(url, {
     cap: PACKAGE_LIMIT, destination: file, timeout,
   });
-  if (actual !== hash) { throw new Error('Package SHA-256 differs from the signed manifest'); }
+  if (actual !== hash) {
+    throw Object.assign(new Error('Package SHA-256 differs from the signed manifest'), { packageMismatch: true });
+  }
   const fields = await run('/usr/bin/dpkg-deb', ['--field', file, 'Package', 'Architecture', 'Version']);
   const debVersion = packageVersion ?? /^Version: (.+)$/m.exec(fields)?.[1];
   const expected = [`Architecture: ${installed.arch}`, 'Package: dashmate', `Version: ${debVersion}`];
   const filenameVersion = debVersion?.replace(/^\d+:/, '').replace(/~+/g, '.');
   if (fields.trimEnd().split('\n').sort().join('\n') !== expected.join('\n')
     || debVersionToApplicationVersion(debVersion) !== version || name !== `dashmate_${filenameVersion}_${installed.arch}.deb`) {
-    throw new Error('Package control fields do not match verified identity');
+    throw Object.assign(new Error('Package control fields do not match verified identity'), { packageMismatch: true });
   }
   return debVersion;
 }
@@ -230,7 +232,8 @@ async function prepareCandidate(candidate, options, directory, installed, { run,
     try {
       return await downloadPackage(url, file, candidate, installed, { run, fetch }, timeout);
     } catch (error) {
-      fs.rmSync(file, { force: true });
+      // EEXIST means this attempt did not create the file, so it is not ours to remove.
+      if (error.code !== 'EEXIST') { fs.rmSync(file, { force: true }); }
       throw error;
     }
   };
@@ -248,16 +251,16 @@ async function prepareCandidate(candidate, options, directory, installed, { run,
         debVersion = await download(github);
       } catch (githubError) {
         const githubCause = sanitizeOutput(githubError.message);
-        if (githubError.nextAttempt || githubError.verifierUnavailable) {
-          throw Object.assign(new Error(`The Dash apt pool package was unusable (${poolCause}), `
-            + `and GitHub is unavailable: ${githubCause}`, { cause: githubError }), {
-            nextAttempt: githubError.nextAttempt,
-            verifierUnavailable: githubError.verifierUnavailable,
-          });
+        if (githubError.packageMismatch) {
+          // GitHub served the signed package, so the package apt describes does not match the release.
+          throw Object.assign(new Error(`No package matches both the signed manifest and apt's version ${packageVersion} `
+            + `(apt pool: ${poolCause}; GitHub: ${githubCause})`), { aptUnusable: true });
         }
-        // GitHub answered, so the package apt describes does not match the signed release.
-        throw Object.assign(new Error(`No package matches both the signed manifest and apt's version ${packageVersion} `
-          + `(apt pool: ${poolCause}; GitHub: ${githubCause})`), { aptUnusable: true });
+        throw Object.assign(new Error(`The Dash apt pool package was unusable (${poolCause}), `
+          + `and downloading it from GitHub failed: ${githubCause}`, { cause: githubError }), {
+          nextAttempt: githubError.nextAttempt,
+          verifierUnavailable: githubError.verifierUnavailable,
+        });
       }
       note = `The Dash apt pool package was unusable (${poolCause}); used the identical signed package from GitHub.`;
     }
