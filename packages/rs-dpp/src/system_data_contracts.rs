@@ -114,9 +114,12 @@ impl ConfigurationForSystemContract for SystemDataContract {
                 config.set_sized_integer_types_enabled(false);
                 Ok(config)
             }
-            // No integer property: the default config
+            // The stored config includes this flag even though the schema has no integer
+            // properties. Keep its value stable if the default changes.
             SystemDataContract::KeyExchange => {
-                DataContractConfig::default_for_version(platform_version)
+                let mut config = DataContractConfig::default_for_version(platform_version)?;
+                config.set_sized_integer_types_enabled(true);
+                Ok(config)
             }
         }
     }
@@ -2396,6 +2399,7 @@ mod key_exchange_tests {
     use crate::consensus::basic::BasicError;
     use crate::consensus::ConsensusError;
     use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::config::v1::DataContractConfigGettersV1;
     use crate::data_contract::document_type::accessors::{
         DocumentTypeV0Getters, DocumentTypeV2Getters,
     };
@@ -2423,6 +2427,7 @@ mod key_exchange_tests {
         let contract = contract();
         assert_eq!(contract.id(), key_exchange_contract::ID);
         assert_eq!(contract.owner_id(), key_exchange_contract::OWNER_ID);
+        assert!(contract.config().sized_integer_types());
         assert_eq!(contract.document_types().len(), 1);
 
         let document_type = document_type(&contract);
