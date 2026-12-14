@@ -319,6 +319,8 @@ Where the decision is the same, three things differ:
 
 ## More examples
 
+For step-by-step walkthroughs of who can do what on each contract below, plus a community forum, public grants and team tasks, see [Permissions by Example](permissions-by-example.md).
+
 ### A collectible marketplace
 
 Anyone lists an item, curators the contract owner appoints review it, and an item changes hands only once it is cleared:
@@ -437,7 +439,7 @@ The contract owner appoints admins, admins enrol members, and members post event
     "canBeDeleted": true,
     "properties": {
       "title": { "type": "string", "maxLength": 120, "position": 0 },
-      "startsAt": { "type": "integer", "minimum": 0, "position": 1 }
+      "startsAt": { "type": "u64", "minimum": 0, "position": 1 }
     },
     "required": ["title", "startsAt"],
     "additionalProperties": false,
