@@ -44,17 +44,12 @@ use super::identity_handle::{
     IdentityWallet,
 };
 use super::key_admission::{
-    identity_create_keys_refusal, refuse_keys_the_network_refuses, refuse_keys_the_sdk_cannot_build,
+    identity_create_keys_refusal, network_has_key_exchanges_at, refuse_keys_the_network_refuses,
+    refuse_keys_the_sdk_cannot_build, DASHPAY_KEYS_DOCUMENT_TYPE,
 };
 
 /// How many keys the classical set of a new identity holds ([`classical_new_identity_keys`]).
 pub const CLASSICAL_NEW_IDENTITY_KEY_COUNT: u32 = 4;
-
-/// The DashPay document type the DashPay pair the hosts register with a new identity is bound
-/// to, the one the DashPay contract requires an identity encryption key bound to
-/// (`requiresIdentityEncryptionBoundedKey`): what the funding minimum's estimate of that pair
-/// prices ([`new_identity_funding_minimum`]).
-const DASHPAY_KEYS_DOCUMENT_TYPE: &str = "contactRequest";
 
 /// The key the identity at `identity_index` of the wallet whose BIP39 seed is `seed` holds for
 /// key exchanges (`keyExchange` documents of the key exchange system contract, protocol
@@ -68,10 +63,10 @@ const DASHPAY_KEYS_DOCUMENT_TYPE: &str = "contactRequest";
 /// exchanges it wrote, through its recovery secret, and nobody can write one to it. Writing an
 /// exchange takes the writer's `ML_DSA_65_ECDSA_P384` signing key instead, not this one.
 ///
-/// An identity adds it with an identity update once it exists: an identity create takes at
-/// most six keys (`max_public_keys_in_creation`), which a new identity's four keys and the
-/// DashPay pair fill. [`IdentityWallet::key_exchange_key_slot`] picks `key_id` for an identity
-/// of the wallet and [`IdentityWallet::key_exchange_key_at`] derives the key there.
+/// An identity adds it with an identity update once it exists: a new identity's keys
+/// ([`new_identity_keys`]) do not include it. [`IdentityWallet::key_exchange_key_slot`] picks
+/// `key_id` for an identity of the wallet and [`IdentityWallet::key_exchange_key_at`] derives
+/// the key there.
 ///
 /// The wallet opens an exchange with the key at the slot of the key id its envelope names
 /// (`KeyExchangeCryptoProvider::key_exchange_decapsulate`), so the key must be registered
@@ -114,20 +109,6 @@ fn key_exchange_public_key(key_id: KeyID, data: Vec<u8>) -> IdentityPublicKey {
         disabled_at: None,
     }
     .into()
-}
-
-/// Whether a network at protocol version `network_version` has the key exchange contract, read
-/// from that version's system contracts: where it does, an identity that wants to be written
-/// key exchanges adds [`key_exchange_key`].
-fn network_has_key_exchanges_at(network_version: u32) -> Result<bool, PlatformWalletError> {
-    let platform_version = PlatformVersion::get(network_version).map_err(|_| {
-        PlatformWalletError::NetworkProtocolVersionUnsupported {
-            network: network_version,
-            latest_supported: PlatformVersion::latest().protocol_version,
-        }
-        .before_dispatch()
-    })?;
-    Ok(platform_version.system_data_contracts.key_exchange != 0)
 }
 
 /// The key ids the wallet derives an identity key at: hardened child indices, below 2^31
@@ -370,9 +351,12 @@ fn sdk_new_identity_keys(
 ///   classical set at `network_version`.
 ///
 /// The funding minimum is the estimate for the set at `network_version`
-/// (`IdentityCreateTransition::estimated_funding_for_keys`). A host that registers more keys
-/// with them (the DashPay pair) needs more: [`new_identity_funding_minimum`] prices that pair,
-/// and the registration checks the amount against the keys it is given.
+/// (`IdentityCreateTransition::estimated_funding_for_keys`). Where the network has no key
+/// exchange contract yet, a host may register the classical DashPay pair with them, which
+/// needs more: [`new_identity_funding_minimum`] prices that pair, and the registration checks
+/// the amount against the keys it is given. Where it has the contract, a new identity
+/// registers no pair: every create refuses it
+/// (`key_admission::refuse_classical_dashpay_keys`).
 ///
 /// Any other refusal, a version this build has no tables for included
 /// ([`PlatformWalletError::NetworkProtocolVersionUnsupported`]), is returned as the error, as is a
@@ -478,14 +462,16 @@ pub async fn new_identity_keys_now(
 /// version `network_version`: [`NewIdentityKeys::funding_minimum_credits`] of the keys
 /// [`new_identity_keys`] decides there, worked out without a wallet's seed (the keys have the
 /// same types, roles and sizes whatever seed derives them, and the estimate reads nothing else of
-/// them). With `include_dashpay_keys`, the estimate also counts the DashPay pair the hosts
+/// them). With `include_dashpay_keys`, where the network has no key exchange contract yet
+/// (before protocol version 16), the estimate also counts the classical DashPay pair a host may
 /// register after those keys: an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security
-/// level, bound to the DashPay contract's `contactRequest` documents. Errors as
+/// level, bound to the DashPay contract's `contactRequest` documents. Where the network has
+/// the contract, `include_dashpay_keys` adds nothing: a new identity registers no pair there,
+/// and every create refuses it (`key_admission::refuse_classical_dashpay_keys`). Errors as
 /// [`new_identity_keys`] does, and as an invalid identity when Platform would refuse the set.
 ///
-/// The key a key exchange is written to ([`key_exchange_key`]) is not counted: with the pair
-/// the set already holds the six keys an identity create takes (`max_public_keys_in_creation`),
-/// so the identity adds that key with an identity update once it exists, paid from its
+/// The key a key exchange is written to ([`key_exchange_key`]) is not counted: a new identity
+/// does not register it, and adds it with an identity update once it exists, paid from its
 /// balance.
 pub fn new_identity_funding_minimum(
     network: Network,
@@ -508,18 +494,20 @@ pub async fn new_identity_funding_minimum_now(
     funding_minimum_with_dashpay_keys(keys, network, include_dashpay_keys)
 }
 
-/// `keys`' funding minimum, or with `include_dashpay_keys` the minimum of `keys` and the DashPay
-/// pair the hosts register after them, at the key ids that follow, in the shape they register it
-/// (only its types, roles, bounds and sizes count, so it is derived from
-/// [`FUNDING_MINIMUM_SEED`]). The set priced is checked to be one an identity create takes at
-/// the network's version (`check_identity_create_keys`): a minimum for a set Platform refuses
-/// would fund nothing.
+/// `keys`' funding minimum, or with `include_dashpay_keys`, where the network has no key
+/// exchange contract at the keys' version, the minimum of `keys` and the classical DashPay pair
+/// a host registers after them, at the key ids that follow, in the shape it registers it (only
+/// its types, roles, bounds and sizes count, so it is derived from [`FUNDING_MINIMUM_SEED`]).
+/// The set priced is checked to be one an identity create takes at the network's version
+/// (`check_identity_create_keys`): a minimum for a set Platform refuses would fund nothing.
+/// Where the network has the contract the pair is not priced: a new identity registers none
+/// there.
 fn funding_minimum_with_dashpay_keys(
     keys: NewIdentityKeys,
     network: Network,
     include_dashpay_keys: bool,
 ) -> Result<Credits, PlatformWalletError> {
-    if !include_dashpay_keys {
+    if !include_dashpay_keys || network_has_key_exchanges_at(keys.network_version)? {
         return Ok(keys.funding_minimum_credits);
     }
     let first_key_id = keys
@@ -758,9 +746,10 @@ impl IdentityWallet {
     }
 
     /// [`new_identity_funding_minimum_now`] on this wallet's SDK and network: the credits an
-    /// asset lock funding a new identity of this wallet must hold, with the DashPay keys the
-    /// host registers when `include_dashpay_keys`, for a screen to show before any key is
-    /// derived. Needs no seed.
+    /// asset lock funding a new identity of this wallet must hold, with the classical DashPay
+    /// pair the host registers when `include_dashpay_keys` and the network has no key exchange
+    /// contract yet (a new identity registers no pair where it has), for a screen to show before
+    /// any key is derived. Needs no seed.
     pub async fn new_identity_funding_minimum_now(
         &self,
         include_dashpay_keys: bool,

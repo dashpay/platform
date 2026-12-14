@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
 }
 
 /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-const VARIANT_COUNT: usize = 145;
+const VARIANT_COUNT: usize = 146;
 
 /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
 /// not compile until it gets the next ordinal here (and
@@ -174,6 +174,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::KeyExchangeNoShieldedFunds { .. } => 142,
         E::KeyExchangeSendUnsupported => 143,
         E::IdentityUpdateKeysAlreadyHeld { .. } => 144,
+        E::NewIdentityClassicalDashPayKeys { .. } => 145,
     }
 }
 
@@ -216,6 +217,13 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
                 sdk_version: 15,
                 network_version: 16,
                 active_from: 16,
+            },
+            NotSent,
+        ),
+        (
+            E::NewIdentityClassicalDashPayKeys {
+                key_ids: vec![4, 5],
+                network_version: 16,
             },
             NotSent,
         ),

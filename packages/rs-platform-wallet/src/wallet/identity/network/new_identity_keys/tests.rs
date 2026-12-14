@@ -8,6 +8,7 @@ use dpp::version::PlatformVersion;
 use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
 
 use crate::wallet::identity::network::identity_auth_derivation_path_for_type;
+use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_keys;
 
 /// The key exchange key takes the id after the identity's highest where the wallet can
 /// derive a key there, and otherwise the lowest id below 2^31 the identity does not hold.
@@ -486,79 +487,138 @@ fn should_give_the_keys_the_funding_minimum_the_estimate_gives_them() {
     }
 }
 
-/// The funding minimum a screen asks for before any key is derived is that of the keys a
-/// wallet would get, whatever its seed; with the DashPay pair it also counts the two
-/// MEDIUM secp256k1 keys bound to DashPay's `contactRequest` documents the hosts add, and
-/// nothing more: that set fills an identity create, and Platform takes it.
-#[test]
-fn should_give_the_funding_minimum_without_a_seed_with_and_without_the_dashpay_pair() {
-    for version in [latest(), before_post_quantum_keys()] {
-        let platform_version = PlatformVersion::get(version).expect("a version");
-        let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, version).expect("keys");
-        assert_eq!(
-            new_identity_funding_minimum(NETWORK, false, version).expect("a minimum"),
-            keys.funding_minimum_credits
-        );
+/// The newest protocol version without the key exchange contract: below it a new identity may
+/// still register the classical DashPay pair.
+fn before_key_exchanges() -> u32 {
+    (1..latest())
+        .rev()
+        .find(|version| !network_has_key_exchanges_at(*version).expect("a known version"))
+        .expect("a version before key exchanges")
+}
 
-        let bounds = ContractBounds::SingleContractDocumentType {
-            id: SystemDataContract::Dashpay.id(),
-            document_type_name: "contactRequest".to_string(),
-        };
-        let first_dashpay_key_id = keys.keys.len() as KeyID;
-        let mut with_pair: Vec<IdentityPublicKey> =
-            keys.keys.iter().map(|key| key.key.clone()).collect();
-        // The pair as a host registers it: two distinct keys, as Platform requires.
-        let master = master_key_from_seed(NETWORK, &SEED).expect("the master key");
-        for (key_id, purpose) in
-            (first_dashpay_key_id..).zip([Purpose::ENCRYPTION, Purpose::DECRYPTION])
-        {
-            let key = ecdsa_new_identity_key(
-                &master,
-                NETWORK,
-                IDENTITY_INDEX,
-                key_id,
-                purpose,
-                SecurityLevel::MEDIUM,
-                Some(bounds.clone()),
-            )
-            .expect("a DashPay key");
-            assert_eq!(key.key.key_type(), KeyType::ECDSA_SECP256K1);
-            with_pair.push(key.key);
-        }
-        let with_dashpay = new_identity_funding_minimum(NETWORK, true, version).expect("a minimum");
+/// `keys` and, after them, the classical DashPay pair as a host registers it: two distinct
+/// MEDIUM secp256k1 keys, ENCRYPTION then DECRYPTION, bound to DashPay's `contactRequest`
+/// documents.
+fn with_classical_dashpay_pair(keys: &NewIdentityKeys) -> Vec<IdentityPublicKey> {
+    let bounds = ContractBounds::SingleContractDocumentType {
+        id: SystemDataContract::Dashpay.id(),
+        document_type_name: "contactRequest".to_string(),
+    };
+    let first_dashpay_key_id = keys.keys.len() as KeyID;
+    let mut with_pair: Vec<IdentityPublicKey> =
+        keys.keys.iter().map(|key| key.key.clone()).collect();
+    let master = master_key_from_seed(NETWORK, &SEED).expect("the master key");
+    for (key_id, purpose) in
+        (first_dashpay_key_id..).zip([Purpose::ENCRYPTION, Purpose::DECRYPTION])
+    {
+        let key = ecdsa_new_identity_key(
+            &master,
+            NETWORK,
+            IDENTITY_INDEX,
+            key_id,
+            purpose,
+            SecurityLevel::MEDIUM,
+            Some(bounds.clone()),
+        )
+        .expect("a DashPay key");
+        assert_eq!(key.key.key_type(), KeyType::ECDSA_SECP256K1);
+        with_pair.push(key.key);
+    }
+    with_pair
+}
+
+/// Where the network has no key exchange contract, the funding minimum a screen asks for
+/// before any key is derived is that of the keys a wallet would get, whatever its seed; with
+/// the DashPay pair it also counts the two MEDIUM secp256k1 keys bound to DashPay's
+/// `contactRequest` documents a host adds, and nothing more: that set fills an identity
+/// create, Platform takes it, and the wallet lets it through.
+#[test]
+fn should_price_the_classical_dashpay_pair_where_the_network_has_no_key_exchanges() {
+    let version = before_key_exchanges();
+    let platform_version = PlatformVersion::get(version).expect("a version");
+    let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, version).expect("keys");
+    assert_eq!(
+        new_identity_funding_minimum(NETWORK, false, version).expect("a minimum"),
+        keys.funding_minimum_credits
+    );
+
+    let with_pair = with_classical_dashpay_pair(&keys);
+    let with_dashpay = new_identity_funding_minimum(NETWORK, true, version).expect("a minimum");
+    assert_eq!(
+        with_dashpay,
+        IdentityCreateTransition::estimated_funding_for_keys(&with_pair, 0, platform_version)
+            .expect("an estimate")
+    );
+    assert!(with_dashpay > keys.funding_minimum_credits);
+    // The set priced is one an identity create takes: the six keys
+    // `max_public_keys_in_creation` allows.
+    check_identity_create_keys(version, &with_pair)
+        .unwrap_or_else(|e| panic!("Platform takes the set priced ({version}): {e}"));
+    refuse_classical_dashpay_keys(version, &with_pair)
+        .unwrap_or_else(|e| panic!("the wallet lets the pair through ({version}): {e}"));
+    assert_eq!(
+        with_pair.len(),
+        usize::from(
+            platform_version
+                .dpp
+                .state_transitions
+                .identities
+                .max_public_keys_in_creation
+        ),
+        "{version}"
+    );
+    let master = master_key_from_seed(NETWORK, &SEED).expect("the master key");
+    let mut with_a_seventh_key = with_pair.clone();
+    with_a_seventh_key.push(
+        ecdsa_new_identity_key(
+            &master,
+            NETWORK,
+            IDENTITY_INDEX,
+            with_pair.len() as KeyID,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::HIGH,
+            None,
+        )
+        .expect("a seventh key")
+        .key,
+    );
+    assert!(
+        check_identity_create_keys(version, &with_a_seventh_key).is_err(),
+        "a seventh key does not fit an identity create ({version})"
+    );
+}
+
+/// Where the network has the key exchange contract, a new identity registers no classical
+/// DashPay pair: the funding minimum counts it no more, with or without
+/// `include_dashpay_keys`, and the set with it is refused by the wallet before anything is
+/// funded, though Platform would take it.
+#[test]
+fn should_not_price_the_classical_dashpay_pair_where_the_network_has_key_exchanges() {
+    let version = latest();
+    assert!(network_has_key_exchanges_at(version).expect("a known version"));
+    let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, version).expect("keys");
+    for include_dashpay_keys in [false, true] {
         assert_eq!(
-            with_dashpay,
-            IdentityCreateTransition::estimated_funding_for_keys(&with_pair, 0, platform_version)
-                .expect("an estimate")
-        );
-        assert!(with_dashpay > keys.funding_minimum_credits);
-        // The set priced is one an identity create takes: the six keys
-        // `max_public_keys_in_creation` allows, with no room for the key a key exchange is
-        // written to, which the identity adds by an identity update.
-        check_identity_create_keys(version, &with_pair)
-            .unwrap_or_else(|e| panic!("Platform takes the set priced ({version}): {e}"));
-        assert_eq!(
-            with_pair.len(),
-            usize::from(
-                platform_version
-                    .dpp
-                    .state_transitions
-                    .identities
-                    .max_public_keys_in_creation
-            ),
-            "{version}"
-        );
-        let mut with_key_exchange_key = with_pair.clone();
-        with_key_exchange_key.push(
-            key_exchange_key(&SEED, NETWORK, IDENTITY_INDEX, first_dashpay_key_id + 2)
-                .expect("the key for key exchanges")
-                .key,
-        );
-        assert!(
-            check_identity_create_keys(version, &with_key_exchange_key).is_err(),
-            "a seventh key does not fit an identity create ({version})"
+            new_identity_funding_minimum(NETWORK, include_dashpay_keys, version)
+                .expect("a minimum"),
+            keys.funding_minimum_credits,
+            "include_dashpay_keys: {include_dashpay_keys}"
         );
     }
+
+    let with_pair = with_classical_dashpay_pair(&keys);
+    check_identity_create_keys(version, &with_pair)
+        .unwrap_or_else(|e| panic!("Platform still takes the pair ({version}): {e}"));
+    let refused = refuse_classical_dashpay_keys(version, &with_pair).expect_err("refused");
+    assert!(
+        matches!(
+            refused.dispatched_source(),
+            PlatformWalletError::NewIdentityClassicalDashPayKeys { key_ids, network_version }
+                if *key_ids == vec![4, 5] && *network_version == version
+        ),
+        "{refused:?}"
+    );
+    assert_refused_before_dispatch(&refused);
 }
 
 /// The key an identity holds for key exchanges is an `ML_KEM_768_ECDH_P384` DECRYPTION

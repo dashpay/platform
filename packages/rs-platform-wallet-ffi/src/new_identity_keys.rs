@@ -130,9 +130,11 @@ pub struct NewIdentityKeysFFI {
     /// The credits an asset lock funding an identity create registering exactly these keys must
     /// hold, by the wallet's estimate at the network's protocol version
     /// (`IdentityCreateTransition::estimated_funding_for_keys`): the processing floor or the
-    /// fee, whichever is larger. A host that registers more keys with them (the DashPay pair)
-    /// asks [`platform_wallet_new_identity_funding_minimum`] for the figure with that pair;
-    /// the registration refuses an amount below the estimate for the keys it is given. `0` on
+    /// fee, whichever is larger. Where the network has no key exchange contract yet, a host
+    /// that registers the classical DashPay pair with them asks
+    /// [`platform_wallet_new_identity_funding_minimum`] for the figure with that pair; where it
+    /// has the contract, a new identity registers no pair and every registration refuses one.
+    /// The registration refuses an amount below the estimate for the keys it is given. `0` on
     /// failure.
     pub funding_minimum_credits: u64,
 }
@@ -526,9 +528,12 @@ pub unsafe extern "C" fn platform_wallet_new_identity_keys(
 /// The credits an asset lock funding a new identity of the wallet behind `wallet_handle` must
 /// hold, for a screen to show before any key is derived: the wallet's estimate, at the protocol
 /// version the network proves now, for the keys a new identity registers there
-/// (`platform_wallet::new_identity_funding_minimum_now`), with the DashPay pair the host
-/// registers after them (an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security level
-/// bound to DashPay's `contactRequest` documents) when `include_dashpay_keys`. It needs no seed.
+/// (`platform_wallet::new_identity_funding_minimum_now`), with the classical DashPay pair the
+/// host registers after them (an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security
+/// level bound to DashPay's `contactRequest` documents) when `include_dashpay_keys` and the
+/// network has no key exchange contract yet. Where it has the contract (protocol version 16
+/// on), `include_dashpay_keys` adds nothing: a new identity registers no pair there, and every
+/// registration refuses one (`NewIdentityClassicalDashPayKeys`). It needs no seed.
 /// Written to `out_credits` on success; divide by 1,000 (rounding up) for duffs.
 ///
 /// Errors as for [`platform_wallet_derive_and_persist_new_identity_keys`] without the resolver's
@@ -673,8 +678,7 @@ impl KeyExchangeKeyFFI {
 /// contract, protocol version 16): an `ML_KEM_768_ECDH_P384` DECRYPTION key of MEDIUM security
 /// level, bound to that contract's `keyExchange` documents. Another identity writes a key
 /// exchange to it, a private entry of that contract. The host adds it with an
-/// identity update: an identity create cannot carry it, as a new identity's keys and the
-/// DashPay pair already fill the six keys a create takes.
+/// identity update: a new identity's keys do not include it.
 ///
 /// The wallet decides (`IdentityWallet::key_exchange_key_slot`): a key is given where the
 /// network proves a protocol version with key exchanges and the identity, as the wallet holds
@@ -1457,7 +1461,8 @@ mod tests {
     }
 
     /// The funding minimum a screen shows before any key is derived is the wallet's, at the
-    /// network's version, with and without the DashPay pair the host registers.
+    /// network's version, with and without the DashPay pair: priced below the key exchange
+    /// contract, not counted where the network has it.
     #[test]
     fn should_give_the_funding_minimum_without_deriving_any_key() {
         for version in [

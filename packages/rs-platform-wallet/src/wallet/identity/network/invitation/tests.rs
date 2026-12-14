@@ -901,3 +901,131 @@ mod funded_record {
         );
     }
 }
+
+// --- the classical DashPay pair a new identity no longer registers ---
+
+mod classical_dashpay_pair {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use dpp::data_contracts::SystemDataContract;
+    use dpp::identity::contract_bounds::ContractBounds;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+    use dpp::version::PlatformVersion;
+    use key_wallet::bip32::ExtendedPrivKey;
+    use key_wallet::Network;
+    use simple_signer::signer::SimpleSigner;
+
+    use crate::test_support::{
+        pinned_mock_sdk_on_network_at, test_platform_wallet_manager_on, NoopTestPersister,
+    };
+    use crate::wallet::identity::crypto::parse_invitation_uri;
+    use crate::wallet::identity::network::identity_handle::derive_ecdsa_identity_auth_keypair_from_master;
+    use crate::{PaymentDelivery, PlatformWalletError};
+
+    fn key(
+        id: KeyID,
+        key_type: KeyType,
+        purpose: Purpose,
+        security_level: SecurityLevel,
+        bounds: Option<ContractBounds>,
+        data: Vec<u8>,
+    ) -> IdentityPublicKey {
+        IdentityPublicKeyV0 {
+            id,
+            purpose,
+            security_level,
+            contract_bounds: bounds,
+            key_type,
+            read_only: false,
+            data: data.into(),
+            disabled_at: None,
+        }
+        .into()
+    }
+
+    /// Where the network has the key exchange contract, a claim whose keys include the
+    /// classical DashPay pair is refused before the invitation's transaction is fetched or
+    /// anything is broadcast, naming the pair's keys, as not sent. The mock SDK answers no
+    /// lookup, so a claim that went on would fail with another error.
+    #[tokio::test]
+    async fn should_refuse_a_claim_with_the_classical_dashpay_pair_before_anything_is_sent() {
+        let latest = PlatformVersion::latest().protocol_version;
+        let (manager, wallet_id) = test_platform_wallet_manager_on(
+            pinned_mock_sdk_on_network_at(latest),
+            Arc::new(NoopTestPersister),
+        )
+        .await;
+        let wallet = manager.get_wallet(&wallet_id).await.expect("the wallet");
+
+        let voucher = dashcore::PrivateKey::from_byte_array(&[0x11; 32], Network::Testnet)
+            .expect("a voucher key")
+            .to_wif();
+        let invitation =
+            parse_invitation_uri(&format!("dashpay://invite?assetlocktx=aa&pk={voucher}"))
+                .expect("an invitation");
+
+        let master = ExtendedPrivKey::new_master(Network::Testnet, &[7; 64]).expect("a master");
+        let point = |index| {
+            derive_ecdsa_identity_auth_keypair_from_master(&master, Network::Testnet, 0, index)
+                .expect("a key")
+                .public_key
+                .to_vec()
+        };
+        let bounds = Some(ContractBounds::SingleContractDocumentType {
+            id: SystemDataContract::Dashpay.id(),
+            document_type_name: "contactRequest".to_string(),
+        });
+        let keys = BTreeMap::from([
+            (
+                0,
+                key(
+                    0,
+                    KeyType::ML_DSA_65,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::MASTER,
+                    None,
+                    dpp::util::ml_dsa_65::public_key_from_seed(&[3; 32]),
+                ),
+            ),
+            (
+                4,
+                key(
+                    4,
+                    KeyType::ECDSA_SECP256K1,
+                    Purpose::ENCRYPTION,
+                    SecurityLevel::MEDIUM,
+                    bounds.clone(),
+                    point(4),
+                ),
+            ),
+            (
+                5,
+                key(
+                    5,
+                    KeyType::ECDSA_SECP256K1,
+                    Purpose::DECRYPTION,
+                    SecurityLevel::MEDIUM,
+                    bounds,
+                    point(5),
+                ),
+            ),
+        ]);
+
+        let error = wallet
+            .identity()
+            .claim_invitation(invitation, 0, keys, &SimpleSigner::default(), None)
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(
+                error.dispatched_source(),
+                PlatformWalletError::NewIdentityClassicalDashPayKeys { key_ids, network_version }
+                    if *key_ids == vec![4, 5] && *network_version == latest
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}

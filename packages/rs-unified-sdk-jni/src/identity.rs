@@ -216,7 +216,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_previe
 /// `count < 0` derives the canonical default set
 /// (`IDENTITY_REGISTRATION_KEY_SET_COUNT` = 4: MASTER auth, CRITICAL
 /// auth, HIGH auth, TRANSFER/CRITICAL). The create-identity flow may request
-/// more (e.g. 6, appending the DashPay ENCRYPTION/DECRYPTION pair). Every row
+/// more (e.g. 6, appending the classical DashPay ENCRYPTION/DECRYPTION pair,
+/// which a registration takes only where the network has no key exchange
+/// contract yet: from protocol version 16 Rust refuses it). Every row
 /// is an ECDSA_SECP256K1 keypair; the DPP role for each keyId is stamped by
 /// the Kotlin side (`RegistrationKeys`) and shipped on the registration wire,
 /// not carried on this derived row.
@@ -328,7 +330,8 @@ unsafe fn encode_preview_rows(previews: &IdentityKeyPreviewsFFI) -> Vec<u8> {
 ///
 /// ```text
 /// u64  funding_minimum_credits   (for exactly these keys; see `newIdentityFundingMinimum`
-///                                 for the figure with the DashPay pair)
+///                                 for the figure with the classical DashPay pair, which
+///                                 counts only before the key exchange contract)
 /// u32  row_count
 /// repeat row_count times, in key id order:
 ///   u32  key_id
@@ -476,7 +479,10 @@ unsafe fn encode_new_identity_keys(
 /// show before any key is derived: thin marshaler over
 /// `platform_wallet_new_identity_funding_minimum`. Rust estimates it at the protocol version the
 /// network proves now for the keys a new identity registers there, and with
-/// `includeDashpayKeys` for the DashPay pair the app registers after them too. Needs no seed.
+/// `includeDashpayKeys` for the classical DashPay pair the app registers after them too where
+/// the network has no key exchange contract yet. Where it has the contract (protocol version 16
+/// on) the flag adds nothing: a new identity registers no pair there, and Rust refuses a
+/// registration carrying one. Needs no seed.
 /// Returns the credits (divide by 1,000, rounding up, for duffs). Throws `DashSDKException`
 /// with the platform-wallet code offset by 1000 on a failure.
 #[no_mangle]
@@ -1072,7 +1078,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_regist
         // Kotlin side stamps them from the canonical registration key policy,
         // so keyId 0 arrives MASTER/AUTH, keyId 1 CRITICAL/AUTH, keyId 2
         // HIGH/AUTH, keyId 3 TRANSFER/CRITICAL, plus any DashPay
-        // ENCRYPTION/DECRYPTION keys with their contract-document bounds.
+        // ENCRYPTION/DECRYPTION keys with their contract-document bounds,
+        // which Rust refuses where the network has the key exchange contract.
         let Some(decoded) = decode_registration_pubkeys_blob(env, &pubkeys_blob) else {
             return ptr::null_mut();
         };

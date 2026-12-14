@@ -179,6 +179,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::ShieldedWithdrawalAmountOutOfRange { .. }
             | PlatformWalletError::NetworkProtocolVersionUnsupported { .. }
             | PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. }
+            | PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }
             | PlatformWalletError::IdentityFundingBelowMinimum { .. }
             | PlatformWalletError::WalletRemovedBeforeKeysStored(..)
             | PlatformWalletError::PlatformShieldCapacityExceeded { .. }

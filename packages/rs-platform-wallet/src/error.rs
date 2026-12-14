@@ -1368,6 +1368,25 @@ pub enum PlatformWalletError {
         active_from: u32,
     },
 
+    /// The keys of a new identity include the classical DashPay pair (`key_ids`): an
+    /// `ECDSA_SECP256K1` ENCRYPTION or DECRYPTION key bound to DashPay's `contactRequest`
+    /// documents, which a new identity no longer registers where the network has the key
+    /// exchange contract (from protocol version 16). There its DashPay contacts are key
+    /// exchanges. Platform still admits the pair; the wallet refuses it, before anything is
+    /// funded or sent, on every way it creates an identity. A retry of the same keys meets the
+    /// same refusal: the host registers the identity without them. An identity that already
+    /// holds the pair keeps it, and an identity update is not checked.
+    #[error(
+        "A new identity no longer registers the classical DashPay keys {key_ids:?} (secp256k1 \
+         ENCRYPTION or DECRYPTION keys bound to DashPay's contactRequest) on a network with key \
+         exchanges (protocol version {network_version}); nothing was sent: register the \
+         identity without them"
+    )]
+    NewIdentityClassicalDashPayKeys {
+        key_ids: Vec<KeyID>,
+        network_version: u32,
+    },
+
     /// An asset-lock-funded identity registration would lock less than its keys need: the
     /// wallet's estimate of the credits the identity create, submitted with its user fee
     /// increase, takes from the lock (`IdentityCreateTransition::estimated_funding_for_keys` at
@@ -2133,6 +2152,7 @@ impl PlatformWalletError {
             | Self::WithdrawalAmountOutOfRange { .. }
             | Self::NetworkProtocolVersionUnsupported { .. }
             | Self::IdentityKeysNeedNewerSdkVersion { .. }
+            | Self::NewIdentityClassicalDashPayKeys { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
             | Self::PlatformShieldCapacityExceeded { .. }
@@ -2538,9 +2558,10 @@ impl PlatformWalletError {
                 | Self::ShieldedWithdrawalAmountOutOfRange { .. }
                 | Self::WithdrawalAmountOutOfRange { .. }
                 | Self::NetworkProtocolVersionUnsupported { .. }
-                // An SDK pin to raise, an amount to raise, a wallet that is
-                // gone.
+                // An SDK pin to raise, keys to leave out, an amount to
+                // raise, a wallet that is gone.
                 | Self::IdentityKeysNeedNewerSdkVersion { .. }
+                | Self::NewIdentityClassicalDashPayKeys { .. }
                 | Self::IdentityFundingBelowMinimum { .. }
                 | Self::WalletRemovedBeforeKeysStored(_)
                 | Self::PlatformShieldCapacityExceeded { .. }

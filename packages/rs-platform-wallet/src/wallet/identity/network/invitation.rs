@@ -39,6 +39,7 @@ pub use dash_sdk::platform::dashpay::{
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::crypto::{encode_invitation_uri, InviterInfo, ParsedInvitation};
 use crate::wallet::identity::network::contact_requests::ContactCryptoProvider;
+use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_keys_now;
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::wallet::persister::NotDurable;
 
@@ -510,6 +511,11 @@ impl IdentityWallet {
     /// [`PlatformWalletError::InvitationAlreadyClaimed`], whoever made the
     /// claim: no key the identity holds shows it is this wallet's.
     ///
+    /// Keys that include the classical DashPay pair are refused before
+    /// anything is looked up or broadcast where the network has the key
+    /// exchange contract, as every create of the wallet refuses them there
+    /// ([`PlatformWalletError::NewIdentityClassicalDashPayKeys`]).
+    ///
     /// The contact-bootstrap is a separate step: on success the UI asks the
     /// invitee whether to establish contact with the sender and, if so, calls
     /// the existing contact-request path.
@@ -524,6 +530,7 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
+        refuse_classical_dashpay_keys_now(&self.sdk, keys_map.values()).await?;
         let identity = match self
             .sdk
             .claim_invitation(invitation, keys_map, identity_signer, settings)

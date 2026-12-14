@@ -2121,6 +2121,9 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::NoPrimaryIdentity
             | PlatformWalletError::InvalidIdentityData(..)
             | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. }
+            // The class (`NotSent`) and the message carry it until the hosts stop
+            // registering the pair and give it a code.
+            | PlatformWalletError::NewIdentityClassicalDashPayKeys { .. }
             | PlatformWalletError::IdentityIndexNotSet(..)
             | PlatformWalletError::IdentityDiscoveryIncomplete { .. }
             | PlatformWalletError::ContactRequestNotFound(..)
@@ -3042,10 +3045,19 @@ mod tests {
 
     /// Keys the network admits that the SDK's pinned version cannot build cross as the SDK's
     /// own pinned refusal (75); a wallet removed while a new identity's keys were stored as the
-    /// lifecycle refusal (`NotFound`). Both as not sent.
+    /// lifecycle refusal (`NotFound`); the classical DashPay pair a new identity no longer
+    /// registers, which has no code of its own yet, as `ErrorUnknown` with its message. All as
+    /// not sent.
     #[test]
     fn should_map_the_new_identity_key_refusals_to_their_codes() {
         for (error, code) in [
+            (
+                PlatformWalletError::NewIdentityClassicalDashPayKeys {
+                    key_ids: vec![4, 5],
+                    network_version: 16,
+                },
+                PlatformWalletFFIResultCode::ErrorUnknown,
+            ),
             (
                 PlatformWalletError::IdentityKeysNeedNewerSdkVersion {
                     sdk_version: 15,
