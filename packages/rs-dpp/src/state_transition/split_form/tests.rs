@@ -588,6 +588,8 @@ fn should_commit_the_id_to_every_signature_byte_and_the_signed_part_to_the_key_i
 
 /// Wire vectors use existing signature-shaped bytes to exercise framing independently
 /// of the signature verifier. The identity create carries the historical chain-lock proof.
+/// A vector with shielded bundles also pins each declared proof hash and the split sighash of
+/// each bundle slot, the digest its bundle signatures sign.
 #[test]
 fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
     #[derive(serde::Deserialize)]
@@ -599,8 +601,13 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
         signed_part: String,
         witness_hash: String,
         transition_id: String,
+        #[serde(default)]
+        proof_hashes: Vec<String>,
+        #[serde(default)]
+        split_sighashes: Vec<String>,
     }
     let vectors: Vec<Vector> = serde_json::from_str(include_str!("vectors.json")).unwrap();
+    let mut bundle_slots = Vec::new();
     for v in vectors {
         let legacy = hex::decode(v.legacy).unwrap();
         let st = StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
@@ -618,8 +625,36 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
             hex::encode(split_signed_part(&st, &TEST_PLATFORM_V8).unwrap()),
             v.signed_part
         );
-        assert_eq!(decoded(&raw).transition, st);
+        let decoded = decoded(&raw);
+        assert_eq!(decoded.transition, st);
+        let proof_hashes: Vec<String> = decoded
+            .slots
+            .iter()
+            .filter_map(|slot| match slot {
+                SlotDeclaration::ShieldedBundle { proof_hash, .. } => Some(hex::encode(proof_hash)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(proof_hashes, v.proof_hashes, "{}", v.name);
+        let split_sighashes: Vec<String> = decoded
+            .bundle_sighashes()
+            .unwrap()
+            .iter()
+            .map(hex::encode)
+            .collect();
+        assert_eq!(split_sighashes, v.split_sighashes, "{}", v.name);
+        assert_eq!(
+            split_bundle_sighashes(&st, &TEST_PLATFORM_V8)
+                .unwrap()
+                .iter()
+                .map(hex::encode)
+                .collect::<Vec<_>>(),
+            v.split_sighashes
+        );
+        bundle_slots.push(split_sighashes.len());
     }
+    // Two vectors without a shielded bundle, one with one bundle and one with two.
+    assert_eq!(bundle_slots, [0, 0, 1, 2]);
 }
 
 #[test]

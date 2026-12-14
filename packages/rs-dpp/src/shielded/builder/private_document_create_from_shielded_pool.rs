@@ -12,13 +12,17 @@ use crate::shielded::{
 use crate::state_transition::private_document_create_from_shielded_pool_transition::methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0;
 use crate::state_transition::private_document_create_from_shielded_pool_transition::v0::validate_private_document_create_entries;
 use crate::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
+use crate::state_transition::split_form::RawStateTransition;
 use crate::state_transition::state_transitions::shielded::common_validation::ENCRYPTED_NOTE_SIZE;
 use crate::state_transition::{validate_state_transition_size, StateTransition};
 use crate::ProtocolError;
 use platform_value::{BinaryData, Identifier};
 use platform_version::version::PlatformVersion;
 
-use super::{build_spend_bundle, serialize_authorized_bundle, OrchardProver, SpendableNote};
+use super::split_form::{prove_and_sign_split, single_bundle, UnprovenBundle};
+use super::{
+    build_spend_bundle, serialize_authorized_bundle, spend_builder, OrchardProver, SpendableNote,
+};
 
 /// Refuses `state_transition` if its serialized bytes are over the protocol's
 /// `max_state_transition_size`, as every node and DAPI would.
@@ -167,66 +171,14 @@ fn build<P: OrchardProver>(
     prover: &P,
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransition, Credits), ProtocolError> {
-    // The entries consensus refuses are refused here, before any proving.
-    if let Some(error) = validate_private_document_create_entries(&entries, platform_version)
-        .errors
-        .into_iter()
-        .next()
-    {
-        return Err(ProtocolError::ShieldedBuildError(error.to_string()));
-    }
-    // Every entry now takes the first one's size, at most `max_private_document_entry_size`.
-    let entry_size = entries.first().map(|entry| entry.len() as u32).unwrap_or(0);
-
-    let total_spent = spends
-        .iter()
-        .try_fold(0u64, |total, spend| {
-            total.checked_add(spend.note.value().inner())
-        })
-        .ok_or_else(|| {
-            ProtocolError::ShieldedBuildError("the spent notes' total overflows u64".to_string())
-        })?;
-
-    // The bundle holds the spends and one change output, padded to at least two actions.
-    let num_actions = spends.len().max(2);
-
-    // Every node refuses a transition over `max_state_transition_size`, and so does DAPI. The
-    // transition with these entries and the bundle's actions but no proof is a lower bound of
-    // the one this builds, so one already over the limit is refused before anything is proved.
-    let placeholder_action = SerializedAction {
-        nullifier: [0; 32],
-        rk: [0; 32],
-        cmx: [0; 32],
-        encrypted_note: vec![0; ENCRYPTED_NOTE_SIZE],
-        cv_net: [0; 32],
-        spend_auth_sig: [0; 64],
-    };
-    // Version 1 refused here, before anything is proved, where it does not exist
-    let without_proof = transition_from_bundle(
+    let (fee, change_amount) = plan(
+        &spends,
         data_contract_id,
-        document_type_name.clone(),
+        &document_type_name,
         bucket,
-        entries.clone(),
-        vec![placeholder_action; num_actions],
-        0,
-        [0; 32],
-        vec![],
-        [0; 64],
+        &entries,
         platform_version,
     )?;
-    check_size(&without_proof, platform_version)?;
-    let fee = compute_private_document_create_from_shielded_pool_fee(
-        num_actions,
-        entries.len(),
-        entry_size,
-        platform_version,
-    )?;
-    if fee > total_spent {
-        return Err(ProtocolError::ShieldedBuildError(format!(
-            "private document create fee {fee} exceeds total spendable value {total_spent}"
-        )));
-    }
-    let change_amount = total_spent - fee;
 
     let extra_sighash_data = match bucket {
         None => private_document_create_from_shielded_pool_extra_sighash_data(
@@ -273,6 +225,207 @@ fn build<P: OrchardProver>(
     // The proof's own bytes can still take the transition over the limit.
     check_size(&state_transition, platform_version)?;
     Ok((state_transition, fee))
+}
+
+/// Builds the split form of a `PrivateDocumentCreateFromShieldedPool` of version 0: the
+/// transaction and its witness, with the bundle signed over its split sighash
+/// ([`split_bundle_sighash`] of bundle index 0), which binds the contract, the type name and
+/// every entry through the signed part. The parameters, the checks, the outputs and the fee are
+/// those of [`build_private_document_create_from_shielded_pool_transition`]; the pair must fit
+/// the size limit of the split form. Returns the pair together with the fee it pays. The split
+/// form must be available at `platform_version`; that is checked before proving.
+///
+/// [`split_bundle_sighash`]: crate::shielded::split_bundle_sighash
+#[allow(clippy::too_many_arguments)]
+pub fn build_split_private_document_create_from_shielded_pool_transition<P: OrchardProver>(
+    spends: Vec<SpendableNote>,
+    data_contract_id: Identifier,
+    document_type_name: String,
+    entries: Vec<BinaryData>,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    ask: &SpendAuthorizingKey,
+    anchor: Anchor,
+    prover: &P,
+    platform_version: &PlatformVersion,
+) -> Result<(RawStateTransition, Credits), ProtocolError> {
+    build_split(
+        spends,
+        data_contract_id,
+        document_type_name,
+        None,
+        entries,
+        change_address,
+        fvk,
+        ask,
+        anchor,
+        prover,
+        platform_version,
+    )
+}
+
+/// [`build_split_private_document_create_from_shielded_pool_transition`], appending the entries
+/// to bucket `bucket` of the type: the split form of version 1 of the transition, whose content
+/// names the bucket. The checks are those of
+/// [`build_private_document_create_from_shielded_pool_transition_in_bucket`].
+#[allow(clippy::too_many_arguments)]
+pub fn build_split_private_document_create_from_shielded_pool_transition_in_bucket<
+    P: OrchardProver,
+>(
+    spends: Vec<SpendableNote>,
+    data_contract_id: Identifier,
+    document_type_name: String,
+    bucket: u16,
+    entries: Vec<BinaryData>,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    ask: &SpendAuthorizingKey,
+    anchor: Anchor,
+    prover: &P,
+    platform_version: &PlatformVersion,
+) -> Result<(RawStateTransition, Credits), ProtocolError> {
+    build_split(
+        spends,
+        data_contract_id,
+        document_type_name,
+        Some(bucket),
+        entries,
+        change_address,
+        fvk,
+        ask,
+        anchor,
+        prover,
+        platform_version,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_split<P: OrchardProver>(
+    spends: Vec<SpendableNote>,
+    data_contract_id: Identifier,
+    document_type_name: String,
+    bucket: Option<u16>,
+    entries: Vec<BinaryData>,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    ask: &SpendAuthorizingKey,
+    anchor: Anchor,
+    prover: &P,
+    platform_version: &PlatformVersion,
+) -> Result<(RawStateTransition, Credits), ProtocolError> {
+    let (fee, change_amount) = plan(
+        &spends,
+        data_contract_id,
+        &document_type_name,
+        bucket,
+        &entries,
+        platform_version,
+    )?;
+    let builder = spend_builder(
+        spends,
+        change_address,
+        change_amount,
+        [0u8; 36],
+        fvk,
+        anchor,
+    )?;
+    let bundle = UnprovenBundle::build(builder, std::slice::from_ref(ask))?;
+    // The split form checks the size of the transaction and its witness together.
+    let raw = prove_and_sign_split(
+        vec![bundle],
+        prover,
+        |bundles| {
+            let sb = single_bundle(bundles)?;
+            transition_from_bundle(
+                data_contract_id,
+                document_type_name.clone(),
+                bucket,
+                entries.clone(),
+                sb.actions,
+                sb.value_balance as u64,
+                sb.anchor,
+                sb.proof,
+                sb.binding_signature,
+                platform_version,
+            )
+        },
+        platform_version,
+    )?;
+    Ok((raw, fee))
+}
+
+/// Checks a private document create of `entries` paid from `spends`, before anything is proved,
+/// and returns its fee and the change. A transition that would be over the size limit even
+/// without its proof is refused here.
+fn plan(
+    spends: &[SpendableNote],
+    data_contract_id: Identifier,
+    document_type_name: &str,
+    bucket: Option<u16>,
+    entries: &[BinaryData],
+    platform_version: &PlatformVersion,
+) -> Result<(Credits, u64), ProtocolError> {
+    // The entries consensus refuses are refused here, before any proving.
+    if let Some(error) = validate_private_document_create_entries(entries, platform_version)
+        .errors
+        .into_iter()
+        .next()
+    {
+        return Err(ProtocolError::ShieldedBuildError(error.to_string()));
+    }
+    // Every entry now takes the first one's size, at most `max_private_document_entry_size`.
+    let entry_size = entries.first().map(|entry| entry.len() as u32).unwrap_or(0);
+
+    let total_spent = spends
+        .iter()
+        .try_fold(0u64, |total, spend| {
+            total.checked_add(spend.note.value().inner())
+        })
+        .ok_or_else(|| {
+            ProtocolError::ShieldedBuildError("the spent notes' total overflows u64".to_string())
+        })?;
+
+    // The bundle holds the spends and one change output, padded to at least two actions.
+    let num_actions = spends.len().max(2);
+
+    // Every node refuses a transition over `max_state_transition_size`, and so does DAPI. The
+    // transition with these entries and the bundle's actions but no proof is a lower bound of
+    // the one this builds, so one already over the limit is refused before anything is proved.
+    let placeholder_action = SerializedAction {
+        nullifier: [0; 32],
+        rk: [0; 32],
+        cmx: [0; 32],
+        encrypted_note: vec![0; ENCRYPTED_NOTE_SIZE],
+        cv_net: [0; 32],
+        spend_auth_sig: [0; 64],
+    };
+    // Version 1 refused here, before anything is proved, where it does not exist
+    let without_proof = transition_from_bundle(
+        data_contract_id,
+        document_type_name.to_owned(),
+        bucket,
+        entries.to_vec(),
+        vec![placeholder_action; num_actions],
+        0,
+        [0; 32],
+        vec![],
+        [0; 64],
+        platform_version,
+    )?;
+    check_size(&without_proof, platform_version)?;
+    let fee = compute_private_document_create_from_shielded_pool_fee(
+        num_actions,
+        entries.len(),
+        entry_size,
+        platform_version,
+    )?;
+    if fee > total_spent {
+        return Err(ProtocolError::ShieldedBuildError(format!(
+            "private document create fee {fee} exceeds total spendable value {total_spent}"
+        )));
+    }
+    let change_amount = total_spent - fee;
+    Ok((fee, change_amount))
 }
 
 #[cfg(test)]

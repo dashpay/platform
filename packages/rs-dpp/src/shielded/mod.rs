@@ -7,6 +7,8 @@ mod max_actions_per_transition;
 pub mod memo;
 #[cfg(feature = "state-transitions")]
 mod sighash;
+#[cfg(feature = "state-transitions")]
+mod split_sighash;
 
 use crate::util::hash::hash_single;
 pub use identity_create_denomination::is_allowed_identity_create_denomination;
@@ -103,6 +105,8 @@ pub use sighash::{
     TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_SHIELD_BUNDLE_TAG,
     TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE,
 };
+#[cfg(feature = "state-transitions")]
+pub use split_sighash::split_bundle_sighash;
 
 /// Calibrated effective storage-byte cost of the Core withdrawal document a
 /// `ShieldedWithdrawal` creates.

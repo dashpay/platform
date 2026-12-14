@@ -137,6 +137,15 @@ fn signed_part(body: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// Refuses a protocol version that has no split form, before a writer spends work, such as
+/// proving, on a transaction no node at that version decodes.
+#[cfg(feature = "shielded-client")]
+pub(crate) fn require_split_form(platform_version: &PlatformVersion) -> Result<(), ProtocolError> {
+    split_version(None, platform_version)
+        .map(|_| ())
+        .map_err(write_error)
+}
+
 /// Bytes to sign, also available before signatures have been produced. An identity signer
 /// must set the signing key ID first. A shielded transition must already carry its
 /// proofs, since their hashes are part of the declarations.

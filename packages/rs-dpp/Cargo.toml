@@ -125,6 +125,8 @@ dpp = { path = ".", default-features = false, features = [
   "token-reward-explanations",
 ] }
 assert_matches = "1.5.0"
+# Rebuilds Orchard bundles from decoded fields in the shielded client tests.
+nonempty = "0.11"
 platform-version = { path = "../rs-platform-version", features = [
   "mock-versions",
 ] }
