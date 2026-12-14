@@ -34,18 +34,20 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The key types Platform verifies an identity signature by (Drive's
 /// `validate_state_transition_identity_signed`). Pass these as `key_types` to
-/// [`check_signing_key`] for a key the caller chose, so it is refused exactly where Platform
-/// refuses it. The wallet's own choice of a credit transfer or withdrawal key uses them too.
-/// Other automatic selection uses the narrower [`WALLET_SIGNING_KEY_TYPES`]. `ML_DSA_44` and
-/// every type after it sign from protocol version 16; no identity holds a key of one before it.
+/// [`check_signing_key`] for a key the caller chose, so the key's type is not refused locally
+/// where Platform accepts it; that helper documents which checks it runs and which (group
+/// membership, remaining budget) it leaves to Platform. The wallet's own choice of a credit
+/// transfer or withdrawal key uses this list too. Other automatic selection uses the narrower
+/// [`WALLET_SIGNING_KEY_TYPES`]. Every type from `ML_DSA_44` on except `BLS12_381` signs from
+/// protocol version 16; no identity holds a key of one before it.
 pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 9] = [
     KeyType::ECDSA_SECP256K1,
-    KeyType::BLS12_381,
     KeyType::ECDSA_HASH160,
     KeyType::ML_DSA_44,
     KeyType::ML_DSA_65,
     KeyType::ML_DSA_65_HASH256,
     KeyType::SLH_DSA_SHA2_128S,
+    KeyType::BLS12_381,
     KeyType::ECDSA_P384,
     KeyType::ML_DSA_65_ECDSA_P384,
 ];
@@ -225,6 +227,10 @@ fn document_types_bounds_check<'n>(
 /// most), or any key with an expiry when the system clock reads before the Unix epoch. What is
 /// left of a budget is not known offline; a spent key is refused by Platform.
 ///
+/// When the identity has a key bound to a contract group, the pick can therefore differ from the
+/// managed token operations': they read from Platform which contract groups hold the token or its
+/// contract, and can sign with such a key, which this function skips.
+///
 /// The wallet's signing-key order:
 /// 1. every key of a type no emergency switch stops before any key of a type in `stopped`
 ///    (`Sdk::stopped_key_types`): Platform refuses a transition signed with a key of a stopped
@@ -235,7 +241,7 @@ fn document_types_bounds_check<'n>(
 ///    qualifies;
 /// 3. by type in the order of `key_types`: smallest signature first in
 ///    [`WALLET_SIGNING_KEY_TYPES`]; a credit transfer or withdrawal passes
-///    [`PLATFORM_SIGNING_KEY_TYPES`];
+///    [`PLATFORM_SIGNING_KEY_TYPES`], those types in that order, then the rest;
 /// 4. the weakest qualifying security level: DIP-11 has clients ask for stronger authentication
 ///    the stronger the key, so a HIGH write signs with a HIGH key rather than a CRITICAL one,
 ///    and a stronger key signs only when the signer cannot reach a weaker one;
@@ -464,20 +470,25 @@ fn first_signable_key<'a>(
     first_available(candidates, signer)
 }
 
-/// Check a key the caller chose to sign in `scope` against the rules [`usable_signing_key`]
-/// applies, so an explicit choice is refused before anything is built or signed.
+/// Validate an explicitly supplied signing key against the caller's policy for this scope
+/// before signing, by the rules [`usable_signing_key`] applies.
 ///
-/// Each refusal is the consensus signature error Platform itself returns for it, checked in
-/// Drive's order: a key type outside `key_types` or [`PLATFORM_SIGNING_KEY_TYPES`], a purpose
-/// outside `purposes`, a security
+/// Type, purpose, level, disabled, bounds and expiry failures are reported with the consensus
+/// signature error types Platform uses, checked in Drive's order: a key type outside
+/// `key_types` or [`PLATFORM_SIGNING_KEY_TYPES`], a purpose outside `purposes`, a security
 /// level outside the batch signature levels (or `security_levels` for non-batches), a disabled
-/// key (identity-signed validation); then the batch operation `security_levels` and contract
-/// bounds that do not cover `scope` (structure validation); then an expired key (fee
-/// validation). A key bound to
-/// a contract group is accepted: only Platform can read the group's memberships. A key
-/// `signer` cannot sign with is refused with the signer-unavailable error. A key with an
-/// expiry is refused with [`dash_sdk::Error::Config`] when the system clock reads before the
-/// Unix epoch, since its expiry cannot be checked.
+/// key, and outside a batch a contract-bound AUTHENTICATION key (identity-signed validation);
+/// then the batch operation `security_levels` and contract bounds that do not cover `scope`
+/// (batch structure validation); then an expired key (fee validation). `key_types`, `purposes`
+/// and `security_levels` are the caller's policy: narrowing them refuses keys Platform would
+/// accept, with the same error types. For a group-bound AUTHENTICATION key in a batch, this
+/// helper leaves the membership decision to Platform at validation time and continues with the
+/// expiry and signer checks. Platform also checks the remaining budget.
+///
+/// An otherwise eligible key with an expiry needs a readable clock: when the system clock
+/// reads before the Unix epoch it is refused with [`dash_sdk::Error::Config`]. After these
+/// checks, a key `signer` cannot sign with is refused with the signer-unavailable protocol
+/// error.
 pub fn check_signing_key(
     key: &IdentityPublicKey,
     signer: &impl Signer<IdentityPublicKey>,
@@ -669,6 +680,8 @@ pub(super) mod tests {
     use dpp::identity::KeyID;
     use dpp::platform_value::BinaryData;
     use std::collections::{BTreeMap, VecDeque};
+    use std::marker::PhantomData;
+    use std::rc::Rc;
 
     thread_local! {
         /// Readings [`wall_clock_ms`] returns on this thread, in order, before it reads the
@@ -679,11 +692,16 @@ pub(super) mod tests {
 
     /// The clock readings a test scripted for its thread; dropped, even by an unwinding
     /// test, it puts back the readings it replaced.
-    pub(crate) struct ScriptedClock(VecDeque<Option<u64>>);
+    ///
+    /// Not `Send`: it restores the readings of the thread that installed it.
+    pub(crate) struct ScriptedClock(VecDeque<Option<u64>>, PhantomData<Rc<()>>);
 
     impl ScriptedClock {
         pub(crate) fn install(readings: impl IntoIterator<Item = Option<u64>>) -> Self {
-            Self(SCRIPTED_CLOCK.with(|clock| clock.replace(readings.into_iter().collect())))
+            Self(
+                SCRIPTED_CLOCK.with(|clock| clock.replace(readings.into_iter().collect())),
+                PhantomData,
+            )
         }
 
         /// The scripted readings not yet read.
@@ -1664,12 +1682,10 @@ pub(super) mod tests {
                 "{key_type:?}"
             );
         }
-        for key_type in WALLET_SIGNING_KEY_TYPES {
-            assert!(
-                PLATFORM_SIGNING_KEY_TYPES.contains(&key_type),
-                "{key_type:?}"
-            );
-        }
+        assert!(
+            PLATFORM_SIGNING_KEY_TYPES.starts_with(&WALLET_SIGNING_KEY_TYPES),
+            "credit selection takes the wallet's own types first, in their order"
+        );
     }
 
     #[test]

@@ -1303,7 +1303,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         // 7. Sign through the write helper. All inputs are resolved above; the
         //    helper assembles the SDK `EcdhProvider` + xpub closure and calls
-        //    `Sdk::sign_contact_request`, keeping the seven-generic SDK
+        //    `Sdk::sign_prepared_contact_request`, keeping the seven-generic SDK
         //    signature out of this call site (see `sdk_writer.rs`). The host
         //    signs through `GatedSigner`, which takes the wallet generation's
         //    lifecycle gate once the signature returns and keeps it, to the end

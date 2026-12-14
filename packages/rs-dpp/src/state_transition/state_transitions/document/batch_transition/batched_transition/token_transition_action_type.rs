@@ -5,12 +5,13 @@ use crate::ProtocolError;
 // @append-only
 /// Represents the type of action described by a token-related state transition.
 ///
-/// `TokenTransitionActionType` is **not used by the backend system directly**,
-/// but is intended to assist **client-side applications** in identifying and
-/// classifying the purpose of a token state transition.
+/// Consensus reads it: a version 1 batch's `purpose_requirement` passes the action of a lone
+/// token transition to `BatchTransitionV1::signing_key_purposes`, which decides the key
+/// purposes that may sign the batch. Changing how a [`TokenTransition`] maps to a variant, or
+/// the purposes a variant allows there, changes consensus.
 ///
-/// This enum enables clients to more easily display, filter, or handle different
-/// token operations, such as minting, transferring, or burning tokens.
+/// Clients use it to identify, display, filter or handle token operations, such as minting,
+/// transferring or burning tokens.
 #[derive(Eq, PartialEq, Debug, Copy, Clone, Hash)]
 pub enum TokenTransitionActionType {
     /// Indicates a burn action, where tokens are permanently removed from circulation.
