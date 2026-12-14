@@ -179,163 +179,127 @@ impl ShieldedBundleWitness {
 
 /// The fields of one shielded bundle of a state transition that its witness is in.
 struct BundleWitnessFields<'a> {
+    actions: &'a [SerializedAction],
+    proof: &'a [u8],
+    binding_signature: &'a [u8; 64],
+}
+
+/// The fields of one shielded bundle of a state transition that its witness is in, to change.
+struct BundleWitnessFieldsMut<'a> {
     actions: &'a mut [SerializedAction],
     proof: &'a mut Vec<u8>,
     binding_signature: &'a mut [u8; 64],
 }
 
-fn bundle_witness_fields<'a>(
-    actions: &'a mut [SerializedAction],
-    proof: &'a mut Vec<u8>,
-    binding_signature: &'a mut [u8; 64],
-) -> BundleWitnessFields<'a> {
-    BundleWitnessFields {
-        actions,
-        proof,
-        binding_signature,
-    }
+macro_rules! bundle_witness_fields {
+    ($transition:ident, $actions:ident, $proof:ident, $binding_signature:ident) => {
+        BundleWitnessFields {
+            actions: &$transition.$actions,
+            proof: &$transition.$proof,
+            binding_signature: &$transition.$binding_signature,
+        }
+    };
 }
 
-/// The fields of each shielded bundle `state_transition` carries of its own, in the order of
-/// its fields: the token bundle before the fee bundle. A batch carries its bundles in its
-/// sub-transitions, not of its own, and every other kind carries none.
-fn shielded_bundles_mut(state_transition: &mut StateTransition) -> Vec<BundleWitnessFields<'_>> {
-    match state_transition {
-        StateTransition::Shield(ShieldTransition::V0(v0)) => vec![bundle_witness_fields(
-            &mut v0.actions,
-            &mut v0.proof,
-            &mut v0.binding_signature,
-        )],
-        StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(v0)) => {
-            vec![bundle_witness_fields(
-                &mut v0.actions,
-                &mut v0.proof,
-                &mut v0.binding_signature,
-            )]
+macro_rules! bundle_witness_fields_mut {
+    ($transition:ident, $actions:ident, $proof:ident, $binding_signature:ident) => {
+        BundleWitnessFieldsMut {
+            actions: &mut $transition.$actions,
+            proof: &mut $transition.$proof,
+            binding_signature: &mut $transition.$binding_signature,
         }
-        StateTransition::Unshield(UnshieldTransition::V0(v0)) => vec![bundle_witness_fields(
-            &mut v0.actions,
-            &mut v0.proof,
-            &mut v0.binding_signature,
-        )],
-        StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V0(v0)) => {
-            vec![bundle_witness_fields(
-                &mut v0.actions,
-                &mut v0.proof,
-                &mut v0.binding_signature,
-            )]
+    };
+}
+
+/// The fields of each shielded bundle `$state_transition` carries of its own, each made with
+/// `$fields`, in the order of its fields: the token bundle before the fee bundle. A batch
+/// carries its bundles in its sub-transitions, not of its own, and every other kind carries
+/// none. One list for reading and for changing them, so both see the same bundles.
+macro_rules! shielded_bundles_of {
+    ($state_transition:expr, $fields:ident) => {
+        match $state_transition {
+            StateTransition::Shield(ShieldTransition::V0(v0)) => {
+                vec![$fields!(v0, actions, proof, binding_signature)]
+            }
+            StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(v0)) => {
+                vec![$fields!(v0, actions, proof, binding_signature)]
+            }
+            StateTransition::Unshield(UnshieldTransition::V0(v0)) => {
+                vec![$fields!(v0, actions, proof, binding_signature)]
+            }
+            StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V0(v0)) => {
+                vec![$fields!(v0, actions, proof, binding_signature)]
+            }
+            StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V1(v1)) => {
+                vec![$fields!(v1, actions, proof, binding_signature)]
+            }
+            StateTransition::ShieldedWithdrawal(ShieldedWithdrawalTransition::V0(v0)) => {
+                vec![$fields!(v0, actions, proof, binding_signature)]
+            }
+            StateTransition::IdentityCreateFromShieldedPool(
+                IdentityCreateFromShieldedPoolTransition::V0(v0),
+            ) => vec![$fields!(v0, actions, proof, binding_signature)],
+            StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(v0)) => {
+                vec![$fields!(v0, actions, proof, binding_signature)]
+            }
+            StateTransition::IdentityTopUpFromShieldedPool(
+                IdentityTopUpFromShieldedPoolTransition::V0(v0),
+            ) => vec![$fields!(v0, actions, proof, binding_signature)],
+            StateTransition::TokenShieldedTransferWithShieldedFee(
+                TokenShieldedTransferWithShieldedFeeTransition::V0(v0),
+            ) => vec![
+                $fields!(v0, token_actions, token_proof, token_binding_signature),
+                $fields!(v0, fee_actions, fee_proof, fee_binding_signature),
+            ],
+            StateTransition::TokenUnshieldWithShieldedFee(
+                TokenUnshieldWithShieldedFeeTransition::V0(v0),
+            ) => vec![
+                $fields!(v0, token_actions, token_proof, token_binding_signature),
+                $fields!(v0, fee_actions, fee_proof, fee_binding_signature),
+            ],
+            StateTransition::TokenPurchaseFromShieldedPool(
+                TokenPurchaseFromShieldedPoolTransition::V0(v0),
+            ) => vec![
+                $fields!(v0, token_actions, token_proof, token_binding_signature),
+                $fields!(v0, fee_actions, fee_proof, fee_binding_signature),
+            ],
+            StateTransition::PrivateDocumentCreateFromShieldedPool(
+                PrivateDocumentCreateFromShieldedPoolTransition::V0(v0),
+            ) => vec![$fields!(v0, actions, proof, binding_signature)],
+            StateTransition::PrivateDocumentCreateFromShieldedPool(
+                PrivateDocumentCreateFromShieldedPoolTransition::V1(v1),
+            ) => vec![$fields!(v1, actions, proof, binding_signature)],
+            // Exhaustive, so a kind added later is placed in one of the arms before it builds.
+            StateTransition::DataContractCreate(_)
+            | StateTransition::DataContractUpdate(_)
+            | StateTransition::Batch(_)
+            | StateTransition::IdentityCreate(_)
+            | StateTransition::IdentityTopUp(_)
+            | StateTransition::IdentityCreditWithdrawal(_)
+            | StateTransition::IdentityUpdate(_)
+            | StateTransition::IdentityCreditTransfer(_)
+            | StateTransition::MasternodeVote(_)
+            | StateTransition::IdentityCreditTransferToAddresses(_)
+            | StateTransition::IdentityCreateFromAddresses(_)
+            | StateTransition::IdentityTopUpFromAddresses(_)
+            | StateTransition::AddressFundsTransfer(_)
+            | StateTransition::AddressFundingFromAssetLock(_)
+            | StateTransition::AddressCreditWithdrawal(_)
+            | StateTransition::IdentityKeyLimitsUpdate(_)
+            | StateTransition::ContractUserModeration(_)
+            | StateTransition::ContractFeeClaim(_) => vec![],
         }
-        StateTransition::ShieldFromAssetLock(ShieldFromAssetLockTransition::V1(v1)) => {
-            vec![bundle_witness_fields(
-                &mut v1.actions,
-                &mut v1.proof,
-                &mut v1.binding_signature,
-            )]
-        }
-        StateTransition::ShieldedWithdrawal(ShieldedWithdrawalTransition::V0(v0)) => {
-            vec![bundle_witness_fields(
-                &mut v0.actions,
-                &mut v0.proof,
-                &mut v0.binding_signature,
-            )]
-        }
-        StateTransition::IdentityCreateFromShieldedPool(
-            IdentityCreateFromShieldedPoolTransition::V0(v0),
-        ) => vec![bundle_witness_fields(
-            &mut v0.actions,
-            &mut v0.proof,
-            &mut v0.binding_signature,
-        )],
-        StateTransition::ShieldFromIdentity(ShieldFromIdentityTransition::V0(v0)) => {
-            vec![bundle_witness_fields(
-                &mut v0.actions,
-                &mut v0.proof,
-                &mut v0.binding_signature,
-            )]
-        }
-        StateTransition::IdentityTopUpFromShieldedPool(
-            IdentityTopUpFromShieldedPoolTransition::V0(v0),
-        ) => vec![bundle_witness_fields(
-            &mut v0.actions,
-            &mut v0.proof,
-            &mut v0.binding_signature,
-        )],
-        StateTransition::TokenShieldedTransferWithShieldedFee(
-            TokenShieldedTransferWithShieldedFeeTransition::V0(v0),
-        ) => vec![
-            bundle_witness_fields(
-                &mut v0.token_actions,
-                &mut v0.token_proof,
-                &mut v0.token_binding_signature,
-            ),
-            bundle_witness_fields(
-                &mut v0.fee_actions,
-                &mut v0.fee_proof,
-                &mut v0.fee_binding_signature,
-            ),
-        ],
-        StateTransition::TokenUnshieldWithShieldedFee(
-            TokenUnshieldWithShieldedFeeTransition::V0(v0),
-        ) => vec![
-            bundle_witness_fields(
-                &mut v0.token_actions,
-                &mut v0.token_proof,
-                &mut v0.token_binding_signature,
-            ),
-            bundle_witness_fields(
-                &mut v0.fee_actions,
-                &mut v0.fee_proof,
-                &mut v0.fee_binding_signature,
-            ),
-        ],
-        StateTransition::TokenPurchaseFromShieldedPool(
-            TokenPurchaseFromShieldedPoolTransition::V0(v0),
-        ) => vec![
-            bundle_witness_fields(
-                &mut v0.token_actions,
-                &mut v0.token_proof,
-                &mut v0.token_binding_signature,
-            ),
-            bundle_witness_fields(
-                &mut v0.fee_actions,
-                &mut v0.fee_proof,
-                &mut v0.fee_binding_signature,
-            ),
-        ],
-        StateTransition::PrivateDocumentCreateFromShieldedPool(
-            PrivateDocumentCreateFromShieldedPoolTransition::V0(v0),
-        ) => vec![bundle_witness_fields(
-            &mut v0.actions,
-            &mut v0.proof,
-            &mut v0.binding_signature,
-        )],
-        StateTransition::PrivateDocumentCreateFromShieldedPool(
-            PrivateDocumentCreateFromShieldedPoolTransition::V1(v1),
-        ) => vec![bundle_witness_fields(
-            &mut v1.actions,
-            &mut v1.proof,
-            &mut v1.binding_signature,
-        )],
-        // Exhaustive, so a kind added later is placed in one of the arms before it builds.
-        StateTransition::DataContractCreate(_)
-        | StateTransition::DataContractUpdate(_)
-        | StateTransition::Batch(_)
-        | StateTransition::IdentityCreate(_)
-        | StateTransition::IdentityTopUp(_)
-        | StateTransition::IdentityCreditWithdrawal(_)
-        | StateTransition::IdentityUpdate(_)
-        | StateTransition::IdentityCreditTransfer(_)
-        | StateTransition::MasternodeVote(_)
-        | StateTransition::IdentityCreditTransferToAddresses(_)
-        | StateTransition::IdentityCreateFromAddresses(_)
-        | StateTransition::IdentityTopUpFromAddresses(_)
-        | StateTransition::AddressFundsTransfer(_)
-        | StateTransition::AddressFundingFromAssetLock(_)
-        | StateTransition::AddressCreditWithdrawal(_)
-        | StateTransition::IdentityKeyLimitsUpdate(_)
-        | StateTransition::ContractUserModeration(_)
-        | StateTransition::ContractFeeClaim(_) => vec![],
-    }
+    };
+}
+
+/// The fields of each shielded bundle `state_transition` carries of its own, in order.
+fn shielded_bundles(state_transition: &StateTransition) -> Vec<BundleWitnessFields<'_>> {
+    shielded_bundles_of!(state_transition, bundle_witness_fields)
+}
+
+/// The fields of each shielded bundle `state_transition` carries of its own, in order, to change.
+fn shielded_bundles_mut(state_transition: &mut StateTransition) -> Vec<BundleWitnessFieldsMut<'_>> {
+    shielded_bundles_of!(state_transition, bundle_witness_fields_mut)
 }
 
 /// Takes the witness of each shielded bundle `state_transition` carries of its own out of it,
@@ -363,52 +327,19 @@ pub(super) fn take_out_shielded_bundle_witnesses(
         .collect()
 }
 
-/// Puts `witnesses` back into the shielded bundles of `state_transition`, in their order.
-/// False, leaving `state_transition` as it was, when they are not witnesses of bundles of its
-/// shape: another number of bundles, of actions in a bundle, or a proof of another length than
-/// the one execution read.
-pub(super) fn put_back_shielded_bundle_witnesses(
-    state_transition: &mut StateTransition,
-    witnesses: Vec<ShieldedBundleWitness>,
-) -> bool {
-    let mut bundles = shielded_bundles_mut(state_transition);
-    let same_shape = bundles.len() == witnesses.len()
-        && bundles.iter().zip(&witnesses).all(|(bundle, witness)| {
-            bundle.proof.len() == witness.proof.len()
-                && bundle.actions.len() == witness.spend_authorization_signatures.len()
-        });
-    if !same_shape {
-        return false;
-    }
-    for (bundle, witness) in bundles.iter_mut().zip(witnesses) {
-        *bundle.proof = witness.proof;
-        *bundle.binding_signature = witness.binding_signature;
-        for (action, spend_authorization_signature) in bundle
-            .actions
-            .iter_mut()
-            .zip(witness.spend_authorization_signatures)
-        {
-            action.spend_auth_sig = spend_authorization_signature;
-        }
-    }
-    true
-}
-
 /// Puts the witness `legacy_form` carries for its shielded bundles back into `transition`: the
-/// witness of each bundle, and for an identity create from the shielded pool the proof of
-/// possession of each key it adds, which signs the bytes the bundle's proof is part of. False,
-/// leaving `transition` in an unspecified state, when the witness is not one of a transition of
-/// `transition`'s shape.
+/// proof, the binding signature and the spend authorization signatures of each bundle, in their
+/// order, and for an identity create from the shielded pool the proof of possession of each key
+/// it adds, which signs the bytes the bundle's proof is part of. False, leaving `transition` as
+/// it was, when the witness is not one of a transition of `transition`'s shape: another number
+/// of bundles, of actions in a bundle or of keys added, or a proof of another length than the
+/// one execution read. The whole shape is checked before anything is put back.
 pub(super) fn put_back_shielded_witness(
     legacy_form: &StateTransition,
     transition: &mut StateTransition,
 ) -> bool {
-    let mut witness_carrier = legacy_form.clone();
-    let witnesses = take_out_shielded_bundle_witnesses(&mut witness_carrier);
-    if !put_back_shielded_bundle_witnesses(transition, witnesses) {
-        return false;
-    }
-    match (legacy_form, transition) {
+    let witnessed_bundles = shielded_bundles(legacy_form);
+    let keys_with_proofs = match (legacy_form, &*transition) {
         (
             StateTransition::IdentityCreateFromShieldedPool(
                 IdentityCreateFromShieldedPoolTransition::V0(legacy_form),
@@ -420,17 +351,38 @@ pub(super) fn put_back_shielded_witness(
             if legacy_form.public_keys.len() != transition.public_keys.len() {
                 return false;
             }
-            for (key, key_with_proof) in transition
-                .public_keys
-                .iter_mut()
-                .zip(&legacy_form.public_keys)
-            {
-                key.set_signature(key_with_proof.signature().clone());
-            }
-            true
+            legacy_form.public_keys.as_slice()
         }
         (StateTransition::IdentityCreateFromShieldedPool(_), _)
-        | (_, StateTransition::IdentityCreateFromShieldedPool(_)) => false,
-        _ => true,
+        | (_, StateTransition::IdentityCreateFromShieldedPool(_)) => return false,
+        _ => &[],
+    };
+    let bundles = shielded_bundles_mut(transition);
+    let same_shape = bundles.len() == witnessed_bundles.len()
+        && bundles
+            .iter()
+            .zip(&witnessed_bundles)
+            .all(|(bundle, witnessed)| {
+                bundle.proof.len() == witnessed.proof.len()
+                    && bundle.actions.len() == witnessed.actions.len()
+            });
+    if !same_shape {
+        return false;
     }
+    for (bundle, witnessed) in bundles.into_iter().zip(witnessed_bundles) {
+        bundle.proof.copy_from_slice(witnessed.proof);
+        *bundle.binding_signature = *witnessed.binding_signature;
+        for (action, witnessed_action) in bundle.actions.iter_mut().zip(witnessed.actions) {
+            action.spend_auth_sig = witnessed_action.spend_auth_sig;
+        }
+    }
+    if let StateTransition::IdentityCreateFromShieldedPool(
+        IdentityCreateFromShieldedPoolTransition::V0(transition),
+    ) = transition
+    {
+        for (key, key_with_proof) in transition.public_keys.iter_mut().zip(keys_with_proofs) {
+            key.set_signature(key_with_proof.signature().clone());
+        }
+    }
+    true
 }

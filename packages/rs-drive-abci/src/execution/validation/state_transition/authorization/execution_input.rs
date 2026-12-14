@@ -34,15 +34,16 @@ use dpp::version::PlatformVersion;
 /// The bundles of a batch are in its sub-transitions and are here too, which execution verifies
 /// in the checks that read them.
 ///
-/// It also holds the hash of the signable bytes of the transition as they are signed. In a
-/// transition that carries a shielded bundle they hold the bundle's witness, so execution
-/// cannot compute it from the transition it reads; it is what an asset lock records as used by
-/// the transition, as a transaction id commits to the transaction.
+/// For a shield from asset lock it also holds the hash of the signable bytes of the transition
+/// as they are signed. They hold the witness of the transition's bundle, so execution cannot
+/// compute it from the transition it reads; it is what the asset lock records as used by the
+/// transition, as a transaction id commits to the transaction. No other transition is asked
+/// for it, so no other transition pays for serializing and hashing its signable bytes.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ExecutionInput {
     state_transition: StateTransition,
     address_input_declarations: Vec<AddressInputDeclaration>,
-    signable_bytes_hash: Bytes32,
+    signable_bytes_hash: Option<Bytes32>,
 }
 
 impl ExecutionInput {
@@ -58,7 +59,12 @@ impl ExecutionInput {
     ) -> Result<Self, Error> {
         let address_input_declarations =
             address_input_declarations_of_legacy_form(state_transition, platform_version)?;
-        let signable_bytes_hash = Bytes32::new(hash_double(state_transition.signable_bytes()?));
+        let signable_bytes_hash = match state_transition {
+            StateTransition::ShieldFromAssetLock(_) => Some(Bytes32::new(hash_double(
+                state_transition.signable_bytes()?,
+            ))),
+            _ => None,
+        };
         let mut state_transition = state_transition.clone();
         // Exhaustive, so a kind added later is placed in one of the arms before it builds.
         match state_transition {
@@ -141,10 +147,9 @@ impl ExecutionInput {
         &self.address_input_declarations
     }
 
-    /// The double SHA-256 hash of the signable bytes of the transition as they are signed,
-    /// which an asset lock records as used by it. For a transition whose signable bytes hold no
-    /// witness this is the hash of the signable bytes of the transition execution reads.
-    pub(crate) fn signable_bytes_hash(&self) -> Bytes32 {
+    /// The double SHA-256 hash of the signable bytes of a shield from asset lock as they are
+    /// signed, which the asset lock records as used by it. `None` for every other transition.
+    pub(crate) fn signable_bytes_hash(&self) -> Option<Bytes32> {
         self.signable_bytes_hash
     }
 }

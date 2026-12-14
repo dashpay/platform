@@ -158,8 +158,13 @@ impl ShieldFromAssetLockStateTransitionTransformIntoActionValidationV2
         // and their hash, which the execution input holds
         let signable_bytes_len = execution_input.state_transition().signable_bytes()?.len();
 
-        let mut signable_bytes_hasher =
-            SignableBytesHasher::PreHashed(execution_input.signable_bytes_hash());
+        let signable_bytes_hash =
+            execution_input
+                .signable_bytes_hash()
+                .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "the execution input of a shield from asset lock holds the hash of its signable bytes",
+                )))?;
+        let mut signable_bytes_hasher = SignableBytesHasher::PreHashed(signable_bytes_hash);
 
         // Step 4: Validate asset lock proof
         let asset_lock_proof_validation = if validation_mode != ValidationMode::NoValidation {

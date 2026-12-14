@@ -346,9 +346,15 @@ fn should_take_out_only_the_signature_of_the_transition() {
                 transition.name()
             );
         }
+        let expected_signable_bytes_hash = match transition {
+            StateTransition::ShieldFromAssetLock(_) => {
+                Some(Bytes32::new(hash_double(&signable_bytes)))
+            }
+            _ => None,
+        };
         assert_eq!(
             input.signable_bytes_hash(),
-            Bytes32::new(hash_double(&signable_bytes)),
+            expected_signable_bytes_hash,
             "{}",
             transition.name()
         );

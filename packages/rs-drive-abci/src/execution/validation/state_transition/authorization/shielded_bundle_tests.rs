@@ -21,7 +21,7 @@ use dpp::identity::core_script::CoreScript;
 use dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::{BinaryData, Identifier};
 use dpp::prelude::AssetLockProof;
-use dpp::serialization::Signable;
+use dpp::serialization::{PlatformSerializable, Signable};
 use dpp::shielded::{shield_from_identity_extra_sighash_data, SerializedAction};
 use dpp::state_transition::identity_create_from_shielded_pool_transition::v0::IdentityCreateFromShieldedPoolTransitionV0;
 use dpp::state_transition::identity_create_from_shielded_pool_transition::IdentityCreateFromShieldedPoolTransition;
@@ -382,6 +382,7 @@ fn should_refuse_a_bundle_witness_of_another_shape() {
     for other_shape in [transfer(3, 40), transfer(2, 41)] {
         let mut witnessed = executed.state_transition().clone();
         assert!(!put_back_shielded_witness(&other_shape, &mut witnessed));
+        assert_eq!(&witnessed, executed.state_transition());
         let result = other_shape
             .authorize_shielded_bundles(executed.state_transition(), platform_version)
             .expect("expected the authorization to run");
@@ -416,6 +417,55 @@ fn should_refuse_a_bundle_witness_of_another_shape() {
         &with_another_key,
         &mut witnessed
     ));
+}
+
+/// The witness of an identity create from the shielded pool that adds another number of keys
+/// than the transition execution reads is refused before any of it is put back: its bundle has
+/// the same shape, and the transition is left byte for byte as it was, not with the bundle's
+/// witness in it.
+#[test]
+fn should_leave_the_transition_unchanged_for_the_witness_of_another_number_of_keys() {
+    let platform_version = PlatformVersion::latest();
+    let creation = transitions_with_a_bundle()
+        .into_iter()
+        .find(|transition| {
+            matches!(
+                transition,
+                StateTransition::IdentityCreateFromShieldedPool(_)
+            )
+        })
+        .expect("expected an identity create from the shielded pool");
+    let executed = ExecutionInput::from_legacy_form(&creation, platform_version)
+        .expect("expected the execution input");
+    let executed_bytes = executed
+        .state_transition()
+        .serialize_to_bytes()
+        .expect("expected the transition to serialize");
+
+    let with_keys = |change_keys: fn(&mut Vec<IdentityPublicKeyInCreation>)| {
+        let mut other_form = creation.clone();
+        let StateTransition::IdentityCreateFromShieldedPool(
+            IdentityCreateFromShieldedPoolTransition::V0(v0),
+        ) = &mut other_form
+        else {
+            panic!("expected an identity create from the shielded pool");
+        };
+        change_keys(&mut v0.public_keys);
+        other_form
+    };
+    let with_another_key = with_keys(|keys| keys.push(key_with_proof_of_possession()));
+    let without_its_keys = with_keys(|keys| keys.clear());
+    for other_form in [with_another_key, without_its_keys] {
+        let mut witnessed = executed.state_transition().clone();
+        assert!(!put_back_shielded_witness(&other_form, &mut witnessed));
+        assert_eq!(&witnessed, executed.state_transition());
+        assert_eq!(
+            witnessed
+                .serialize_to_bytes()
+                .expect("expected the transition to serialize"),
+            executed_bytes
+        );
+    }
 }
 
 /// Two shields from identity with valid bundles, one funded by each of two identities.
