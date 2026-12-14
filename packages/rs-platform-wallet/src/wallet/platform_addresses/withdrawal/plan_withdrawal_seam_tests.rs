@@ -1,11 +1,15 @@
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
+use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dash_sdk::Sdk;
 use dpp::address_funds::{AddressWitness, PlatformAddress};
 use dpp::identity::signer::Signer;
 use dpp::platform_value::BinaryData;
+use dpp::state_transition::address_credit_withdrawal_transition::methods::AddressCreditWithdrawalTransitionMethodsV0;
+use dpp::state_transition::address_credit_withdrawal_transition::AddressCreditWithdrawalTransition;
 use dpp::version::PlatformVersion;
+use dpp::withdrawal::Pooling;
 use dpp::ProtocolError;
 use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
 use key_wallet::managed_account::address_pool::{
@@ -17,7 +21,10 @@ use key_wallet::{Network, PlatformP2PKHAddress};
 use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
-use super::{AddressFundsFeeStrategy, CoreScript, InputSelection, PlatformWalletError};
+use super::{
+    inputs_with_next_nonce, AddressFundsFeeStrategy, CoreScript, InputSelection,
+    PlatformWalletError,
+};
 use crate::error::PaymentDelivery;
 use crate::test_support::{platform_address_wallet_in, TEST_PLATFORM_WALLET_MNEMONIC};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
@@ -439,13 +446,13 @@ async fn should_classify_a_failed_withdrawal_planning_read_as_not_sent() {
 /// Records the bytes it is asked to sign, then refuses to sign.
 #[derive(Debug, Default)]
 struct RefusingAddressSigner {
-    asked: std::sync::Mutex<Vec<Vec<u8>>>,
+    asked: Mutex<Vec<Vec<u8>>>,
 }
 
 impl RefusingAddressSigner {
-    fn refuse(&self, data: &[u8]) -> dpp::ProtocolError {
+    fn refuse(&self, data: &[u8]) -> ProtocolError {
         self.asked.lock().expect("signer log").push(data.to_vec());
-        dpp::ProtocolError::Generic("test signer refuses".to_string())
+        ProtocolError::Generic("test signer refuses".to_string())
     }
 
     fn asked(&self) -> Vec<Vec<u8>> {
@@ -454,12 +461,8 @@ impl RefusingAddressSigner {
 }
 
 #[async_trait::async_trait]
-impl dpp::identity::signer::Signer<PlatformAddress> for RefusingAddressSigner {
-    async fn sign(
-        &self,
-        _key: &PlatformAddress,
-        data: &[u8],
-    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+impl Signer<PlatformAddress> for RefusingAddressSigner {
+    async fn sign(&self, _key: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
         Err(self.refuse(data))
     }
 
@@ -467,7 +470,7 @@ impl dpp::identity::signer::Signer<PlatformAddress> for RefusingAddressSigner {
         &self,
         _key: &PlatformAddress,
         data: &[u8],
-    ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
+    ) -> Result<AddressWitness, ProtocolError> {
         Err(self.refuse(data))
     }
 
@@ -481,15 +484,7 @@ impl dpp::identity::signer::Signer<PlatformAddress> for RefusingAddressSigner {
 /// Only that read is answered here: any other read fails, as a timeout
 /// would, and such a failure could only be classed as possibly sent.
 #[tokio::test]
-async fn withdraw_signs_with_the_planning_read_and_reads_nothing_else() {
-    use dash_sdk::query_types::{AddressInfo, AddressInfos};
-
-    use dpp::state_transition::address_credit_withdrawal_transition::methods::AddressCreditWithdrawalTransitionMethodsV0;
-    use dpp::state_transition::address_credit_withdrawal_transition::AddressCreditWithdrawalTransition;
-    use dpp::withdrawal::Pooling;
-
-    use super::{AddressFundsFeeStrategy, CoreScript, InputSelection};
-
+async fn should_sign_with_the_planning_read_and_read_nothing_else() {
     const ACCOUNT: u32 = 0;
     let funded_byte = 0x66u8;
     let dust_byte = 0x77u8;
@@ -497,7 +492,7 @@ async fn withdraw_signs_with_the_planning_read_and_reads_nothing_else() {
 
     // The planning read covers both candidates; a read of the selected
     // input alone has no answer.
-    let mut sdk = dash_sdk::Sdk::new_mock();
+    let mut sdk = Sdk::new_mock();
     let query: BTreeSet<PlatformAddress> = [platform_addr(funded_byte), platform_addr(dust_byte)]
         .into_iter()
         .collect();
@@ -527,10 +522,13 @@ async fn withdraw_signs_with_the_planning_read_and_reads_nothing_else() {
         .expect("set fetch_many expectation");
     let sdk = Arc::new(sdk);
 
-    let mut wm =
-        WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(Network::Testnet);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm
-        .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
+        .create_wallet_from_mnemonic(
+            TEST_PLATFORM_WALLET_MNEMONIC,
+            0,
+            WalletAccountCreationOptions::None,
+        )
         .expect("create wallet");
     {
         let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
@@ -633,11 +631,7 @@ async fn withdraw_signs_with_the_planning_read_and_reads_nothing_else() {
 }
 
 #[test]
-fn inputs_are_signed_one_past_the_planning_nonce() {
-    use std::collections::BTreeMap;
-
-    use super::inputs_with_next_nonce;
-
+fn should_sign_inputs_one_past_the_planning_nonce() {
     let inputs = BTreeMap::from([(platform_addr(0x01), 5), (platform_addr(0x02), 9)]);
     let nonces = BTreeMap::from([(platform_addr(0x01), 3), (platform_addr(0x02), 0)]);
     assert_eq!(
@@ -648,10 +642,7 @@ fn inputs_are_signed_one_past_the_planning_nonce() {
     let exhausted = BTreeMap::from([(platform_addr(0x01), u32::MAX)]);
     let error = inputs_with_next_nonce(BTreeMap::from([(platform_addr(0x01), 5)]), &exhausted)
         .expect_err("no nonce left");
-    assert_eq!(
-        error.payment_delivery(),
-        crate::error::PaymentDelivery::NotSent
-    );
+    assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
 /// A wallet whose platform account holds one known address, and a mock SDK
