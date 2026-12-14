@@ -61,11 +61,11 @@ impl StoredKeyExchange {
     }
 }
 
-// The entry's bytes are not secret, but 5,120 of them help no log.
+// The id links every use of the exchange, so it is not printed. The entry's bytes are not
+// secret, but 5,120 of them help no log.
 impl std::fmt::Debug for StoredKeyExchange {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StoredKeyExchange")
-            .field("exchange_id", &hex::encode(self.exchange_id))
             .field("initiator_id", &self.initiator_id)
             .field("recipient_id", &self.recipient_id)
             .field("initiator_key_id", &self.initiator_key_id)
