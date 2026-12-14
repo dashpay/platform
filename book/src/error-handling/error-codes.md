@@ -115,7 +115,7 @@ The fee category currently has a single code. The 30000 range is reserved for fu
 | 40400-40401 | Prefunded Balances | `PrefundedSpecializedBalanceInsufficientError` (40400) |
 | 40500-40502 | Data Triggers | `DataTriggerConditionError` (40500), `DataTriggerExecutionError` (40501) |
 | 40600-40603 | Addresses | `AddressDoesNotExistError` (40600), `AddressNotEnoughFundsError` (40601) |
-| 40700-40721 | Tokens | `IdentityDoesNotHaveEnoughTokenBalanceError` (40700), `UnauthorizedTokenActionError` (40701) |
+| 40700-40727 | Tokens | `IdentityDoesNotHaveEnoughTokenBalanceError` (40700), `UnauthorizedTokenActionError` (40701), `TokenClaimToPoolAmountMismatchError` (40727) |
 | 40800-40804 | Groups | `IdentityNotMemberOfGroupError` (40800), `GroupActionAlreadyCompletedError` (40802) |
 | 40900-40904 | Shielded | `InvalidAnchorError` (40900), `NullifierAlreadySpentError` (40901), `InsufficientShieldedFeeError` (40904) |
 | 41000-41003 | Contract Groups | `ContractGroupAlreadyExistsError` (41000), `ContractGroupNotFoundError` (41001), `IdentityNotContractGroupOwnerOrAdminError` (41002), `ContractGroupAdminNotFoundError` (41003) |
@@ -220,7 +220,7 @@ Here is what the diff would look like for adding a hypothetical new token state 
 TokenNewError(TokenNewError),
 
 // In codes.rs -- add to the StateError match:
-Self::TokenNewError(_) => 40722,  // next available in the 40700 range
+Self::TokenNewError(_) => 40728,  // next available in the 40700 range
 ```
 
 ## Why codes can never change
