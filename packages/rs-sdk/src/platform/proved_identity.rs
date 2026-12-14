@@ -20,6 +20,19 @@ pub struct ProvedIdentity {
     pub proved_at_height: u64,
 }
 
+/// A proved read of an identity, or of some of its keys, with the height of the block its
+/// proof is of: what [`fetch_proved_each`] holds to the height of the entry it checks.
+pub(crate) trait ProvedAtHeight {
+    /// The height of the block the proof is of.
+    fn proved_at_height(&self) -> u64;
+}
+
+impl ProvedAtHeight for ProvedIdentity {
+    fn proved_at_height(&self) -> u64 {
+        self.proved_at_height
+    }
+}
+
 /// The error for an identity proved at `received_height`, before the block `expected_height` of
 /// an entry it checks: the node's snapshot is older than the entry, so fetching it again, from
 /// another node or later, may succeed ([`StaleNodeError::Height`], which `can_retry` takes as
@@ -52,27 +65,28 @@ const PROVED_IDENTITY_FETCHES: usize = 4;
 /// `identity_id` proved at or after `height` with `fetch`: fetched once more when a node served
 /// a proof from an earlier block, then the retryable `Error::StaleNode(StaleNodeError::Height)`.
 /// A failed fetch fails with its own error.
-async fn prove_at_least<F, Fut>(
+async fn prove_at_least<T, F, Fut>(
     identity_id: Identifier,
     height: u64,
     fetch: &F,
-) -> Result<ProvedIdentity, Error>
+) -> Result<T, Error>
 where
+    T: ProvedAtHeight,
     F: Fn(Identifier) -> Fut,
-    Fut: std::future::Future<Output = Result<ProvedIdentity, Error>>,
+    Fut: std::future::Future<Output = Result<T, Error>>,
 {
     let mut proved = fetch(identity_id).await?;
-    if proved.proved_at_height < height {
+    if proved.proved_at_height() < height {
         proved = fetch(identity_id).await?;
     }
-    if proved.proved_at_height < height {
+    if proved.proved_at_height() < height {
         tracing::debug!(
             identity = %identity_id,
-            proved_at = proved.proved_at_height,
+            proved_at = proved.proved_at_height(),
             needed = height,
             "an identity was proved twice before the block of an entry it checks"
         );
-        return Err(stale_identity(height, proved.proved_at_height));
+        return Err(stale_identity(height, proved.proved_at_height()));
     }
     Ok(proved)
 }
@@ -81,9 +95,8 @@ where
 /// a time, until proved at or after its height, twice at most. A stale second proof fails the
 /// whole fetch with the retryable `Error::StaleNode(StaleNodeError::Height)`, and a failed
 /// fetch with its own error. The private contact request reader
-/// (`Sdk::fetch_private_contact_request_identities`) and the key exchange reader
-/// (`Sdk::fetch_key_exchange_identities`) prove the identities they check entries against with
-/// it.
+/// (`Sdk::fetch_private_contact_request_identities`) proves the identities it checks entries
+/// against with it; the key exchange reader reads keys the same way ([`fetch_proved_each`]).
 pub(crate) async fn fetch_proved_identities<F, Fut>(
     needed: &BTreeMap<Identifier, u64>,
     fetch: F,
@@ -96,21 +109,22 @@ where
         .iter()
         .map(|(identity_id, height)| (*identity_id, *height, ()))
         .collect();
-    fetch_proved_identities_reading(needed, |identity_id, _: &()| fetch(identity_id)).await
+    fetch_proved_each(needed, |identity_id, _: &()| fetch(identity_id)).await
 }
 
 /// [`fetch_proved_identities`] with `fetch` given what to read of each identity, `what`, as
-/// `needed` lists it beside the identity and its height: the key exchange reader names the
-/// keys it reads (`Sdk::fetch_key_exchange_identities`). The same batching, a few at a time,
-/// and the same rule for a stale proof, for every reader.
-pub(crate) async fn fetch_proved_identities_reading<W, F, Fut>(
+/// `needed` lists it beside the identity and its height, and giving any proved read of it: the
+/// key exchange reader reads only the keys an entry names (`Sdk::fetch_key_exchange_keys`).
+/// The same batching, a few at a time, and the same rule for a stale proof, for every reader.
+pub(crate) async fn fetch_proved_each<W, T, F, Fut>(
     needed: Vec<(Identifier, u64, W)>,
     fetch: F,
-) -> Result<BTreeMap<Identifier, ProvedIdentity>, Error>
+) -> Result<BTreeMap<Identifier, T>, Error>
 where
     W: Send + Sync,
+    T: ProvedAtHeight + Send,
     F: Fn(Identifier, &W) -> Fut + Sync,
-    Fut: std::future::Future<Output = Result<ProvedIdentity, Error>> + Send,
+    Fut: std::future::Future<Output = Result<T, Error>> + Send,
 {
     let fetch = &fetch;
     // Owned entries: a future borrowing a map's entries through the stream's closure is not
