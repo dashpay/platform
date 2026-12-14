@@ -7,7 +7,8 @@
 //! 1,137-byte ciphertext and a 32-byte shared secret `ss`; the recipient decapsulates the
 //! ciphertext to the same secret. The entry carries the ciphertext, `ss` sealed to the
 //! initiator, and a body sealed under `ss` that names both parties and holds the initiator's
-//! `ML_DSA_65_ECDSA_P384` signature.
+//! `ML_DSA_65_ECDSA_P384` signature. The exchange's id is derived from `ss`
+//! ([`key_exchange_id`]) and stored nowhere: either party computes it once it has `ss`.
 //!
 //! This module holds the bytes around the encapsulation and the signature, and neither
 //! operation: both come from `dashcore-crypto` through `dpp::util` (`ml_kem_768_ecdh_p384`,
@@ -36,17 +37,24 @@
 //!
 //! ```text
 //! offset  length  field
-//! 0       32      exchangeId, 32 random bytes
-//! 32      32      initiator identity id
-//! 64      32      recipient identity id
-//! 96      4       initiator key id, u32 little endian (its ML_DSA_65_ECDSA_P384 key)
-//! 100     4       recipient key id, u32 little endian (its ML_KEM_768_ECDH_P384 key)
-//! 104     1       bucket
-//! 105     3,405   signature over m
-//! 3,510   408     zero padding
+//! 0       32      initiator identity id
+//! 32      32      recipient identity id
+//! 64      4       initiator key id, u32 little endian (its ML_DSA_65_ECDSA_P384 key)
+//! 68      4       recipient key id, u32 little endian (its ML_KEM_768_ECDH_P384 key)
+//! 72      1       bucket
+//! 73      3,405   signature over m
+//! 3,478   440     zero padding
 //! ```
 //!
-//! and the initiator signs, as an identity key signs data,
+//! The exchange's id is not in the entry. Both parties derive it from the secret:
+//!
+//! ```text
+//! exchangeId = H("Dash/KeyExchange/v1/id" || ss)
+//! ```
+//!
+//! A fresh encapsulation gives a fresh `ss`, so no two exchanges share an id: two entries with
+//! the same id share their secret, and so are one exchange. The initiator signs, as an
+//! identity key signs data,
 //!
 //! ```text
 //! m = H("Dash/KeyExchange/v1/sign" || version || contract id || u32le(len(type)) || type
@@ -55,7 +63,9 @@
 //! ```
 //!
 //! The version is in clear so a reader knows how to parse an entry of a later layout, and is
-//! bound twice: as associated data of both seals and inside `m`. A zero nonce is safe because
+//! bound twice: as associated data of both seals and inside `m`. `m` also holds the derived
+//! `exchangeId`, so the signature commits to the secret and not only to the ciphertext. A zero
+//! nonce is safe because
 //! each key seals once: `ek` follows from `ss` and `rk` from `kem_ciphertext`, which a fresh
 //! encapsulation makes unique, so the encapsulation randomness must be fresh for every entry
 //! built, a retry included.
@@ -121,8 +131,7 @@ const BODY_OFFSET: usize = RECOVERY_OFFSET + KEY_EXCHANGE_RECOVERY_LEN;
 const BODY_CIPHERTEXT_LEN: usize = KEY_EXCHANGE_ENTRY_LEN - BODY_OFFSET;
 const BODY_PLAINTEXT_LEN: usize = BODY_CIPHERTEXT_LEN - TAG_LEN;
 
-const EXCHANGE_ID_AT: usize = 0;
-const INITIATOR_ID_AT: usize = EXCHANGE_ID_AT + ID_LEN;
+const INITIATOR_ID_AT: usize = 0;
 const RECIPIENT_ID_AT: usize = INITIATOR_ID_AT + ID_LEN;
 const INITIATOR_KEY_ID_AT: usize = RECIPIENT_ID_AT + ID_LEN;
 const RECIPIENT_KEY_ID_AT: usize = INITIATOR_KEY_ID_AT + 4;
@@ -134,8 +143,10 @@ const _: () = assert!(RECOVERY_OFFSET == 1138);
 const _: () = assert!(BODY_OFFSET == 1186);
 const _: () = assert!(BODY_CIPHERTEXT_LEN == 3934);
 const _: () = assert!(BODY_PLAINTEXT_LEN == 3918);
-const _: () = assert!(PADDING_AT == 3510);
+const _: () = assert!(PADDING_AT == 3478);
+const _: () = assert!(BODY_PLAINTEXT_LEN - PADDING_AT == 440);
 
+const DOMAIN_ID: &[u8] = b"Dash/KeyExchange/v1/id";
 const DOMAIN_RECOVERY: &[u8] = b"Dash/KeyExchange/v1/recovery";
 const DOMAIN_ENTRY: &[u8] = b"Dash/KeyExchange/v1/entry";
 const DOMAIN_SIGN: &[u8] = b"Dash/KeyExchange/v1/sign";
@@ -165,8 +176,6 @@ pub enum KeyExchangeEnvelopeError {
 /// What the body of an entry names, besides the signature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyExchangeHeader {
-    /// 32 random bytes the initiator chooses afresh for every exchange.
-    pub exchange_id: [u8; ID_LEN],
     /// The identity that wrote the entry.
     pub initiator_id: [u8; ID_LEN],
     /// The identity the entry is for.
@@ -179,10 +188,12 @@ pub struct KeyExchangeHeader {
     pub bucket: u8,
 }
 
-/// The body of an opened entry: what it names, and the initiator's signature over it.
+/// The body of an opened entry: what it names, the exchange's id derived from the secret that
+/// opened it ([`key_exchange_id`]), and the initiator's signature.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenedKeyExchangeBody {
     pub header: KeyExchangeHeader,
+    pub exchange_id: [u8; ID_LEN],
     pub signature: Box<[u8; KEY_EXCHANGE_SIGNATURE_LEN]>,
 }
 
@@ -224,6 +235,13 @@ fn open(key: &[u8; 32], associated_data: &[u8], ciphertext: &[u8]) -> Option<Vec
             },
         )
         .ok()
+}
+
+/// The id of the exchange whose secret is `shared_secret`: `H("Dash/KeyExchange/v1/id" || ss)`.
+/// Not stored in the entry; each party derives it once it has the secret, so two entries share
+/// one only when they share the secret.
+pub fn key_exchange_id(shared_secret: &[u8; KEY_EXCHANGE_SHARED_SECRET_LEN]) -> [u8; ID_LEN] {
+    hash(&[DOMAIN_ID, shared_secret])
 }
 
 /// The key of the sealed copy of `ss` in an entry, for its initiator: from the initiator's
@@ -278,10 +296,12 @@ pub fn key_exchange_recovery(
 
 /// The 32-byte message the initiator's `ML_DSA_65_ECDSA_P384` key signs, as an identity key
 /// signs data, for an entry of `document_type_name` of the contract `contract_id` (the key
-/// exchange contract and `keyExchange`).
+/// exchange contract and `keyExchange`). `exchange_id` is the id derived from the entry's
+/// secret ([`key_exchange_id`]), so the signature commits to the secret.
 pub fn key_exchange_signing_message(
     contract_id: &[u8; 32],
     document_type_name: &str,
+    exchange_id: &[u8; ID_LEN],
     header: &KeyExchangeHeader,
     kem_ciphertext: &[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
     recovery: &[u8; KEY_EXCHANGE_RECOVERY_LEN],
@@ -293,7 +313,7 @@ pub fn key_exchange_signing_message(
         &(document_type_name.len() as u32).to_le_bytes(),
         document_type_name.as_bytes(),
         &[header.bucket],
-        &header.exchange_id,
+        exchange_id,
         &header.initiator_id,
         &header.recipient_id,
         &header.initiator_key_id.to_le_bytes(),
@@ -314,7 +334,6 @@ pub fn seal_key_exchange_entry(
     signature: &[u8; KEY_EXCHANGE_SIGNATURE_LEN],
 ) -> Vec<u8> {
     let mut plaintext = vec![0u8; BODY_PLAINTEXT_LEN];
-    plaintext[EXCHANGE_ID_AT..INITIATOR_ID_AT].copy_from_slice(&header.exchange_id);
     plaintext[INITIATOR_ID_AT..RECIPIENT_ID_AT].copy_from_slice(&header.initiator_id);
     plaintext[RECIPIENT_ID_AT..INITIATOR_KEY_ID_AT].copy_from_slice(&header.recipient_id);
     plaintext[INITIATOR_KEY_ID_AT..RECIPIENT_KEY_ID_AT]
@@ -368,10 +387,10 @@ pub fn open_key_exchange_recovery(
     .ok_or(KeyExchangeEnvelopeError::RecoveryDoesNotOpen)
 }
 
-/// The body of `entry`, under the secret `shared_secret` it establishes. A secret of another
-/// entry, or one a decapsulation with another key gave, does not open it
-/// ([`KeyExchangeEnvelopeError::BodyDoesNotOpen`]). The signature is not checked here: its
-/// key is the initiator's identity key, which the caller looks up.
+/// The body of `entry`, under the secret `shared_secret` it establishes, with the exchange's
+/// id derived from that secret. A secret of another entry, or one a decapsulation with another
+/// key gave, does not open it ([`KeyExchangeEnvelopeError::BodyDoesNotOpen`]). The signature
+/// is not checked here: its key is the initiator's identity key, which the caller looks up.
 pub fn open_key_exchange_body(
     entry: &[u8],
     shared_secret: &[u8; KEY_EXCHANGE_SHARED_SECRET_LEN],
@@ -394,8 +413,8 @@ pub fn open_key_exchange_body(
     let key_id =
         |at: usize| u32::from_le_bytes(plaintext[at..at + 4].try_into().expect("a key id's range"));
     Ok(OpenedKeyExchangeBody {
+        exchange_id: key_exchange_id(shared_secret),
         header: KeyExchangeHeader {
-            exchange_id: id(EXCHANGE_ID_AT),
             initiator_id: id(INITIATOR_ID_AT),
             recipient_id: id(RECIPIENT_ID_AT),
             initiator_key_id: key_id(INITIATOR_KEY_ID_AT),
@@ -458,7 +477,6 @@ mod tests {
 
     fn header() -> KeyExchangeHeader {
         KeyExchangeHeader {
-            exchange_id: [0x66; 32],
             initiator_id: [0x22; 32],
             recipient_id: [0x33; 32],
             initiator_key_id: 2,
@@ -504,6 +522,7 @@ mod tests {
 
         let opened = open_key_exchange_body(&entry, &SHARED_SECRET).expect("it opens");
         assert_eq!(opened.header, header());
+        assert_eq!(opened.exchange_id, key_exchange_id(&SHARED_SECRET));
         assert_eq!(*opened.signature, [0x99; KEY_EXCHANGE_SIGNATURE_LEN]);
 
         assert_eq!(
@@ -565,17 +584,14 @@ mod tests {
     fn should_sign_every_field_and_the_bucket() {
         let kem_ciphertext = [0x44; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN];
         let recovery = key_exchange_recovery(&RECOVERY_SECRET, &kem_ciphertext, &SHARED_SECRET);
+        let id = key_exchange_id(&SHARED_SECRET);
         let message = |header: &KeyExchangeHeader, contract: &[u8; 32], name: &str| {
-            key_exchange_signing_message(contract, name, header, &kem_ciphertext, &recovery)
+            key_exchange_signing_message(contract, name, &id, header, &kem_ciphertext, &recovery)
         };
         let base = message(&header(), &CONTRACT, "keyExchange");
         let changed = [
             KeyExchangeHeader {
                 bucket: 109,
-                ..header()
-            },
-            KeyExchangeHeader {
-                exchange_id: [0x67; 32],
                 ..header()
             },
             KeyExchangeHeader {
@@ -604,11 +620,24 @@ mod tests {
         }
         assert_ne!(message(&header(), &[0x78; 32], "keyExchange"), base);
         assert_ne!(message(&header(), &CONTRACT, "keyExchangf"), base);
+        assert_ne!(
+            key_exchange_signing_message(
+                &CONTRACT,
+                "keyExchange",
+                &key_exchange_id(&[0x5b; 32]),
+                &header(),
+                &kem_ciphertext,
+                &recovery
+            ),
+            base,
+            "another secret's id"
+        );
         let other_recovery = key_exchange_recovery(&[0x12; 32], &kem_ciphertext, &SHARED_SECRET);
         assert_ne!(
             key_exchange_signing_message(
                 &CONTRACT,
                 "keyExchange",
+                &id,
                 &header(),
                 &kem_ciphertext,
                 &other_recovery
@@ -616,6 +645,22 @@ mod tests {
             base
         );
     }
+
+    /// The id is derived from the secret alone: the guide's vector, and another secret gives
+    /// another id.
+    #[test]
+    fn should_derive_the_exchange_id_from_the_secret() {
+        assert_eq!(key_exchange_id(&[0x11; 32]), ID_OF_SECRET_0X11);
+        assert_ne!(key_exchange_id(&[0x11; 32]), key_exchange_id(&[0x12; 32]));
+    }
+
+    /// `exchangeId` for a secret of 32 bytes of 0x11, as the guide gives it:
+    /// 78b6c00524c78024e5537b79d584c665292afb2b1338f6ae373f339e42c18bbb.
+    const ID_OF_SECRET_0X11: [u8; 32] = [
+        0x78, 0xb6, 0xc0, 0x05, 0x24, 0xc7, 0x80, 0x24, 0xe5, 0x53, 0x7b, 0x79, 0xd5, 0x84, 0xc6,
+        0x65, 0x29, 0x2a, 0xfb, 0x2b, 0x13, 0x38, 0xf6, 0xae, 0x37, 0x3f, 0x33, 0x9e, 0x42, 0xc1,
+        0x8b, 0xbb,
+    ];
 
     /// A use key differs with the secret, the exchange, the contract, the document type and
     /// the writer.

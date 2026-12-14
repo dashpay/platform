@@ -20,8 +20,8 @@ use dpp::prelude::{Identifier, TimestampMillis};
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct StoredKeyExchange {
-    /// The 32 random bytes the initiator chose for the exchange. With the initiator, it
-    /// identifies the exchange: another initiator may choose the same bytes.
+    /// The exchange's id, derived from its secret (`platform_encryption::key_exchange_id`). With
+    /// the initiator, it identifies the exchange.
     pub exchange_id: [u8; 32],
     /// The identity that wrote the entry.
     pub initiator_id: Identifier,
@@ -124,23 +124,12 @@ impl KeyExchangeBook {
     }
 
     /// Records `exchange`. An exchange already kept under its initiator and id is left as it
-    /// is: the same entry read again changes nothing, and another entry reusing the id is
-    /// refused before this is reached ([`Self::conflicts_with`]).
+    /// is: the id is derived from the secret, so an entry with the same id, the same one read
+    /// again or another, is the same exchange.
     pub(crate) fn record(&mut self, exchange: StoredKeyExchange) {
         self.exchanges
             .entry((exchange.initiator_id, exchange.exchange_id))
             .or_insert(exchange);
-    }
-
-    /// Whether `exchange` reuses the id of an exchange kept from the same initiator in
-    /// another entry: an initiator chooses the id afresh for every exchange, so a second
-    /// entry under it is refused, whichever of the two is genuine.
-    pub fn conflicts_with(&self, exchange: &StoredKeyExchange) -> bool {
-        self.exchange(&exchange.initiator_id, &exchange.exchange_id)
-            .is_some_and(|kept| {
-                (kept.bucket, kept.position) != (exchange.bucket, exchange.position)
-                    || kept.entry != exchange.entry
-            })
     }
 
     /// Replay surface for load: the cursors and exchanges as persisted.

@@ -782,9 +782,10 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     branch) and written to state by the upgrade to it (`transition_to_version_16`), without
 ///     storage flags, as every system contract is. Below this version it does not exist.
 ///     - Its only type, `keyExchange`, is private. The shielded pool pays for an append of
-///       5,120-byte entries to one of 256 buckets (note 27). The schema describes one field
-///       inside the encrypted payload, a 32-byte `exchangeId`. A Batch cannot create a public
-///       exchange. There are no indexes, owners, references, replacements or deletions.
+///       5,120-byte entries to one of 256 buckets (note 27). The schema declares one 32-byte
+///       property, `exchangeId`, as a private type must declare one to register; the entry
+///       does not hold it, as clients derive it from the exchange's secret. A Batch cannot
+///       create a public exchange. There are no indexes, owners, references, replacements or deletions.
 ///     - `requiresIdentityDecryptionBoundedKey` 2 lets a recipient bind decryption keys to the
 ///       type and keeps a pointer to the newest. Clients check the recipient key (note 23),
 ///       the sender's authentication and the contents. Consensus sees only the opaque entry,

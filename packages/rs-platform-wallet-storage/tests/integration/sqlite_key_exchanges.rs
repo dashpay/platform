@@ -156,7 +156,7 @@ fn should_never_move_a_stored_cursor_back_nor_replace_a_stored_exchange() {
     store_identity(&persister, w, identity(owner, w, 0));
     let first = exchange(other, owner, 0xB1);
     store_book(&persister, w, owner, &[(0x6C, 10)], vec![first.clone()]);
-    // A staler peer: an earlier cursor, and another entry under the same id.
+    // A staler peer: an earlier cursor, and the same exchange from another entry.
     let mut reuse = first.clone();
     reuse.position = 11;
     reuse.entry = vec![0xEE; 5_120];

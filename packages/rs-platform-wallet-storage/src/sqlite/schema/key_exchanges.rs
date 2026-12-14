@@ -1,5 +1,5 @@
 //! `key_exchange_cursors` and `key_exchanges` writer + reader: what each of a
-//! wallet's identities knows of the private key exchanges, its cursor per
+//! wallet's identities knows of the key exchanges, its cursor per
 //! bucket and the exchanges it opened (V026).
 //!
 //! Cursors only move forward (`MAX` on conflict), so a peer process holding a

@@ -46,12 +46,13 @@ pub use contact_info::{
 pub use ecdh::derive_shared_key_ecdh;
 pub use error::CryptoError;
 pub use key_exchange::{
-    key_exchange_bucket, key_exchange_column, key_exchange_entry_parts, key_exchange_recovery,
-    key_exchange_row, key_exchange_signing_message, key_exchange_use_key, open_key_exchange_body,
-    open_key_exchange_recovery, seal_key_exchange_entry, KeyExchangeEntryParts,
-    KeyExchangeEnvelopeError, KeyExchangeHeader, OpenedKeyExchangeBody, KEY_EXCHANGE_BUCKETS,
-    KEY_EXCHANGE_ENTRY_LEN, KEY_EXCHANGE_FORMAT_VERSION, KEY_EXCHANGE_KEM_CIPHERTEXT_LEN,
-    KEY_EXCHANGE_RECOVERY_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN, KEY_EXCHANGE_SIGNATURE_LEN,
+    key_exchange_bucket, key_exchange_column, key_exchange_entry_parts, key_exchange_id,
+    key_exchange_recovery, key_exchange_row, key_exchange_signing_message, key_exchange_use_key,
+    open_key_exchange_body, open_key_exchange_recovery, seal_key_exchange_entry,
+    KeyExchangeEntryParts, KeyExchangeEnvelopeError, KeyExchangeHeader, OpenedKeyExchangeBody,
+    KEY_EXCHANGE_BUCKETS, KEY_EXCHANGE_ENTRY_LEN, KEY_EXCHANGE_FORMAT_VERSION,
+    KEY_EXCHANGE_KEM_CIPHERTEXT_LEN, KEY_EXCHANGE_RECOVERY_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN,
+    KEY_EXCHANGE_SIGNATURE_LEN,
 };
 pub use private_document_envelope::{
     open_private_document_entry, private_document_outgoing_viewing_key,

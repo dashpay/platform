@@ -1246,7 +1246,6 @@ mod tests {
         let recovery =
             platform_encryption::key_exchange_recovery(&secret, &kem_ciphertext, &shared_secret);
         let header = platform_encryption::KeyExchangeHeader {
-            exchange_id: [0x01; 32],
             initiator_id: identity_id,
             recipient_id: [0xBB; 32],
             initiator_key_id: 4,

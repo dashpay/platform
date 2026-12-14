@@ -109,7 +109,7 @@ impl Party {
     }
 
     /// An exchange from this party to `recipient`'s key `recipient_key_id`; the same `seed`
-    /// gives the same exchange id.
+    /// to the same key gives the same entry.
     fn write_to(&self, recipient: &Party, recipient_key_id: KeyID, seed: u64) -> SealedKeyExchange {
         let mut rng = StdRng::seed_from_u64(seed);
         let prepared = prepare_key_exchange(
@@ -660,22 +660,19 @@ async fn should_leave_an_entry_for_later_while_its_identities_are_proved_before_
         .is_some());
 }
 
-/// A second entry in which an initiator reuses an exchange id is refused, in the same sync
-/// and in a later one, and the first stays.
+/// An exchange's id is derived from its secret, so a copy of a kept entry, appended again in
+/// the same bucket, is the same exchange: kept once, at its first position, in the same sync
+/// and in a later one, and nothing is refused.
 #[tokio::test]
-async fn should_refuse_an_initiator_reusing_an_exchange_id() {
-    let alice = Party::new(0xA5, &[(5, 0x45), (6, 0x46)]);
+async fn should_keep_an_exchange_once_when_its_entry_is_appended_again() {
+    let alice = Party::new(0xA5, &[(5, 0x45)]);
     let xavier = Party::new(0xC5, &[(5, 0x48)]);
     let (wallet, _persister) = wallet_of(&[&alice]).await;
     let crypto = TestCrypto::of(&[&alice]);
     let mut source = TestSource::new(&[&alice, &xavier]);
-    // The same seed gives the same exchange id; another key gives another entry.
-    let first = xavier.write_to(&alice, 5, 4);
-    let reuse = xavier.write_to(&alice, 6, 4);
-    assert_eq!(first.exchange_id, reuse.exchange_id);
-    assert_ne!(first.entry, reuse.entry);
-    source.append_exchange(&first);
-    source.append_exchange(&reuse);
+    let sealed = xavier.write_to(&alice, 5, 4);
+    source.append_exchange(&sealed);
+    source.append_exchange(&sealed);
 
     let report = wallet
         .identity()
@@ -683,25 +680,24 @@ async fn should_refuse_an_initiator_reusing_an_exchange_id() {
         .await
         .expect("synced");
     assert_eq!(report.exchanges_opened, 1);
-    assert_eq!(report.conflicting_reuses, 1);
+    assert_eq!(report.entries_read, 2);
 
-    let later = xavier.write_to(&alice, 6, 4);
-    source.append_exchange(&later);
+    source.append_exchange(&sealed);
     let report = wallet
         .identity()
         .sync_key_exchanges_from(&source, &crypto)
         .await
-        .expect("synced");
+        .expect("synced again");
     assert_eq!(report.exchanges_opened, 0);
-    assert_eq!(report.conflicting_reuses, 1);
 
     let book = book_of(&wallet, &alice.id).await;
     let kept = book
-        .exchange(&xavier.id, &first.exchange_id)
-        .expect("the first stays");
-    assert_eq!((kept.position, kept.recipient_key_id), (0, 5));
-    assert_eq!(kept.entry, first.entry);
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .expect("kept");
+    assert_eq!(kept.position, 0);
+    assert_eq!(kept.entry, sealed.entry);
     assert_eq!(book.exchanges().len(), 1);
+    assert_eq!(book.next_position(sealed.bucket), 3);
 }
 
 /// A key the seed does not derive (one the identity registered from another source) is a
