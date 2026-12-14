@@ -1175,7 +1175,8 @@ impl Sdk {
     /// ([`KeyExchangeCursors::buckets_to_read`]).
     ///
     /// Below protocol version 16, where the contract and its stores do not exist yet, the call
-    /// is refused with [`Error::ProtocolVersionNotActive`] before anything is read.
+    /// is refused with [`Error::ProtocolVersionNotActive`] before any store is read: the SDK
+    /// may first ask the network which version it runs.
     pub async fn fetch_key_exchange_counts(&self) -> Result<[u64; KEY_EXCHANGE_BUCKETS], Error> {
         self.establish_protocol_requirement(
             key_exchange_requirement(GET_PATH_ELEMENTS_METHOD),
@@ -1267,7 +1268,7 @@ impl Sdk {
     /// The page is verified against the key exchange contract the context provider holds; a
     /// provider that holds none is given it first ([`Sdk::fetch_private_document_contract`]).
     /// Below protocol version 16 the call is refused with [`Error::ProtocolVersionNotActive`]
-    /// before anything is read.
+    /// before any store is read: the SDK may first ask the network which version it runs.
     ///
     /// The request names the bucket, so the node that serves it learns which buckets a reader
     /// reads: over time, its row and its column.
@@ -2357,7 +2358,8 @@ mod tests {
 
     /// Below protocol version 16 the key exchange contract and its stores do not exist: an SDK
     /// pinned there refuses the counts and every page with the structured activation error,
-    /// before anything is read, which the mock, expecting nothing, would fail otherwise.
+    /// before any store is read, which the mock, expecting nothing, would fail otherwise. (A
+    /// pinned SDK asks nothing; an unpinned one may first ask the network's version.)
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_refuse_key_exchange_reads_below_protocol_version_16() {
