@@ -344,14 +344,18 @@ impl KeyExchangeSource for TestSource {
                 "the node did not answer".to_string(),
             )));
         }
+        // Every key asked for: held, or proved absent
         let keys = self.identities.get(&id).map(|identity| {
-            identity
-                .public_keys()
+            key_ids
                 .iter()
-                .filter(|(key_id, _)| {
-                    key_ids.contains(key_id) && !self.without_named_keys.contains(&id)
+                .map(|key_id| {
+                    let held = identity
+                        .public_keys()
+                        .get(key_id)
+                        .filter(|_| !self.without_named_keys.contains(&id))
+                        .cloned();
+                    (*key_id, held)
                 })
-                .map(|(key_id, key)| (*key_id, key.clone()))
                 .collect()
         });
         Ok(ProvedKeys {
