@@ -12,6 +12,8 @@ use crate::version::mocks::v4_test::TEST_PLATFORM_V4;
 #[cfg(feature = "mock-versions")]
 use crate::version::mocks::v6_test::TEST_PLATFORM_V6;
 #[cfg(feature = "mock-versions")]
+use crate::version::mocks::v8_test::TEST_PLATFORM_V8;
+#[cfg(feature = "mock-versions")]
 use crate::version::mocks::TEST_PROTOCOL_VERSION_SHIFT_BYTES;
 use crate::version::system_data_contract_versions::SystemDataContractVersions;
 #[cfg(feature = "mock-versions")]
@@ -80,6 +82,7 @@ const DEFAULT_PLATFORM_TEST_VERSIONS: &[PlatformVersion] = &[
     TEST_PLATFORM_V3,
     TEST_PLATFORM_V4,
     TEST_PLATFORM_V6,
+    TEST_PLATFORM_V8,
 ];
 
 pub const LATEST_PLATFORM_VERSION: &PlatformVersion = &PLATFORM_V16;
@@ -94,17 +97,11 @@ impl PlatformVersion {
                 if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
                     let test_version = version - (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES);
 
-                    // Init default set of test versions
-                    let versions = PLATFORM_TEST_VERSIONS
-                        .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
-
-                    // Found by its number, not by its place: the list holds no version 5
-                    return versions
-                        .iter()
-                        .find(|platform_version| platform_version.protocol_version == version)
-                        .ok_or(PlatformVersionError::UnknownVersionError(format!(
+                    return Self::get_optional(version).ok_or_else(|| {
+                        PlatformVersionError::UnknownVersionError(format!(
                             "no test platform version {test_version}"
-                        )));
+                        ))
+                    });
                 }
             }
             PLATFORM_VERSIONS.get(version as usize - 1).ok_or_else(|| {
@@ -122,14 +119,10 @@ impl PlatformVersion {
             #[cfg(feature = "mock-versions")]
             {
                 if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
-                    // Init default set of test versions
-                    let versions = PLATFORM_TEST_VERSIONS
-                        .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
-
-                    // Found by its number, not by its place: the list holds no version 5
-                    return versions
+                    return PLATFORM_TEST_VERSIONS
+                        .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS))
                         .iter()
-                        .find(|platform_version| platform_version.protocol_version == version);
+                        .find(|mock| mock.protocol_version == version);
                 }
             }
             PLATFORM_VERSIONS.get(version as usize - 1)
@@ -141,38 +134,9 @@ impl PlatformVersion {
     pub fn get_version_or_latest<'a>(
         version: Option<ProtocolVersion>,
     ) -> Result<&'a Self, PlatformVersionError> {
-        if let Some(version) = version {
-            if version > 0 {
-                #[cfg(feature = "mock-versions")]
-                {
-                    if version >> TEST_PROTOCOL_VERSION_SHIFT_BYTES > 0 {
-                        let test_version = version - (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES);
-
-                        // Init default set of test versions
-                        let versions = PLATFORM_TEST_VERSIONS
-                            .get_or_init(|| Vec::from(DEFAULT_PLATFORM_TEST_VERSIONS));
-
-                        // Found by its number, not by its place: the list holds no version 5
-                        return versions
-                            .iter()
-                            .find(|platform_version| platform_version.protocol_version == version)
-                            .ok_or(PlatformVersionError::UnknownVersionError(format!(
-                                "no test platform version {test_version}"
-                            )));
-                    }
-                }
-                PLATFORM_VERSIONS.get(version as usize - 1).ok_or(
-                    PlatformVersionError::UnknownVersionError(format!(
-                        "no platform version {version}"
-                    )),
-                )
-            } else {
-                Err(PlatformVersionError::UnknownVersionError(format!(
-                    "no platform version {version}"
-                )))
-            }
-        } else {
-            Ok(Self::latest())
+        match version {
+            Some(version) => Self::get(version),
+            None => Ok(Self::latest()),
         }
     }
 
