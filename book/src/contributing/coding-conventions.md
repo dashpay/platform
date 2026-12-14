@@ -553,6 +553,14 @@ A wildcard is correct only over enums from other repositories that are
 - **Fixtures are shared.** `rs-dpp` exposes its fixtures under the
   `fixtures-and-mocks` feature; `rs-sdk` records test vectors from a devnet
   and replays them offline. Add to those rather than hand-rolling payloads.
+- **Wallet tests take their persister from `test_support`.** In
+  `rs-platform-wallet`, a test that needs a `PlatformWalletPersistence` uses
+  `NoopTestPersister`, `RecordingPersister` or `GatedPersister` from
+  `packages/rs-platform-wallet/src/test_support`, and adds a general switch
+  there when one is missing. A hand-written copy has to follow every change
+  to the trait and picks its own durability and capabilities, so a guard test
+  (`test_support/persister_doubles_guard.rs`) fails on a new one unless its
+  file is on the allowlist with a reason.
 - **Struct-literal churn is caught by `--all-targets`.** A new required field
   compiles clean under a lib-only `cargo check` and then fails in a test module
   in CI. After adding a field or changing a signature, run

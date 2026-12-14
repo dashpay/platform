@@ -1,12 +1,15 @@
 pub mod v0;
 mod v0_methods;
+pub mod v1;
 pub mod validate_structure;
 
+use crate::balances::credits::TokenAmount;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::{Display, From};
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
 pub use v0::TokenClaimToPoolTransitionV0;
+pub use v1::TokenClaimToPoolTransitionV1;
 
 /// Claims a distribution straight into the token's shielded pool.
 ///
@@ -25,6 +28,37 @@ pub enum TokenClaimToPoolTransition {
     #[display("V0({})", "_0")]
     #[cfg_attr(feature = "serde-conversion", serde(rename = "0"))]
     V0(TokenClaimToPoolTransitionV0),
+    #[display("V1({})", "_0")]
+    #[cfg_attr(feature = "serde-conversion", serde(rename = "1"))]
+    V1(TokenClaimToPoolTransitionV1),
+}
+
+impl TokenClaimToPoolTransition {
+    /// Builds a version 0 claim for `None` or a version 1 claim signing `amount` for `Some(amount)`.
+    pub fn new(claim: TokenClaimToPoolTransitionV0, amount: Option<TokenAmount>) -> Self {
+        match amount {
+            None => Self::V0(claim),
+            Some(amount) => Self::V1(TokenClaimToPoolTransitionV1 {
+                base: claim.base,
+                distribution_type: claim.distribution_type,
+                claim_up_to: claim.claim_up_to,
+                amount,
+                actions: claim.actions,
+                anchor: claim.anchor,
+                proof: claim.proof,
+                binding_signature: claim.binding_signature,
+                public_note: claim.public_note,
+            }),
+        }
+    }
+
+    /// The amount signed by the claimant. Version 0 only commits to it in the bundle.
+    pub fn amount(&self) -> Option<TokenAmount> {
+        match self {
+            Self::V0(_) => None,
+            Self::V1(claim) => Some(claim.amount),
+        }
+    }
 }
 
 #[cfg(all(feature = "json-conversion", feature = "serde-conversion"))]
@@ -91,6 +125,26 @@ pub(crate) mod json_convertible_tests {
         assert!(json["anchor"].is_string(), "byte fields are base64 in JSON");
         let recovered = TokenClaimToPoolTransition::from_json(json).expect("from_json");
         assert_eq!(original, recovered);
+    }
+
+    #[test]
+    fn should_round_trip_a_claim_to_pool_v1_amount_in_json_and_value() {
+        use crate::serialization::{JsonConvertible, ValueConvertible};
+        let TokenClaimToPoolTransition::V0(claim) = fixture() else {
+            panic!("expected version 0")
+        };
+        let original = TokenClaimToPoolTransition::new(claim, Some(i64::MAX as u64));
+        let json = original.to_json().unwrap();
+        assert_eq!(json["$formatVersion"], "1");
+        assert_eq!(json["amount"], i64::MAX.to_string());
+        assert_eq!(
+            TokenClaimToPoolTransition::from_json(json).unwrap(),
+            original
+        );
+        assert_eq!(
+            TokenClaimToPoolTransition::from_object(original.to_object().unwrap()).unwrap(),
+            original
+        );
     }
 
     #[test]

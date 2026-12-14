@@ -1,7 +1,10 @@
 use super::super::contacts::receiving_scan_checkpoint;
 use super::*;
 use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::{ContactChangeSet, PlatformWalletChangeSet, SentContactRequestKey};
+use crate::changeset::{
+    ContactChangeSet, PersistenceErrorKind, PlatformWalletChangeSet, SentContactRequestKey,
+};
+use crate::test_support::RecordingPersister;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::IdentityManager;
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
@@ -21,33 +24,10 @@ fn noop_persister() -> WalletPersister {
 
 /// A host persister whose `store()` always fails — disk full, DB error,
 /// host bug. The condition the ingest `break`s on.
-struct FailingPersistence;
-
-impl crate::changeset::PlatformWalletPersistence for FailingPersistence {
-    fn store(
-        &self,
-        _wallet_id: crate::wallet::platform_wallet::WalletId,
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), crate::changeset::PersistenceError> {
-        Err(crate::changeset::PersistenceError::backend("disk full"))
-    }
-
-    fn flush(
-        &self,
-        _wallet_id: crate::wallet::platform_wallet::WalletId,
-    ) -> Result<(), crate::changeset::PersistenceError> {
-        Ok(())
-    }
-
-    fn load(
-        &self,
-    ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
-        Ok(crate::changeset::ClientStartState::default())
-    }
-}
-
 fn failing_persister() -> WalletPersister {
-    WalletPersister::new([0u8; 32], Arc::new(FailingPersistence))
+    let backend = RecordingPersister::new();
+    backend.refuse_stores(Some(PersistenceErrorKind::Fatal));
+    WalletPersister::new([0u8; 32], Arc::new(backend))
 }
 
 fn build_test_wallet() -> Wallet {
@@ -436,42 +416,13 @@ fn a_sent_ingest_persist_failure_reports_the_pass_incomplete() {
 // three branches.
 // -----------------------------------------------------------------------
 
-/// Counts the writes that reached the backend, so a retry that silently
-/// no-ops is distinguishable from one that re-stored.
-#[derive(Default)]
-struct CountingPersistence(std::sync::atomic::AtomicUsize);
-
-impl crate::changeset::PlatformWalletPersistence for CountingPersistence {
-    fn store(
-        &self,
-        _wallet_id: crate::wallet::platform_wallet::WalletId,
-        _changeset: crate::changeset::PlatformWalletChangeSet,
-    ) -> Result<(), crate::changeset::PersistenceError> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn flush(
-        &self,
-        _wallet_id: crate::wallet::platform_wallet::WalletId,
-    ) -> Result<(), crate::changeset::PersistenceError> {
-        Ok(())
-    }
-
-    fn load(
-        &self,
-    ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
-        Ok(crate::changeset::ClientStartState::default())
-    }
-}
-
-fn counting_persister() -> (WalletPersister, Arc<CountingPersistence>) {
-    let backend = Arc::new(CountingPersistence::default());
+fn counting_persister() -> (WalletPersister, Arc<RecordingPersister>) {
+    let backend = Arc::new(RecordingPersister::default());
     (WalletPersister::new([0u8; 32], backend.clone()), backend)
 }
 
-fn store_count(backend: &Arc<CountingPersistence>) -> usize {
-    backend.0.load(std::sync::atomic::Ordering::SeqCst)
+fn store_count(backend: &Arc<RecordingPersister>) -> usize {
+    backend.stored().len()
 }
 
 /// Branch 1, the fresh received request (`add_incoming_contact_request`).

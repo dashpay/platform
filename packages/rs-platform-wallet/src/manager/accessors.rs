@@ -1590,35 +1590,13 @@ mod spv_rescan_tests {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
     use crate::events::{EventHandler, PlatformEventHandler};
-    use crate::wallet::platform_wallet::WalletId;
+
+    use crate::test_support::NoopTestPersister;
     use crate::PlatformWalletManager;
 
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
-
-    pub(super) struct NoopPersister;
-
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
 
     pub(super) struct NoopEventHandler;
     impl EventHandler for NoopEventHandler {}
@@ -1630,7 +1608,7 @@ mod spv_rescan_tests {
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(PlatformWalletManager::new(
             sdk,
-            Arc::new(NoopPersister),
+            Arc::new(NoopTestPersister),
             event_handler,
         ));
         let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid mnemonic");

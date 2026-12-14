@@ -1,7 +1,5 @@
 use super::*;
-use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-};
+use crate::changeset::{PersistenceErrorKind, PlatformWalletPersistence};
 use crate::wallet::identity::PaymentEntry;
 use crate::wallet::platform_wallet::WalletId;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -10,48 +8,15 @@ use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use std::collections::BTreeMap;
-use std::sync::Mutex;
 
-/// Persister that records every store so a test can inspect the exact
-/// changeset `add_keys` emits.
-#[derive(Default)]
-struct CapturingPersister {
-    stores: Mutex<Vec<PlatformWalletChangeSet>>,
-}
-impl PlatformWalletPersistence for CapturingPersister {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.stores.lock().unwrap().push(changeset);
-        Ok(())
-    }
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-}
+use crate::test_support::RecordingPersister;
 
-/// Persister whose every `store` fails — pins that a key-persist failure
-/// is surfaced, not swallowed.
-struct FailingPersister;
-impl PlatformWalletPersistence for FailingPersister {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        Err(PersistenceError::backend("add_keys store armed to fail"))
-    }
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
+/// A backend whose every `store` fails, to pin that a failed persist is
+/// surfaced and not swallowed.
+fn refusing_every_store() -> std::sync::Arc<dyn PlatformWalletPersistence> {
+    let backend = RecordingPersister::new();
+    backend.refuse_stores(Some(PersistenceErrorKind::Fatal));
+    std::sync::Arc::new(backend)
 }
 
 fn key(id: KeyID) -> IdentityPublicKey {
@@ -268,7 +233,7 @@ fn should_store_the_keys_a_refresh_adds_or_changes() {
         })
     };
     let block = |height| BlockTime::new(height, 1, height);
-    let persister = std::sync::Arc::new(CapturingPersister::default());
+    let persister = std::sync::Arc::new(RecordingPersister::default());
     let p = WalletPersister::new(wallet_id, std::sync::Arc::clone(&persister) as _);
     let mut managed = ManagedIdentity::new(identity(6, vec![key(1), key(2)]), 0);
     managed.wallet_id = Some(wallet_id);
@@ -283,7 +248,7 @@ fn should_store_the_keys_a_refresh_adds_or_changes() {
         )
         .unwrap();
     {
-        let stores = persister.stores.lock().unwrap();
+        let stores = persister.stored_changesets();
         assert_eq!(stores.len(), 1, "keys and snapshot in one changeset");
         let snapshot = stores[0].identities.as_ref().unwrap();
         assert_eq!(snapshot.identities[&id].revision, 7);
@@ -299,11 +264,11 @@ fn should_store_the_keys_a_refresh_adds_or_changes() {
     }
 
     // An answer from before the cache's revision changes no key.
-    persister.stores.lock().unwrap().clear();
+    persister.clear_stored();
     managed
         .store_fetched_identity(&identity(6, vec![key(1), key(2)]), block(2), &p)
         .unwrap();
-    let stores = persister.stores.lock().unwrap();
+    let stores = persister.stored_changesets();
     assert_eq!(stores.len(), 1);
     assert!(stores[0].identity_keys.as_ref().unwrap().upserts.is_empty());
     assert_eq!(managed.identity.revision(), 7);
@@ -322,7 +287,7 @@ fn merge_dpns_names_persists_one_complete_snapshot() {
         revision: 0,
     });
     let mut managed = ManagedIdentity::new(identity, 0);
-    let persister = std::sync::Arc::new(CapturingPersister::default());
+    let persister = std::sync::Arc::new(RecordingPersister::default());
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
     let name = |label: &str| DpnsNameInfo {
         label: label.to_string(),
@@ -333,7 +298,7 @@ fn merge_dpns_names_persists_one_complete_snapshot() {
     let added = managed.merge_dpns_names([name("alice"), name("bob"), name("carol")], &p);
 
     assert_eq!(added, 2);
-    let stores = persister.stores.lock().unwrap();
+    let stores = persister.stored_changesets();
     assert_eq!(
         stores.len(),
         2,
@@ -356,7 +321,7 @@ fn merge_dpns_names_persists_one_complete_snapshot() {
 
     assert_eq!(managed.merge_dpns_names([name("bob")], &p), 0);
     assert_eq!(
-        persister.stores.lock().unwrap().len(),
+        persister.stored_changesets().len(),
         2,
         "nothing new, nothing stored"
     );
@@ -364,7 +329,7 @@ fn merge_dpns_names_persists_one_complete_snapshot() {
 
 fn dpns_test_identity() -> (
     ManagedIdentity,
-    std::sync::Arc<CapturingPersister>,
+    std::sync::Arc<RecordingPersister>,
     WalletPersister,
 ) {
     let identity = Identity::V0(IdentityV0 {
@@ -373,7 +338,7 @@ fn dpns_test_identity() -> (
         balance: 0,
         revision: 0,
     });
-    let persister = std::sync::Arc::new(CapturingPersister::default());
+    let persister = std::sync::Arc::new(RecordingPersister::default());
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
     (ManagedIdentity::new(identity, 0), persister, p)
 }
@@ -385,8 +350,8 @@ fn dpns_name(label: &str, acquired_at: Option<u64>) -> DpnsNameInfo {
     }
 }
 
-fn dpns_store_count(persister: &CapturingPersister) -> usize {
-    persister.stores.lock().unwrap().len()
+fn dpns_store_count(persister: &RecordingPersister) -> usize {
+    persister.stored_changesets().len()
 }
 
 /// A complete fetch is the owned set: a departed label drops out, a known
@@ -515,7 +480,7 @@ fn add_keys_emits_breadcrumbs_per_key() {
     });
     let mut managed = ManagedIdentity::new(identity, 0);
     let wallet_id: WalletId = [0xAB; 32];
-    let persister = std::sync::Arc::new(CapturingPersister::default());
+    let persister = std::sync::Arc::new(RecordingPersister::default());
     let p = WalletPersister::new(wallet_id, std::sync::Arc::clone(&persister) as _);
 
     // Key 0 is re-derivable (breadcrumb), key 1 is watch-only (None).
@@ -538,7 +503,7 @@ fn add_keys_emits_breadcrumbs_per_key() {
     // Both keys landed in the DPP identity.
     assert_eq!(managed.identity.public_keys().len(), 2);
 
-    let stores = persister.stores.lock().unwrap();
+    let stores = persister.stored_changesets();
     let upserts = &stores
         .last()
         .expect("a changeset was stored")
@@ -582,7 +547,7 @@ fn replace_key_carries_no_breadcrumb() {
     let mut managed = ManagedIdentity::new(identity, 7);
     let wallet_id: WalletId = [0xAB; 32];
     managed.wallet_id = Some(wallet_id);
-    let persister = std::sync::Arc::new(CapturingPersister::default());
+    let persister = std::sync::Arc::new(RecordingPersister::default());
     let p = WalletPersister::new(wallet_id, std::sync::Arc::clone(&persister) as _);
 
     // Key 1 came from outside the wallet: no breadcrumb.
@@ -600,7 +565,7 @@ fn replace_key_carries_no_breadcrumb() {
         .replace_key(key(1).with_limits(Some(1_000), None), &p)
         .expect("replace_key persists in test");
 
-    let stores = persister.stores.lock().unwrap();
+    let stores = persister.stored_changesets();
     let cs = stores.last().expect("a changeset was stored");
     let id = managed.id();
     let entry = &cs
@@ -632,13 +597,13 @@ fn add_keys_empty_is_noop() {
         revision: 0,
     });
     let mut managed = ManagedIdentity::new(identity, 0);
-    let persister = std::sync::Arc::new(CapturingPersister::default());
+    let persister = std::sync::Arc::new(RecordingPersister::default());
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
     managed
         .add_keys(Vec::new(), &p)
         .expect("empty add_keys is a no-op Ok");
     assert!(
-        persister.stores.lock().unwrap().is_empty(),
+        persister.stored_changesets().is_empty(),
         "empty add_keys stores nothing"
     );
 }
@@ -656,7 +621,7 @@ fn add_keys_surfaces_persist_failure() {
     });
     let mut managed = ManagedIdentity::new(identity, 0);
     let wallet_id: WalletId = [0xAB; 32];
-    let p = WalletPersister::new(wallet_id, std::sync::Arc::new(FailingPersister) as _);
+    let p = WalletPersister::new(wallet_id, refusing_every_store());
 
     let result = managed.add_keys(
         vec![crate::changeset::KeyWithBreadcrumb {
@@ -690,7 +655,7 @@ fn record_dashpay_payment_emits_single_row_overlay() {
         revision: 0,
     });
     let mut managed = ManagedIdentity::new(identity, 0);
-    let capturing = std::sync::Arc::new(CapturingPersister::default());
+    let capturing = std::sync::Arc::new(RecordingPersister::default());
     let p = WalletPersister::new([0xAB; 32], capturing.clone() as _);
     let alice = Identifier::from([0xAA; 32]);
 
@@ -709,7 +674,7 @@ fn record_dashpay_payment_emits_single_row_overlay() {
         )
         .expect("record tx2");
 
-    let stores = capturing.stores.lock().unwrap();
+    let stores = capturing.stored_changesets();
     assert_eq!(stores.len(), 2);
 
     // Second store: the snapshot map has both rows, the overlay only
@@ -748,7 +713,7 @@ fn record_dashpay_payment_emits_single_row_overlay() {
     managed
         .record_dashpay_payment("tx1".into(), confirmed.clone(), &p)
         .expect("flip tx1");
-    let stores = capturing.stores.lock().unwrap();
+    let stores = capturing.stored_changesets();
     let overlay = stores[2]
         .dashpay_payments_overlay
         .as_ref()
@@ -773,7 +738,7 @@ fn record_dashpay_payment_rolls_back_fresh_on_persist_failure() {
         revision: 0,
     });
     let mut managed = ManagedIdentity::new(identity, 0);
-    let p = WalletPersister::new([0xAB; 32], std::sync::Arc::new(FailingPersister) as _);
+    let p = WalletPersister::new([0xAB; 32], refusing_every_store());
     let alice = Identifier::from([0xAA; 32]);
 
     let result = managed.record_dashpay_payment(
@@ -800,7 +765,7 @@ fn record_dashpay_payment_restores_previous_on_failed_overwrite() {
         revision: 0,
     });
     let mut managed = ManagedIdentity::new(identity, 0);
-    let p = WalletPersister::new([0xAB; 32], std::sync::Arc::new(FailingPersister) as _);
+    let p = WalletPersister::new([0xAB; 32], refusing_every_store());
     let alice = Identifier::from([0xAA; 32]);
 
     // Pre-existing (persisted) entry.

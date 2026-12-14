@@ -1,5 +1,6 @@
-use super::spv_rescan_tests::{NoopEventHandler, NoopPersister};
+use super::spv_rescan_tests::NoopEventHandler;
 use super::*;
+use crate::test_support::NoopTestPersister;
 use key_wallet::account::StandardAccountType;
 use key_wallet::bip32::ChildIndex;
 use key_wallet_manager::WalletManager;
@@ -30,12 +31,12 @@ fn folded_buckets(rows: &[AccountBalanceRow]) -> (u64, u64, u64, u64) {
 /// the fixture's value is moved into the freshly built manager's slot.
 async fn manager_over_funded_fixture(
     funded: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-) -> Arc<PlatformWalletManager<NoopPersister>> {
+) -> Arc<PlatformWalletManager<NoopTestPersister>> {
     let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
-        Arc::new(NoopPersister),
+        Arc::new(NoopTestPersister),
         event_handler,
     ));
     let adopted = std::mem::replace(
@@ -49,7 +50,7 @@ async fn manager_over_funded_fixture(
 /// `account_balances_blocking` uses `blocking_read`, so it may only be
 /// called off the async runtime's worker.
 async fn account_buckets(
-    manager: &Arc<PlatformWalletManager<NoopPersister>>,
+    manager: &Arc<PlatformWalletManager<NoopTestPersister>>,
     wallet_id: WalletId,
 ) -> (u64, u64, u64, u64) {
     let manager = Arc::clone(manager);

@@ -37,6 +37,7 @@ use crate::changeset::{
 };
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
+use crate::test_support::RecordingPersister as SharedRecordingPersister;
 use crate::wallet::identity::{ContactRequest, EstablishedContact};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
@@ -1297,34 +1298,6 @@ async fn record_received_payment_totals_dedups_by_txid() {
     assert_eq!(fresh.amount_duffs, 700_000);
 }
 
-/// Persister that succeeds until `armed`, then fails every store —
-/// lets a test build state normally, then prove a later user-initiated
-/// write propagates a persist failure instead of swallowing it.
-#[derive(Default)]
-struct ToggleFailPersister {
-    armed: std::sync::atomic::AtomicBool,
-}
-
-impl PlatformWalletPersistence for ToggleFailPersister {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        if self.armed.load(std::sync::atomic::Ordering::SeqCst) {
-            Err(PersistenceError::backend("store armed to fail"))
-        } else {
-            Ok(())
-        }
-    }
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-}
-
 /// **C1 (Critical) — ignore must PROPAGATE a persist failure.**
 /// Ignore is local-only (no on-chain artifact), so a swallowed store
 /// error would resurface the ignored sender on the next launch with no
@@ -1337,7 +1310,7 @@ impl PlatformWalletPersistence for ToggleFailPersister {
 #[tokio::test]
 async fn ignore_propagates_persist_failure() {
     let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-    let persister = Arc::new(ToggleFailPersister::default());
+    let persister = Arc::new(SharedRecordingPersister::new());
     let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
@@ -1389,9 +1362,7 @@ async fn ignore_propagates_persist_failure() {
     }
 
     // Arm the persister to fail, then ignore: must return Err, NOT Ok.
-    persister
-        .armed
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    persister.refuse_stores(Some(PersistenceErrorKind::Fatal));
     let iw = wallet.identity();
     let result = iw.dashpay().ignore_contact_sender(&owner, &contact).await;
     assert!(
