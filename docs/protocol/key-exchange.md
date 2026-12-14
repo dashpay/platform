@@ -244,11 +244,26 @@ bucket sets before fetching them.
    V1 pages only where the count has grown. A page proof can include a
    compacted chunk even when there are no new entries. Check the returned
    bucket and positions and process each verified page before advancing the
-   cursor. The service can see which pages the wallet requests.
+   cursor. The service can see which pages the wallet requests. A recipient
+   reads its own identity whole, to try each of its keys before it can open
+   an entry. Once an entry is open, the reader checks it against only the
+   keys the entry names of its two identities, proved, never the other
+   party's whole identity.
 3. On restore, use a verified starting position at the identity's creation
    if available. Otherwise start at position zero. Never skip history based
    only on a hint from a server. The sender must be able to recover outgoing
    entries even when no contact list survives.
+
+### What the serving node learns
+
+The chain does not record who is party to an exchange. The node that serves
+a wallet's reads can learn it. A page request names its bucket, and a wallet
+asks only for the buckets of its own row and column. To check an entry, the
+wallet then fetches the keys the entry names of its two identities, so that
+node can link the entry to both parties. Proofs stop a node from changing
+what it returns. They do not hide what the wallet asks for. This protocol and
+the SDK provide no way to hide these reads; a wallet that must hide its
+contacts reads through a node it trusts.
 
 ## Application keys
 
