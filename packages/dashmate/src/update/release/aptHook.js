@@ -50,12 +50,14 @@ function oneLine(text) {
  * The single line the hook prints on standard error when it refuses.
  */
 export function refusalLine(error) {
+  // A refusal stops every package of the apt run, so each one also names the way past it.
+  const steps = (advice) => (advice.includes(HOLD) ? advice : `${advice}. ${HOLD}`);
   if (!error.refusal) {
-    return `dashmate apt hook could not check dashmate: ${oneLine(error.message)}. Nothing was changed. ${GUIDE}.`;
+    return `dashmate apt hook could not check dashmate: ${oneLine(error.message)}. Nothing was changed. ${steps(GUIDE)}.`;
   }
   const { reason, advice, version } = error.refusal;
   const subject = version ? `dashmate ${oneLine(version)} was not installed` : 'dashmate apt hook refused this apt run';
-  return `${subject}: ${oneLine(reason)}. Nothing was changed. ${oneLine(advice)}.`;
+  return `${subject}: ${oneLine(reason)}. Nothing was changed. ${oneLine(steps(advice))}.`;
 }
 
 /**
@@ -127,26 +129,27 @@ function components(target, base) {
 /**
  * Check every path component from `base` down to `target` with lstat, never following a
  * symlink. Directories must belong to `uid` and be closed to writes by group and others, or,
- * at and below `privateFrom`, have mode 0700. Returns the lstat of `target` when `file` accepts
- * it, and false otherwise.
+ * at and below `privateFrom`, have mode 0700. Returns `{ stat }`, the lstat of `target`, when
+ * `file` accepts it; `{ symlink }` naming the first component that is a symlink; or null.
  */
 function checkChain(target, { base, uid }, { privateFrom, file }) {
   const parts = components(target, base);
-  if (!parts) { return false; }
+  if (!parts) { return null; }
   const isPrivate = (directory) => privateFrom !== undefined
     && (directory === privateFrom || directory.startsWith(`${privateFrom}/`));
   const directoryOk = (stat, directory) => stat.isDirectory() && stat.uid === uid && (isPrivate(directory)
     // eslint-disable-next-line no-bitwise
     ? (stat.mode & 0o777) === 0o700 : (stat.mode & 0o022) === 0);
   let current = base;
-  if (!directoryOk(fs.lstatSync(current), current)) { return false; }
+  if (!directoryOk(fs.lstatSync(current), current)) { return null; }
   for (const [index, part] of parts.entries()) {
     current = current === '/' ? `/${part}` : `${current}/${part}`;
     const stat = fs.lstatSync(current);
-    if (index === parts.length - 1) { return file(stat) ? stat : false; }
-    if (!directoryOk(stat, current)) { return false; }
+    if (stat.isSymbolicLink()) { return { symlink: current }; }
+    if (index === parts.length - 1) { return file(stat) ? { stat } : null; }
+    if (!directoryOk(stat, current)) { return null; }
   }
-  return false;
+  return null;
 }
 
 /**
@@ -164,12 +167,12 @@ function openChecked(target, checked, accept) {
   return { fd, stat };
 }
 
-function packageFileOk(uid) {
+function packageFileOk({ uid, rootGid }) {
   // A group may write the file only when it is root's group.
   // eslint-disable-next-line no-bitwise
   return (stat) => stat.isFile() && stat.uid === uid && (stat.mode & 0o002) === 0
     // eslint-disable-next-line no-bitwise
-    && ((stat.mode & 0o020) === 0 || stat.gid === 0) && stat.size <= PACKAGE_LIMIT;
+    && ((stat.mode & 0o020) === 0 || stat.gid === rootGid) && stat.size <= PACKAGE_LIMIT;
 }
 
 /**
@@ -184,17 +187,20 @@ function hashPackage(file, context, version) {
   );
   let checked;
   try {
-    checked = checkChain(file, context, { file: packageFileOk(context.uid) });
+    checked = checkChain(file, context, { file: packageFileOk(context) });
   } catch (error) {
     if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) {
       throw refusal('apt named a package file that does not exist', UPGRADE, version);
     }
     throw error;
   }
+  if (checked?.symlink) {
+    throw refusal(`the path of its package file passes through the symlink ${checked.symlink}`, LOCATION, version);
+  }
   if (!checked) { throw unsafe; }
   let opened;
   try {
-    opened = openChecked(file, checked, packageFileOk(context.uid));
+    opened = openChecked(file, checked.stat, packageFileOk(context));
   } catch (error) {
     if (error.code === 'ELOOP') { throw unsafe; }
     throw error;
@@ -229,8 +235,8 @@ function readPrivateFile(file, context) {
     if (error.code === 'ENOENT' && fs.lstatSync(path.dirname(file)).isDirectory()) { return null; }
     throw error;
   }
-  if (!checked) { throw new Error('Unsafe staged evidence'); }
-  const opened = openChecked(file, checked, accept);
+  if (!checked?.stat) { throw new Error('Unsafe staged evidence'); }
+  const opened = openChecked(file, checked.stat, accept);
   if (!opened) { throw new Error('Unsafe staged evidence'); }
   try {
     const buffer = Buffer.alloc(METADATA_LIMIT + 1);
@@ -349,6 +355,7 @@ export async function verifyAptInstall(input, {
   stateDir = DEB_STATE_DIR,
   base = '/',
   uid = 0,
+  rootGid = 0,
   currentUid = process.getuid?.(),
   budget = HOOK_BUDGET,
 } = {}) {
@@ -371,7 +378,7 @@ export async function verifyAptInstall(input, {
     throw refusal('its version does not name a dashmate release', HOLD, announced);
   }
   const name = debAssetName(announced, arch);
-  const context = { base, uid };
+  const context = { base, uid, rootGid };
   const hooks = privateStateDirectory(stateDir, uid);
   try {
     const hash = hashPackage(unpack.file, context, announced);

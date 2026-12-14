@@ -2,6 +2,9 @@
 # Answers one question: does this apt run unpack a package named dashmate?
 # Any doubt is an error, and an error is never read as "no".
 set -uf
+# Bracket ranges below must match bytes, whatever locale the host gives apt.
+LC_ALL=C
+export LC_ALL
 IFS=' '
 nl='
 '
@@ -14,7 +17,10 @@ while :; do
 done
 pending=
 while IFS= read -r line || [ -n "$line" ]; do
-  case $line in dashmate|'dashmate '*) ;; *) continue ;; esac
+  # apt copies a folded field from the index verbatim, so one package can arrive as several
+  # lines. A package name starts with [A-Za-z0-9]; any other line, empty ones included, is
+  # passed on and refused rather than skipped.
+  case $line in dashmate|'dashmate '*|''|[!A-Za-z0-9]*) ;; *) continue ;; esac
   set -- $line
   if [ $# -eq 9 ] && [ "$1 $2 $3 $4 $5 $6 $7 $8 $9" = "$line" ]; then
     case $9 in '**CONFIGURE**'|'**REMOVE**') continue ;; esac

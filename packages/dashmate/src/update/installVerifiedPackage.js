@@ -167,6 +167,8 @@ export function publishEvidence(root, hash, { manifest, signatures }) {
     fs.chmodSync(directory, 0o700);
   }
   const staging = fs.mkdtempSync(path.join(layout, '.new-'));
+  // Whatever exists under our name when a step fails, staging or published, is removed.
+  let written = staging;
   try {
     const files = [['SHA256SUMS', manifest]];
     for (const [id, pair] of signatures) {
@@ -187,10 +189,11 @@ export function publishEvidence(root, hash, { manifest, signatures }) {
     const target = path.join(layout, hash);
     fs.rmSync(target, { recursive: true, force: true });
     fs.renameSync(staging, target);
+    written = target;
     syncDirectory(layout);
     return target;
   } catch (error) {
-    fs.rmSync(staging, { recursive: true, force: true });
+    fs.rmSync(written, { recursive: true, force: true });
     throw error;
   }
 }
@@ -391,6 +394,18 @@ async function installCandidate(prepared, options, installed, receipt, {
   let spawned = false;
   let staged;
   let stage = 'apt-install';
+  // Evidence left behind is purged by the next install, so failing to remove it is only a warning.
+  const removeStaged = () => {
+    if (!staged) { return undefined; }
+    const target = staged;
+    staged = undefined;
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+      return undefined;
+    } catch (error) {
+      return `Could not remove the evidence staged for the apt hook at ${target}: ${sanitizeOutput(error.message)}`;
+    }
+  };
   const releaseLeases = () => {
     release ??= Promise.resolve().then(() => lease?.release());
     // Observe rejections until the child closes and the caller can report the failure.
@@ -424,7 +439,8 @@ async function installCandidate(prepared, options, installed, receipt, {
       throw new Error('Installed package did not match the verified package');
     }
     fs.unlinkSync(receipt);
-    return { outcome: 'upgraded', version };
+    const warning = removeStaged();
+    return warning ? { outcome: 'upgraded', version, message: warning } : { outcome: 'upgraded', version };
   } catch (error) {
     if (spawned) {
       error.stage = stage;
@@ -437,7 +453,8 @@ async function installCandidate(prepared, options, installed, receipt, {
     }
     throw error;
   } finally {
-    if (staged) { fs.rmSync(staged, { recursive: true, force: true }); }
+    // Never throws, so neither the outcome nor the lease release depends on it.
+    removeStaged();
     if (release) { await release.catch(() => {}); }
     else { await releaseLeases(); }
   }
@@ -613,22 +630,23 @@ export async function runVerifiedTransaction(options, directory, {
   }
 }
 
-export default async function installVerifiedPackage(options) {
-  if (process.getuid?.() !== 0 || !['unattended', 'manual'].includes(options.mode)) { throw new Error('Expected root package installer'); }
+// `services` reach runVerifiedTransaction; `stateDir` and `uid` exist for tests that cannot run as root.
+export default async function installVerifiedPackage(options, { stateDir = DEB_STATE_DIR, uid = 0, ...services } = {}) {
+  if (process.getuid?.() !== uid || !['unattended', 'manual'].includes(options.mode)) { throw new Error('Expected root package installer'); }
   if (options.prerelease) {
     if (options.mode !== 'manual') { throw new Error('Prereleases require manual approval.'); }
     exactPrerelease(options.prerelease);
   }
   options.assertLock();
-  privateDirectory(DEB_STATE_DIR);
-  const parent = path.join(DEB_STATE_DIR, 'transaction');
+  privateDirectory(stateDir, uid);
+  const parent = path.join(stateDir, 'transaction');
   // Evidence a crashed run staged for the apt hook goes with its transaction.
-  emptyPrivateDirectory(parent);
-  emptyPrivateDirectory(path.join(DEB_STATE_DIR, 'evidence'));
+  emptyPrivateDirectory(parent, uid);
+  emptyPrivateDirectory(path.join(stateDir, 'evidence'), uid);
   const directory = fs.mkdtempSync(path.join(parent, 'package-'));
   try {
-    privateDirectory(directory);
-    return await runVerifiedTransaction(options, directory);
+    privateDirectory(directory, uid);
+    return await runVerifiedTransaction(options, directory, { stateDir, ...services });
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

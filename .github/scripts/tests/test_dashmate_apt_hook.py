@@ -117,6 +117,35 @@ class AptHookFrontEndTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(self.verifier_input(), ''.join(f'{line}\n' for line in lines))
 
+    def test_should_pass_every_line_that_does_not_start_with_a_package_name(self):
+        # apt copies a folded field value from the index verbatim, newline and indentation
+        # included, so a signed index can split one package's line in two. No package name
+        # starts outside [A-Za-z0-9], so such a line can only be an injected continuation.
+        folded = ['dashmate 5.2.1-1 amd64 none < 5.9.0-1 amd64 none **CONFIGURE**',
+                  ' x amd64 none /var/cache/apt/archives/dashmate_5.9.0-1_amd64.deb']
+        cases = {
+            'a folded version that hides an unpack behind a configure sentinel': (folded, folded[1:]),
+            'a folded version after a genuine unpack': (
+                [UNPACK, ' x amd64 none /var/cache/apt/archives/forged.deb'],
+                [UNPACK, ' x amd64 none /var/cache/apt/archives/forged.deb']),
+            'a line indented with a tab': (['\tx amd64 none /tmp/forged.deb'], ['\tx amd64 none /tmp/forged.deb']),
+            'a line starting with punctuation': (['-x amd64 none /tmp/forged.deb'], ['-x amd64 none /tmp/forged.deb']),
+            'a line starting with a non-ASCII byte': (['é /tmp/forged.deb'], ['é /tmp/forged.deb']),
+            'an empty line inside the package list': (['', 'curl 1 amd64 none < 2 amd64 none /tmp/c.deb'], ['']),
+        }
+        for shell in SHELLS:
+            for case, (lines, passed) in cases.items():
+                with self.subTest(shell=shell, case=case):
+                    # a locale that sorts letters together with other characters must not widen the range
+                    env = dict(os.environ, LC_ALL='en_US.UTF-8', LANG='en_US.UTF-8')
+                    result = self.run_hook(shell, protocol(*lines), env=env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(self.verifier_input(), ''.join(f'{line}\n' for line in passed))
+
+    def test_should_set_a_byte_wise_locale_before_matching(self):
+        source = HOOK.read_text()
+        self.assertLess(source.index('LC_ALL=C\n'), source.index('case $line in'))
+
     def test_should_pass_a_last_line_without_a_newline(self):
         for shell in SHELLS:
             with self.subTest(shell=shell):
