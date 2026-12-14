@@ -83,7 +83,7 @@ The check refuses:
 - a package whose SHA-256 is not in a manifest that two maintainers signed, or a manifest with fewer than two complete approvals;
 - a downgrade. To roll back on purpose, check the older package by hand with the `gpgv` steps of the [installation guide](installation.md#debian-package-from-the-github-releases-page) and install it with `sudo dpkg --install`;
 - dev and alpha builds: they are never signed by two maintainers, so the check has no exception for them. Install them with `sudo dpkg --install` after checking them by hand;
-- a package file in a directory that a user other than root can write, or that another user owns, such as a download under `/tmp`. dpkg opens the file again after the check, so only root may be able to replace it. Copy a downloaded package into a directory that only root can write and install it from there:
+- a package file that a user other than root owns, or that its group or other users can write, even when the group is root's, or a package file in a directory that a user other than root can write or owns, such as a download under `/tmp`. dpkg opens the file again after the check, so only root may be able to replace it. Copy a downloaded package into a directory that only root can write and install it from there:
 
   ```bash
   sudo install -d -m 0700 /root/dashmate-deb \

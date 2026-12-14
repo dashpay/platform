@@ -575,7 +575,8 @@ describe('verified package transaction', () => {
       assert.equal((await install(timer)).outcome, 'upgraded');
       assert.ok(calls.some((call) => call.includes('github.com') && call.endsWith('.deb')));
       assert.ok(calls.includes('pin check'));
-      assert.deepEqual(calls.slice(-6), ['tick lock', 'pin check', 'leases held', 'tick lock', 'apt install', 'released']);
+      // checked again after the evidence is staged, right before apt starts
+      assert.deepEqual(calls.slice(-8), ['tick lock', 'pin check', 'leases held', 'tick lock', 'leases held', 'tick lock', 'apt install', 'released']);
     });
   });
 
@@ -1118,6 +1119,42 @@ describe('verified package transaction', () => {
       };
       await assert.rejects(install(), /apt-hook/);
       assert.deepEqual(fs.readdirSync(layout()), []);
+    });
+
+    it('should defer without starting apt when staging the evidence uses up the tick', async () => {
+      const approve = {
+        mode: 'unattended',
+        policy: 'patch',
+        deadline: Date.now() + 30000,
+        assertLock() {},
+        authorize: async () => ({ assertHeld() {}, release: () => calls.push('leases released') }),
+      };
+      assert.equal((await install(approve)).outcome, 'soaking');
+      const observations = path.join(directory, 'releases.json');
+      const history = JSON.parse(fs.readFileSync(observations));
+      Object.values(history.seen)[0].firstSeenAt -= 7 * 3600000;
+      fs.writeFileSync(observations, JSON.stringify(history));
+      const { renameSync } = fs;
+      fs.renameSync = (from, to) => {
+        renameSync(from, to);
+        if (to === path.join(layout(), digest)) {
+          approve.deadline = Date.now() - 1;
+          calls.push('evidence published');
+        }
+      };
+      let result;
+      try {
+        result = await install(approve);
+      } finally {
+        fs.renameSync = renameSync;
+      }
+      assert.equal(result.outcome, 'deferred');
+      assert.match(result.message, /ran out of time before package installation/);
+      assert.ok(calls.includes('evidence published'));
+      assert.ok(!calls.includes('apt install'));
+      assert.deepEqual(fs.readdirSync(layout()), []);
+      assert.ok(!fs.existsSync(path.join(directory, 'package-install.json')));
+      assert.equal(calls.filter((call) => call === 'leases released').length, 1);
     });
 
     describe('when removing the staged evidence fails', () => {

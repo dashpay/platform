@@ -167,12 +167,12 @@ function openChecked(target, checked, accept) {
   return { fd, stat };
 }
 
-function packageFileOk({ uid, rootGid }) {
-  // A group may write the file only when it is root's group.
+function packageFileOk({ uid }) {
+  // No group may write the file, not even root's: its members need not be root, and dpkg opens
+  // the file again after the hook.
   // eslint-disable-next-line no-bitwise
-  return (stat) => stat.isFile() && stat.uid === uid && (stat.mode & 0o002) === 0
-    // eslint-disable-next-line no-bitwise
-    && ((stat.mode & 0o020) === 0 || stat.gid === rootGid) && stat.size <= PACKAGE_LIMIT;
+  return (stat) => stat.isFile() && stat.uid === uid && (stat.mode & 0o022) === 0
+    && stat.size <= PACKAGE_LIMIT;
 }
 
 /**
@@ -355,7 +355,6 @@ export async function verifyAptInstall(input, {
   stateDir = DEB_STATE_DIR,
   base = '/',
   uid = 0,
-  rootGid = 0,
   currentUid = process.getuid?.(),
   budget = HOOK_BUDGET,
 } = {}) {
@@ -378,7 +377,7 @@ export async function verifyAptInstall(input, {
     throw refusal('its version does not name a dashmate release', HOLD, announced);
   }
   const name = debAssetName(announced, arch);
-  const context = { base, uid, rootGid };
+  const context = { base, uid };
   const hooks = privateStateDirectory(stateDir, uid);
   try {
     const hash = hashPackage(unpack.file, context, announced);
@@ -392,7 +391,17 @@ export async function verifyAptInstall(input, {
     let failure;
     let matched = false;
     for (const source of sources) {
-      const evidence = await source();
+      let evidence;
+      try {
+        evidence = await source();
+      } catch (error) {
+        if (!failure) { throw error; }
+        // What the staged evidence already showed, such as a digest it does not name, says more
+        // than a failed fallback, so it stays the reason.
+        const { reason, advice } = failure.refusal;
+        failure = refusal(`${reason}; GitHub fallback failed (${oneLine(error.message)})`, advice, announced);
+        continue;
+      }
       if (!evidence) { continue; }
       // verifyRelease creates SHA256SUMS exclusively, so every manifest gets its own directory.
       const directory = fs.mkdtempSync(path.join(hooks, 'manifest-'));
