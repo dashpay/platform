@@ -456,7 +456,7 @@ struct ContactDetailView: View {
         Task { @MainActor in
             defer { isSavingContactInfo = false }
             do {
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                 let outcome = try await wallet.setDashPayContactInfo(
                     identityId: identity.identityId,
                     contactId: contactId,

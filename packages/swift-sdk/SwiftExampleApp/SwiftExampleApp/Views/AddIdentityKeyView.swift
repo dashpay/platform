@@ -83,11 +83,11 @@ struct AddIdentityKeyView: View {
         .critical, .high, .medium,
     ]
 
-    /// Filtered subset of `allContracts` matching the active
+    /// Filtered subset of `allContracts` matching the identity's
     /// network. Identities are network-scoped, so binding a key
     /// to a contract on a different network would never be valid.
     private var contractsForNetwork: [PersistentDataContract] {
-        allContracts.filter { $0.network == appState.currentNetwork }
+        allContracts.filter { $0.network == identity.network }
     }
 
     /// System contracts that declare `requiresIdentityEncryptionBoundedKey`
@@ -463,7 +463,7 @@ struct AddIdentityKeyView: View {
             errorMessage = "Wallet not loaded in the wallet manager."
             return
         }
-        let network = appState.sdk?.network ?? .testnet
+        let network = identity.network
         let chosenKeyId = nextKeyId
         let chosenSecurityLevel = effectiveSecurityLevel
         // Use the effective (purpose-aware) key type so encryption /
@@ -607,7 +607,7 @@ struct AddIdentityKeyView: View {
                 pubkeyBytes: pubkeyBytesForFFI,
                 contractBounds: contractBounds
             )
-            let signer = KeychainSigner(modelContainer: modelContext.container)
+            let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
             try await wallet.updateIdentity(
                 identityId: identity.identityId,
                 addPublicKeys: [newKey],
