@@ -2142,6 +2142,7 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::TokenError(..)
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
             | PlatformWalletError::TokenMintToPoolNotPermitted { .. }
+            | PlatformWalletError::TokenBurnFromPoolNotPermitted { .. }
             | PlatformWalletError::TokenShieldedPoolDisabled { .. }
             | PlatformWalletError::TokenShieldedInsufficientBalance { .. }
             | PlatformWalletError::TokenShieldedPoolSpendPending { .. }

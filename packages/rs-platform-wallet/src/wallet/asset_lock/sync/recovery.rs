@@ -210,6 +210,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::TokenShieldedPoolDisabled { .. }
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
             | PlatformWalletError::TokenMintToPoolNotPermitted { .. }
+            | PlatformWalletError::TokenBurnFromPoolNotPermitted { .. }
             | PlatformWalletError::TokenShieldedInsufficientBalance { .. }
             | PlatformWalletError::TokenShieldedPoolSpendPending { .. }
             | PlatformWalletError::ShieldedOperationInProgress
