@@ -540,10 +540,11 @@ mod tests {
         assert_eq!(opened.header, header());
         assert_eq!(opened.exchange_id, key_exchange_id(&SHARED_SECRET));
         assert_eq!(*opened.signature, [0x99; KEY_EXCHANGE_SIGNATURE_LEN]);
-        // The id, which links every use of the exchange, is not printed
-        let printed = format!("{opened:?}");
-        assert!(!printed.contains("exchange_id"));
-        assert!(!printed.contains(&format!("{:?}", opened.exchange_id)));
+        // Only the header is printed: not the id, which links every use of the exchange
+        assert_eq!(
+            format!("{opened:?}"),
+            format!("OpenedKeyExchangeBody {{ header: {:?}, .. }}", header())
+        );
 
         assert_eq!(
             open_key_exchange_recovery(&entry, &RECOVERY_SECRET).expect("it opens"),

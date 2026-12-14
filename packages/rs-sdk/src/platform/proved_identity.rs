@@ -47,7 +47,35 @@ pub(crate) async fn fetch_proved_identity(
 }
 
 /// How many identities [`fetch_proved_identities`] fetches at once.
-const PROVED_IDENTITY_FETCHES: usize = 4;
+pub(crate) const PROVED_IDENTITY_FETCHES: usize = 4;
+
+/// `identity_id` proved at or after `height` with `fetch`: fetched once more when a node served
+/// a proof from an earlier block, then the retryable `Error::StaleNode(StaleNodeError::Height)`.
+/// A failed fetch fails with its own error.
+pub(crate) async fn prove_at_least<F, Fut>(
+    identity_id: Identifier,
+    height: u64,
+    fetch: &F,
+) -> Result<ProvedIdentity, Error>
+where
+    F: Fn(Identifier) -> Fut,
+    Fut: std::future::Future<Output = Result<ProvedIdentity, Error>>,
+{
+    let mut proved = fetch(identity_id).await?;
+    if proved.proved_at_height < height {
+        proved = fetch(identity_id).await?;
+    }
+    if proved.proved_at_height < height {
+        tracing::debug!(
+            identity = %identity_id,
+            proved_at = proved.proved_at_height,
+            needed = height,
+            "an identity was proved twice before the block of an entry it checks"
+        );
+        return Err(stale_identity(height, proved.proved_at_height));
+    }
+    Ok(proved)
+}
 
 /// The identities `needed` lists, with `fetch` proving one identity: each is fetched, a few at
 /// a time, until proved at or after its height, twice at most. A stale second proof fails the
@@ -73,20 +101,10 @@ where
         .collect();
     futures::stream::iter(needed)
         .map(|(identity_id, height)| async move {
-            let mut proved = fetch(identity_id).await?;
-            if proved.proved_at_height < height {
-                proved = fetch(identity_id).await?;
-            }
-            if proved.proved_at_height < height {
-                tracing::debug!(
-                    identity = %identity_id,
-                    proved_at = proved.proved_at_height,
-                    needed = height,
-                    "an identity was proved twice before the block of an entry it checks"
-                );
-                return Err(stale_identity(height, proved.proved_at_height));
-            }
-            Ok((identity_id, proved))
+            Ok((
+                identity_id,
+                prove_at_least(identity_id, height, fetch).await?,
+            ))
         })
         .buffer_unordered(PROVED_IDENTITY_FETCHES)
         .try_collect()
