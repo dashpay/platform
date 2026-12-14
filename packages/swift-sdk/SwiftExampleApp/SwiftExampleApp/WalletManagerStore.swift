@@ -209,6 +209,19 @@ final class WalletManagerStore: ObservableObject {
     /// (`configureShieldedAgain(_:)`).
     @Published private(set) var shieldedStoreFailures: [Network: String] = [:]
 
+    /// Why the last activation of a network left it without a working
+    /// manager: `configure` failed after the manager it replaced was shut
+    /// down. Cleared when an activation of the network succeeds; the next
+    /// activation always tries again.
+    @Published private(set) var activationFailures: [Network: String] = [:]
+
+    /// Whether `manager`'s pending operation store did not open. Rust
+    /// decides that; a manager that cannot be asked is not replaced for it.
+    private static func pendingOperationStoreIsUnavailable(_ manager: PlatformWalletManager) -> Bool {
+        if case .unavailable = try? manager.pendingOperationStoreStatus() { return true }
+        return false
+    }
+
     init(modelContainer: ModelContainer, makeSdk: @escaping @MainActor (Network) throws -> SDK) {
         self.modelContainer = modelContainer
         self.makeSdk = makeSdk
@@ -222,21 +235,27 @@ final class WalletManagerStore: ObservableObject {
     /// Activate the manager for `network`, lazily creating + caching
     /// one configured against `sdk` if it's not already warm.
     ///
-    /// Idempotent: re-activating the current network is a no-op.
-    /// A failure in the fresh manager's `configure` propagates to the
-    /// caller. The cache and the active manager stay untouched in that
-    /// case, including a cached manager the fresh one would have
-    /// replaced, so a later retry can succeed.
+    /// Idempotent: re-activating the current network is a no-op, unless
+    /// the cached manager's pending operation store did not open, in which
+    /// case the manager is replaced so that the file is opened again.
     ///
-    /// Replacing a cached manager configured against another SDK awaits
-    /// that manager's `shutdown()` after the fresh one is configured and
-    /// before it restores wallets, so the old manager's teardown has
-    /// finished before the fresh one touches the network's persisted
-    /// wallets. That can take as long as the old manager's workers need to
-    /// stop. Until then the old manager stays cached, and active if it
-    /// was, but its handle is already revoked: `manager(for:)` and
-    /// `backgroundManager(for:)` still return it, and calls on it fail
-    /// with `invalidHandle`.
+    /// Replacing a cached manager (another SDK, or a store that did not
+    /// open) awaits that manager's `shutdown()` BEFORE the fresh one is
+    /// configured: a manager holds its pending operations file for as long
+    /// as it lives, and Rust lets one manager at a time open it, so a fresh
+    /// manager configured beside the old one would come up with an
+    /// unavailable store. That can take as long as the old manager's
+    /// workers need to stop.
+    ///
+    /// The cost is that a failure in the fresh manager's `configure` no
+    /// longer leaves a usable manager behind. It propagates to the caller,
+    /// the network's cache entry is dropped so the next activation builds a
+    /// manager again, and the failure is published in
+    /// `activationFailures` for the app to show; the replaced manager, if
+    /// it was the active one, stays `activeManager` with its handle
+    /// revoked, and calls on it fail with `invalidHandle`. Preparing the
+    /// pending operations directory is the one step that can fail before
+    /// the old manager is shut down, and then nothing changes.
     ///
     /// A call for a network whose activation is still running throws
     /// `ActivationInProgress` before it configures anything or suspends:
@@ -265,7 +284,8 @@ final class WalletManagerStore: ObservableObject {
         // failing proof verification. The manager built below against
         // the fresh SDK replaces it once `configure` succeeds.
         if let existing = managers[network] {
-            if managerSdks[network] === sdk {
+            let storeUnavailable = Self.pendingOperationStoreIsUnavailable(existing)
+            if managerSdks[network] === sdk, !storeUnavailable {
                 // A shielded store that did not open last time is tried
                 // again: until it opens, contact requests stay held (72).
                 if shieldedStoreFailures[network] != nil {
@@ -287,27 +307,25 @@ final class WalletManagerStore: ObservableObject {
                 category: .lifecycle,
                 fields: [
                     "network": .publicText(network.displayName),
-                    "reason": .publicText("sdk_changed"),
+                    "reason": .publicText(
+                        storeUnavailable ? "pending_operation_store_unavailable" : "sdk_changed"),
                 ]
             )
-            // The stale entry stays cached, and active if it was, until
-            // the manager built below replaces it. If `configure` throws,
-            // the store still tracks the manager that stays active on the
-            // SDK the app keeps.
         }
-        let manager = PlatformWalletManager()
-        try manager.configure(sdk: sdk, modelContainer: modelContainer)
+        // The only step that can fail while the stale manager is still
+        // whole. Never replaced by "no file": a manager without one keeps
+        // pending operations in memory and forgets them at the next launch.
+        let pendingOperationsFile = try PlatformWalletManager.preparePendingOperationsFile(
+            network: network)
         // A replaced active manager is shut down below, so its replacement
         // must become active even if the caller did not ask for that.
         let becomesActive = makeActive || managers[network] === activeManager
         if let stale = managers[network] {
-            // Nothing below can fail the replacement, so the stale manager
-            // goes now, before the fresh one loads this network's wallets.
-            // Its sync workers keep writing them until its native teardown
-            // ends, and `deinit` only schedules that teardown for whenever
-            // the last reference is released. Configuring first leaves it
-            // usable if `configure` throws: creating a native manager reads
-            // and writes no persisted state and starts no sync.
+            // The stale manager goes first: it holds the pending operations
+            // file until its native teardown ends, and its sync workers
+            // keep writing this network's wallets until then. `deinit` only
+            // schedules that teardown for whenever the last reference is
+            // released.
             if stale === activeManager {
                 // Shutting it down stops the active manager's SPV, so a
                 // start suspended in peer resolution must bail instead of
@@ -315,6 +333,29 @@ final class WalletManagerStore: ObservableObject {
                 invalidatePendingSpvStarts()
             }
             await stale.shutdown()
+        }
+        let manager = PlatformWalletManager()
+        do {
+            try manager.configure(
+                sdk: sdk,
+                modelContainer: modelContainer,
+                pendingOperationsFile: pendingOperationsFile)
+            activationFailures[network] = nil
+        } catch {
+            // The replaced manager is gone for good. Drop it from the cache
+            // so the next activation builds one instead of returning it,
+            // and say why this network has no working manager.
+            managers[network] = nil
+            managerSdks[network] = nil
+            activationFailures[network] = error.localizedDescription
+            SDKLogger.event(
+                "manager_activation_failed",
+                category: .lifecycle,
+                severity: .error,
+                fields: ["network": .publicText(network.displayName)],
+                error: error
+            )
+            throw error
         }
         // Open the shielded store before any wallet is loaded or created:
         // this app's persister keeps the private contact request scan state,

@@ -1,0 +1,843 @@
+//! The resume loop, giving up on an operation, and what a restart finds of
+//! an operation that was killed at each of its stages.
+//!
+//! A kill is a copy of the store's file taken at the stage: what is on disk
+//! at that moment, with none of the clean-up a dropped future runs. The
+//! restart is a new manager over the copy.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use dash_async::WorkerStatus;
+use dash_sdk::platform::transition::outcome::TransitionOutcome;
+use dash_sdk::platform::transition::status_by_hash::TransitionStatusByHash;
+use dashcore::Network;
+use dpp::state_transition::StateTransition;
+use drive_proof_verifier::types::blocks::BlockTransaction;
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use tempfile::TempDir;
+
+use super::{attempt, dispatched, gate, probe, stored, storing_probe, transition, ScriptedStore};
+use crate::broadcast_outcome::test_sdks::sdk_refusing_connections;
+use crate::error::PlatformWalletError;
+use crate::events::{EventHandler, PlatformEventHandler};
+use crate::manager::WalletWorker;
+use crate::outbox::crash_point::{Stage, CRASH_AT_VARIABLE, CRASH_LOG_PREFIX};
+use crate::outbox::kind::Attribution;
+use crate::outbox::policy::ResumePolicy;
+use crate::outbox::record::{IntentKey, LandedBy, OperationId, OperationState};
+use crate::outbox::resolve::{OutcomeSource, ResolveError};
+use crate::outbox::sqlite_store::SqliteOutboxStore;
+use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
+use crate::outbox::Outbox;
+use crate::test_support::persisters::RecordingPersister;
+use crate::wallet::platform_wallet::WalletId;
+use crate::wallet::PlatformWallet;
+use crate::{
+    PendingOperationInfo, PendingOperationKind, PendingOperationStatus, PendingOperationStore,
+    PendingOperationStoreStatus, PlatformWalletManager,
+};
+
+const POLICY: ResumePolicy = ResumePolicy::DEFAULT;
+const LANDED: OperationState = OperationState::Landed {
+    height: 77,
+    by: LandedBy::Hash,
+};
+
+/// The closed operations the handlers were told of.
+#[derive(Default)]
+struct ClosedEvents(Mutex<Vec<PendingOperationInfo>>);
+
+impl ClosedEvents {
+    fn seen(&self) -> Vec<PendingOperationInfo> {
+        self.0.lock().expect("events").clone()
+    }
+}
+
+impl EventHandler for ClosedEvents {}
+
+impl PlatformEventHandler for ClosedEvents {
+    fn on_pending_operation_resolved(&self, operation: &PendingOperationInfo) {
+        self.0.lock().expect("events").push(operation.clone());
+    }
+}
+
+/// Proved reads that answer what the test tells them to, and count how often
+/// they were asked.
+struct Reads {
+    in_block: Option<(u64, u32)>,
+    reads: AtomicUsize,
+}
+
+impl Reads {
+    /// The transition is in no block and may still execute.
+    fn still_possible() -> Self {
+        Self {
+            in_block: None,
+            reads: AtomicUsize::new(0),
+        }
+    }
+
+    /// A proved block at `height` holds the transition with result `code`.
+    fn in_block(height: u64, code: u32) -> Self {
+        Self {
+            in_block: Some((height, code)),
+            reads: AtomicUsize::new(0),
+        }
+    }
+
+    /// How many times the network was asked.
+    fn count(&self) -> usize {
+        self.reads.load(Ordering::SeqCst)
+    }
+}
+
+impl OutcomeSource for Reads {
+    async fn status_by_hash(
+        &self,
+        hash: [u8; 32],
+    ) -> Result<TransitionStatusByHash, dash_sdk::Error> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        Ok(match self.in_block {
+            Some((block_height, code)) => TransitionStatusByHash::InBlock {
+                block_height,
+                block_hash: [3; 32],
+                block_time_ms: 0,
+                transaction: Box::new(BlockTransaction {
+                    state_transition: transition(),
+                    hash,
+                    code,
+                    result_data: Vec::new(),
+                    gas_used: 0,
+                }),
+            },
+            None => TransitionStatusByHash::Unknown { node_height: None },
+        })
+    }
+
+    async fn outcome(&self, _: &StateTransition) -> Result<TransitionOutcome, dash_sdk::Error> {
+        Ok(TransitionOutcome::StillPossible {
+            checked_at_height: 10,
+            anchors_recorded_at: None,
+            until_height: None,
+        })
+    }
+}
+
+/// A manager with one wallet over `store`, its resume loop stopped so the
+/// test runs the passes itself.
+struct Fixture {
+    manager: Arc<PlatformWalletManager<RecordingPersister>>,
+    wallet: Arc<PlatformWallet>,
+    wallet_id: WalletId,
+    persister: Arc<RecordingPersister>,
+    events: Arc<ClosedEvents>,
+}
+
+impl Fixture {
+    async fn over(store: PendingOperationStore) -> Self {
+        let persister = Arc::new(RecordingPersister::new());
+        let events = Arc::new(ClosedEvents::default());
+        let manager = Arc::new(PlatformWalletManager::with_pending_operation_store(
+            Arc::new(
+                dash_sdk::SdkBuilder::new_mock()
+                    .with_network(Network::Testnet)
+                    .build()
+                    .expect("mock sdk"),
+            ),
+            Arc::clone(&persister),
+            Arc::clone(&events) as Arc<dyn PlatformEventHandler>,
+            store,
+        ));
+        let wallet = manager
+            .create_wallet_from_seed_bytes(
+                Network::Testnet,
+                &[42; 64],
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .expect("a wallet");
+        manager
+            .pending_operations_resume()
+            .stop_loop_for_test()
+            .await;
+        Self {
+            wallet_id: wallet.wallet_id(),
+            manager,
+            wallet,
+            persister,
+            events,
+        }
+    }
+
+    async fn in_memory() -> Self {
+        Self::over(PendingOperationStore::in_memory()).await
+    }
+
+    fn store(&self) -> &dyn OutboxStore {
+        &**self.wallet.outbox().store()
+    }
+
+    /// An operation of the wallet as a send that claimed its dispatch leaves
+    /// it, last handed to the network at `super::CREATED_AT + 1`.
+    fn dispatched(&self) -> OperationId {
+        dispatched(
+            self.store(),
+            self.wallet_id,
+            storing_probe(Attribution::Unknown),
+        )
+    }
+
+    /// One pass of the resume loop at `now`.
+    async fn pass(&self, reads: &Reads, now: u64) {
+        assert!(
+            self.manager
+                .pending_operations_resume()
+                .settle_at_from(reads, now)
+                .await,
+            "the pass was admitted"
+        );
+    }
+
+    fn listed(&self) -> Vec<PendingOperationInfo> {
+        self.manager
+            .pending_operations(&self.wallet_id)
+            .expect("listed")
+    }
+
+    fn gate_is_free(&self) -> bool {
+        self.store()
+            .gate_holder(self.wallet_id, &[gate(1)])
+            .expect("holder")
+            .is_none()
+    }
+}
+
+/// When an operation recorded by [`Fixture::dispatched`] was last sent.
+const SENT_AT: u64 = super::CREATED_AT + 1;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_start_the_loop_with_the_first_wallet_and_join_it_at_shutdown() {
+    let persister = Arc::new(RecordingPersister::new());
+    let manager = PlatformWalletManager::new(
+        Arc::new(dash_sdk::Sdk::new_mock()),
+        Arc::clone(&persister),
+        Arc::new(ClosedEvents::default()),
+    );
+    assert!(!manager.pending_operations_resume().is_running());
+
+    manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &[42; 64],
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .expect("a wallet");
+    assert!(manager.pending_operations_resume().is_running());
+
+    let report = manager.shutdown().await;
+
+    assert_eq!(
+        report.per_worker.get(&WalletWorker::PendingOperations),
+        Some(&WorkerStatus::Ok),
+        "{report:?}"
+    );
+    assert!(!manager.pending_operations_resume().is_running());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_look_at_once_for_what_an_earlier_process_sent_and_close_it() {
+    let fixture = Fixture::in_memory().await;
+    let id = fixture.dispatched();
+    let stores = fixture.persister.stored().len();
+
+    // Long after it was sent: the first pass after a restart.
+    fixture
+        .pass(&Reads::in_block(77, 0), SENT_AT + 86_400)
+        .await;
+
+    let record = stored(fixture.store(), id);
+    assert_eq!(record.state, LANDED);
+    assert!(record.applied && !record.is_open());
+    assert!(fixture.gate_is_free());
+    assert_eq!(fixture.persister.stored().len(), stores + 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_tell_the_handlers_once_of_an_operation_it_closes() {
+    let fixture = Fixture::in_memory().await;
+    let id = fixture.dispatched();
+    let reads = Reads::in_block(77, 0);
+
+    fixture.pass(&reads, SENT_AT + 60).await;
+    fixture.pass(&reads, SENT_AT + 6_000).await;
+
+    let seen = fixture.events.seen();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].id, id.0);
+    assert_eq!(seen[0].wallet_id, fixture.wallet_id);
+    assert_eq!(
+        seen[0].status,
+        PendingOperationStatus::Landed { height: 77 }
+    );
+    assert!(!seen[0].is_open && seen[0].outcome_applied);
+    // Closed is closed: the second pass asked nothing.
+    assert_eq!(reads.count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_leave_a_fresh_send_to_its_sender_and_space_its_own_looks() {
+    let fixture = Fixture::in_memory().await;
+    let id = fixture.dispatched();
+    let reads = Reads::still_possible();
+
+    // Its sender is still waiting for the result.
+    fixture.pass(&reads, SENT_AT + POLICY.check_base - 1).await;
+    assert_eq!(reads.count(), 0);
+
+    // The first look. Too early to send the bytes again.
+    let first = SENT_AT + POLICY.check_base;
+    fixture.pass(&reads, first).await;
+    assert_eq!(reads.count(), 1);
+    assert_eq!(stored(fixture.store(), id).rebroadcasts, 0);
+
+    // Not looked at again before the wait is over.
+    fixture
+        .pass(&reads, first + POLICY.check_delay(0) - 1)
+        .await;
+    assert_eq!(reads.count(), 1);
+
+    // The second look, and the bytes are due: sent once more.
+    let second = first + POLICY.check_delay(0);
+    fixture.pass(&reads, second).await;
+    assert_eq!(reads.count(), 2);
+    let record = stored(fixture.store(), id);
+    assert_eq!(record.rebroadcasts, 1);
+    assert_eq!(record.state, OperationState::Dispatched);
+
+    // The wait doubled.
+    fixture
+        .pass(&reads, second + POLICY.check_delay(1) - 1)
+        .await;
+    assert_eq!(reads.count(), 2);
+    fixture.pass(&reads, second + POLICY.check_delay(1)).await;
+    assert_eq!(reads.count(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_stop_sending_at_the_limit_and_keep_looking_and_holding() {
+    let fixture = Fixture::in_memory().await;
+    let id = fixture.dispatched();
+    for sent in 0..POLICY.max_rebroadcasts {
+        fixture
+            .store()
+            .note_rebroadcast(id, SENT_AT + u64::from(sent))
+            .expect("counted");
+    }
+    let reads = Reads::still_possible();
+
+    fixture.pass(&reads, SENT_AT + 1_000_000).await;
+
+    // Looked at, not sent again, still holding what it reserved.
+    assert_eq!(reads.count(), 1);
+    let record = stored(fixture.store(), id);
+    assert_eq!(record.rebroadcasts, POLICY.max_rebroadcasts);
+    assert_eq!(record.state, OperationState::Dispatched);
+    assert!(!fixture.gate_is_free());
+    let listed = fixture.listed();
+    assert!(listed[0].is_stalled && listed[0].is_open && listed[0].can_abandon);
+
+    // And closed as soon as a proved read decides it.
+    fixture
+        .pass(&Reads::in_block(77, 0), SENT_AT + 2_000_000)
+        .await;
+    assert_eq!(stored(fixture.store(), id).state, LANDED);
+    assert!(fixture.gate_is_free());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_send_nothing_for_a_wallet_removed_since_the_operation_was_found_due() {
+    let fixture = Fixture::in_memory().await;
+    // An engine over a store of its own, which the removal does not purge:
+    // what stops the send is the wallet's generation, not a missing record.
+    let store = ScriptedStore::over(Arc::new(InMemoryOutboxStore::new()));
+    let outbox = Outbox::new(store.clone());
+    let id = dispatched(&*store, fixture.wallet_id, probe(Attribution::Unknown));
+    let (sdk, _port) = sdk_refusing_connections();
+
+    // Found due, then the wallet goes before the send.
+    fixture
+        .manager
+        .remove_wallet(&fixture.wallet_id)
+        .await
+        .expect("remove");
+    let sent = outbox.rebroadcast_once(&sdk, &fixture.wallet, id).await;
+
+    assert!(
+        matches!(sent, Err(ResolveError::WalletRemoved(removed)) if removed == id),
+        "{sent:?}"
+    );
+    let record = stored(&*store, id);
+    assert_eq!(record.rebroadcasts, 0);
+    assert_eq!(record.last_attempt_at, Some(SENT_AT));
+    assert!(!store.calls().contains(&"note_rebroadcast"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_give_up_on_a_dispatched_operation_only_when_the_user_acknowledged_it() {
+    let fixture = Fixture::in_memory().await;
+    let id = fixture.dispatched();
+
+    let refused = fixture
+        .manager
+        .abandon_pending_operation(&fixture.wallet_id, id.0, false);
+
+    assert!(
+        matches!(&refused, Err(PlatformWalletError::PendingOperationNotAbandoned { operation, .. })
+            if *operation == id.to_string()),
+        "{refused:?}"
+    );
+    assert_eq!(
+        stored(fixture.store(), id).state,
+        OperationState::Dispatched
+    );
+    assert!(!fixture.gate_is_free());
+    assert!(fixture.events.seen().is_empty());
+
+    fixture
+        .manager
+        .abandon_pending_operation(&fixture.wallet_id, id.0, true)
+        .expect("abandoned");
+
+    // Closed without an outcome, holding nothing, its bytes kept.
+    let record = stored(fixture.store(), id);
+    assert!(matches!(record.state, OperationState::Abandoned { .. }));
+    assert!(!record.is_open() && !record.applied);
+    assert_eq!(record.attempts.len(), 1);
+    assert!(fixture.gate_is_free());
+    let listed = fixture.listed();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].status, PendingOperationStatus::Abandoned);
+    assert!(!listed[0].is_open && !listed[0].can_abandon && !listed[0].is_stalled);
+    let seen = fixture.events.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].status, PendingOperationStatus::Abandoned);
+
+    // The loop neither looks for it nor sends it again.
+    let reads = Reads::still_possible();
+    fixture.pass(&reads, SENT_AT + 1_000_000).await;
+    assert_eq!(reads.count(), 0);
+    assert_eq!(stored(fixture.store(), id).rebroadcasts, 0);
+    // And the same request can be recorded again.
+    fixture
+        .wallet
+        .outbox()
+        .reserve(
+            fixture.wallet_id,
+            probe(Attribution::Unknown),
+            IntentKey::new("intent"),
+            vec![gate(1)],
+        )
+        .expect("the intent and the gate are free");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_to_give_up_on_what_is_being_signed_is_decided_or_is_not_the_wallets() {
+    let fixture = Fixture::in_memory().await;
+    let not_abandoned = |result: Result<(), PlatformWalletError>| {
+        matches!(
+            result,
+            Err(PlatformWalletError::PendingOperationNotAbandoned { .. })
+        )
+    };
+
+    // Recorded and not dispatched: a request that is signing now.
+    let signing = fixture
+        .wallet
+        .outbox()
+        .reserve(
+            fixture.wallet_id,
+            probe(Attribution::Unknown),
+            IntentKey::new("signing"),
+            vec![gate(2)],
+        )
+        .expect("reserved");
+    assert!(not_abandoned(fixture.manager.abandon_pending_operation(
+        &fixture.wallet_id,
+        signing.id().0,
+        true
+    )));
+
+    // Its outcome is known and only waits to be written.
+    let decided = fixture.dispatched();
+    fixture
+        .store()
+        .set_outcome(decided, LANDED)
+        .expect("outcome");
+    assert!(not_abandoned(fixture.manager.abandon_pending_operation(
+        &fixture.wallet_id,
+        decided.0,
+        true
+    )));
+    assert_eq!(stored(fixture.store(), decided).state, LANDED);
+
+    // Another wallet's operation, and one that does not exist.
+    let other = dispatched(
+        fixture.store(),
+        super::OTHER_WALLET,
+        probe(Attribution::Unknown),
+    );
+    assert!(not_abandoned(fixture.manager.abandon_pending_operation(
+        &fixture.wallet_id,
+        other.0,
+        true
+    )));
+    assert_eq!(
+        stored(fixture.store(), other).state,
+        OperationState::Dispatched
+    );
+    assert!(not_abandoned(fixture.manager.abandon_pending_operation(
+        &fixture.wallet_id,
+        [9; 16],
+        true
+    )));
+    assert!(fixture.events.seen().is_empty());
+}
+
+fn file() -> (TempDir, PathBuf) {
+    let directory = tempfile::tempdir().expect("a directory");
+    let path = directory.path().join("pending.sqlite");
+    (directory, path)
+}
+
+fn open(path: &Path) -> PendingOperationStore {
+    PendingOperationStore::open_path(path, Network::Testnet).expect("open")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_list_and_give_up_on_an_operation_this_build_cannot_read() {
+    let (_directory, path) = file();
+    let id = {
+        let store = SqliteOutboxStore::open_path(&path, Network::Testnet).expect("open");
+        // The wallet id every fixture derives from its seed.
+        let wallet_id = Fixture::in_memory().await.wallet_id;
+        let id = dispatched(&store, wallet_id, probe(Attribution::Unknown));
+        store.make_unreadable(id);
+        id
+    };
+    let fixture = Fixture::over(open(&path)).await;
+
+    let listed = fixture.listed();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, id.0);
+    assert_eq!(listed[0].kind, PendingOperationKind::Unknown { tag: 65535 });
+    assert!(listed[0].is_open && listed[0].can_abandon && !listed[0].is_stalled);
+    assert!(!fixture.gate_is_free());
+    // The loop cannot resolve it, and does not try.
+    let reads = Reads::in_block(77, 0);
+    fixture.pass(&reads, SENT_AT + 1_000_000).await;
+    assert_eq!(reads.count(), 0);
+
+    fixture
+        .manager
+        .abandon_pending_operation(&fixture.wallet_id, id.0, true)
+        .expect("abandoned");
+
+    assert!(fixture.gate_is_free());
+    let listed = fixture.listed();
+    assert_eq!(listed[0].status, PendingOperationStatus::Abandoned);
+    assert!(!listed[0].is_open && !listed[0].can_abandon);
+    assert_eq!(fixture.events.seen().len(), 1);
+    // Once is all: it is closed.
+    assert!(matches!(
+        fixture
+            .manager
+            .abandon_pending_operation(&fixture.wallet_id, id.0, true),
+        Err(PlatformWalletError::PendingOperationNotAbandoned { .. })
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_build_the_manager_and_keep_nothing_when_the_file_does_not_open() {
+    let (_directory, path) = file();
+    // Another manager holds the file.
+    let holder = open(&path);
+
+    let store = PendingOperationStore::open_path_or_unavailable(&path, Network::Testnet);
+    let fixture = Fixture::over(store).await;
+
+    // The wallet is there; what needs the store is refused, with its reason.
+    assert!(matches!(
+        fixture.manager.pending_operation_store_status(),
+        PendingOperationStoreStatus::Unavailable(reason) if reason.contains("already open")
+    ));
+    assert!(fixture
+        .manager
+        .get_wallet(&fixture.wallet_id)
+        .await
+        .is_some());
+    let refused = |error: PlatformWalletError| {
+        matches!(&error, PlatformWalletError::PendingOperationStore(reason)
+            if reason.contains("unavailable"))
+    };
+    assert!(refused(
+        fixture
+            .wallet
+            .outbox()
+            .reserve(
+                fixture.wallet_id,
+                probe(Attribution::Unknown),
+                IntentKey::new("intent"),
+                vec![gate(1)],
+            )
+            .map(|_| ())
+            .expect_err("nothing is recorded")
+            .into()
+    ));
+    assert!(refused(
+        fixture
+            .manager
+            .pending_operations(&fixture.wallet_id)
+            .expect_err("nothing is listed")
+    ));
+    // A pass has nothing to look for, and asks nothing.
+    let reads = Reads::in_block(77, 0);
+    fixture.pass(&reads, SENT_AT + 1_000_000).await;
+    assert_eq!(reads.count(), 0);
+    // The records in the file cannot be purged, so the wallet stays.
+    assert!(refused(
+        fixture
+            .manager
+            .remove_wallet(&fixture.wallet_id)
+            .await
+            .expect_err("the removal is refused")
+    ));
+
+    // The next manager, built once the file is free, opens it.
+    drop(holder);
+    let store = PendingOperationStore::open_path_or_unavailable(&path, Network::Testnet);
+    let reopened = Fixture::over(store).await;
+    assert_eq!(
+        reopened.manager.pending_operation_store_status(),
+        PendingOperationStoreStatus::File
+    );
+    assert!(reopened.listed().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_report_where_a_manager_keeps_its_pending_operations() {
+    let (_directory, path) = file();
+
+    assert_eq!(
+        Fixture::in_memory()
+            .await
+            .manager
+            .pending_operation_store_status(),
+        PendingOperationStoreStatus::InMemory
+    );
+    assert_eq!(
+        Fixture::over(open(&path))
+            .await
+            .manager
+            .pending_operation_store_status(),
+        PendingOperationStoreStatus::File
+    );
+}
+
+/// The store's file and its write-ahead log, copied into `into` as a kill
+/// at this moment would leave them.
+fn copy_as_killed(path: &Path, into: &Path) -> PathBuf {
+    std::fs::create_dir_all(into).expect("a directory");
+    let copy = into.join("pending.sqlite");
+    std::fs::copy(path, &copy).expect("copy the file");
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    let wal = PathBuf::from(wal);
+    if wal.exists() {
+        let mut copied = copy.as_os_str().to_owned();
+        copied.push("-wal");
+        std::fs::copy(&wal, PathBuf::from(copied)).expect("copy the log");
+    }
+    copy
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn should_resume_from_the_file_what_a_kill_at_each_stage_leaves() {
+    let (directory, path) = file();
+    let killed = directory.path().join("killed");
+
+    // One operation run to its end, with the file copied at every stage.
+    let id = {
+        let fixture = Fixture::over(open(&path)).await;
+        let outbox = Arc::clone(fixture.wallet.outbox());
+        let reached: Arc<Mutex<Vec<Stage>>> = Arc::default();
+        {
+            let (path, killed, reached) = (path.clone(), killed.clone(), Arc::clone(&reached));
+            outbox.on_stage(move |stage| {
+                copy_as_killed(&path, &killed.join(stage.name()));
+                reached.lock().expect("stages").push(stage);
+            });
+        }
+        let reservation = outbox
+            .reserve(
+                fixture.wallet_id,
+                storing_probe(Attribution::Unknown),
+                IntentKey::new("intent"),
+                vec![gate(1)],
+            )
+            .expect("reserved");
+        let id = reservation.id();
+        // As the operation's own code does once it holds the reservation.
+        outbox.reached(Stage::Reserved);
+        let (sdk, _port) = sdk_refusing_connections();
+        outbox
+            .send_recorded(&sdk, reservation, &transition(), None)
+            .await
+            .expect("sent");
+        outbox
+            .resolve(&Reads::in_block(77, 0), &fixture.wallet, id, None)
+            .await
+            .expect("resolved");
+        assert_eq!(*reached.lock().expect("stages"), Stage::ALL);
+        assert_eq!(fixture.events.seen().len(), 1);
+        assert!(fixture.manager.shutdown().await.all_clean());
+        id
+    };
+
+    for stage in Stage::ALL {
+        let restarted =
+            Fixture::over(open(&killed.join(stage.name()).join("pending.sqlite"))).await;
+        let stores = restarted.persister.stored().len();
+        let reads = Reads::in_block(77, 0);
+        let listed = restarted.listed();
+
+        match stage {
+            // Nothing left the wallet: the record is gone, and what it held
+            // is free for the request to be made again.
+            Stage::Reserved | Stage::BytesStored => {
+                assert!(listed.is_empty(), "{stage:?}: {listed:?}");
+                assert!(restarted.gate_is_free(), "{stage:?}");
+                continue;
+            }
+            // The bytes may be on the network: the record is kept with them,
+            // still holding what it reserved.
+            Stage::DispatchClaimed | Stage::Dispatched => {
+                let record = stored(restarted.store(), id);
+                assert_eq!(record.state, OperationState::Dispatched, "{stage:?}");
+                assert_eq!(record.attempts[0].bytes, attempt().bytes, "{stage:?}");
+                assert_eq!(record.attempts[0].hash, attempt().hash, "{stage:?}");
+                assert!(!restarted.gate_is_free(), "{stage:?}");
+                assert_eq!(listed[0].status, PendingOperationStatus::Dispatched);
+            }
+            // The outcome is on disk and is not in the wallet's state.
+            Stage::OutcomeKnown | Stage::Applied => {
+                let record = stored(restarted.store(), id);
+                assert_eq!(record.state, LANDED, "{stage:?}");
+                assert!(record.is_open() && !record.applied, "{stage:?}");
+                assert!(!restarted.gate_is_free(), "{stage:?}");
+            }
+        }
+
+        // The first pass after the restart, however long ago it was sent.
+        restarted.pass(&reads, crate::outbox::now() + 3_600).await;
+
+        let record = stored(restarted.store(), id);
+        assert_eq!(record.state, LANDED, "{stage:?}");
+        assert!(record.applied && !record.is_open(), "{stage:?}");
+        assert!(restarted.gate_is_free(), "{stage:?}");
+        // Written to the wallet's state by this process: for a kill after
+        // the write, a second time, which the write must bear.
+        assert_eq!(restarted.persister.stored().len(), stores + 1, "{stage:?}");
+        assert_eq!(restarted.events.seen().len(), 1, "{stage:?}");
+        // A recorded outcome is applied without asking the network again.
+        let asked = match stage {
+            Stage::DispatchClaimed | Stage::Dispatched => 1,
+            _ => 0,
+        };
+        assert_eq!(reads.count(), asked, "{stage:?}");
+        assert!(restarted.manager.shutdown().await.all_clean());
+    }
+}
+
+/// What the child process of
+/// [`should_abort_at_the_stage_the_environment_names`] runs: a send over
+/// the file the parent named. Does nothing when run on its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn crash_point_child() {
+    let Ok(path) = std::env::var("PLATFORM_WALLET_CRASH_TEST_FILE") else {
+        return;
+    };
+    let store = SqliteOutboxStore::open_path(Path::new(&path), Network::Testnet).expect("open");
+    let outbox = Outbox::new(Arc::new(store));
+    let reservation = outbox
+        .reserve(
+            super::WALLET,
+            probe(Attribution::Unknown),
+            IntentKey::new("intent"),
+            vec![gate(1)],
+        )
+        .expect("reserved");
+    let (sdk, _port) = sdk_refusing_connections();
+    let _ = outbox
+        .send_recorded(&sdk, reservation, &transition(), None)
+        .await;
+    // Reached only when the environment named no stage of a send.
+    std::process::exit(0);
+}
+
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn should_abort_at_the_stage_the_environment_names() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let child = |stage: Option<&str>| {
+        let (directory, path) = file();
+        let mut command = Command::new(std::env::current_exe().expect("this test binary"));
+        command
+            .args([
+                "--exact",
+                "outbox::tests::resume::crash_point_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("PLATFORM_WALLET_CRASH_TEST_FILE", &path)
+            .env_remove(CRASH_AT_VARIABLE);
+        if let Some(stage) = stage {
+            command.env(CRASH_AT_VARIABLE, stage);
+        }
+        let output = command.output().expect("run the child");
+        (
+            directory,
+            path,
+            output.status,
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+
+    // Killed after the dispatch was claimed: the record is on disk as
+    // dispatched, and the one line names the stage.
+    let (_directory, path, status, stderr) = child(Some("after_dispatch_claimed"));
+    assert_eq!(status.signal(), Some(6), "aborted: {status:?}\n{stderr}");
+    let line = format!("{CRASH_LOG_PREFIX} stage=after_dispatch_claimed aborting");
+    assert!(stderr.lines().any(|found| found == line), "{stderr}");
+    let store = SqliteOutboxStore::open_path(&path, Network::Testnet).expect("open");
+    let open = store.open_operations(super::WALLET).expect("listed");
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].state, OperationState::Dispatched);
+    assert_eq!(open[0].attempts[0].bytes, attempt().bytes);
+
+    // A stage of another name, and no variable at all: the send runs on.
+    for stage in [Some("after_everything"), None] {
+        let (_directory, _path, status, stderr) = child(stage);
+        assert!(status.success(), "{stage:?}: {status:?}\n{stderr}");
+        assert!(
+            !stderr.contains(&format!("{CRASH_LOG_PREFIX} stage=")),
+            "{stage:?}: {stderr}"
+        );
+    }
+}

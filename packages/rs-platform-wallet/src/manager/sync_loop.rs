@@ -296,6 +296,15 @@ impl SyncLoop {
         drained
     }
 
+    /// Test-only: stop the loop and join its thread, leaving admission open.
+    /// A drain alone waits for a pass in flight, not for a thread that is
+    /// about to start one.
+    #[cfg(test)]
+    pub(crate) async fn join_loop_for_test(&self) {
+        self.registry.quiesce(self.worker).await;
+        assert!(!self.is_syncing(), "no pass outlives the loop thread");
+    }
+
     /// Test-only: claim the `is_syncing` slot and never release it,
     /// standing in for a pass wedged in a network / persister await.
     /// Returns `false` if the slot was already taken.

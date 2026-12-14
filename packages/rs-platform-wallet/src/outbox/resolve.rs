@@ -16,6 +16,7 @@ use dpp::serialization::PlatformDeserializableTrusted;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransition;
 
+use super::crash_point::Stage;
 use super::kind::{ApplyError, Attribution, Evidence, HandlerContext};
 use super::record::{CannotLandReason, LandedBy, OperationId, OperationState, PendingOperation};
 use super::store::OutboxStoreError;
@@ -101,6 +102,10 @@ pub(crate) enum ResolveError {
     /// The stored bytes do not decode to a transition.
     #[error("the stored bytes of pending operation {0} do not decode")]
     NotReplayable(OperationId),
+    /// The wallet was removed, or re-created under its id, since the handle
+    /// was taken: nothing is sent for it.
+    #[error("the wallet of pending operation {0} was removed")]
+    WalletRemoved(OperationId),
     /// A proved read failed.
     #[error(transparent)]
     Source(dash_sdk::Error),
@@ -144,15 +149,18 @@ impl Outbox {
                     self.store()
                         .set_outcome(id, outcome)
                         .map_err(ResolveError::Store)?;
+                    self.reached(Stage::OutcomeKnown);
                     outcome
                 }
             },
             outcome @ (OperationState::Landed { .. }
             | OperationState::FailedPaid { .. }
             | OperationState::CannotLand { .. }
-            | OperationState::Unattributed { .. }) => outcome,
+            | OperationState::Unattributed { .. }
+            | OperationState::Abandoned { .. }) => outcome,
         };
-        if record.applied {
+        // Applied, or given up on: nothing is written for it any more.
+        if record.applied || !record.is_open() {
             return Ok(Resolution::Closed(outcome));
         }
 
@@ -167,9 +175,8 @@ impl Outbox {
         }
         match record.kind.apply(context, &outcome, &generation).await {
             Ok(_durably_applied) => {
-                self.store()
-                    .mark_applied(id, now())
-                    .map_err(ResolveError::Store)?;
+                self.reached(Stage::Applied);
+                self.close(id).map_err(ResolveError::Store)?;
                 Ok(Resolution::Closed(outcome))
             }
             Err(error) => Ok(Resolution::NotApplied { outcome, error }),
@@ -181,12 +188,21 @@ impl Outbox {
     /// The network executes the same bytes at most once, so this is always
     /// safe. Whatever the node answers, the record's state stays as it was:
     /// only [`Self::resolve`] decides an outcome.
+    ///
+    /// Sent under the lifecycle gate of the wallet's generation, found
+    /// current under it: nothing is sent for a wallet that was removed, or
+    /// re-created under its id, however long ago the caller found the
+    /// operation due.
     pub(crate) async fn rebroadcast_once(
         &self,
         sdk: &dash_sdk::Sdk,
         wallet: &PlatformWallet,
         id: OperationId,
     ) -> Result<BroadcastDelivery, ResolveError> {
+        let _generation = wallet.core().generation_payment_guard().await;
+        if !wallet.core().is_current_generation().await {
+            return Err(ResolveError::WalletRemoved(id));
+        }
         let record = self.load(wallet, id)?;
         if record.state != OperationState::Dispatched {
             return Err(ResolveError::NotDispatched(id));

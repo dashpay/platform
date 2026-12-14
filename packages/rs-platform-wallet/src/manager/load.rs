@@ -767,6 +767,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // carries them. See `wallet::outpoint_locks`.
         persist_outpoint_locks(&*self.persister, load_locks_by_wallet);
 
+        // The wallets are published: look for the outcome of the operations
+        // an earlier process sent and did not see the result of.
+        self.resume_pending_operations();
+
         // Past the rollback point. A store configured before this load
         // restores the held wallets' private payments now, with no keys and
         // without waiting on the store, which a scan may hold; otherwise

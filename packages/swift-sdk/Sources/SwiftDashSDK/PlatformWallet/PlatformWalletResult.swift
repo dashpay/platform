@@ -467,6 +467,21 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// was sent, and it is not retryable as it is. The message is JSON
     /// (`fundingDuffs`, `minimumDuffs`); the typed case decodes it.
     case errorIdentityFundingBelowMinimum = 100
+    /// An earlier operation of the wallet was sent and its outcome is not
+    /// known yet, and this request is the same operation or spends from what
+    /// the earlier one holds. Nothing was signed or sent for this request.
+    /// The message is JSON (`operationId`); the typed case decodes it.
+    case errorPendingOperationInProgress = 101
+    /// An earlier request for this same operation was found to have
+    /// executed. Nothing new was signed or sent. The message is JSON
+    /// (`operationId`); the typed case decodes it.
+    case errorEarlierOperationExecuted = 102
+    /// The store of pending operations could not be used, or is unavailable
+    /// because its file did not open when the manager was configured.
+    /// Nothing was signed or sent.
+    case errorPendingOperationStore = 103
+    /// A pending operation was not given up on; nothing was changed.
+    case errorPendingOperationNotAbandoned = 104
 
     init(ffi: PlatformWalletFFIResultCode) {
         switch ffi {
@@ -640,6 +655,14 @@ public enum PlatformWalletResultCode: Int32, Sendable {
             self = .errorUnknown
         case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_IDENTITY_FUNDING_BELOW_MINIMUM:
             self = .errorIdentityFundingBelowMinimum
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_OPERATION_IN_PROGRESS:
+            self = .errorPendingOperationInProgress
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_EARLIER_OPERATION_EXECUTED:
+            self = .errorEarlierOperationExecuted
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_OPERATION_STORE:
+            self = .errorPendingOperationStore
+        case PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_PENDING_OPERATION_NOT_ABANDONED:
+            self = .errorPendingOperationNotAbandoned
         default:
             self = .errorUnknown
         }
@@ -967,6 +990,30 @@ public enum PlatformWalletError: LocalizedError {
     /// confirm. A lock that already has its proof is never refused for its
     /// amount.
     case identityFundingBelowMinimum(fundingDuffs: UInt64, minimumDuffs: UInt64, payment: PlatformPaymentClass? = nil)
+    /// An earlier operation of the wallet (`operationId`, the id
+    /// `PendingOperation.id` carries) was sent and its outcome is not known
+    /// yet, and this request is the same operation or spends from what the
+    /// earlier one holds (code 101). Nothing was signed or sent for this
+    /// request, and Rust classes it `.notSent`, not retryable: the request
+    /// goes through once the earlier operation has settled, which
+    /// `PlatformWalletManager.lastResolvedPendingOperation` and
+    /// `pendingOperations(walletId:)` show.
+    case pendingOperationInProgress(operationId: Data, payment: PlatformPaymentClass? = nil)
+    /// An earlier request for this same operation (`operationId`), whose
+    /// outcome was not known, was found to have executed (code 102). Nothing
+    /// new was signed or sent, and the wallet's state now shows the earlier
+    /// result. The same request made again is a new operation.
+    case earlierOperationExecuted(operationId: Data, payment: PlatformPaymentClass? = nil)
+    /// The store of pending operations could not be read or written, or is
+    /// unavailable because its file did not open when the manager was
+    /// configured (code 103; `PlatformWalletManager.pendingOperationStoreStatus()`
+    /// says which). Nothing was signed or sent. A manager configured anew
+    /// opens the file again.
+    case pendingOperationStore(String, payment: PlatformPaymentClass? = nil)
+    /// A pending operation was not given up on (code 104): the wallet holds
+    /// no such open operation, it is not one that can be given up on, or
+    /// the possible execution was not acknowledged. Nothing was changed.
+    case pendingOperationNotAbandoned(String, payment: PlatformPaymentClass? = nil)
     /// A shielded fund-from-asset-lock resume (generic outpoint resume or a
     /// repeated-UUID wallet drain) named a different Orchard recipient than
     /// the one the tracked lock recorded when it was built. Nothing was
@@ -1462,6 +1509,10 @@ public enum PlatformWalletError: LocalizedError {
              .assetLockTooManyInputs(_, let payment),
              .assetLockFeeAboveCeiling(_, _, let payment),
              .identityFundingBelowMinimum(_, _, let payment),
+             .pendingOperationInProgress(_, let payment),
+             .earlierOperationExecuted(_, let payment),
+             .pendingOperationStore(_, let payment),
+             .pendingOperationNotAbandoned(_, let payment),
              .assetLockRecipientMismatch(_, let payment),
              .assetLockNotChainLocked(_, let payment),
              .invitationKeysAlreadyRegistered(_, _, let payment),
@@ -1559,6 +1610,7 @@ public enum PlatformWalletError: LocalizedError {
              .assetLockFundingMismatch(let m, _), .assetLockInsufficientFunds(let m, _),
              .assetLockTooManyInputs(let m, _), .assetLockRecipientMismatch(let m, _),
              .assetLockNotChainLocked(let m, _), .invitationNotReady(let m, _),
+             .pendingOperationStore(let m, _), .pendingOperationNotAbandoned(let m, _),
              .privateContactRequestNeedsPrivateReply(let m, _),
              .shieldedBuildRequired(let m, _), .protocolVersionNotActive(let m, _),
              .privateContactRequestPending(let m, _), .privateContactPaymentsNotRestored(let m, _),
@@ -1629,6 +1681,14 @@ public enum PlatformWalletError: LocalizedError {
         case .identityFundingBelowMinimum(let fundingDuffs, let minimumDuffs, _):
             return "The new identity's keys need an asset lock of at least \(minimumDuffs) duffs; "
                 + "\(fundingDuffs) duffs were asked for."
+        case .pendingOperationInProgress(let operationId, _):
+            return "An earlier operation (\(operationId.map { String(format: "%02x", $0) }.joined())) "
+                + "is still in progress and its outcome is not known yet. Nothing was sent for "
+                + "this request; try again once it has settled."
+        case .earlierOperationExecuted(let operationId, _):
+            return "An earlier request for this operation "
+                + "(\(operationId.map { String(format: "%02x", $0) }.joined())) was found to have "
+                + "executed. Nothing new was sent; check the result before asking again."
         case .insufficientIdentityCredits(let identityId, let required, let available, _):
             return "Identity \(identityId) has \(available) credits but \(required) are required."
         case .invitationKeysAlreadyRegistered(let identityId, _, _):
@@ -1738,6 +1798,24 @@ public enum PlatformWalletError: LocalizedError {
             } else {
                 self = .unknown(detail, payment: payment)
             }
+        case .errorPendingOperationInProgress:
+            // JSON detail, decoded like code 100: a malformed payload
+            // degrades to `.unknown(detail)` rather than trapping.
+            if let operationId = PendingOperationDetail.decode(detail) {
+                self = .pendingOperationInProgress(operationId: operationId, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorEarlierOperationExecuted:
+            if let operationId = PendingOperationDetail.decode(detail) {
+                self = .earlierOperationExecuted(operationId: operationId, payment: payment)
+            } else {
+                self = .unknown(detail, payment: payment)
+            }
+        case .errorPendingOperationStore:
+            self = .pendingOperationStore(detail, payment: payment)
+        case .errorPendingOperationNotAbandoned:
+            self = .pendingOperationNotAbandoned(detail, payment: payment)
         case .errorAssetLockRecipientMismatch:
             self = .assetLockRecipientMismatch(detail, payment: payment)
         case .errorAssetLockNotChainLocked:
@@ -1985,6 +2063,29 @@ private struct IdentityFundingDetail: Decodable {
     static func decode(_ message: String?) -> IdentityFundingDetail? {
         guard let data = message?.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(IdentityFundingDetail.self, from: data)
+    }
+}
+
+/// Decoder for the JSON detail FFI result codes 101/102 put in the result
+/// `message`: `{"operationId":"<32 hex digits>"}`, the 16-byte id of the
+/// earlier pending operation.
+private enum PendingOperationDetail {
+    struct Detail: Decodable {
+        let operationId: String
+    }
+
+    static func decode(_ message: String?) -> Data? {
+        guard let data = message?.data(using: .utf8),
+              let detail = try? JSONDecoder().decode(Detail.self, from: data) else { return nil }
+        let hex = Array(detail.operationId.utf8)
+        guard hex.count == 32 else { return nil }
+        var bytes = Data(capacity: 16)
+        for index in stride(from: 0, to: hex.count, by: 2) {
+            guard let byte = UInt8(String(decoding: hex[index..<index + 2], as: UTF8.self), radix: 16)
+            else { return nil }
+            bytes.append(byte)
+        }
+        return bytes
     }
 }
 

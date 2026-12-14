@@ -836,6 +836,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             wallets.insert(wallet_id, Arc::clone(&platform_wallet));
             wallets
         });
+        // The manager holds a wallet: the resume loop runs from here on.
+        self.resume_pending_operations();
         // A store configured since the check above restored the wallets it
         // found published, which this one was not yet.
         #[cfg(feature = "shielded")]

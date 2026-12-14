@@ -50,6 +50,7 @@ use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
+use crate::outbox::crash_point::Stage;
 use crate::outbox::record::Gate;
 use crate::outbox::Outbox;
 #[cfg(feature = "shielded")]
@@ -882,7 +883,7 @@ impl PlatformWallet {
         self.settle_earlier_operations(Some(&top_up_intent_key(identity_id)), &[])
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        self.settle_pending_operations().await;
+        self.settle_open_operations().await;
         let topped_up = self
             .top_up_identity_with(
                 identity_id,
@@ -1090,6 +1091,7 @@ impl PlatformWallet {
             metadata,
             operation,
         } = send(signed).await?;
+        self.outbox.reached(Stage::OutcomeKnown);
         let proof_height = metadata.height;
         let (new_balance, applied) = self
             .apply_confirmed_top_up(

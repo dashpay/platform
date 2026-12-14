@@ -25,13 +25,16 @@
     )
 )]
 
+pub(crate) mod crash_point;
 pub(crate) mod kind;
+pub(crate) mod policy;
 pub(crate) mod record;
 pub(crate) mod resolve;
 pub(crate) mod sqlite_store;
 pub(crate) mod store;
 #[cfg(test)]
 mod tests;
+pub(crate) mod view;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -44,13 +47,18 @@ use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
 
+use self::crash_point::Stage;
 use self::kind::{DurablyApplied, OperationKind};
+use self::policy::ResumePolicy;
 use self::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, OperationState,
-    PendingOperation,
+    OperationSummary, PendingOperation,
 };
 use self::sqlite_store::SqliteOutboxStore;
-use self::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
+use self::store::{
+    InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError, UnavailableOutboxStore,
+};
+use self::view::{PendingOperationInfo, PendingOperationStoreStatus};
 use crate::broadcast_outcome::{
     broadcast_tracking_delivery_checked, BroadcastDelivery, DispatchStopped,
 };
@@ -93,6 +101,28 @@ impl PendingOperationStore {
         SqliteOutboxStore::open_path(path.as_ref(), network)
             .map(|store| Self(Arc::new(store)))
             .map_err(PendingOperationStoreError)
+    }
+
+    /// [`Self::open_path`], or, when the file does not open, a store that is
+    /// unavailable for that reason ([`Self::unavailable`]).
+    ///
+    /// For a host that must still build its manager when this side file is
+    /// damaged or held by another manager: the wallets load, sync and
+    /// receive, and what needs the store is refused until a manager is built
+    /// that opens the file. The manager reports which of the two it got
+    /// ([`PendingOperationStoreStatus`]).
+    pub fn open_path_or_unavailable(path: impl AsRef<Path>, network: Network) -> Self {
+        Self::open_path(path, network).unwrap_or_else(|error| {
+            tracing::error!(%error, "the pending operation store could not be opened");
+            Self::unavailable(error.to_string())
+        })
+    }
+
+    /// A store that keeps nothing and refuses everything, because of
+    /// `reason`. Never a store in memory under another name: an operation
+    /// that would be recorded is refused before it is signed.
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self(Arc::new(UnavailableOutboxStore::new(reason.into())))
     }
 }
 
@@ -243,15 +273,125 @@ pub(crate) enum SendError {
     StoreAfterDispatch(OutboxStoreError),
 }
 
+/// Told of each operation as it is closed.
+pub(crate) type ClosedObserver = Arc<dyn Fn(&PendingOperationInfo) + Send + Sync>;
+
+/// Called as a stage of an operation is reached.
+#[cfg(test)]
+pub(crate) type StageHook = Box<dyn Fn(Stage) + Send + Sync>;
+
 /// The engine: one per wallet manager, over the manager's store.
 pub(crate) struct Outbox {
     store: Arc<dyn OutboxStore>,
+    /// Told of each operation as it is closed.
+    observer: Option<ClosedObserver>,
+    /// Called as a stage of an operation is reached: where a test takes a
+    /// copy of the store's file, as a kill at that stage would leave it.
+    #[cfg(test)]
+    stage_hook: std::sync::Mutex<Option<StageHook>>,
 }
 
 impl Outbox {
     /// The engine over `store`.
     pub(crate) fn new(store: Arc<dyn OutboxStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            observer: None,
+            #[cfg(test)]
+            stage_hook: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// The engine telling `observer` of each operation as it is closed.
+    pub(crate) fn observed_by(mut self, observer: ClosedObserver) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    /// Call `hook` as each stage of an operation is reached.
+    #[cfg(test)]
+    pub(crate) fn on_stage(&self, hook: impl Fn(Stage) + Send + Sync + 'static) {
+        *self
+            .stage_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(hook));
+    }
+
+    /// A stage of an operation is reached. A development build asked to stop
+    /// at it stops here ([`crash_point`]).
+    pub(crate) fn reached(&self, stage: Stage) {
+        #[cfg(test)]
+        if let Some(hook) = self
+            .stage_hook
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+        {
+            hook(stage);
+        }
+        crash_point::reached(stage);
+    }
+
+    /// Where the engine keeps its records.
+    pub(crate) fn store_status(&self) -> PendingOperationStoreStatus {
+        self.store.status()
+    }
+
+    /// Every operation of the wallet the store holds, open or closed, oldest
+    /// first, as a host is shown them.
+    pub(crate) fn operations(
+        &self,
+        wallet_id: WalletId,
+    ) -> Result<Vec<PendingOperationInfo>, OutboxStoreError> {
+        Ok(self
+            .store
+            .summaries(wallet_id)?
+            .iter()
+            .map(|summary| PendingOperationInfo::of(summary, &ResumePolicy::DEFAULT))
+            .collect())
+    }
+
+    /// Give up on an open operation of the wallet: one that is dispatched,
+    /// or one this build cannot read. It is closed without an outcome and
+    /// holds nothing from here on; its bytes may have executed or may still
+    /// execute.
+    pub(crate) fn abandon(
+        &self,
+        wallet_id: WalletId,
+        id: OperationId,
+    ) -> Result<(), OutboxStoreError> {
+        self.store.abandon(wallet_id, id, now())?;
+        self.announce_closed(wallet_id, id);
+        Ok(())
+    }
+
+    /// Close an operation whose outcome is durably in the wallet's state,
+    /// and tell the observer, once: closing what is closed tells nobody.
+    fn close(&self, id: OperationId) -> Result<(), OutboxStoreError> {
+        let open = self.store.get(id)?.filter(PendingOperation::is_open);
+        self.store.mark_applied(id, now())?;
+        if let Some(record) = open {
+            self.announce_closed(record.wallet_id, id);
+        }
+        Ok(())
+    }
+
+    /// Tell the observer of the closed operation `id`.
+    fn announce_closed(&self, wallet_id: WalletId, id: OperationId) {
+        let Some(observer) = &self.observer else {
+            return;
+        };
+        let summary: Option<OperationSummary> = match self.store.summaries(wallet_id) {
+            Ok(all) => all.into_iter().find(|summary| summary.id == id),
+            Err(error) => {
+                tracing::warn!(operation = %id, %error,
+                    "a closed pending operation could not be read to announce it");
+                None
+            }
+        };
+        if let Some(summary) = summary {
+            observer(&PendingOperationInfo::of(&summary, &ResumePolicy::DEFAULT));
+        }
     }
 
     /// An engine over a store of its own, in memory: what a wallet handle
@@ -329,7 +469,13 @@ impl Outbox {
         _applied: DurablyApplied,
     ) -> Result<(), OutboxStoreError> {
         self.record_outcome(id, outcome)?;
-        self.store.mark_applied(id, now())
+        self.reached(Stage::Applied);
+        match self.close(id) {
+            // The user gave up on it while its sender waited: it stays
+            // abandoned, and the wallet's state holds the result.
+            Err(OutboxStoreError::NotAllowed { .. }) => Ok(()),
+            closed => closed,
+        }
     }
 
     /// Record the outcome of a dispatched operation that is not in the
@@ -421,6 +567,7 @@ impl Outbox {
                 },
             )
             .map_err(stored)?;
+        self.reached(Stage::BytesStored);
 
         let mut claimed = false;
         let delivery = broadcast_tracking_delivery_checked(sdk, state_transition, settings, || {
@@ -429,12 +576,16 @@ impl Outbox {
             }
             self.store.claim_dispatch(id, now())?;
             claimed = true;
+            self.reached(Stage::DispatchClaimed);
             Ok::<(), OutboxStoreError>(())
         })
         .await;
         // From the claim on the bytes may be on the network, and the record
         // is no longer the reservation's to withdraw.
         reservation.withdraw_on_drop = !claimed;
+        if claimed && !matches!(delivery, Ok(BroadcastDelivery::NeverDelivered(_))) {
+            self.reached(Stage::Dispatched);
+        }
 
         match delivery {
             Ok(BroadcastDelivery::Admitted) => {

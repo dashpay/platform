@@ -26,6 +26,7 @@ use crate::manager::dpns_sync::DpnsSyncPassSummary;
 use crate::manager::platform_address_sync::PlatformAddressSyncSummary;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncPassSummary;
+use crate::outbox::view::PendingOperationInfo;
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::ShieldedBalanceUpdate;
 
@@ -52,6 +53,20 @@ pub trait PlatformEventHandler: EventHandler {
     ///
     /// [`DpnsSyncManager`]: crate::manager::dpns_sync::DpnsSyncManager
     fn on_dpns_marketplace_sync_completed(&self, _summary: &DpnsSyncPassSummary) {}
+
+    /// Fired once a pending operation is closed: its outcome was found and
+    /// written to the wallet's state, or the user gave up on it. `operation`
+    /// is the record as it was closed, so its status is the outcome
+    /// ([`PendingOperationStatus`](crate::PendingOperationStatus)).
+    ///
+    /// Fired by whichever found the outcome first: the resume loop, the
+    /// operation's own sender, or a later request that met the record. It
+    /// may be called while the wallet's lifecycle gate is held, from inside
+    /// a pass a shutdown waits for: hand the event on and return, and do not
+    /// wait here for a wallet operation.
+    ///
+    /// Default impl is a no-op.
+    fn on_pending_operation_resolved(&self, _operation: &PendingOperationInfo) {}
 
     /// Fired after each [`ShieldedSyncManager`] pass completes,
     /// including passes that produced no updates or skipped every
@@ -210,6 +225,14 @@ impl PlatformEventManager {
         let handlers = self.handlers.load();
         for h in handlers.iter() {
             h.on_dpns_marketplace_sync_completed(summary);
+        }
+    }
+
+    /// Dispatch a closed pending operation to every handler.
+    pub fn on_pending_operation_resolved(&self, operation: &PendingOperationInfo) {
+        let handlers = self.handlers.load();
+        for h in handlers.iter() {
+            h.on_pending_operation_resolved(operation);
         }
     }
 

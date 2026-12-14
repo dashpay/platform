@@ -186,11 +186,19 @@ pub(crate) enum OperationState {
         /// The height by which its inputs were consumed.
         consumed_by_height: u64,
     },
+    /// The user gave up on a dispatched operation whose outcome was not
+    /// known, accepting that it may have executed or may still execute. The
+    /// wallet no longer sends or resolves it, and it holds nothing.
+    Abandoned {
+        /// When, in seconds since the Unix epoch.
+        at: u64,
+    },
 }
 
 impl OperationState {
-    /// Whether the operation can no longer change the network's state: every
-    /// state but [`Self::Recorded`] and [`Self::Dispatched`].
+    /// Whether the wallet is done finding the operation's outcome: every
+    /// state but [`Self::Recorded`] and [`Self::Dispatched`]. Of these, only
+    /// [`Self::Abandoned`] may still execute on the network.
     pub(crate) fn is_final(&self) -> bool {
         !matches!(self, OperationState::Recorded | OperationState::Dispatched)
     }
@@ -225,6 +233,7 @@ impl OperationState {
                 STATE_UNATTRIBUTED,
                 consumed_by_height.to_le_bytes().to_vec(),
             ),
+            OperationState::Abandoned { at } => (STATE_ABANDONED, at.to_le_bytes().to_vec()),
         }
     }
 
@@ -261,6 +270,7 @@ impl OperationState {
             STATE_UNATTRIBUTED if data.len() == 8 => Some(OperationState::Unattributed {
                 consumed_by_height: height()?,
             }),
+            STATE_ABANDONED if data.len() == 8 => Some(OperationState::Abandoned { at: height()? }),
             _ => None,
         }
     }
@@ -274,6 +284,61 @@ const STATE_LANDED: u8 = 2;
 const STATE_FAILED_PAID: u8 = 3;
 const STATE_CANNOT_LAND: u8 = 4;
 const STATE_UNATTRIBUTED: u8 = 5;
+/// The stored tag of [`OperationState::Abandoned`], which a store writes to
+/// a row it cannot otherwise read.
+pub(crate) const STATE_ABANDONED: u8 = 6;
+
+/// One operation as a store lists it: its plain columns, with its kind and
+/// its state read as far as this build can read them. A row this build
+/// cannot load as a [`PendingOperation`] is still listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OperationSummary {
+    /// Its id.
+    pub(crate) id: OperationId,
+    /// The wallet it belongs to.
+    pub(crate) wallet_id: WalletId,
+    /// The stored tag of its kind.
+    pub(crate) kind_tag: u16,
+    /// Its kind, when this build reads it.
+    pub(crate) kind: Option<OperationKind>,
+    /// Where it stands, when this build reads it.
+    pub(crate) state: Option<OperationState>,
+    /// Whether this build loads the whole record: its kind, its state, its
+    /// gates and its attempts.
+    pub(crate) readable: bool,
+    /// Whether its outcome is durably written to the wallet's state.
+    pub(crate) applied: bool,
+    /// Whether it still holds its intent key and its gates.
+    pub(crate) open: bool,
+    /// When it was recorded, in seconds since the Unix epoch.
+    pub(crate) created_at: u64,
+    /// When its bytes were last handed to the network.
+    pub(crate) last_attempt_at: Option<u64>,
+    /// How many times its bytes were sent again after the first send.
+    pub(crate) rebroadcasts: u32,
+    /// When it was closed.
+    pub(crate) closed_at: Option<u64>,
+}
+
+impl OperationSummary {
+    /// The summary of a record this build reads.
+    pub(crate) fn of(operation: &PendingOperation) -> Self {
+        Self {
+            id: operation.id,
+            wallet_id: operation.wallet_id,
+            kind_tag: operation.kind.tag(),
+            kind: Some(operation.kind.clone()),
+            state: Some(operation.state),
+            readable: true,
+            applied: operation.applied,
+            open: operation.is_open(),
+            created_at: operation.created_at,
+            last_attempt_at: operation.last_attempt_at,
+            rebroadcasts: operation.rebroadcasts,
+            closed_at: operation.closed_at,
+        }
+    }
+}
 
 /// A change a record's state does not allow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -421,13 +486,25 @@ impl PendingOperation {
     /// Close the operation: its outcome is durably in the wallet's state, so
     /// it gives up its intent key and its gates.
     pub(crate) fn mark_applied(&mut self, at: u64) -> Result<(), NotAllowed> {
-        if !self.state.is_final() {
+        if !self.state.is_final() || matches!(self.state, OperationState::Abandoned { .. }) {
             return Err(self.refuse("marking applied"));
         }
         self.applied = true;
         if self.closed_at.is_none() {
             self.closed_at = Some(at);
         }
+        self.gates.clear();
+        Ok(())
+    }
+
+    /// Give up on a dispatched operation: it is closed, holding nothing,
+    /// without an outcome. Its bytes may have executed or may still execute.
+    pub(crate) fn abandon(&mut self, at: u64) -> Result<(), NotAllowed> {
+        if self.state != OperationState::Dispatched || !self.is_open() {
+            return Err(self.refuse("abandoning"));
+        }
+        self.state = OperationState::Abandoned { at };
+        self.closed_at = Some(at);
         self.gates.clear();
         Ok(())
     }

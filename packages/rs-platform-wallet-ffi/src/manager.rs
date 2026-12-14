@@ -4,8 +4,8 @@ use crate::check_ptr;
 use crate::error::*;
 use crate::event_handler::{
     DpnsMarketplaceSyncCompletedFn, EventExtensionCallbacks, EventHandlerCallbacks,
-    EventHandlerCallbacksExtension, FFIEventHandler, ShieldedBalanceChangedFn,
-    PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
+    EventHandlerCallbacksExtension, FFIEventHandler, PendingOperationResolvedFn,
+    ShieldedBalanceChangedFn, PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::handle::*;
 use crate::persistence::{
@@ -30,9 +30,11 @@ use dash_context_provider::SpvSourceLease;
 use dash_sdk::Sdk;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use platform_wallet::changeset::PlatformWalletPersistence;
-use platform_wallet::{claim_spv_quorum_lease, PlatformWalletManager};
+use platform_wallet::{claim_spv_quorum_lease, PendingOperationStore, PlatformWalletManager};
 use platform_wallet::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};
-use std::os::raw::c_void;
+use std::ffi::CStr;
+use std::os::raw::{c_char, c_void};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 fn persistence_capabilities_declaration(
@@ -90,6 +92,7 @@ pub unsafe extern "C" fn platform_wallet_manager_create(
         PersistenceCapabilities::NONE,
         PersistenceExtensionCallbacks::default(),
         EventExtensionCallbacks::default(),
+        None,
         out_handle,
     )
 }
@@ -117,6 +120,7 @@ pub unsafe extern "C" fn platform_wallet_manager_create_with_persistence_capabil
         declaration,
         PersistenceExtensionCallbacks::default(),
         EventExtensionCallbacks::default(),
+        None,
         out_handle,
     )
 }
@@ -151,6 +155,7 @@ pub unsafe extern "C" fn platform_wallet_manager_create_with_persistence_extensi
         declaration,
         extensions,
         EventExtensionCallbacks::default(),
+        None,
         out_handle,
     )
 }
@@ -183,6 +188,7 @@ pub unsafe extern "C" fn platform_wallet_manager_create_with_extensions(
         declaration,
         persistence_extensions,
         event_extensions,
+        None,
         out_handle,
     )
 }
@@ -207,6 +213,157 @@ pub unsafe extern "C" fn platform_wallet_manager_create_with_sdk(
     persistence_capabilities: *const PersistenceCapabilitiesFFI,
     persistence_extension: *const PersistenceCallbacksExtension,
     event_extension: *const EventHandlerCallbacksExtension,
+    out_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    create_with_sdk(
+        sdk_handle,
+        persistence,
+        event_handler,
+        persistence_capabilities,
+        persistence_extension,
+        event_extension,
+        None,
+        out_handle,
+    )
+}
+
+/// The version of [`PlatformWalletManagerOptionsFFI`] this build reads.
+pub const PLATFORM_WALLET_MANAGER_OPTIONS_VERSION: u32 = 1;
+
+/// Size/version-tagged options of a manager, for
+/// [`platform_wallet_manager_create_with_sdk_and_options`]. Later options are
+/// appended at the end and read only when `struct_size` covers them.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PlatformWalletManagerOptionsFFI {
+    pub struct_size: usize,
+    pub version: u32,
+    pub reserved: u32,
+    /// The file the manager keeps its pending operations in, as a
+    /// NUL-terminated UTF-8 path, so that an operation sent with an unknown
+    /// outcome is still known after a restart. One file per network; one
+    /// live manager per file. Null keeps them in memory, by the host's
+    /// choice: a restart then forgets them.
+    ///
+    /// A file that does not open (damaged, of another network, written by a
+    /// later version, or held by another live manager) does not fail the
+    /// call: the manager is created with an unavailable store, which
+    /// `platform_wallet_manager_pending_operation_store_status` reports with
+    /// the reason, and refuses what needs the store with
+    /// `ErrorPendingOperationStore` before anything is signed. It never
+    /// falls back to memory. A manager created anew opens the file again.
+    pub pending_operations_path: *const c_char,
+}
+
+impl Default for PlatformWalletManagerOptionsFFI {
+    fn default() -> Self {
+        Self {
+            struct_size: std::mem::size_of::<Self>(),
+            version: PLATFORM_WALLET_MANAGER_OPTIONS_VERSION,
+            reserved: 0,
+            pending_operations_path: std::ptr::null(),
+        }
+    }
+}
+
+/// [`platform_wallet_manager_create_with_sdk`], with the options of
+/// [`PlatformWalletManagerOptionsFFI`].
+///
+/// `options` must point to at least its leading `struct_size` field. Unlike
+/// a callback extension, options are never dropped silently: an unknown
+/// `version`, a `struct_size` that does not cover the path, or a path that
+/// is not UTF-8 is refused with `ErrorInvalidParameter` or
+/// `ErrorUtf8Conversion`, because a manager that ignored the path would keep
+/// pending operations in memory without the host knowing. Rust copies the
+/// path during this call and never retains the pointer. On a non-`Success`
+/// return Rust has NOT taken ownership of either callback context.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_create_with_sdk_and_options(
+    sdk_handle: *mut rs_sdk_ffi::SDKHandle,
+    persistence: *const PersistenceCallbacks,
+    event_handler: *const EventHandlerCallbacks,
+    persistence_capabilities: *const PersistenceCapabilitiesFFI,
+    persistence_extension: *const PersistenceCallbacksExtension,
+    event_extension: *const EventHandlerCallbacksExtension,
+    options: *const PlatformWalletManagerOptionsFFI,
+    out_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    check_ptr!(options);
+    let pending_operations_path = unwrap_result_or_return!(pending_operations_path(options));
+    create_with_sdk(
+        sdk_handle,
+        persistence,
+        event_handler,
+        persistence_capabilities,
+        persistence_extension,
+        event_extension,
+        pending_operations_path,
+        out_handle,
+    )
+}
+
+/// The path of the pending operations file `options` names, `None` for a
+/// null path.
+///
+/// # Safety
+/// `options` must point to a live struct whose `struct_size` honestly
+/// describes its allocation, and its path, when covered and not null, must
+/// be a NUL-terminated string.
+unsafe fn pending_operations_path(
+    options: *const PlatformWalletManagerOptionsFFI,
+) -> Result<Option<PathBuf>, PlatformWalletFFIResult> {
+    let supplied_size = std::ptr::addr_of!((*options).struct_size).read();
+    let version_end =
+        std::mem::offset_of!(PlatformWalletManagerOptionsFFI, version) + std::mem::size_of::<u32>();
+    let path_end = std::mem::offset_of!(PlatformWalletManagerOptionsFFI, pending_operations_path)
+        + std::mem::size_of::<*const c_char>();
+    if supplied_size < version_end
+        || std::ptr::addr_of!((*options).version).read() != PLATFORM_WALLET_MANAGER_OPTIONS_VERSION
+    {
+        return Err(PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            format!(
+                "manager options are not version {PLATFORM_WALLET_MANAGER_OPTIONS_VERSION}; no \
+                 manager was created"
+            ),
+        ));
+    }
+    if supplied_size < path_end {
+        return Err(PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "manager options do not cover pending_operations_path; no manager was created"
+                .to_string(),
+        ));
+    }
+    let path = std::ptr::addr_of!((*options).pending_operations_path).read();
+    if path.is_null() {
+        return Ok(None);
+    }
+    match CStr::from_ptr(path).to_str() {
+        Ok(path) if !path.is_empty() => Ok(Some(PathBuf::from(path))),
+        Ok(_) => Err(PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            "pending_operations_path is empty; pass null to keep pending operations in memory"
+                .to_string(),
+        )),
+        Err(_) => Err(PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorUtf8Conversion,
+            "pending_operations_path is not UTF-8; no manager was created".to_string(),
+        )),
+    }
+}
+
+/// The body of the constructors that take an owning SDK handle.
+#[allow(clippy::too_many_arguments)]
+unsafe fn create_with_sdk(
+    sdk_handle: *mut rs_sdk_ffi::SDKHandle,
+    persistence: *const PersistenceCallbacks,
+    event_handler: *const EventHandlerCallbacks,
+    persistence_capabilities: *const PersistenceCapabilitiesFFI,
+    persistence_extension: *const PersistenceCallbacksExtension,
+    event_extension: *const EventHandlerCallbacksExtension,
+    pending_operations_path: Option<PathBuf>,
     out_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
     check_ptr!(sdk_handle);
@@ -237,6 +394,7 @@ pub unsafe extern "C" fn platform_wallet_manager_create_with_sdk(
         declaration,
         persistence_extensions,
         event_extensions,
+        pending_operations_path,
         out_handle,
     )
 }
@@ -471,6 +629,10 @@ unsafe fn event_extension_callbacks(
             DpnsMarketplaceSyncCompletedFn
         ),
         shielded_balance_changed: slot!(on_shielded_balance_changed_fn, ShieldedBalanceChangedFn),
+        pending_operation_resolved: slot!(
+            on_pending_operation_resolved_fn,
+            PendingOperationResolvedFn
+        ),
     }
 }
 
@@ -486,6 +648,7 @@ unsafe fn platform_wallet_manager_create_impl(
     declared_capabilities: PersistenceCapabilities,
     persistence_extensions: PersistenceExtensionCallbacks,
     event_extensions: EventExtensionCallbacks,
+    pending_operations_path: Option<PathBuf>,
     out_handle: *mut Handle,
 ) -> PlatformWalletFFIResult {
     check_ptr!(sdk_ptr);
@@ -543,7 +706,18 @@ unsafe fn platform_wallet_manager_create_impl(
     // return and leaves the spawned task running on that runtime.
     let _runtime_guard = runtime().enter();
 
-    let manager = PlatformWalletManager::new(sdk, persister, handler);
+    // Opened last, once nothing above can refuse: a file that does not open
+    // still yields a manager, whose store is unavailable and says why.
+    let pending_operations = match pending_operations_path {
+        Some(path) => PendingOperationStore::open_path_or_unavailable(path, sdk.network),
+        None => PendingOperationStore::in_memory(),
+    };
+    let manager = PlatformWalletManager::with_pending_operation_store(
+        sdk,
+        persister,
+        handler,
+        pending_operations,
+    );
     if let Some(lease) = spv_quorum_lease {
         manager.serve_spv_quorums(lease);
     }
@@ -1119,6 +1293,11 @@ mod tests {
     use super::*;
     use crate::contact_persistence::{
         ContactRequestRemovalFFI, PrivateContactRequestsPositionFFI, PrivateShieldedAddressFFI,
+    };
+    use crate::pending_operations::{
+        platform_wallet_manager_pending_operation_store_status,
+        platform_wallet_manager_pending_operations, platform_wallet_pending_operations_free,
+        PendingOperationStoreStatusFFI,
     };
     use crate::platform_address_p2pqkh_types::P2pqkhAddressEntryFFI;
     use dash_context_provider::{
@@ -2215,6 +2394,261 @@ mod tests {
         version: u32,
         reserved: u32,
         on_dpns_marketplace_sync_completed_fn: Option<DpnsMarketplaceSyncCompletedFn>,
+    }
+
+    unsafe extern "C" fn pending_operation_resolved(
+        _context: *mut c_void,
+        _operation: *const crate::pending_operations::PendingOperationFFI,
+    ) {
+    }
+
+    /// The event extension as a host compiled before the pending operation
+    /// slot existed lays it out.
+    #[repr(C)]
+    struct BalanceEventCallbacksExtension {
+        struct_size: usize,
+        version: u32,
+        reserved: u32,
+        on_dpns_marketplace_sync_completed_fn: Option<DpnsMarketplaceSyncCompletedFn>,
+        on_shielded_balance_changed_fn: Option<ShieldedBalanceChangedFn>,
+    }
+
+    /// The pending operation slot is read only when the host's `struct_size`
+    /// covers it: an extension sized before the slot keeps its earlier
+    /// callbacks and never has the new slot read.
+    #[test]
+    fn should_read_the_pending_operation_slot_only_when_the_event_extension_covers_it() {
+        let full = EventHandlerCallbacksExtension {
+            on_pending_operation_resolved_fn: Some(pending_operation_resolved),
+            ..EventHandlerCallbacksExtension::default()
+        };
+        let read = unsafe { event_extension_callbacks(&full) };
+        assert!(read.pending_operation_resolved.is_some());
+
+        let older = BalanceEventCallbacksExtension {
+            struct_size: std::mem::size_of::<BalanceEventCallbacksExtension>(),
+            version: PLATFORM_WALLET_EVENT_CALLBACKS_EXTENSION_VERSION,
+            reserved: 0,
+            on_dpns_marketplace_sync_completed_fn: Some(dpns_marketplace_sync_completed),
+            on_shielded_balance_changed_fn: Some(shielded_balance_changed),
+        };
+        assert_eq!(
+            older.struct_size,
+            std::mem::offset_of!(
+                EventHandlerCallbacksExtension,
+                on_pending_operation_resolved_fn
+            )
+        );
+        let read = unsafe {
+            event_extension_callbacks((&older as *const BalanceEventCallbacksExtension).cast())
+        };
+        assert!(read.dpns_marketplace_sync_completed.is_some());
+        assert!(read.shielded_balance_changed.is_some());
+        assert!(read.pending_operation_resolved.is_none());
+    }
+
+    /// The options name a file, or with a null path keep pending operations
+    /// in memory by the host's choice. Options this build cannot read in
+    /// full are refused: dropping the path would keep pending operations in
+    /// memory without the host knowing.
+    #[test]
+    fn should_refuse_options_it_cannot_read_instead_of_dropping_the_path() {
+        let read = |options: &PlatformWalletManagerOptionsFFI| {
+            unsafe { pending_operations_path(options) }.map_err(|mut refused| {
+                let code = refused.code;
+                unsafe { platform_wallet_ffi_result_free(&mut refused) };
+                code
+            })
+        };
+        let path = CString::new("/tmp/pending/outbox.sqlite").expect("path");
+        let named = PlatformWalletManagerOptionsFFI {
+            pending_operations_path: path.as_ptr(),
+            ..PlatformWalletManagerOptionsFFI::default()
+        };
+
+        assert_eq!(read(&PlatformWalletManagerOptionsFFI::default()), Ok(None));
+        assert_eq!(
+            read(&named),
+            Ok(Some(PathBuf::from("/tmp/pending/outbox.sqlite")))
+        );
+        assert_eq!(
+            read(&PlatformWalletManagerOptionsFFI {
+                version: PLATFORM_WALLET_MANAGER_OPTIONS_VERSION + 1,
+                ..named
+            }),
+            Err(PlatformWalletFFIResultCode::ErrorInvalidParameter)
+        );
+        assert_eq!(
+            read(&PlatformWalletManagerOptionsFFI {
+                struct_size: std::mem::offset_of!(
+                    PlatformWalletManagerOptionsFFI,
+                    pending_operations_path
+                ),
+                ..named
+            }),
+            Err(PlatformWalletFFIResultCode::ErrorInvalidParameter)
+        );
+        let empty = CString::new("").expect("empty");
+        assert_eq!(
+            read(&PlatformWalletManagerOptionsFFI {
+                pending_operations_path: empty.as_ptr(),
+                ..named
+            }),
+            Err(PlatformWalletFFIResultCode::ErrorInvalidParameter)
+        );
+        let not_utf8 = CString::new(vec![0xff, 0xfe]).expect("bytes");
+        assert_eq!(
+            read(&PlatformWalletManagerOptionsFFI {
+                pending_operations_path: not_utf8.as_ptr(),
+                ..named
+            }),
+            Err(PlatformWalletFFIResultCode::ErrorUtf8Conversion)
+        );
+    }
+
+    /// `platform_wallet_manager_create_with_sdk_and_options` for `path`,
+    /// returning the result's code.
+    fn create_with_options(
+        sdk: *mut rs_sdk_ffi::SDKHandle,
+        path: Option<&std::path::Path>,
+        out_handle: *mut Handle,
+    ) -> PlatformWalletFFIResultCode {
+        let capabilities = PersistenceCapabilitiesFFI {
+            version: PERSISTENCE_CAPABILITIES_VERSION,
+            reserved: 0,
+            bits: 0,
+        };
+        let path = path.map(|path| CString::new(path.to_str().expect("utf-8")).expect("path"));
+        let options = PlatformWalletManagerOptionsFFI {
+            pending_operations_path: path.as_ref().map_or(std::ptr::null(), |path| path.as_ptr()),
+            ..PlatformWalletManagerOptionsFFI::default()
+        };
+        let mut result = unsafe {
+            platform_wallet_manager_create_with_sdk_and_options(
+                sdk,
+                &persistence_callbacks(),
+                &event_callbacks(),
+                &capabilities,
+                &PersistenceCallbacksExtension::default(),
+                &EventHandlerCallbacksExtension::default(),
+                &options,
+                out_handle,
+            )
+        };
+        let code = result.code;
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        code
+    }
+
+    /// The store status of a manager, with the reason of an unavailable one.
+    fn store_status(manager: Handle) -> (PendingOperationStoreStatusFFI, Option<String>) {
+        let mut status = PendingOperationStoreStatusFFI::InMemory;
+        let mut reason: *mut c_char = std::ptr::null_mut();
+        let result = unsafe {
+            platform_wallet_manager_pending_operation_store_status(
+                manager,
+                &mut status,
+                &mut reason,
+            )
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        let text = (!reason.is_null()).then(|| {
+            unsafe { CStr::from_ptr(reason) }
+                .to_string_lossy()
+                .into_owned()
+        });
+        unsafe { crate::types::platform_wallet_string_free(reason) };
+        (status, text)
+    }
+
+    /// The code of listing the pending operations of a wallet.
+    fn list_code(manager: Handle) -> PlatformWalletFFIResultCode {
+        let wallet = [3u8; 32];
+        let mut rows = std::ptr::null_mut();
+        let mut count = 0;
+        let mut result = unsafe {
+            platform_wallet_manager_pending_operations(
+                manager,
+                wallet.as_ptr(),
+                &mut rows,
+                &mut count,
+            )
+        };
+        let code = result.code;
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+        unsafe { platform_wallet_pending_operations_free(rows, count) };
+        code
+    }
+
+    /// A manager is created wherever its pending operations end up: in the
+    /// file, in memory when no path was given, or nowhere when the file does
+    /// not open. The last is a manager that says why and refuses what needs
+    /// the store, never one that keeps the operations in memory; a manager
+    /// created anew opens the file again.
+    #[test]
+    fn should_create_a_manager_that_reports_where_its_pending_operations_are() {
+        let directory = tempfile::tempdir().expect("directory");
+        let file = directory.path().join("pending.sqlite");
+
+        let sdk = regtest_sdk_handle(rs_sdk_ffi::dash_sdk_create_trusted);
+        let mut in_memory = 0;
+        assert_eq!(
+            create_with_options(sdk, None, &mut in_memory),
+            PlatformWalletFFIResultCode::Success
+        );
+        assert_eq!(
+            store_status(in_memory),
+            (PendingOperationStoreStatusFFI::InMemory, None)
+        );
+        assert_eq!(list_code(in_memory), PlatformWalletFFIResultCode::Success);
+        let result = unsafe { platform_wallet_manager_destroy(in_memory) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+
+        let mut on_file = 0;
+        assert_eq!(
+            create_with_options(sdk, Some(&file), &mut on_file),
+            PlatformWalletFFIResultCode::Success
+        );
+        assert_eq!(
+            store_status(on_file),
+            (PendingOperationStoreStatusFFI::File, None)
+        );
+        assert_eq!(list_code(on_file), PlatformWalletFFIResultCode::Success);
+
+        // A second manager on the same file, while the first lives.
+        let other_sdk = regtest_sdk_handle(rs_sdk_ffi::dash_sdk_create_trusted);
+        let mut refused = 0;
+        assert_eq!(
+            create_with_options(other_sdk, Some(&file), &mut refused),
+            PlatformWalletFFIResultCode::Success,
+            "a file that does not open must not fail the create"
+        );
+        let (status, reason) = store_status(refused);
+        assert_eq!(status, PendingOperationStoreStatusFFI::Unavailable);
+        assert!(reason.is_some_and(|reason| !reason.is_empty()));
+        assert_eq!(
+            list_code(refused),
+            PlatformWalletFFIResultCode::ErrorPendingOperationStore
+        );
+        let result = unsafe { platform_wallet_manager_destroy(refused) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        let result = unsafe { platform_wallet_manager_destroy(on_file) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+
+        // Created anew once the first is gone, the file opens.
+        let mut reopened = 0;
+        assert_eq!(
+            create_with_options(other_sdk, Some(&file), &mut reopened),
+            PlatformWalletFFIResultCode::Success
+        );
+        assert_eq!(
+            store_status(reopened),
+            (PendingOperationStoreStatusFFI::File, None)
+        );
+        let result = unsafe { platform_wallet_manager_destroy(reopened) };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+        unsafe { rs_sdk_ffi::dash_sdk_destroy(sdk) };
+        unsafe { rs_sdk_ffi::dash_sdk_destroy(other_sdk) };
     }
 
     /// The shielded balance slot is read only when the host's `struct_size`

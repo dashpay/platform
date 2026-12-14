@@ -31,6 +31,10 @@ pub mod wallet;
 #[cfg(feature = "spv-context")]
 pub mod spv_context_provider;
 
+pub use manager::pending_operations::PendingOperationsManager;
+pub use outbox::view::{
+    PendingOperationInfo, PendingOperationKind, PendingOperationStatus, PendingOperationStoreStatus,
+};
 pub use outbox::{PendingOperationStore, PendingOperationStoreError};
 
 pub use error::{

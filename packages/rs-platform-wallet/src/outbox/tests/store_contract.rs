@@ -9,7 +9,9 @@ use super::{
     attempt, dispatched, gate, inserted, operation, probe, stored, CREATED_AT, OTHER_WALLET, WALLET,
 };
 use crate::outbox::kind::Attribution;
-use crate::outbox::record::{Attempt, DispatchState, LandedBy, OperationState};
+use crate::outbox::record::{
+    Attempt, DispatchState, LandedBy, NewOperation, OperationState, OperationSummary,
+};
 use crate::outbox::sqlite_store::SqliteOutboxStore;
 use crate::outbox::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 
@@ -256,6 +258,92 @@ fn should_list_the_open_operations_of_a_wallet_oldest_first(store: Arc<dyn Outbo
     assert_eq!(open, vec![earlier, later]);
 }
 
+fn should_close_an_abandoned_operation_and_release_what_it_held(store: Arc<dyn OutboxStore>) {
+    let id = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    let at = CREATED_AT + 500;
+
+    store.abandon(WALLET, id, at).expect("abandoned");
+
+    let record = stored(&*store, id);
+    assert_eq!(record.state, OperationState::Abandoned { at });
+    assert_eq!(record.closed_at, Some(at));
+    assert!(!record.is_open() && !record.applied);
+    // Its bytes are kept: they may still be what executed.
+    assert_eq!(record.attempts.len(), 1);
+    assert!(store.open_operations(WALLET).expect("open").is_empty());
+    assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
+    assert!(matches!(
+        store
+            .insert(operation(WALLET, "intent", &[gate(1)]))
+            .expect("insert"),
+        InsertOutcome::Inserted(_)
+    ));
+    // Nothing more becomes of it.
+    let not_allowed = |result: Result<(), OutboxStoreError>| {
+        matches!(result, Err(OutboxStoreError::NotAllowed { .. }))
+    };
+    assert!(not_allowed(store.abandon(WALLET, id, at + 1)));
+    assert!(not_allowed(store.set_outcome(id, LANDED)));
+    assert!(not_allowed(store.mark_applied(id, at + 1)));
+    assert!(not_allowed(store.note_rebroadcast(id, at + 1)));
+    assert_eq!(stored(&*store, id).state, OperationState::Abandoned { at });
+}
+
+fn should_abandon_only_a_dispatched_operation_of_the_wallet_named(store: Arc<dyn OutboxStore>) {
+    let recorded = inserted(&*store, operation(WALLET, "signing", &[gate(2)]));
+    let decided = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    store.set_outcome(decided, LANDED).expect("outcome");
+    let others = inserted(&*store, operation(OTHER_WALLET, "theirs", &[gate(3)]));
+    store.record_attempt(others, attempt()).expect("attempt");
+    store.claim_dispatch(others, CREATED_AT + 1).expect("claim");
+
+    assert!(matches!(
+        store.abandon(WALLET, recorded, CREATED_AT + 9),
+        Err(OutboxStoreError::NotAllowed { .. })
+    ));
+    assert!(matches!(
+        store.abandon(WALLET, decided, CREATED_AT + 9),
+        Err(OutboxStoreError::NotAllowed { .. })
+    ));
+    assert!(matches!(
+        store.abandon(WALLET, others, CREATED_AT + 9),
+        Err(OutboxStoreError::NotFound(_))
+    ));
+    assert_eq!(stored(&*store, recorded).state, OperationState::Recorded);
+    assert_eq!(stored(&*store, decided).state, LANDED);
+    assert_eq!(stored(&*store, others).state, OperationState::Dispatched);
+}
+
+fn should_list_every_operation_of_a_wallet_open_or_closed(store: Arc<dyn OutboxStore>) {
+    let closed = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    store.set_outcome(closed, LANDED).expect("outcome");
+    store
+        .mark_applied(closed, CREATED_AT + 60)
+        .expect("applied");
+    let open = inserted(
+        &*store,
+        NewOperation {
+            created_at: CREATED_AT + 100,
+            ..operation(WALLET, "later", &[gate(2)])
+        },
+    );
+    inserted(&*store, operation(OTHER_WALLET, "theirs", &[]));
+
+    let all = store.summaries(WALLET).expect("listed");
+
+    assert_eq!(
+        all.iter().map(|summary| summary.id).collect::<Vec<_>>(),
+        [closed, open]
+    );
+    assert_eq!(all[0], OperationSummary::of(&stored(&*store, closed)));
+    assert_eq!(all[1], OperationSummary::of(&stored(&*store, open)));
+    assert!(!all[0].open && all[0].applied && all[0].readable);
+    assert_eq!(all[0].state, Some(LANDED));
+    assert_eq!(all[0].closed_at, Some(CREATED_AT + 60));
+    assert!(all[1].open && !all[1].applied);
+    assert_eq!(all[1].state, Some(OperationState::Recorded));
+}
+
 macro_rules! for_every_store {
     ($($test:ident,)*) => {
         mod in_memory {
@@ -300,4 +388,7 @@ for_every_store!(
     should_answer_not_found_for_a_write_to_a_purged_operation,
     should_purge_one_wallets_operations_and_leave_another_wallets,
     should_list_the_open_operations_of_a_wallet_oldest_first,
+    should_close_an_abandoned_operation_and_release_what_it_held,
+    should_abandon_only_a_dispatched_operation_of_the_wallet_named,
+    should_list_every_operation_of_a_wallet_open_or_closed,
 );

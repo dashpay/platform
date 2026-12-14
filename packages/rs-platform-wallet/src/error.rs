@@ -1413,6 +1413,18 @@ pub enum PlatformWalletError {
         operation: String,
     },
 
+    /// A pending operation could not be abandoned: the wallet holds no such open operation,
+    /// the operation is not one that can be given up on (it is being signed now, or its
+    /// outcome is already known), or the caller did not acknowledge that the operation may
+    /// have executed or may still execute. Nothing was changed.
+    #[error("pending operation {operation} was not abandoned: {reason}")]
+    PendingOperationNotAbandoned {
+        /// The id of the operation.
+        operation: String,
+        /// Why it was not abandoned.
+        reason: String,
+    },
+
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
     /// Distinct from [`ShieldedInsufficientBalance`](Self::ShieldedInsufficientBalance),
@@ -2134,6 +2146,7 @@ impl PlatformWalletError {
             | Self::PendingOperationStore(_)
             | Self::PendingOperationInProgress { .. }
             | Self::EarlierOperationExecuted { .. }
+            | Self::PendingOperationNotAbandoned { .. }
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
@@ -2543,6 +2556,8 @@ impl PlatformWalletError {
                 // same refusal, or would pay twice.
                 | Self::PendingOperationInProgress { .. }
                 | Self::EarlierOperationExecuted { .. }
+                // Giving up on an operation is asked for once, by the user.
+                | Self::PendingOperationNotAbandoned { .. }
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
@@ -3663,7 +3678,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 145;
+    const VARIANT_COUNT: usize = 146;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3817,6 +3832,7 @@ mod payment_delivery_tests {
             E::PendingOperationStore(_) => 142,
             E::PendingOperationInProgress { .. } => 143,
             E::EarlierOperationExecuted { .. } => 144,
+            E::PendingOperationNotAbandoned { .. } => 145,
         }
     }
 
@@ -3850,6 +3866,13 @@ mod payment_delivery_tests {
             (E::PendingOperationStore(s()), NotSent),
             (E::PendingOperationInProgress { operation: s() }, NotSent),
             (E::EarlierOperationExecuted { operation: s() }, NotSent),
+            (
+                E::PendingOperationNotAbandoned {
+                    operation: s(),
+                    reason: s(),
+                },
+                NotSent,
+            ),
             (
                 E::IdentityKeysNeedNewerSdkVersion {
                     sdk_version: 15,

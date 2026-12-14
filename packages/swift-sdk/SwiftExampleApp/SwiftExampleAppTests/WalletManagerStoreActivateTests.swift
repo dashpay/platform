@@ -13,9 +13,12 @@ import XCTest
 ///   persisted wallets until that teardown ends, and dropping the manager only
 ///   schedules the teardown for whenever its last reference goes, so two
 ///   managers would run against the same wallets;
-/// - a replacement that fails to configure leaves the current manager cached,
-///   active and running, so the app keeps working on the SDK it keeps, and a
-///   later retry still replaces it;
+/// - the replaced manager is shut down before its replacement is configured,
+///   because it holds the pending operations file. A replacement that then
+///   fails to configure is published in `activationFailures` and leaves no
+///   cached manager, so the next activation builds one;
+/// - a manager whose pending operation store did not open is replaced on the
+///   next activation, which opens the file again;
 /// - an activation for a network whose previous activation is still waiting
 ///   for the replaced manager's shutdown is refused before it configures
 ///   anything. Both would otherwise replace the same cached manager, and the
@@ -75,12 +78,13 @@ final class WalletManagerStoreActivateTests: XCTestCase {
         await store.activeManager.shutdown()
     }
 
-    func testShouldKeepTheCurrentManagerWhenItsReplacementFailsToConfigure() async throws {
+    func testShouldReportAFailedReplacementAndBuildAManagerOnTheNextActivation() async throws {
         let store = WalletManagerStore(
             modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
         try await store.activate(
             network: .regtest, sdk: try SDK(network: .regtest, contextProvider: .spv))
-        let current = store.activeManager
+        let replaced = store.activeManager
+        XCTAssertNil(store.activationFailures[.regtest])
 
         // Only one manager can hold an SDK's SPV quorum source slot, so a
         // rebuilt SDK whose slot is already held makes the replacement's
@@ -96,18 +100,56 @@ final class WalletManagerStoreActivateTests: XCTestCase {
                 error.localizedDescription)
         }
 
-        XCTAssertIdentical(store.activeManager, current)
-        XCTAssertIdentical(store.manager(for: .regtest), current)
-        XCTAssertTrue(
-            current.isConfigured,
-            "a failed replacement must not shut down the manager the app keeps"
-        )
+        // The replaced manager was shut down first, because it held the
+        // pending operations file. The failure is published, not silent,
+        // and the cache holds no manager a later activation would return.
+        XCTAssertFalse(replaced.isConfigured)
+        XCTAssertNil(store.manager(for: .regtest))
+        XCTAssertEqual(
+            store.activationFailures[.regtest]?.contains("already serves this SDK's quorum keys"),
+            true)
 
-        // Once the slot is free, the same rebuild replaces the kept manager.
+        // Once the slot is free, the next activation builds a manager.
         await slotHolder.shutdown()
         try await store.activate(network: .regtest, sdk: rebuilt)
-        XCTAssertNotIdentical(store.activeManager, current)
-        XCTAssertFalse(current.isConfigured)
+        XCTAssertNotIdentical(store.activeManager, replaced)
+        XCTAssertTrue(store.activeManager.isConfigured)
+        XCTAssertIdentical(store.manager(for: .regtest), store.activeManager)
+        XCTAssertNil(store.activationFailures[.regtest])
+        await store.activeManager.shutdown()
+    }
+
+    /// The store passes Rust a file for pending operations, and a manager
+    /// whose file did not open is replaced on the next activation with the
+    /// same SDK, which opens the file again.
+    func testShouldReplaceAManagerWhosePendingOperationStoreDidNotOpen() async throws {
+        // Hold the network's file with a manager of another store.
+        let holderStore = WalletManagerStore(
+            modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
+        try await holderStore.activate(
+            network: .regtest, sdk: try SDK(network: .regtest, contextProvider: .spv))
+        XCTAssertEqual(try holderStore.activeManager.pendingOperationStoreStatus(), .file)
+
+        let store = WalletManagerStore(
+            modelContainer: try DashModelContainer.createInMemory(), makeSdk: strictSpvSdk)
+        let sdk = try SDK(network: .regtest, contextProvider: .spv)
+        try await store.activate(network: .regtest, sdk: sdk)
+        let unavailable = store.activeManager
+        guard case .unavailable(let reason) = try unavailable.pendingOperationStoreStatus() else {
+            return XCTFail("a second manager on the same file must report an unavailable store")
+        }
+        XCTAssertFalse(reason.isEmpty)
+        XCTAssertThrowsError(try unavailable.pendingOperations(walletId: Data(repeating: 1, count: 32))) {
+            guard case PlatformWalletError.pendingOperationStore = $0 else {
+                return XCTFail("expected the typed store refusal, got \($0)")
+            }
+        }
+
+        // With the file free, activating again with the same SDK replaces it.
+        await holderStore.activeManager.shutdown()
+        try await store.activate(network: .regtest, sdk: sdk)
+        XCTAssertNotIdentical(store.activeManager, unavailable)
+        XCTAssertEqual(try store.activeManager.pendingOperationStoreStatus(), .file)
         await store.activeManager.shutdown()
     }
 

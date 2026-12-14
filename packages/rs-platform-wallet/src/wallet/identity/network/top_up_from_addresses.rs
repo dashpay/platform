@@ -30,6 +30,7 @@ use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
 use crate::broadcast_outcome::BroadcastDelivery;
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::outbox::crash_point::Stage;
 use crate::outbox::kind::{AddressTopUp, OperationKind};
 use crate::outbox::record::{Gate, IntentKey, OperationId};
 use crate::outbox::{Reservation, SendError, Sent, SentDelivery};
@@ -388,6 +389,7 @@ impl IdentityWallet {
                 .map(|address| Gate::PlatformAddress(*address))
                 .collect(),
         )?;
+        self.outbox.reached(Stage::Reserved);
         let user_fee_increase = settings
             .as_ref()
             .and_then(|settings| settings.user_fee_increase)

@@ -184,6 +184,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::PendingOperationStore(..)
             | PlatformWalletError::PendingOperationInProgress { .. }
             | PlatformWalletError::EarlierOperationExecuted { .. }
+            | PlatformWalletError::PendingOperationNotAbandoned { .. }
             | PlatformWalletError::PlatformShieldCapacityExceeded { .. }
             | PlatformWalletError::ShieldedBuildError(..)
             | PlatformWalletError::ShieldedBroadcastFailed(..)

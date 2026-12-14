@@ -769,6 +769,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::PendingOperationStore(..)
         | E::PendingOperationInProgress { .. }
         | E::EarlierOperationExecuted { .. }
+        | E::PendingOperationNotAbandoned { .. }
         | E::IdentityKeysNeedNewerSdkVersion { .. }
         | E::IdentityFundingBelowMinimum { .. }
         | E::PreparedPaymentAddressTaken(..)

@@ -2,6 +2,7 @@
 
 mod manager;
 mod resolve;
+mod resume;
 mod send;
 mod sqlite;
 mod store_contract;
@@ -17,9 +18,10 @@ use dpp::util::hash::hash_single;
 use super::kind::{Attribution, OperationKind, Probe};
 use super::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, OperationState,
-    PendingOperation,
+    OperationSummary, PendingOperation,
 };
 use super::store::{InsertOutcome, OutboxStore, OutboxStoreError};
+use super::view::PendingOperationStoreStatus;
 use crate::wallet::platform_wallet::WalletId;
 
 /// A wallet id.
@@ -160,6 +162,24 @@ impl ScriptedStore {
 }
 
 impl OutboxStore for ScriptedStore {
+    fn status(&self) -> PendingOperationStoreStatus {
+        self.inner.status()
+    }
+
+    fn abandon(
+        &self,
+        wallet_id: WalletId,
+        id: OperationId,
+        at: u64,
+    ) -> Result<(), OutboxStoreError> {
+        self.call("abandon")?;
+        self.inner.abandon(wallet_id, id, at)
+    }
+
+    fn summaries(&self, wallet_id: WalletId) -> Result<Vec<OperationSummary>, OutboxStoreError> {
+        self.inner.summaries(wallet_id)
+    }
+
     fn insert(&self, new: NewOperation) -> Result<InsertOutcome, OutboxStoreError> {
         self.call("insert")?;
         self.inner.insert(new)

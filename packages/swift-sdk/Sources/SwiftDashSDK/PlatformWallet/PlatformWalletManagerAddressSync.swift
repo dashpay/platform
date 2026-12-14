@@ -87,6 +87,7 @@ final class PlatformWalletEventHandler: @unchecked Sendable {
         callbacks.reserved = 0
         callbacks.on_dpns_marketplace_sync_completed_fn = dpnsMarketplaceSyncCompletedCallback
         callbacks.on_shielded_balance_changed_fn = shieldedBalanceChangedCallback
+        callbacks.on_pending_operation_resolved_fn = pendingOperationResolvedCallback
         return callbacks
     }
 }
