@@ -31,6 +31,8 @@ use crate::manager::{PlatformWalletManager, WalletWorker};
 use crate::outbox::now;
 use crate::outbox::policy::{ResumePolicy, ResumeSchedule};
 use crate::outbox::record::OperationId;
+#[cfg(test)]
+use crate::outbox::resolve::OutcomeSource;
 use crate::outbox::store::OutboxStoreError;
 use crate::outbox::view::{PendingOperationInfo, PendingOperationStoreStatus};
 use crate::wallet::platform_wallet::WalletId;
@@ -120,11 +122,7 @@ impl PendingOperationsManager {
     /// [`Self::settle_at`], reading outcomes from `source`: a seam so a test
     /// can script the proved reads. Returns whether the pass was admitted.
     #[cfg(test)]
-    pub(crate) async fn settle_at_from(
-        &self,
-        source: &impl crate::outbox::resolve::OutcomeSource,
-        now: u64,
-    ) -> bool {
+    pub(crate) async fn settle_at_from(&self, source: &impl OutcomeSource, now: u64) -> bool {
         let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return false;
         };
