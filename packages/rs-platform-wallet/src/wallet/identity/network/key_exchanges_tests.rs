@@ -789,3 +789,32 @@ async fn should_find_the_newest_exchange_whose_recipient_key_is_still_eligible()
     let stranger = Party::new(0xD7, &[(5, 0x4B)]);
     assert_eq!(found(stranger.identity()).await, None);
 }
+
+/// Neither a kept exchange nor a sent one prints its id, which links every use of the exchange.
+#[test]
+fn should_not_print_an_exchange_id() {
+    let exchange_id = [0xA7; 32];
+    let stored = StoredKeyExchange {
+        exchange_id,
+        initiator_id: Identifier::new([1; 32]),
+        recipient_id: Identifier::new([2; 32]),
+        initiator_key_id: 2,
+        recipient_key_id: 3,
+        bucket: 108,
+        position: 0,
+        block_height: 500,
+        block_time_ms: APPENDED_AT,
+        entry: vec![0; KEY_EXCHANGE_ENTRY_LEN],
+    };
+    let sent = KeyExchangeSent {
+        exchange_id,
+        bucket: 108,
+        initiator_key_id: 2,
+        recipient_key_id: 3,
+    };
+    for printed in [format!("{stored:?}"), format!("{sent:?}")] {
+        assert!(!printed.contains("exchange_id"), "{printed}");
+        assert!(!printed.contains(&hex::encode(exchange_id)), "{printed}");
+        assert!(!printed.contains(&format!("{exchange_id:?}")), "{printed}");
+    }
+}

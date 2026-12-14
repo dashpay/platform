@@ -176,7 +176,7 @@ enum OpenedEntry {
 
 /// A key exchange one of the wallet's identities wrote, as
 /// `PlatformWallet::send_key_exchange` will return it once it writes them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct KeyExchangeSent {
     /// The exchange's id, derived from its secret (`platform_encryption::key_exchange_id`).
     pub exchange_id: [u8; 32],
@@ -186,6 +186,17 @@ pub struct KeyExchangeSent {
     pub initiator_key_id: KeyID,
     /// The recipient's `ML_KEM_768_ECDH_P384` key it was written to.
     pub recipient_key_id: KeyID,
+}
+
+// The id links every use of the exchange, so it is not printed
+impl std::fmt::Debug for KeyExchangeSent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyExchangeSent")
+            .field("bucket", &self.bucket)
+            .field("initiator_key_id", &self.initiator_key_id)
+            .field("recipient_key_id", &self.recipient_key_id)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One of the wallet's identities as the sync reads for it.
