@@ -453,40 +453,62 @@ final class MnemonicPassphraseTests: XCTestCase {
         XCTAssertNotEqual(withPassphrase, mnemonicStamp, "the stamp covers both items")
         XCTAssertTrue(withPassphrase.hasPrefix(mnemonicStamp), withPassphrase)
 
+        // A flagged mnemonic without its passphrase is no state to cache a
+        // verification for.
         try storage.deletePassphrase(for: walletId)
-        let afterDelete = try XCTUnwrap(storage.seedKeychainStamp(for: walletId))
-        XCTAssertNotEqual(afterDelete, withPassphrase, "a removed passphrase invalidates the marker")
-        XCTAssertEqual(afterDelete, mnemonicStamp)
+        XCTAssertNil(storage.seedKeychainStamp(for: walletId))
+
+        try storage.storeMnemonic(mnemonic, for: walletId)
+        XCTAssertEqual(
+            storage.seedKeychainStamp(for: walletId), storage.mnemonicKeychainStamp(for: walletId))
     }
 
-    func testSeedStampChangesWhenOnlyThePassphraseItemIsRewritten() throws {
+    /// Keychain dates can be whole seconds (the macOS file keychain's are),
+    /// so two writes in the same second must still give two stamps.
+    func testSeedStampChangesWhenThePassphraseIsRewrittenAtOnce() throws {
+        let storage = try makeKeychainStorage()
+        var stamps = Set<String>()
+        for candidate in [passphrase, "another passphrase", passphrase] {
+            try storage.storeMnemonic(mnemonic, passphrase: candidate, for: walletId)
+            stamps.insert(try XCTUnwrap(storage.seedKeychainStamp(for: walletId)))
+        }
+        XCTAssertEqual(stamps.count, 3)
+    }
+
+    func testStoringWithoutAPassphraseRemovesTheStoredOne() throws {
         let storage = try makeKeychainStorage()
         try storage.storeMnemonic(mnemonic, passphrase: passphrase, for: walletId)
-        let before = try XCTUnwrap(storage.seedKeychainStamp(for: walletId))
-        let mnemonicStamp = storage.mnemonicKeychainStamp(for: walletId)
 
-        // The macOS file keychain keeps item dates to the second.
-        Thread.sleep(forTimeInterval: 1.1)
-        try rewritePassphraseItemAlone(of: storage)
+        try storage.storeMnemonic(mnemonic, for: walletId)
 
-        XCTAssertEqual(storage.mnemonicKeychainStamp(for: walletId), mnemonicStamp)
-        XCTAssertNotEqual(try XCTUnwrap(storage.seedKeychainStamp(for: walletId)), before)
+        XCTAssertNil(try storage.retrievePassphraseUTF8Bytes(for: walletId))
+        let resolved = try deriveThroughResolver(storage: storage)
+        XCTAssertEqual(
+            resolved.publicKey,
+            try derivePublicKeyDirectly(path: resolved.path, passphrase: nil))
     }
 
-    /// Updates the passphrase item in place, behind the storage's back, and
-    /// leaves the mnemonic item as it is: the mnemonic's own stamp cannot see
-    /// this.
-    private func rewritePassphraseItemAlone(of storage: WalletStorage) throws {
-        let query: [String: Any] = [
+    /// The state a passphrase store leaves when its mnemonic write fails over
+    /// an older mnemonic stored without the flag.
+    func testStorageFailsClosedForAPassphraseBesideAnUnflaggedMnemonic() throws {
+        let storage = try makeKeychainStorage()
+        try storage.storeMnemonic(mnemonic, for: walletId)
+        let add: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: "wallet.passphrase.\(walletId.toHexString())"
+            kSecAttrAccount as String: "wallet.passphrase.\(walletId.toHexString())",
+            kSecValueData as String: Data(passphrase.utf8)
         ]
-        let update: [String: Any] = [kSecValueData as String: Data("another passphrase".utf8)]
-        let status = SecItemUpdate(query as CFDictionary, update as CFDictionary)
-        XCTAssertEqual(status, errSecSuccess)
-        XCTAssertEqual(
-            try storage.retrievePassphraseUTF8Bytes(for: walletId), Data("another passphrase".utf8))
+        XCTAssertEqual(SecItemAdd(add as CFDictionary, nil), errSecSuccess)
+
+        XCTAssertThrowsError(try storage.retrievePassphraseUTF8Bytes(for: walletId)) { error in
+            guard case WalletStorageError.keychainError(let status) = error else {
+                return XCTFail("expected keychainError, got \(error)")
+            }
+            XCTAssertEqual(status, errSecDecode)
+        }
+        XCTAssertNil(storage.seedKeychainStamp(for: walletId))
+        XCTAssertThrowsError(try deriveThroughResolver(storage: storage))
     }
 
     func testResolverOverTheKeychainDerivesTheKeyOfTheStoredPassphrase() throws {

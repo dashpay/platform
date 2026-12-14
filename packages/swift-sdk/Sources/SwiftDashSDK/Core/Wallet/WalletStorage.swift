@@ -104,7 +104,12 @@ public class WalletStorage {
     /// Store a mnemonic keyed by wallet id, for a wallet without a BIP-39
     /// passphrase. A wallet that has one is stored with
     /// `storeMnemonic(_:passphrase:for:)`.
+    ///
+    /// A passphrase item left under this id is deleted first, so the wallet
+    /// stored here never resolves with a passphrase from an earlier store.
+    /// If that deletion fails nothing is written and the old pair stays.
     public func storeMnemonic(_ mnemonic: String, for walletId: Data) throws {
+        try deletePassphrase(for: walletId)
         try replaceItem(
             account: perWalletMnemonicAccount(for: walletId),
             data: Data(mnemonic.utf8),
@@ -330,21 +335,24 @@ public class WalletStorage {
     ///
     /// The passphrase is written first, then the mnemonic with its flag. An
     /// interruption between the two leaves a passphrase without a mnemonic,
-    /// which no derivation reads. An empty passphrase is no passphrase: the
-    /// passphrase item is deleted and the mnemonic stored without the flag.
+    /// which no derivation reads; one over an older mnemonic stored without
+    /// the flag leaves a pair that fails closed until it is stored again. An
+    /// empty passphrase is no passphrase: the passphrase item is deleted and
+    /// the mnemonic stored without the flag.
+    ///
+    /// Every write gives the passphrase item a fresh random generation (its
+    /// `kSecAttrGeneric`), which `seedKeychainStamp(for:)` reads: Keychain
+    /// dates can be whole seconds, so they alone would not tell two writes
+    /// in the same second apart.
     public func storeMnemonic(_ mnemonic: String, passphrase: String, for walletId: Data) throws {
         guard !passphrase.isEmpty else {
-            // The passphrase goes first here too: a flagged mnemonic left
-            // without its passphrase fails closed, while an unflagged one
-            // beside a stale passphrase would derive another wallet's keys.
-            try deletePassphrase(for: walletId)
             try storeMnemonic(mnemonic, for: walletId)
             return
         }
         try replaceItem(
             account: perWalletPassphraseAccount(for: walletId),
             data: Data(passphrase.utf8),
-            generic: nil
+            generic: Data(UUID().uuidString.utf8)
         )
         try replaceItem(
             account: perWalletMnemonicAccount(for: walletId),
@@ -364,12 +372,24 @@ public class WalletStorage {
     ///
     /// - the mnemonic item is flagged and the passphrase item is missing:
     ///   `keychainError(errSecItemNotFound)`;
+    /// - there is a passphrase item and the mnemonic item is not flagged (a
+    ///   store that stopped half way): `keychainError(errSecDecode)`. The
+    ///   passphrase is the wallet's only when the mnemonic's flag says so;
     /// - the wallet has no mnemonic item: `mnemonicNotFound`;
     /// - either read failed (device locked, access denied): `keychainError`.
     ///
     /// Bytes rather than a `String` so the resolver can hand them to Rust and
     /// wipe its copy without a Swift string of the secret existing.
     public func retrievePassphraseUTF8Bytes(for walletId: Data) throws -> Data? {
+        // Whether the wallet has a passphrase is the mnemonic item's flag to
+        // say; the passphrase item alone proves nothing.
+        guard let mnemonicAttributes = try itemAttributes(
+            account: perWalletMnemonicAccount(for: walletId)
+        ) else {
+            throw WalletStorageError.mnemonicNotFound
+        }
+        let flagged = mnemonicAttributes[kSecAttrGeneric as String] as? Data == Self.passphraseFlag
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: keychainService,
@@ -378,29 +398,24 @@ public class WalletStorage {
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecSuccess {
-            // An item this type wrote is never empty, so an empty or
-            // unreadable one is a failed read, not "no passphrase".
-            guard let data = result as? Data, !data.isEmpty else {
-                throw WalletStorageError.keychainError(errSecDecode)
+        if status == errSecItemNotFound {
+            guard !flagged else {
+                throw WalletStorageError.keychainError(errSecItemNotFound)
             }
-            return data
+            return nil
         }
-        guard status == errSecItemNotFound else {
+        guard status == errSecSuccess else {
             throw WalletStorageError.keychainError(status)
         }
-
-        // No passphrase item. Whether that is right is the mnemonic item's
-        // flag to say.
-        guard let mnemonicAttributes = try itemAttributes(
-            account: perWalletMnemonicAccount(for: walletId)
-        ) else {
-            throw WalletStorageError.mnemonicNotFound
+        var data = result as? Data ?? Data()
+        // An item this type wrote is never empty, so an empty or unreadable
+        // one is a failed read, not "no passphrase". Neither is a passphrase
+        // beside a mnemonic that does not claim it.
+        guard flagged, !data.isEmpty else {
+            data.resetBytes(in: 0..<data.count)
+            throw WalletStorageError.keychainError(errSecDecode)
         }
-        if mnemonicAttributes[kSecAttrGeneric as String] as? Data == Self.passphraseFlag {
-            throw WalletStorageError.keychainError(errSecItemNotFound)
-        }
-        return nil
+        return data
     }
 
     /// Delete the wallet's BIP-39 passphrase item. Idempotent.
@@ -427,31 +442,46 @@ public class WalletStorage {
     ///
     /// Without a passphrase item it is exactly `mnemonicKeychainStamp(for:)`,
     /// so the markers of wallets verified before passphrases existed stay
-    /// valid. With one, the passphrase item's dates are appended: storing,
-    /// replacing or deleting the passphrase changes the stamp, and a wallet
-    /// with a passphrase never shares a stamp with one without.
+    /// valid. With one, the passphrase item's dates and the random generation
+    /// of its last write are appended: storing, replacing or deleting the
+    /// passphrase changes the stamp even within one second, and a wallet with
+    /// a passphrase never shares a stamp with one without.
     ///
-    /// `nil` when there is no mnemonic item or the state of either item could
-    /// not be read. Rust then runs the full check and caches nothing.
+    /// `nil` when there is no mnemonic item, when the state of either item
+    /// could not be read, or when the two do not belong together: a flagged
+    /// mnemonic without a passphrase item, a passphrase item beside an
+    /// unflagged mnemonic, or a passphrase item without a generation (one
+    /// this type did not write). Rust then runs the full check and caches
+    /// nothing.
     public func seedKeychainStamp(for walletId: Data) -> String? {
-        guard let mnemonicStamp = mnemonicKeychainStamp(for: walletId) else {
-            return nil
-        }
+        let mnemonicAttributes: [String: Any]?
         let passphraseAttributes: [String: Any]?
         do {
+            mnemonicAttributes = try itemAttributes(
+                account: perWalletMnemonicAccount(for: walletId)
+            )
             passphraseAttributes = try itemAttributes(
                 account: perWalletPassphraseAccount(for: walletId)
             )
         } catch {
             return nil
         }
-        guard let passphraseAttributes else {
-            return mnemonicStamp
-        }
-        guard let passphraseStamp = Self.stamp(of: passphraseAttributes) else {
+        guard let mnemonicAttributes, let mnemonicStamp = Self.stamp(of: mnemonicAttributes) else {
             return nil
         }
-        return "\(mnemonicStamp)+p\(passphraseStamp)"
+        let flagged = mnemonicAttributes[kSecAttrGeneric as String] as? Data == Self.passphraseFlag
+        guard let passphraseAttributes else {
+            return flagged ? nil : mnemonicStamp
+        }
+        guard flagged,
+            let passphraseStamp = Self.stamp(of: passphraseAttributes),
+            let generation = passphraseAttributes[kSecAttrGeneric as String] as? Data,
+            !generation.isEmpty
+        else {
+            return nil
+        }
+        let generationHex = generation.map { String(format: "%02x", $0) }.joined()
+        return "\(mnemonicStamp)+p\(passphraseStamp)-g\(generationHex)"
     }
 
     /// Enumerate all wallet ids with a stored mnemonic.
