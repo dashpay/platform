@@ -2139,6 +2139,90 @@ async fn should_build_the_proof_once_the_chain_lock_reaches_a_placement_when_no_
     assert_eq!(locator.calls(), 1);
 }
 
+/// dash-spv applies a ChainLock it deferred during initial sync without a
+/// lock event; a resumed wait still sees it cover the record's block.
+#[tokio::test(start_paused = true)]
+async fn should_resume_on_a_chain_lock_applied_without_a_lock_event() {
+    let locator = ScriptedLocator::new(vec![mined(140)]);
+    let ctx = ok_ctx(
+        TransactionContext::InBlock(BlockInfo::new(140, hash(7), 0)),
+        AssetLockStatus::InstantSendLocked,
+        None,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_ok_wallet_chain_lock(&ctx, 130).await;
+
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait = tokio::spawn(async move {
+        manager
+            .wait_for_resumed_proof(&out_point, Some(Duration::from_secs(30)))
+            .await
+    });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(
+        !wait.is_finished(),
+        "the wallet's ChainLock is below the block"
+    );
+
+    set_ok_wallet_chain_lock(&ctx, 150).await;
+    let proof = wait
+        .await
+        .expect("task")
+        .expect("a recheck sees the ChainLock before the bound");
+    assert_eq!(chain_proof_height(proof), 140);
+    assert_eq!(locator.calls(), 0, "the record settles it, not a lookup");
+}
+
+/// Reconstruction attaches a ChainLock proof to the tracked row after the
+/// ChainLock evicted the funding record, without a lock event; a resumed
+/// wait the lookup cannot settle returns that proof.
+#[tokio::test(start_paused = true)]
+async fn should_resume_with_a_proof_attached_to_the_row_while_waiting() {
+    let locator = ScriptedLocator::new(vec![Located::Unavailable("no DAPI".to_string())]);
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::InstantSendLocked,
+        None,
+        Some(Arc::clone(&locator) as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_ok_wallet_chain_lock(&ctx, 150).await;
+    drop_funding_record(&ctx).await;
+
+    let manager = Arc::clone(&ctx.manager);
+    let out_point = ctx.out_point;
+    let wait = tokio::spawn(async move {
+        manager
+            .wait_for_resumed_proof(&out_point, Some(Duration::from_secs(30)))
+            .await
+    });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!wait.is_finished(), "nothing places the transaction yet");
+
+    let attached = AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: 150,
+        out_point,
+    });
+    {
+        let mut wm = ctx.wallet_manager.write().await;
+        let row = wm
+            .get_wallet_info_mut(&ctx.wallet_id)
+            .expect("wallet must remain registered")
+            .tracked_asset_locks
+            .get_mut(&out_point)
+            .expect("row");
+        row.status = AssetLockStatus::RecoveredFromChain;
+        row.proof = Some(attached.clone());
+    }
+    let proof = wait
+        .await
+        .expect("task")
+        .expect("a recheck finds the attached proof before the bound");
+    assert_eq!(proof, attached);
+}
+
 /// `wait_for_proof` refuses a record the SPV headers contradict, exactly
 /// as the ChainLock wait does.
 #[tokio::test(start_paused = true)]

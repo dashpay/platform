@@ -2159,9 +2159,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .credit_outputs
             .get(lock.out_point.vout as usize)
             .ok_or_else(|| {
-                PlatformWalletError::AssetLockTransaction(
-                    "AssetLockPayload has no credit outputs".to_string(),
-                )
+                PlatformWalletError::AssetLockTransaction(format!(
+                    "asset lock {} names credit output {}, but its payload has {}",
+                    lock.out_point.txid,
+                    lock.out_point.vout,
+                    asset_lock_payload.credit_outputs.len()
+                ))
             })?;
 
         // 2. Get the address from the credit output's script_pubkey.

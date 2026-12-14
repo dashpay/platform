@@ -315,8 +315,11 @@ pub mod test_support {
         }
 
         async fn header_hash_at(&self, height: u32) -> HeaderLookup {
-            assert_eq!(height, self.0);
-            HeaderLookup::Found(self.1)
+            if height == self.0 {
+                HeaderLookup::Found(self.1)
+            } else {
+                HeaderLookup::Unreadable(format!("no fixture header at {height}"))
+            }
         }
     }
 
