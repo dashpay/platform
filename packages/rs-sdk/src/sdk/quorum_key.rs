@@ -197,7 +197,9 @@ impl Sdk {
 mod tests {
     use crate::error::StaleNodeError;
     use crate::platform::transition::broadcast::{require_execution_proved, WaitForOutcome};
-    use crate::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+    use crate::platform::transition::broadcast_request::{
+        BroadcastRequestForStateTransition, TransitionSubmission,
+    };
     use crate::platform::transition::put_settings::PutSettings;
     use crate::platform::ContextProvider;
     use crate::sdk::SdkInstance;
@@ -674,6 +676,100 @@ mod tests {
                     10
                 }
         );
+    }
+
+    /// The wait verifies the proof against the request that was broadcast, not against a fresh
+    /// serialization of the transition the submission holds. Here the two name different
+    /// identities and the recorded proof covers only the one that was sent, so verifying a
+    /// rebuilt request would fail.
+    #[tokio::test]
+    async fn should_verify_the_wait_proof_against_the_request_that_was_sent() {
+        let (sent, response, key, expected_balance) = recorded_withdrawal_wait();
+        let sent_identity = sent.owner_id().expect("withdrawal owner");
+        let request = sent
+            .broadcast_request_for_state_transition()
+            .expect("serialize the sent withdrawal");
+        let mut held = sent.clone();
+        let StateTransition::IdentityCreditWithdrawal(IdentityCreditWithdrawalTransition::V0(
+            withdrawal,
+        )) = &mut held
+        else {
+            panic!("recorded withdrawal is v0");
+        };
+        withdrawal.identity_id = Identifier::from([9; 32]);
+        assert_ne!(held.owner_id(), Some(sent_identity));
+
+        let Some(WaitVersion::V0(v0)) = response.version.as_ref() else {
+            panic!("v0 wait");
+        };
+        let metadata = v0.metadata.clone().expect("signed wait metadata");
+        let mut sdk = SdkBuilder::new_mock()
+            .with_network(Network::Testnet)
+            .with_version(
+                PlatformVersion::get(metadata.protocol_version)
+                    .expect("recorded fixture and mock response must be well formed"),
+            )
+            .with_time_tolerance(None)
+            .with_height_tolerance(Some(1))
+            .with_trusted_initial_height(metadata.height)
+            .build()
+            .expect("build mock wait SDK");
+        let SdkInstance::Mock {
+            dapi, address_list, ..
+        } = &mut sdk.inner
+        else {
+            panic!("mock SDK");
+        };
+        let address: Address = "http://127.0.0.1:9000"
+            .parse()
+            .expect("mock responder address");
+        *address_list = address.to_string().parse().expect("valid fixture address");
+        let wait = sent
+            .wait_for_state_transition_result_request()
+            .expect("construct withdrawal wait request");
+        dapi.lock()
+            .await
+            .expect(
+                &wait,
+                &Ok(ExecutionResponse {
+                    inner: response,
+                    address,
+                    retries: 0,
+                }),
+            )
+            .expect("recorded fixture and mock response must be well formed");
+        let provider = WaitQuorumSource {
+            key,
+            cached: AtomicBool::new(true),
+            unavailable: false,
+            dapi: Arc::clone(dapi),
+            request: wait,
+            failover_response: None,
+            addresses: address_list.clone(),
+            exclusion_seen: Arc::new(std::sync::Mutex::new(None)),
+        };
+        sdk.set_context_provider(provider)
+            .expect("the test provider states no requirements");
+        let settings = PutSettings {
+            request_settings: RequestSettings {
+                retries: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let submission = TransitionSubmission::from_request(&held, request);
+        let (outcome, verified_metadata) = submission
+            .wait_for_outcome(&sdk, Some(settings))
+            .await
+            .expect("the proof verifies against the sent request");
+
+        assert_eq!(verified_metadata, metadata);
+        let StateTransitionProofResult::VerifiedPartialIdentity(identity) = outcome.result() else {
+            panic!("withdrawal balance snapshot");
+        };
+        assert_eq!(identity.id, sent_identity);
+        assert_eq!(identity.balance, Some(expected_balance));
     }
 
     fn with_proof(
