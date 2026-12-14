@@ -529,6 +529,9 @@ export default class UpdateCommand extends ConfigBaseCommand {
           this.appliedNode = { state: 'failed', message: result.message };
           return false;
         }
+      } else if (result.message) {
+        // Report a fallback from an unusable apt source or GitHub feed even when the upgrade went ahead.
+        process.stderr.write(`${result.message}\n`);
       }
       if (result.outcome === 'up-to-date' || failed) {
         if (result.installedVersion && result.installedVersion !== DASHMATE_VERSION) {
