@@ -9,6 +9,7 @@ mod contact_request;
 mod contact_request_queries;
 mod invitation;
 mod private_contact_request;
+#[cfg(feature = "key-exchange-contract")]
 pub(crate) use private_contact_request::{fetch_proved_identities, fetch_proved_identity};
 mod profile;
 

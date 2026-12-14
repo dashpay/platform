@@ -24,10 +24,12 @@
 //! - [`prepare_key_exchange`], then [`PreparedKeyExchange::sign_and_seal`]: write one.
 //! - [`open_key_exchange_as_initiator`], [`open_key_exchange_as_recipient`] and
 //!   [`open_key_exchange_with_secret`], then [`Sdk::fetch_key_exchange_identities`] and
-//!   [`UnverifiedKeyExchange::verify`]: read one, against its two identities proved at or after
-//!   the block that appended it ([`KeyExchangeCheck`]).
+//!   [`UnverifiedKeyExchange::verify`]: read one entry of a proved page ([`KeyExchangeEntry`]),
+//!   against its two identities proved at or after the block that appended it
+//!   ([`KeyExchangeCheck`]).
 //! - [`Sdk::fetch_key_exchange_counts`], [`KeyExchangeCursors`] and
-//!   [`Sdk::fetch_key_exchange_page`]: find new ones, counts first.
+//!   [`Sdk::fetch_key_exchange_page`] ([`KeyExchangePage`]): find new ones, counts first. Both
+//!   reads need protocol version 16, which installs the key exchange contract.
 //! - [`KeyExchange::use_key`]: the key of one use of an exchange's secret.
 //!
 //! An entry is appended with a `PrivateDocumentCreateFromShieldedPool` transition of version 1
@@ -43,7 +45,7 @@ use crate::platform::dashpay::{fetch_proved_identities, fetch_proved_identity, P
 use crate::platform::private_document_entries::{
     PrivateDocumentEntries, PrivateDocumentEntriesQuery, PrivateDocumentEntry,
 };
-use crate::platform::{Fetch, FetchMany, Identifier};
+use crate::platform::{Fetch, FetchMany, Identifier, ProtocolRequirement};
 use crate::{Error, Sdk};
 use dpp::dashcore::key::rand::CryptoRng;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -55,7 +57,9 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, Securi
 use dpp::prelude::TimestampMillis;
 use dpp::system_data_contracts::key_exchange_contract;
 use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
+use dpp::util::ml_kem_768_ecdh_p384::MlKem768EcdhP384Error;
 use dpp::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
+use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION;
 use drive::drive::RootTree;
 use drive::grovedb::Element;
 use drive_proof_verifier::types::KeysInPath;
@@ -100,7 +104,7 @@ pub enum KeyExchangeError {
     #[error("the initiator's signature: {0}")]
     Signature(String),
     /// None of the recipient's keys opens the entry: it is for someone else, or not an
-    /// exchange.
+    /// exchange (an entry whose ciphertext is not one included).
     #[error("no key of the recipient opens this entry")]
     NotForRecipient,
     /// The entry was read from one bucket and names another.
@@ -143,6 +147,75 @@ pub enum KeyExchangeCheck {
 impl From<KeyExchangeError> for Error {
     fn from(error: KeyExchangeError) -> Self {
         Error::Generic(format!("key exchange: {error}"))
+    }
+}
+
+/// What opening an entry as its recipient gives ([`open_key_exchange_as_recipient`]).
+#[derive(Debug)]
+pub enum RecipientOpening {
+    /// One of the recipient's keys opened it: fetch its two identities and
+    /// [`UnverifiedKeyExchange::verify`] it.
+    Opened(Box<UnverifiedKeyExchange>),
+    /// The recipient was proved at a block before the one that appended the entry, so a key
+    /// added in between, which the entry may be written to, is not in the proof: no key was
+    /// tried and nothing is judged. Fetch the recipient again, later or from another node, and
+    /// open again. This is never a refusal of the entry.
+    NotYetProvable {
+        /// The height of the block that appended the entry: a proof at or after it is needed.
+        entry_height: u64,
+        /// The height of the block the proof given is of.
+        proved_at_height: u64,
+    },
+}
+
+/// One entry of a bucket of the `keyExchange` type, as a proved page gives it
+/// ([`Sdk::fetch_key_exchange_page`]): the bucket the page was proved for, the entry's position
+/// there, the height and time of the block that appended it, from Drive's header, and its
+/// bytes. An exchange opened from it keeps the bucket, the height and the time, so
+/// [`UnverifiedKeyExchange::verify`] judges it by its own record and no other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyExchangeEntry {
+    /// The bucket the entry was read from.
+    pub bucket: u8,
+    /// The entry's position in the bucket, from 0 in append order.
+    pub position: u64,
+    /// The height of the block that appended the entry.
+    pub block_height: u64,
+    /// The time in milliseconds of the block that appended the entry.
+    pub block_time_ms: TimestampMillis,
+    /// The entry: `platform_encryption::KEY_EXCHANGE_ENTRY_LEN` (5,120) bytes when it is an
+    /// exchange of this format.
+    pub data: Vec<u8>,
+}
+
+/// A proved page of one bucket of the `keyExchange` type ([`Sdk::fetch_key_exchange_page`]):
+/// the bucket the request named, which the proof was verified for, and the page's entries in
+/// position order, each carrying that bucket.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyExchangePage {
+    /// The bucket the page was proved for.
+    pub bucket: u8,
+    /// The page's entries, in position order.
+    pub entries: Vec<KeyExchangeEntry>,
+}
+
+impl KeyExchangePage {
+    /// `page`, a page proved for bucket `bucket`, each of its entries carrying that bucket.
+    pub fn new(bucket: u8, page: PrivateDocumentEntries) -> Self {
+        Self {
+            bucket,
+            entries: page
+                .entries
+                .into_iter()
+                .map(|entry: PrivateDocumentEntry| KeyExchangeEntry {
+                    bucket,
+                    position: entry.position,
+                    block_height: entry.block_height,
+                    block_time_ms: entry.block_time_ms,
+                    data: entry.data,
+                })
+                .collect(),
+        }
     }
 }
 
@@ -542,8 +615,9 @@ impl PreparedKeyExchange {
     }
 }
 
-/// An opened exchange whose signature and keys are not checked yet: what its body names, for
-/// the caller to fetch the two identities and [`Self::verify`] it.
+/// An opened exchange whose signature and keys are not checked yet: what its body names, and
+/// the bucket, height and time of the entry it was opened from, for the caller to fetch the
+/// two identities and [`Self::verify`] it.
 pub struct UnverifiedKeyExchange {
     header: KeyExchangeHeader,
     exchange_id: [u8; 32],
@@ -552,6 +626,9 @@ pub struct UnverifiedKeyExchange {
     recovery: [u8; KEY_EXCHANGE_RECOVERY_LEN],
     shared_secret: Zeroizing<[u8; KEY_EXCHANGE_SHARED_SECRET_LEN]>,
     opened_with_key: Option<KeyID>,
+    read_from_bucket: u8,
+    block_height: u64,
+    block_time_ms: TimestampMillis,
 }
 
 impl fmt::Debug for UnverifiedKeyExchange {
@@ -559,6 +636,9 @@ impl fmt::Debug for UnverifiedKeyExchange {
         f.debug_struct("UnverifiedKeyExchange")
             .field("header", &self.header)
             .field("opened_with_key", &self.opened_with_key)
+            .field("read_from_bucket", &self.read_from_bucket)
+            .field("block_height", &self.block_height)
+            .field("block_time_ms", &self.block_time_ms)
             .finish_non_exhaustive()
     }
 }
@@ -623,16 +703,17 @@ impl KeyExchange {
 
 /// Opens `entry` with the secret it establishes, as either party may hold it. `opened_with_key`
 /// is the recipient's key whose decapsulation gave the secret, when that is how it was got: the
-/// entry must then name that key.
+/// entry must then name that key. An error says the entry is not one this secret reads: pass
+/// it over.
 pub fn open_key_exchange_with_secret(
-    entry: &[u8],
+    entry: &KeyExchangeEntry,
     shared_secret: Zeroizing<[u8; KEY_EXCHANGE_SHARED_SECRET_LEN]>,
     opened_with_key: Option<KeyID>,
 ) -> Result<UnverifiedKeyExchange, KeyExchangeError> {
-    let parts = key_exchange_entry_parts(entry)?;
+    let parts = key_exchange_entry_parts(&entry.data)?;
     let kem_ciphertext = Box::new(*parts.kem_ciphertext);
     let recovery = *parts.recovery;
-    let body = open_key_exchange_body(entry, &shared_secret)?;
+    let body = open_key_exchange_body(&entry.data, &shared_secret)?;
     Ok(UnverifiedKeyExchange {
         header: body.header,
         exchange_id: body.exchange_id,
@@ -641,16 +722,19 @@ pub fn open_key_exchange_with_secret(
         recovery,
         shared_secret,
         opened_with_key,
+        read_from_bucket: entry.bucket,
+        block_height: entry.block_height,
+        block_time_ms: entry.block_time_ms,
     })
 }
 
 /// Opens an exchange this wallet wrote, with its recovery secret alone. An entry another wallet
-/// wrote does not open.
+/// wrote does not open; an error says the entry is not one the wallet wrote: pass it over.
 pub fn open_key_exchange_as_initiator(
-    entry: &[u8],
+    entry: &KeyExchangeEntry,
     recovery_secret: &[u8; 32],
 ) -> Result<UnverifiedKeyExchange, KeyExchangeError> {
-    let shared_secret = Zeroizing::new(open_key_exchange_recovery(entry, recovery_secret)?);
+    let shared_secret = Zeroizing::new(open_key_exchange_recovery(&entry.data, recovery_secret)?);
     open_key_exchange_with_secret(entry, shared_secret, None)
 }
 
@@ -668,27 +752,53 @@ pub fn recipient_keys_to_try(
     key_exchange_recipient_keys(recipient, block_time_ms)
 }
 
-/// Opens an entry appended at `block_time_ms`, written to `recipient`, trying the keys
-/// [`recipient_keys_to_try`] gives with the private keys `private_key` hands over for them
-/// (the 64-byte ML-KEM seed, then the 48-byte P-384 scalar). A wallet whose private keys stay
-/// in a signer decapsulates itself and calls [`open_key_exchange_with_secret`] for each.
+/// Opens `entry`, written to `recipient`, trying the keys [`recipient_keys_to_try`] gives at
+/// the entry's block time with the private keys `private_key` hands over for them (the 64-byte
+/// ML-KEM seed, then the 48-byte P-384 scalar). A wallet whose private keys stay in a signer
+/// decapsulates itself and calls [`open_key_exchange_with_secret`] for each.
+///
+/// `recipient` is the identity as proved ([`Sdk::fetch_key_exchange_identities`]): proved at
+/// a block before the one that appended the entry, it may lack the key the entry was written
+/// to, so no key is tried and the result is [`RecipientOpening::NotYetProvable`], never
+/// [`KeyExchangeError::NotForRecipient`].
+///
+/// [`KeyExchangeError::Encapsulation`] is this caller's own failure: a private key handed over
+/// that is not one. Any other error says the entry is not one the recipient reads, a ciphertext
+/// that is not one included: pass it over.
 pub fn open_key_exchange_as_recipient(
-    entry: &[u8],
-    recipient: &Identity,
-    block_time_ms: TimestampMillis,
+    entry: &KeyExchangeEntry,
+    recipient: &ProvedIdentity,
     mut private_key: impl FnMut(
         &IdentityPublicKey,
     ) -> Option<Zeroizing<[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE]>>,
-) -> Result<UnverifiedKeyExchange, KeyExchangeError> {
-    let parts = key_exchange_entry_parts(entry)?;
-    for key in recipient_keys_to_try(recipient, block_time_ms) {
+) -> Result<RecipientOpening, KeyExchangeError> {
+    if recipient.proved_at_height < entry.block_height {
+        return Ok(RecipientOpening::NotYetProvable {
+            entry_height: entry.block_height,
+            proved_at_height: recipient.proved_at_height,
+        });
+    }
+    let Some(recipient) = recipient.identity.as_ref() else {
+        return Err(KeyExchangeError::NotForRecipient);
+    };
+    let parts = key_exchange_entry_parts(&entry.data)?;
+    for key in recipient_keys_to_try(recipient, entry.block_time_ms) {
         let Some(private_key) = private_key(key) else {
             continue;
         };
-        let shared_secret = ml_kem_768_ecdh_p384::decapsulate(parts.kem_ciphertext, &private_key)
-            .map_err(|e| KeyExchangeError::Encapsulation(e.to_string()))?;
+        let shared_secret =
+            match ml_kem_768_ecdh_p384::decapsulate(parts.kem_ciphertext, &private_key) {
+                Ok(shared_secret) => shared_secret,
+                // The entry's ciphertext is not one, for every key: anyone can append such an
+                // entry, so it is passed over like any other entry that is not an exchange
+                Err(
+                    MlKem768EcdhP384Error::InvalidCiphertextPoint
+                    | MlKem768EcdhP384Error::InvalidCiphertextSize(_),
+                ) => return Err(KeyExchangeError::NotForRecipient),
+                Err(e) => return Err(KeyExchangeError::Encapsulation(e.to_string())),
+            };
         match open_key_exchange_with_secret(entry, shared_secret, Some(key.id())) {
-            Ok(opened) => return Ok(opened),
+            Ok(opened) => return Ok(RecipientOpening::Opened(Box::new(opened))),
             Err(KeyExchangeError::Envelope(KeyExchangeEnvelopeError::BodyDoesNotOpen)) => {}
             Err(other) => return Err(other),
         }
@@ -712,11 +822,17 @@ impl UnverifiedKeyExchange {
         Identifier::new(self.header.recipient_id)
     }
 
+    /// The height of the block that appended the entry it was opened from: both identities are
+    /// fetched proved at or after it ([`Sdk::fetch_key_exchange_identities`]).
+    pub fn block_height(&self) -> u64 {
+        self.block_height
+    }
+
     /// Checks the entry against its two identities as the network proves them (`initiator` and
-    /// `recipient`, [`Sdk::fetch_key_exchange_identities`]), the bucket it was read from, and
-    /// `entry`, the proved page entry it was opened from, whose 16-byte Drive header gives the
-    /// height and time of the block that appended it: never the time of the response, the
-    /// reader's clock or a time the entry's own bytes give.
+    /// `recipient`, [`Sdk::fetch_key_exchange_identities`]), and against the record it was
+    /// opened from ([`KeyExchangeEntry`]): the bucket it was read from, and the height and time
+    /// of the block that appended it, which Drive's 16-byte header gives. Never the time of the
+    /// response, the reader's clock or a time the entry's own bytes give.
     ///
     /// - Each identity must be proved at or after the block that appended the entry. A node may
     ///   serve a snapshot from the block before (the SDK's default height tolerance), whose keys
@@ -743,22 +859,20 @@ impl UnverifiedKeyExchange {
         &self,
         initiator: &ProvedIdentity,
         recipient: &ProvedIdentity,
-        read_from_bucket: u8,
-        entry: &PrivateDocumentEntry,
     ) -> Result<KeyExchangeCheck, KeyExchangeError> {
         for (named, proved) in [
             (self.initiator_id(), initiator),
             (self.recipient_id(), recipient),
         ] {
-            if proved.proved_at_height < entry.block_height {
+            if proved.proved_at_height < self.block_height {
                 return Ok(KeyExchangeCheck::NotYetProvable {
                     identity: named,
-                    entry_height: entry.block_height,
+                    entry_height: self.block_height,
                     proved_at_height: proved.proved_at_height,
                 });
             }
         }
-        let block_time_ms = entry.block_time_ms;
+        let block_time_ms = self.block_time_ms;
         let initiator = initiator
             .identity
             .as_ref()
@@ -767,9 +881,9 @@ impl UnverifiedKeyExchange {
             .identity
             .as_ref()
             .ok_or_else(|| KeyExchangeError::IdentityNotFound(self.recipient_id()))?;
-        if self.header.bucket != read_from_bucket {
+        if self.header.bucket != self.read_from_bucket {
             return Err(KeyExchangeError::WrongBucket {
-                read_from: read_from_bucket,
+                read_from: self.read_from_bucket,
                 named: self.header.bucket,
             });
         }
@@ -895,11 +1009,11 @@ impl KeyExchangeCursors {
             .collect()
     }
 
-    /// Moves `bucket`'s cursor past `page`, a verified page of it the caller has processed.
-    /// A page starting elsewhere than the cursor moves nothing: it does not prove the entries
-    /// between them were read.
-    pub fn advance(&mut self, bucket: u8, page: &PrivateDocumentEntries) {
-        let cursor = &mut self.next[bucket as usize];
+    /// Moves the cursor of the bucket `page` was proved for past it, a verified page the caller
+    /// has processed. A page starting elsewhere than the cursor moves nothing: it does not prove
+    /// the entries between them were read.
+    pub fn advance(&mut self, page: &KeyExchangePage) {
+        let cursor = &mut self.next[page.bucket as usize];
         if page.entries.first().map(|entry| entry.position) != Some(*cursor) {
             return;
         }
@@ -909,12 +1023,37 @@ impl KeyExchangeCursors {
     }
 }
 
+/// The gRPC method the bucket counts are read with.
+const GET_PATH_ELEMENTS_METHOD: &str = "get_path_elements";
+
+/// The gRPC method a page of a bucket is read with.
+const GET_PRIVATE_DOCUMENT_ENTRIES_METHOD: &str = "get_private_document_entries";
+
+/// What reading the key exchanges with `method` needs: protocol version 16, which installs the
+/// key exchange contract and its 256 stores. Before it a count reads stores that do not exist,
+/// and a page of bucket 0, which request V0 reads, is asked of a contract that does not exist.
+fn key_exchange_requirement(method: &'static str) -> ProtocolRequirement {
+    ProtocolRequirement {
+        protocol_version: KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION,
+        method,
+        feature: Some("key exchanges"),
+    }
+}
+
 impl Sdk {
     /// The number of entries in every bucket of the `keyExchange` type, proved: four reads of
     /// 64 bucket counts each, so the node is asked for every bucket and learns none a wallet
     /// reads. A wallet then reads pages only of the buckets whose count passed its cursor
     /// ([`KeyExchangeCursors::buckets_to_read`]).
+    ///
+    /// Below protocol version 16, where the contract and its stores do not exist yet, the call
+    /// is refused with [`Error::ProtocolVersionNotActive`] before anything is read.
     pub async fn fetch_key_exchange_counts(&self) -> Result<[u64; KEY_EXCHANGE_BUCKETS], Error> {
+        self.establish_protocol_requirement(
+            key_exchange_requirement(GET_PATH_ELEMENTS_METHOD),
+            None,
+        )
+        .await?;
         let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
         for query in key_exchange_count_queries() {
             let elements = Element::fetch_many(self, query).await?;
@@ -964,26 +1103,42 @@ impl Sdk {
     }
 
     /// A proved page of bucket `bucket` of the `keyExchange` type, from `start_position`.
-    /// Each entry carries the height and time of the block that appended it, which
-    /// [`UnverifiedKeyExchange::verify`] judges the keys at.
+    /// Each entry carries the bucket and the height and time of the block that appended it,
+    /// which [`UnverifiedKeyExchange::verify`] judges the keys at.
+    ///
+    /// The page is verified against the key exchange contract the context provider holds; a
+    /// provider that holds none is given it first ([`Sdk::fetch_private_document_contract`]).
+    /// Below protocol version 16 the call is refused with [`Error::ProtocolVersionNotActive`]
+    /// before anything is read.
     pub async fn fetch_key_exchange_page(
         &self,
         bucket: u8,
         start_position: u64,
-    ) -> Result<PrivateDocumentEntries, Error> {
+    ) -> Result<KeyExchangePage, Error> {
+        self.establish_protocol_requirement(
+            key_exchange_requirement(GET_PRIVATE_DOCUMENT_ENTRIES_METHOD),
+            None,
+        )
+        .await?;
+        self.fetch_private_document_contract(
+            key_exchange_contract::ID,
+            KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+        )
+        .await?;
         let query = PrivateDocumentEntriesQuery::new(
             key_exchange_contract::ID,
             KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
             start_position,
         )
         .in_bucket(u16::from(bucket));
-        PrivateDocumentEntries::fetch(self, query)
+        let page = PrivateDocumentEntries::fetch(self, query)
             .await?
             .ok_or_else(|| {
                 Error::Generic(format!(
                     "no page of bucket {bucket} of the key exchanges from position {start_position}"
                 ))
-            })
+            })?;
+        Ok(KeyExchangePage::new(bucket, page))
     }
 }
 
@@ -997,8 +1152,8 @@ mod tests {
     use dpp::identity::identity_public_key::v1::IdentityPublicKeyV1;
     use dpp::identity::v0::IdentityV0;
     use dpp::platform_value::BinaryData;
+    use dpp::version::PlatformVersion;
     use dpp::ProtocolError;
-    use drive::drive::document::private_document_store::PrivateDocumentEntry;
     use platform_encryption::KEY_EXCHANGE_ENTRY_LEN;
 
     const RECOVERY_SECRET: [u8; 32] = [0x11; 32];
@@ -1024,14 +1179,39 @@ mod tests {
         }
     }
 
-    /// The header of the proved page entry the test entries are read from: appended at
-    /// [`APPENDED_AT_HEIGHT`] and [`APPENDED_AT`]. `verify` reads only the header.
-    fn appended() -> PrivateDocumentEntry {
-        PrivateDocumentEntry {
+    /// The proved page entry of `data` read from bucket `bucket`: appended at
+    /// [`APPENDED_AT_HEIGHT`] and [`APPENDED_AT`].
+    fn appended(data: &[u8], bucket: u8) -> KeyExchangeEntry {
+        KeyExchangeEntry {
+            bucket,
             position: 0,
             block_height: APPENDED_AT_HEIGHT,
             block_time_ms: APPENDED_AT,
-            data: Vec::new(),
+            data: data.to_vec(),
+        }
+    }
+
+    /// `sealed` as read back from the bucket it was written to.
+    fn read(sealed: &SealedKeyExchange) -> KeyExchangeEntry {
+        appended(&sealed.entry, sealed.bucket)
+    }
+
+    /// [`open_key_exchange_as_recipient`] with `recipient` proved at the entry's height, the
+    /// private keys `keys` hands over.
+    fn open_as_recipient(
+        entry: &KeyExchangeEntry,
+        recipient: &Identity,
+        keys: impl FnMut(
+            &IdentityPublicKey,
+        ) -> Option<Zeroizing<[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE]>>,
+    ) -> Result<UnverifiedKeyExchange, KeyExchangeError> {
+        match open_key_exchange_as_recipient(
+            entry,
+            &proved_at(recipient, APPENDED_AT_HEIGHT),
+            keys,
+        )? {
+            RecipientOpening::Opened(opened) => Ok(*opened),
+            other => panic!("proved at the entry's height, yet {other:?}"),
         }
     }
 
@@ -1041,13 +1221,10 @@ mod tests {
             &self,
             initiator: &Identity,
             recipient: &Identity,
-            read_from_bucket: u8,
         ) -> Result<KeyExchange, KeyExchangeError> {
             match self.verify(
                 &proved_at(initiator, APPENDED_AT_HEIGHT),
                 &proved_at(recipient, APPENDED_AT_HEIGHT),
-                read_from_bucket,
-                &appended(),
             )? {
                 KeyExchangeCheck::Verified(exchange) => Ok(exchange),
                 other => panic!("proved at the entry's height, yet {other:?}"),
@@ -1220,18 +1397,13 @@ mod tests {
             "the exchange id"
         );
 
-        let as_recipient = open_key_exchange_as_recipient(
-            &sealed.entry,
-            &recipient(),
-            APPENDED_AT,
-            private_key_of,
-        )
-        .expect("the recipient opens it")
-        .verify_proved(&initiator(), &recipient(), 108)
-        .expect("it verifies");
-        let as_initiator = open_key_exchange_as_initiator(&sealed.entry, &RECOVERY_SECRET)
+        let as_recipient = open_as_recipient(&read(&sealed), &recipient(), private_key_of)
+            .expect("the recipient opens it")
+            .verify_proved(&initiator(), &recipient())
+            .expect("it verifies");
+        let as_initiator = open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET)
             .expect("the initiator opens it")
-            .verify_proved(&initiator(), &recipient(), 108)
+            .verify_proved(&initiator(), &recipient())
             .expect("it verifies");
         for opened in [&as_recipient, &as_initiator] {
             assert_eq!(opened.exchange_id, key_exchange_id(&sealed.shared_secret));
@@ -1285,7 +1457,7 @@ mod tests {
                 exchange.exchange_id,
                 key_exchange_id(&exchange.shared_secret)
             );
-            let opened = open_key_exchange_as_initiator(&exchange.entry, &RECOVERY_SECRET)
+            let opened = open_key_exchange_as_initiator(&read(exchange), &RECOVERY_SECRET)
                 .expect("the initiator opens it");
             assert_eq!(*opened.exchange_id(), exchange.exchange_id);
         }
@@ -1361,9 +1533,9 @@ mod tests {
                 None
             }
         };
-        let opened = open_key_exchange_as_recipient(&sealed.entry, &two_keys, APPENDED_AT, keys)
+        let opened = open_as_recipient(&read(&sealed), &two_keys, keys)
             .expect("the second key opens it")
-            .verify_proved(&initiator(), &two_keys, sealed.bucket)
+            .verify_proved(&initiator(), &two_keys)
             .expect("it verifies");
         assert_eq!(opened.recipient_key_id, 7);
 
@@ -1384,18 +1556,17 @@ mod tests {
             ml_dsa_65_ecdsa_p384::sign(to_first.signing_message(), &INITIATOR_PRIVATE_KEY)
                 .expect("signed");
         let sealed_to_first = to_first.seal(&signature).expect("sealed");
-        let opened =
-            open_key_exchange_as_recipient(&sealed_to_first.entry, &two_keys, APPENDED_AT, keys)
-                .expect("the older key opens it")
-                .verify_proved(&initiator(), &two_keys, sealed_to_first.bucket)
-                .expect("it verifies");
+        let opened = open_as_recipient(&read(&sealed_to_first), &two_keys, keys)
+            .expect("the older key opens it")
+            .verify_proved(&initiator(), &two_keys)
+            .expect("it verifies");
         assert_eq!(opened.recipient_key_id, RECIPIENT_KEY_ID);
 
         let stranger = identity([0x34; 32], vec![recipient_key(1, &[0x46; 112], None)]);
         assert_eq!(
-            open_key_exchange_as_recipient(&sealed.entry, &stranger, APPENDED_AT, |_| Some(
-                Zeroizing::new([0x46; 112])
-            ))
+            open_as_recipient(&read(&sealed), &stranger, |_| Some(Zeroizing::new(
+                [0x46; 112]
+            )))
             .map(|_| ()),
             Err(KeyExchangeError::NotForRecipient)
         );
@@ -1408,7 +1579,7 @@ mod tests {
     fn should_defer_until_both_identities_are_proved_at_the_entry_height() {
         let sealed = guide_entry();
         let opened =
-            open_key_exchange_as_initiator(&sealed.entry, &RECOVERY_SECRET).expect("it opens");
+            open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET).expect("it opens");
         let before = APPENDED_AT_HEIGHT - 1;
         for (initiator_at, recipient_at, too_early) in [
             (before, APPENDED_AT_HEIGHT, INITIATOR_ID),
@@ -1417,8 +1588,6 @@ mod tests {
             match opened.verify(
                 &proved_at(&initiator(), initiator_at),
                 &proved_at(&recipient(), recipient_at),
-                108,
-                &appended(),
             ) {
                 Ok(KeyExchangeCheck::NotYetProvable {
                     identity,
@@ -1440,20 +1609,13 @@ mod tests {
             opened.verify(
                 &proved_at(&disabled, before),
                 &proved_at(&recipient(), APPENDED_AT_HEIGHT),
-                108,
-                &appended()
             ),
             Ok(KeyExchangeCheck::NotYetProvable { .. })
         ));
         for at in [APPENDED_AT_HEIGHT, APPENDED_AT_HEIGHT + 5] {
             assert!(
                 matches!(
-                    opened.verify(
-                        &proved_at(&initiator(), at),
-                        &proved_at(&recipient(), at),
-                        108,
-                        &appended()
-                    ),
+                    opened.verify(&proved_at(&initiator(), at), &proved_at(&recipient(), at),),
                     Ok(KeyExchangeCheck::Verified(_))
                 ),
                 "proved at {at}"
@@ -1467,8 +1629,6 @@ mod tests {
             opened.verify(
                 &missing,
                 &proved_at(&recipient(), APPENDED_AT_HEIGHT),
-                108,
-                &appended()
             ),
             Err(KeyExchangeError::IdentityNotFound(id)) if id == Identifier::new(INITIATOR_ID)
         ));
@@ -1479,9 +1639,9 @@ mod tests {
     #[test]
     fn should_let_the_initiator_open_its_own_entry() {
         let sealed = guide_entry();
-        assert!(open_key_exchange_as_initiator(&sealed.entry, &RECOVERY_SECRET).is_ok());
+        assert!(open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET).is_ok());
         assert!(matches!(
-            open_key_exchange_as_initiator(&sealed.entry, &[0x12; 32]),
+            open_key_exchange_as_initiator(&read(&sealed), &[0x12; 32]),
             Err(KeyExchangeError::Envelope(
                 KeyExchangeEnvelopeError::RecoveryDoesNotOpen
             ))
@@ -1495,9 +1655,9 @@ mod tests {
     fn should_judge_both_keys_at_the_append_time() {
         let sealed = guide_entry();
         let verify = |initiator: &Identity, recipient: &Identity| {
-            open_key_exchange_as_initiator(&sealed.entry, &RECOVERY_SECRET)
+            open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET)
                 .expect("it opens")
-                .verify_proved(initiator, recipient, 108)
+                .verify_proved(initiator, recipient)
                 .map(|_| ())
         };
         let later = identity(INITIATOR_ID, vec![initiator_key(Some(APPENDED_AT + 1))]);
@@ -1563,10 +1723,11 @@ mod tests {
     fn should_refuse_what_the_entry_does_not_say_or_sign() {
         let sealed = guide_entry();
         let opened =
-            || open_key_exchange_as_initiator(&sealed.entry, &RECOVERY_SECRET).expect("it opens");
+            || open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET).expect("it opens");
         assert_eq!(
-            opened()
-                .verify_proved(&initiator(), &recipient(), 109)
+            open_key_exchange_as_initiator(&appended(&sealed.entry, 109), &RECOVERY_SECRET)
+                .expect("it opens")
+                .verify_proved(&initiator(), &recipient())
                 .map(|_| ()),
             Err(KeyExchangeError::WrongBucket {
                 read_from: 109,
@@ -1582,17 +1743,17 @@ mod tests {
             )],
         );
         assert!(matches!(
-            opened().verify_proved(&initiator(), &stranger, 108),
+            opened().verify_proved(&initiator(), &stranger),
             Err(KeyExchangeError::OtherParties { .. })
         ));
         let wrongly_opened = open_key_exchange_with_secret(
-            &sealed.entry,
+            &read(&sealed),
             Zeroizing::new(*sealed.shared_secret),
             Some(RECIPIENT_KEY_ID + 1),
         )
         .expect("it opens");
         assert!(matches!(
-            wrongly_opened.verify_proved(&initiator(), &recipient(), 108),
+            wrongly_opened.verify_proved(&initiator(), &recipient()),
             Err(KeyExchangeError::OtherRecipientKey { .. })
         ));
 
@@ -1608,17 +1769,18 @@ mod tests {
             None,
         );
         assert!(matches!(
-            opened().verify_proved(&identity(INITIATOR_ID, vec![other_key]), &recipient(), 108),
+            opened().verify_proved(&identity(INITIATOR_ID, vec![other_key]), &recipient()),
             Err(KeyExchangeError::Signature(_))
         ));
 
         for at in [0usize, 1, 1137, 1138, 1185, 1186, 5119] {
             let mut tampered = sealed.entry.clone();
             tampered[at] ^= 1;
+            let tampered = appended(&tampered, 108);
             assert!(
                 open_key_exchange_as_initiator(&tampered, &RECOVERY_SECRET).is_err()
                     || open_key_exchange_as_initiator(&tampered, &RECOVERY_SECRET)
-                        .and_then(|opened| opened.verify_proved(&initiator(), &recipient(), 108))
+                        .and_then(|opened| opened.verify_proved(&initiator(), &recipient()))
                         .is_err(),
                 "byte {at}"
             );
@@ -1626,7 +1788,7 @@ mod tests {
         let mut versioned = sealed.entry.clone();
         versioned[0] = 2;
         assert!(matches!(
-            open_key_exchange_as_initiator(&versioned, &RECOVERY_SECRET),
+            open_key_exchange_as_initiator(&appended(&versioned, 108), &RECOVERY_SECRET),
             Err(KeyExchangeError::Envelope(
                 KeyExchangeEnvelopeError::UnknownFormatVersion(2)
             ))
@@ -1804,32 +1966,278 @@ mod tests {
     }
 
     /// A cursor moves past a processed page that starts at it, and not past one that starts
-    /// elsewhere; only buckets whose count passed their cursor are read.
+    /// elsewhere; a page moves only the cursor of the bucket it was proved for, each of its
+    /// entries carrying that bucket; only buckets whose count passed their cursor are read.
     #[test]
     fn should_move_cursors_only_past_processed_pages() {
-        let page = |from: u64, count: u64| PrivateDocumentEntries {
-            entries: (from..from + count)
-                .map(|position| PrivateDocumentEntry {
-                    position,
-                    block_height: 1,
-                    block_time_ms: APPENDED_AT,
-                    data: vec![],
-                })
-                .collect(),
-            total_count: from + count,
-            chunk_power: None,
+        let page = |bucket: u8, from: u64, count: u64| {
+            KeyExchangePage::new(
+                bucket,
+                PrivateDocumentEntries {
+                    entries: (from..from + count)
+                        .map(|position| PrivateDocumentEntry {
+                            position,
+                            block_height: 1,
+                            block_time_ms: APPENDED_AT,
+                            data: vec![],
+                        })
+                        .collect(),
+                    total_count: from + count,
+                    chunk_power: None,
+                },
+            )
         };
         let mut cursors = KeyExchangeCursors::new();
-        cursors.advance(5, &page(3, 2));
+        cursors.advance(&page(5, 3, 2));
         assert_eq!(cursors.next_position(5), 0, "a page past the cursor");
-        cursors.advance(5, &page(0, 4));
+        cursors.advance(&page(5, 0, 4));
         assert_eq!(cursors.next_position(5), 4);
+        // Buckets 6 and 7 are both at 0: a page of 6 moves 6 alone
+        cursors.advance(&page(6, 0, 1));
+        assert_eq!(
+            (
+                cursors.next_position(5),
+                cursors.next_position(6),
+                cursors.next_position(7)
+            ),
+            (4, 1, 0)
+        );
+        assert!(page(6, 0, 3).entries.iter().all(|entry| entry.bucket == 6));
         let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
         counts[5] = 4;
         counts[6] = 2;
         assert_eq!(cursors.buckets_to_read(&counts, [5, 6, 7]), vec![6]);
         let saved = KeyExchangeCursors::from_positions(cursors.positions());
         assert_eq!(saved, cursors);
+    }
+
+    /// An exchange is judged by the record it was opened from: the same bytes appended after
+    /// the initiator's key was disabled are refused, and appended before it, read. No other
+    /// record's block can be given to the check.
+    #[test]
+    fn should_judge_an_exchange_by_the_record_it_was_opened_from() {
+        let sealed = guide_entry();
+        let disabled = identity(INITIATOR_ID, vec![initiator_key(Some(APPENDED_AT + 5))]);
+        let before = read(&sealed);
+        let after = KeyExchangeEntry {
+            position: 1,
+            block_height: APPENDED_AT_HEIGHT + 1,
+            block_time_ms: APPENDED_AT + 10,
+            ..read(&sealed)
+        };
+        let verified = |entry: &KeyExchangeEntry| {
+            let opened = open_key_exchange_as_initiator(entry, &RECOVERY_SECRET).expect("it opens");
+            assert_eq!(opened.block_height(), entry.block_height);
+            opened
+                .verify(
+                    &proved_at(&disabled, entry.block_height),
+                    &proved_at(&recipient(), entry.block_height),
+                )
+                .map(|check| matches!(check, KeyExchangeCheck::Verified(_)))
+        };
+        assert_eq!(
+            verified(&before),
+            Ok(true),
+            "appended before the key was disabled"
+        );
+        assert!(
+            matches!(verified(&after), Err(KeyExchangeError::UnusableKey { .. })),
+            "appended after the key was disabled"
+        );
+    }
+
+    /// The recipient opens an entry only against a proof at or after the block that appended
+    /// it: one from before may lack the key the entry was written to, so no key is tried and
+    /// the entry is left to open again, not passed over as someone else's.
+    #[test]
+    fn should_defer_opening_until_the_recipient_is_proved_at_the_entry_height() {
+        let entry = read(&guide_entry());
+        // The key the entry is written to was added in the entry's own block
+        let before_the_key = identity(RECIPIENT_ID, vec![]);
+        let mut tried = 0;
+        let opening = open_key_exchange_as_recipient(
+            &entry,
+            &proved_at(&before_the_key, APPENDED_AT_HEIGHT - 1),
+            |key| {
+                tried += 1;
+                private_key_of(key)
+            },
+        );
+        assert!(
+            matches!(
+                opening,
+                Ok(RecipientOpening::NotYetProvable {
+                    entry_height: APPENDED_AT_HEIGHT,
+                    proved_at_height,
+                }) if proved_at_height == APPENDED_AT_HEIGHT - 1
+            ),
+            "{opening:?}"
+        );
+        assert_eq!(tried, 0, "no key is tried");
+        assert!(matches!(
+            open_key_exchange_as_recipient(
+                &entry,
+                &proved_at(&recipient(), APPENDED_AT_HEIGHT - 1),
+                private_key_of
+            ),
+            Ok(RecipientOpening::NotYetProvable { .. })
+        ));
+        assert!(matches!(
+            open_key_exchange_as_recipient(
+                &entry,
+                &proved_at(&recipient(), APPENDED_AT_HEIGHT),
+                private_key_of
+            ),
+            Ok(RecipientOpening::Opened(_))
+        ));
+        // Proved at the entry's block, an identity without the key, or none, is not the one
+        // the entry is written to
+        assert!(matches!(
+            open_key_exchange_as_recipient(
+                &entry,
+                &proved_at(&before_the_key, APPENDED_AT_HEIGHT),
+                private_key_of
+            ),
+            Err(KeyExchangeError::NotForRecipient)
+        ));
+        let missing = ProvedIdentity {
+            identity: None,
+            proved_at_height: APPENDED_AT_HEIGHT,
+        };
+        assert!(matches!(
+            open_key_exchange_as_recipient(&entry, &missing, private_key_of),
+            Err(KeyExchangeError::NotForRecipient)
+        ));
+    }
+
+    /// An entry whose ciphertext is not one, which anyone can append, is passed over as not
+    /// for the recipient, as any entry that is not an exchange is. A private key handed over
+    /// that is not one is the caller's own failure.
+    #[test]
+    fn should_pass_over_an_entry_whose_ciphertext_is_not_one() {
+        let sealed = guide_entry();
+        // The ciphertext starts at byte 1, its P-384 half after the 1,088 bytes of
+        // ML-KEM-768, with the byte of a compressed point, 2 or 3
+        let mut not_a_point = sealed.entry.clone();
+        not_a_point[1 + 1_088] = 0x05;
+        assert_eq!(
+            ml_kem_768_ecdh_p384::decapsulate(
+                &not_a_point[1..1 + KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+                &RECIPIENT_PRIVATE_KEY
+            )
+            .map(|_| ()),
+            Err(MlKem768EcdhP384Error::InvalidCiphertextPoint)
+        );
+        assert_eq!(
+            open_as_recipient(&appended(&not_a_point, 108), &recipient(), private_key_of)
+                .map(|_| ()),
+            Err(KeyExchangeError::NotForRecipient)
+        );
+        // A scalar of zero is not a P-384 private key
+        let mut not_a_key = RECIPIENT_PRIVATE_KEY;
+        not_a_key[64..].fill(0);
+        assert!(matches!(
+            open_as_recipient(&read(&sealed), &recipient(), |_| Some(Zeroizing::new(
+                not_a_key
+            ))),
+            Err(KeyExchangeError::Encapsulation(_))
+        ));
+    }
+
+    /// Below protocol version 16 the key exchange contract and its stores do not exist: an SDK
+    /// pinned there refuses the counts and every page with the structured activation error,
+    /// before anything is read, which the mock, expecting nothing, would fail otherwise.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_refuse_key_exchange_reads_below_protocol_version_16() {
+        let sdk: Sdk = crate::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::get(15).expect("protocol version 15"))
+            .build()
+            .expect("a mock sdk");
+        let refused = sdk.fetch_key_exchange_counts().await.map(|_| ());
+        assert!(
+            matches!(
+                refused,
+                Err(Error::ProtocolVersionNotActive {
+                    required: 16,
+                    pinned: true,
+                    ..
+                })
+            ),
+            "{refused:?}"
+        );
+        for bucket in [0, 108] {
+            let refused = sdk.fetch_key_exchange_page(bucket, 0).await.map(|_| ());
+            assert!(
+                matches!(
+                    refused,
+                    Err(Error::ProtocolVersionNotActive {
+                        required: 16,
+                        pinned: true,
+                        ..
+                    })
+                ),
+                "bucket {bucket}: {refused:?}"
+            );
+        }
+    }
+
+    /// A context provider that holds no key exchange contract is given it before the first
+    /// page, whose proof is verified against it. The page carries the bucket it was read from,
+    /// as each of its entries does.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_give_an_empty_provider_the_contract_before_the_first_page() {
+        use crate::platform::private_document_entries::held_contract_provider::HeldContractProvider;
+        use dash_context_provider::ContextProvider;
+        use dpp::data_contract::accessors::v0::DataContractV0Getters;
+        use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
+
+        let contract =
+            load_system_data_contract(SystemDataContract::KeyExchange, PlatformVersion::latest())
+                .expect("the key exchange contract");
+        let provider = HeldContractProvider::new(None, true);
+        let mut sdk: Sdk = crate::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .with_context_provider(provider.clone())
+            .build()
+            .expect("a mock sdk");
+        sdk.mock()
+            .expect_fetch(key_exchange_contract::ID, Some(contract))
+            .await
+            .expect("the contract fetch is expected");
+        let sealed = guide_entry();
+        sdk.mock()
+            .expect_fetch(
+                PrivateDocumentEntriesQuery::new(
+                    key_exchange_contract::ID,
+                    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+                    0,
+                )
+                .in_bucket(108),
+                Some(PrivateDocumentEntries {
+                    entries: vec![PrivateDocumentEntry {
+                        position: 0,
+                        block_height: APPENDED_AT_HEIGHT,
+                        block_time_ms: APPENDED_AT,
+                        data: sealed.entry.clone(),
+                    }],
+                    total_count: 1,
+                    chunk_power: None,
+                }),
+            )
+            .await
+            .expect("the page fetch is expected");
+
+        let page = sdk.fetch_key_exchange_page(108, 0).await.expect("the page");
+
+        assert_eq!(page.bucket, 108);
+        assert_eq!(page.entries, vec![read(&sealed)]);
+        let held = provider
+            .get_data_contract(&key_exchange_contract::ID, PlatformVersion::latest())
+            .expect("the provider answers")
+            .expect("the provider holds the contract");
+        assert_eq!(held.id(), key_exchange_contract::ID);
     }
 
     #[test]
