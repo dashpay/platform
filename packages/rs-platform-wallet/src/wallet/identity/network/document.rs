@@ -798,10 +798,7 @@ impl IdentityWallet {
     ///
     /// `properties_json` is the document's own properties as they were
     /// created, in the format [`Self::create_document_with_signer`] takes;
-    /// `document_id` is the document's `$id` as a read returns it (create's
-    /// result carries the id built before the broadcast, which can differ);
-    /// an index-only type's entries are identified by their values, which
-    /// Platform does not match against it. A type whose entries
+    /// `document_id` is the id that create returned. A type whose entries
     /// commit to `$createdAt` also needs that timestamp, as a
     /// `"$createdAt"` number of milliseconds in the same object; no other
     /// `$` field and no property the type does not declare is accepted, and
@@ -813,9 +810,7 @@ impl IdentityWallet {
     /// `signer` can sign with (see [`Self::select_document_signing_key`])
     /// and broadcasts via
     /// `Sdk::document_delete` on the platform-wallet 8 MB worker stack.
-    /// Returns `document_id` once Platform has accepted the delete. A refusal
-    /// before the first signing attempt (the contract, the JSON or the
-    /// values) is proven not sent.
+    /// Returns the deleted document's `Identifier` on confirmation.
     pub async fn delete_document_by_values_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -828,15 +823,11 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // Nothing is signed or sent before the first attempt, so a refusal up
-        // to there is proven not sent.
         let data_contract = self
             .fetch_contract_arc_for_document_op(contract_id, document_type_name)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
+            .await?;
 
-        let (values, created_at) =
-            values_from_json(properties_json).map_err(PlatformWalletError::before_dispatch)?;
+        let (values, created_at) = values_from_json(properties_json)?;
         // The values are checked before a key is chosen. The first attempt
         // sends the transition built for that check; a later one builds its
         // own from the same values.
@@ -852,9 +843,7 @@ impl IdentityWallet {
             )
             .map_err(delete_preparation_error)
         };
-        let checked = std::sync::Mutex::new(Some(
-            delete_by_values().map_err(PlatformWalletError::before_dispatch)?,
-        ));
+        let checked = std::sync::Mutex::new(Some(delete_by_values()?));
 
         // A key the signer reports unavailable when asked to sign is passed over and the
         // next eligible key signs: nothing was sent with the first.
@@ -1974,43 +1963,6 @@ mod tests {
             .await
             .expect_err("the mock answers no broadcast");
         assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
-    }
-
-    /// A delete by values refused before any key is chosen (properties that are not JSON,
-    /// or values the type does not declare) is proven not sent, and nothing is signed.
-    #[tokio::test]
-    async fn should_refuse_a_delete_by_values_with_bad_properties_as_not_sent() {
-        use crate::PaymentDelivery;
-
-        let contract = dpp::tests::json_document::json_document_to_contract(
-            "../rs-drive/tests/supporting_files/contract/yappr-likes/yappr-likes-contract.json",
-            true,
-            PlatformVersion::latest(),
-        )
-        .expect("the likes contract");
-        let wallet = wallet_reading(&contract, "like", None).await;
-
-        for properties in ["not json", r#"{"undeclared":"value"}"#] {
-            let signer = RecordingSigner::default();
-            let error = wallet
-                .identity()
-                .delete_document_by_values_with_signer(
-                    &owner(),
-                    &contract.id(),
-                    "like",
-                    &Identifier::from(NOTE_ID),
-                    properties,
-                    &signer,
-                )
-                .await
-                .expect_err("the properties are refused");
-            assert_eq!(
-                error.payment_delivery(),
-                PaymentDelivery::NotSent,
-                "{properties}: {error:?}"
-            );
-            assert!(signer.0.lock().unwrap().is_empty(), "{properties}");
-        }
     }
 
     /// A transfer of a document another identity owns is refused before
