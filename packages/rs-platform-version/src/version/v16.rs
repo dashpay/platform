@@ -922,7 +922,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///
 /// 29. **Token claims into a shielded pool can sign an amount**. The active version range
 ///     of a batch carrying `TokenClaimToPool` version 1 starts at protocol version 16,
-///     independently of the batch version. The signed amount must be in `1..=i64::MAX`.
+///     independently of the batch version. The serialization table selects version 1 by
+///     default for the claim builder. The signed amount must be in `1..=i64::MAX`.
 ///     The transform compares it with the distribution before proof verification. A mismatch
 ///     (40727) costs nothing in CheckTx and reserves no nonce. In a block it costs the fee
 ///     and advances the identity contract nonce. On a match, CheckTx and block execution
@@ -944,7 +945,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3); document type update 4 and config update 3 freeze permissions and shared roles (note 28)
         state_transition_method_versions: STATE_TRANSITION_METHOD_VERSIONS_V4, // changed: validate_identity_public_keys_structure 2 refuses a new key of a classical type outside its exceptions (note 15)
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
-        state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // changed: a private document create of version 1 names a bucket (note 27)
+        state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // a private document create of version 1 names a bucket (note 27), and the token claim to pool builder defaults to version 1 to sign the amount (note 29)
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22); the key exchange contract (note 25)
