@@ -1,5 +1,41 @@
 //! Orchestrated shielded funding from a Core asset lock.
-use crate::WalletResult;
+//!
+//! Mirrors `wallet/platform_addresses/fund_from_asset_lock.rs` but
+//! credits the *shielded* pool (Type 18 `ShieldFromAssetLock`) instead
+//! of platform addresses (Type 14 `AddressFundingFromAssetLock`).
+//!
+//! ## Pipeline
+//!
+//! 1. **Pre-flight** — exactly-one recipient today (the multi-shape
+//!    `Vec<(OrchardAddress, Credits)>` API is in place so the caller
+//!    signature doesn't change when DPP grows multi-output Orchard
+//!    bundles for Type 18; see [`validate_shielded_recipients`]).
+//! 2. **Resolve funding** — delegate to the shared
+//!    `AssetLockManager::resolve_funding_observing_out_point`.
+//!    The Orchard bundle commits to the locked outpoint, not to the lock
+//!    proof, so it is proved on the blocking pool as soon as the outpoint
+//!    is known (the lock is ready for dispatch, or a resumed lock passes
+//!    its checks), while network acceptance and the InstantSend lock are awaited.
+//! 3. **Submit** — wrap the build-and-broadcast in
+//!    `submit_with_cl_height_retry`; each attempt wraps the proved bundle
+//!    with [`ProvedShieldFromAssetLockBundle::build_transition_with_signer`]
+//!    so the asset-lock-proof signature is routed through the external
+//!    `key_wallet::signer::Signer` (the host never sees the raw key).
+//!    IS→CL fallback fires when `needs_chain_lock_proof` matches:
+//!    Platform rejected the IS signature, the InstantSend proof
+//!    made the transition too large (the SDK refuses that before
+//!    broadcast with a typed error), or its funding transaction has
+//!    more inputs than an InstantSend proof may carry. Every attempt re-signs
+//!    the one proved bundle rather than proving again.
+//! 4. **Finalize lock state** — a verified submit completes a wallet drain
+//!    (`DrainCompleted`) or consumes a generic lock. An "already consumed"
+//!    rejection alone does not identify the consuming transition or bind it
+//!    to the requested Orchard output, so it remains a typed, nonterminal
+//!    consumption-unknown outcome for drains and generic locks alike after
+//!    Core ChainLock finality; it never creates a terminal `Consumed`
+//!    tombstone.
+
+use crate::WalletResult
 
 pub(crate) use crate::wallet::asset_lock::shielded_fee::shield_from_asset_lock_num_actions;
 use crate::wallet::asset_lock::shielded_fee::{
@@ -220,7 +256,6 @@ impl PlatformWallet {
                     }
                     None => requested_recipient,
                 }
->>>>>>> 0da01da676 (fix(platform-wallet): restore current base compatibility)
             }
             _ => requested_recipient,
         };
