@@ -37,9 +37,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::key_exchange::{
     key_exchange_recipient_key, open_key_exchange_with_secret, recipient_keys_to_try,
-    KeyExchangeCheck, KeyExchangeEntry, KeyExchangeError, KeyExchangeIdentity, KeyExchangePage,
-    UnverifiedKeyExchange,
+    KeyExchangeCheck, KeyExchangeEntry, KeyExchangeError, KeyExchangePage, UnverifiedKeyExchange,
 };
+use dash_sdk::platform::proved_identity::ProvedIdentity;
+use dash_sdk::platform::Fetch;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID};
@@ -119,11 +120,18 @@ pub(crate) trait KeyExchangeSource: Send + Sync {
         bucket: u8,
         start_position: u64,
     ) -> Result<KeyExchangePage, PlatformWalletError>;
-    /// The identity `id` as the network proves it, with the height of the block its proof is
-    /// of: one proved fetch, which a node may serve from the block before the latest.
-    /// [`KeyExchangeIdentity::Unreadable`] when it cannot be read whole; any other failure is
-    /// an error, to read again on a later sync.
-    async fn identity(&self, id: Identifier) -> Result<KeyExchangeIdentity, PlatformWalletError>;
+    /// The identity `id` whole, as the network proves it, with the height of the block its
+    /// proof is of: one proved fetch, which a node may serve from the block before the latest.
+    /// Only the wallet's own identities are read whole, to try their keys.
+    async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError>;
+    /// The keys `key_ids` of the identity `id`, as the network proves them: a key it does not
+    /// hold is proved absent. An entry's parties are read this way, however many keys they
+    /// hold. Any failure is an error, to read again on a later sync.
+    async fn identity_keys(
+        &self,
+        id: Identifier,
+        key_ids: &BTreeSet<KeyID>,
+    ) -> Result<ProvedIdentity, PlatformWalletError>;
 }
 
 #[async_trait::async_trait]
@@ -140,8 +148,20 @@ impl KeyExchangeSource for dash_sdk::Sdk {
         Ok(self.fetch_key_exchange_page(bucket, start_position).await?)
     }
 
-    async fn identity(&self, id: Identifier) -> Result<KeyExchangeIdentity, PlatformWalletError> {
-        Ok(self.fetch_key_exchange_identity(id).await?)
+    async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError> {
+        let (identity, metadata) = Identity::fetch_with_metadata(self, id, None).await?;
+        Ok(ProvedIdentity {
+            identity,
+            proved_at_height: metadata.height,
+        })
+    }
+
+    async fn identity_keys(
+        &self,
+        id: Identifier,
+        key_ids: &BTreeSet<KeyID>,
+    ) -> Result<ProvedIdentity, PlatformWalletError> {
+        Ok(self.fetch_key_exchange_identity(id, key_ids).await?)
     }
 }
 
@@ -273,7 +293,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .iter()
             .flat_map(|reader| reader.buckets.iter().copied())
             .collect();
-        let mut identities: BTreeMap<Identifier, KeyExchangeIdentity> = BTreeMap::new();
+        let mut identities = ReadIdentities::new();
 
         for bucket in buckets {
             let count = counts[bucket as usize];
@@ -419,7 +439,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         crypto: &C,
         reader: &Reader,
         entry: &KeyExchangeEntry,
-        identities: &mut BTreeMap<Identifier, KeyExchangeIdentity>,
+        identities: &mut ReadIdentities,
     ) -> Result<OpenedEntry, PlatformWalletError>
     where
         C: KeyExchangeCryptoProvider + Sync,
@@ -450,11 +470,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // one disabled in that block shows as disabled. Every key of the identity is gone
             // through, not the one the contract keys query names.
             let proved_own =
-                match proved_identity(source, identities, reader.id, entry.block_height).await? {
-                    KeyExchangeIdentity::Proved(proved) => proved,
-                    // Its own identity cannot be read whole: no entry can be opened as it
-                    KeyExchangeIdentity::Unreadable => return Ok(OpenedEntry::PassedOver),
-                };
+                proved_identity(source, identities, reader.id, None, entry.block_height).await?;
             if proved_own.proved_at_height < entry.block_height {
                 return Ok(OpenedEntry::NotYetProvable);
             }
@@ -489,12 +505,21 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let Some(unverified) = opened else {
             return Ok(OpenedEntry::PassedOver);
         };
-        // An identity that cannot be read whole refuses only this entry
-        // (`KeyExchangeError::IdentityUnreadable`), passed over below like any other refusal
+        // Each party is read for the key the entry names of it only, however many keys it
+        // holds: a key proved absent refuses the entry, and a failed read stops the sync
+        let mut needed = BTreeMap::new();
+        unverified.add_needed(&mut needed);
         let mut parties = BTreeMap::new();
-        for id in [unverified.initiator_id(), unverified.recipient_id()] {
-            let fetched = proved_identity(source, identities, id, entry.block_height).await?;
-            parties.insert(id, fetched);
+        for (id, needs) in &needed {
+            let fetched = proved_identity(
+                source,
+                identities,
+                *id,
+                Some(&needs.key_ids),
+                needs.at_least_height,
+            )
+            .await?;
+            parties.insert(*id, fetched);
         }
         match unverified.verify_fetched(&parties) {
             Ok(KeyExchangeCheck::Verified(exchange)) => {
@@ -512,6 +537,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 })))
             }
             Ok(KeyExchangeCheck::NotYetProvable { .. }) => Ok(OpenedEntry::NotYetProvable),
+            Err(e) if e.is_callers_own_failure() => Err(PlatformWalletError::Sdk(e.into())),
             Err(e) => {
                 tracing::debug!(bucket, position = entry.position, error = %e,
                     "key exchange entry does not check; passed over");
@@ -677,30 +703,38 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 }
 
-/// `id` as the network proves it, read once per sync: an identity that cannot be read whole is
-/// not read again.
+/// What one sync has read of the identities: the wallet's own whole (`None`), to try their
+/// keys, and the keys entries name of their parties.
+type ReadIdentities = BTreeMap<(Identifier, Option<BTreeSet<KeyID>>), ProvedIdentity>;
+
+/// `id` as the network proves it, whole or only the keys `key_ids`, read once per sync unless
+/// an entry of a later block needs a newer proof.
 async fn proved_identity(
     source: &dyn KeyExchangeSource,
-    identities: &mut BTreeMap<Identifier, KeyExchangeIdentity>,
+    identities: &mut ReadIdentities,
     id: Identifier,
+    key_ids: Option<&BTreeSet<KeyID>>,
     at_least_height: u64,
-) -> Result<KeyExchangeIdentity, PlatformWalletError> {
-    let behind = |fetched: &KeyExchangeIdentity| {
-        matches!(fetched, KeyExchangeIdentity::Proved(proved)
-            if proved.proved_at_height < at_least_height)
-    };
-    if let Some(fetched) = identities.get(&id) {
-        if !behind(fetched) {
-            return Ok(fetched.clone());
+) -> Result<ProvedIdentity, PlatformWalletError> {
+    let read_as = (id, key_ids.cloned());
+    if let Some(proved) = identities.get(&read_as) {
+        if proved.proved_at_height >= at_least_height {
+            return Ok(proved.clone());
         }
     }
+    let read = || async {
+        match key_ids {
+            None => source.identity(id).await,
+            Some(key_ids) => source.identity_keys(id, key_ids).await,
+        }
+    };
     // A node may serve the block before the latest: ask once more, then let the check defer
-    let mut fetched = source.identity(id).await?;
-    if behind(&fetched) {
-        fetched = source.identity(id).await?;
+    let mut proved = read().await?;
+    if proved.proved_at_height < at_least_height {
+        proved = read().await?;
     }
-    identities.insert(id, fetched.clone());
-    Ok(fetched)
+    identities.insert(read_as, proved.clone());
+    Ok(proved)
 }
 
 #[cfg(test)]
