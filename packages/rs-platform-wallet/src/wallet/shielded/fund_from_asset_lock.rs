@@ -28,13 +28,12 @@
 //!    more inputs than an InstantSend proof may carry. Every attempt re-signs
 //!    the one proved bundle rather than proving again.
 //! 4. **Finalize lock state** — a verified submit completes a wallet drain
-//!    (`DrainCompleted`) or consumes a generic lock. A resumed drain that
-//!    Platform rejects because its exact outpoint was already consumed is
-//!    completed too: only this wallet can spend the lock, so an earlier
-//!    attempt landed. For a generic lock an unauthenticated "already
-//!    consumed" rejection is recorded only as nonterminal
-//!    consumption-unknown state after Core ChainLock finality; it never
-//!    creates a terminal `Consumed` tombstone.
+//!    (`DrainCompleted`) or consumes a generic lock. An "already consumed"
+//!    rejection alone does not identify the consuming transition or bind it
+//!    to the requested Orchard output, so it remains a typed, nonterminal
+//!    consumption-unknown outcome for drains and generic locks alike after
+//!    Core ChainLock finality; it never creates a terminal `Consumed`
+//!    tombstone.
 
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
