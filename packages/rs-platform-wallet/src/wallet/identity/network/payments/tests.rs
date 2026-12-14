@@ -1114,6 +1114,185 @@ async fn should_not_read_or_change_contacts_through_a_replaced_wallet() {
     assert_eq!(writes(), after);
 }
 
+/// An auto-accept drain snapshots its queue, then waits on the host's key provider. A wallet
+/// removed and registered again meanwhile has a queue of its own under the same id: the drain,
+/// which can no longer read it, must not dequeue its entries from the store.
+#[tokio::test]
+async fn should_not_dequeue_a_replaced_wallets_auto_accepts_through_a_stale_drain() {
+    use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
+    use crate::wallet::identity::network::ContactCryptoProvider;
+    use tokio::sync::Notify;
+
+    struct WaitingProvider {
+        asked: Arc<Notify>,
+        answer: Arc<Notify>,
+    }
+    #[async_trait::async_trait]
+    impl ContactCryptoProvider for WaitingProvider {
+        async fn receiving_xpub(
+            &self,
+            _path: &key_wallet::bip32::DerivationPath,
+        ) -> WalletResult<key_wallet::bip32::ExtendedPubKey> {
+            self.asked.notify_one();
+            self.answer.notified().await;
+            Err(PlatformWalletError::WalletLocked)
+        }
+        async fn ecdh_shared_secret(
+            &self,
+            _path: &key_wallet::bip32::DerivationPath,
+            _peer: &secp256k1::PublicKey,
+        ) -> WalletResult<zeroize::Zeroizing<[u8; 32]>> {
+            unreachable!()
+        }
+        async fn export_auto_accept_private_key(
+            &self,
+            _path: &key_wallet::bip32::DerivationPath,
+        ) -> WalletResult<EcdsaSecretKey> {
+            unreachable!()
+        }
+        async fn account_reference(
+            &self,
+            _path: &key_wallet::bip32::DerivationPath,
+            _compact_xpub: &[u8],
+            _account_index: u32,
+            _version: u32,
+        ) -> WalletResult<u32> {
+            unreachable!()
+        }
+        async fn unmask_account_reference(
+            &self,
+            _path: &key_wallet::bip32::DerivationPath,
+            _compact_xpub: &[u8],
+            _account_reference: u32,
+        ) -> WalletResult<(u32, u32)> {
+            unreachable!()
+        }
+        async fn contact_info_seal(
+            &self,
+            _root_path: &key_wallet::bip32::DerivationPath,
+            _derivation_index: u32,
+            _contact_id: &[u8; 32],
+            _private_data_plaintext: &[u8],
+            _private_data_iv: &[u8; 16],
+        ) -> WalletResult<crate::wallet::identity::network::ContactInfoSealed> {
+            unreachable!()
+        }
+        async fn contact_info_open(
+            &self,
+            _root_path: &key_wallet::bip32::DerivationPath,
+            _derivation_index: u32,
+            _enc_to_user_id: &[u8; 32],
+            _private_data_blob: &[u8],
+        ) -> WalletResult<crate::wallet::identity::network::ContactInfoOpened> {
+            unreachable!()
+        }
+    }
+
+    #[derive(Debug)]
+    struct NeverSigns;
+    #[async_trait::async_trait]
+    impl dpp::identity::signer::Signer<IdentityPublicKey> for NeverSigns {
+        async fn sign(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<BinaryData, dpp::ProtocolError> {
+            unreachable!()
+        }
+        async fn sign_create_witness(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
+            unreachable!()
+        }
+        fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
+            unreachable!()
+        }
+    }
+
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
+    let absent = identifier(0xCC);
+    let auto_accept = |contact_id| PendingContactCrypto {
+        owner_identity_id: owner,
+        contact_id,
+        op: PendingContactCryptoOp::AutoAccept,
+        enqueued_at_ms: 0,
+    };
+    let old = manager.registered_wallet(&wallet_id).await;
+    {
+        let writer = fixtures::writer(wallet_id, &persister);
+        let mut state = old.state_mut().await;
+        state.add_owner(owner, wallet_id, &writer);
+        let mut request = fixtures::request(contact, owner, 50, 0);
+        let mut proof = vec![0u8; 70];
+        let expiry = u32::try_from(crate::util::now_secs() + 3_600).unwrap();
+        proof[1..5].copy_from_slice(&expiry.to_be_bytes());
+        request.auto_accept_proof = Some(proof);
+        let managed = state.managed_mut(&owner);
+        managed
+            .add_incoming_contact_request(request, &writer)
+            .unwrap();
+        let queue = managed.dashpay_pending_contact_crypto_mut();
+        queue.push(auto_accept(contact));
+        queue.push(auto_accept(absent));
+    }
+
+    let provider = WaitingProvider {
+        asked: Arc::new(Notify::new()),
+        answer: Arc::new(Notify::new()),
+    };
+    let (asked, answer) = (Arc::clone(&provider.asked), Arc::clone(&provider.answer));
+    let drain = tokio::spawn({
+        let old = Arc::clone(&old);
+        async move {
+            old.test_dashpay()
+                .drain_auto_accepts_until(&NeverSigns, &provider, None)
+                .await
+        }
+    });
+    asked.notified().await;
+
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+    let current = manager.seeded_wallet(Network::Testnet, &seed).await;
+    assert_eq!(current.wallet_id(), wallet_id);
+    {
+        let writer = fixtures::writer(wallet_id, &persister);
+        let mut state = current.state_mut().await;
+        state.add_owner(owner, wallet_id, &writer);
+        state
+            .managed_mut(&owner)
+            .dashpay_pending_contact_crypto_mut()
+            .push(auto_accept(absent));
+    }
+    let dequeues = || {
+        persister
+            .stores
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, changeset)| !changeset.pending_contact_crypto_cleared.is_empty())
+            .count()
+    };
+    let before = dequeues();
+
+    answer.notify_one();
+    assert_eq!(drain.await.unwrap(), 0);
+
+    assert_eq!(dequeues(), before);
+    assert_eq!(
+        current
+            .state()
+            .await
+            .managed(&owner)
+            .dashpay()
+            .pending_contact_crypto
+            .len(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn ignore_propagates_persist_failure() {
     let sdk = fixtures::mock_sdk();

@@ -2814,9 +2814,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
             let request = {
                 let wm = self.core.wallet_manager.read().await;
-                self.core
-                    .registered_info(&wm)
-                    .and_then(|info| info.identity_manager.managed_identity(&owner))
+                let Some(info) = self.core.registered_info(&wm) else {
+                    // Removed or replaced since the snapshot: the queue is no longer this
+                    // handle's to decide, and an entry it cannot read is not a resolved one.
+                    break;
+                };
+                info.identity_manager
+                    .managed_identity(&owner)
                     .and_then(|mi| {
                         mi.dashpay()
                             .incoming_contact_requests()
@@ -2923,24 +2927,27 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         {
             let mut wm = self.core.wallet_manager.write().await;
-            if let Some(info) = self.core.registered_info_mut(&mut wm) {
-                if !cleared.is_empty() {
-                    let mut cleared_owners: Vec<Identifier> =
-                        cleared.iter().map(|k| k.owner_identity_id).collect();
-                    cleared_owners.sort();
-                    cleared_owners.dedup();
-                    for owner in &cleared_owners {
-                        if let Some(managed) = info.identity_manager.managed_identity_mut(owner) {
-                            managed
-                                .dashpay_pending_contact_crypto_mut()
-                                .retain(|e| !cleared.iter().any(|k| *k == e.key()));
-                        }
+            let Some(info) = self.core.registered_info_mut(&mut wm) else {
+                // The store is keyed by wallet id: a handle to a removed or replaced
+                // registration must not dequeue the entries of the one that holds the id now.
+                return;
+            };
+            if !cleared.is_empty() {
+                let mut cleared_owners: Vec<Identifier> =
+                    cleared.iter().map(|k| k.owner_identity_id).collect();
+                cleared_owners.sort();
+                cleared_owners.dedup();
+                for owner in &cleared_owners {
+                    if let Some(managed) = info.identity_manager.managed_identity_mut(owner) {
+                        managed
+                            .dashpay_pending_contact_crypto_mut()
+                            .retain(|e| !cleared.iter().any(|k| *k == e.key()));
                     }
                 }
-                for (owner, sender, proof) in verify_failed {
-                    if let Some(managed) = info.identity_manager.managed_identity_mut(owner) {
-                        managed.mark_auto_accept_verify_failed(sender, proof);
-                    }
+            }
+            for (owner, sender, proof) in verify_failed {
+                if let Some(managed) = info.identity_manager.managed_identity_mut(owner) {
+                    managed.mark_auto_accept_verify_failed(sender, proof);
                 }
             }
         }
