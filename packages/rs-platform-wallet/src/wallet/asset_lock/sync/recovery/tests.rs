@@ -29,7 +29,7 @@ use crate::{
     broadcaster::{BroadcastError, TransactionBroadcaster},
     test_support::{
         cold_mock_sdk_on_network_at, AlwaysMaybeSentBroadcaster, AlwaysRejectedBroadcaster,
-        WalletSigner,
+        RecordingPersister, WalletSigner,
     },
     wallet::asset_lock::{
         manager::AssetLockManager,
@@ -37,13 +37,6 @@ use crate::{
     },
     AssetLockFundingType, PaymentDelivery,
 };
-
-/// Persistence stub that records every stored changeset so the test
-/// can replay the registration rounds the way the FFI load path does.
-#[derive(Default)]
-struct RecordingPersistence {
-    stored: Mutex<Vec<PlatformWalletChangeSet>>,
-}
 
 /// Captures the exact transaction passed to the resumed `Built` branch.
 /// Recovery must never rebuild a replacement transaction/outpoint.
@@ -88,19 +81,6 @@ impl TransactionBroadcaster for CountingRejectedBroadcaster {
             reason: "SPV broadcast not sent: client not started".to_string(),
         })
     }
-}
-
-impl PlatformWalletPersistence for RecordingPersistence {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.stored.lock().unwrap().push(changeset);
-        Ok(())
-    }
-
-    noop_persistence!(flush, load);
 }
 
 /// Persistence stub that mutates the wallet manager from inside the N-th persister-backed record
@@ -216,7 +196,7 @@ fn should_rank_catch_up_failures_for_a_host_with_one_error_slot() {
 #[tokio::test]
 async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast() {
     let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
-    let persistence = Arc::new(RecordingPersistence::default());
+    let persistence = Arc::new(RecordingPersister::default());
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
@@ -326,7 +306,7 @@ async fn resume_built_lock_with(
         wallet_id,
         Arc::new(Notify::new()),
         broadcaster,
-        WalletPersister::new(wallet_id, Arc::new(RecordingPersistence::default())),
+        WalletPersister::new(wallet_id, Arc::new(RecordingPersister::default())),
     );
     let (transaction, _path) = manager
         .build_asset_lock_transaction(
@@ -421,7 +401,7 @@ async fn topup_credit_output_path_rederives_after_restart() {
     const TOPUP_INDEX: u32 = 7;
 
     let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
-    let persistence = Arc::new(RecordingPersistence::default());
+    let persistence = Arc::new(RecordingPersister::default());
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         Arc::clone(&sdk),
@@ -449,7 +429,7 @@ async fn topup_credit_output_path_rederives_after_restart() {
         registration_index: ChildIndex::new_const(TOPUP_INDEX),
     };
     let registrations: Vec<crate::changeset::AccountRegistrationEntry> = {
-        let stored = persistence.stored.lock().unwrap();
+        let stored = persistence.stored_changesets();
         assert!(stored.iter().any(|cs| cs
             .account_address_pools
             .iter()
@@ -626,7 +606,7 @@ impl ConflictFixture {
 
     async fn with_broadcaster(broadcaster: RecordingBroadcaster) -> Self {
         Self::with_broadcaster_and_persistence(broadcaster, |_, _| {
-            Arc::new(RecordingPersistence::default())
+            Arc::new(RecordingPersister::default())
         })
         .await
     }
@@ -1675,7 +1655,7 @@ async fn tracked_lock_with(
         wallet_id,
         Arc::new(Notify::new()),
         broadcaster,
-        WalletPersister::new(wallet_id, Arc::new(RecordingPersistence::default())),
+        WalletPersister::new(wallet_id, Arc::new(RecordingPersister::default())),
     );
     let (transaction, _path) = manager
         .build_asset_lock_transaction(1_000_000, 0, funding_type, 4, &signer)
@@ -2248,7 +2228,7 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
         wallet_id,
         Arc::new(Notify::new()),
         Arc::new(AlwaysRejectedBroadcaster),
-        WalletPersister::new(wallet_id, Arc::new(RecordingPersistence::default())),
+        WalletPersister::new(wallet_id, Arc::new(RecordingPersister::default())),
     );
     let (transaction, _path) = manager
         .build_asset_lock_transaction(
@@ -2323,7 +2303,7 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
     let (wallet_manager, wallet_id, _balance, signer) = fixtures::funded_bip44().await;
     let sdk = Arc::new(mock_testnet());
     let broadcaster = Arc::new(CountingRejectedBroadcaster::default());
-    let persistence = Arc::new(RecordingPersistence::default());
+    let persistence = Arc::new(RecordingPersister::default());
     let manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -2395,9 +2375,7 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
     );
     assert_eq!(broadcaster.sends(), 0);
     let persisted: Vec<AssetLockStatus> = persistence
-        .stored
-        .lock()
-        .unwrap()
+        .stored_changesets()
         .iter()
         .filter_map(|cs| cs.asset_locks.as_ref())
         .filter_map(|al| al.asset_locks.get(&out_point))
@@ -2932,7 +2910,7 @@ async fn locally_final_resume_over_a_down_transport(
         wallet_id,
         Arc::new(Notify::new()),
         Arc::clone(&broadcaster) as Arc<dyn TransactionBroadcaster>,
-        WalletPersister::new(wallet_id, Arc::new(RecordingPersistence::default())),
+        WalletPersister::new(wallet_id, Arc::new(RecordingPersister::default())),
     );
     let (transaction, _path) = manager
         .build_asset_lock_transaction(
@@ -3061,7 +3039,7 @@ async fn finality_landing_in_the_transport_wait_completes_the_resume(status: Ass
         wallet_id,
         Arc::new(Notify::new()),
         Arc::clone(&broadcaster) as Arc<dyn TransactionBroadcaster>,
-        WalletPersister::new(wallet_id, Arc::new(RecordingPersistence::default())),
+        WalletPersister::new(wallet_id, Arc::new(RecordingPersister::default())),
     );
     let (transaction, _path) = manager
         .build_asset_lock_transaction(
@@ -3171,7 +3149,7 @@ struct SmallCoinRow {
     wallet_id: WalletId,
     manager: AssetLockManager<RecordingBroadcaster>,
     broadcaster: Arc<RecordingBroadcaster>,
-    persistence: Arc<RecordingPersistence>,
+    persistence: Arc<RecordingPersister>,
     transaction: Transaction,
     out_point: OutPoint,
 }
@@ -3190,7 +3168,7 @@ impl SmallCoinRow {
             )
             .await;
         let broadcaster = Arc::new(RecordingBroadcaster::default());
-        let persistence = Arc::new(RecordingPersistence::default());
+        let persistence = Arc::new(RecordingPersister::default());
         let sdk = Arc::new(mock_testnet());
         let manager = AssetLockManager::new(
             sdk,
@@ -3277,9 +3255,7 @@ impl SmallCoinRow {
 
     fn persisted_removal(&self) -> bool {
         self.persistence
-            .stored
-            .lock()
-            .unwrap()
+            .stored_changesets()
             .iter()
             .filter_map(|cs| cs.asset_locks.as_ref())
             .any(|cs| cs.removed.contains(&self.out_point))

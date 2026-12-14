@@ -1,7 +1,10 @@
 //! Receiver-side payment persistence tests.
 
 use crate::{
-    test_support::{prelude::*, NoopTestEventHandler as NoopEventHandler, WalletSigner},
+    test_support::{
+        prelude::*, NoopTestEventHandler as NoopEventHandler,
+        RecordingPersister as SharedRecordingPersister, WalletSigner,
+    },
     wallet::identity::{
         crypto::dip14::{derive_contact_xpub, ContactXpubData},
         network::{
@@ -1037,29 +1040,6 @@ async fn record_received_payment_totals_dedups_by_txid() {
     assert_eq!(fresh.amount_duffs, 700_000);
 }
 
-/// Persister that succeeds until `armed`, then fails every store —
-/// lets a test build state normally, then prove a later user-initiated
-/// write propagates a persist failure instead of swallowing it.
-#[derive(Default)]
-struct ToggleFailPersister {
-    armed: std::sync::atomic::AtomicBool,
-}
-
-impl PlatformWalletPersistence for ToggleFailPersister {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        if self.armed.load(std::sync::atomic::Ordering::SeqCst) {
-            Err(PersistenceError::backend("store armed to fail"))
-        } else {
-            Ok(())
-        }
-    }
-    noop_persistence!(flush, load);
-}
-
 #[tokio::test]
 async fn should_not_read_or_change_contacts_through_a_replaced_wallet() {
     let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
@@ -1310,7 +1290,7 @@ async fn stale_auto_accept_drain_dequeues_nothing(answer_with_a_key: bool) {
 #[tokio::test]
 async fn ignore_propagates_persist_failure() {
     let sdk = fixtures::mock_sdk();
-    let persister = Arc::new(ToggleFailPersister::default());
+    let persister = Arc::new(SharedRecordingPersister::new());
     let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
@@ -1347,9 +1327,7 @@ async fn ignore_propagates_persist_failure() {
             .unwrap();
     }
 
-    persister
-        .armed
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    persister.refuse_stores(Some(PersistenceErrorKind::Fatal));
     let iw = wallet.identity();
     let result = iw.dashpay().ignore_contact_sender(&owner, &contact).await;
     assert_matches!(result, Err(PlatformWalletError::Persistence(_)));

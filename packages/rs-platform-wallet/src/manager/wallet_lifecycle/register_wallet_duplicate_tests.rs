@@ -1,32 +1,11 @@
 use crate::test_support::{
     empty_manager as make_manager, prelude::*, NoopTestEventHandler as NoopEventHandler,
-    NoopTestPersister as NoopPersister,
+    NoopTestPersister, RecordingPersister,
 };
 use key_wallet::wallet::Wallet;
-use std::sync::Mutex;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
-
-/// Persister that records every store round so a test can assert on
-/// exactly what registration hands the host.
-#[derive(Default)]
-struct RecordingPersister {
-    stores: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
-}
-
-impl PlatformWalletPersistence for RecordingPersister {
-    fn store(
-        &self,
-        wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.stores.lock().unwrap().push((wallet_id, changeset));
-        Ok(())
-    }
-
-    noop_persistence!(flush, load);
-}
 
 #[tokio::test]
 async fn register_wallet_records_no_identity_scan_verdict() {
@@ -43,9 +22,7 @@ async fn register_wallet_records_no_identity_scan_verdict() {
     let wallet = manager.seeded_wallet(Network::Testnet, &seed_bytes).await;
 
     let persisted_no_scan = persister
-        .stores
-        .lock()
-        .unwrap()
+        .stored()
         .iter()
         .all(|(_, cs)| cs.identity_scan_state.is_none() && cs.identities.is_none());
     assert!(persisted_no_scan);
@@ -144,7 +121,7 @@ async fn a_same_id_registration_inherits_the_removed_wallets_barrier() {
     let network = Network::Testnet;
     let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     let seed_bytes = mnemonic.to_seed("");
-    let create = |manager: Arc<PlatformWalletManager<NoopPersister>>| {
+    let create = |manager: Arc<PlatformWalletManager<NoopTestPersister>>| {
         let seed_bytes = seed_bytes.clone();
         async move {
             manager
@@ -187,7 +164,7 @@ async fn a_wallet_is_published_and_its_durable_cursor_seeded_in_one_step() {
     let network = Network::Testnet;
     let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     let seed_bytes = mnemonic.to_seed("");
-    let create = |manager: Arc<PlatformWalletManager<NoopPersister>>| {
+    let create = |manager: Arc<PlatformWalletManager<NoopTestPersister>>| {
         let seed_bytes = seed_bytes.clone();
         async move {
             manager

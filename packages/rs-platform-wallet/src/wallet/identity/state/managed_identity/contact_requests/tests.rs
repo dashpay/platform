@@ -6,19 +6,10 @@ fn noop_persister() -> WalletPersister {
 }
 
 fn failing_persister() -> WalletPersister {
-    use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
-    struct Failing;
-    impl PlatformWalletPersistence for Failing {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Err(PersistenceError::backend("store armed to fail"))
-        }
-        noop_persistence!(flush, load);
-    }
-    WalletPersister::new([0u8; 32], Arc::new(Failing))
+    use crate::test_support::RecordingPersister;
+    let backend = RecordingPersister::new();
+    backend.refuse_stores(Some(PersistenceErrorKind::Fatal));
+    WalletPersister::new([0u8; 32], Arc::new(backend))
 }
 
 #[test]
@@ -321,21 +312,7 @@ fn rotation_supersede_failed_persist_leaves_memory_on_old_reference() {
 
 #[test]
 fn set_contact_metadata_retry_after_failed_persist_actually_persists() {
-    use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct Counting(Arc<AtomicUsize>);
-    impl PlatformWalletPersistence for Counting {
-        fn store(
-            &self,
-            _w: WalletId,
-            _cs: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-        noop_persistence!(flush, load);
-    }
+    use crate::test_support::RecordingPersister;
 
     let mut managed = create_test_identity([1u8; 32]);
     let our_id = identifier(1u8);
@@ -359,11 +336,11 @@ fn set_contact_metadata_retry_after_failed_persist_actually_persists() {
     // Retry with the SAME metadata against a working persister. The fix
     // (persist-before-commit) leaves memory unchanged on the failed
     // attempt, so this retry must NOT short-circuit — it must re-store.
-    let count = Arc::new(AtomicUsize::new(0));
-    let working = WalletPersister::new([0u8; 32], Arc::new(Counting(count.clone())));
+    let backend = Arc::new(RecordingPersister::new());
+    let working = WalletPersister::new([0u8; 32], backend.clone());
     let r2 = managed.set_contact_metadata(&contact_id, meta, &working);
     assert!(r2.is_ok());
-    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(backend.stored().len(), 1);
     assert_eq!(
         managed
             .dashpay

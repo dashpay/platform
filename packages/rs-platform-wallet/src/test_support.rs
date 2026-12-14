@@ -916,6 +916,8 @@ where
 }
 
 pub mod persistence_conformance;
+#[cfg(test)]
+mod persister_doubles_guard;
 pub mod persisters;
 
 pub use persisters::{Gate, GatedPersister, RecordingPersister, RecordingStore};

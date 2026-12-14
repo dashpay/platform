@@ -3,7 +3,7 @@ use crate::{
     broadcaster::SpvBroadcaster, changeset::PendingContactCryptoOp, test_support::prelude::*,
 };
 
-use crate::test_support::NoopTestEventHandler as NoopEventHandler;
+use crate::test_support::{NoopTestEventHandler as NoopEventHandler, RecordingPersister};
 use dash_sdk::{
     drive::query::{OrderClause, WhereClause, WhereOperator},
     error::ContextProviderError,
@@ -19,23 +19,6 @@ use key_wallet::{
     bip32::{ExtendedPrivKey, ExtendedPubKey},
     managed_account::ManagedCoreFundsAccount,
 };
-use std::sync::Mutex;
-
-#[derive(Default)]
-struct RecordingPersistence(Mutex<Vec<PlatformWalletChangeSet>>);
-
-impl PlatformWalletPersistence for RecordingPersistence {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.0.lock().unwrap().push(changeset);
-        Ok(())
-    }
-
-    noop_persistence!(flush, load);
-}
 
 enum RestoreState {
     SentOnly,
@@ -163,7 +146,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
             .unwrap();
     }
 
-    let persister = Arc::new(RecordingPersistence::default());
+    let persister = Arc::new(RecordingPersister::default());
     let manager = PlatformWalletManager::new(
         Arc::new(sdk),
         Arc::clone(&persister),
@@ -270,7 +253,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
             .is_empty());
     }
     {
-        let writes = persister.0.lock().unwrap();
+        let writes = persister.stored_changesets();
         let queued: Vec<_> = writes
             .iter()
             .flat_map(|cs| &cs.pending_contact_crypto_added)
@@ -311,7 +294,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
     if let Some(contact) = managed.dashpay().established_contacts().get(&contact) {
         assert_eq!(contact.payment_channel_broken, channel_broken);
     }
-    let writes = persister.0.lock().unwrap();
+    let writes = persister.stored_changesets();
     assert_eq!(
         writes
             .iter()

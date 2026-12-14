@@ -1,8 +1,6 @@
 use super::*;
 use crate::test_support::prelude::*;
-use crate::test_support::{
-    NoopTestEventHandler as NoopEventHandler, NoopTestPersister as NoopPersister,
-};
+use crate::test_support::{NoopTestEventHandler as NoopEventHandler, NoopTestPersister};
 use tokio::sync::RwLock;
 
 fn folded_buckets(rows: &[AccountBalanceRow]) -> (u64, u64, u64, u64) {
@@ -18,12 +16,12 @@ fn folded_buckets(rows: &[AccountBalanceRow]) -> (u64, u64, u64, u64) {
 
 async fn manager_over_funded_fixture(
     funded: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-) -> Arc<PlatformWalletManager<NoopPersister>> {
+) -> Arc<PlatformWalletManager<NoopTestPersister>> {
     let sdk = fixtures::mock_sdk();
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
-        Arc::new(NoopPersister),
+        Arc::new(NoopTestPersister),
         event_handler,
     ));
     let adopted = std::mem::replace(
@@ -35,7 +33,7 @@ async fn manager_over_funded_fixture(
 }
 
 async fn account_buckets(
-    manager: &Arc<PlatformWalletManager<NoopPersister>>,
+    manager: &Arc<PlatformWalletManager<NoopTestPersister>>,
     wallet_id: WalletId,
 ) -> (u64, u64, u64, u64) {
     let manager = Arc::clone(manager);

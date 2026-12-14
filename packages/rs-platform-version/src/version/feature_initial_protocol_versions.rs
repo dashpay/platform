@@ -26,6 +26,8 @@ pub const APP_CONNECT_CONTRACT_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 14;
 /// with the batch token transitions that shield, unshield, transfer, mint, burn, claim and
 /// purchase into or out of them) activate with protocol version 14.
 pub const TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 14;
+/// The first protocol version where a claim into a token pool can state its amount.
+pub const TOKEN_CLAIM_TO_POOL_V1_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// The moderation charters system contract is written to state by the upgrade to protocol
 /// version 14 and registered at genesis from that version on; below it the contract does not
 /// exist and lookups must report it absent.

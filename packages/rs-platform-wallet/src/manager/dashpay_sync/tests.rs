@@ -1,45 +1,24 @@
 use super::*;
 use crate::test_support::prelude::*;
+use crate::test_support::NoopTestPersister;
 
 use crate::events::EventHandler;
 
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
 
-/// No-op persister: these tests don't need the real persistence
-/// pipeline, just a handle satisfying the manager constructor.
-struct NoopPersister;
-
-impl PlatformWalletPersistence for NoopPersister {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-}
-
 struct NoopEventHandler;
 impl EventHandler for NoopEventHandler {}
 impl PlatformEventHandler for NoopEventHandler {}
 
-fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
+fn make_manager() -> Arc<PlatformWalletManager<NoopTestPersister>> {
     let sdk = fixtures::mock_sdk();
-    let persister = Arc::new(NoopPersister);
+    let persister = Arc::new(NoopTestPersister);
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     Arc::new(PlatformWalletManager::new(sdk, persister, event_handler))
 }
 
-async fn register_test_wallet(manager: &Arc<PlatformWalletManager<NoopPersister>>) -> WalletId {
+async fn register_test_wallet(manager: &Arc<PlatformWalletManager<NoopTestPersister>>) -> WalletId {
     let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     let seed_bytes = mnemonic.to_seed("");
     let wallet = manager.seeded_wallet(Network::Testnet, &seed_bytes).await;

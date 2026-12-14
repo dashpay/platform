@@ -1,6 +1,7 @@
 use super::super::signing_key::tests::{wallet_with_signing_keys_on, CapturingStore};
 use super::*;
 use crate::test_support::prelude::*;
+use crate::test_support::RecordingPersister;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::{
     identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0, ProtocolError,
@@ -506,29 +507,15 @@ async fn should_store_a_landed_revision_with_its_keys_in_one_write() {
         assert_eq!(cached_identity(wallet, &identity_id).await.revision(), 5);
     }
 
-    let store = Arc::new(FailingStore::default());
+    let store = Arc::new(RecordingPersister::new());
     let wallet = wallet_at_revision_on(4, store.clone()).await;
-    store.0.store(true, Ordering::SeqCst);
+    store.refuse_stores(Some(PersistenceErrorKind::Fatal));
     let error = wallet
         .identity()
         .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
         .await
         .unwrap_err();
     assert_matches!(&error, PlatformWalletError::Persistence(text) if text.contains("do not resubmit"));
-}
-
-/// Refuses every store once set.
-#[derive(Default)]
-struct FailingStore(std::sync::atomic::AtomicBool);
-
-impl PlatformWalletPersistence for FailingStore {
-    fn store(&self, _: WalletId, _: PlatformWalletChangeSet) -> Result<(), PersistenceError> {
-        if self.0.load(Ordering::SeqCst) {
-            return Err(PersistenceError::backend("store refused"));
-        }
-        Ok(())
-    }
-    noop_persistence!(flush, load);
 }
 
 fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash_sdk::Error {

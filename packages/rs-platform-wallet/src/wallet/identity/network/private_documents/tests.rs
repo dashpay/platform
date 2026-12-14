@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::prelude::*;
+use crate::test_support::NoopTestPersister;
 
 use crate::{
     test_support::NoopTestEventHandler as NoopEventHandler,
@@ -103,13 +104,6 @@ const BLOCK_TIME_MS: u64 = 1_700_000_000_000;
 const SIGNING_KEY_ID: KeyID = 0;
 pub(crate) const ENCRYPTION_KEY_ID: KeyID = 1;
 pub(crate) const DECRYPTION_KEY_ID: KeyID = 2;
-
-/// A backend that keeps nothing.
-pub(crate) struct NoPersistence;
-
-impl PlatformWalletPersistence for NoPersistence {
-    noop_persistence!(store, flush, load);
-}
 
 /// A context provider holding the test contract, or nothing. A contract
 /// it is given takes its place, or, when `promoted` is set, `promoted`
@@ -291,7 +285,10 @@ pub(crate) fn identity(phrase: &str, id: [u8; 32], scanning_keys: bool) -> Ident
 pub(crate) async fn wallet(
     phrase: &str,
     own: &Identity,
-) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+) -> (
+    PlatformWalletManager<NoopTestPersister>,
+    Arc<PlatformWallet>,
+) {
     wallet_with(phrase, own, Some(contract()), Some(contract())).await
 }
 
@@ -300,7 +297,10 @@ async fn wallet_with(
     own: &Identity,
     held: Option<DataContract>,
     proved: Option<DataContract>,
-) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+) -> (
+    PlatformWalletManager<NoopTestPersister>,
+    Arc<PlatformWallet>,
+) {
     wallet_on_provider(
         phrase,
         own,
@@ -318,8 +318,11 @@ async fn wallet_on_provider(
     own: &Identity,
     provider: HeldContract,
     proved: Option<DataContract>,
-) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
-    wallet_on_backend(Arc::new(NoPersistence), phrase, own, provider, proved).await
+) -> (
+    PlatformWalletManager<NoopTestPersister>,
+    Arc<PlatformWallet>,
+) {
+    wallet_on_backend(Arc::new(NoopTestPersister), phrase, own, provider, proved).await
 }
 
 #[cfg(feature = "shielded")]

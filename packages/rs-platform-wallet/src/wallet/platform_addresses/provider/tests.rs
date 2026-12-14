@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_support::prelude::*;
+use crate::test_support::{prelude::*, RecordingPersister};
 use dash_sdk::query_types::AddressInfo;
 use key_wallet::bip32::ExtendedPrivKey;
 
@@ -359,34 +359,8 @@ async fn on_address_absent_zeroes_managed_account_balance() {
     assert_eq!(account.address_credit_balance(&addr), 0);
 }
 
-/// Records every changeset handed to `store`, so a test can assert what
-/// the reconciliation actually persisted.
-#[derive(Default)]
-struct CapturingPersister {
-    stored: std::sync::Mutex<Vec<PlatformWalletChangeSet>>,
-}
-
-impl PlatformWalletPersistence for CapturingPersister {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.stored.lock().unwrap().push(changeset);
-        Ok(())
-    }
-
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-}
-
 async fn reconcile_seam_wallet(
-    recorder: Arc<CapturingPersister>,
+    recorder: Arc<RecordingPersister>,
 ) -> (
     crate::wallet::platform_addresses::PlatformAddressWallet,
     Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -425,7 +399,7 @@ async fn reconcile_seam_wallet(
 
 #[tokio::test]
 async fn reconcile_address_infos_persists_decremented_balance() {
-    let recorder = Arc::new(CapturingPersister::default());
+    let recorder = Arc::new(RecordingPersister::default());
     let (wallet, wallet_manager) = reconcile_seam_wallet(recorder.clone()).await;
 
     let addr = p2pkh(0x11);
@@ -442,7 +416,7 @@ async fn reconcile_address_infos_persists_decremented_balance() {
         .await;
 
     {
-        let stored = recorder.stored.lock().unwrap();
+        let stored = recorder.stored_changesets();
         let entry = stored
             .iter()
             .filter_map(|cs| cs.platform_addresses.as_ref())
@@ -462,7 +436,7 @@ async fn reconcile_address_infos_persists_decremented_balance() {
 
 #[tokio::test]
 async fn reconcile_pins_committed_credit_and_keeps_watermark() {
-    let recorder = Arc::new(CapturingPersister::default());
+    let recorder = Arc::new(RecordingPersister::default());
     let (wallet, wallet_manager) = reconcile_seam_wallet(recorder).await;
 
     let addr = p2pkh(0x11);
@@ -492,7 +466,7 @@ async fn reconcile_pins_committed_credit_and_keeps_watermark() {
 
 #[tokio::test]
 async fn reconcile_keeps_watermark_on_input_only_drain() {
-    let recorder = Arc::new(CapturingPersister::default());
+    let recorder = Arc::new(RecordingPersister::default());
     let (wallet, wallet_manager) = reconcile_seam_wallet(recorder).await;
 
     let addr = p2pkh(0x11);
@@ -519,7 +493,7 @@ async fn reconcile_keeps_watermark_on_input_only_drain() {
 
 #[tokio::test]
 async fn reconcile_skips_entry_identical_to_committed_seed() {
-    let recorder = Arc::new(CapturingPersister::default());
+    let recorder = Arc::new(RecordingPersister::default());
     let (wallet, wallet_manager) = reconcile_seam_wallet(recorder).await;
 
     let addr = p2pkh(0x11);

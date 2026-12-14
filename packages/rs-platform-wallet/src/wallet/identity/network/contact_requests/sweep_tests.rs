@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     broadcaster::SpvBroadcaster,
     changeset::{ContactChangeSet, SentContactRequestKey},
-    test_support::prelude::*,
+    test_support::{prelude::*, RecordingPersister},
 };
 use dpp::platform_value::Value;
 use key_wallet::wallet::{managed_wallet_info::ManagedWalletInfo, Wallet};
@@ -13,24 +13,10 @@ fn noop_persister() -> WalletPersister {
     WalletPersister::new([0u8; 32], Arc::new(NoPlatformPersistence))
 }
 
-/// A host persister whose `store()` always fails — disk full, DB error,
-/// host bug. The condition the ingest `break`s on.
-struct FailingPersistence;
-
-impl PlatformWalletPersistence for FailingPersistence {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        Err(PersistenceError::backend("disk full"))
-    }
-
-    noop_persistence!(flush, load);
-}
-
 fn failing_persister() -> WalletPersister {
-    WalletPersister::new([0u8; 32], Arc::new(FailingPersistence))
+    let backend = RecordingPersister::new();
+    backend.refuse_stores(Some(PersistenceErrorKind::Fatal));
+    WalletPersister::new([0u8; 32], Arc::new(backend))
 }
 
 fn build_test_wallet() -> Wallet {
@@ -300,31 +286,13 @@ fn a_sent_ingest_persist_failure_reports_the_pass_incomplete() {
     ));
 }
 
-/// Counts the writes that reached the backend, so a retry that silently
-/// no-ops is distinguishable from one that re-stored.
-#[derive(Default)]
-struct CountingPersistence(std::sync::atomic::AtomicUsize);
-
-impl PlatformWalletPersistence for CountingPersistence {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok(())
-    }
-
-    noop_persistence!(flush, load);
-}
-
-fn counting_persister() -> (WalletPersister, Arc<CountingPersistence>) {
-    let backend = Arc::new(CountingPersistence::default());
+fn counting_persister() -> (WalletPersister, Arc<RecordingPersister>) {
+    let backend = Arc::new(RecordingPersister::default());
     (WalletPersister::new([0u8; 32], backend.clone()), backend)
 }
 
-fn store_count(backend: &Arc<CountingPersistence>) -> usize {
-    backend.0.load(std::sync::atomic::Ordering::SeqCst)
+fn store_count(backend: &Arc<RecordingPersister>) -> usize {
+    backend.stored().len()
 }
 
 #[test]

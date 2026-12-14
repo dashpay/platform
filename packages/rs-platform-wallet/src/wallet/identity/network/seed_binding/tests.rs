@@ -1,7 +1,5 @@
 use super::SeedBindingVerification;
-use crate::test_support::{
-    empty_manager as make_manager, prelude::*, NoopTestPersister as NoopPersister,
-};
+use crate::test_support::{empty_manager as make_manager, prelude::*, NoopTestPersister};
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use std::{
     sync::atomic::{AtomicUsize, Ordering},
@@ -271,7 +269,7 @@ impl dpp::identity::signer::Signer<IdentityPublicKey> for UnusedSigner {
 }
 
 async fn wallet_with_queued_contact_crypto() -> (
-    Arc<PlatformWalletManager<NoopPersister>>,
+    Arc<PlatformWalletManager<NoopTestPersister>>,
     Arc<PlatformWallet>,
     WalletId,
 ) {
@@ -281,7 +279,7 @@ async fn wallet_with_queued_contact_crypto() -> (
 async fn wallet_with_queued_contact_crypto_from(
     phrase: &str,
 ) -> (
-    Arc<PlatformWalletManager<NoopPersister>>,
+    Arc<PlatformWalletManager<NoopTestPersister>>,
     Arc<PlatformWallet>,
     WalletId,
 ) {
@@ -332,7 +330,7 @@ async fn wallet_with_queued_contact_crypto_from(
 }
 
 async fn receiving_account_count(
-    manager: &PlatformWalletManager<NoopPersister>,
+    manager: &PlatformWalletManager<NoopTestPersister>,
     wallet_id: &WalletId,
 ) -> usize {
     let wm = manager.wallet_manager.read().await;
@@ -524,7 +522,7 @@ impl dpp::identity::signer::Signer<IdentityPublicKey> for UnreachableIdentitySig
 }
 
 async fn enqueue_auto_accept(
-    manager: &PlatformWalletManager<NoopPersister>,
+    manager: &PlatformWalletManager<NoopTestPersister>,
     wallet_id: &WalletId,
     contact: u8,
 ) {
@@ -549,7 +547,7 @@ async fn enqueue_auto_accept(
     );
 }
 
-async fn empty_the_queue(manager: &PlatformWalletManager<NoopPersister>, wallet_id: &WalletId) {
+async fn empty_the_queue(manager: &PlatformWalletManager<NoopTestPersister>, wallet_id: &WalletId) {
     let mut wm = manager.wallet_manager.write().await;
     let info = wm.info_mut(wallet_id);
     let managed = info

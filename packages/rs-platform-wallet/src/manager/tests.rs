@@ -2,6 +2,7 @@ use super::*;
 use crate::test_support::{prelude::*, test_platform_wallet_manager};
 use key_wallet::wallet::balance::WalletCoreBalance;
 
+use crate::test_support::NoopTestPersister;
 use std::sync::OnceLock;
 
 use dash_async::WorkerStatus;
@@ -12,23 +13,6 @@ use crate::{
     changeset::{flush_ledger::FlushLedgers, FlushLedger},
     events::EventHandler,
 };
-
-struct NoopPersister;
-impl PlatformWalletPersistence for NoopPersister {
-    fn store(
-        &self,
-        _wallet_id: WalletId,
-        _changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
-}
 
 /// Records the highest `synced_height` any `store()` carried, into state held OUTSIDE the persister
 /// — so a test can read the outcome after the persister itself has been released.
@@ -214,11 +198,11 @@ async fn should_not_publish_over_a_backfill_record_another_flush_took() {
     }
 }
 
-fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
+fn make_manager() -> Arc<PlatformWalletManager<NoopTestPersister>> {
     let sdk = fixtures::mock_sdk();
     Arc::new(PlatformWalletManager::new(
         sdk,
-        Arc::new(NoopPersister),
+        Arc::new(NoopTestPersister),
         Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
     ))
 }
@@ -239,7 +223,7 @@ async fn constructor_wires_spend_observation_into_the_event_fanout() {
         wallet_manager,
         Arc::clone(&generation),
         Arc::new(Notify::new()),
-        Arc::new(NoopPersister) as Arc<dyn PlatformWalletPersistence>,
+        Arc::new(NoopTestPersister) as Arc<dyn PlatformWalletPersistence>,
         Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),

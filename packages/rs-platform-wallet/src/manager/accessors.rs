@@ -1273,9 +1273,7 @@ fn tx_record_snapshot(rec: &TransactionRecord) -> AccountTransactionSnapshot {
 
 #[cfg(test)]
 mod spv_rescan_tests {
-    use crate::test_support::{
-        NoopTestEventHandler as NoopEventHandler, NoopTestPersister as NoopPersister,
-    };
+    use crate::test_support::{NoopTestEventHandler as NoopEventHandler, NoopTestPersister};
     use std::sync::Arc;
 
     use key_wallet::mnemonic::Mnemonic;
@@ -1295,7 +1293,7 @@ mod spv_rescan_tests {
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(PlatformWalletManager::new(
             sdk,
-            Arc::new(NoopPersister),
+            Arc::new(NoopTestPersister),
             event_handler,
         ));
         let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
