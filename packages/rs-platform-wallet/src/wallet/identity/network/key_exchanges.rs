@@ -35,11 +35,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dash_sdk::platform::dashpay::ProvedIdentity;
 use dash_sdk::platform::key_exchange::{
     key_exchange_recipient_key, open_key_exchange_with_secret, recipient_keys_to_try,
     KeyExchangeCheck, KeyExchangeEntry, KeyExchangeError, KeyExchangePage, UnverifiedKeyExchange,
 };
+use dash_sdk::platform::proved_identity::ProvedIdentity;
 use dash_sdk::platform::Fetch;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
