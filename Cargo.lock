@@ -5618,6 +5618,7 @@ dependencies = [
  "secp256k1 0.33.1",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]
