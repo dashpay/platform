@@ -1976,6 +1976,13 @@ impl PlatformWalletFFIResult {
             PlatformWalletError::ShieldedLifecycleBusy { .. } => {
                 PlatformWalletFFIResultCode::ErrorShieldedLifecycleBusy
             }
+            // The claim's retry arguments do not match its recorded transition
+            // (#4313). No code of its own in this carry: #4313's later commit
+            // that gives it 62 is not pulled, so it stays ErrorUnknown, as it
+            // was through the catch-all before this table became exhaustive.
+            PlatformWalletError::ShieldedClaimBindingMismatch { .. } => {
+                PlatformWalletFFIResultCode::ErrorUnknown
+            }
             PlatformWalletError::ShieldedNoRecordedAnchor(..) => {
                 PlatformWalletFFIResultCode::ErrorShieldedNoRecordedAnchor
             }
