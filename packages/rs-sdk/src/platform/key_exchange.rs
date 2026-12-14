@@ -68,7 +68,7 @@ use crate::platform::private_document_entries::{
     PrivateDocumentEntries, PrivateDocumentEntriesQuery, PrivateDocumentEntry,
 };
 use crate::platform::proved_identity::{
-    fetch_proved_identity, prove_at_least, ProvedIdentity, PROVED_IDENTITY_FETCHES,
+    fetch_proved_identities_reading, fetch_proved_identity, ProvedIdentity,
 };
 use crate::platform::types::identity_with_keys::IdentityWithKeysQuery;
 use crate::platform::{Fetch, FetchMany, Identifier, ProtocolRequirement};
@@ -95,7 +95,6 @@ use drive::grovedb::Element;
 use drive_proof_verifier::types::{
     IdentityKeySelection, IdentityWithKeys, KeysInPath, SelectedIdentityKeys,
 };
-use futures::{StreamExt, TryStreamExt};
 use platform_encryption::{
     key_exchange_entry_parts, key_exchange_id, key_exchange_recovery, key_exchange_signing_message,
     open_key_exchange_body, open_key_exchange_recovery, seal_key_exchange_entry,
@@ -1169,8 +1168,8 @@ impl KeyExchangeCursors {
 }
 
 /// [`Sdk::fetch_key_exchange_identities`] with `fetch` reading the named keys of one identity:
-/// each identity `needed` lists proved at or after its height ([`prove_at_least`]), a few at a
-/// time. Any failed read fails the batch.
+/// each identity `needed` lists proved at or after its height, batched as every reader's
+/// identities are (`fetch_proved_identities_reading`). Any failed read fails the batch.
 async fn key_exchange_identities<F, Fut>(
     needed: &BTreeMap<Identifier, KeyExchangeKeysNeeded>,
     fetch: F,
@@ -1179,21 +1178,14 @@ where
     F: Fn(Identifier, BTreeSet<KeyID>) -> Fut + Sync,
     Fut: std::future::Future<Output = Result<ProvedIdentity, Error>> + Send,
 {
-    let fetch = &fetch;
-    // Owned entries, as `fetch_proved_identities` takes them, so the future is `Send`
-    let needed: Vec<(Identifier, KeyExchangeKeysNeeded)> = needed
+    let needed = needed
         .iter()
-        .map(|(identity_id, needed)| (*identity_id, needed.clone()))
+        .map(|(identity_id, needed)| (*identity_id, needed.at_least_height, needed.key_ids.clone()))
         .collect();
-    futures::stream::iter(needed)
-        .map(|(identity_id, needed)| async move {
-            let read = |identity_id| fetch(identity_id, needed.key_ids.clone());
-            let proved = prove_at_least(identity_id, needed.at_least_height, &read).await?;
-            Ok((identity_id, proved))
-        })
-        .buffer_unordered(PROVED_IDENTITY_FETCHES)
-        .try_collect()
-        .await
+    fetch_proved_identities_reading(needed, |identity_id, key_ids: &BTreeSet<KeyID>| {
+        fetch(identity_id, key_ids.clone())
+    })
+    .await
 }
 
 /// The keys `key_ids` of the identity `identity_id`, proved: `IdentityWithKeys` reads naming
