@@ -204,7 +204,8 @@
     "dash_sdk_decode_platform_address": "packages/rs-sdk-ffi/src/address/mod.rs",
     "dash_sdk_contract_group_get_info": "packages/rs-sdk-ffi/src/group/queries/contract_group_info.rs",
     "platform_wallet_fetch_identity_public_keys": "packages/rs-platform-wallet-ffi/src/managed_identity.rs",
-    "dash_sdk_sign_with_identity_private_key": "packages/rs-sdk-ffi/src/signer_simple.rs"
+    "dash_sdk_sign_with_identity_private_key": "packages/rs-sdk-ffi/src/signer_simple.rs",
+    "dash_sdk_system_get_current_epoch": "packages/rs-sdk-ffi/src/system/queries/current_epoch.rs"
   },
   "capabilities": [
     {
@@ -7924,6 +7925,55 @@
           "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ErrorHandlingTests.swift",
           "id": "testShouldReportAnAssetLockFeeAboveTheCeilingWithBothFees",
           "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/ErrorHandlingTests",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "system.current_epoch_read",
+      "title": "Read the current epoch, with its protocol version, with proofs",
+      "area": "example_app",
+      "shared_apis": [
+        "dash_sdk_system_get_current_epoch"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "SDK.getCurrentEpoch() (FFI/PlatformQueryExtensions.swift) returns the FFI's JSON as a dictionary and throws when the read fails; PlatformQueryOffMainTests checks it reaches the FFI without the main actor. The example app reaches it from the Platform Queries catalog and Diagnostics' Run All (Get Current Epoch), but no TEST_PLAN row gates it against a network. The read keeps nothing, so there is nothing to resume after a restart."
+        },
+        "kotlin": {
+          "sdk": "supported",
+          "example_app": "partial",
+          "restart": "not_applicable",
+          "reason": "Sdk.system.currentEpoch() (PlatformQueries.kt) wraps the read through rs-unified-sdk-jni's QueriesNative.systemGetCurrentEpoch and returns the FFI's JSON, null when Platform has no epoch yet, and throws when the read fails; CurrentEpochFfiTest checks the symbol, the descriptor and the null-handle refusal on a device. KotlinExampleApp reaches it from the Platform Queries catalog and Diagnostics' Run All (Get Current Epoch), as Swift does, but no TEST_PLAN row gates it against a network. The read keeps nothing, so there is nothing to resume after a restart."
+        }
+      },
+      "verification": [
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-sdk-ffi/src/system/queries/current_epoch.rs",
+          "id": "null_handle_is_an_error",
+          "command": "cargo test -p rs-sdk-ffi --lib system::queries::current_epoch",
+          "covers_restart": false
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/PlatformQueryOffMainTests.swift",
+          "id": "testEpochContractKeysAndBudgetReadsDoNotNeedTheMainActor",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17' -only-testing:SwiftDashSDKTests/PlatformQueryOffMainTests",
+          "covers_restart": false
+        },
+        {
+          "host": "kotlin",
+          "kind": "device",
+          "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/CurrentEpochFfiTest.kt",
+          "id": "shouldRefuseANullSdkHandleWithAnError",
+          "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=org.dashfoundation.dashsdk.CurrentEpochFfiTest",
           "covers_restart": false
         }
       ]
