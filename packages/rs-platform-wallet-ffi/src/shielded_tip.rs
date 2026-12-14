@@ -25,7 +25,8 @@ use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 use crate::shielded_send::{
-    catch_spend_panic, encode_memo_text, map_spend_result, resolve_wallet_and_coordinator,
+    catch_spend_panic, encode_memo_text, map_spend_result, read_plan_digest,
+    resolve_wallet_and_coordinator,
 };
 use crate::shielded_sync::{catch_query_panic, map_shielded_error};
 use crate::types::read_identifier;
@@ -434,6 +435,66 @@ pub unsafe extern "C" fn platform_wallet_manager_send_shielded_tip(
             contact_identity_id,
             amount,
             memo_text,
+            None,
+        )
+    })
+}
+
+/// [`platform_wallet_manager_send_shielded_tip`] against a transfer plan of
+/// the paying account from
+/// [`platform_wallet_manager_shielded_plan_spend`](crate::platform_wallet_manager_shielded_plan_spend)
+/// that the user confirmed: the tip spends exactly the notes of the plan
+/// `expected_plan_digest` names, for its fee, or is refused with
+/// `ErrorShieldedPlanChanged` (77) with nothing reserved or sent
+/// (`PlatformWallet::send_shielded_tip_with_plan`). The plan no longer holds
+/// when the account's notes would now select other notes or another fee,
+/// when the network moved to another protocol version, or when it was made
+/// for another account, amount or kind of spend: plan again and have the
+/// user confirm the new fee. A plan refusal leaves the recipient on file for
+/// the name as it was before the call.
+///
+/// Every other result code is the one
+/// [`platform_wallet_manager_send_shielded_tip`] gives for the same call,
+/// with the same meaning. A null `expected_plan_digest` is
+/// `ErrorNullPointer`, before any other argument is read.
+///
+/// # Safety
+/// As [`platform_wallet_manager_send_shielded_tip`], and
+/// `expected_plan_digest` must point to 32 readable bytes.
+#[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn platform_wallet_manager_send_shielded_tip_with_plan(
+    handle: Handle,
+    wallet_id_bytes: *const u8,
+    mnemonic_resolver_handle: *mut MnemonicResolverHandle,
+    source_identity_id: *const u8,
+    source_account: u32,
+    username: *const c_char,
+    expected_identity_id: *const u8,
+    expected_address: *const u8,
+    contact_identity_id: *const u8,
+    amount: u64,
+    memo_text: *const c_char,
+    expected_plan_digest: *const u8,
+) -> PlatformWalletFFIResult {
+    check_ptr!(expected_plan_digest);
+    let expected_plan = read_plan_digest(expected_plan_digest);
+    // A panic can strike after the notes were reserved or the transfer was
+    // broadcast, so it reports the unconfirmed code, never a failure.
+    catch_spend_panic(SEND_TIP_OPERATION, || {
+        send_shielded_tip_inner(
+            handle,
+            wallet_id_bytes,
+            mnemonic_resolver_handle,
+            source_identity_id,
+            source_account,
+            username,
+            expected_identity_id,
+            expected_address,
+            contact_identity_id,
+            amount,
+            memo_text,
+            Some(expected_plan),
         )
     })
 }
@@ -441,9 +502,10 @@ pub unsafe extern "C" fn platform_wallet_manager_send_shielded_tip(
 /// The operation name the tip send export reports.
 const SEND_TIP_OPERATION: &str = "shielded tip";
 
-/// Body of [`platform_wallet_manager_send_shielded_tip`], as an ordinary Rust
-/// function so a panic unwinds into [`catch_spend_panic`] instead of across
-/// the C ABI.
+/// Body of [`platform_wallet_manager_send_shielded_tip`] and
+/// [`platform_wallet_manager_send_shielded_tip_with_plan`], with the plan
+/// digest when there is one, as an ordinary Rust function so a panic unwinds
+/// into [`catch_spend_panic`] instead of across the C ABI.
 ///
 /// # Safety
 /// Identical contract to the export that calls it.
@@ -460,6 +522,7 @@ unsafe fn send_shielded_tip_inner(
     contact_identity_id: *const u8,
     amount: u64,
     memo_text: *const c_char,
+    expected_plan: Option<[u8; 32]>,
 ) -> PlatformWalletFFIResult {
     check_ptr!(wallet_id_bytes);
     check_ptr!(mnemonic_resolver_handle);
@@ -541,19 +604,39 @@ unsafe fn send_shielded_tip_inner(
     // past the iOS dispatch-thread stack.
     let result = block_on_worker(async move {
         let prover = CachedOrchardProver::new();
-        sender
-            .send(
-                admission,
-                seed.as_ref(),
-                source,
-                &username,
-                &expected,
-                contact_identity.as_ref(),
-                amount,
-                memo,
-                &prover,
-            )
-            .await
+        match expected_plan {
+            Some(expected_plan) => {
+                sender
+                    .send_with_plan(
+                        admission,
+                        seed.as_ref(),
+                        source,
+                        &username,
+                        &expected,
+                        contact_identity.as_ref(),
+                        amount,
+                        memo,
+                        &prover,
+                        &expected_plan,
+                    )
+                    .await
+            }
+            None => {
+                sender
+                    .send(
+                        admission,
+                        seed.as_ref(),
+                        source,
+                        &username,
+                        &expected,
+                        contact_identity.as_ref(),
+                        amount,
+                        memo,
+                        &prover,
+                    )
+                    .await
+            }
+        }
     });
     map_tip_send_result(result)
 }
@@ -944,6 +1027,78 @@ mod tests {
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorInvalidHandle);
         free(result);
+    }
+
+    /// The plan-bound tip reads its plan digest before anything else: a null
+    /// digest is a null pointer whatever else is passed. Given one, the call
+    /// runs the tip's own checks (a null argument, an invalid handle), and a
+    /// plan refusal keeps its own code, also wrapped as refused before the
+    /// dispatch, classed not sent.
+    #[test]
+    fn should_check_the_plan_digest_first_and_keep_a_plan_refusal_typed() {
+        let wallet_id = [0u8; 32];
+        let identity = [0u8; 32];
+        let address = [0u8; 43];
+        let digest = [7u8; 32];
+        // Not dereferenced: every call fails before the resolver is used.
+        let resolver = std::ptr::NonNull::<MnemonicResolverHandle>::dangling().as_ptr();
+        let send = |wallet_id: *const u8, digest: *const u8| unsafe {
+            platform_wallet_manager_send_shielded_tip_with_plan(
+                INVALID_HANDLE,
+                wallet_id,
+                resolver,
+                identity.as_ptr(),
+                0,
+                c"alice".as_ptr(),
+                identity.as_ptr(),
+                address.as_ptr(),
+                std::ptr::null(),
+                1,
+                std::ptr::null(),
+                digest,
+            )
+        };
+
+        let result = send(std::ptr::null(), std::ptr::null());
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert!(
+            message(&result).contains("expected_plan_digest"),
+            "{}",
+            message(&result)
+        );
+        free(result);
+        let result = send(std::ptr::null(), digest.as_ptr());
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+        assert!(
+            message(&result).contains("wallet_id_bytes"),
+            "{}",
+            message(&result)
+        );
+        free(result);
+        let result = send(wallet_id.as_ptr(), digest.as_ptr());
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorInvalidHandle);
+        free(result);
+
+        let changed = || PlatformWalletError::ShieldedPlanChanged {
+            fresh_selection: None,
+        };
+        for refusal in [
+            changed(),
+            PlatformWalletError::RefusedBeforeDispatch {
+                source: Box::new(changed()),
+            },
+        ] {
+            let result = map_tip_send_result(Err(refusal));
+            assert_eq!(
+                result.code,
+                PlatformWalletFFIResultCode::ErrorShieldedPlanChanged
+            );
+            assert_eq!(
+                result.payment_delivery,
+                PlatformWalletFFIPaymentDelivery::NotSent
+            );
+            free(result);
+        }
     }
 
     /// A contact identity changes nothing about the local checks: a null

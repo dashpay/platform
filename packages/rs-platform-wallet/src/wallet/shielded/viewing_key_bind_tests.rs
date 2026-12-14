@@ -2186,6 +2186,19 @@ pub(super) async fn tip_race_fixture(
     dpp::prelude::Identifier,
     Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
 ) {
+    tip_race_fixture_at(tag, dpp::version::PlatformVersion::latest()).await
+}
+
+/// [`tip_race_fixture`] with its SDK pinned at `version`.
+pub(super) async fn tip_race_fixture_at(
+    tag: &str,
+    version: &'static dpp::version::PlatformVersion,
+) -> (
+    PlatformWallet,
+    [u8; 64],
+    dpp::prelude::Identifier,
+    Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
+) {
     use dpp::identity::{Identity, IdentityV0};
     use dpp::prelude::Identifier;
     let phrase = crate::test_support::MESSAGE_SIGNING_TEST_MNEMONIC;
@@ -2210,7 +2223,7 @@ pub(super) async fn tip_race_fixture(
     let sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(Network::Testnet)
         .with_dump_dir(&mock_dir)
-        .with_version(dpp::version::PlatformVersion::latest())
+        .with_version(version)
         .build()
         .unwrap();
     let persister = Arc::new(CapturingPersistence::default());

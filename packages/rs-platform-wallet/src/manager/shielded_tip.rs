@@ -56,21 +56,103 @@ impl ShieldedTipSender {
         memo: [u8; 36],
         prover: P,
     ) -> Result<(), PlatformWalletError> {
-        let result = self
-            .wallet
-            .send_shielded_tip(
-                admission,
-                &self.coordinator,
-                seed,
-                source,
-                username,
-                expected_recipient,
-                expected_identity,
-                amount,
-                memo,
-                prover,
-            )
-            .await;
+        self.send_body(
+            admission,
+            seed,
+            source,
+            username,
+            expected_recipient,
+            expected_identity,
+            amount,
+            memo,
+            prover,
+            None,
+        )
+        .await
+    }
+
+    /// [`Self::send`] against the confirmed plan `expected_plan`
+    /// ([`PlatformWallet::send_shielded_tip_with_plan`]), with the same
+    /// shielded sync after an outcome that is not known.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_with_plan<P: OrchardProver>(
+        &self,
+        admission: ShieldedTipAdmission,
+        seed: &[u8],
+        source: ShieldedTipSource,
+        username: &str,
+        expected_recipient: &ShieldedTipRecipient,
+        expected_identity: Option<&Identifier>,
+        amount: u64,
+        memo: [u8; 36],
+        prover: P,
+        expected_plan: &[u8; 32],
+    ) -> Result<(), PlatformWalletError> {
+        self.send_body(
+            admission,
+            seed,
+            source,
+            username,
+            expected_recipient,
+            expected_identity,
+            amount,
+            memo,
+            prover,
+            Some(expected_plan),
+        )
+        .await
+    }
+
+    /// The send behind [`Self::send`] and [`Self::send_with_plan`].
+    #[allow(clippy::too_many_arguments)]
+    async fn send_body<P: OrchardProver>(
+        &self,
+        admission: ShieldedTipAdmission,
+        seed: &[u8],
+        source: ShieldedTipSource,
+        username: &str,
+        expected_recipient: &ShieldedTipRecipient,
+        expected_identity: Option<&Identifier>,
+        amount: u64,
+        memo: [u8; 36],
+        prover: P,
+        expected_plan: Option<&[u8; 32]>,
+    ) -> Result<(), PlatformWalletError> {
+        let result = match expected_plan {
+            Some(expected_plan) => {
+                self.wallet
+                    .send_shielded_tip_with_plan(
+                        admission,
+                        &self.coordinator,
+                        seed,
+                        source,
+                        username,
+                        expected_recipient,
+                        expected_identity,
+                        amount,
+                        memo,
+                        prover,
+                        expected_plan,
+                    )
+                    .await
+            }
+            None => {
+                self.wallet
+                    .send_shielded_tip(
+                        admission,
+                        &self.coordinator,
+                        seed,
+                        source,
+                        username,
+                        expected_recipient,
+                        expected_identity,
+                        amount,
+                        memo,
+                        prover,
+                    )
+                    .await
+            }
+        };
         if tip_needs_shielded_sync(&result) {
             request_shielded_sync(&self.sync);
         }

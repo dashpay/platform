@@ -533,6 +533,27 @@ impl FileBackedShieldedStore {
             .map_err(|e| FileShieldedStoreError::Storage(format!("save tip recipient: {e}")))
     }
 
+    /// Put `previous` back as the recipient `wallet_id` confirmed for the
+    /// normalized DPNS `label`, or forget the name's recipient when `previous`
+    /// is `None`: what a tip refused because its plan no longer holds leaves
+    /// on file. Durable once this returns.
+    pub(crate) fn restore_tip_recipient(
+        &mut self,
+        wallet_id: WalletId,
+        label: &str,
+        previous: Option<&ConfirmedTipRecipient>,
+    ) -> Result<(), FileShieldedStoreError> {
+        let conn = self
+            .pending_conn
+            .lock()
+            .map_err(|e| FileShieldedStoreError::Storage(format!("pending_conn mutex: {e}")))?;
+        match previous {
+            Some(recipient) => tip_recipients::confirm(&conn, wallet_id, label, recipient),
+            None => tip_recipients::forget(&conn, wallet_id, label),
+        }
+        .map_err(|e| FileShieldedStoreError::Storage(format!("restore tip recipient: {e}")))
+    }
+
     /// Whether a damaged note-spend recovery row of `wallet_id`, or of a wallet
     /// that does not read, was retained without being loaded: a spend it
     /// records may still land, but nothing here holds its activity id, so
