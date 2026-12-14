@@ -129,19 +129,9 @@ async fn transfers_of_each_witness_form(
     addresses: &mut Addresses,
 ) -> Vec<(StateTransition, AddressInputDeclaration)> {
     let signer = &addresses.signer;
-    let [p2sh_a, p2sh_b, p2sh_c, p2sh_d] = addresses.p2sh;
-    let all_three = {
-        let transition = transfer(signer, p2sh_d, 1).await;
-        let witness = signer
-            .sign_p2sh_all_keys(
-                p2sh_d,
-                &transition
-                    .signable_bytes()
-                    .expect("expected signable bytes"),
-            )
-            .expect("expected a witness");
-        with_witnesses(transition, vec![witness])
-    };
+    // A witness with all three signatures of a 2-of-3 is refused from protocol version 16, as
+    // more signatures than the threshold, so only the pairs are spent here.
+    let [p2sh_a, p2sh_b, p2sh_c, _] = addresses.p2sh;
     let key_to_store = signer
         .p2pqkh_public_key(&addresses.p2pqkh_to_store)
         .data()
@@ -163,7 +153,6 @@ async fn transfers_of_each_witness_form(
             with_p2sh_signers(transfer(signer, p2sh_c, 1).await, signer, &p2sh_c, &[1, 2]),
             AddressInputDeclaration::P2sh { checks: 3 },
         ),
-        (all_three, AddressInputDeclaration::P2sh { checks: 3 }),
         (
             transfer(signer, addresses.p2pqkh, 1).await,
             AddressInputDeclaration::P2pqkh {
