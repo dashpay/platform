@@ -40,7 +40,6 @@ use dash_sdk::platform::key_exchange::{
     KeyExchangeCheck, KeyExchangeEntry, KeyExchangeError, KeyExchangePage, UnverifiedKeyExchange,
 };
 use dash_sdk::platform::proved_identity::ProvedIdentity;
-use dash_sdk::platform::Fetch;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID};
@@ -149,11 +148,7 @@ impl KeyExchangeSource for dash_sdk::Sdk {
     }
 
     async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError> {
-        let (identity, metadata) = Identity::fetch_with_metadata(self, id, None).await?;
-        Ok(ProvedIdentity {
-            identity,
-            proved_at_height: metadata.height,
-        })
+        Ok(self.fetch_key_exchange_own_identity(id).await?)
     }
 
     async fn identity_keys(
