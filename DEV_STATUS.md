@@ -12,7 +12,9 @@ The full test suite runs nightly at 11:00 PM UTC, including Docker image builds 
 
 ### Docker Images
 
-Docker images are built nightly and pushed to ECR, tagged by commit SHA.
+The Tests workflow builds Docker images for each commit and pushes them to the GitHub Container Registry (GHCR), tagged by commit SHA.
+
+An image may be deleted once it is three days old. The `CI image cleanup` workflow does that when it next runs: nightly on the default branch, on every push to `master` or a `v*-dev` branch, and on manual dispatch.
 
 | Image | Target |
 |-------|--------|
@@ -20,7 +22,7 @@ Docker images are built nightly and pushed to ECR, tagged by commit SHA.
 | `rs-dapi` | `rs-dapi` |
 | `dashmate-helper` | `dashmate-helper` |
 
-Images are available at: `<AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/<image>:sha-<commit>`
+Images are available at: `ghcr.io/dashpay/platform/ci/<image>:sha-<commit>`
 
 To pull the latest nightly image, find the commit SHA from the most recent [scheduled Tests run](https://github.com/dashpay/platform/actions/workflows/tests.yml?query=event%3Aschedule).
 
