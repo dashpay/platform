@@ -25,45 +25,9 @@ use dpp::state_transition::StateTransition;
 use dpp::validation::ConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
-use drive::dpp::identity::KeyType;
 use drive::drive::identity::key::fetch::IdentityKeysRequest;
 use drive::drive::Drive;
 use drive::grovedb::TransactionArg;
-use lazy_static::lazy_static;
-use std::collections::HashSet;
-
-lazy_static! {
-    static ref SUPPORTED_KEY_TYPES: HashSet<KeyType> = {
-        let mut keys = HashSet::new();
-        keys.insert(KeyType::ECDSA_SECP256K1);
-        keys.insert(KeyType::BLS12_381);
-        keys.insert(KeyType::ECDSA_HASH160);
-        // In place: an ML_DSA_65 key signs from protocol version 16. No identity holds one
-        // before it, as a transition registering one is not active there, so the protocol
-        // versions before it never look this entry up. Generations 1 and 2 run this check.
-        keys.insert(KeyType::ML_DSA_65);
-        // ML_KEM_768, ML_KEM_1024 and ML_KEM_768_ECDH_P384 (protocol version 16) are left out on
-        // purpose: a key to encrypt to signs nothing, so a transition that names one as its
-        // signing key is refused below with `InvalidIdentityPublicKeyTypeError`.
-        // In place, for the same reason: an SLH_DSA_SHA2_128S key signs from protocol version
-        // 16 and no identity holds one before it, so the protocol versions before it never
-        // look this entry up.
-        keys.insert(KeyType::SLH_DSA_SHA2_128S);
-        // In place, for the same reason: an ML_DSA_65_HASH256 key signs from protocol version
-        // 16, as an ECDSA_HASH160 key does, and no identity holds one before it.
-        keys.insert(KeyType::ML_DSA_65_HASH256);
-        // In place, for the same reason: an ECDSA_P384 key signs from protocol version 16 and
-        // no identity holds one before it.
-        keys.insert(KeyType::ECDSA_P384);
-        // In place, for the same reason: an ML_DSA_65_ECDSA_P384 key signs from protocol
-        // version 16 and no identity holds one before it.
-        keys.insert(KeyType::ML_DSA_65_ECDSA_P384);
-        // In place, for the same reason: an ML_DSA_44 key signs from protocol version 16 and no
-        // identity holds one before it.
-        keys.insert(KeyType::ML_DSA_44);
-        keys
-    };
-}
 
 pub(super) trait ValidateStateTransitionIdentitySignatureV0<'a> {
     fn validate_state_transition_identity_signed_v0(
@@ -183,8 +147,13 @@ impl ValidateStateTransitionIdentitySignatureV0<'_> for StateTransition {
             return Ok(validation_result);
         };
 
-        // Todo: is this needed?
-        if !SUPPORTED_KEY_TYPES.contains(&public_key.key_type()) {
+        // Needed: the signature check passes an EdDSA or script hash key without verifying it.
+        // In place: dpp's `signs_identity_signed_transitions` answers for every key type as this
+        // generation's own list did before the refactor, pinned by a test below, so the outcome
+        // is the same at every protocol version that runs this generation. v5.1.1 (protocol 15)
+        // shipped only the first three of those types; the other six were added in place before
+        // any release, and no identity holds such a key before protocol 16.
+        if !public_key.key_type().signs_identity_signed_transitions() {
             validation_result.add_error(SignatureError::InvalidIdentityPublicKeyTypeError(
                 InvalidIdentityPublicKeyTypeError::new(public_key.key_type()),
             ));
@@ -291,25 +260,32 @@ mod tests {
     use dpp::state_transition::errors::InvalidIdentityPublicKeyTypeError;
     use dpp::state_transition::errors::PublicKeySecurityLevelNotMetError;
     use dpp::state_transition::errors::WrongPublicKeyPurposeError;
+    use std::collections::HashSet;
 
-    /// platform-wallet's `PLATFORM_SIGNING_KEY_TYPES` mirrors this set for its pre-signing key
-    /// check; change both together.
+    /// The key types this generation verified identity signatures by before the refactor: the
+    /// three v5.1.1 (protocol 15) shipped, plus the six added in place for protocol 16. dpp's
+    /// `KeyType::signs_identity_signed_transitions`, which it reads, answers exactly so for every
+    /// key type, at every protocol version: the answer takes none.
     #[test]
-    fn should_verify_identity_signatures_by_the_key_types_the_wallet_mirrors() {
-        assert_eq!(
-            *SUPPORTED_KEY_TYPES,
-            HashSet::from([
-                KeyType::ECDSA_SECP256K1,
-                KeyType::BLS12_381,
-                KeyType::ECDSA_HASH160,
-                KeyType::ML_DSA_44,
-                KeyType::ML_DSA_65,
-                KeyType::ML_DSA_65_HASH256,
-                KeyType::SLH_DSA_SHA2_128S,
-                KeyType::ECDSA_P384,
-                KeyType::ML_DSA_65_ECDSA_P384,
-            ])
-        );
+    fn should_verify_identity_signatures_by_the_pre_refactor_key_types() {
+        let pre_refactor = HashSet::from([
+            KeyType::ECDSA_SECP256K1,
+            KeyType::BLS12_381,
+            KeyType::ECDSA_HASH160,
+            KeyType::ML_DSA_44,
+            KeyType::ML_DSA_65,
+            KeyType::ML_DSA_65_HASH256,
+            KeyType::SLH_DSA_SHA2_128S,
+            KeyType::ECDSA_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ]);
+        for key_type in KeyType::all_key_types() {
+            assert_eq!(
+                key_type.signs_identity_signed_transitions(),
+                pre_refactor.contains(&key_type),
+                "{key_type}"
+            );
+        }
     }
 
     mod convert_to_consensus_signature_error_tests {
