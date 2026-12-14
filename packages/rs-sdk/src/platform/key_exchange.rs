@@ -1251,7 +1251,7 @@ impl KeyExchangeCursors {
 
 /// [`Sdk::fetch_key_exchange_keys`] with `fetch` reading the named keys of one identity:
 /// each identity `needed` lists proved at or after its height, batched as every reader's
-/// identities are (`fetch_proved_identities_reading`). Any failed read fails the batch.
+/// identities are (`fetch_proved_each`). Any failed read fails the batch.
 async fn key_exchange_keys<F, Fut>(
     needed: &BTreeMap<Identifier, KeyExchangeKeysNeeded>,
     fetch: F,
