@@ -41,6 +41,10 @@
 //! | Not yet | reads it again later | [`RecipientOpening::NotYetProvable`], [`RecipientOpening::KeyUnavailable`], [`KeyExchangeCheck::NotYetProvable`], and every failed read (a page, the identities' keys) |
 //! | The caller's own failure | fixes its keys or its call | [`KeyExchangeError::Encapsulation`] (a private key handed over that is not one), [`KeyExchangeError::OtherParties`] (identities given that the entry does not name) |
 //!
+//! A reader checks its candidate keys are available before it reads pages, and takes
+//! [`RecipientOpening::KeyUnavailable`] as "stop this pass": without the key it cannot tell
+//! the entries written to it from the others in the bucket.
+//!
 //! A final outcome rests only on proved data or on the entry's own bytes. No failure of a read,
 //! a transport error included, is ever final: a node cannot make a reader lose an exchange.
 //! A bucket's cursor moves only past entries that ended verified or final
@@ -215,6 +219,12 @@ pub enum RecipientOpening {
     /// No key handed over opens the entry, and a key that may was unavailable
     /// ([`RecipientPrivateKey::Unavailable`]): nothing is judged. Open it again once the wallet
     /// can hand that key over. Not yet: never a refusal of the entry.
+    ///
+    /// A bucket is shared, so most of its entries are ones no key of the reader opens, and
+    /// without the unavailable key a reader cannot tell its own from the rest: every later
+    /// entry would end here too. So stop this pass of the bucket, and read on once the key is
+    /// available; nothing is lost. A reader checks its candidate keys are available before it
+    /// reads pages at all.
     KeyUnavailable {
         /// The first of the recipient's keys that was unavailable.
         key_id: KeyID,
@@ -838,7 +848,7 @@ pub fn recipient_keys_to_try(
 /// A key the wallet holds but cannot hand over now is skipped, and the others are tried. When
 /// none of them opens the entry, the result is [`RecipientOpening::KeyUnavailable`], never
 /// [`KeyExchangeError::NotForRecipient`]: the unavailable key may be the one it was written
-/// to.
+/// to. Stop the pass of the bucket there ([`RecipientOpening::KeyUnavailable`]).
 ///
 /// `recipient` is the reader's own identity, whole, as proved
 /// ([`Sdk::fetch_key_exchange_own_identity`]): the key an entry was written to is named only
