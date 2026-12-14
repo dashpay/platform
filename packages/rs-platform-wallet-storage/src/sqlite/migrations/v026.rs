@@ -200,7 +200,7 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, 26);
+        assert_eq!(version, migrations::max_supported_version());
         let repaired =
             core_state::get_tx_record(&recovery_conn, &wallet_id, &valid.txid, &LoadCtx::strict())
                 .unwrap()

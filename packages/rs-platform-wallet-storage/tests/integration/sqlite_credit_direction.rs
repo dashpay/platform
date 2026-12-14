@@ -13,21 +13,24 @@ use dashcore::{
 };
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::prelude::AssetLockProof;
+use key_wallet::account::derivation::AccountDerivation;
 use key_wallet::account::{AccountType, StandardAccountType};
-use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::address_pool::{AddressState, PublicKeyType};
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath};
+use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState, PublicKeyType};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::managed_account::transaction_record::{
     InputDetail, OutputDetail, OutputRole, TransactionDirection, TransactionRecord,
 };
-use key_wallet::transaction_checking::{DerivedAddressInfo, TransactionContext, TransactionType};
+use key_wallet::transaction_checking::{
+    BlockInfo, DerivedAddressInfo, TransactionContext, TransactionType,
+};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::wallet::managed_wallet_info::{ManagedAccountOperations, ManagedWalletInfo};
 use key_wallet::{AddressInfo, Wallet};
 use platform_wallet::changeset::{
     spawn_wallet_event_adapter, AccountAddressPoolEntry, AccountRegistrationEntry,
-    AssetLockChangeSet, AssetLockEntry, ClientStartState, CoreChangeSet, PersistenceError,
+    AssetLockChangeSet, AssetLockEntry, ClientStartState, CoreChangeSet, Merge, PersistenceError,
     PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
 };
 use platform_wallet::events::EventHandler;
@@ -35,14 +38,17 @@ use platform_wallet::key_wallet_manager::{
     DerivedAddress, WalletEvent, WalletInterface, WalletManager,
 };
 use platform_wallet::test_support::core_fixtures::{foreign_address, outside, pay, spend_of};
+use platform_wallet::test_support::funded_wallet_manager_with_outputs;
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
 use platform_wallet::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
-use platform_wallet::{PlatformEventHandler, PlatformWalletManager};
+use platform_wallet::{PlatformEventHandler, PlatformWalletError, PlatformWalletManager};
 use platform_wallet_storage::sqlite::migrations;
 use platform_wallet_storage::sqlite::schema::versions::{self, Domain};
 use platform_wallet_storage::sqlite::schema::{asset_locks, blob, core_state};
-use platform_wallet_storage::{LoadCtx, LoadPolicy, SqlitePersister, SqlitePersisterConfig};
-use rusqlite::{params, Connection};
+use platform_wallet_storage::{
+    FlushMode, LoadCtx, LoadPolicy, SqlitePersister, SqlitePersisterConfig,
+};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -323,6 +329,15 @@ fn pool_rows(persister: &SqlitePersister) -> i64 {
         .unwrap()
 }
 
+fn evidence_rows(persister: &SqlitePersister) -> i64 {
+    persister
+        .lock_conn_for_test()
+        .query_row("SELECT COUNT(*) FROM core_credit_key_evidence", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
 /// Live projection, repair and reload agree: `Internal` only when every
 /// credit pays a key of the wallet's own (non-contact) accounts.
 #[tokio::test]
@@ -364,9 +379,14 @@ async fn should_persist_and_restore_asset_lock_credit_direction() {
 #[tokio::test]
 async fn should_keep_a_lock_internal_when_its_credit_key_is_past_the_persisted_pool() {
     let fixture = observed_lock("own", true).await;
+    assert_eq!(
+        pool_rows(&fixture.persister),
+        fixture.initial_pool_rows,
+        "credit-key evidence must not mutate core_address_pool"
+    );
     assert!(
-        pool_rows(&fixture.persister) > fixture.initial_pool_rows,
-        "new credit-key evidence must persist with its record"
+        evidence_rows(&fixture.persister) > 0,
+        "new credit-key evidence must persist in core_credit_key_evidence"
     );
     let Fixture {
         persister,
@@ -385,8 +405,8 @@ async fn should_keep_a_lock_internal_when_its_credit_key_is_past_the_persisted_p
     let deep_index: u32 = persister
         .lock_conn_for_test()
         .query_row(
-            "SELECT MAX(address_index) FROM core_address_pool \
-             WHERE wallet_id = ?1 AND account_type = 'identity_registration' AND used = 1",
+            "SELECT MAX(address_index) FROM core_credit_key_evidence \
+             WHERE wallet_id = ?1 AND account_type = 'identity_registration' AND state = 2",
             params![wallet_id.as_slice()],
             |row| row.get(0),
         )
@@ -562,7 +582,11 @@ fn should_reclassify_v025_foreign_credit_asset_lock_on_v026_upgrade_and_match_fr
             |row| row.get(0),
         )
         .unwrap();
-    assert_eq!(version, 26, "upgrade from V025 must apply V026");
+    assert_eq!(
+        version,
+        migrations::max_supported_version(),
+        "upgrade from V025 must apply V026 through latest"
+    );
 
     let upgraded_foreign = core_state::get_tx_record(
         &upgraded,
@@ -635,6 +659,26 @@ fn seed_v025_file_db(wallets: &[[u8; 32]]) -> (tempfile::TempDir, std::path::Pat
         .set_target(refinery::Target::Version(25))
         .run(&mut conn)
         .unwrap();
+    let version: i64 = conn
+        .query_row(
+            "SELECT MAX(version) FROM refinery_schema_history",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, 25, "legacy fixture must begin at V025");
+    let has_evidence_table: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+             WHERE type = 'table' AND name = 'core_credit_key_evidence')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        !has_evidence_table,
+        "V025 fixture must not contain V027 core_credit_key_evidence yet"
+    );
     for wallet_id in wallets {
         conn.execute(
             "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
@@ -643,6 +687,26 @@ fn seed_v025_file_db(wallets: &[[u8; 32]]) -> (tempfile::TempDir, std::path::Pat
         .unwrap();
     }
     (dir, path, conn)
+}
+
+fn assert_opened_snapshot_at_latest_v027(persister: &SqlitePersister) {
+    let version: i64 = persister
+        .lock_conn_for_test()
+        .query_row(
+            "SELECT MAX(version) FROM refinery_schema_history",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        version,
+        migrations::max_supported_version(),
+        "opening a V025 DB must migrate through V026 and V027"
+    );
+    assert!(
+        version >= 27,
+        "fully opened snapshot must reach at least V027, got V{version:03}"
+    );
 }
 
 fn chain_proof(out_point: OutPoint) -> Option<AssetLockProof> {
@@ -700,7 +764,7 @@ fn insert_raw_asset_lock_row(
 }
 
 /// A V025 database carrying a restored own-credit asset lock whose credit key
-/// is absent from `core_address_pool` keeps `Internal` across V026 when
+/// is absent from `core_address_pool` keeps `Internal` across V026 -> V027 when
 /// validated `asset_locks` lifecycle rows vouch for every credit output; an
 /// external regular output still keeps direction `Outgoing` via
 /// `wallet_accounting`.
@@ -759,8 +823,9 @@ fn should_preserve_internal_on_v025_to_v026_for_own_asset_lock_evidence_without_
     }
     drop(conn);
 
-    // Upgrade via the public `SqlitePersister::open` entrypoint.
+    // Upgrade via the public `SqlitePersister::open` entrypoint (runs V026 then V027).
     let persister = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+    assert_opened_snapshot_at_latest_v027(&persister);
 
     for (label, txid, expected_direction) in [
         (
@@ -796,7 +861,7 @@ fn should_preserve_internal_on_v025_to_v026_for_own_asset_lock_evidence_without_
     }
 }
 
-/// On V025 -> V026 migration via the public entrypoint, mixed own/foreign
+/// On V025 -> V026 -> V027 migration via the public entrypoint, mixed own/foreign
 /// credits, unrelated locks, invalid `asset_locks` rows (mismatched outpoint,
 /// transaction, amount, index, status, proof, or corrupt/oversized blob), and
 /// another wallet's valid `asset_locks` row must never classify a lock as
@@ -926,8 +991,9 @@ fn should_reclassify_v025_mixed_invalid_and_wrong_wallet_asset_lock_evidence_as_
     drop(conn);
 
     // Upgrade via the public `SqlitePersister::open` entrypoint (enforces
-    // `SQLITE_LIMIT_LENGTH = 2 * SIZE_LIMIT_BYTES` and runs V026 in Strict mode).
+    // `SQLITE_LIMIT_LENGTH = 2 * SIZE_LIMIT_BYTES` and runs V026 in Strict mode, then V027).
     let persister = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+    assert_opened_snapshot_at_latest_v027(&persister);
 
     for (label, txid) in [
         ("mixed own/foreign credits", mixed.txid),
@@ -965,11 +1031,1214 @@ fn should_reclassify_v025_mixed_invalid_and_wrong_wallet_asset_lock_evidence_as_
     );
 }
 
+const TEST_MNEMONIC: &str =
+    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+fn snapshot_pools(info: &PlatformWalletInfo) -> Vec<AccountAddressPoolEntry> {
+    info.core_wallet
+        .accounts
+        .all_accounts()
+        .into_iter()
+        .flat_map(|account| {
+            let account_type = account.managed_account_type().to_account_type();
+            account
+                .managed_account_type()
+                .address_pools()
+                .into_iter()
+                .map(move |pool| AccountAddressPoolEntry {
+                    account_type,
+                    pool_type: pool.pool_type(),
+                    addresses: pool.addresses().values().cloned().collect(),
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn register_wallet(
+    persister: &SqlitePersister,
+    wallet_id: [u8; 32],
+    wallet: &Wallet,
+    pools: Vec<AccountAddressPoolEntry>,
+) {
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                wallet_metadata: Some(WalletMetadataEntry {
+                    network: Network::Testnet,
+                    wallet_group_id: [0; 32],
+                    birth_height: 0,
+                }),
+                account_registrations: wallet
+                    .accounts
+                    .all_accounts()
+                    .into_iter()
+                    .map(|account| AccountRegistrationEntry {
+                        account_type: account.account_type,
+                        account_xpub: account.account_xpub,
+                    })
+                    .collect(),
+                account_address_pools: pools,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+fn derived_from_info(
+    account_type: AccountType,
+    pool_type: AddressPoolType,
+    info: &key_wallet::AddressInfo,
+) -> DerivedAddress {
+    let Some(PublicKeyType::ECDSA(bytes)) = &info.public_key else {
+        panic!("expected ECDSA public key")
+    };
+    DerivedAddress {
+        account_type,
+        pool_type,
+        derivation_index: info.index,
+        address: info.address.clone(),
+        public_key: dashcore::PublicKey::from_slice(bytes).unwrap(),
+    }
+}
+
+/// Same-batch derived+used/reserved precedence, later used flip, and no-downgrade
+/// persistence across close/reopen without mutating `core_address_pool`.
+#[test]
+fn should_preserve_used_and_reserved_credit_key_state_across_reopen() {
+    let (persister, _dir, path) = common::fresh_persister();
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+    let wallet_id = wm
+        .create_wallet_from_mnemonic(TEST_MNEMONIC, 0, WalletAccountCreationOptions::Default)
+        .unwrap();
+    let wallet = wm.get_wallet(&wallet_id).unwrap().clone();
+    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+    register_wallet(&persister, wallet_id, &wallet, snapshot_pools(info));
+    let initial_pool_count = pool_rows(&persister);
+
+    let reg = info
+        .core_wallet
+        .accounts
+        .identity_registration
+        .as_mut()
+        .unwrap();
+    let reg_xpub = wallet
+        .accounts
+        .identity_registration
+        .as_ref()
+        .unwrap()
+        .account_xpub;
+    for _ in 0..30 {
+        let addr = reg.next_address(Some(&reg_xpub)).unwrap();
+        reg.mark_address_used(&addr);
+    }
+    let reg_pool = &reg.managed_account_type().address_pools()[0];
+    let pool_type = reg_pool.pool_type();
+    let key_used = reg_pool.addresses()[&25].clone();
+    let key_reserved = reg_pool.addresses()[&26].clone();
+    let mut used_info = key_used.clone();
+    used_info.state = AddressState::Used;
+    let mut reserved_info = key_reserved.clone();
+    reserved_info.state = AddressState::Reserved { at: 4321 };
+
+    let lock_used = legacy_internal_asset_lock_record(41, &key_used.address);
+    let lock_reserved = legacy_internal_asset_lock_record(42, &key_reserved.address);
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    records: vec![lock_used, lock_reserved.clone()],
+                    addresses_derived: vec![
+                        derived_from_info(AccountType::IdentityRegistration, pool_type, &key_used),
+                        derived_from_info(
+                            AccountType::IdentityRegistration,
+                            pool_type,
+                            &key_reserved,
+                        ),
+                    ],
+                    addresses_marked_used: vec![DerivedAddressInfo {
+                        account_type: AccountType::IdentityRegistration,
+                        pool_type,
+                        info: used_info,
+                    }],
+                    reserved_credit_keys: vec![DerivedAddressInfo {
+                        account_type: AccountType::IdentityRegistration,
+                        pool_type,
+                        info: reserved_info,
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(pool_rows(&persister), initial_pool_count);
+    drop(persister);
+
+    let persister = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
+    let loaded = persister.load().unwrap();
+    let slice = &loaded.wallets[&wallet_id];
+    let restored = &slice
+        .wallet_info
+        .accounts
+        .identity_registration
+        .as_ref()
+        .unwrap()
+        .managed_account_type()
+        .address_pools()[0];
+    assert_eq!(
+        restored.highest_generated(),
+        Some(4),
+        "unconfirmed sparse V027 rows at 25..=26 must not materialize unseen keys 5..=24"
+    );
+    assert_eq!(
+        slice
+            .funding_issuance_floors
+            .get(&AccountType::IdentityRegistration),
+        Some(&26),
+        "unreached sparse V027 Used/Reserved rows must guard issuance through index 26"
+    );
+
+    // Once confirmed on-chain credits reach frontier 26 (0->5->10->15->20->21->26),
+    // the deferred V027 Used/Reserved states overlay onto the live pool.
+    let reach_26_tx = {
+        let mut rec = legacy_internal_multi_credit_lock_record(
+            43,
+            [0u32, 5, 10, 15, 20, 21]
+                .into_iter()
+                .map(|idx| pay(10_000, &reg_pool.addresses()[&idx].address))
+                .collect(),
+            None,
+        );
+        rec.context = TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 100));
+        rec
+    };
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    records: vec![reach_26_tx],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let loaded = persister.load().unwrap();
+    let slice = &loaded.wallets[&wallet_id];
+    assert!(slice.funding_issuance_floors.is_empty());
+    let restored = &slice
+        .wallet_info
+        .accounts
+        .identity_registration
+        .as_ref()
+        .unwrap()
+        .managed_account_type()
+        .address_pools()[0];
+    assert!(restored.addresses()[&25].is_used());
+    assert_eq!(restored.addresses()[&26].reserved_at(), Some(4321));
+
+    // Later used flip upgrades the reserved key; stale Available never downgrades.
+    let mut flipped_used = key_reserved.clone();
+    flipped_used.state = AddressState::Used;
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    addresses_marked_used: vec![DerivedAddressInfo {
+                        account_type: AccountType::IdentityRegistration,
+                        pool_type,
+                        info: flipped_used,
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    records: vec![lock_reserved],
+                    addresses_derived: vec![derived_from_info(
+                        AccountType::IdentityRegistration,
+                        pool_type,
+                        &key_reserved,
+                    )],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    drop(persister);
+
+    let persister = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
+    let loaded = persister.load().unwrap();
+    let restored = &loaded.wallets[&wallet_id]
+        .wallet_info
+        .accounts
+        .identity_registration
+        .as_ref()
+        .unwrap()
+        .managed_account_type()
+        .address_pools()[0];
+    assert!(restored.addresses()[&26].is_used());
+    assert_eq!(restored.addresses()[&26].reserved_at(), None);
+}
+
+/// Used/reserved one-time credit keys beyond the pool derivation budget must
+/// not fail wallet loading while still counting as owned for direction.
+#[test]
+fn should_load_wallet_with_used_and_reserved_credit_keys_beyond_derivation_budget() {
+    let (persister, _dir, path) = common::fresh_persister();
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+    let wallet_id = wm
+        .create_wallet_from_mnemonic(TEST_MNEMONIC, 0, WalletAccountCreationOptions::Default)
+        .unwrap();
+    let wallet = wm.get_wallet(&wallet_id).unwrap().clone();
+    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    register_wallet(&persister, wallet_id, &wallet, snapshot_pools(info));
+
+    let mut far_used = info
+        .core_wallet
+        .accounts
+        .identity_registration
+        .as_ref()
+        .unwrap()
+        .managed_account_type()
+        .address_pools()[0]
+        .addresses()[&0]
+        .clone();
+    far_used.index = 50_000;
+    far_used.address = foreign_address(201);
+    far_used.public_key = None;
+    far_used.state = AddressState::Used;
+
+    let mut far_reserved = far_used.clone();
+    far_reserved.index = 50_001;
+    far_reserved.address = foreign_address(202);
+    far_reserved.state = AddressState::Reserved { at: 9999 };
+
+    let lock_used = legacy_internal_asset_lock_record(61, &far_used.address);
+    let lock_reserved = legacy_internal_asset_lock_record(62, &far_reserved.address);
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    records: vec![lock_used.clone(), lock_reserved.clone()],
+                    addresses_marked_used: vec![DerivedAddressInfo {
+                        account_type: AccountType::IdentityRegistration,
+                        pool_type: AddressPoolType::Absent,
+                        info: far_used,
+                    }],
+                    reserved_credit_keys: vec![DerivedAddressInfo {
+                        account_type: AccountType::IdentityRegistration,
+                        pool_type: AddressPoolType::Absent,
+                        info: far_reserved,
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    drop(persister);
+
+    let persister = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
+    persister
+        .load()
+        .expect("beyond-budget credit keys must not fail load");
+    for txid in [lock_used.txid, lock_reserved.txid] {
+        let row = persister
+            .get_core_tx_record(wallet_id, &txid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.direction, TransactionDirection::Internal);
+    }
+}
+
+/// Script-only owned address (`Available`, `public_key = None`) must be
+/// classified `Internal` identically live and after SQLite repair.
+#[tokio::test]
+async fn should_classify_script_only_owned_credit_key_internal_live_and_after_repair() {
+    let (persister, _dir, path) = common::fresh_persister();
+    let persister = Arc::new(persister);
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+    let mut events = wm.take_persistence_receiver().unwrap();
+    let wallet_id = wm
+        .create_wallet_from_mnemonic(TEST_MNEMONIC, 0, WalletAccountCreationOptions::Default)
+        .unwrap();
+    let wallet = wm.get_wallet(&wallet_id).unwrap().clone();
+    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+    let funding_address = info
+        .core_wallet
+        .accounts
+        .standard_bip44_accounts
+        .get_mut(&ChildIndex::ZERO)
+        .unwrap()
+        .next_receive_address(Some(
+            &wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub,
+        ))
+        .unwrap();
+    let mut funds_pools = info
+        .core_wallet
+        .accounts
+        .standard_bip44_accounts
+        .get_mut(&ChildIndex::ZERO)
+        .unwrap()
+        .managed_account_type_mut()
+        .address_pools_mut();
+    let mut keyless = funds_pools[0].addresses()[&12].clone();
+    keyless.public_key = None;
+    let keyless_address = keyless.address.clone();
+    funds_pools[0].insert(keyless).unwrap();
+    drop(funds_pools);
+    register_wallet(&persister, wallet_id, &wallet, snapshot_pools(info));
+
+    let funding = spend_of(&[outside(71)], vec![pay(100_000, &funding_address)]);
+    let manager = Arc::new(RwLock::new(wm));
+    mine(&manager, wallet_id, funding.clone(), 100).await;
+    persist_events(&manager, &persister, &mut events).await;
+
+    let mut lock_tx = spend_of(
+        &[OutPoint::new(funding.txid(), 0)],
+        vec![
+            TxOut {
+                value: 60_000,
+                script_pubkey: ScriptBuf::new_op_return(&[]),
+            },
+            pay(39_000, &funding_address),
+        ],
+    );
+    lock_tx.version = 3;
+    lock_tx.special_transaction_payload = Some(TransactionPayload::AssetLockPayloadType(
+        AssetLockPayload::new(vec![pay(60_000, &keyless_address)]),
+    ));
+    {
+        let wm = manager.read().await;
+        authorize_funding_spend(
+            wm.get_wallet(&wallet_id).unwrap(),
+            &wm.get_wallet_info(&wallet_id).unwrap().core_wallet,
+            &funding_address,
+            &mut lock_tx,
+        );
+    }
+    assert!(
+        manager
+            .write()
+            .await
+            .process_mempool_transaction(&lock_tx, None)
+            .await
+            .is_relevant
+    );
+
+    let mut captured_events = Vec::new();
+    while let Ok(ev) = events.try_recv() {
+        captured_events.push(ev);
+    }
+    let live_records = Arc::new(std::sync::Mutex::new(Vec::new()));
+    struct CapturePersister(Arc<std::sync::Mutex<Vec<TransactionRecord>>>);
+    impl PlatformWalletPersistence for CapturePersister {
+        fn store(
+            &self,
+            _wallet_id: [u8; 32],
+            cs: PlatformWalletChangeSet,
+        ) -> Result<(), platform_wallet::changeset::PersistenceError> {
+            if let Some(core) = cs.core {
+                self.0.lock().unwrap().extend(core.records);
+            }
+            Ok(())
+        }
+        fn flush(
+            &self,
+            _wallet_id: [u8; 32],
+        ) -> Result<(), platform_wallet::changeset::PersistenceError> {
+            Ok(())
+        }
+        fn load(
+            &self,
+        ) -> Result<
+            platform_wallet::changeset::ClientStartState,
+            platform_wallet::changeset::PersistenceError,
+        > {
+            unreachable!()
+        }
+    }
+    let capture = Arc::new(CapturePersister(Arc::clone(&live_records)));
+    let (tx_ev, rx_ev) = mpsc::unbounded_channel();
+    for ev in &captured_events {
+        tx_ev.send(ev.clone()).unwrap();
+    }
+    drop(tx_ev);
+    spawn_wallet_event_adapter(
+        Arc::clone(&manager),
+        Arc::downgrade(&capture),
+        rx_ev,
+        Arc::new(AtomicBool::new(false)),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let live = live_records
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.txid == lock_tx.txid())
+        .cloned()
+        .expect("live projection must emit the asset-lock record");
+    assert_eq!(
+        (live.direction, live.net_amount),
+        (TransactionDirection::Internal, -61_000)
+    );
+
+    let (tx_ev, mut rx_ev) = mpsc::unbounded_channel();
+    for ev in captured_events {
+        tx_ev.send(ev).unwrap();
+    }
+    drop(tx_ev);
+    persist_events(&manager, &persister, &mut rx_ev).await;
+    let stored = persister
+        .get_core_tx_record(wallet_id, &lock_tx.txid())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (stored.direction, stored.net_amount),
+        (TransactionDirection::Internal, -61_000)
+    );
+    let (ev_count, has_pk): (i64, i64) = persister
+        .lock_conn_for_test()
+        .query_row(
+            "SELECT COUNT(*), COUNT(public_key) FROM core_credit_key_evidence \
+             WHERE wallet_id = ?1 AND script_pubkey = ?2",
+            params![
+                wallet_id.as_slice(),
+                keyless_address.script_pubkey().as_bytes()
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((ev_count, has_pk), (1, 0));
+    drop(manager);
+    drop(persister);
+    let reopened = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+    reopened.load().unwrap();
+    let after_reload = reopened
+        .get_core_tx_record(wallet_id, &lock_tx.txid())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (after_reload.direction, after_reload.net_amount),
+        (TransactionDirection::Internal, -61_000)
+    );
+}
+
+/// Merging an explicit `Available` evidence changeset with a recordless
+/// `Used` or `Reserved` delta in either order must persist and restore the
+/// same state as storing those changesets separately.
+#[test]
+fn should_produce_same_credit_key_state_for_merged_and_separate_changesets() {
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+    let wallet_id = wm
+        .create_wallet_from_mnemonic(TEST_MNEMONIC, 0, WalletAccountCreationOptions::Default)
+        .unwrap();
+    let wallet = wm.get_wallet(&wallet_id).unwrap().clone();
+    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+    let base_pools = snapshot_pools(info);
+
+    let reg = info
+        .core_wallet
+        .accounts
+        .identity_registration
+        .as_mut()
+        .unwrap();
+    let reg_xpub = wallet
+        .accounts
+        .identity_registration
+        .as_ref()
+        .unwrap()
+        .account_xpub;
+    for _ in 0..30 {
+        let addr = reg.next_address(Some(&reg_xpub)).unwrap();
+        reg.mark_address_used(&addr);
+    }
+    let reg_pool = &reg.managed_account_type().address_pools()[0];
+    let pool_type = reg_pool.pool_type();
+    let mut avail_used = reg_pool.addresses()[&25].clone();
+    avail_used.state = AddressState::Available;
+    let mut avail_reserved = reg_pool.addresses()[&26].clone();
+    avail_reserved.state = AddressState::Available;
+
+    let mut used_info = avail_used.clone();
+    used_info.state = AddressState::Used;
+    let mut reserved_info = avail_reserved.clone();
+    reserved_info.state = AddressState::Reserved { at: 4321 };
+
+    let cs_available = CoreChangeSet {
+        credit_key_evidence: vec![
+            DerivedAddressInfo {
+                account_type: AccountType::IdentityRegistration,
+                pool_type,
+                info: avail_used,
+            },
+            DerivedAddressInfo {
+                account_type: AccountType::IdentityRegistration,
+                pool_type,
+                info: avail_reserved,
+            },
+        ],
+        ..Default::default()
+    };
+    let cs_delta = CoreChangeSet {
+        addresses_marked_used: vec![DerivedAddressInfo {
+            account_type: AccountType::IdentityRegistration,
+            pool_type,
+            info: used_info,
+        }],
+        reserved_credit_keys: vec![DerivedAddressInfo {
+            account_type: AccountType::IdentityRegistration,
+            pool_type,
+            info: reserved_info,
+        }],
+        ..Default::default()
+    };
+
+    let mut merged_forward = cs_available.clone();
+    merged_forward.merge(cs_delta.clone());
+    let mut merged_reverse = cs_delta.clone();
+    merged_reverse.merge(cs_available.clone());
+
+    let cases: [(&str, Vec<CoreChangeSet>); 3] = [
+        ("separate", vec![cs_available, cs_delta]),
+        ("merged_forward", vec![merged_forward]),
+        ("merged_reverse", vec![merged_reverse]),
+    ];
+
+    for (label, batches) in cases {
+        let (persister, _dir, path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        for core in batches {
+            persister
+                .store(
+                    wallet_id,
+                    PlatformWalletChangeSet {
+                        core: Some(core),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        drop(persister);
+
+        let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
+        let loaded = reopened.load().unwrap();
+        let slice = &loaded.wallets[&wallet_id];
+        let restored = &slice
+            .wallet_info
+            .accounts
+            .identity_registration
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        assert_eq!(
+            restored.highest_generated(),
+            Some(4),
+            "{label}: unconfirmed sparse V027 rows must stay off the live issuance pool"
+        );
+        assert_eq!(
+            slice
+                .funding_issuance_floors
+                .get(&AccountType::IdentityRegistration),
+            Some(&26),
+            "{label}: unreached sparse V027 rows must propagate floor 26"
+        );
+
+        let reach_26_tx = {
+            let mut rec = legacy_internal_multi_credit_lock_record(
+                44,
+                [0u32, 5, 10, 15, 20, 21]
+                    .into_iter()
+                    .map(|idx| pay(10_000, &reg_pool.addresses()[&idx].address))
+                    .collect(),
+                None,
+            );
+            rec.context =
+                TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 100));
+            rec
+        };
+        reopened
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        records: vec![reach_26_tx],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let loaded = reopened.load().unwrap();
+        let slice = &loaded.wallets[&wallet_id];
+        assert!(slice.funding_issuance_floors.is_empty(), "{label}");
+        let restored = &slice
+            .wallet_info
+            .accounts
+            .identity_registration
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        assert_eq!(
+            restored.addresses()[&25].state,
+            AddressState::Used,
+            "{label}: index 25 must restore as Used"
+        );
+        assert_eq!(
+            restored.addresses()[&26].state,
+            AddressState::Reserved { at: 4321 },
+            "{label}: index 26 must restore as Reserved(4321)"
+        );
+    }
+}
+
+/// Excluded accounts (`dashpay_external` and `platform_payment`) must never
+/// occupy a script's evidence row or mutate an owned row's state regardless
+/// of write path or order, when ownership is supplied solely through
+/// `core_credit_key_evidence`.
+#[test]
+fn should_ignore_excluded_accounts_in_credit_key_evidence_in_both_orders() {
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+    let wallet_id = wm
+        .create_wallet_from_mnemonic(TEST_MNEMONIC, 0, WalletAccountCreationOptions::Default)
+        .unwrap();
+    let wallet = wm.get_wallet(&wallet_id).unwrap().clone();
+    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    let base_pools = snapshot_pools(info);
+
+    let owned_account = AccountType::Standard {
+        index: ChildIndex::ZERO,
+        standard_account_type: StandardAccountType::BIP44Account,
+    };
+    let excluded_accounts = [
+        (
+            "dashpay_external",
+            AccountType::DashpayExternalAccount {
+                index: ChildIndex::ZERO,
+                user_identity_id: [0x11; 32],
+                friend_identity_id: [0x22; 32],
+            },
+        ),
+        (
+            "platform_payment",
+            AccountType::PlatformPayment {
+                account: ChildIndex::ZERO,
+                key_class: ChildIndex::ZERO,
+            },
+        ),
+    ];
+
+    // Pick a script NOT present in `base_pools` so ownership comes strictly
+    // from `core_credit_key_evidence`.
+    let mut shared_info = info.core_wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO]
+        .managed_account_type()
+        .address_pools()[0]
+        .addresses()[&0]
+        .clone();
+    let sample_pubkey = match &shared_info.public_key {
+        Some(PublicKeyType::ECDSA(bytes)) => PublicKey::from_slice(bytes).unwrap(),
+        other => panic!("expected ECDSA public key, got {other:?}"),
+    };
+    shared_info.index = 500;
+    shared_info.address = foreign_address(244);
+    shared_info.public_key = None;
+    shared_info.state = AddressState::Used;
+
+    let mut available_info = shared_info.clone();
+    available_info.state = AddressState::Available;
+    let mut reserved_info = shared_info.clone();
+    reserved_info.state = AddressState::Reserved { at: 4321 };
+
+    let read_evidence = |persister: &SqlitePersister| -> (String, i64, Option<i64>) {
+        persister
+            .lock_conn_for_test()
+            .query_row(
+                "SELECT account_type, state, reserved_at FROM core_credit_key_evidence \
+                 WHERE wallet_id = ?1 AND script_pubkey = ?2",
+                params![
+                    wallet_id.as_slice(),
+                    shared_info.address.script_pubkey().as_bytes()
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    };
+
+    let lock = legacy_internal_asset_lock_record(91, &shared_info.address);
+    let make_cs = |account_type: AccountType, include_record: bool| CoreChangeSet {
+        records: if include_record {
+            vec![lock.clone()]
+        } else {
+            Vec::new()
+        },
+        addresses_marked_used: vec![DerivedAddressInfo {
+            account_type,
+            pool_type: AddressPoolType::External,
+            info: shared_info.clone(),
+        }],
+        credit_key_evidence: vec![DerivedAddressInfo {
+            account_type,
+            pool_type: AddressPoolType::External,
+            info: shared_info.clone(),
+        }],
+        ..Default::default()
+    };
+
+    for (name, excluded) in excluded_accounts {
+        // Excluded alone writes no evidence row and keeps the lock Outgoing.
+        let (persister, _dir, _path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(make_cs(excluded, true)),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let ev_rows: i64 = persister
+            .lock_conn_for_test()
+            .query_row("SELECT COUNT(*) FROM core_credit_key_evidence", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            ev_rows, 0,
+            "{name}: excluded account must not write evidence"
+        );
+        assert_eq!(
+            persister
+                .get_core_tx_record(wallet_id, &lock.txid)
+                .unwrap()
+                .unwrap()
+                .direction,
+            TransactionDirection::Outgoing,
+            "{name}: excluded account alone must not confer ownership"
+        );
+
+        // Excluded derived-only candidate alongside the paying record writes no
+        // evidence row and keeps the lock Outgoing.
+        let (persister, _dir, _path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        records: vec![lock.clone()],
+                        addresses_derived: vec![DerivedAddress {
+                            account_type: excluded,
+                            pool_type: AddressPoolType::External,
+                            derivation_index: shared_info.index,
+                            address: shared_info.address.clone(),
+                            public_key: sample_pubkey,
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let derived_ev_rows: i64 = persister
+            .lock_conn_for_test()
+            .query_row("SELECT COUNT(*) FROM core_credit_key_evidence", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            derived_ev_rows, 0,
+            "{name}: excluded derived-only candidate must not write evidence"
+        );
+        assert_eq!(
+            persister
+                .get_core_tx_record(wallet_id, &lock.txid)
+                .unwrap()
+                .unwrap()
+                .direction,
+            TransactionDirection::Outgoing,
+            "{name}: excluded derived-only candidate must not confer ownership"
+        );
+
+        // Excluded recordless Reserved and Used deltas against an owned
+        // Available row must leave the row Available (separate and same batch).
+        let (persister, _dir, _path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        credit_key_evidence: vec![DerivedAddressInfo {
+                            account_type: owned_account,
+                            pool_type: AddressPoolType::External,
+                            info: available_info.clone(),
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        reserved_credit_keys: vec![DerivedAddressInfo {
+                            account_type: excluded,
+                            pool_type: AddressPoolType::External,
+                            info: reserved_info.clone(),
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            read_evidence(&persister),
+            ("standard_bip44".to_string(), 0, None),
+            "{name}: excluded recordless Reserved delta must leave owned row Available"
+        );
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        addresses_marked_used: vec![DerivedAddressInfo {
+                            account_type: excluded,
+                            pool_type: AddressPoolType::External,
+                            info: shared_info.clone(),
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            read_evidence(&persister),
+            ("standard_bip44".to_string(), 0, None),
+            "{name}: excluded recordless Used delta must leave owned row Available"
+        );
+
+        let (persister, _dir, _path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        credit_key_evidence: vec![DerivedAddressInfo {
+                            account_type: owned_account,
+                            pool_type: AddressPoolType::External,
+                            info: available_info.clone(),
+                        }],
+                        reserved_credit_keys: vec![DerivedAddressInfo {
+                            account_type: excluded,
+                            pool_type: AddressPoolType::External,
+                            info: reserved_info.clone(),
+                        }],
+                        addresses_marked_used: vec![DerivedAddressInfo {
+                            account_type: excluded,
+                            pool_type: AddressPoolType::External,
+                            info: shared_info.clone(),
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            read_evidence(&persister),
+            ("standard_bip44".to_string(), 0, None),
+            "{name}: same-batch excluded recordless deltas must leave owned row Available"
+        );
+
+        // Both write orders and same-batch (excluded first, then owned).
+        let orders: [(&str, Vec<CoreChangeSet>); 3] = [
+            (
+                "excluded_then_owned",
+                vec![make_cs(excluded, true), make_cs(owned_account, true)],
+            ),
+            (
+                "owned_then_excluded",
+                vec![make_cs(owned_account, true), make_cs(excluded, true)],
+            ),
+            (
+                "same_batch_excluded_first",
+                vec![CoreChangeSet {
+                    records: vec![lock.clone()],
+                    addresses_marked_used: vec![
+                        DerivedAddressInfo {
+                            account_type: excluded,
+                            pool_type: AddressPoolType::External,
+                            info: shared_info.clone(),
+                        },
+                        DerivedAddressInfo {
+                            account_type: owned_account,
+                            pool_type: AddressPoolType::External,
+                            info: shared_info.clone(),
+                        },
+                    ],
+                    ..Default::default()
+                }],
+            ),
+        ];
+        for (order, batches) in orders {
+            let (persister, _dir, _path) = common::fresh_persister();
+            register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+            for core in batches {
+                persister
+                    .store(
+                        wallet_id,
+                        PlatformWalletChangeSet {
+                            core: Some(core),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+            let stored_account: String = persister
+                .lock_conn_for_test()
+                .query_row(
+                    "SELECT account_type FROM core_credit_key_evidence \
+                     WHERE wallet_id = ?1 AND script_pubkey = ?2",
+                    params![
+                        wallet_id.as_slice(),
+                        shared_info.address.script_pubkey().as_bytes()
+                    ],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(
+                stored_account, "standard_bip44",
+                "{name}/{order}: evidence row must belong to wallet-owned account"
+            );
+            assert_eq!(
+                persister
+                    .get_core_tx_record(wallet_id, &lock.txid)
+                    .unwrap()
+                    .unwrap()
+                    .direction,
+                TransactionDirection::Internal,
+                "{name}/{order}: wallet-owned evidence must classify lock Internal"
+            );
+        }
+    }
+}
+
+/// Across batch folding, SQL upsert, recordless upgrades, and pool restore,
+/// two `Reserved` observations must always keep the later `reserved_at`
+/// regardless of arrival order, and clockless `at = 0` must never beat a
+/// non-zero timestamp.
+#[test]
+fn should_keep_later_reservation_timestamp_across_fold_upsert_upgrade_and_restore() {
+    let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
+    let wallet_id = wm
+        .create_wallet_from_mnemonic(TEST_MNEMONIC, 0, WalletAccountCreationOptions::Default)
+        .unwrap();
+    let wallet = wm.get_wallet(&wallet_id).unwrap().clone();
+    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+    let base_pools = snapshot_pools(info);
+
+    let reg = info
+        .core_wallet
+        .accounts
+        .identity_registration
+        .as_mut()
+        .unwrap();
+    let reg_xpub = wallet
+        .accounts
+        .identity_registration
+        .as_ref()
+        .unwrap()
+        .account_xpub;
+    for _ in 0..5 {
+        let addr = reg.next_address(Some(&reg_xpub)).unwrap();
+        reg.mark_address_used(&addr);
+    }
+    let reg_pool = &reg.managed_account_type().address_pools()[0];
+    let pool_type = reg_pool.pool_type();
+    let base_key = reg_pool.addresses()[&2].clone();
+
+    let key_at = |at: u64| {
+        let mut k = base_key.clone();
+        k.state = AddressState::Reserved { at };
+        DerivedAddressInfo {
+            account_type: AccountType::IdentityRegistration,
+            pool_type,
+            info: k,
+        }
+    };
+
+    let read_reserved_at = |persister: &SqlitePersister| -> Option<i64> {
+        persister
+            .lock_conn_for_test()
+            .query_row(
+                "SELECT reserved_at FROM core_credit_key_evidence \
+                 WHERE wallet_id = ?1 AND script_pubkey = ?2",
+                params![
+                    wallet_id.as_slice(),
+                    base_key.address.script_pubkey().as_bytes()
+                ],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+
+    for (first, second, expected) in [
+        (10u64, 20u64, 20u64),
+        (20, 10, 20),
+        (0, 20, 20),
+        (20, 0, 20),
+    ] {
+        // 1. Batch folding within one changeset.
+        let (persister, _dir, _path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        credit_key_evidence: vec![key_at(first), key_at(second)],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            read_reserved_at(&persister),
+            Some(expected as i64),
+            "batch fold ({first}, {second})"
+        );
+
+        // 2. SQL upsert across two separate changesets.
+        let (persister, _dir, _path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        for at in [first, second] {
+            persister
+                .store(
+                    wallet_id,
+                    PlatformWalletChangeSet {
+                        core: Some(CoreChangeSet {
+                            credit_key_evidence: vec![key_at(at)],
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            read_reserved_at(&persister),
+            Some(expected as i64),
+            "SQL upsert ({first}, {second})"
+        );
+
+        // 3. Recordless reserved upgrade onto an existing reserved row.
+        let (persister, _dir, _path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        credit_key_evidence: vec![key_at(first)],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        reserved_credit_keys: vec![key_at(second)],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            read_reserved_at(&persister),
+            Some(expected as i64),
+            "recordless upgrade ({first}, {second})"
+        );
+
+        // 4. Restore overlay when core_address_pool and core_credit_key_evidence
+        //    both hold Reserved timestamps for the same key.
+        let (persister, _dir, path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        let mut pool_key = base_key.clone();
+        pool_key.state = AddressState::Reserved { at: first };
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    account_address_pools: vec![AccountAddressPoolEntry {
+                        account_type: AccountType::IdentityRegistration,
+                        pool_type,
+                        addresses: vec![pool_key],
+                    }],
+                    core: Some(CoreChangeSet {
+                        credit_key_evidence: vec![key_at(second)],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        drop(persister);
+
+        let reopened = SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap();
+        let loaded = reopened.load().unwrap();
+        let restored = &loaded.wallets[&wallet_id]
+            .wallet_info
+            .accounts
+            .identity_registration
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        assert_eq!(
+            restored.addresses()[&2].state,
+            AddressState::Reserved { at: expected },
+            "restore overlay (pool={first}, evidence={second})"
+        );
+    }
+}
+
 /// A recovered own asset-lock lifecycle entry without a `core_address_pool`
-/// row must classify the lock as `Internal` regardless of persistence order:
-/// atomic same-changeset, lock-first, or history-first followed by the lock
-/// and a store reopen (bumping `Domain::Core` revision while leaving foreign
-/// and unrelated same-script locks `Outgoing`).
+/// or `core_credit_key_evidence` row must classify the lock as `Internal`
+/// regardless of persistence order: atomic same-changeset, lock-first, or
+/// history-first followed by the lock and a store reopen (bumping
+/// `Domain::Core` revision while leaving foreign and unrelated same-script
+/// locks `Outgoing`).
 #[test]
 fn should_classify_same_changeset_recovered_asset_lock_history_as_internal_without_pool_row() {
     let atomic_wallet = [0x81; 32];
@@ -1015,7 +2284,7 @@ fn should_classify_same_changeset_recovered_asset_lock_history_as_internal_witho
         .unwrap();
 
     // Baseline: identical inputs persisted across two commits (lifecycle first,
-    // history second) without any `core_address_pool` row.
+    // history second) without any `core_address_pool` or V027 evidence row.
     persister
         .store(
             staged_wallet,
@@ -1094,6 +2363,11 @@ fn should_classify_same_changeset_recovered_asset_lock_history_as_internal_witho
         .unwrap();
 
     assert_eq!(pool_rows(&persister), 0, "test must have no pool rows");
+    assert_eq!(
+        evidence_rows(&persister),
+        0,
+        "test must have no credit-key evidence rows"
+    );
     for wallet_id in [atomic_wallet, history_first_wallet] {
         assert_eq!(
             persister
@@ -1672,13 +2946,318 @@ async fn should_preserve_consumed_credit_ownership_and_exclude_drifted_locks_acr
     );
 }
 
+/// A genuine `Used` or `Reserved` one-time funding key omitted beyond the
+/// restore derivation ceiling in `core_credit_key_evidence` must still guard
+/// future issuance after SQLite reopen + manager hydration: normal invitation
+/// issuance succeeds without beyond-ceiling evidence, while an omitted
+/// beyond-ceiling `Used` or `Reserved` authentic derived invitation key
+/// propagates a `funding_issuance_floors` guard so a second spend attempt via
+/// the public wallet funding path cannot select or reissue keys at or below
+/// the protected index.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_refuse_second_invitation_spend_when_beyond_ceiling_credit_key_evidence_is_omitted()
+{
+    let (source_wm, wallet_id, _generation, signer) =
+        funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[500_000, 500_000])
+            .await;
+
+    let (
+        wallet,
+        base_pools,
+        funding_utxos,
+        pool_type,
+        first_invitation_address,
+        first_invitation_path,
+        far_index,
+        far_key,
+    ) = {
+        let wm = source_wm.read().await;
+        let wallet = wm.get_wallet(&wallet_id).unwrap().clone();
+        let info = wm.get_wallet_info(&wallet_id).unwrap();
+        let base_pools = snapshot_pools(info);
+        let funding_utxos: Vec<_> = info
+            .core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get(&ChildIndex::ZERO)
+            .unwrap()
+            .utxos
+            .values()
+            .cloned()
+            .collect();
+        assert_eq!(
+            funding_utxos.len(),
+            2,
+            "funded fixture must provide two confirmed spendable UTXOs"
+        );
+
+        let invitation_account = wallet
+            .accounts
+            .account_of_type(AccountType::IdentityInvitation)
+            .expect("wallet must have an IdentityInvitation account");
+        let invitation_pool = &info
+            .core_wallet
+            .accounts
+            .identity_invitation
+            .as_ref()
+            .expect("managed IdentityInvitation account")
+            .managed_account_type()
+            .address_pools()[0];
+        let pool_type = invitation_pool.pool_type();
+        let first_entry = &invitation_pool.addresses()[&0];
+        let first_invitation_address = first_entry.address.clone();
+        let first_invitation_path = first_entry.path.clone();
+        let initial_derived = invitation_pool
+            .highest_generated()
+            .map_or(0, |highest| highest + 1);
+        let stored_rows = u32::try_from(invitation_pool.addresses().len()).unwrap();
+        // First index strictly past `pool_derivation_ceiling` (`derived + stored_rows + 10_000 - 1`).
+        let far_index = initial_derived + stored_rows + 10_000;
+        let far_address = invitation_account
+            .derive_address_at(pool_type, far_index, None)
+            .expect("derive authentic deterministic invitation address beyond restore ceiling");
+        let mut far_path = invitation_pool.base_path().clone();
+        far_path.push(ChildNumber::Normal(ChildIndex::new(far_index).unwrap()));
+        let far_privkey = wallet
+            .derive_private_key(&far_path)
+            .expect("derive authentic invitation key at far_index");
+        let far_pubkey_bytes = far_privkey.public_key().to_compressed().to_vec();
+        let far_pubkey = PublicKey::from_slice(&far_pubkey_bytes).unwrap();
+        assert_eq!(
+            Address::p2pkh(&far_pubkey, Network::Testnet),
+            far_address,
+            "derived invitation key path must match account derivation at far_index"
+        );
+        let far_key = key_wallet::AddressInfo {
+            address: far_address,
+            public_key: Some(PublicKeyType::ECDSA(far_pubkey_bytes)),
+            index: far_index,
+            path: far_path,
+            state: AddressState::Available,
+        };
+        (
+            wallet,
+            base_pools,
+            funding_utxos,
+            pool_type,
+            first_invitation_address,
+            first_invitation_path,
+            far_index,
+            far_key,
+        )
+    };
+    drop(source_wm);
+
+    // Control: without beyond-ceiling evidence, restore carries no issuance
+    // floor and normal invitation funding succeeds through the public path.
+    {
+        let (persister, _dir, path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        new_utxos: funding_utxos.clone(),
+                        last_processed_height: Some(100),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        drop(persister);
+
+        let reopened = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+        let loaded = reopened
+            .load()
+            .expect("control wallet must restore cleanly");
+        assert!(
+            loaded.wallets[&wallet_id]
+                .funding_issuance_floors
+                .is_empty(),
+            "control restore without beyond-ceiling evidence must not set an issuance floor"
+        );
+        let manager = hydrated_manager(Arc::clone(&reopened)).await;
+        let restored_wallet = manager
+            .get_wallet(&wallet_id)
+            .await
+            .expect("restored control wallet must be registered");
+        let (tx, path_used) = restored_wallet
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::IdentityInvitation,
+                0,
+                &signer,
+            )
+            .await
+            .expect("normal invitation issuance must succeed without beyond-ceiling evidence");
+        assert_eq!(
+            path_used, first_invitation_path,
+            "control build must select the first available invitation key"
+        );
+        let Some(TransactionPayload::AssetLockPayloadType(payload)) =
+            &tx.special_transaction_payload
+        else {
+            panic!("control build must produce a real asset-lock transaction");
+        };
+        assert_eq!(
+            payload.credit_outputs[0].script_pubkey,
+            first_invitation_address.script_pubkey(),
+            "control build must pay the selected invitation key"
+        );
+    }
+
+    // Both `Used` and `Reserved` beyond-ceiling authentic invitation keys must
+    // independently guard subsequent invitation funding after reopen/restore.
+    for (label, input_seed, state, is_used) in [
+        ("used", 81u8, AddressState::Used, true),
+        (
+            "reserved",
+            82u8,
+            AddressState::Reserved { at: 9_999 },
+            false,
+        ),
+    ] {
+        let (persister, _dir, path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        let initial_pool_count = pool_rows(&persister);
+
+        let mut protected_key = far_key.clone();
+        protected_key.state = state;
+        let evidence_entry = DerivedAddressInfo {
+            account_type: AccountType::IdentityInvitation,
+            pool_type,
+            info: protected_key.clone(),
+        };
+        let lock_record = legacy_internal_asset_lock_record(input_seed, &protected_key.address);
+        let (addresses_marked_used, reserved_credit_keys) = if is_used {
+            (vec![evidence_entry], Vec::new())
+        } else {
+            (Vec::new(), vec![evidence_entry])
+        };
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        new_utxos: funding_utxos.clone(),
+                        records: vec![lock_record.clone()],
+                        last_processed_height: Some(100),
+                        addresses_marked_used,
+                        reserved_credit_keys,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            pool_rows(&persister),
+            initial_pool_count,
+            "{label}: beyond-ceiling evidence must not mutate core_address_pool"
+        );
+        assert_eq!(
+            evidence_rows(&persister),
+            1,
+            "{label}: authentic far invitation key must persist in core_credit_key_evidence"
+        );
+        drop(persister);
+
+        let reopened = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+        let loaded = reopened
+            .load()
+            .expect("beyond-ceiling credit-key evidence must not fail wallet load");
+        let restored_pool = &loaded.wallets[&wallet_id]
+            .wallet_info
+            .accounts
+            .identity_invitation
+            .as_ref()
+            .expect("restored IdentityInvitation account")
+            .managed_account_type()
+            .address_pools()[0];
+        assert!(
+            !restored_pool.addresses().contains_key(&far_index),
+            "{label}: far index {far_index} must be omitted beyond the restore ceiling"
+        );
+        let row = reopened
+            .get_core_tx_record(wallet_id, &lock_record.txid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.direction,
+            TransactionDirection::Internal,
+            "{label}: beyond-ceiling evidence must still classify the original lock as Internal"
+        );
+
+        let manager = hydrated_manager(Arc::clone(&reopened)).await;
+        let restored_wallet = manager
+            .get_wallet(&wallet_id)
+            .await
+            .expect("restored wallet must be registered");
+
+        let second_attempt = restored_wallet
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::IdentityInvitation,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(
+                second_attempt,
+                Err(PlatformWalletError::AssetLockTransaction(_))
+            ),
+            "{label}: second invitation funding attempt must be refused rather than selecting \
+             keys at or below the omitted beyond-ceiling {label} key (index {far_index}), \
+             got {second_attempt:?}"
+        );
+        assert!(
+            loaded.wallets[&wallet_id]
+                .funding_issuance_floors
+                .get(&AccountType::IdentityInvitation)
+                .is_some_and(|&floor| floor >= far_index),
+            "{label}: restore must propagate a funding_issuance_floors guard >= {far_index} \
+             for IdentityInvitation, got {:?}",
+            loaded.wallets[&wallet_id].funding_issuance_floors
+        );
+
+        // An unaffected one-time funding account on the same restored wallet
+        // still issues normally, confirming the floor is scoped to the
+        // affected account and the wallet has spendable confirmed funds.
+        let (reg_tx, _) = restored_wallet
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::IdentityRegistration,
+                0,
+                &signer,
+            )
+            .await
+            .expect("unaffected IdentityRegistration account must still issue normally");
+        assert!(
+            matches!(
+                reg_tx.special_transaction_payload,
+                Some(TransactionPayload::AssetLockPayloadType(_))
+            ),
+            "{label}: unaffected funding account must produce a real asset-lock transaction"
+        );
+    }
+}
+
 /// Authoritative `Used` flips advance durable `core_address_pool` rows from
-/// `Available` or `Reserved` to `Used` (clearing reservations), both when
-/// derived and used in the same scan batch and in a later record-free
-/// changeset, bumping `Domain::CoreAddressPool` only on real mutations. Old
-/// `Available` snapshots never undo `Used`, insert-only evidence and
-/// mismatched `Used` flips never overwrite existing rows or reservations, and
-/// reopened wallets restore the reuse guard.
+/// `Available` or `Reserved` to `Used` (clearing reservations) in later
+/// record-free changesets without an evidence row, while historical credit-key
+/// evidence stays in `core_credit_key_evidence` without inserting into
+/// `core_address_pool`. Stale evidence and mismatched/non-`Used` flips never
+/// overwrite existing rows or bump `Domain::CoreAddressPool`, repeat flips are
+/// idempotent on revision, and reopened wallets restore the reuse guard.
 #[test]
 fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore() {
     let (persister, _dir, path) = common::fresh_persister();
@@ -1714,18 +3293,6 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
         panic!("expected 6 identity registration keys");
     };
 
-    let to_derived = |info: &AddressInfo| {
-        let Some(PublicKeyType::ECDSA(bytes)) = &info.public_key else {
-            panic!("expected ECDSA key");
-        };
-        DerivedAddress {
-            account_type,
-            pool_type,
-            derivation_index: info.index,
-            address: info.address.clone(),
-            public_key: PublicKey::from_slice(bytes).unwrap(),
-        }
-    };
     let with_state = |info: &AddressInfo, state: AddressState| {
         let mut copy = info.clone();
         copy.state = state;
@@ -1754,8 +3321,8 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
         .unwrap()
     };
 
-    // 1. Same-batch derivation + use: DerivedAddress carries no state while
-    //    addresses_marked_used carries the authoritative Used state.
+    // 1. Same-batch derivation + use lands in `core_credit_key_evidence`
+    //    without inserting into `core_address_pool`.
     let seq0 = pool_seq(&persister);
     let same_batch_lock = legacy_internal_asset_lock_record(81, &key_same_batch.address);
     let same_batch_used = DerivedAddressInfo {
@@ -1769,7 +3336,11 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
             PlatformWalletChangeSet {
                 core: Some(CoreChangeSet {
                     records: vec![same_batch_lock.clone()],
-                    addresses_derived: vec![to_derived(key_same_batch)],
+                    addresses_derived: vec![derived_from_info(
+                        account_type,
+                        pool_type,
+                        key_same_batch,
+                    )],
                     addresses_marked_used: vec![same_batch_used.clone()],
                     ..Default::default()
                 }),
@@ -1778,15 +3349,15 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
         )
         .unwrap();
     let seq1 = pool_seq(&persister);
+    assert_eq!(seq1, seq0 + 1, "same-batch evidence bumps CoreAddressPool");
     assert_eq!(
-        seq1,
-        seq0 + 1,
-        "same-batch insert/use bumps CoreAddressPool"
+        pool_rows(&persister),
+        0,
+        "historical credit evidence must not insert into core_address_pool"
     );
-    let (used, reserved_at, _, _) = row_state(&persister, key_same_batch.index);
-    assert_eq!((used, reserved_at), (true, None));
+    assert_eq!(evidence_rows(&persister), 1);
 
-    // Repeat delivery of the same Used flip is a no-op (no spurious revision bump).
+    // Repeat delivery of the same Used flip is a no-op on revision too.
     persister
         .store(
             wallet_id,
@@ -1801,8 +3372,8 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
         .unwrap();
     assert_eq!(pool_seq(&persister), seq1);
 
-    // An older Available snapshot (pool snapshot or insert-only derived evidence)
-    // must never undo Used.
+    // An older Available snapshot (pool snapshot or derived evidence) must
+    // never undo the stored Used state on restore.
     persister
         .store(
             wallet_id,
@@ -1814,17 +3385,20 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
                 }],
                 core: Some(CoreChangeSet {
                     records: vec![same_batch_lock],
-                    addresses_derived: vec![to_derived(key_same_batch)],
+                    addresses_derived: vec![derived_from_info(
+                        account_type,
+                        pool_type,
+                        key_same_batch,
+                    )],
                     ..Default::default()
                 }),
                 ..Default::default()
             },
         )
         .unwrap();
-    let (used, reserved_at, _, _) = row_state(&persister, key_same_batch.index);
-    assert_eq!((used, reserved_at), (true, None));
 
-    // 2. Seed durable Available, Reserved, guarded Reserved, and untyped Reserved rows.
+    // 2. Seed durable Available, Reserved, guarded Reserved, and untyped Reserved
+    //    rows in `core_address_pool` with no evidence rows for them.
     let mut untyped_reserved = with_state(key_untyped, AddressState::Reserved { at: 8888 });
     untyped_reserved.public_key = None;
     persister
@@ -1847,20 +3421,51 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
         .unwrap();
     let seq_seeded = pool_seq(&persister);
 
-    // Insert-only historical evidence must not overwrite an existing reservation
-    // or bump CoreAddressPool.
+    // Stale evidence and mismatched/non-Used flips must not overwrite an
+    // existing reservation or bump CoreAddressPool.
+    let mut wrong_script_used = with_state(key_guarded, AddressState::Used);
+    wrong_script_used.address = key_next.address.clone();
+    let mut wrong_key_used = with_state(key_guarded, AddressState::Used);
+    wrong_key_used.public_key = key_next.public_key.clone();
+    let mismatched_flips = vec![
+        DerivedAddressInfo {
+            account_type,
+            pool_type,
+            info: wrong_script_used,
+        },
+        DerivedAddressInfo {
+            account_type,
+            pool_type,
+            info: wrong_key_used,
+        },
+        DerivedAddressInfo {
+            account_type: AccountType::IdentityTopUpNotBoundToIdentity,
+            pool_type,
+            info: with_state(key_guarded, AddressState::Used),
+        },
+        DerivedAddressInfo {
+            account_type,
+            pool_type,
+            info: with_state(key_guarded, AddressState::Available),
+        },
+    ];
     persister
         .store(
             wallet_id,
             PlatformWalletChangeSet {
                 core: Some(CoreChangeSet {
                     records: vec![legacy_internal_asset_lock_record(82, &key_guarded.address)],
-                    addresses_derived: vec![to_derived(key_guarded)],
+                    addresses_derived: vec![derived_from_info(
+                        account_type,
+                        pool_type,
+                        key_guarded,
+                    )],
                     reserved_credit_keys: vec![DerivedAddressInfo {
                         account_type,
                         pool_type,
                         info: with_state(key_guarded, AddressState::Reserved { at: 1111 }),
                     }],
+                    addresses_marked_used: mismatched_flips.clone(),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -1868,41 +3473,17 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
         )
         .unwrap();
     assert_eq!(pool_seq(&persister), seq_seeded);
+    let (used, reserved_at, _, _) = row_state(&persister, key_guarded.index);
+    assert_eq!((used, reserved_at), (false, Some(7777)));
 
-    // Mismatched-coordinate, wrong-script, conflicting-key, and non-Used flips
-    // in a record-free changeset must neither mutate the stored row nor insert
-    // a new row or bump CoreAddressPool.
-    let mut wrong_script_used = with_state(key_guarded, AddressState::Used);
-    wrong_script_used.address = key_next.address.clone();
-    let mut wrong_key_used = with_state(key_guarded, AddressState::Used);
-    wrong_key_used.public_key = key_next.public_key.clone();
+    // Record-free mismatched/non-Used flips against both the pool row and the
+    // now-present evidence row must also be no-ops.
     persister
         .store(
             wallet_id,
             PlatformWalletChangeSet {
                 core: Some(CoreChangeSet {
-                    addresses_marked_used: vec![
-                        DerivedAddressInfo {
-                            account_type,
-                            pool_type,
-                            info: wrong_script_used,
-                        },
-                        DerivedAddressInfo {
-                            account_type,
-                            pool_type,
-                            info: wrong_key_used,
-                        },
-                        DerivedAddressInfo {
-                            account_type: AccountType::IdentityTopUpNotBoundToIdentity,
-                            pool_type,
-                            info: with_state(key_guarded, AddressState::Used),
-                        },
-                        DerivedAddressInfo {
-                            account_type,
-                            pool_type,
-                            info: with_state(key_guarded, AddressState::Available),
-                        },
-                    ],
+                    addresses_marked_used: mismatched_flips,
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -1910,12 +3491,17 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
         )
         .unwrap();
     assert_eq!(pool_seq(&persister), seq_seeded);
-    assert_eq!(pool_rows(&persister), 5);
     let (used, reserved_at, _, _) = row_state(&persister, key_guarded.index);
     assert_eq!((used, reserved_at), (false, Some(7777)));
 
-    // 3. Later record-free Used flips advance Available and Reserved rows
-    //    (clearing reservations) across exact-key and compatible-key matches.
+    // 3. Later record-free Used flips without evidence rows advance Available
+    //    and Reserved pool rows (clearing reservations) across exact-key and
+    //    compatible-key matches.
+    assert_eq!(
+        evidence_rows(&persister),
+        2,
+        "only key_same_batch and key_guarded carry evidence rows"
+    );
     let mut reserved_untyped_used = with_state(key_reserved, AddressState::Used);
     reserved_untyped_used.public_key = None;
     let recordless_flips = CoreChangeSet {
@@ -1961,10 +3547,20 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
         res_pk.is_some() && res_kt == Some(0),
         "compatible untyped Used flip must preserve stored typed key"
     );
-    let (untyped_used, untyped_res, _, _) = row_state(&persister, key_untyped.index);
+    let (untyped_used, untyped_res, untyped_pk, untyped_kt) =
+        row_state(&persister, key_untyped.index);
     assert_eq!((untyped_used, untyped_res), (true, None));
+    assert!(
+        untyped_pk.is_none() && untyped_kt.is_none(),
+        "typed Used flip onto an untyped pool row must preserve untyped key columns"
+    );
     let (guard_used, guard_res, _, _) = row_state(&persister, key_guarded.index);
     assert_eq!((guard_used, guard_res), (false, Some(7777)));
+    assert_eq!(
+        evidence_rows(&persister),
+        2,
+        "record-free pool flips must not fabricate evidence rows"
+    );
 
     // Repeat delivery of the record-free flips must be idempotent on revision too.
     persister
@@ -2025,8 +3621,680 @@ fn should_advance_funding_keys_to_used_across_same_batch_recordless_and_restore(
     );
 }
 
-fn credit_path_index(path: &key_wallet::bip32::DerivationPath) -> u32 {
-    use key_wallet::bip32::ChildNumber;
+/// Buffered `PendingWrites` merges (`FlushMode::Manual`) must match separate
+/// `FlushMode::Immediate` stores when divergent scripts, contradictory typed
+/// keys, or mixed untyped/typed observations arrive at the same pool
+/// coordinates, in either order, preserving validated matching public key
+/// material on the durable row; an earlier contradictory
+/// `addresses_marked_used` entry must also never discard a later authoritative
+/// `Used` flip.
+#[test]
+fn should_match_separate_stores_when_buffered_merge_sees_contradictory_evidence() {
+    type CreditKeyEvidenceRow = (i64, Option<i64>, Option<Vec<u8>>, Option<i64>);
+
+    let wallet = Wallet::from_seed_bytes(
+        [0x61; 64],
+        Network::Testnet,
+        WalletAccountCreationOptions::Default,
+    )
+    .unwrap();
+    let account_type = AccountType::IdentityRegistration;
+
+    let mut scratch = ManagedWalletInfo::from_wallet(&wallet, 0);
+    let key_account = scratch.accounts.identity_registration.as_mut().unwrap();
+    let (pool_type, key_a, key_b) = {
+        let mut pools = key_account.managed_account_type_mut().address_pools_mut();
+        let pool = &mut pools[0];
+        if pool.addresses().len() < 2 {
+            pool.generate_addresses(2, &wallet.key_source_for_account(account_type))
+                .unwrap();
+        }
+        (
+            pool.pool_type(),
+            pool.addresses()[&0].clone(),
+            pool.addresses()[&1].clone(),
+        )
+    };
+    let Some(PublicKeyType::ECDSA(key_a_bytes)) = key_a.public_key.clone() else {
+        panic!("identity_registration address must carry an ECDSA public key");
+    };
+
+    let with_state = |info: &AddressInfo, state: AddressState| {
+        let mut copy = info.clone();
+        copy.state = state;
+        copy
+    };
+    let make_entry = |info: AddressInfo| DerivedAddressInfo {
+        account_type,
+        pool_type,
+        info,
+    };
+
+    let run =
+        |mode: FlushMode, seed: Option<&PlatformWalletChangeSet>, batches: &[CoreChangeSet]| {
+            let (persister, _dir, path) = common::fresh_persister_with_mode(mode);
+            let wallet_id = register_empty_wallet(&persister, &wallet);
+            if let Some(seed) = seed {
+                persister.store(wallet_id, seed.clone()).unwrap();
+                persister.flush(wallet_id).unwrap();
+            }
+
+            for core in batches {
+                persister
+                    .store(
+                        wallet_id,
+                        PlatformWalletChangeSet {
+                            core: Some(core.clone()),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+            }
+            persister.flush(wallet_id).unwrap();
+
+            let evidence: Option<CreditKeyEvidenceRow> = persister
+            .lock_conn_for_test()
+            .query_row(
+                "SELECT state, reserved_at, public_key, key_type FROM core_credit_key_evidence \
+                 WHERE wallet_id = ?1 AND script_pubkey = ?2",
+                params![
+                    wallet_id.as_slice(),
+                    key_a.address.script_pubkey().as_bytes()
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .optional()
+            .unwrap();
+            let pool_used: Option<bool> = persister
+                .lock_conn_for_test()
+                .query_row(
+                    "SELECT used FROM core_address_pool \
+                 WHERE wallet_id = ?1 AND account_type = 'identity_registration' \
+                   AND address_index = 0",
+                    params![wallet_id.as_slice()],
+                    |row| row.get(0),
+                )
+                .optional()
+                .unwrap();
+            drop(persister);
+
+            let reopened = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+            let loaded = reopened.load().unwrap();
+            let restored_state = loaded.wallets[&wallet_id]
+                .wallet_info
+                .accounts
+                .identity_registration
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0]
+                .addresses()[&0]
+                .state;
+            (evidence, pool_used, restored_state)
+        };
+
+    let pool_seed = PlatformWalletChangeSet {
+        account_address_pools: vec![AccountAddressPoolEntry {
+            account_type,
+            pool_type,
+            addresses: vec![with_state(&key_a, AddressState::Available)],
+        }],
+        ..Default::default()
+    };
+
+    let a_avail = make_entry(with_state(&key_a, AddressState::Available));
+    let evidence_seed = PlatformWalletChangeSet {
+        core: Some(CoreChangeSet {
+            credit_key_evidence: vec![a_avail.clone()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let mut wrong_script_used = with_state(&key_a, AddressState::Used);
+    wrong_script_used.address = key_b.address.clone();
+    wrong_script_used.public_key = key_b.public_key.clone();
+    let wrong_script_used = make_entry(wrong_script_used);
+
+    let mut wrong_key_used = with_state(&key_a, AddressState::Used);
+    wrong_key_used.public_key = key_b.public_key.clone();
+    let wrong_key_used = make_entry(wrong_key_used);
+
+    let a_reserved_10 = make_entry(with_state(&key_a, AddressState::Reserved { at: 10 }));
+    let mut wrong_script_reserved = with_state(&key_a, AddressState::Reserved { at: 999 });
+    wrong_script_reserved.address = key_b.address.clone();
+    wrong_script_reserved.public_key = key_b.public_key.clone();
+    let wrong_script_reserved = make_entry(wrong_script_reserved);
+
+    let mut a_untyped_reserved_500 = with_state(&key_a, AddressState::Reserved { at: 500 });
+    a_untyped_reserved_500.public_key = None;
+    let a_untyped_reserved_500 = make_entry(a_untyped_reserved_500);
+
+    let mut wrong_key_reserved_100 = with_state(&key_a, AddressState::Reserved { at: 100 });
+    wrong_key_reserved_100.public_key = key_b.public_key.clone();
+    let wrong_key_reserved_100 = make_entry(wrong_key_reserved_100);
+
+    // 1. Divergent scripts, contradictory typed keys, and mixed untyped/typed
+    //    observations at the same index must produce identical durable +
+    //    restored state under buffered merge vs separate stores in both orders,
+    //    while preserving validated matching public key material.
+    let divergence_cases = [
+        (
+            "different_script_used",
+            Some(&pool_seed),
+            CoreChangeSet {
+                credit_key_evidence: vec![a_avail.clone()],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                credit_key_evidence: vec![wrong_script_used.clone()],
+                ..Default::default()
+            },
+            (
+                Some((0, None, Some(key_a_bytes.clone()), Some(0))),
+                Some(false),
+                AddressState::Available,
+            ),
+        ),
+        (
+            "contradictory_typed_key_used",
+            Some(&pool_seed),
+            CoreChangeSet {
+                credit_key_evidence: vec![a_avail.clone()],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                credit_key_evidence: vec![wrong_key_used.clone()],
+                ..Default::default()
+            },
+            (
+                Some((0, None, Some(key_a_bytes.clone()), Some(0))),
+                Some(false),
+                AddressState::Available,
+            ),
+        ),
+        (
+            "different_script_reserved",
+            Some(&pool_seed),
+            CoreChangeSet {
+                credit_key_evidence: vec![a_avail.clone()],
+                reserved_credit_keys: vec![a_reserved_10],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                reserved_credit_keys: vec![wrong_script_reserved],
+                ..Default::default()
+            },
+            (
+                Some((1, Some(10), Some(key_a_bytes.clone()), Some(0))),
+                Some(false),
+                AddressState::Reserved { at: 10 },
+            ),
+        ),
+        (
+            "evidence_only_untyped_vs_conflicting_key_reserved",
+            Some(&evidence_seed),
+            CoreChangeSet {
+                reserved_credit_keys: vec![a_untyped_reserved_500.clone()],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                reserved_credit_keys: vec![wrong_key_reserved_100.clone()],
+                ..Default::default()
+            },
+            (
+                Some((1, Some(500), Some(key_a_bytes.clone()), Some(0))),
+                None,
+                AddressState::Reserved { at: 500 },
+            ),
+        ),
+        (
+            "evidence_only_untyped_vs_conflicting_key_explicit",
+            Some(&evidence_seed),
+            CoreChangeSet {
+                credit_key_evidence: vec![a_untyped_reserved_500.clone()],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                credit_key_evidence: vec![wrong_key_reserved_100],
+                ..Default::default()
+            },
+            (
+                Some((1, Some(500), Some(key_a_bytes.clone()), Some(0))),
+                None,
+                AddressState::Reserved { at: 500 },
+            ),
+        ),
+        (
+            "untyped_and_matching_typed_explicit_enrichment",
+            None,
+            CoreChangeSet {
+                credit_key_evidence: vec![a_untyped_reserved_500],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                credit_key_evidence: vec![a_avail],
+                ..Default::default()
+            },
+            (
+                Some((1, Some(500), Some(key_a_bytes), Some(0))),
+                None,
+                AddressState::Reserved { at: 500 },
+            ),
+        ),
+    ];
+    for (label, seed, first, second, expected) in divergence_cases {
+        for (order, batches) in [
+            ("valid_then_other", [first.clone(), second.clone()]),
+            ("other_then_valid", [second, first]),
+        ] {
+            let separate = run(FlushMode::Immediate, seed, &batches);
+            let buffered = run(FlushMode::Manual, seed, &batches);
+            assert_eq!(
+                buffered, separate,
+                "{label}/{order}: buffered merge must match separate stores"
+            );
+            assert_eq!(
+                buffered, expected,
+                "{label}/{order}: valid key A must keep its lifecycle state and key material"
+            );
+        }
+    }
+
+    // 2. A contradictory addresses_marked_used entry must not discard a later
+    //    authoritative Used flip for the same coordinates during buffered merge.
+    let authoritative_used = make_entry(with_state(&key_a, AddressState::Used));
+    for (label, contradictory) in [
+        ("wrong_script", wrong_script_used),
+        ("wrong_key", wrong_key_used),
+        (
+            "non_used_state",
+            make_entry(with_state(&key_a, AddressState::Available)),
+        ),
+    ] {
+        let batches = [
+            CoreChangeSet {
+                addresses_marked_used: vec![contradictory],
+                ..Default::default()
+            },
+            CoreChangeSet {
+                addresses_marked_used: vec![authoritative_used.clone()],
+                ..Default::default()
+            },
+        ];
+        let separate = run(FlushMode::Immediate, Some(&pool_seed), &batches);
+        let buffered = run(FlushMode::Manual, Some(&pool_seed), &batches);
+        assert_eq!(
+            buffered, separate,
+            "addresses_marked_used/{label}: buffered merge must match separate stores"
+        );
+        assert_eq!(
+            buffered,
+            (None, Some(true), AddressState::Used),
+            "addresses_marked_used/{label}: authoritative Used flip must apply"
+        );
+    }
+}
+
+/// An evidence-only `Available` row (no `core_address_pool` row) must still
+/// receive matching `Reserved` and `Used` lifecycle updates even when the same
+/// batch also stages a conflicting `credit_key_evidence` candidate for the same
+/// script at a different index, while keeping revisions idempotent on repeat.
+#[test]
+fn should_apply_matching_lifecycle_flip_when_conflicting_candidate_is_staged_for_same_script() {
+    let (persister, _dir, path) = common::fresh_persister();
+    let wallet = Wallet::from_seed_bytes(
+        [0x62; 64],
+        Network::Testnet,
+        WalletAccountCreationOptions::Default,
+    )
+    .unwrap();
+    let wallet_id = register_empty_wallet(&persister, &wallet);
+    let account_type = AccountType::IdentityRegistration;
+
+    let mut scratch = ManagedWalletInfo::from_wallet(&wallet, 0);
+    let key_account = scratch.accounts.identity_registration.as_mut().unwrap();
+    let (pool_type, key_2, key_7) = {
+        let mut pools = key_account.managed_account_type_mut().address_pools_mut();
+        let pool = &mut pools[0];
+        if pool.addresses().len() < 9 {
+            pool.generate_addresses(9, &wallet.key_source_for_account(account_type))
+                .unwrap();
+        }
+        (
+            pool.pool_type(),
+            pool.addresses()[&2].clone(),
+            pool.addresses()[&7].clone(),
+        )
+    };
+    let with_state = |info: &AddressInfo, state: AddressState| {
+        let mut copy = info.clone();
+        copy.state = state;
+        copy
+    };
+    let pool_seq = |store: &SqlitePersister| {
+        versions::read_seq(
+            &store.lock_conn_for_test(),
+            &wallet_id,
+            Domain::CoreAddressPool,
+        )
+        .unwrap()
+    };
+    let read_evidence = |store: &SqlitePersister| -> (i64, i64, Option<i64>) {
+        store
+            .lock_conn_for_test()
+            .query_row(
+                "SELECT address_index, state, reserved_at FROM core_credit_key_evidence \
+                 WHERE wallet_id = ?1 AND script_pubkey = ?2",
+                params![
+                    wallet_id.as_slice(),
+                    key_7.address.script_pubkey().as_bytes()
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+    };
+
+    // Seed an evidence-only Available row at index 7 without a pool row.
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    credit_key_evidence: vec![DerivedAddressInfo {
+                        account_type,
+                        pool_type,
+                        info: with_state(&key_7, AddressState::Available),
+                    }],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(pool_rows(&persister), 0);
+    assert_eq!(read_evidence(&persister), (7, 0, None));
+    let seq_seeded = pool_seq(&persister);
+
+    let mut wrong_slot_8 = with_state(&key_7, AddressState::Available);
+    wrong_slot_8.index = 8;
+    let conflicting_candidate = DerivedAddressInfo {
+        account_type,
+        pool_type,
+        info: wrong_slot_8,
+    };
+
+    // Conflicting staged index 8 + valid Reserved flip at index 7.
+    let reserve_batch = CoreChangeSet {
+        credit_key_evidence: vec![conflicting_candidate.clone()],
+        reserved_credit_keys: vec![DerivedAddressInfo {
+            account_type,
+            pool_type,
+            info: with_state(&key_7, AddressState::Reserved { at: 500 }),
+        }],
+        ..Default::default()
+    };
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(reserve_batch.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(read_evidence(&persister), (7, 1, Some(500)));
+    let seq_reserved = pool_seq(&persister);
+    assert_eq!(
+        seq_reserved,
+        seq_seeded + 1,
+        "matching Reserved flip behind conflicting staged candidate must bump CoreAddressPool"
+    );
+
+    // Repeating the same batch must be idempotent on revision.
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(reserve_batch),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(pool_seq(&persister), seq_reserved);
+
+    // Conflicting staged index 8 + valid Used flip at index 7.
+    let used_batch = CoreChangeSet {
+        credit_key_evidence: vec![conflicting_candidate],
+        addresses_marked_used: vec![DerivedAddressInfo {
+            account_type,
+            pool_type,
+            info: with_state(&key_7, AddressState::Used),
+        }],
+        ..Default::default()
+    };
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(used_batch.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(read_evidence(&persister), (7, 2, None));
+    let seq_used = pool_seq(&persister);
+    assert_eq!(
+        seq_used,
+        seq_reserved + 1,
+        "matching Used flip behind conflicting staged candidate must bump CoreAddressPool"
+    );
+
+    // Repeating the Used batch must also be idempotent on revision.
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(used_batch),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(pool_seq(&persister), seq_used);
+
+    // Reopen: without confirmed credits reaching index 7, the sparse V027 Used
+    // row guards issuance with floor 7 without deriving unseen keys 5..=6; once
+    // a confirmed credit at index 2 extends the frontier to 7, index 7 restores
+    // as Used in the live pool.
+    drop(persister);
+    let reopened = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+    let loaded = reopened.load().unwrap();
+    let slice = &loaded.wallets[&wallet_id];
+    assert_eq!(
+        slice
+            .wallet_info
+            .accounts
+            .identity_registration
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0]
+            .highest_generated(),
+        Some(4)
+    );
+    assert_eq!(
+        slice
+            .funding_issuance_floors
+            .get(&AccountType::IdentityRegistration),
+        Some(&7)
+    );
+    let mut reach_7 = legacy_internal_asset_lock_record(83, &key_2.address);
+    reach_7.context = TransactionContext::InBlock(BlockInfo::new(100, BlockHash::all_zeros(), 100));
+    reopened
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    records: vec![reach_7],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let loaded = reopened.load().unwrap();
+    assert!(loaded.wallets[&wallet_id]
+        .funding_issuance_floors
+        .is_empty());
+    let restored = &loaded.wallets[&wallet_id]
+        .wallet_info
+        .accounts
+        .identity_registration
+        .as_ref()
+        .unwrap()
+        .managed_account_type()
+        .address_pools()[0]
+        .addresses()[&7];
+    assert_eq!(restored.state, AddressState::Used);
+}
+
+/// Public `SqlitePersister::load` for a wallet with an empty account manifest
+/// must preserve legacy empty-floor behavior when no `Used`/`Reserved`
+/// one-time funding evidence exists, and propagate per-account issuance floors
+/// for persisted `Used` or `Reserved` `IdentityTopUp` evidence so a lazily
+/// registered account cannot reissue those keys.
+#[test]
+fn should_propagate_topup_issuance_floor_on_load_with_empty_account_manifest() {
+    let (persister, _dir, path) = common::fresh_persister();
+    let wallet_id = [0x63u8; 32];
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                wallet_metadata: Some(WalletMetadataEntry {
+                    network: Network::Testnet,
+                    wallet_group_id: [0; 32],
+                    birth_height: 0,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    let topup_used_acct = AccountType::IdentityTopUp {
+        registration_index: ChildIndex::new_const(3),
+    };
+    let topup_reserved_acct = AccountType::IdentityTopUp {
+        registration_index: ChildIndex::new_const(5),
+    };
+    let make_evidence =
+        |account_type: AccountType, pool_type: AddressPoolType, tag: u8, index: u32, state| {
+            DerivedAddressInfo {
+                account_type,
+                pool_type,
+                info: AddressInfo {
+                    address: foreign_address(tag),
+                    public_key: None,
+                    index,
+                    path: DerivationPath::master(),
+                    state,
+                },
+            }
+        };
+
+    // Control: empty manifest with only Available one-time evidence and Used
+    // non-funding evidence preserves empty floors.
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    credit_key_evidence: vec![
+                        make_evidence(
+                            topup_used_acct,
+                            AddressPoolType::Absent,
+                            10,
+                            9,
+                            AddressState::Available,
+                        ),
+                        make_evidence(
+                            AccountType::Standard {
+                                index: ChildIndex::ZERO,
+                                standard_account_type: StandardAccountType::BIP44Account,
+                            },
+                            AddressPoolType::External,
+                            11,
+                            14,
+                            AddressState::Used,
+                        ),
+                    ],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let control = persister.load().unwrap();
+    let control_wallet = &control.wallets[&wallet_id];
+    assert!(control_wallet.wallet.accounts.all_accounts().is_empty());
+    assert!(
+        control_wallet.funding_issuance_floors.is_empty(),
+        "Available one-time evidence and non-funding evidence must not set an issuance floor"
+    );
+
+    // Persisted Used and Reserved IdentityTopUp evidence must propagate
+    // account-specific max floors across reopen + public load.
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    credit_key_evidence: vec![
+                        make_evidence(
+                            topup_used_acct,
+                            AddressPoolType::Absent,
+                            12,
+                            11,
+                            AddressState::Used,
+                        ),
+                        make_evidence(
+                            topup_reserved_acct,
+                            AddressPoolType::Absent,
+                            13,
+                            4,
+                            AddressState::Used,
+                        ),
+                        make_evidence(
+                            topup_reserved_acct,
+                            AddressPoolType::Absent,
+                            14,
+                            19,
+                            AddressState::Reserved { at: 4242 },
+                        ),
+                    ],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    drop(persister);
+
+    let reopened = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+    let loaded = reopened.load().unwrap();
+    let slice = &loaded.wallets[&wallet_id];
+    assert!(
+        slice.wallet.accounts.all_accounts().is_empty(),
+        "empty account manifest must still load as an empty placeholder wallet"
+    );
+    assert_eq!(
+        slice.funding_issuance_floors,
+        BTreeMap::from([(topup_used_acct, 11), (topup_reserved_acct, 19)]),
+        "empty-manifest load must preserve per-account floors from Used and Reserved top-up evidence"
+    );
+}
+
+fn credit_path_index(path: &DerivationPath) -> u32 {
     match path.into_iter().last().copied() {
         Some(cn @ ChildNumber::Normal(_)) => u32::from(cn),
         other => panic!("expected normal child index for credit output path, got {other:?}"),
@@ -2062,27 +4330,6 @@ fn make_signed_asset_lock(
     tx
 }
 
-fn snapshot_initial_pools(info: &PlatformWalletInfo) -> Vec<AccountAddressPoolEntry> {
-    info.core_wallet
-        .accounts
-        .all_accounts()
-        .into_iter()
-        .flat_map(|account| {
-            let account_type = account.managed_account_type().to_account_type();
-            account
-                .managed_account_type()
-                .address_pools()
-                .into_iter()
-                .map(move |pool| AccountAddressPoolEntry {
-                    account_type,
-                    pool_type: pool.pool_type(),
-                    addresses: pool.addresses().values().cloned().collect(),
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
 fn derive_probe_addresses(
     wallet: &Wallet,
     info: &PlatformWalletInfo,
@@ -2116,8 +4363,6 @@ fn derive_probe_addresses(
 /// restarting again, select index 6.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_select_next_asset_lock_address_topup_key_after_confirmed_scan_and_restart() {
-    use platform_wallet::test_support::funded_wallet_manager_with_outputs;
-
     let (persister, _dir, path) = common::fresh_persister();
     let persister = Arc::new(persister);
 
@@ -2139,29 +4384,7 @@ async fn should_select_next_asset_lock_address_topup_key_after_confirmed_scan_an
             .next_receive_address(Some(&bip44_xpub))
             .unwrap();
 
-        persister
-            .store(
-                wallet_id,
-                PlatformWalletChangeSet {
-                    wallet_metadata: Some(WalletMetadataEntry {
-                        network: Network::Testnet,
-                        wallet_group_id: [0; 32],
-                        birth_height: 0,
-                    }),
-                    account_registrations: wallet
-                        .accounts
-                        .all_accounts()
-                        .into_iter()
-                        .map(|account| AccountRegistrationEntry {
-                            account_type: account.account_type,
-                            account_xpub: account.account_xpub,
-                        })
-                        .collect(),
-                    account_address_pools: snapshot_initial_pools(info),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        register_wallet(&persister, wallet_id, wallet, snapshot_pools(info));
 
         let addrs = derive_probe_addresses(wallet, info, AccountType::AssetLockAddressTopUp, 7);
         (wallet_clone, bip44_address, addrs)
@@ -2336,9 +4559,6 @@ async fn should_select_next_asset_lock_address_topup_key_after_confirmed_scan_an
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_not_issue_beyond_recovery_window_from_sparse_funding_rows_and_repair_on_confirmed_scan(
 ) {
-    use key_wallet::managed_account::address_pool::AddressPoolType;
-    use platform_wallet::test_support::funded_wallet_manager_with_outputs;
-
     let (persister, _dir, path) = common::fresh_persister();
     let persister = Arc::new(persister);
 
@@ -2394,7 +4614,7 @@ async fn should_not_issue_beyond_recovery_window_from_sparse_funding_rows_and_re
         let reg_infos = derive_infos(wallet, info, AccountType::IdentityRegistration, 13);
         let invite_infos = derive_infos(wallet, info, AccountType::IdentityInvitation, 6);
 
-        let mut pools: Vec<AccountAddressPoolEntry> = snapshot_initial_pools(info)
+        let mut pools: Vec<AccountAddressPoolEntry> = snapshot_pools(info)
             .into_iter()
             .filter(|entry| {
                 !matches!(
@@ -2837,8 +5057,6 @@ async fn should_not_issue_beyond_recovery_window_from_sparse_funding_rows_and_re
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_not_extend_asset_lock_funding_gap_without_confirmed_matching_credits_and_heal_on_scan(
 ) {
-    use platform_wallet::test_support::funded_wallet_manager_with_outputs;
-
     let (persister, _dir, path) = common::fresh_persister();
     let persister = Arc::new(persister);
 
@@ -2862,7 +5080,7 @@ async fn should_not_extend_asset_lock_funding_gap_without_confirmed_matching_cre
 
         // Persist initial pools, marking AssetLockAddressTopUp 0..=2 Used and 3..=4 Reserved
         // locally with NO on-chain credit transactions.
-        let mut initial_pools = snapshot_initial_pools(info);
+        let mut initial_pools = snapshot_pools(info);
         for entry in &mut initial_pools {
             if entry.account_type == AccountType::AssetLockAddressTopUp {
                 for addr in &mut entry.addresses {
@@ -2876,29 +5094,7 @@ async fn should_not_extend_asset_lock_funding_gap_without_confirmed_matching_cre
                 }
             }
         }
-        persister
-            .store(
-                wallet_id,
-                PlatformWalletChangeSet {
-                    wallet_metadata: Some(WalletMetadataEntry {
-                        network: Network::Testnet,
-                        wallet_group_id: [0; 32],
-                        birth_height: 0,
-                    }),
-                    account_registrations: wallet
-                        .accounts
-                        .all_accounts()
-                        .into_iter()
-                        .map(|account| AccountRegistrationEntry {
-                            account_type: account.account_type,
-                            account_xpub: account.account_xpub,
-                        })
-                        .collect(),
-                    account_address_pools: initial_pools,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        register_wallet(&persister, wallet_id, wallet, initial_pools);
 
         let topup_addrs =
             derive_probe_addresses(wallet, info, AccountType::AssetLockAddressTopUp, 13);
@@ -3138,13 +5334,447 @@ async fn should_not_extend_asset_lock_funding_gap_without_confirmed_matching_cre
     );
 }
 
+/// V027 `core_credit_key_evidence` rows on `AssetLockAddressTopUp` must be
+/// preserved across restart without advancing the funding gap window on their
+/// own; only confirmed on-chain scans advance the connected window while
+/// keeping the durable `core_address_pool` at the 5 initial rows and sparse
+/// V027 evidence separate, preserving an unconfirmed V027 reservation on index
+/// 5 so the public no-key-source build selects index 6 until index 5 itself
+/// confirms.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_preserve_v027_topup_evidence_without_advancing_window_until_confirmed_scan_and_restart(
+) {
+    let (persister, _dir, path) = common::fresh_persister();
+    let persister = Arc::new(persister);
+
+    let (manager, wallet_id, _generation, signer) =
+        funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[10_000]).await;
+    let mut events = manager.write().await.take_persistence_receiver().unwrap();
+
+    let (
+        bip44_address,
+        topup_pool_type,
+        topup_infos,
+        lazy_topup_reserved_key4,
+        lazy_topup_used_key4,
+    ) = {
+        let mut wm = manager.write().await;
+        let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
+        let bip44_xpub = wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO].account_xpub;
+        let bip44_address = info
+            .core_wallet
+            .accounts
+            .standard_bip44_accounts
+            .get_mut(&ChildIndex::ZERO)
+            .unwrap()
+            .next_receive_address(Some(&bip44_xpub))
+            .unwrap();
+
+        register_wallet(&persister, wallet_id, wallet, snapshot_pools(info));
+
+        let mut probe = info
+            .core_wallet
+            .accounts
+            .asset_lock_address_topup
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0]
+            .clone();
+        let pool_type = probe.pool_type();
+        let existing = u32::try_from(probe.addresses().len()).unwrap();
+        if 11 > existing {
+            let key_source = wallet.key_source_for_account(AccountType::AssetLockAddressTopUp);
+            probe
+                .generate_addresses(11 - existing, &key_source)
+                .unwrap();
+        }
+        let infos: Vec<AddressInfo> = (0..11u32)
+            .map(|idx| probe.addresses()[&idx].clone())
+            .collect();
+        let derive_lazy_topup_key4 = |registration_index: ChildIndex, state: AddressState| {
+            let account_type = AccountType::IdentityTopUp { registration_index };
+            let mut probe_wallet = wallet.clone();
+            probe_wallet.add_account(account_type, None).unwrap();
+            let probe_info = ManagedWalletInfo::from_wallet(&probe_wallet, 0);
+            let pool = &probe_info
+                .accounts
+                .identity_topup
+                .get(&registration_index)
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0];
+            let mut key4 = pool.addresses()[&4].clone();
+            key4.state = state;
+            DerivedAddressInfo {
+                account_type,
+                pool_type: pool.pool_type(),
+                info: key4,
+            }
+        };
+        let lazy_reserved = derive_lazy_topup_key4(
+            ChildIndex::new_const(2),
+            AddressState::Reserved { at: 9_104 },
+        );
+        let lazy_used = derive_lazy_topup_key4(ChildIndex::new_const(3), AddressState::Used);
+        (bip44_address, pool_type, infos, lazy_reserved, lazy_used)
+    };
+
+    let funding = spend_of(&[outside(71)], vec![pay(2_000_000, &bip44_address)]);
+    mine(&manager, wallet_id, funding, 300).await;
+    persist_events(&manager, &persister, &mut events).await;
+
+    let topup_pool_rows = |store: &SqlitePersister| -> Vec<(u32, bool, Option<i64>)> {
+        let conn = store.lock_conn_for_test();
+        let mut stmt = conn
+            .prepare(
+                "SELECT address_index, used, reserved_at FROM core_address_pool \
+                 WHERE wallet_id = ?1 AND account_type = 'asset_lock_address_topup' \
+                 ORDER BY address_index",
+            )
+            .unwrap();
+        stmt.query_map(params![wallet_id.as_slice()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    let topup_evidence_rows = |store: &SqlitePersister| -> Vec<(u32, i64, Option<i64>)> {
+        let conn = store.lock_conn_for_test();
+        let mut stmt = conn
+            .prepare(
+                "SELECT address_index, state, reserved_at FROM core_credit_key_evidence \
+                 WHERE wallet_id = ?1 AND account_type = 'asset_lock_address_topup' \
+                 ORDER BY address_index",
+            )
+            .unwrap();
+        stmt.query_map(params![wallet_id.as_slice()], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+    };
+    let make_topup_evidence = |idx: usize, state: AddressState| {
+        let mut info = topup_infos[idx].clone();
+        info.state = state;
+        DerivedAddressInfo {
+            account_type: AccountType::AssetLockAddressTopUp,
+            pool_type: topup_pool_type,
+            info,
+        }
+    };
+    let external_asset_lock = |seed: u8, credit_addr: &Address| {
+        let mut tx = spend_of(
+            &[outside(seed)],
+            vec![TxOut {
+                value: 60_000,
+                script_pubkey: ScriptBuf::new_op_return(&[]),
+            }],
+        );
+        tx.version = 3;
+        tx.special_transaction_payload = Some(TransactionPayload::AssetLockPayloadType(
+            AssetLockPayload::new(vec![pay(60_000, credit_addr)]),
+        ));
+        tx
+    };
+
+    // 1. Persist V027 credit-key evidence for AssetLockAddressTopUp[0..=4]
+    //    (0..=2 Used, 3..=4 Reserved) plus V027-only Reserved/Used at index 4
+    //    for missing lazy IdentityTopUp[2] and IdentityTopUp[3] accounts, with
+    //    NO confirmed asset-lock transactions. Durable core_address_pool stays
+    //    at the 5 initial Available rows while V027 evidence lives separately
+    //    in core_credit_key_evidence.
+    persister
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    credit_key_evidence: vec![
+                        make_topup_evidence(0, AddressState::Used),
+                        make_topup_evidence(1, AddressState::Used),
+                        make_topup_evidence(2, AddressState::Used),
+                        make_topup_evidence(3, AddressState::Reserved { at: 9_003 }),
+                        make_topup_evidence(4, AddressState::Reserved { at: 9_004 }),
+                        lazy_topup_reserved_key4,
+                        lazy_topup_used_key4,
+                    ],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        topup_pool_rows(&persister),
+        (0..5u32).map(|i| (i, false, None)).collect::<Vec<_>>(),
+        "V027 credit-key evidence must leave the 5 initial core_address_pool rows untouched"
+    );
+    assert_eq!(
+        topup_evidence_rows(&persister),
+        vec![
+            (0, 2, None),
+            (1, 2, None),
+            (2, 2, None),
+            (3, 1, Some(9_003)),
+            (4, 1, Some(9_004)),
+        ]
+    );
+
+    drop(events);
+    drop(manager);
+    drop(persister);
+
+    // Restart: V027 overlays 0..=4 (Used/Reserved) and must NOT unlock index 5.
+    // Missing lazy IdentityTopUp[2] (Reserved at 4) and IdentityTopUp[3] (Used
+    // at 4) persist xpub on first attempt while skipping unknown initial rows
+    // 0..=4 and refusing issuance.
+    let reopened1 = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    let restarted1 = hydrated_manager(Arc::clone(&reopened1)).await;
+    assert!(!reopened1.last_load_degradation().degraded);
+    {
+        let pw = restarted1.get_wallet(&wallet_id).await.unwrap();
+        let err = pw
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::AssetLockAddressTopUp,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("V027 Used/Reserved rows alone must never unlock index 5");
+        assert!(
+            err.to_string().contains("No unused addresses available"),
+            "unexpected error when V027 rows exhaust 0..=4: {err}"
+        );
+        for (label, id_idx) in [("Reserved", 2u32), ("Used", 3u32)] {
+            let err = pw
+                .asset_locks()
+                .build_asset_lock_transaction(
+                    60_000,
+                    0,
+                    AssetLockFundingType::IdentityTopUp,
+                    id_idx,
+                    &signer,
+                )
+                .await
+                .expect_err("attempt 1 on floored lazy IdentityTopUp must refuse");
+            assert!(
+                err.to_string()
+                    .contains("up to index 4 may already be handed out"),
+                "{label} lazy IdentityTopUp[{id_idx}] attempt 1 unexpected error: {err}"
+            );
+        }
+    }
+    {
+        let conn = reopened1.lock_conn_for_test();
+        let lazy_pool_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM core_address_pool \
+                 WHERE wallet_id = ?1 AND account_type = 'identity_topup'",
+                params![wallet_id.as_slice()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            lazy_pool_rows, 0,
+            "lazy IdentityTopUp init under floor 4 must skip persisting unknown rows 0..=4"
+        );
+    }
+
+    // 2. Add a sparse V027 Reserved row at index 5 (separate from core_address_pool),
+    //    then replay confirmed blocks paying AssetLockAddressTopUp[0..=4] via normal scan.
+    reopened1
+        .store(
+            wallet_id,
+            PlatformWalletChangeSet {
+                core: Some(CoreChangeSet {
+                    credit_key_evidence: vec![make_topup_evidence(
+                        5,
+                        AddressState::Reserved { at: 12_345 },
+                    )],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    {
+        let wm_arc = restarted1.wallet_manager_arc();
+        for (idx, info) in topup_infos[..5].iter().enumerate() {
+            let idx_u8 = u8::try_from(idx).unwrap();
+            let lock = external_asset_lock(80 + idx_u8, &info.address);
+            mine(&wm_arc, wallet_id, lock, 310 + u32::from(idx_u8)).await;
+        }
+    }
+    assert!(restarted1.shutdown().await.all_clean());
+    assert_eq!(
+        topup_pool_rows(&reopened1),
+        (0..5u32).map(|i| (i, true, None)).collect::<Vec<_>>(),
+        "confirmed scan must keep only the 5 initial core_address_pool rows (all Used)"
+    );
+    assert_eq!(
+        topup_evidence_rows(&reopened1),
+        vec![
+            (0, 2, None),
+            (1, 2, None),
+            (2, 2, None),
+            (3, 2, None),
+            (4, 2, None),
+            (5, 1, Some(12_345)),
+        ],
+        "sparse V027 reservation at index 5 must remain separate in core_credit_key_evidence"
+    );
+    drop(restarted1);
+    drop(reopened1);
+
+    // Restart: V027 preserves index 5 as Reserved first, then confirmed 0..=4 extend
+    // the frontier to 4 + 5 = 9 (NOT 10), so the public no-key-source build selects index 6.
+    let reopened2 = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    {
+        let loaded2 = reopened2.load().unwrap();
+        let pool2 = &loaded2.wallets[&wallet_id]
+            .wallet_info
+            .accounts
+            .asset_lock_address_topup
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        for idx in 0..5u32 {
+            assert!(pool2.addresses()[&idx].is_used());
+        }
+        assert_eq!(
+            pool2.addresses()[&5].state,
+            AddressState::Reserved { at: 12_345 },
+            "V027 Reserved state on index 5 must be preserved ahead of confirmed-credit extension"
+        );
+        assert_eq!(
+            pool2.highest_generated(),
+            Some(9),
+            "confirmed 0..=4 unlock up to index 9; unconfirmed V027 index 5 must not unlock 10"
+        );
+        for (id_idx, expected_state) in [
+            (2u32, AddressState::Reserved { at: 9_104 }),
+            (3u32, AddressState::Used),
+        ] {
+            let lazy_pool = &loaded2.wallets[&wallet_id]
+                .wallet_info
+                .accounts
+                .identity_topup
+                .get(&ChildIndex::new(id_idx).unwrap())
+                .expect("persisted lazy IdentityTopUp account must reopen")
+                .managed_account_type()
+                .address_pools()[0];
+            assert_eq!(
+                lazy_pool.highest_generated(),
+                Some(4),
+                "V027-only IdentityTopUp[{id_idx}] must not extend frontier without confirmation"
+            );
+            for idx in 0..4u32 {
+                assert!(
+                    lazy_pool.addresses()[&idx].is_used(),
+                    "unstored index {idx} below V027 occupied index 4 on IdentityTopUp[{id_idx}] must stay closed across reopen"
+                );
+            }
+            assert_eq!(lazy_pool.addresses()[&4].state, expected_state);
+        }
+    }
+    let restarted2 = hydrated_manager(Arc::clone(&reopened2)).await;
+    assert!(!reopened2.last_load_degradation().degraded);
+    {
+        let pw2 = restarted2.get_wallet(&wallet_id).await.unwrap();
+        // Attempt 2 after reopen without new confirmation: lazy IdentityTopUp[2]
+        // and IdentityTopUp[3] must still refuse rather than issuing keys 0..3.
+        for (label, id_idx) in [("Reserved", 2u32), ("Used", 3u32)] {
+            let err = pw2
+                .asset_locks()
+                .build_asset_lock_transaction(
+                    60_000,
+                    0,
+                    AssetLockFundingType::IdentityTopUp,
+                    id_idx,
+                    &signer,
+                )
+                .await
+                .expect_err("attempt 2 after reopen without confirmation must still refuse");
+            assert!(
+                err.to_string().contains("No unused addresses available"),
+                "{label} lazy IdentityTopUp[{id_idx}] attempt 2 unexpected error: {err}"
+            );
+        }
+        let (tx6, path6) = pw2
+            .asset_locks()
+            .build_asset_lock_transaction(
+                60_000,
+                0,
+                AssetLockFundingType::AssetLockAddressTopUp,
+                0,
+                &signer,
+            )
+            .await
+            .expect("confirmed 0..=4 must unlock index 6 while skipping V027 Reserved index 5");
+        assert_eq!(credit_path_index(&path6), 6);
+        let Some(TransactionPayload::AssetLockPayloadType(payload6)) =
+            &tx6.special_transaction_payload
+        else {
+            panic!("expected asset lock payload");
+        };
+        assert_eq!(
+            payload6.credit_outputs[0].script_pubkey,
+            topup_infos[6].address.script_pubkey()
+        );
+    }
+
+    // 3. Confirming index 5 on chain upgrades V027 Reserved -> Used and unlocks index 10.
+    {
+        let wm_arc = restarted2.wallet_manager_arc();
+        let lock5 = external_asset_lock(95, &topup_infos[5].address);
+        mine(&wm_arc, wallet_id, lock5, 315).await;
+    }
+    assert!(restarted2.shutdown().await.all_clean());
+    assert_eq!(
+        topup_pool_rows(&reopened2),
+        (0..5u32).map(|i| (i, true, None)).collect::<Vec<_>>(),
+        "core_address_pool must still retain only the 5 initial rows after confirming index 5"
+    );
+    assert_eq!(
+        topup_evidence_rows(&reopened2),
+        (0..6u32).map(|i| (i, 2, None)).collect::<Vec<_>>(),
+        "confirming index 5 must monotonically upgrade its V027 row from Reserved to Used"
+    );
+    drop(restarted2);
+    drop(reopened2);
+
+    let reopened3 = Arc::new(SqlitePersister::open(SqlitePersisterConfig::new(&path)).unwrap());
+    let loaded3 = reopened3.load().unwrap();
+    assert!(!reopened3.last_load_degradation().degraded);
+    let pool3 = &loaded3.wallets[&wallet_id]
+        .wallet_info
+        .accounts
+        .asset_lock_address_topup
+        .as_ref()
+        .unwrap()
+        .managed_account_type()
+        .address_pools()[0];
+    assert!(pool3.addresses()[&5].is_used());
+    assert_eq!(pool3.addresses()[&5].reserved_at(), None);
+    assert_eq!(
+        pool3.highest_generated(),
+        Some(10),
+        "confirmed index 5 must advance the frontier to 5 + 5 = 10"
+    );
+    assert!(pool3.addresses()[&10].is_available());
+}
+
 /// Chronology, same-block persisted positions, and independent duplicate
 /// protection hold end-to-end across SQLite restarts and the public
 /// `build_asset_lock_transaction` path.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_enforce_chronology_same_height_and_duplicate_protection_across_restart() {
-    use platform_wallet::test_support::funded_wallet_manager_with_outputs;
-
     let (persister, _dir, path) = common::fresh_persister();
     let persister = Arc::new(persister);
 
@@ -3166,29 +5796,7 @@ async fn should_enforce_chronology_same_height_and_duplicate_protection_across_r
             .next_receive_address(Some(&bip44_xpub))
             .unwrap();
 
-        persister
-            .store(
-                wallet_id,
-                PlatformWalletChangeSet {
-                    wallet_metadata: Some(WalletMetadataEntry {
-                        network: Network::Testnet,
-                        wallet_group_id: [0; 32],
-                        birth_height: 0,
-                    }),
-                    account_registrations: wallet
-                        .accounts
-                        .all_accounts()
-                        .into_iter()
-                        .map(|account| AccountRegistrationEntry {
-                            account_type: account.account_type,
-                            account_xpub: account.account_xpub,
-                        })
-                        .collect(),
-                    account_address_pools: snapshot_initial_pools(info),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
+        register_wallet(&persister, wallet_id, wallet, snapshot_pools(info));
 
         let topup_addrs =
             derive_probe_addresses(wallet, info, AccountType::AssetLockAddressTopUp, 11);

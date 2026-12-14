@@ -9,10 +9,15 @@ use crate::common;
 use std::collections::BTreeMap;
 
 use common::{ensure_wallet_meta, fresh_persister, wid};
+use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
+use dashcore::transaction::TransactionPayload;
+use dashcore::{ScriptBuf, TxOut};
 use dpp::prelude::Identifier;
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::bip32::ChildIndex;
-use key_wallet::managed_account::address_pool::AddressPoolType;
+use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState};
+use key_wallet::managed_account::transaction_record::{TransactionDirection, TransactionRecord};
+use key_wallet::transaction_checking::{DerivedAddressInfo, TransactionContext, TransactionType};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
@@ -27,6 +32,7 @@ use platform_wallet::changeset::{
     PlatformWalletPersistence, ProviderKeyAccountEntry, ProviderKeyExtendedPubKey,
     SentContactRequestKey, TokenBalanceChangeSet, WalletMetadataEntry,
 };
+use platform_wallet::test_support::core_fixtures::{outside, pay, spend_of};
 use platform_wallet::wallet::identity::{ContactRequest, IdentityStatus};
 use platform_wallet::wallet::platform_wallet::WalletId;
 #[cfg(feature = "shielded")]
@@ -535,5 +541,84 @@ fn seq_saturates_at_i64_max() {
         versions::read_seq(&conn, &w, Domain::Wallets).unwrap(),
         i64::MAX,
         "seq must saturate, never wrap"
+    );
+}
+
+/// Flushing a `CoreChangeSet` carrying new credit-key evidence bumps
+/// `Domain::CoreAddressPool` (alongside `Domain::Core`) even when
+/// `account_address_pools` is empty; re-flushing the same evidence or an
+/// ordinary `CoreChangeSet` without pool/evidence mutations does not bump
+/// `Domain::CoreAddressPool`.
+#[test]
+fn should_bump_core_address_pool_domain_on_credit_key_evidence() {
+    let (persister, _tmp, _path) = fresh_persister();
+    let w: WalletId = wid(0xB5);
+    ensure_wallet_meta(&persister, &w);
+
+    let mut credit_info = one_external_info(0x33);
+    credit_info.state = AddressState::Used;
+    let mut tx = spend_of(
+        &[outside(9)],
+        vec![TxOut {
+            value: 50_000,
+            script_pubkey: ScriptBuf::new_op_return(&[]),
+        }],
+    );
+    tx.version = 3;
+    tx.special_transaction_payload = Some(TransactionPayload::AssetLockPayloadType(
+        AssetLockPayload::new(vec![pay(50_000, &credit_info.address)]),
+    ));
+    let record = TransactionRecord::new(
+        tx,
+        std_account(),
+        TransactionContext::Mempool,
+        TransactionType::AssetLock,
+        TransactionDirection::Internal,
+        Vec::new(),
+        Vec::new(),
+        -50_000,
+    );
+    let cs = PlatformWalletChangeSet {
+        core: Some(CoreChangeSet {
+            records: vec![record],
+            addresses_marked_used: vec![DerivedAddressInfo {
+                account_type: std_account(),
+                pool_type: AddressPoolType::External,
+                info: credit_info,
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    persister.store(w, cs.clone()).unwrap();
+    let conn = persister.lock_conn_for_test();
+    assert_eq!(versions::read_seq(&conn, &w, Domain::Core).unwrap(), 1);
+    assert_eq!(
+        versions::read_seq(&conn, &w, Domain::CoreAddressPool).unwrap(),
+        1
+    );
+    drop(conn);
+
+    // Repeat delivery of identical credit-key evidence is idempotent on
+    // `Domain::CoreAddressPool`.
+    persister.store(w, cs).unwrap();
+    let conn = persister.lock_conn_for_test();
+    assert_eq!(versions::read_seq(&conn, &w, Domain::Core).unwrap(), 2);
+    assert_eq!(
+        versions::read_seq(&conn, &w, Domain::CoreAddressPool).unwrap(),
+        1
+    );
+    drop(conn);
+
+    // An ordinary CoreChangeSet with no credit-key evidence bumps only Core.
+    persister
+        .store(w, single_domain_changeset(Domain::Core))
+        .unwrap();
+    let conn = persister.lock_conn_for_test();
+    assert_eq!(versions::read_seq(&conn, &w, Domain::Core).unwrap(), 3);
+    assert_eq!(
+        versions::read_seq(&conn, &w, Domain::CoreAddressPool).unwrap(),
+        1
     );
 }

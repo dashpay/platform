@@ -1748,10 +1748,12 @@ impl PlatformWalletPersistence for SqlitePersister {
 
         // Per-wallet keyless rehydration payload; the manager rebuilds each
         // wallet watch-only and derives signing keys later on demand.
+        let has_evidence_table = schema::core_pool::has_credit_key_evidence_table(&conn)
+            .map_err(PersistenceError::from)?;
         let wallet_ids = schema::wallets::list_ids(&conn).map_err(PersistenceError::from)?;
         let wallets_seen = wallet_ids.len();
         for wallet_id in wallet_ids {
-            match load_one_wallet(&mut conn, wallet_id, &ctx) {
+            match load_one_wallet(&mut conn, wallet_id, has_evidence_table, &ctx) {
                 Ok((wallet_state, (addrs, count))) => {
                     // Publish both halves only after the wallet's transaction succeeds.
                     if count > 0
@@ -1877,6 +1879,7 @@ fn populated_field_count(cs: &PendingWrites) -> usize {
 fn load_one_wallet(
     conn: &mut Connection,
     wallet_id: WalletId,
+    has_evidence_table: bool,
     ctx: &LoadCtx,
 ) -> Result<(ClientWalletStartState, schema::platform_addrs::LoadAllEntry), PersistenceError> {
     let tx = conn
@@ -1885,7 +1888,7 @@ fn load_one_wallet(
         .map_err(PersistenceError::from)?;
     let platform_state =
         schema::platform_addrs::load_entry(&tx, &wallet_id).map_err(PersistenceError::from)?;
-    let state = load_wallet_snapshot(&tx, wallet_id, ctx)?;
+    let state = load_wallet_snapshot(&tx, wallet_id, has_evidence_table, ctx)?;
     tx.commit()
         .map_err(WalletStorageError::from)
         .map_err(PersistenceError::from)?;
@@ -1895,6 +1898,7 @@ fn load_one_wallet(
 fn load_wallet_snapshot(
     conn: &Connection,
     wallet_id: WalletId,
+    has_evidence_table: bool,
     ctx: &LoadCtx,
 ) -> Result<platform_wallet::changeset::ClientWalletStartState, PersistenceError> {
     let (network_str, birth_height) = schema::wallets::fetch(conn, &wallet_id)
@@ -2052,6 +2056,7 @@ fn load_wallet_snapshot(
         &wallet,
         &mut wallet_info,
         &core_state.records,
+        has_evidence_table,
         ctx,
     )?;
     let used_core_addresses = merge_used(&restored_pools.stale_contacts)?;
@@ -2089,7 +2094,9 @@ fn load_wallet_snapshot(
         // pre-record behaviour here (a rewind per launch, never lossy).
         dashpay_backfill: Default::default(),
         // Floors for one-time funding accounts whose validated sparse
-        // `Used`/`Reserved` rows sit above their justified issuance frontier.
+        // `core_address_pool` rows or unmaterialized `core_credit_key_evidence`
+        // `Used`/`Reserved` rows sit above their justified issuance frontier
+        // (including beyond-ceiling and unmatched/empty-manifest evidence).
         funding_issuance_floors: restored_pools.funding_issuance_floors,
         asset_lock_credit_accounting,
     })
@@ -2608,6 +2615,7 @@ mod tests {
             "asset_locks",
             "contacts",
             "core_address_pool",
+            "core_credit_key_evidence",
             "core_instant_locks",
             "core_locked_outpoints",
             "core_sync_state",

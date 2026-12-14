@@ -14,7 +14,7 @@ use platform_wallet::wallet::platform_wallet::WalletId;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::accounts::{DASHPAY_EXTERNAL_LABEL, PLATFORM_PAYMENT_LABEL};
-use super::{asset_locks, blob, core_state, wallets};
+use super::{asset_locks, blob, core_pool, core_state, wallets};
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::LoadCtx;
 use crate::sqlite::util::safe_cast::i64_to_u64;
@@ -213,11 +213,18 @@ pub(crate) fn contact_only_script(
     wallet_id: &WalletId,
     script: &[u8],
 ) -> Result<bool, WalletStorageError> {
-    let mut probe = conn.prepare_cached(
+    let sql = if core_pool::has_credit_key_evidence_table(conn)? {
         "SELECT EXISTS(SELECT 1 FROM core_address_pool WHERE wallet_id = ?1 AND script = ?2) \
          AND NOT EXISTS(SELECT 1 FROM core_address_pool \
-             WHERE wallet_id = ?1 AND script = ?2 AND account_type != ?3)",
-    )?;
+             WHERE wallet_id = ?1 AND script = ?2 AND account_type != ?3) \
+         AND NOT EXISTS(SELECT 1 FROM core_credit_key_evidence \
+             WHERE wallet_id = ?1 AND script_pubkey = ?2 AND account_type != ?3)"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM core_address_pool WHERE wallet_id = ?1 AND script = ?2) \
+         AND NOT EXISTS(SELECT 1 FROM core_address_pool \
+             WHERE wallet_id = ?1 AND script = ?2 AND account_type != ?3)"
+    };
+    let mut probe = conn.prepare_cached(sql)?;
     let key = params![wallet_id.as_slice(), script, DASHPAY_EXTERNAL_LABEL];
     Ok(probe.query_row(key, |r| r.get(0))?)
 }
@@ -350,12 +357,15 @@ fn repair_loaded_record(
 }
 
 /// The credit ownership evidence of `record`'s asset-lock payload:
-/// - global pool-owned credit scripts from `core_address_pool` (excluding
-///   `DashpayExternalAccount` and `PlatformPayment`), mirroring the live
+/// - global wallet-owned credit scripts from the union of `core_address_pool`
+///   and `core_credit_key_evidence` (when V027 is present), excluding
+///   `DashpayExternalAccount` and `PlatformPayment`, mirroring the live
 ///   projection's pool domain; and
 /// - per-`(txid, credit_index)` tracked outpoints from `asset_locks` for
-///   credits absent from `core_address_pool`, preserving ownership for
-///   restored wallets without leaking identical scripts across credit indices.
+///   credits absent from both tables, preserving ownership for restored
+///   wallets without leaking identical scripts across credit indices (persisted
+///   before core history repair in the same batch, and re-evaluated on late
+///   lifecycle arrival via [`repair_txids`]).
 fn owned_credit_evidence(
     conn: &Connection,
     wallet_id: &WalletId,
@@ -367,10 +377,16 @@ fn owned_credit_evidence(
     if credits.is_empty() {
         return Ok((owned_scripts, tracked_credits));
     }
-    let mut probe = conn.prepare_cached(
+    let sql = if core_pool::has_credit_key_evidence_table(conn)? {
         "SELECT EXISTS(SELECT 1 FROM core_address_pool \
-         WHERE wallet_id = ?1 AND script = ?2 AND account_type NOT IN (?3, ?4))",
-    )?;
+             WHERE wallet_id = ?1 AND script = ?2 AND account_type NOT IN (?3, ?4)) \
+         OR EXISTS(SELECT 1 FROM core_credit_key_evidence \
+             WHERE wallet_id = ?1 AND script_pubkey = ?2 AND account_type NOT IN (?3, ?4))"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM core_address_pool \
+             WHERE wallet_id = ?1 AND script = ?2 AND account_type NOT IN (?3, ?4))"
+    };
+    let mut probe = conn.prepare_cached(sql)?;
     let mut missing_from_pool = Vec::new();
     let mut non_pool_scripts = BTreeSet::new();
     for (credit_index, output) in credits.iter().enumerate() {

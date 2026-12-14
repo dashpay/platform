@@ -1643,6 +1643,7 @@ async fn instant_lock_changeset(
     );
     cs.addresses_marked_used = credits.used;
     cs.reserved_credit_keys = credits.reserved;
+    cs.credit_key_evidence = credits.evidence;
     cs.addresses_derived = credits.derived;
     retain_unfloored_derived_addresses(&mut cs.addresses_derived, &info.funding_issuance_floors);
     cs.utxo_credit_verdicts = verdicts;
@@ -1770,6 +1771,7 @@ async fn build_core_changeset(
                 addresses_derived,
                 addresses_marked_used,
                 reserved_credit_keys: credits.reserved,
+                credit_key_evidence: credits.evidence,
                 account_highest_used,
                 utxo_credit_verdicts,
                 outpoint_locks: newly_locked(locked_outpoints),
@@ -1885,6 +1887,7 @@ async fn build_core_changeset(
             cs.addresses_marked_used = addresses_marked_used;
             cs.addresses_marked_used.extend(credits.used);
             cs.reserved_credit_keys = credits.reserved;
+            cs.credit_key_evidence = credits.evidence;
             cs.account_highest_used = account_highest_used;
             cs
         }
@@ -2693,9 +2696,11 @@ async fn with_held_sibling_slices_and_verdicts(
 /// ownership evidence the live accounting used.
 #[derive(Default)]
 struct CreditOwnership {
-    /// Credit scripts held by a non-contact account's address pool and
-    /// carried by one of the entries below.
+    /// Credit scripts held by a non-contact account's address pool.
     scripts: BTreeSet<ScriptBuf>,
+    /// Full address info for every owned credit key, including script-only
+    /// keys whose optional public key is absent.
+    evidence: Vec<DerivedAddressInfo>,
     /// Per-`(txid, credit_index)` asset-lock credit outpoints vouched for by
     /// `info.tracked_asset_locks` when their script is absent from every
     /// non-contact address pool. Scoped to the exact transaction and credit
@@ -2706,15 +2711,17 @@ struct CreditOwnership {
     /// The owning addresses reserved but not used, with their reservation,
     /// as `reserved_credit_keys` entries.
     reserved: Vec<DerivedAddressInfo>,
-    /// The owning addresses still available, as `addresses_derived` entries.
+    /// The owning addresses still available with an ECDSA key, as
+    /// `addresses_derived` entries.
     derived: Vec<DerivedAddress>,
 }
 
 /// Credit ownership of `records`' asset-lock payloads, read from the same
 /// wallet snapshot as the records. A contact's watch-only chain never makes
-/// a credit the wallet's own; pool ownership is global by script (and a pool
-/// key no entry can carry is not claimed), while tracked asset locks vouch
-/// only for their exact `(txid, credit_index)` without synthesizing pool rows.
+/// a credit the wallet's own; pool ownership is global by script across
+/// every non-contact pool entry in `all_accounts()` (including script-only
+/// addresses with no public key), while tracked asset locks vouch only for
+/// their exact `(txid, credit_index)` without synthesizing pool rows.
 fn credit_ownership(info: &PlatformWalletInfo, records: &[TransactionRecord]) -> CreditOwnership {
     let scripts: BTreeSet<_> = records
         .iter()
@@ -2739,15 +2746,16 @@ fn credit_ownership(info: &PlatformWalletInfo, records: &[TransactionRecord]) ->
                 else {
                     continue;
                 };
-                // Only an `Available` key may be announced as freshly derived:
-                // hosts store a derived entry as unused, which would release
-                // a reservation.
+                let entry = DerivedAddressInfo {
+                    account_type,
+                    pool_type: pool.pool_type(),
+                    info: address.clone(),
+                };
+                evidence.evidence.push(entry.clone());
+                // Only an `Available` key with ECDSA key material may be
+                // announced as freshly derived: hosts store a derived entry
+                // as unused, which would release a reservation.
                 if !address.is_available() {
-                    let entry = DerivedAddressInfo {
-                        account_type,
-                        pool_type: pool.pool_type(),
-                        info: address.clone(),
-                    };
                     if address.is_used() {
                         evidence.used.push(entry);
                     } else {
@@ -2764,13 +2772,6 @@ fn credit_ownership(info: &PlatformWalletInfo, records: &[TransactionRecord]) ->
                         address: address.address.clone(),
                         public_key,
                     });
-                } else {
-                    tracing::debug!(
-                        ?account_type,
-                        index = address.index,
-                        "asset-lock credit key has no ECDSA public key to persist; not counted as owned"
-                    );
-                    continue;
                 }
                 evidence.scripts.insert((*script).clone());
             }
@@ -3075,6 +3076,7 @@ impl CoreChangeSet {
             && self.addresses_derived.is_empty()
             && self.addresses_marked_used.is_empty()
             && self.reserved_credit_keys.is_empty()
+            && self.credit_key_evidence.is_empty()
             && self.account_highest_used.is_empty()
             && self.utxo_credit_verdicts.is_empty()
             && self.outpoint_locks.is_empty()
@@ -4738,11 +4740,10 @@ mod contact_watch_only_projection_tests {
     /// credit pays a key of one of the wallet's own (non-contact) accounts,
     /// on every event that projects it; a foreign, mixed, empty or
     /// contact-only credit set is `Outgoing`. The net is `-(credit + fee)`
-    /// either way. An owning key still `Available` is emitted as a derived
-    /// address; a used one keeps its state in `addresses_marked_used` and a
-    /// reserved one travels in `reserved_credit_keys`.
-    /// An available key with no ECDSA key material cannot be kept as
-    /// evidence, so it is not claimed either.
+    /// either way. Every owning key is emitted in `credit_key_evidence`
+    /// (including script-only keys with no public key); an `Available` ECDSA
+    /// key is also emitted as a derived address, a used one in
+    /// `addresses_marked_used`, and a reserved one in `reserved_credit_keys`.
     #[tokio::test]
     async fn should_project_asset_lock_credit_direction_from_every_payload_script() {
         for case in [
@@ -4859,10 +4860,14 @@ mod contact_watch_only_projection_tests {
                 .insert_wallet(ctx.wallet, platform_info(ctx.managed_wallet))
                 .unwrap();
             let manager = Arc::new(RwLock::new(wm));
-            // A key the store could not keep as evidence is not claimed live.
             let expected = if matches!(
                 case,
-                "own" | "two owned" | "shared contact" | "funds key" | "reserved funds key"
+                "own"
+                    | "two owned"
+                    | "shared contact"
+                    | "funds key"
+                    | "reserved funds key"
+                    | "keyless funds key"
             ) {
                 TransactionDirection::Internal
             } else {
@@ -5102,6 +5107,13 @@ mod contact_watch_only_projection_tests {
                 .iter()
                 .any(|entry| entry.address == shared_credit),
             "tracked-lock fallback must not synthesize pool derivation entries"
+        );
+        assert!(
+            !block_cs
+                .credit_key_evidence
+                .iter()
+                .any(|entry| entry.info.address == shared_credit),
+            "tracked-lock fallback must not synthesize credit-key evidence entries"
         );
         for (label, txid, expected) in [
             ("block tracked self credit", tx_a.txid(), expected_a),

@@ -1357,8 +1357,28 @@ fn pool_state(persister: &SqlitePersister, wallet_id: &WalletId) -> Vec<(u32, bo
     .collect()
 }
 
+fn evidence_state(
+    persister: &SqlitePersister,
+    wallet_id: &WalletId,
+) -> Vec<(u32, i64, Option<i64>)> {
+    let conn = persister.lock_conn_for_test();
+    let mut stmt = conn
+        .prepare(
+            "SELECT address_index, state, reserved_at FROM core_credit_key_evidence \
+             WHERE wallet_id = ?1 ORDER BY address_index",
+        )
+        .unwrap();
+    stmt.query_map([wallet_id.as_slice()], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
 /// A reserved key an asset lock's credit pays arrives as a reserved credit
-/// key, not as a used flip, and is stored with its reservation.
+/// key, not as a used flip, and is stored with its reservation in
+/// `core_credit_key_evidence` without touching `core_address_pool`.
 #[test]
 fn should_store_a_reserved_credit_key_with_its_reservation() {
     let (persister, _dir, _) = fresh_persister();
@@ -1388,17 +1408,17 @@ fn should_store_a_reserved_credit_key_with_its_reservation() {
             },
         )
         .unwrap();
+    assert_eq!(pool_state(&persister, &wallet_id), vec![]);
     assert_eq!(
-        pool_state(&persister, &wallet_id),
-        vec![(credit.index, false, Some(4321))]
+        evidence_state(&persister, &wallet_id),
+        vec![(credit.index, 1, Some(4321))]
     );
 }
 
-/// The pool rows of the keys an asset lock's credits pay are stored with
-/// the record; derived or used addresses no credit pays are not. A stored
-/// row is never rewritten: the projection's wallet snapshot may predate a
-/// reservation. A row contradicting stored key material is skipped without
-/// failing the rest of the Core write.
+/// Credit-key evidence is stored in `core_credit_key_evidence` without
+/// rewriting `core_address_pool`. Unrelated derived or used addresses no
+/// credit pays are not inserted. Stored pool reservations stand, and
+/// conflicting key material in evidence never fails the Core write.
 #[test]
 fn should_store_credit_key_rows_without_rewriting_stored_ones() {
     let (persister, _dir, _) = fresh_persister();
@@ -1435,16 +1455,22 @@ fn should_store_credit_key_rows_without_rewriting_stored_ones() {
     recordless.records.clear();
     emit(recordless).unwrap();
     assert_eq!(
-        pool_state(&persister, &wallet_id),
+        evidence_state(&persister, &wallet_id),
         vec![],
-        "no credit, no row"
+        "no credit, no evidence row"
     );
+    assert_eq!(pool_state(&persister, &wallet_id), vec![]);
 
     emit(observed.clone()).unwrap();
     assert_eq!(
+        evidence_state(&persister, &wallet_id),
+        vec![(credit.index, 0, None)],
+        "only the credit key's evidence row is stored"
+    );
+    assert_eq!(
         pool_state(&persister, &wallet_id),
-        vec![(credit.index, false, None)],
-        "only the credit key's row is stored"
+        vec![],
+        "core_address_pool is untouched by credit-key evidence"
     );
 
     let mut reserved = credit.clone();
@@ -1466,7 +1492,7 @@ fn should_store_credit_key_rows_without_rewriting_stored_ones() {
     assert_eq!(
         pool_state(&persister, &wallet_id),
         vec![(credit.index, false, Some(9876))],
-        "a late observation cannot release a newer reservation"
+        "a late observation cannot release a newer pool reservation"
     );
 
     let mut conflicting = observed;
@@ -1478,7 +1504,7 @@ fn should_store_credit_key_rows_without_rewriting_stored_ones() {
     assert_eq!(
         pool_state(&persister, &wallet_id),
         vec![(credit.index, false, Some(9876))],
-        "the stored row stands"
+        "the stored pool row stands"
     );
     assert!(
         persister
