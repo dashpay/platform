@@ -176,8 +176,10 @@ impl WalletGeneration {
     /// Four operations take the gate *before* they sign and hold it through the signature, so
     /// teardown does wait for their signer: a DashPay profile write, and the shielded spends that
     /// sign with a host signer (a shield from a platform account, a shield from an identity, an
-    /// identity created from the shielded pool). Their signer must therefore return in bounded
-    /// time; the FFI's signer gives up after its completion timeout.
+    /// identity created from the shielded pool). A funded asset-lock build holds it too, from
+    /// before the build through its signature and broadcast, and a resume through its dispatch.
+    /// Their signer must therefore return in bounded time; the FFI's signer gives up after its
+    /// completion timeout.
     ///
     /// Returns an *owned* guard so it can outlive the `Arc<WalletGeneration>`
     /// binding it was taken from — the remover resolves the current generation in
