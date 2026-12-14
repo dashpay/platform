@@ -28,21 +28,21 @@ are a valid exchange. The private entry fee applies with no identity-key read.
 An identity balance alone cannot pay for the append. A request in a different
 contract requires its own shielded transition.
 
-The schema declares one property, `exchangeId`, because a private type must
-declare one to register. The entry does not hold it, and the generic
-private-document encoding is not the entry's format: this guide defines that
-format. Each party derives the exchange ID from the shared secret `ss` once it
-has it:
+Registration requires at least one declared property. The schema declares
+`exchangeId` at position 0. The entry omits this field and uses the
+[exchange layout](#entry-layout-format-version-1) below. The generic
+private-document encoder cannot produce this layout.
+
+Each party derives the 32-byte exchange ID from the shared secret `ss`.
 
 ```text
 exchangeId = SHA-256("Dash/KeyExchange/v1/id" || ss)
 ```
 
-The label is ASCII with no terminator or length. Every encapsulation gives a
-fresh `ss`, so every exchange has its own ID, a new exchange between the same
-pair included, and only the two parties can compute it. A wallet can key an
-exchange by the authenticated initiator's identity and `exchangeId`. For `ss`
-of 32 copies of `0x11`, `exchangeId` is
+Concatenate the ASCII label, without a terminator or length prefix, and the
+32 raw bytes of `ss`. A fresh encapsulation gives the same pair a new secret
+and a new ID. A wallet can index exchanges by the authenticated initiator's
+identity and `exchangeId`. For `ss` of 32 copies of `0x11`, `exchangeId` is
 `78b6c00524c78024e5537b79d584c665292afb2b1338f6ae373f339e42c18bbb`.
 
 ## Keys for a new exchange
@@ -111,23 +111,25 @@ remain readable, with no public fallback for new hybrid requests.
 
 ### Entry layout, format version 1
 
-The SDK writes and reads this layout (`platform_encryption::key_exchange`,
-`dash_sdk::platform::key_exchange`). `H` is SHA-256, `||` concatenates raw
-bytes, and every derived key is 32 bytes.
+The [companion Rust SDK change](https://github.com/dashpay/platform/pull/6809)
+implements this layout. `H` is SHA-256, `||` concatenates raw bytes, and every
+derived key is 32 bytes. Both seals use a 12-byte all-zero nonce and include
+a 16-byte authentication tag. Associated data covers the bytes preceding each
+seal, starting at offset 0.
 
 | Offset | Length | Field |
 | --- | --- | --- |
 | 0 | 1 | Format version, `1`, in clear |
 | 1 | 1,137 | `kem_ciphertext`, in clear |
-| 1,138 | 48 | `recovery` = ChaCha20-Poly1305(`rk`, nonce 0, aad bytes 0..1,138, `ss`) |
-| 1,186 | 3,934 | `body` = ChaCha20-Poly1305(`ek`, nonce 0, aad bytes 0..1,186, plaintext) |
+| 1,138 | 48 | `recovery` = ChaCha20-Poly1305(`rk`, nonce 0, first 1,138 bytes, `ss`) |
+| 1,186 | 3,934 | `body` = ChaCha20-Poly1305(`ek`, nonce 0, first 1,186 bytes, plaintext) |
 
 ```text
 rk = H("Dash/KeyExchange/v1/recovery" || recovery secret || version || kem_ciphertext)
 ek = H("Dash/KeyExchange/v1/entry" || ss || version)
 ```
 
-The 3,918-byte plaintext of `body`:
+The plaintext of `body` occupies 3,918 bytes. Offsets start at its first byte.
 
 | Offset | Length | Field |
 | --- | --- | --- |
@@ -139,7 +141,9 @@ The 3,918-byte plaintext of `body`:
 | 73 | 3,405 | Composite signature over `m` |
 | 3,478 | 440 | Zero padding |
 
-The initiator signs `m` as an identity key signs data:
+The initiator signs `m` as an identity key signs data. Use the raw 32-byte
+contract and identity IDs and the UTF-8 bytes of `keyExchange` for `type`.
+`u32le` encodes a four-byte unsigned integer in little-endian order.
 
 ```text
 m = H("Dash/KeyExchange/v1/sign" || version || contract id || u32le(len(type)) || type
@@ -147,39 +151,21 @@ m = H("Dash/KeyExchange/v1/sign" || version || contract id || u32le(len(type)) |
       || u32le(recipient key id) || H(kem_ciphertext) || H(recovery))
 ```
 
-`exchangeId` is the ID derived from `ss`, which the body does not hold. A
-reader computes it after decapsulation or recovery, then checks the signature,
-which so commits to the secret and not only to the ciphertext.
+A reader derives `exchangeId` after decapsulation or sender recovery and
+includes it in `m` when verifying the signature. This binds the signature
+to the shared secret without transmitting the ID.
 
-The version is in clear so a reader knows how to parse a later layout, and it
-is bound as associated data of both seals and inside `m`. Refuse an entry of
-an unknown version, a padding that is not zero, or a body naming another
-bucket than the one the entry was read from. A zero nonce is safe because each
-key seals once: `ek` follows from `ss` and `rk` from `kem_ciphertext`, both
-fresh for every encapsulation. So the encapsulation randomness must be fresh
-for every entry, a retry included.
+The clear version byte is authenticated by both seals and the signature.
+Reject an unknown version, nonzero padding or a bucket different from the one
+the entry was read from. Use fresh encapsulation randomness for every entry,
+including retries, so each key is used only once with the zero nonce.
 
-The recipient tries each of its type-13 keys bound to `keyExchange` that was in
-force at the entry's append time. The key's metadata rules out the rest at no
-cost. Each key left costs one decapsulation (ML-KEM-768 and ECDH on P-384) and
-one ChaCha20-Poly1305 check of 3,934 bytes per entry, because a decapsulation
-with the wrong key yields a secret anyway and only the body's tag tells. An
-identity holding `n` such keys pays `n` of each for every entry in its column.
-Keep one, and disable a replaced key once its exchanges have been read. The key
-that opens the body must be the one the body names. The recipient's keys are
-found by going through every key of its proved identity, not through
-`getIdentitiesContractKeys`, which names one key per identity and purpose and
-so misses an exchange written to an older key still in force.
-
-The SDK's reader applies the checks above in this order
-(`UnverifiedKeyExchange::verify`). It takes both identities with the height of
-the block their proof is of (`Sdk::fetch_key_exchange_identities` fetches them,
-once more when a node serves a proof from an earlier block). If either was
-proved before the entry's `block_height`, it judges nothing and returns
-`KeyExchangeCheck::NotYetProvable`, for the wallet to check the entry again
-later; this never refuses the entry. Otherwise it compares each key's current
-`disabled_at` and `expires_at` with the entry's `block_time_ms`, which, as said
-above, does not establish that the key was eligible at the instant of append.
+Enumerate the recipient's type-13 keys bound to `keyExchange` in the proved
+identity. The current contract-key reference can miss older keys. Apply the
+proof-height and key-status checks above. Each candidate can cost one
+decapsulation and one authentication check of the 3,934-byte body per entry.
+Decapsulation alone cannot identify the right key. The key that authenticates
+the body must match the recipient key ID inside it.
 
 ### Sender recovery
 
@@ -213,7 +199,7 @@ a sender ID of 32 copies of `0x22` and a recipient ID of 32 copies of `0x33`,
 the digests begin with `0x63` and `0xc4`. Row 6 and column 12 give bucket
 108 (`0x6c`).
 
-An entry vector, every input fixed:
+The following fixed inputs reproduce a version 1 entry.
 
 | Input | Value |
 | --- | --- |
@@ -224,17 +210,17 @@ An entry vector, every input fixed:
 | Initiator type-11 private key | 80 × `0x55` (32-byte ML-DSA-65 seed, then the P-384 scalar), key ID 2, `AUTHENTICATION` `HIGH` |
 | Encapsulation randomness | 80 × `0x77` |
 
-Both halves of the composite signature are deterministic, so the entry is too:
-bucket 108, SHA-256 of the 5,120 bytes
-`36cd3a154bbc70219e4158c9efa7fada6f109b2c1517c68cfb16eff5757840b2`. Its hex is
-`packages/rs-sdk/src/platform/key_exchange_entry_v1.hex`. Opened as the
-recipient, with the key above, and as the initiator, with its recovery secret,
-it gives the same exchange: the IDs and key IDs above, bucket 108,
-`ss` = `df890bcc4bf27de883432d92c362298276f458ce4780a33321e1fc743237450f` and
-`exchangeId` = `6a0691df6d5ffb49d4faa87885ffe1479bf01802848030b213112808f93fd17c`.
-The use key for the key exchange contract, `keyExchange` and the initiator as
-writer is `d332263f2af89f9cef08047edf1b6e1fbd2a94fcee802b4fdf543b8ff7dd7514`. The test
-`should_reproduce_the_guide_vector` in that module rebuilds all of it.
+Both signature components are deterministic. The recipient and the recovering
+initiator obtain the same secret and ID. The application key below uses this
+contract, type `keyExchange` and the initiator as writer.
+
+| Output | Value |
+| --- | --- |
+| Bucket | 108 |
+| SHA-256 of the 5,120-byte entry | `36cd3a154bbc70219e4158c9efa7fada6f109b2c1517c68cfb16eff5757840b2` |
+| `ss` | `df890bcc4bf27de883432d92c362298276f458ce4780a33321e1fc743237450f` |
+| `exchangeId` | `6a0691df6d5ffb49d4faa87885ffe1479bf01802848030b213112808f93fd17c` |
+| Application key | `d332263f2af89f9cef08047edf1b6e1fbd2a94fcee802b4fdf543b8ff7dd7514` |
 
 Rotating an identity key leaves these coordinates unchanged. The public
 column narrows the possible recipients. The row is visible in each bucket
@@ -277,10 +263,10 @@ key = SHA-256("Dash/KeyExchange/v1/use" || ss || exchangeId || contract id
 
 Here `||` concatenates bytes without separators. The label is ASCII with no
 terminator or length. The secret, the exchange ID derived from it, the
-application contract ID and the writer's identity ID each occupy 32 raw bytes. The document type is
-the UTF-8 name in the application contract, prefixed by its byte length as a
-four-byte little-endian integer. The writer is the party sending the
-application message, which can be either party to the exchange.
+application contract ID and the writer's identity ID each occupy 32 raw bytes.
+The document type is the UTF-8 name in the application contract, prefixed by
+its byte length as a four-byte little-endian integer. The writer is the party
+sending the application message, which can be either party to the exchange.
 
 The two parties can derive both directions. Authentication under a derived
 symmetric key alone cannot prove which party wrote a message. Keep any
