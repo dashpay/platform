@@ -16,8 +16,9 @@
 //!   recovery secret. Both happen in the signer ([`KeyExchangeCryptoProvider`]): the recovery
 //!   secret and the private keys never leave it, only the secret of one exchange does.
 //! - **Checking.** An opened entry is checked against the two identities as the network proves
-//!   them, at the entry's proved append time (`UnverifiedKeyExchange::verify`), and an
-//!   initiator reusing an exchange id in another entry is refused.
+//!   them, at the entry's proved append time (`UnverifiedKeyExchange::verify`). An exchange's
+//!   id is derived from its secret, so an entry with an id already kept is the same exchange,
+//!   and is kept once.
 //! - **Keeping.** An identity keeps the entries it opened and a cursor per bucket
 //!   ([`KeyExchangeBook`](crate::wallet::identity::KeyExchangeBook)). A cursor moves only once
 //!   a verified page has been processed, and a bucket without one starts at 0: nothing proves
@@ -157,9 +158,6 @@ pub struct KeyExchangeSyncReport {
     pub entries_read: u64,
     /// Exchanges opened and kept, one per identity that is a party to one.
     pub exchanges_opened: u64,
-    /// Entries refused because their initiator reused an exchange id it had used in another
-    /// entry.
-    pub conflicting_reuses: u64,
     /// Entries left for a later sync because an identity they are checked against was proved
     /// only at a block before the one that appended them. Their bucket's cursor stops at the
     /// first such entry, so the next sync reads it again.
@@ -181,7 +179,7 @@ enum OpenedEntry {
 /// `PlatformWallet::send_key_exchange` will return it once it writes them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyExchangeSent {
-    /// The exchange's id, its only plaintext property.
+    /// The exchange's id, derived from its secret (`platform_encryption::key_exchange_id`).
     pub exchange_id: [u8; 32],
     /// The bucket it was appended to.
     pub bucket: u8,
@@ -221,13 +219,6 @@ pub(crate) fn identity_buckets(row: u8, column: u8) -> BTreeSet<u8> {
         .collect()
 }
 
-/// What an identity already keeps under an exchange's initiator and id.
-enum Kept {
-    Nothing,
-    SameEntry,
-    OtherEntry,
-}
-
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Reads the key exchange buckets of this wallet's identities and keeps the exchanges
     /// written to them or by them ([`KeyExchangeBook`](crate::wallet::identity::KeyExchangeBook)):
@@ -244,8 +235,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// A page or an identity that cannot be read ends the sync with its error, and every cursor
     /// stays where the last processed page left it. Each processed page is persisted before the
     /// next is read. An entry that is not an exchange for any identity, or does not check, is
-    /// passed over; an initiator reusing an exchange id in another entry is refused and
-    /// counted, and the exchange kept first stays.
+    /// passed over. An exchange already kept, read again from the same entry or from another
+    /// with the same id (and so the same secret), is kept once, as it was first kept.
     pub async fn sync_key_exchanges<C>(
         &self,
         crypto: &C,
@@ -343,31 +334,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                 && record.exchange.initiator_id == exchange.initiator_id
                                 && record.exchange.exchange_id == exchange.exchange_id
                         });
-                        let kept = if in_this_page {
-                            Kept::OtherEntry
-                        } else {
-                            self.kept_exchange(&reader.id, &exchange).await?
-                        };
-                        match kept {
-                            Kept::Nothing => {
-                                report.exchanges_opened += 1;
-                                changeset.exchanges.push(KeyExchangeRecord {
-                                    owner_id: reader.id,
-                                    exchange,
-                                });
-                            }
-                            Kept::SameEntry => {}
-                            Kept::OtherEntry => {
-                                report.conflicting_reuses += 1;
-                                tracing::warn!(
-                                    owner = %reader.id,
-                                    initiator = %exchange.initiator_id,
-                                    bucket,
-                                    position = entry.position,
-                                    "key exchange id reused by its initiator in another entry; \
-                                     refused"
-                                );
-                            }
+                        if !in_this_page && !self.keeps_exchange(&reader.id, &exchange).await? {
+                            report.exchanges_opened += 1;
+                            changeset.exchanges.push(KeyExchangeRecord {
+                                owner_id: reader.id,
+                                exchange,
+                            });
                         }
                     }
                 }
@@ -544,12 +516,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }
     }
 
-    /// What `owner_id` keeps under `exchange`'s initiator and id.
-    async fn kept_exchange(
+    /// Whether `owner_id` already keeps an exchange under `exchange`'s initiator and id.
+    async fn keeps_exchange(
         &self,
         owner_id: &Identifier,
         exchange: &StoredKeyExchange,
-    ) -> Result<Kept, PlatformWalletError> {
+    ) -> Result<bool, PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
         let Some(book) = info
@@ -557,18 +529,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .managed_identity(owner_id)
             .map(|managed| managed.key_exchanges())
         else {
-            return Ok(Kept::Nothing);
+            return Ok(false);
         };
-        Ok(if book.conflicts_with(exchange) {
-            Kept::OtherEntry
-        } else if book
+        Ok(book
             .exchange(&exchange.initiator_id, &exchange.exchange_id)
-            .is_some()
-        {
-            Kept::SameEntry
-        } else {
-            Kept::Nothing
-        })
+            .is_some())
     }
 
     /// Applies one processed page to the identities' books and persists it.

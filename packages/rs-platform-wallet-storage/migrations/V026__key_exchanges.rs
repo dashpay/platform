@@ -1,5 +1,5 @@
 //! Add the `key_exchange_cursors` and `key_exchanges` tables: what each of
-//! the wallet's identities knows of the private key exchanges (protocol
+//! the wallet's identities knows of the key exchanges (protocol
 //! version 16, the key exchange system contract's `keyExchange` type).
 //!
 //! `key_exchange_cursors` holds, per identity and bucket, the position of the
@@ -7,11 +7,12 @@
 //! been processed; an identity with no row for a bucket reads it from 0.
 //!
 //! `key_exchanges` holds the exchanges an identity opened and checked, one
-//! row per owner, initiator and exchange id (an initiator chooses the id
-//! afresh, so a second entry under it is refused and never stored). It keeps
-//! the entry's 5,120 bytes and what it names, not the exchange's secret: the
-//! wallet opens the secret from the entry again, in the signer, when a use
-//! needs it, as it derives private keys from their paths when it signs.
+//! row per owner, initiator and exchange id (the id is derived from the
+//! exchange's shared key, so a second entry under it is the same exchange
+//! and the first row stays). It keeps the entry's 5,120 bytes and what it
+//! names, never the shared key: the wallet opens that from the entry again,
+//! in the signer, when a use needs it, as it derives an identity's keys from
+//! their paths when it signs.
 //!
 //! Both hang off `identities` and go with the identity: the foreign key is a
 //! single `NOT NULL` column, so the cascade is never dormant.
