@@ -1788,6 +1788,10 @@ mod tests {
 
         let small_priority = small_first.data.unwrap().priority;
         let large_priority = large_first.data.unwrap().priority;
+        assert_eq!(small_bytes.len(), 140);
+        assert_eq!(small_priority, 714_285);
+        assert_eq!(large_bytes.len(), 97_964);
+        assert_eq!(large_priority, 10_207);
         assert_eq!(small_priority, small_recheck.data.unwrap().priority);
         assert_eq!(large_priority, large_recheck.data.unwrap().priority);
         assert_eq!(zero_first.data.unwrap().priority, 0);

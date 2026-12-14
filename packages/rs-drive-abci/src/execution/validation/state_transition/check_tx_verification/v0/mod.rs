@@ -47,7 +47,6 @@ use crate::execution::validation::state_transition::processor::traits::address_b
 use crate::execution::validation::state_transition::batch::BatchTransitionCheckTxStateValidatingTransformer;
 use crate::execution::validation::state_transition::identity_update::added_key_proofs_of_possession::v0::IdentityUpdateAddedKeyProofsOfPossessionValidationV0;
 use crate::execution::validation::state_transition::common::validate_identity_public_key_ids_exist_in_state::validate_identity_public_key_ids_exist_in_state;
-use crate::execution::validation::state_transition::common::validate_unique_identity_public_key_hashes_in_state::validate_unique_identity_public_key_hashes_not_in_state;
 use dpp::state_transition::identity_create_from_addresses_transition::accessors::IdentityCreateFromAddressesTransitionAccessorsV0;
 use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
@@ -58,7 +57,7 @@ use crate::execution::validation::state_transition::state_transitions::data_cont
 use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
 use drive::state_transition_action::StateTransitionAction;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use dpp::address_funds::PlatformAddress;
 use dpp::consensus::basic::identity::DuplicatedIdentityPublicKeyIdBasicError;
 use dpp::consensus::basic::BasicError;
@@ -68,7 +67,7 @@ use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIde
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
-use dpp::identity::PartialIdentity;
+use dpp::identity::{KeyID, PartialIdentity};
 use dpp::prelude::AddressNonce;
 use dpp::validation::SimpleConsensusValidationResult;
 use drive::drive::Drive;
@@ -156,16 +155,15 @@ fn next_block_info(last_block_info: &BlockInfo) -> BlockInfo {
 /// Checks that none of `public_keys` will fail Drive's dry-run key reference insertion with
 /// `IdentityError::UniqueKeyAlreadyExists` during CheckTx fee estimation.
 ///
-/// First checks all keys against the unique public key hash tree via
-/// `validate_unique_identity_public_key_hashes_not_in_state`, then checks unique-type keys
-/// against the non-unique public key hash tree (`drive.has_non_unique_public_key_hash`),
-/// mirroring Drive's `insert_unique_public_key_hash_reference_to_identity_operations_v0`.
-/// Any collision is returned as the version-appropriate consensus error so CheckTx never
-/// surfaces an internal `DriveError`. Non-consensus mempool admission helper only.
+/// Computes each hashable key's hash once, queries the unique public key hash tree via
+/// `drive.has_any_of_unique_public_key_hashes`, and then checks unique-type keys against the
+/// non-unique public key hash tree (`drive.has_non_unique_public_key_hash`), mirroring Drive's
+/// `insert_unique_public_key_hash_reference_to_identity_operations_v0`. Any collision is returned
+/// as the version-appropriate consensus error so CheckTx never surfaces an internal `DriveError`.
+/// Non-consensus mempool admission helper only.
 fn validate_public_key_hashes_not_in_state_for_check_tx(
     public_keys: &[IdentityPublicKeyInCreation],
     drive: &Drive,
-    execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
     if public_keys.is_empty() {
@@ -178,51 +176,52 @@ fn validate_public_key_hashes_not_in_state_for_check_tx(
     // key data such as wrong-length hash keys with `InvalidIdentityPublicKeyDataError`).
     // Skipping unhashable keys here lets `validate_shielded_proof` surface the consensus
     // error instead of propagating `key.hash()` as an internal `ProtocolError`.
-    let hashable_keys: Vec<(&IdentityPublicKeyInCreation, [u8; 20])> = public_keys
-        .iter()
-        .filter_map(|key| key.hash().ok().map(|hash| (key, hash)))
-        .collect();
+    let mut hashable_keys: Vec<(&IdentityPublicKeyInCreation, [u8; 20])> =
+        Vec::with_capacity(public_keys.len());
+    let mut key_ids_map: HashMap<[u8; 20], KeyID> = HashMap::with_capacity(public_keys.len());
+    for key in public_keys {
+        if let Ok(key_hash) = key.hash() {
+            hashable_keys.push((key, key_hash));
+            key_ids_map.insert(key_hash, key.id());
+        }
+    }
 
-    if hashable_keys.is_empty() {
+    if key_ids_map.is_empty() {
         return Ok(SimpleConsensusValidationResult::default());
     }
 
-    let unique_tree_result = if hashable_keys.len() == public_keys.len() {
-        validate_unique_identity_public_key_hashes_not_in_state(
-            public_keys,
-            drive,
-            execution_context,
-            None,
-            platform_version,
-        )?
+    let unique_duplicates = drive.has_any_of_unique_public_key_hashes(
+        key_ids_map.keys().copied().collect(),
+        None,
+        platform_version,
+    )?;
+
+    let duplicate_ids = if !unique_duplicates.is_empty() {
+        unique_duplicates
+            .into_iter()
+            .map(|duplicate_key_hash| {
+                key_ids_map
+                    .get(duplicate_key_hash.as_slice())
+                    .copied()
+                    .ok_or(Error::Execution(ExecutionError::CorruptedDriveResponse(
+                        "we should always have a value".to_string(),
+                    )))
+            })
+            .collect::<Result<Vec<KeyID>, Error>>()?
     } else {
-        let filtered: Vec<IdentityPublicKeyInCreation> = hashable_keys
-            .iter()
-            .map(|(key, _)| (*key).clone())
-            .collect();
-        validate_unique_identity_public_key_hashes_not_in_state(
-            &filtered,
-            drive,
-            execution_context,
-            None,
-            platform_version,
-        )?
+        let mut non_unique_duplicate_ids = Vec::new();
+        for (key, key_hash) in hashable_keys {
+            if !key.key_type().is_unique_key_type() {
+                continue;
+            }
+            if drive.has_non_unique_public_key_hash(key_hash, None, &platform_version.drive)? {
+                non_unique_duplicate_ids.push(key.id());
+            }
+        }
+        non_unique_duplicate_ids
     };
-    if !unique_tree_result.is_valid() {
-        return Ok(unique_tree_result);
-    }
 
-    let mut non_unique_tree_duplicate_ids = Vec::new();
-    for (key, key_hash) in hashable_keys {
-        if !key.key_type().is_unique_key_type() {
-            continue;
-        }
-        if drive.has_non_unique_public_key_hash(key_hash, None, &platform_version.drive)? {
-            non_unique_tree_duplicate_ids.push(key.id());
-        }
-    }
-
-    if non_unique_tree_duplicate_ids.is_empty() {
+    if duplicate_ids.is_empty() {
         return Ok(SimpleConsensusValidationResult::default());
     }
 
@@ -234,11 +233,11 @@ fn validate_public_key_hashes_not_in_state_for_check_tx(
         .validate_unique_identity_public_key_hashes_in_state
     {
         0 => BasicError::DuplicatedIdentityPublicKeyIdBasicError(
-            DuplicatedIdentityPublicKeyIdBasicError::new(non_unique_tree_duplicate_ids),
+            DuplicatedIdentityPublicKeyIdBasicError::new(duplicate_ids),
         )
         .into(),
         1 => StateError::DuplicatedIdentityPublicKeyIdStateError(
-            DuplicatedIdentityPublicKeyIdStateError::new(non_unique_tree_duplicate_ids),
+            DuplicatedIdentityPublicKeyIdStateError::new(duplicate_ids),
         )
         .into(),
         version => {
@@ -536,7 +535,6 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 let result = validate_public_key_hashes_not_in_state_for_check_tx(
                     identity_update.public_keys_to_add(),
                     platform.drive,
-                    &mut state_transition_execution_context,
                     platform_version,
                 )?;
                 if !result.is_valid() {
@@ -615,30 +613,24 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 // Check duplicate public key hashes after asset-lock / address-witness and
                 // proof-of-possession authorization so dry-run fee estimation never returns an
                 // internal `UniqueKeyAlreadyExists` error.
-                match state_transition {
+                let create_public_keys = match state_transition {
                     StateTransition::IdentityCreate(identity_create) => {
-                        let result = validate_public_key_hashes_not_in_state_for_check_tx(
-                            identity_create.public_keys(),
-                            platform.drive,
-                            &mut state_transition_execution_context,
-                            platform_version,
-                        )?;
-                        if !result.is_valid() {
-                            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
-                        }
+                        Some(identity_create.public_keys())
                     }
                     StateTransition::IdentityCreateFromAddresses(identity_create) => {
-                        let result = validate_public_key_hashes_not_in_state_for_check_tx(
-                            identity_create.public_keys(),
-                            platform.drive,
-                            &mut state_transition_execution_context,
-                            platform_version,
-                        )?;
-                        if !result.is_valid() {
-                            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
-                        }
+                        Some(identity_create.public_keys())
                     }
-                    _ => {}
+                    _ => None,
+                };
+                if let Some(public_keys) = create_public_keys {
+                    let result = validate_public_key_hashes_not_in_state_for_check_tx(
+                        public_keys,
+                        platform.drive,
+                        platform_version,
+                    )?;
+                    if !result.is_valid() {
+                        return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                    }
                 }
 
                 Some(action)
@@ -736,7 +728,6 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                 let result = validate_public_key_hashes_not_in_state_for_check_tx(
                     identity_create.public_keys(),
                     platform.drive,
-                    &mut state_transition_execution_context,
                     platform_version,
                 )?;
                 if !result.is_valid() {
@@ -827,6 +818,16 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                     )?;
 
                 if validation_result.is_valid() {
+                    if let StateTransition::IdentityCreate(identity_create) = state_transition {
+                        let result = validate_public_key_hashes_not_in_state_for_check_tx(
+                            identity_create.public_keys(),
+                            platform.drive,
+                            platform_version,
+                        )?;
+                        if !result.is_valid() {
+                            return Ok(ConsensusValidationResult::new_with_errors(result.errors));
+                        }
+                    }
                     Ok(ConsensusValidationResult::new_with_data(None))
                 } else {
                     Ok(ConsensusValidationResult::new_with_errors(
@@ -916,7 +917,6 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                     let result = validate_public_key_hashes_not_in_state_for_check_tx(
                         identity_update.public_keys_to_add(),
                         platform.drive,
-                        &mut state_transition_execution_context,
                         platform_version,
                     )?;
                     if !result.is_valid() {
@@ -930,7 +930,6 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                     let result = validate_public_key_hashes_not_in_state_for_check_tx(
                         identity_create.public_keys(),
                         platform.drive,
-                        &mut state_transition_execution_context,
                         platform_version,
                     )?;
                     if !result.is_valid() {
@@ -987,7 +986,6 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
                     let result = validate_public_key_hashes_not_in_state_for_check_tx(
                         identity_create.public_keys(),
                         platform.drive,
-                        &mut state_transition_execution_context,
                         platform_version,
                     )?;
                     if !result.is_valid() {
@@ -2196,6 +2194,141 @@ mod tests {
                     ),
                     "IdentityCreate ({tree:?}): expected DuplicatedIdentityPublicKeyIdStateError([1]), got: {:?}",
                     result.errors
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn should_evict_identity_create_on_recheck_when_unique_key_becomes_occupied() {
+            let platform_version = PlatformVersion::latest();
+            for tree in [CollisionTree::Unique, CollisionTree::NonUnique] {
+                let platform = TestPlatformBuilder::new()
+                    .with_config(PlatformConfig {
+                        testing_configs: PlatformTestConfig {
+                            disable_instant_lock_signature_verification: true,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    })
+                    .build_with_mock_rpc()
+                    .set_genesis_state();
+
+                let mut rng = StdRng::seed_from_u64(7107);
+                let mut signer = SimpleSigner::default();
+
+                let (master_key, master_priv) =
+                    IdentityPublicKey::random_addable_master_authentication_key_with_rng(
+                        0,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected master key");
+                signer.add_identity_public_key(master_key.clone(), master_priv);
+
+                let (second_key, second_priv) =
+                    IdentityPublicKey::random_addable_critical_level_authentication_key_with_rng(
+                        1,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected second key");
+                signer.add_identity_public_key(second_key.clone(), second_priv);
+
+                let (_, asset_lock_pk) = KeyType::ECDSA_SECP256K1
+                    .random_public_and_private_key_data(&mut rng, platform_version)
+                    .expect("expected asset lock key");
+                let asset_lock_proof = instant_asset_lock_proof_fixture(
+                    Some(PrivateKey::from_byte_array(&asset_lock_pk, Network::Testnet).unwrap()),
+                    None,
+                );
+                let new_identity: Identity = IdentityV0 {
+                    id: asset_lock_proof
+                        .create_identifier()
+                        .expect("expected identifier"),
+                    public_keys: BTreeMap::from([(0, master_key), (1, second_key.clone())]),
+                    balance: 0,
+                    revision: 0,
+                }
+                .into();
+
+                let transition: StateTransition =
+                    IdentityCreateTransition::try_from_identity_with_signer_and_private_key(
+                        &new_identity,
+                        asset_lock_proof,
+                        asset_lock_pk.as_slice(),
+                        &signer,
+                        &NativeBlsModule,
+                        0,
+                        platform_version,
+                    )
+                    .await
+                    .expect("expected signed identity create");
+                let raw_tx = transition.serialize_to_bytes().expect("serializes");
+
+                let platform_state = platform.state.load();
+                let platform_ref = PlatformRef {
+                    drive: &platform.drive,
+                    state: &platform_state,
+                    config: &platform.config,
+                    core_rpc: &platform.core_rpc,
+                };
+
+                // Non-colliding control: admitted on FirstTimeCheck and stays valid on Recheck.
+                let first_check = platform
+                    .check_tx(
+                        raw_tx.as_slice(),
+                        CheckTxLevel::FirstTimeCheck,
+                        &platform_ref,
+                        platform_version,
+                    )
+                    .expect("expected Ok on FirstTimeCheck");
+                assert!(
+                    first_check.is_valid(),
+                    "IdentityCreate ({tree:?}) should pass FirstTimeCheck before collision: {:?}",
+                    first_check.errors
+                );
+
+                let valid_recheck = platform
+                    .check_tx(
+                        raw_tx.as_slice(),
+                        CheckTxLevel::Recheck,
+                        &platform_ref,
+                        platform_version,
+                    )
+                    .expect("expected Ok on Recheck before collision");
+                assert!(
+                    valid_recheck.is_valid(),
+                    "IdentityCreate ({tree:?}) should pass Recheck before collision: {:?}",
+                    valid_recheck.errors
+                );
+
+                // Another identity registers a colliding key in either the unique or non-unique tree.
+                insert_existing_identity_holding_key_hash(
+                    &platform,
+                    0xA5,
+                    &second_key,
+                    tree,
+                    platform_version,
+                );
+
+                // Recheck must evict the stale IdentityCreate with a consensus error.
+                let stale_recheck = platform
+                    .check_tx(
+                        raw_tx.as_slice(),
+                        CheckTxLevel::Recheck,
+                        &platform_ref,
+                        platform_version,
+                    )
+                    .expect("expected Ok with consensus error on Recheck after collision");
+                assert!(
+                    matches!(
+                        stale_recheck.errors.as_slice(),
+                        [ConsensusError::StateError(
+                            StateError::DuplicatedIdentityPublicKeyIdStateError(err)
+                        )] if err.duplicated_ids() == &[1]
+                    ),
+                    "IdentityCreate Recheck ({tree:?}): expected DuplicatedIdentityPublicKeyIdStateError([1]), got: {:?}",
+                    stale_recheck.errors
                 );
             }
         }
