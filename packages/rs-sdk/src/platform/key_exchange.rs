@@ -38,18 +38,26 @@
 //! builds it from the wallet's notes, with the key exchange contract, `keyExchange` and the one
 //! entry, and the caller broadcasts it.
 //!
+//! The chain stores an exchange without its parties, but the node that serves a reader's reads
+//! sees what it asks for: the buckets of its pages, then the two identities of each entry it
+//! checks, which link that entry to its parties ([`Sdk::fetch_key_exchange_identities`]).
+//! Proofs keep the answers honest; they do not hide the questions.
+//!
 //! The envelope, the routing and the use key are client conventions, new compositions of
 //! standard parts, and have not been reviewed by a cryptographer.
 
-use crate::platform::dashpay::{fetch_proved_identities, fetch_proved_identity, ProvedIdentity};
 use crate::platform::private_document_entries::{
     PrivateDocumentEntries, PrivateDocumentEntriesQuery, PrivateDocumentEntry,
+};
+use crate::platform::proved_identity::{
+    fetch_proved_identities, fetch_proved_identity, ProvedIdentity,
 };
 use crate::platform::{Fetch, FetchMany, Identifier, ProtocolRequirement};
 use crate::{Error, Sdk};
 use dpp::dashcore::key::rand::CryptoRng;
+use dpp::data_contract::document_type::IdentityKeyReferenceRequirements;
 use dpp::identity::accessors::IdentityGettersV0;
-use dpp::identity::contract_bounds::ContractBounds;
+use dpp::identity::contract_bounds::{ContractBounds, DocumentTypeBoundsCheck};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 use dpp::identity::signer::Signer;
@@ -60,6 +68,7 @@ use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_e
 use dpp::util::ml_kem_768_ecdh_p384::MlKem768EcdhP384Error;
 use dpp::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
 use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION;
+use drive::drive::document::private_document_store::private_document_store_key;
 use drive::drive::RootTree;
 use drive::grovedb::Element;
 use drive_proof_verifier::types::KeysInPath;
@@ -219,21 +228,26 @@ impl KeyExchangePage {
     }
 }
 
-/// Whether `bounds` let a key be used for the `keyExchange` type: none, the key exchange
-/// contract, or that type of it. A contract group is never taken: its members cannot be seen
-/// from the key alone.
+/// Whether `bounds` let a key be used for the `keyExchange` type, as DPP's
+/// `ContractBounds::check_document_type` judges a client's use of a bound key: none, the key
+/// exchange contract, or that type of it. A contract group is never taken: its members cannot
+/// be seen from the key alone.
 fn bounds_authorize_key_exchange(bounds: Option<&ContractBounds>) -> bool {
-    match bounds {
-        None => true,
-        Some(ContractBounds::SingleContract { id }) => *id == key_exchange_contract::ID,
-        Some(ContractBounds::SingleContractDocumentType {
-            id,
-            document_type_name,
-        }) => {
-            *id == key_exchange_contract::ID
-                && document_type_name == KEY_EXCHANGE_DOCUMENT_TYPE_NAME
-        }
-        Some(_) => false,
+    bounds.is_none_or(|bounds| {
+        bounds.check_document_type(&key_exchange_contract::ID, KEY_EXCHANGE_DOCUMENT_TYPE_NAME)
+            == DocumentTypeBoundsCheck::Allowed
+    })
+}
+
+/// What the recipient's key must meet: a DECRYPTION key bound to the `keyExchange` type, the
+/// key `requiresIdentityDecryptionBoundedKey` on that type lets an identity register. DPP judges
+/// it (`IdentityKeyReferenceRequirements::first_unmet_by`), as it judges a key reference a
+/// contract declares. Consensus never sees the exchange itself, which is paid from the shielded
+/// pool and signed inside its entry, so no node applies it at use.
+fn recipient_key_requirements() -> IdentityKeyReferenceRequirements {
+    IdentityKeyReferenceRequirements {
+        purpose: Some(Purpose::DECRYPTION),
+        bound_to: Some(KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string()),
     }
 }
 
@@ -257,21 +271,17 @@ fn why_not_recipient_key(key: &IdentityPublicKey) -> Option<String> {
             key.key_type()
         ));
     }
-    if key.purpose() != Purpose::DECRYPTION {
-        return Some(format!(
-            "has purpose {}, not decryption",
-            key.purpose().wire_name()
-        ));
-    }
-    let bound = matches!(
-        key.contract_bounds(),
-        Some(ContractBounds::SingleContractDocumentType { id, document_type_name })
-            if *id == key_exchange_contract::ID
-                && document_type_name == KEY_EXCHANGE_DOCUMENT_TYPE_NAME
-    );
-    (!bound).then(|| {
-        "is not bound to the keyExchange document type of the key exchange contract".to_string()
-    })
+    let requirements = recipient_key_requirements();
+    requirements
+        .first_unmet_by(key, key_exchange_contract::ID)
+        .map(|unmet| {
+            format!(
+                "does not meet {} {}: it has {}",
+                unmet.field(),
+                unmet.required(),
+                unmet.actual_of(key)
+            )
+        })
 }
 
 /// Why `key` is not a key that signs an exchange, `None` when it is: an
@@ -465,9 +475,9 @@ pub struct SealedKeyExchange {
 
 impl fmt::Debug for SealedKeyExchange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The id links every use of the exchange, so it is no more printed than the secret is
         f.debug_struct("SealedKeyExchange")
             .field("bucket", &self.bucket)
-            .field("exchange_id", &hex::encode(self.exchange_id))
             .finish_non_exhaustive()
     }
 }
@@ -664,8 +674,8 @@ pub struct KeyExchange {
 
 impl fmt::Debug for KeyExchange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The id links every use of the exchange, so it is no more printed than the secret is
         f.debug_struct("KeyExchange")
-            .field("exchange_id", &hex::encode(self.exchange_id))
             .field("initiator_id", &self.initiator_id)
             .field("recipient_id", &self.recipient_id)
             .field("initiator_key_id", &self.initiator_key_id)
@@ -729,7 +739,8 @@ pub fn open_key_exchange_with_secret(
 }
 
 /// Opens an exchange this wallet wrote, with its recovery secret alone. An entry another wallet
-/// wrote does not open; an error says the entry is not one the wallet wrote: pass it over.
+/// wrote does not open. Every error is the entry's, never the caller's: one another wallet
+/// wrote, or one of a format this build does not read. Pass it over.
 pub fn open_key_exchange_as_initiator(
     entry: &KeyExchangeEntry,
     recovery_secret: &[u8; 32],
@@ -762,9 +773,11 @@ pub fn recipient_keys_to_try(
 /// to, so no key is tried and the result is [`RecipientOpening::NotYetProvable`], never
 /// [`KeyExchangeError::NotForRecipient`].
 ///
-/// [`KeyExchangeError::Encapsulation`] is this caller's own failure: a private key handed over
-/// that is not one. Any other error says the entry is not one the recipient reads, a ciphertext
-/// that is not one included: pass it over.
+/// It fails only two ways. [`KeyExchangeError::NotForRecipient`] covers every entry the
+/// recipient cannot read, whose bytes anyone can append: one written to someone else, one whose
+/// ciphertext is not one, one of a format this build does not read: pass it over.
+/// [`KeyExchangeError::Encapsulation`] is this caller's own failure, a private key handed over
+/// that is not one.
 pub fn open_key_exchange_as_recipient(
     entry: &KeyExchangeEntry,
     recipient: &ProvedIdentity,
@@ -781,7 +794,10 @@ pub fn open_key_exchange_as_recipient(
     let Some(recipient) = recipient.identity.as_ref() else {
         return Err(KeyExchangeError::NotForRecipient);
     };
-    let parts = key_exchange_entry_parts(&entry.data)?;
+    // An entry of another size or format version is not one this build reads
+    let Ok(parts) = key_exchange_entry_parts(&entry.data) else {
+        return Err(KeyExchangeError::NotForRecipient);
+    };
     for key in recipient_keys_to_try(recipient, entry.block_time_ms) {
         let Some(private_key) = private_key(key) else {
             continue;
@@ -799,8 +815,10 @@ pub fn open_key_exchange_as_recipient(
             };
         match open_key_exchange_with_secret(entry, shared_secret, Some(key.id())) {
             Ok(opened) => return Ok(RecipientOpening::Opened(Box::new(opened))),
+            // Encapsulated to another of the recipient's keys, or to someone else
             Err(KeyExchangeError::Envelope(KeyExchangeEnvelopeError::BodyDoesNotOpen)) => {}
-            Err(other) => return Err(other),
+            // Opened, but not an exchange of this format
+            Err(_) => return Err(KeyExchangeError::NotForRecipient),
         }
     }
     Err(KeyExchangeError::NotForRecipient)
@@ -936,7 +954,8 @@ impl UnverifiedKeyExchange {
 }
 
 /// The path of the `keyExchange` type's stores: one store per bucket, keyed by its one-byte
-/// number.
+/// number. Drive's helper for a document type's path is internal to it; the count API the
+/// bindings need (#6887) is where a shared one belongs.
 fn key_exchange_stores_path() -> Vec<Vec<u8>> {
     vec![
         vec![RootTree::DataContractDocuments as u8],
@@ -946,14 +965,20 @@ fn key_exchange_stores_path() -> Vec<Vec<u8>> {
     ]
 }
 
-/// The four proved reads that give the count of every bucket, 64 buckets each.
-pub fn key_exchange_count_queries() -> Vec<KeysInPath> {
-    (0..KEY_EXCHANGE_BUCKETS)
-        .collect::<Vec<usize>>()
+/// The four proved reads that give the count of every bucket, 64 buckets each. Each bucket's
+/// key is the one Drive keeps its store at (`private_document_store_key`).
+pub fn key_exchange_count_queries() -> Result<Vec<KeysInPath>, Error> {
+    (0..KEY_EXCHANGE_BUCKETS as u16)
+        .collect::<Vec<u16>>()
         .chunks(KEY_EXCHANGE_COUNTS_PER_READ)
-        .map(|buckets| KeysInPath {
-            path: key_exchange_stores_path(),
-            keys: buckets.iter().map(|bucket| vec![*bucket as u8]).collect(),
+        .map(|buckets| {
+            Ok(KeysInPath {
+                path: key_exchange_stores_path(),
+                keys: buckets
+                    .iter()
+                    .map(|bucket| private_document_store_key(*bucket).map(|key| vec![key]))
+                    .collect::<Result<_, _>>()?,
+            })
         })
         .collect()
 }
@@ -1055,7 +1080,7 @@ impl Sdk {
         )
         .await?;
         let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
-        for query in key_exchange_count_queries() {
+        for query in key_exchange_count_queries()? {
             let elements = Element::fetch_many(self, query).await?;
             for (key, element) in elements {
                 let [bucket] = key.as_slice() else {
@@ -1092,6 +1117,11 @@ impl Sdk {
     /// retryable `Error::StaleNode(StaleNodeError::Height)`: the reader then checks those
     /// entries later, and refuses none of them. The private contact request reader proves its
     /// identities the same way.
+    ///
+    /// The node that serves these fetches learns which identities are asked for. Fetched to
+    /// check an entry of a page it served, they let it link that entry to its two parties,
+    /// which the chain does not record. Proofs keep the answers honest; they do not hide the
+    /// questions.
     pub async fn fetch_key_exchange_identities(
         &self,
         needed: &BTreeMap<Identifier, u64>,
@@ -1110,6 +1140,9 @@ impl Sdk {
     /// provider that holds none is given it first ([`Sdk::fetch_private_document_contract`]).
     /// Below protocol version 16 the call is refused with [`Error::ProtocolVersionNotActive`]
     /// before anything is read.
+    ///
+    /// The request names the bucket, so the node that serves it learns which buckets a reader
+    /// reads: over time, its row and its column.
     pub async fn fetch_key_exchange_page(
         &self,
         bucket: u8,
@@ -1487,7 +1520,7 @@ mod tests {
         let column = platform_encryption::key_exchange_column(&INITIATOR_ID);
         assert!(scanned.contains(&platform_encryption::key_exchange_bucket(row, 0)));
         assert!(scanned.contains(&platform_encryption::key_exchange_bucket(0, column)));
-        let queries = key_exchange_count_queries();
+        let queries = key_exchange_count_queries().expect("the count queries");
         assert_eq!(queries.len(), 4);
         assert!(queries.iter().all(|query| query.keys.len() == 64));
         assert_eq!(queries[3].keys.last(), Some(&vec![255u8]));
@@ -1796,8 +1829,9 @@ mod tests {
     }
 
     /// Writing checks both keys: a classical or ML-DSA-only key, a MASTER or MEDIUM key, or a
-    /// key bound elsewhere does not sign; a recipient key of another type, purpose or bound, or
-    /// disabled, does not take an exchange; and the two parties differ.
+    /// key bound elsewhere or to a contract group does not sign; a recipient key of another
+    /// type, purpose or bound (the whole contract included), or disabled, does not take an
+    /// exchange; and the two parties differ.
     #[test]
     fn should_write_only_with_keys_the_rules_allow() {
         let prepare = |initiator: &Identity, recipient: &Identity| {
@@ -1873,6 +1907,18 @@ mod tests {
                 ),
                 "a key bound to another contract",
             ),
+            (
+                signer_with(
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::HIGH,
+                    Some(ContractBounds::ContractGroup {
+                        id: Identifier::new([9; 32]),
+                    }),
+                    composite.clone(),
+                ),
+                "a key bound to a contract group",
+            ),
         ] {
             assert!(
                 matches!(
@@ -1911,6 +1957,26 @@ mod tests {
         );
         assert!(matches!(
             prepare(&initiator(), &unbound_recipient),
+            Err(KeyExchangeError::UnusableKey { .. })
+        ));
+        // Bound to the whole contract, not to `keyExchange`: not the key the type asks for
+        let contract_bound_recipient = identity(
+            RECIPIENT_ID,
+            vec![key_v0(
+                RECIPIENT_KEY_ID,
+                KeyType::ML_KEM_768_ECDH_P384,
+                Purpose::DECRYPTION,
+                SecurityLevel::MEDIUM,
+                Some(ContractBounds::SingleContract {
+                    id: key_exchange_contract::ID,
+                }),
+                ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(&RECIPIENT_PRIVATE_KEY)
+                    .expect("a key"),
+                None,
+            )],
+        );
+        assert!(matches!(
+            prepare(&initiator(), &contract_bound_recipient),
             Err(KeyExchangeError::UnusableKey { .. })
         ));
         let disabled_recipient = identity(
@@ -2110,11 +2176,12 @@ mod tests {
         ));
     }
 
-    /// An entry whose ciphertext is not one, which anyone can append, is passed over as not
-    /// for the recipient, as any entry that is not an exchange is. A private key handed over
-    /// that is not one is the caller's own failure.
+    /// Any entry the recipient cannot read, whose bytes anyone can append, is passed over as
+    /// not for it: a ciphertext that is not one, an unknown format version, another size. A
+    /// private key handed over that is not one is the caller's own failure. The initiator's
+    /// opening fails only with the entry's own errors.
     #[test]
-    fn should_pass_over_an_entry_whose_ciphertext_is_not_one() {
+    fn should_pass_over_any_entry_the_recipient_cannot_read() {
         let sealed = guide_entry();
         // The ciphertext starts at byte 1, its P-384 half after the 1,088 bytes of
         // ML-KEM-768, with the byte of a compressed point, 2 or 3
@@ -2128,11 +2195,28 @@ mod tests {
             .map(|_| ()),
             Err(MlKem768EcdhP384Error::InvalidCiphertextPoint)
         );
-        assert_eq!(
-            open_as_recipient(&appended(&not_a_point, 108), &recipient(), private_key_of)
-                .map(|_| ()),
-            Err(KeyExchangeError::NotForRecipient)
-        );
+        let mut unknown_version = sealed.entry.clone();
+        unknown_version[0] = 2;
+        let short = sealed.entry[..KEY_EXCHANGE_ENTRY_LEN - 1].to_vec();
+        for (unreadable, what) in [
+            (&not_a_point, "a ciphertext that is not one"),
+            (&unknown_version, "an unknown format version"),
+            (&short, "another size"),
+        ] {
+            let entry = appended(unreadable, 108);
+            assert_eq!(
+                open_as_recipient(&entry, &recipient(), private_key_of).map(|_| ()),
+                Err(KeyExchangeError::NotForRecipient),
+                "{what}"
+            );
+            assert!(
+                matches!(
+                    open_key_exchange_as_initiator(&entry, &RECOVERY_SECRET),
+                    Err(KeyExchangeError::Envelope(_))
+                ),
+                "{what}"
+            );
+        }
         // A scalar of zero is not a P-384 private key
         let mut not_a_key = RECIPIENT_PRIVATE_KEY;
         not_a_key[64..].fill(0);
@@ -2240,10 +2324,18 @@ mod tests {
         assert_eq!(held.id(), key_exchange_contract::ID);
     }
 
+    /// Neither the secret nor the exchange id, which links every use of the exchange, is
+    /// printed, for the sealed exchange or the checked one.
     #[test]
-    fn should_not_show_the_secret_when_debug_printed() {
+    fn should_not_show_the_secret_or_the_id_when_debug_printed() {
         let sealed = guide_entry();
-        let printed = format!("{sealed:?}");
-        assert!(!printed.contains(&hex::encode(sealed.shared_secret.as_slice())));
+        let checked = open_key_exchange_as_initiator(&read(&sealed), &RECOVERY_SECRET)
+            .expect("it opens")
+            .verify_proved(&initiator(), &recipient())
+            .expect("it verifies");
+        for printed in [format!("{sealed:?}"), format!("{checked:?}")] {
+            assert!(!printed.contains(&hex::encode(sealed.shared_secret.as_slice())));
+            assert!(!printed.contains(&hex::encode(sealed.exchange_id)));
+        }
     }
 }

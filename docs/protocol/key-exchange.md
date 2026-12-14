@@ -250,6 +250,17 @@ bucket sets before fetching them.
    only on a hint from a server. The sender must be able to recover outgoing
    entries even when no contact list survives.
 
+### What the serving node learns
+
+The chain does not record who is party to an exchange. The node that serves
+a wallet's reads can learn it. A page request names its bucket, and a wallet
+asks only for the buckets of its own row and column. To check an entry, the
+wallet then fetches the two identities the entry names, so that node can link
+the entry to both parties. Proofs stop a node from changing what it returns.
+They do not hide what the wallet asks for. This protocol and the SDK provide
+no way to hide these reads; a wallet that must hide its contacts reads through
+a node it trusts.
+
 ## Application keys
 
 Keep the shared secret in the wallet. For each application give it only the
