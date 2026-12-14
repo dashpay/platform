@@ -99,6 +99,7 @@
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 /// The format version this module writes and reads: the first byte of an entry, in clear.
 pub const KEY_EXCHANGE_FORMAT_VERSION: u8 = 1;
@@ -378,13 +379,19 @@ pub fn open_key_exchange_recovery(
     recovery_secret: &[u8; 32],
 ) -> Result<[u8; KEY_EXCHANGE_SHARED_SECRET_LEN], KeyExchangeEnvelopeError> {
     let parts = key_exchange_entry_parts(entry)?;
-    open(
-        &recovery_key(recovery_secret, parts.kem_ciphertext),
-        &entry[..RECOVERY_OFFSET],
-        parts.recovery,
-    )
-    .and_then(|secret| secret.try_into().ok())
-    .ok_or(KeyExchangeEnvelopeError::RecoveryDoesNotOpen)
+    // The decrypted buffer holds the secret: wiped when dropped, whatever the copy returned
+    let secret = Zeroizing::new(
+        open(
+            &recovery_key(recovery_secret, parts.kem_ciphertext),
+            &entry[..RECOVERY_OFFSET],
+            parts.recovery,
+        )
+        .ok_or(KeyExchangeEnvelopeError::RecoveryDoesNotOpen)?,
+    );
+    secret
+        .as_slice()
+        .try_into()
+        .map_err(|_| KeyExchangeEnvelopeError::RecoveryDoesNotOpen)
 }
 
 /// The body of `entry`, under the secret `shared_secret` it establishes, with the exchange's

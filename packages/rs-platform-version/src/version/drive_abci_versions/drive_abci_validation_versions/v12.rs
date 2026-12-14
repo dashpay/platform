@@ -84,6 +84,8 @@ use super::{
 ///   document type with permissions the type's rules decide the action first, as they decide
 ///   a replace. The price update reads its own slot, which every earlier table sets to 0 as
 ///   it sets the transfer's.
+/// - the batch `token_claim_to_pool_transition_structure_validation`, 1 rather than 0:
+///   a version 1 claim signs an amount in `1..=i64::MAX`. Version 0 keeps its structure checks.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {
@@ -100,6 +102,7 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                     .masternode_vote_state_transition
             },
             batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions {
+                token_claim_to_pool_transition_structure_validation: 1, // bounds the signed amount of a version 1 claim
                 document_reference_validation: 2, // a reference reading `$actorId` reads the signer
                 transform_into_action: 3, // the per-document generation 1 on types with permissions
                 contract_moderation_gate: Some(1), // a barred deletion on a permission type carries the bar

@@ -429,6 +429,14 @@ impl DocumentPermissionErrorCodeWasm {
     }
 }
 
+/// Paid failures specific to claims into a token pool.
+#[wasm_bindgen(js_name = "TokenClaimToPoolErrorCode")]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum TokenClaimToPoolErrorCodeWasm {
+    /// The distribution no longer pays the amount the claimant proved.
+    AmountMismatch = 40727,
+}
+
 #[wasm_bindgen(js_name = "ConsensusError")]
 pub struct ConsensusErrorWasm(ConsensusError);
 
@@ -505,6 +513,13 @@ impl ConsensusErrorWasm {
         DocumentGeneratedFromErrorCodeWasm::from_code(self.0.code())
     }
 
+    /// The claim error, or undefined for an unrelated consensus error.
+    #[wasm_bindgen(getter = "tokenClaimToPoolErrorCode")]
+    pub fn token_claim_to_pool_error_code(&self) -> Option<TokenClaimToPoolErrorCodeWasm> {
+        let mismatch = TokenClaimToPoolErrorCodeWasm::AmountMismatch;
+        (self.0.code() == mismatch as u32).then_some(mismatch)
+    }
+
     /// The permissions error this is, or `undefined` when it is not code
     /// 40156.
     #[wasm_bindgen(getter = "documentPermissionErrorCode")]
@@ -546,6 +561,7 @@ mod tests {
     use dpp::consensus::state::document::referenced_identity_key_requirement_not_met_error::ReferencedIdentityKeyRequirementNotMetError;
     use dpp::consensus::state::document::referenced_key_id_property_invalid_error::ReferencedKeyIdPropertyInvalidError;
     use dpp::consensus::state::state_error::StateError;
+    use dpp::consensus::state::token::TokenClaimToPoolAmountMismatchError;
     use dpp::data_contract::document_type::DocumentPropertyReferenceTarget;
     use dpp::prelude::Identifier;
 
@@ -583,6 +599,15 @@ mod tests {
         );
         // A neighbouring code is not claimed.
         assert_eq!(DocumentImmutabilityErrorCodeWasm::from_code(40127), None);
+    }
+
+    #[test]
+    fn should_mirror_the_claim_to_pool_amount_mismatch_code() {
+        let error = TokenClaimToPoolAmountMismatchError::new(id(), 444, 445);
+        assert_eq!(
+            ConsensusErrorWasm(error.into()).token_claim_to_pool_error_code(),
+            Some(TokenClaimToPoolErrorCodeWasm::AmountMismatch)
+        );
     }
 
     /// Built from the real DPP error, for the same reason as the test above.

@@ -11,6 +11,7 @@ pub mod serde_bytes;
 #[cfg(feature = "serde-conversion")]
 pub mod serde_bytes_var;
 pub(crate) mod serialization_traits;
+mod signable_content;
 
 pub use dpp_json_convertible_derive::json_safe_fields;
 #[cfg(feature = "json-conversion")]
@@ -25,5 +26,6 @@ pub use json::safe_integer::{
 #[cfg(feature = "json-conversion")]
 pub use json::JsonSafeFields;
 pub use serialization_traits::*;
+pub use signable_content::SignableContent;
 
 pub(crate) mod untrusted;

@@ -876,7 +876,7 @@ mod tests {
 
     /// The protocol version before the first one that admits the `ML_DSA_65` keys.
     fn before_post_quantum_keys() -> u32 {
-        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the seed");
+        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
         let keys: Vec<IdentityPublicKeyInCreation> = new_identity_keys(
             &seed,
             dashcore::Network::Testnet,
@@ -895,7 +895,7 @@ mod tests {
     /// version, whose network runs `network_version` (none proved when `None`), in the handle
     /// storage. Returns the manager, which keeps the wallet, and the handle.
     fn wallet_at(network_version: Option<u32>) -> (PlatformWalletManager<FFIPersister>, Handle) {
-        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the seed");
+        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
         wallet_of_seed_at(&seed, network_version)
     }
 
@@ -944,7 +944,7 @@ mod tests {
 
     /// The keys the wallet registers at `network_version`, from the test resolver's mnemonic.
     fn expected_keys(network_version: u32) -> NewIdentityKeys {
-        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the seed");
+        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
         new_identity_keys(
             &seed,
             dashcore::Network::Testnet,
@@ -1607,7 +1607,7 @@ mod tests {
             assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
             assert_eq!(needs, has_key_exchanges, "at {version}");
             if has_key_exchanges {
-                let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the seed");
+                let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
                 let expected =
                     key_exchange_key(&seed, dashcore::Network::Testnet, IDENTITY_INDEX, KEYS)
                         .expect("the key for key exchanges");

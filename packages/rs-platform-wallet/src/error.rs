@@ -1757,6 +1757,21 @@ pub enum PlatformWalletError {
         reason: &'static str,
     },
 
+    /// The token's configuration does not let the identity burn from the
+    /// token's shielded pool by itself: its manual burning rule names someone
+    /// else, a group or no one. Read from the token's verified configuration
+    /// with the protocol's own rule, so the identity is not charged for a
+    /// burn Platform would refuse. Refused before anything was reserved or
+    /// proved.
+    #[error(
+        "Identity {identity_id} cannot burn token {token_id} from its shielded pool: {reason}"
+    )]
+    TokenBurnFromPoolNotPermitted {
+        token_id: Identifier,
+        identity_id: Identifier,
+        reason: &'static str,
+    },
+
     /// The account's spendable notes in the token's shielded pool do not
     /// cover the amount, both in the token's smallest unit. Notes a spend in
     /// flight holds are not counted. Refused before anything was reserved.
@@ -2158,6 +2173,7 @@ impl PlatformWalletError {
             | Self::TokenShieldedPoolDisabled { .. }
             | Self::TokenConfigurationUnavailable { .. }
             | Self::TokenMintToPoolNotPermitted { .. }
+            | Self::TokenBurnFromPoolNotPermitted { .. }
             | Self::TokenShieldedInsufficientBalance { .. }
             | Self::TokenShieldedPoolSpendPending { .. }
             | Self::ShieldedOperationInProgress => NotSent,
@@ -2494,6 +2510,7 @@ impl PlatformWalletError {
                 | Self::ShieldedProtocolVersionMismatch { .. }
                 | Self::TokenShieldedPoolDisabled { .. }
                 | Self::TokenMintToPoolNotPermitted { .. }
+                | Self::TokenBurnFromPoolNotPermitted { .. }
                 | Self::TokenShieldedInsufficientBalance { .. }
                 | Self::TransactionBuild(_)
                 | Self::StaleReservation
@@ -3650,7 +3667,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 144;
+    const VARIANT_COUNT: usize = 145;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3800,9 +3817,10 @@ mod payment_delivery_tests {
             E::IdentityFundingBelowMinimum { .. } => 138,
             E::WalletRemovedBeforeKeysStored(_) => 139,
             E::CoreFundsAwaitingFinality { .. } => 140,
-            E::KeyExchangeNoShieldedFunds { .. } => 141,
-            E::KeyExchangeSendUnsupported => 142,
-            E::IdentityUpdateKeysAlreadyHeld { .. } => 143,
+            E::TokenBurnFromPoolNotPermitted { .. } => 141,
+            E::KeyExchangeNoShieldedFunds { .. } => 142,
+            E::KeyExchangeSendUnsupported => 143,
+            E::IdentityUpdateKeysAlreadyHeld { .. } => 144,
         }
     }
 
@@ -4384,6 +4402,14 @@ mod payment_delivery_tests {
                     token_id: id(),
                     identity_id: id(),
                     reason: "its manual minting rule does not authorize this identity alone",
+                },
+                NotSent,
+            ),
+            (
+                E::TokenBurnFromPoolNotPermitted {
+                    token_id: id(),
+                    identity_id: id(),
+                    reason: "its manual burning rule does not authorize this identity alone",
                 },
                 NotSent,
             ),
