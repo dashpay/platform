@@ -1116,9 +1116,17 @@ async fn should_not_read_or_change_contacts_through_a_replaced_wallet() {
 
 /// An auto-accept drain snapshots its queue, then waits on the host's key provider. A wallet
 /// removed and registered again meanwhile has a queue of its own under the same id: the drain,
-/// which can no longer read it, must not dequeue its entries from the store.
+/// which can no longer read it, must not dequeue its entries from the store. Neither the entry
+/// it was deciding when the wallet was replaced (a key that does not verify the proof clears
+/// it) nor the ones after it (a provider that fails leaves the first queued).
 #[tokio::test]
 async fn should_not_dequeue_a_replaced_wallets_auto_accepts_through_a_stale_drain() {
+    for answer_with_a_key in [false, true] {
+        stale_auto_accept_drain_dequeues_nothing(answer_with_a_key).await;
+    }
+}
+
+async fn stale_auto_accept_drain_dequeues_nothing(answer_with_a_key: bool) {
     use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
     use crate::wallet::identity::network::ContactCryptoProvider;
     use tokio::sync::Notify;
@@ -1126,6 +1134,7 @@ async fn should_not_dequeue_a_replaced_wallets_auto_accepts_through_a_stale_drai
     struct WaitingProvider {
         asked: Arc<Notify>,
         answer: Arc<Notify>,
+        key: Option<key_wallet::bip32::ExtendedPubKey>,
     }
     #[async_trait::async_trait]
     impl ContactCryptoProvider for WaitingProvider {
@@ -1135,7 +1144,7 @@ async fn should_not_dequeue_a_replaced_wallets_auto_accepts_through_a_stale_drai
         ) -> WalletResult<key_wallet::bip32::ExtendedPubKey> {
             self.asked.notify_one();
             self.answer.notified().await;
-            Err(PlatformWalletError::WalletLocked)
+            self.key.ok_or(PlatformWalletError::WalletLocked)
         }
         async fn ecdh_shared_secret(
             &self,
@@ -1241,6 +1250,7 @@ async fn should_not_dequeue_a_replaced_wallets_auto_accepts_through_a_stale_drai
     let provider = WaitingProvider {
         asked: Arc::new(Notify::new()),
         answer: Arc::new(Notify::new()),
+        key: answer_with_a_key.then(|| test_receiving_xpub(&owner, &contact)),
     };
     let (asked, answer) = (Arc::clone(&provider.asked), Arc::clone(&provider.answer));
     let drain = tokio::spawn({
@@ -1280,7 +1290,11 @@ async fn should_not_dequeue_a_replaced_wallets_auto_accepts_through_a_stale_drai
     answer.notify_one();
     assert_eq!(drain.await.unwrap(), 0);
 
-    assert_eq!(dequeues(), before);
+    assert_eq!(
+        dequeues(),
+        before,
+        "answered with a key: {answer_with_a_key}"
+    );
     assert_eq!(
         current
             .state()
