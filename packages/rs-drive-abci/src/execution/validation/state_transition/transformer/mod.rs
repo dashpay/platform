@@ -139,6 +139,8 @@ impl StateTransitionSignerAwareActionTransformer for StateTransition {
 }
 
 impl StateTransitionActionTransformer for StateTransition {
+    /// The transition is in the legacy form and carries its asset lock signature, so a kind
+    /// funded by an asset lock is its own authorization.
     fn transform_into_action<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
@@ -172,6 +174,7 @@ impl StateTransitionActionTransformer for StateTransition {
                 st.transform_into_action_for_identity_create_transition(
                     platform,
                     signable_bytes,
+                    st,
                     validation_mode,
                     execution_context,
                     tx,
@@ -214,6 +217,7 @@ impl StateTransitionActionTransformer for StateTransition {
                 st.transform_into_action_for_identity_top_up_transition(
                     platform,
                     signable_bytes,
+                    st,
                     validation_mode,
                     execution_context,
                     tx,
@@ -314,6 +318,7 @@ impl StateTransitionActionTransformer for StateTransition {
                     platform,
                     signable_bytes,
                     remaining_address_input_balances.clone(),
+                    st,
                     validation_mode,
                     execution_context,
                     tx,

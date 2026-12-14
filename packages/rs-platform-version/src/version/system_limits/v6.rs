@@ -4,19 +4,14 @@ use crate::version::system_limits::SystemLimits;
 /// System limits for protocol version 16. Relative to `SYSTEM_LIMITS_V5`, which protocol
 /// version 15 runs on:
 ///
-/// * State transition size: a serialized state transition takes at most 65,535 bytes
-///   (`max_state_transition_size`, 20,480 before), the largest length a 16-bit number holds,
-///   so any length a transition bounds still fits the 16-bit counts and sizes the code keeps.
-///   A post-quantum signature is large: an ML_DSA_65 signature with its public key is 5,261
-///   bytes and an SLH_DSA_SHA2_128S signature with its key is 7,888, so 20,480 bytes held three
-///   of the first and two of the second. Nothing else is raised. What the old size alone held
-///   back is now held by its own limit where it has one: a shielded transition by
-///   `max_shielded_transition_actions` (16, where 6 fit), the keys an identity transition adds
-///   by `max_public_keys_in_creation` (6), a contract by `max_serialized_size` (65,000 bytes).
+/// * A contract create or update takes up to 112,000 bytes, leaving room around a
+///   100,000-byte contract for its group registration, memberships and signature.
+///   All other transitions take up to 65,535 bytes, keeping their counts and lengths
+///   within 16 bits. Through protocol version 15 all transitions take up to 20,480.
 /// * Expanded definitions: the typed definitions of a contract's document types, every `$ref`
 ///   to one of its definitions counted at the size that definition expands to, take at most
-///   262,144 bytes (`max_expanded_definitions_size`, `None` before): four times
-///   `max_serialized_size`. A definition shared through `$defs` is built into every document
+///   262,144 bytes (`max_expanded_definitions_size`, `None` before).
+///   A definition shared through `$defs` is built into every document
 ///   type that refers to it, so a contract within its size can be built into far more.
 /// * Values on elected moderation: one value of a document takes at most 64,000 bytes
 ///   (`max_elected_moderated_field_value_size`, `None` before) in place of the 5,120 of
@@ -61,6 +56,8 @@ use crate::version::system_limits::SystemLimits;
 ///   carry over 500,000 stores.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
+    max_witness_size: None,
+    max_contract_state_transition_size: 112_000,
     max_expanded_definitions_size: Some(262_144), // changed: a contract's document types expand to at most 256 KiB, every reference to a definition written out
     max_elected_moderated_field_value_size: Some(64_000), // changed: a value of a document an elected team may delete takes up to 64,000 bytes
     max_p2pqsh_keys: Some(16), // changed: a P2pqsh address is the hash of at most 16 keys

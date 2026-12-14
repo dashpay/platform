@@ -790,7 +790,9 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            26003226510
+            // and a compiled document type is in form 1, which holds its permissions (one byte
+            // more for each of the contract's four types, none declaring permissions)
+            26003226550
         );
 
         let check_result = platform
@@ -1484,7 +1486,9 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            26006453020
+            // and a compiled document type is in form 1, which holds its permissions (one byte
+            // more for each of the contract's four types, none declaring permissions)
+            26006453100
         );
 
         let check_result = platform
@@ -1984,7 +1988,9 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            26003226510
+            // and a compiled document type is in form 1, which holds its permissions (one byte
+            // more for each of the contract's four types, none declaring permissions)
+            26003226550
         );
 
         platform
@@ -2096,7 +2102,9 @@ mod tests {
             // the DashPay v4 schema this copy holds adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions, read and stored
-            31003234870
+            // and a compiled document type is in form 1, which holds its permissions (one byte
+            // more for each of the updated contract's five types, none declaring permissions)
+            31003234920
         );
 
         let check_result = platform

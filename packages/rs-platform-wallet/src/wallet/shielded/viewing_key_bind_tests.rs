@@ -1332,6 +1332,24 @@ async fn should_refuse_token_pool_spends_after_a_clear_until_the_wallet_is_bound
         }
         other => panic!("{other:?}"),
     }
+    let identity_paid_burn = wallet
+        .shielded_token_burn_from_pool_from_identity(
+            &seed,
+            0,
+            &Identifier::from([0x11; 32]),
+            &contract,
+            0,
+            5,
+            &PanicSigner,
+            PanicProver,
+        )
+        .await;
+    match identity_paid_burn {
+        Err(error @ crate::PlatformWalletError::ShieldedNotBound) => {
+            assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// An account add that waited for a Clear is refused the same way: by the

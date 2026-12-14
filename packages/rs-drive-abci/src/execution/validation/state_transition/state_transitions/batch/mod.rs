@@ -21,6 +21,9 @@ pub(in crate::execution::validation::state_transition) use action_validation::do
 // Check tx reserves, for an erase it does not validate the state of, the work its refunds cause
 // for other identities, which the block's state validation bills.
 pub(in crate::execution::validation::state_transition) use action_validation::document::document_erase_transition_action::erase_refund_recipient_reservation;
+// And what the block's permission decisions may bill it: the role leaves they read for the
+// actor and the totals their rules' conditions read (protocol version 16).
+pub(in crate::execution::validation::state_transition) use action_validation::document::document_permissions::permission_reservation::permission_reservation;
 // Moderator field changes and restores judge the document's `propertyConstraints`, with
 // the totals after the replace or insertion respectively.
 pub(in crate::execution::validation::state_transition) use transformer::v0::property_constraint_aggregates::{
@@ -150,7 +153,9 @@ impl StateTransitionSignerAwareActionTransformer for BatchTransition {
             // group, `_v2` also resolves the contract group memberships of the
             // batch's contracts into the action, so the key is judged from the
             // action.
-            2 => self.transform_into_action_v2(
+            // PROTOCOL_VERSION_16+: `_v2`, each document transition transformed by the
+            // per-document generation 1, which a document type's `permissions` change.
+            2 | 3 => self.transform_into_action_v2(
                 &platform.into(),
                 block_info,
                 signer_identity,
@@ -160,7 +165,7 @@ impl StateTransitionSignerAwareActionTransformer for BatchTransition {
             ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "documents batch transition: transform_into_action".to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
         }
@@ -206,7 +211,7 @@ impl BatchTransitionCheckTxStateValidatingTransformer for BatchTransition {
             .batch_state_transition
             .transform_into_action
         {
-            2 => self.transform_into_action_v2(
+            2 | 3 => self.transform_into_action_v2(
                 &platform.into(),
                 block_info,
                 signer_identity,

@@ -23,3 +23,4 @@ pub mod slh_dsa_sha2_128s;
 pub mod strings;
 pub mod units;
 pub mod vec;
+pub mod witness_signature;

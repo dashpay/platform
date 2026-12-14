@@ -532,7 +532,12 @@ mod distinct_from_tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
             property_constraint_reads: Default::default(),
+            stored_owner_id: None,
+            storage_holder_id: None,
+            bar: None,
+            judged: None,
         });
 
         let before = action
@@ -614,6 +619,7 @@ mod distinct_from_tests {
             base: base(),
             document: transferred.clone(),
             property_constraint_reads: Default::default(),
+            stored_document: None,
         });
         let purchase = DocumentPurchaseTransitionAction::V0(DocumentPurchaseTransitionActionV0 {
             base: base(),
@@ -621,18 +627,22 @@ mod distinct_from_tests {
             original_owner_id: fixture.identity.id(),
             price: 1,
             property_constraint_reads: Default::default(),
+            stored_document: None,
         });
 
+        // The sender signs a transfer, the buyer a purchase
+        let sender = fixture.identity.id();
+        let buyer = transferred.owner_id();
         for (name, before, at) in [
             (
                 "transfer",
-                transfer.validate_structure(platform_version_13),
-                transfer.validate_structure(platform_version),
+                transfer.validate_structure(sender, platform_version_13),
+                transfer.validate_structure(sender, platform_version),
             ),
             (
                 "purchase",
-                purchase.validate_structure(platform_version_13),
-                purchase.validate_structure(platform_version),
+                purchase.validate_structure(buyer, platform_version_13),
+                purchase.validate_structure(buyer, platform_version),
             ),
         ] {
             let before = before.expect("structure validation should run");

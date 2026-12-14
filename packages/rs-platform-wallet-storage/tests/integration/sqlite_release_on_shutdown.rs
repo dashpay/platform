@@ -57,6 +57,7 @@ async fn register_then_shut_down(persister: &Arc<SqlitePersister>) -> WalletId {
     let wallet = manager
         .create_wallet_from_mnemonic(
             MNEMONIC,
+            "",
             Network::Testnet,
             WalletAccountCreationOptions::Default,
             None,
@@ -189,6 +190,7 @@ async fn should_keep_a_stored_redrive_and_its_holds_across_release_and_reopen() 
     let wallet = manager
         .create_wallet_from_mnemonic(
             MNEMONIC,
+            "",
             Network::Testnet,
             WalletAccountCreationOptions::Default,
             None,

@@ -1,10 +1,10 @@
-use super::{broadcast_with_retries, BroadcastRequestForStateTransition};
+use super::super::broadcast_request::BroadcastRequestForStateTransition;
+use super::{broadcast_with_retries, TransitionSubmission};
 use dpp::address_funds::{AddressFundsFeeStrategyStep, PlatformAddress};
 use dpp::consensus::state::address_funds::AddressInvalidNonceError;
 use dpp::consensus::ConsensusError;
 use dpp::state_transition::shield_transition::v0::ShieldTransitionV0;
 use dpp::state_transition::StateTransition;
-use dpp::version::PlatformVersion;
 use rs_dapi_client::{AddressList, ExecutionError, RequestSettings};
 use std::collections::BTreeMap;
 use std::future::ready;
@@ -21,7 +21,7 @@ async fn should_stop_on_nonce_rejection_without_rebuilding_or_resending() {
         let expected = transition.broadcast_request_for_state_transition().unwrap();
         let mut sends = 0;
         let error = broadcast_with_retries(
-            &transition,
+            &TransitionSubmission::for_legacy_wait(&transition).unwrap(),
             &addresses,
             RequestSettings {
                 retries: Some(2),
@@ -38,7 +38,6 @@ async fn should_stop_on_nonce_rejection_without_rebuilding_or_resending() {
                     retries: 0,
                 }))
             },
-            PlatformVersion::latest(),
         )
         .await
         .unwrap_err();
@@ -87,7 +86,7 @@ async fn should_keep_non_skew_nonce_rejections_terminal(
     let request = transition.broadcast_request_for_state_transition().unwrap();
     let mut sends = 0;
     let result = broadcast_with_retries(
-        &transition,
+        &TransitionSubmission::for_legacy_wait(&transition).unwrap(),
         &addresses,
         RequestSettings {
             retries: Some(3),
@@ -109,7 +108,6 @@ async fn should_keep_non_skew_nonce_rejections_terminal(
                 retries: 0,
             }))
         },
-        PlatformVersion::latest(),
     )
     .await;
     assert!(result.is_err());
