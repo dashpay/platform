@@ -1,5 +1,8 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
+use crate::execution::validation::state_transition::authorization::{
+    ExecutionInput, StateTransitionAuthorization,
+};
 use crate::execution::validation::state_transition::state_transitions::shielded_common::{
     reconstruct_and_verify_bundle, reconstruct_bundle, verify_bundle, FLAGS_OUTPUTS_ONLY,
     FLAGS_SPENDS_AND_OUTPUTS,
@@ -758,25 +761,76 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
     }
 }
 
+/// A transition in the legacy form carries its bundles' witness and authorizes itself.
 impl StateTransitionShieldedProofValidationV0 for StateTransition {
     fn validate_shielded_proof(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        match platform_version
-            .drive_abci
-            .validation_and_processing
-            .validate_shielded_proof
-        {
-            0 => validate_shielded_proof_v0(self, platform_version),
-            1 => validate_shielded_proof_v1(self, platform_version),
-            2 => validate_shielded_proof_v2(self, platform_version),
-            version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
-                method: "StateTransition::validate_shielded_proof".to_string(),
-                known_versions: vec![0, 1, 2],
-                received: version,
-            })),
+        validate_shielded_proof(ShieldedProofToCheck::LegacyForm(self), platform_version)
+    }
+}
+
+/// The transition whose shielded proof is checked, as the caller holds it.
+#[derive(Clone, Copy)]
+pub(crate) enum ShieldedProofToCheck<'a> {
+    /// A transition in the legacy form, which carries the witness of its bundles and authorizes
+    /// itself: what check tx admits and generation 0 of the processing executes
+    LegacyForm(&'a StateTransition),
+    /// The execution input of a transition, whose bundles `authorization` verifies
+    ExecutionInput {
+        execution_input: &'a ExecutionInput,
+        authorization: &'a dyn StateTransitionAuthorization,
+    },
+}
+
+impl<'a> ShieldedProofToCheck<'a> {
+    /// The transition in the legacy form, for the generations that verify the witness it
+    /// carries. An execution input carries none, and no protocol version selects such a
+    /// generation with the processing that executes one.
+    fn legacy_form(self) -> Result<&'a StateTransition, Error> {
+        match self {
+            ShieldedProofToCheck::LegacyForm(state_transition) => Ok(state_transition),
+            ShieldedProofToCheck::ExecutionInput { .. } => {
+                Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+                    "generations 0 to 2 of the shielded proof check verify the bundles a transition carries, and an execution input carries no bundle witness",
+                )))
+            }
         }
+    }
+}
+
+/// Checks the shielded proof of `to_check` by the generation `platform_version` selects.
+pub(crate) fn validate_shielded_proof(
+    to_check: ShieldedProofToCheck,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    match platform_version
+        .drive_abci
+        .validation_and_processing
+        .validate_shielded_proof
+    {
+        0 => validate_shielded_proof_v0(to_check.legacy_form()?, platform_version),
+        1 => validate_shielded_proof_v1(to_check.legacy_form()?, platform_version),
+        2 => validate_shielded_proof_v2(to_check.legacy_form()?, platform_version),
+        3 => match to_check {
+            // The legacy form is its own authorization, and execution reads it without the
+            // witness of its bundles, as generation 1 of the processing does
+            ShieldedProofToCheck::LegacyForm(state_transition) => validate_shielded_proof_v3(
+                &ExecutionInput::from_legacy_form(state_transition, platform_version)?,
+                state_transition,
+                platform_version,
+            ),
+            ShieldedProofToCheck::ExecutionInput {
+                execution_input,
+                authorization,
+            } => validate_shielded_proof_v3(execution_input, authorization, platform_version),
+        },
+        version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            method: "StateTransition::validate_shielded_proof".to_string(),
+            known_versions: vec![0, 1, 2, 3],
+            received: version,
+        })),
     }
 }
 
@@ -1650,7 +1704,7 @@ fn validate_shielded_proof_v1(
 /// bind;
 /// `token_pool_paid_fee_binding_should_agree_with_the_selected_verifier_at_every_protocol_version`
 /// holds every protocol version that selects this generation to that field's version 0.
-fn validate_shielded_proof_v2(
+pub(in crate::execution::validation::state_transition) fn validate_shielded_proof_v2(
     state_transition: &StateTransition,
     platform_version: &PlatformVersion,
 ) -> Result<SimpleConsensusValidationResult, Error> {
@@ -2064,6 +2118,81 @@ fn verify_token_bundle_bound_to_its_fee_bundle(
             &compute_platform_sighash(&fee_bundle_commitment, fee_extra_sighash_data),
         )
     })
+}
+
+/// Generation 3: generation 2 over the execution input, with the shielded bundles verified by
+/// the authorization step.
+///
+/// Execution refuses, in generation 2's order and with its errors, an identity create from the
+/// shielded pool adding a key bound to a contract group or carrying limits, and one whose keys
+/// do not have a valid structure, and verifies the bundles of a batch, which are in the
+/// execution input, as generation 2 does. Where generation 2 verified the proofs of possession
+/// of an identity create from the shielded pool and the bundles a transition carries of its
+/// own, it asks the authorization step, whose refusal is returned as it is, without a fee. A
+/// shield from asset lock verifies its bundle in its transform, so it is not asked here.
+fn validate_shielded_proof_v3(
+    execution_input: &ExecutionInput,
+    authorization: &dyn StateTransitionAuthorization,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    let state_transition = execution_input.state_transition();
+    if let Some(error) = key_not_allowed_in_shielded_creation(state_transition) {
+        return Ok(SimpleConsensusValidationResult::new_with_error(error));
+    }
+    if let StateTransition::Batch(batch) = state_transition {
+        return validate_batch_token_shielded_proofs(batch, platform_version);
+    }
+    if let StateTransition::IdentityCreateFromShieldedPool(
+        IdentityCreateFromShieldedPoolTransition::V0(v0),
+    ) = state_transition
+    {
+        let key_structure_result =
+            IdentityPublicKeyInCreation::validate_identity_public_keys_structure(
+                &v0.public_keys,
+                true,
+                platform_version,
+            )?;
+        if !key_structure_result.is_valid() {
+            return Ok(key_structure_result);
+        }
+    }
+
+    match state_transition {
+        StateTransition::Shield(_)
+        | StateTransition::ShieldFromIdentity(_)
+        | StateTransition::ShieldedTransfer(_)
+        | StateTransition::Unshield(_)
+        | StateTransition::TokenShieldedTransferWithShieldedFee(_)
+        | StateTransition::TokenUnshieldWithShieldedFee(_)
+        | StateTransition::TokenPurchaseFromShieldedPool(_)
+        | StateTransition::IdentityTopUpFromShieldedPool(_)
+        | StateTransition::PrivateDocumentCreateFromShieldedPool(_)
+        | StateTransition::ShieldedWithdrawal(_)
+        | StateTransition::IdentityCreateFromShieldedPool(_) => {
+            authorization.authorize_shielded_bundles(state_transition, platform_version)
+        }
+        // Deliberately exhaustive, as in generation 2: the remaining kinds carry no bundle of
+        // their own, or, for a shield from asset lock, verify it in their transform.
+        StateTransition::ShieldFromAssetLock(_)
+        | StateTransition::DataContractCreate(_)
+        | StateTransition::DataContractUpdate(_)
+        | StateTransition::Batch(_)
+        | StateTransition::IdentityCreate(_)
+        | StateTransition::IdentityTopUp(_)
+        | StateTransition::IdentityCreditWithdrawal(_)
+        | StateTransition::IdentityUpdate(_)
+        | StateTransition::IdentityCreditTransfer(_)
+        | StateTransition::MasternodeVote(_)
+        | StateTransition::IdentityCreditTransferToAddresses(_)
+        | StateTransition::IdentityCreateFromAddresses(_)
+        | StateTransition::IdentityTopUpFromAddresses(_)
+        | StateTransition::AddressFundsTransfer(_)
+        | StateTransition::AddressFundingFromAssetLock(_)
+        | StateTransition::AddressCreditWithdrawal(_)
+        | StateTransition::IdentityKeyLimitsUpdate(_)
+        | StateTransition::ContractUserModeration(_)
+        | StateTransition::ContractFeeClaim(_) => Ok(SimpleConsensusValidationResult::new()),
+    }
 }
 
 #[cfg(test)]

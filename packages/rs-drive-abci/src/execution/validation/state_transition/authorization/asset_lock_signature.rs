@@ -5,6 +5,7 @@ use dpp::platform_value::BinaryData;
 use dpp::state_transition::address_funding_from_asset_lock_transition::AddressFundingFromAssetLockTransition;
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+use dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use dpp::state_transition::{StateTransition, StateTransitionSingleSigned};
 use dpp::util::ecdsa::verify_hash_signature;
 use dpp::validation::SimpleConsensusValidationResult;
@@ -95,9 +96,27 @@ impl AssetLockSignatureAuthorization for AddressFundingFromAssetLockTransition {
     }
 }
 
+impl AssetLockSignatureAuthorization for ShieldFromAssetLockTransition {
+    /// Verified as generation 1 of the transform of a shield from asset lock verifies it, with
+    /// its error. Its signable bytes hold the witness of its shielded bundle, so
+    /// `signable_bytes_hash` is the hash the execution input holds of them.
+    fn authorize_asset_lock_signature(
+        &self,
+        signable_bytes_hash: &[u8],
+        public_key_hash: &[u8],
+        platform_version: &PlatformVersion,
+    ) -> Result<SimpleConsensusValidationResult, Error> {
+        verify_asset_lock_signature(
+            self.signature(),
+            signable_bytes_hash,
+            public_key_hash,
+            platform_version,
+        )
+    }
+}
+
 impl AssetLockSignatureAuthorization for StateTransition {
-    /// The legacy form: verifies the asset lock signature of the kinds whose execution asks for
-    /// it. A shield from asset lock verifies its own, with its shielded bundle, in execution.
+    /// The legacy form: verifies the asset lock signature of the kinds funded by an asset lock.
     fn authorize_asset_lock_signature(
         &self,
         signable_bytes_hash: &[u8],
@@ -123,8 +142,14 @@ impl AssetLockSignatureAuthorization for StateTransition {
                     public_key_hash,
                     platform_version,
                 ),
+            StateTransition::ShieldFromAssetLock(transition) => transition
+                .authorize_asset_lock_signature(
+                    signable_bytes_hash,
+                    public_key_hash,
+                    platform_version,
+                ),
             _ => Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
-                "only an identity create, an identity top up and an address funding from asset lock are asked for an asset lock signature",
+                "only a transition funded by an asset lock is asked for an asset lock signature",
             ))),
         }
     }
