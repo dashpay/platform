@@ -105,7 +105,7 @@ Members are enrolled by the contract owner, post in threads, and report posts. A
 | 12 | Alice | Deletes another post she created | Allowed | `authorDeletes` (`$owner` on `posts`) |
 | 13 | Dave | Deletes his report (even after Alice's post was removed) | Allowed | `reporterWithdraws` (`$owner` on `report`) |
 | 14 | Owen | Updates Carol's `members` document to `tagEditor: false` | Allowed | `ownerEdits` (`$contractOwner` covers `displayName` and `tagEditor`) |
-| 15 | Carol | Tries to replace `tags` on a post | Refused | `DocumentActionNotPermittedError` (40156): `@tagEditor`'s `where` (`tagEditor: true`) no longer holds |
+| 15 | Carol | Tries to replace `tags` on a new post by Alice | Refused | `DocumentActionNotPermittedError` (40156): `@tagEditor`'s `where` (`tagEditor: true`) no longer holds |
 
 - `member` and `tagEditor` are [closed roles](permissions.md#open-and-closed-roles): only `$contractOwner` creates `members` documents or edits `tagEditor`, and `identityId` is `immutable`. That is why `editorsFixTags` may act on other people's posts.
 - `posts` allows `moderatorAbilities.delete` because `membersPost` grants creation to `@member`, not only to `$contractOwner`.
@@ -113,7 +113,7 @@ Members are enrolled by the contract owner, post in threads, and report posts. A
 
 ## Public grants
 
-The contract owner appoints a board. Any board member publishes awards, corrects any award's amount, decision or reason, and removes awards. Withdrawn awards become final through `immutable`. Only the contract owner erases deleted awards' history.
+The contract owner appoints a board. Any board member publishes awards, corrects any award's amount, decision or reason, and removes awards. After withdrawal, `immutable` freezes the amount and decision; the board can still edit the reason or delete the award. Only the contract owner can start erasing a deleted award's history; any identity may continue an erasure already started.
 
 ```json
 "config": {
@@ -189,7 +189,7 @@ The contract owner appoints a board. Any board member publishes awards, corrects
 
 ## Team tasks
 
-The contract owner places identities into teams through `membership`. Team members create and reassign tasks within their own team. A task's creator edits or deletes it, and whoever is named in `assignee` can close it — even without belonging to the team — but cannot reopen it.
+The contract owner places identities into teams through `membership`. Team members create and reassign tasks within their own team. A task's creator edits or deletes it. Any assignee can close the task, even outside the team; only the task's owner can reopen it.
 
 ```json
 "config": {
@@ -265,7 +265,7 @@ The contract owner places identities into teams through `membership`. Team membe
 | 7 | Alice | Sets `state` back to `"open"` | Allowed | `ownerEdits` (`$owner` covers `title`, `assignee` and `state`; clears `$editorId`) |
 
 - `teamId` is required and `immutable` on `task`, so `@teamMember` always reads the team the task belongs to.
-- `assigneeCloses` checks `$actorId` against `$old.assignee`, so the identity currently assigned can close the task regardless of team membership, without being able to assign it to themselves first.
+- `assigneeCloses` checks `$actorId` against the stored `$old.assignee`. Anyone currently assigned can close the task regardless of team membership, and a team member can assign the task to themselves through `teamReassigns` and close it in a later replace.
 
 ## Walkthroughs for the contracts in Permissions
 
@@ -298,8 +298,8 @@ Contract schema: [A collectible marketplace](permissions.md#a-collectible-market
 | 2 | Alice | Tries to replace `curation` with `"cleared"` herself | Refused | `DocumentActionNotPermittedError` (40156): `ownerEditsTitle` covers only `title`; `curatorsReview` names `@curator` |
 | 3 | Alice | Tries to transfer the `"unreviewed"` item to Carol | Refused | `DocumentPropertyConstraintViolatedError` (10422): `ownerTransfers` permits the action, but `changesHandsOnlyWhenCleared` rejects an owner change while `curation` is not `"cleared"` |
 | 4 | Bob | Replaces `curation` with `"cleared"` on Alice's item | Allowed | `curatorsReview` (`@curator`, `fields: ["curation"]`; Alice stays `$ownerId`, Bob becomes `$editorId`) |
-| 5 | Alice | Sets a price (`update_price`) on the `"cleared"` item | Allowed | `ownerReprices` (`$owner`; `$old.curation` is `"cleared"`) |
-| 6 | Carol | Buys (`purchase`) the listed item | Allowed | `anyoneBuys` (`$authenticated`; `changesHandsOnlyWhenCleared` holds; Carol becomes `$ownerId`, `$editorId` is cleared) |
+| 5 | Alice | Sets a price (`update_price`) on the `"cleared"` item | Allowed | `ownerReprices` (`$owner`; `$old.curation` is `"cleared"`; clears `$editorId`) |
+| 6 | Carol | Buys (`purchase`) the listed item | Allowed | `anyoneBuys` (`$authenticated`; `changesHandsOnlyWhenCleared` holds; Carol becomes `$ownerId`, `$editorId` stays unset) |
 
 Trying `update_price` before Bob clears the item is also refused (`DocumentActionNotPermittedError`, 40156), because `ownerReprices`'s `when` requires `$old.curation` to be `"cleared"`.
 
