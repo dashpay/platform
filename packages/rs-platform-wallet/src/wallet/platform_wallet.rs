@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
@@ -22,8 +22,8 @@ use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
     identity_create_size_for_inputs, identity_funding_fee_for_inputs,
-    refuse_keys_the_network_refuses_now, stored_input_key_refusal, IdentityFundingInputs,
-    NoStoredKeyAddressSigner, TopUpScope,
+    refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_inputs,
+    top_up_size_for_inputs, IdentityFundingInputs, NoStoredKeyAddressSigner, TopUpScope,
 };
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
@@ -83,8 +83,8 @@ use {
         token_shield_from_identity, TokenPoolDepositor,
     },
     super::shielded::token_pool_identity_spend::{
-        token_shielded_transfer_from_identity, token_unshield_from_identity,
-        TokenPoolIdentitySpender,
+        token_burn_from_pool_from_identity, token_shielded_transfer_from_identity,
+        token_unshield_from_identity, TokenPoolIdentitySpender,
     },
     super::shielded::{
         is_shielded_identity_account, AccountViewingKeys, FileBackedShieldedStore,
@@ -783,6 +783,111 @@ impl PlatformWallet {
             TopUpScope::AnyIdentity,
         )
         .await
+    }
+
+    /// Top up an identity's credit balance by `amount` credits from the platform addresses of
+    /// `account_index`, the wallet choosing the inputs: as
+    /// [`Self::top_up_identity_from_addresses`], with the funding rows selected here.
+    ///
+    /// The inputs give the identity exactly `amount`, and the first of them (the lowest
+    /// address, which pays the fee under `[DeductFromInput(0)]`) keeps `fee_reserve` credits
+    /// to pay it from, and never less than the fee the network's protocol version requires it
+    /// to afford, raised by the fee increase of `settings`. The caller names the reserve:
+    /// Drive charges what it meters, storage included, and nothing on the client estimates
+    /// that for a top-up yet (platform#3040), so `None` is refused before anything is asked
+    /// of the network or the signer. A reserve below the metered fee leaves a top-up that
+    /// takes the paying address down to it refused by the network; what is kept and not
+    /// charged stays on the address. The
+    /// candidates are those a transfer's automatic selection reads: the account's `P2pkh`
+    /// addresses and those of its `P2pqkh` addresses `address_signer` can sign for
+    /// (`can_sign_with`), the `P2pqkh` ones only where the network has the type, with their
+    /// balances read from Platform; the signed top-up is held to the size a state transition
+    /// may have. A `P2pqkh` address is spent with a key derived from the wallet's seed, which
+    /// only a signer built for it holds
+    /// ([`P2pqkhSeedSigner`](crate::wallet::platform_addresses::P2pqkhSeedSigner), by itself
+    /// or inside a [`WithP2pqkhSigner`](crate::wallet::platform_addresses::WithP2pqkhSigner)).
+    ///
+    /// The kept fee counts no stored input key, so a signer whose `P2pqkh` witness asks
+    /// Platform to store its public key is refused before anything is sent; to store keys,
+    /// name the inputs ([`Self::top_up_identity_from_addresses`]). A selection that cannot be
+    /// made (too little on the account, no input able to keep the fee, a top-up too large) is
+    /// refused before anything is signed.
+    ///
+    /// Returns the identity's new credit balance: for a managed identity the one the identity
+    /// manager keeps.
+    pub async fn top_up_identity_from_account_addresses<S>(
+        &self,
+        identity_id: &Identifier,
+        account_index: u32,
+        amount: Credits,
+        fee_reserve: Option<Credits>,
+        address_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<Credits, PlatformWalletError>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+    {
+        let Some(fee_reserve) = fee_reserve else {
+            return Err(PlatformWalletError::AddressOperation(
+                "An automatic top-up needs the credits its paying address keeps for the fee: \
+                 the wallet has no estimate of the fee Platform charges for a top-up, so the \
+                 caller names the reserve."
+                    .to_string(),
+            )
+            .before_dispatch());
+        };
+        let user_fee_increase = settings
+            .and_then(|settings| settings.user_fee_increase)
+            .unwrap_or(0);
+        // The selection keeps the paying input's fee without the storage of an input's public
+        // key, so a witness asking for one is refused before it is sent.
+        let address_signer = NoStoredKeyAddressSigner::new(address_signer);
+        let topped_up = self
+            .top_up_identity_with(
+                identity_id,
+                async {
+                    // The fees are worked out at the SDK's version when the selection first
+                    // asks for one: after the candidates were looked up, which brings an SDK
+                    // that tracks the network up to the network's version.
+                    let fees = OnceLock::new();
+                    let inputs = self
+                        .platform
+                        .auto_select_identity_funding_inputs(
+                            account_index,
+                            amount,
+                            &BTreeMap::new(),
+                            |input_count| {
+                                fees.get_or_init(|| {
+                                    top_up_fee_for_inputs(
+                                        fee_reserve,
+                                        user_fee_increase,
+                                        self.sdk.version(),
+                                    )
+                                })(input_count)
+                            },
+                            top_up_size_for_inputs(*identity_id, user_fee_increase, || {
+                                self.sdk.version()
+                            }),
+                            &address_signer,
+                        )
+                        .await?;
+                    self.identity
+                        .sign_top_up_from_addresses(
+                            identity_id,
+                            inputs,
+                            &address_signer,
+                            settings,
+                            TopUpScope::AnyIdentity,
+                        )
+                        .await
+                },
+                |signed| self.identity.send_signed_top_up(signed),
+            )
+            .await;
+        match topped_up {
+            Err(_) if address_signer.refused_a_stored_key() => Err(stored_input_key_refusal()),
+            topped_up => topped_up,
+        }
     }
 
     /// Top up an identity the identity manager holds, as
@@ -3159,6 +3264,102 @@ impl PlatformWallet {
             &keyset,
             &signing_key,
             *recipient_id,
+            amount,
+            signer,
+            &prover,
+        )
+        .await
+    }
+
+    /// Destroy `amount` of the token at `token_contract_position` of
+    /// `data_contract_id` from `account`'s notes in the token's shielded
+    /// pool, with a batch `identity_id` signs and pays for in credits
+    /// (`TokenTransition::BurnFromPool`). The pool and the token's total
+    /// supply both fall by `amount`; no balance of any identity changes, and
+    /// a burn cannot be undone. `seed` supplies the transient spend authority
+    /// over the notes; `identity_id` must be an identity this wallet manages,
+    /// and `signer` signs with its AUTHENTICATION key at CRITICAL level, as
+    /// its other token transitions do. No note of the credit pool is spent,
+    /// and no group takes part: a burn the token's rule gives to a group is
+    /// refused.
+    ///
+    /// The refusals before anything is reserved or proved are those of
+    /// [`Self::shielded_token_transfer_from_identity`], an amount above the
+    /// most one transition takes out of a token pool, and an identity the
+    /// token's manual burning rule does not let burn by itself
+    /// ([`PlatformWalletError::TokenBurnFromPoolNotPermitted`]). Every such
+    /// refusal is reported as not sent and holds no note. Platform decides
+    /// what the token's configuration does not hold (a paused token, the
+    /// fewest notes its pool must keep): a burn it refuses there, after the
+    /// identity was charged, reads as
+    /// [`PlatformWalletError::ShieldedSpendUnconfirmed`].
+    ///
+    /// An accepted burn stays pending
+    /// ([`ShieldedTokenSpendOutcome::Submitted`]): the proof it comes back
+    /// with shows the notes' nullifiers spent, which does not bind this
+    /// burn. Its notes stay reserved until a shielded sync has seen them
+    /// spent or has shown that the burn can no longer execute. No shielded
+    /// activity entry is written.
+    ///
+    /// The lifecycle gate, the coordinator's operation guard and the
+    /// configuration lock are held as
+    /// [`Self::shielded_token_transfer_from_identity`] holds them.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_burn_from_pool_from_identity<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        amount: TokenAmount,
+        signer: &S,
+        prover: P,
+    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let _lifecycle = self.core().generation_payment_guard().await;
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
+        // Held through the result, so a Clear is refused meanwhile instead of
+        // purging the store the burn reserves in and records itself in.
+        let _operation = coordinator.operation_guard().await;
+        let _config = self.shielded_config_lock.lock().await;
+        self.ensure_shielded_bound_on(coordinator)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let keyset = self
+            .derive_spend_keyset(seed, account)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let (_views, signing_key) = self
+            .token_pool_deposit_keys(
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                TokenTransitionActionType::BurnFromPool,
+                signer,
+            )
+            .await?;
+        token_burn_from_pool_from_identity(
+            &self.sdk,
+            coordinator.store(),
+            &TokenPoolIdentitySpender {
+                wallet_id: self.wallet_id,
+                account,
+                identity_id: *identity_id,
+                data_contract_id: *data_contract_id,
+                token_contract_position,
+            },
+            &keyset,
+            &signing_key,
             amount,
             signer,
             &prover,

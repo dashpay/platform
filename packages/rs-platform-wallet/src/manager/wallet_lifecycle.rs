@@ -65,13 +65,22 @@ pub(crate) static REMOVE_WALLET_MIDPOINT_HOOK: std::sync::Mutex<Option<RemoveWal
     std::sync::Mutex::new(None);
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
-    /// Create a PlatformWallet from a BIP39 mnemonic phrase.
+    /// Create a PlatformWallet from a BIP39 mnemonic phrase and the wallet's
+    /// optional BIP-39 passphrase (the "25th word"; `""` for none).
     ///
     /// The mnemonic's language is auto-detected by trying each
     /// supported BIP-39 wordlist in turn (see
-    /// [`parse_mnemonic_any_language`]). For passphrase-only flows or
-    /// out-of-band seed material, derive the seed externally and use
+    /// [`parse_mnemonic_any_language`]). The passphrase is part of the seed,
+    /// so the same phrase with another passphrase is another wallet with
+    /// another id, and `""` is the wallet, and the id, this method created
+    /// before it took a passphrase. For out-of-band seed material use
     /// [`Self::create_wallet_from_seed_bytes`].
+    ///
+    /// The passphrase is not kept: the wallet holds no key material once it is
+    /// registered, and everything derived later comes from what the host's
+    /// mnemonic resolver returns. A host that creates a wallet with a
+    /// passphrase must return the same passphrase from its resolver, or the
+    /// wallet derives the keys of another wallet.
     ///
     /// `birth_height_override` controls SPV's compact-filter scan
     /// window for the new wallet. `None` (the default for fresh
@@ -90,18 +99,30 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     pub async fn create_wallet_from_mnemonic(
         &self,
         mnemonic_phrase: &str,
+        passphrase: &str,
         network: Network,
         accounts: WalletAccountCreationOptions,
         birth_height_override: Option<u32>,
     ) -> Result<Arc<PlatformWallet>, PlatformWalletError> {
-        let mnemonic = parse_mnemonic_any_language(mnemonic_phrase)
-            .map_err(|e| PlatformWalletError::WalletCreation(format!("Invalid mnemonic: {}", e)))?;
-        let wallet = Wallet::from_mnemonic(mnemonic, network, accounts).map_err(|e| {
-            PlatformWalletError::WalletCreation(format!(
-                "Failed to create wallet from mnemonic: {}",
-                e
-            ))
-        })?;
+        // Built from the seed, not with `Wallet::from_mnemonic`: key-wallet's
+        // mnemonic wallet always derives without a passphrase. Both read the
+        // same root key off the same seed, so `""` keeps its id and accounts.
+        //
+        // The seed is wiped here, before registration: nothing after this
+        // block needs it, and registration awaits.
+        let wallet = {
+            let seed = parse_mnemonic_any_language(mnemonic_phrase)
+                .map_err(|e| {
+                    PlatformWalletError::WalletCreation(format!("Invalid mnemonic: {}", e))
+                })?
+                .to_seed(passphrase);
+            Wallet::from_seed_bytes(*seed, network, accounts).map_err(|e| {
+                PlatformWalletError::WalletCreation(format!(
+                    "Failed to create wallet from mnemonic: {}",
+                    e
+                ))
+            })?
+        };
         self.register_wallet(wallet, birth_height_override).await
     }
 
@@ -1294,75 +1315,26 @@ mod scoped_wallet_id_tests {
 
 #[cfg(test)]
 mod register_wallet_duplicate_tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::wallet::Wallet;
     use key_wallet::Network;
 
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
     use crate::error::PlatformWalletError;
     use crate::events::{EventHandler, PlatformEventHandler};
-    use crate::wallet::platform_wallet::WalletId;
+
+    use crate::test_support::{NoopTestPersister, RecordingPersister};
     use crate::PlatformWalletManager;
 
     // Canonical all-`abandon` BIP-39 test vector.
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
 
-    /// No-op persister: lifecycle tests don't need the real persistence
-    /// pipeline, just a handle satisfying the constructor.
-    struct NoopPersister;
-
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
     struct NoopEventHandler;
     impl EventHandler for NoopEventHandler {}
     impl PlatformEventHandler for NoopEventHandler {}
-
-    /// Persister that records every store round so a test can assert on
-    /// exactly what registration hands the host.
-    #[derive(Default)]
-    struct RecordingPersister {
-        stores: Mutex<Vec<(WalletId, PlatformWalletChangeSet)>>,
-    }
-
-    impl PlatformWalletPersistence for RecordingPersister {
-        fn store(
-            &self,
-            wallet_id: WalletId,
-            changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            self.stores.lock().unwrap().push((wallet_id, changeset));
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
 
     /// Registration must not run (or record) an identity scan: the wallet
     /// is downgraded to external-signable before it could, so the scan
@@ -1395,9 +1367,7 @@ mod register_wallet_duplicate_tests {
 
         // Read the verdict out before the await below (no std guard across it).
         let persisted_no_scan = persister
-            .stores
-            .lock()
-            .unwrap()
+            .stored()
             .iter()
             .all(|(_, cs)| cs.identity_scan_state.is_none() && cs.identities.is_none());
         assert!(
@@ -1422,9 +1392,9 @@ mod register_wallet_duplicate_tests {
     /// registration runs no identity discovery, so the first `create`
     /// returns `Ok` without a query, and the second fails at
     /// `WalletManager::insert_wallet` before any.
-    fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
+    fn make_manager() -> Arc<PlatformWalletManager<NoopTestPersister>> {
         let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let persister = Arc::new(NoopPersister);
+        let persister = Arc::new(NoopTestPersister);
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         Arc::new(PlatformWalletManager::new(sdk, persister, event_handler))
     }
@@ -1475,6 +1445,70 @@ mod register_wallet_duplicate_tests {
         );
     }
 
+    /// A mnemonic created with a passphrase is the wallet of that seed, a
+    /// different wallet from the same mnemonic without one, and `""` keeps
+    /// the id the mnemonic had before creation took a passphrase (the id of
+    /// key-wallet's passphrase-less mnemonic wallet).
+    #[tokio::test]
+    async fn should_create_the_wallet_of_the_passphrase_seed_and_keep_the_id_without_one() {
+        let manager = make_manager();
+        let network = Network::Testnet;
+        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid test mnemonic");
+
+        let with_passphrase = manager
+            .create_wallet_from_mnemonic(
+                TEST_MNEMONIC,
+                "TREZOR",
+                network,
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .expect("create with a passphrase");
+        let seed_wallet = Wallet::from_seed_bytes(
+            *mnemonic.to_seed("TREZOR"),
+            network,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("seed wallet");
+        assert_eq!(with_passphrase.wallet_id(), seed_wallet.wallet_id);
+
+        // Not a duplicate of the wallet above: another seed, another id.
+        let without_passphrase = manager
+            .create_wallet_from_mnemonic(
+                TEST_MNEMONIC,
+                "",
+                network,
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .expect("the same mnemonic without a passphrase is a distinct wallet");
+        assert_ne!(without_passphrase.wallet_id(), with_passphrase.wallet_id());
+        assert_eq!(
+            without_passphrase.wallet_id(),
+            Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::Default)
+                .expect("mnemonic wallet")
+                .wallet_id,
+        );
+
+        // The same mnemonic and passphrase again is the wallet already held.
+        let err = manager
+            .create_wallet_from_mnemonic(
+                TEST_MNEMONIC,
+                "TREZOR",
+                network,
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .expect_err("the passphrase wallet is already registered");
+        assert!(
+            matches!(err, PlatformWalletError::WalletAlreadyExists(_)),
+            "got: {err:?}"
+        );
+    }
+
     /// Removing a wallet keeps its rewind barrier's state, and a same-id
     /// registration inherits it in the critical section that publishes it:
     /// advances the removed wallet emitted cannot be stored against its
@@ -1489,7 +1523,7 @@ mod register_wallet_duplicate_tests {
         let network = Network::Testnet;
         let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid test mnemonic");
         let seed_bytes = mnemonic.to_seed("");
-        let create = |manager: Arc<PlatformWalletManager<NoopPersister>>| {
+        let create = |manager: Arc<PlatformWalletManager<NoopTestPersister>>| {
             let seed_bytes = seed_bytes.clone();
             async move {
                 manager
@@ -1557,7 +1591,7 @@ mod register_wallet_duplicate_tests {
         let network = Network::Testnet;
         let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid test mnemonic");
         let seed_bytes = mnemonic.to_seed("");
-        let create = |manager: Arc<PlatformWalletManager<NoopPersister>>| {
+        let create = |manager: Arc<PlatformWalletManager<NoopTestPersister>>| {
             let seed_bytes = seed_bytes.clone();
             async move {
                 manager

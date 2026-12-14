@@ -10,13 +10,13 @@
 
 use super::NetworkShieldedCoordinator;
 use crate::wallet::identity::types::dashpay::profile::parse_shielded_address;
+use crate::wallet::mnemonic::root_key_is_of_wallet;
 use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo};
 use crate::PlatformWalletError;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
 use grovedb_commitment_tree::Scope;
 use key_wallet::wallet::root_extended_keys::RootExtendedPrivKey;
-use key_wallet::Wallet;
 use key_wallet_manager::WalletManager;
 use std::sync::{Arc, PoisonError, Weak};
 
@@ -167,10 +167,7 @@ impl PlatformWallet {
             .map_err(|e| PlatformWalletError::ShieldedKeyDerivation(e.to_string()))?;
         let public = root.to_root_extended_pub_key();
         drop(root);
-        let scoped_id =
-            Wallet::compute_wallet_id_from_root_extended_pub_key(&public, Some(self.sdk.network));
-        let legacy_id = Wallet::compute_wallet_id_from_root_extended_pub_key(&public, None);
-        if self.wallet_id() != scoped_id && self.wallet_id() != legacy_id {
+        if !root_key_is_of_wallet(&public, self.sdk.network, &self.wallet_id()) {
             return Err(PlatformWalletError::ShieldedKeyDerivation(
                 "The supplied seed does not belong to this wallet".to_string(),
             ));

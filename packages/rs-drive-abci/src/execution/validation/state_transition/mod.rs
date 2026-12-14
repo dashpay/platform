@@ -1,3 +1,5 @@
+/// Authorization of a state transition, separated from its execution.
+pub mod authorization;
 pub(crate) mod check_tx_verification;
 mod common;
 /// State transition processor.

@@ -24,7 +24,7 @@ use crate::prelude::IdentityNonce;
 #[cfg(feature = "state-transition-signing")]
 use crate::prelude::UserFeeIncrease;
 #[cfg(feature = "state-transition-signing")]
-use crate::shielded::OrchardBundleParams;
+use crate::shielded::{OrchardBundleParams, TokenClaimToPoolBundle};
 use crate::state_transition::batch_transition::batched_transition::document_transition::{
     DocumentTransition, DocumentTransitionV0Methods,
 };
@@ -1070,7 +1070,7 @@ impl DocumentsBatchTransitionMethodsV1 for BatchTransition {
         token_contract_position: u16,
         distribution_type: TokenDistributionType,
         claim_up_to: Option<u64>,
-        bundle: OrchardBundleParams,
+        bundle: impl Into<TokenClaimToPoolBundle>,
         public_note: Option<String>,
         identity_public_key: &IdentityPublicKey,
         identity_contract_nonce: IdentityNonce,

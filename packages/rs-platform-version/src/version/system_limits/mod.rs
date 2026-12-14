@@ -276,6 +276,8 @@ pub struct SystemLimits {
     /// protocol version 15, then 112,000 to fit the contract, group fields and signature.
     /// Tenderdash's unversioned `max-tx-bytes` must accommodate both limits.
     pub max_contract_state_transition_size: u64,
+    /// Optional per-transition witness limit, counted inside the transition size limit.
+    pub max_witness_size: Option<u64>,
     /// Maximum number of batched transitions (document and token transitions counted together)
     /// one batch state transition may carry.
     ///
