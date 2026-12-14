@@ -42,6 +42,7 @@ pub const SYSTEM_LIMITS_V2: SystemLimits = SystemLimits {
     max_property_constraint_nodes: 32,
     max_property_constraint_aggregates: 4,
     max_state_transition_size: 20480, //20 KiB
+    max_witness_size: None,
     max_contract_state_transition_size: 20_480,
     // Load-bearing for state correctness, not just for throughput — see
     // SystemLimits::max_transitions_in_documents_batch and SYSTEM_LIMITS_V1.

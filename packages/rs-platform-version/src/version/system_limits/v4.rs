@@ -165,6 +165,7 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     max_property_constraint_nodes: 32, // propertyConstraints (new in v14): contract registration caps the nodes (comparison, operators, properties, values) of one rule
     max_property_constraint_aggregates: 4, // propertyConstraints countOf / sumOf (new in v14): contract registration caps the distinct totals one document type's rules read
     max_state_transition_size: 20480,      //20 KiB
+    max_witness_size: None,
     max_contract_state_transition_size: 20_480,
     // Load-bearing for state correctness, not just for throughput — see
     // SystemLimits::max_transitions_in_documents_batch and SYSTEM_LIMITS_V1.

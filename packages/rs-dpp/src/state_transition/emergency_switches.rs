@@ -156,7 +156,7 @@ impl StateTransition {
     /// Whether this transition carries a shielded bundle: it moves value into a shielded pool,
     /// inside one or out of one, the credit pool or the pool of a token. In a batch that is a
     /// token action on a token's pool, and a document whose token cost is paid from one.
-    fn carries_a_shielded_bundle(&self) -> bool {
+    pub(super) fn carries_a_shielded_bundle(&self) -> bool {
         match self {
             StateTransition::Shield(_)
             | StateTransition::ShieldedTransfer(_)
