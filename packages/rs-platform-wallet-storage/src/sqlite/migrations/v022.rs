@@ -13,6 +13,16 @@ pub(super) fn backfill_accounting(
     tx: &Transaction<'_>,
     policy: LoadPolicy,
 ) -> Result<(), WalletStorageError> {
+    backfill_accounting_for(tx, policy, "V022")
+}
+
+/// Shared accounting-backfill loop tagged with the invoking migration so
+/// Recovery skip warnings identify which migration ran.
+pub(super) fn backfill_accounting_for(
+    tx: &Transaction<'_>,
+    policy: LoadPolicy,
+    migration: &'static str,
+) -> Result<(), WalletStorageError> {
     // CASE is lazy in SQLite: rejected columns never enter the result row.
     let mut stmt = tx.prepare(
         "SELECT rowid,
@@ -72,8 +82,11 @@ pub(super) fn backfill_accounting(
             (Err(error), LoadPolicy::Strict) => return Err(error),
             (Err(error), LoadPolicy::Recovery) => {
                 tx.execute_batch("ROLLBACK TO accounting_record; RELEASE accounting_record")?;
-                tracing::warn!(rowid, %error,
-                    "V022 skipped an unreadable historical transaction; its stored bytes are unchanged");
+                tracing::warn!(
+                    rowid,
+                    %error,
+                    "{migration} skipped an unreadable historical transaction; its stored bytes are unchanged"
+                );
             }
         }
         let Some(next) = rowid.checked_add(1) else {
@@ -414,5 +427,31 @@ mod tests {
             );
             backfill_accounting(&tx, LoadPolicy::Recovery).unwrap();
         }
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn should_log_v022_migration_context_when_recovery_skips_a_row() {
+        let wallet_id = [0xC2; 32];
+        let mut conn = wallet_db(&wallet_id);
+        conn.execute(
+            "INSERT INTO core_transactions (wallet_id, txid, finalized, record_blob) \
+             VALUES (?1, ?2, 0, X'00')",
+            params![wallet_id.as_slice(), [0xC3u8; 32].as_slice()],
+        )
+        .unwrap();
+        rewind_v022(&conn);
+
+        migrations::run_for_open(&mut conn, LoadPolicy::Recovery)
+            .expect("Recovery must complete V022 past an unreadable row");
+
+        assert!(
+            logs_contain("V022 skipped an unreadable historical transaction"),
+            "V022 Recovery skip warning must identify V022"
+        );
+        assert!(
+            logs_contain("V026 skipped an unreadable historical transaction"),
+            "replaying through V026 over the same skipped row must identify V026"
+        );
     }
 }

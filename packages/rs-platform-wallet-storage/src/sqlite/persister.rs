@@ -1,6 +1,6 @@
 //! [`SqlitePersister`] — the canonical `PlatformWalletPersistence` impl.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -1925,8 +1925,9 @@ fn load_wallet_snapshot(
     // `.identity_keys` stay empty — nothing is layered on afterwards.
     let identity_manager =
         schema::identities::load_prekeyed(conn, &wallet_id, ctx).map_err(PersistenceError::from)?;
-    let unused_asset_locks = schema::asset_locks::load_unconsumed(conn, &wallet_id, ctx)
-        .map_err(PersistenceError::from)?;
+    let (unused_asset_locks, asset_lock_credit_accounting) =
+        schema::asset_locks::load_unconsumed_with_credit_accounting(conn, &wallet_id, ctx)
+            .map_err(PersistenceError::from)?;
     // Used addresses drive the reuse guard: a used-then-emptied
     // address must never be handed back as a fresh receive address,
     // and must come back used on ITS OWN account so it is never
@@ -2045,13 +2046,19 @@ fn load_wallet_snapshot(
         restore_provider_platform_node_pool(&mut wallet_info, conn, &wallet_id, network, ctx)
             .map_err(PersistenceError::from)?;
     }
-    let excluded =
-        schema::core_pool::restore_pools(conn, &wallet_id, &wallet, &mut wallet_info, ctx)?;
-    let used_core_addresses = merge_used(&excluded)?;
+    let restored_pools = schema::core_pool::restore_pools(
+        conn,
+        &wallet_id,
+        &wallet,
+        &mut wallet_info,
+        &core_state.records,
+        ctx,
+    )?;
+    let used_core_addresses = merge_used(&restored_pools.stale_contacts)?;
     // A stale row cannot identify the owner: the bounded funds-account search places
     // these coins, and one it does not reach is withheld instead of falling back.
     for coin in &core_state.new_utxos {
-        if excluded.contains_key(&coin.address) {
+        if restored_pools.stale_contacts.contains_key(&coin.address) {
             utxo_accounts.remove(&coin.outpoint);
         }
     }
@@ -2063,7 +2070,7 @@ fn load_wallet_snapshot(
         &core_state,
         &utxo_accounts,
         &used_core_addresses,
-        &excluded,
+        &restored_pools,
         ctx,
     )
     .map_err(PersistenceError::from)?;
@@ -2081,9 +2088,10 @@ fn load_wallet_snapshot(
         // FFI hosts' wallet row only. Empty keeps the rescan sweep on its
         // pre-record behaviour here (a rewind per launch, never lossy).
         dashpay_backfill: Default::default(),
-        // `core_pool::restore_pools` fails the wallet on unreachable used or
-        // reserved one-time funding rows, so no issuance floor is needed.
-        funding_issuance_floors: Default::default(),
+        // Floors for one-time funding accounts whose validated sparse
+        // `Used`/`Reserved` rows sit above their justified issuance frontier.
+        funding_issuance_floors: restored_pools.funding_issuance_floors,
+        asset_lock_credit_accounting,
     })
 }
 
@@ -2431,9 +2439,24 @@ fn apply_changeset_to_tx(
             &cs.pending_contact_crypto_cleared,
         )?;
     }
-    if let Some(core) = cs.core.as_ref() {
-        schema::core_state::apply(tx, wallet_id, core)?;
-    }
+    // Asset-lock lifecycle rows land before core so history repair sees
+    // same-changeset credit ownership evidence when no pool row exists.
+    let mut accepted_lock_txids = if let Some(locks) = cs.asset_locks.as_ref() {
+        schema::asset_locks::apply_returning_accepted_txids(tx, wallet_id, locks)?
+    } else {
+        BTreeSet::new()
+    };
+    let core_mutated_pool = if let Some(core) = cs.core.as_ref() {
+        let mutated_pool = schema::core_state::apply_reporting_pool_changes(tx, wallet_id, core)?;
+        for record in &core.records {
+            accepted_lock_txids.remove(&record.txid);
+        }
+        mutated_pool
+    } else {
+        false
+    };
+    let repaired_core_history =
+        schema::core_history::repair_txids(tx, wallet_id, &accepted_lock_txids)?;
     #[cfg(feature = "shielded")]
     if let Some(shielded) = cs.shielded.as_ref() {
         schema::shielded_viewing_keys::apply(tx, wallet_id, shielded)?;
@@ -2449,9 +2472,6 @@ fn apply_changeset_to_tx(
     }
     if let Some(addrs) = cs.platform_addresses.as_ref() {
         schema::platform_addrs::apply(tx, wallet_id, addrs)?;
-    }
-    if let Some(locks) = cs.asset_locks.as_ref() {
-        schema::asset_locks::apply(tx, wallet_id, locks)?;
     }
     if let Some(invitations) = cs.invitations.as_ref() {
         schema::invitations::apply(tx, wallet_id, invitations)?;
@@ -2483,6 +2503,19 @@ fn apply_changeset_to_tx(
     // Bump each touched domain's version inside this same tx so a domain's
     // cache-invalidation marker commits atomically with its data.
     schema::versions::bump_touched_domains(tx, wallet_id, cs)?;
+    if repaired_core_history || core_mutated_pool {
+        let touched = schema::versions::touched_domains(cs);
+        if repaired_core_history && !touched.contains(&schema::versions::Domain::Core) {
+            schema::versions::bump_domain(tx, wallet_id, schema::versions::Domain::Core)?;
+        }
+        if core_mutated_pool && !touched.contains(&schema::versions::Domain::CoreAddressPool) {
+            schema::versions::bump_domain(
+                tx,
+                wallet_id,
+                schema::versions::Domain::CoreAddressPool,
+            )?;
+        }
+    }
     Ok(())
 }
 

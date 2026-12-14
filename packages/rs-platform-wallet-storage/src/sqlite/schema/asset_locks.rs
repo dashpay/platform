@@ -15,18 +15,24 @@ use serde::{Deserialize, Serialize};
 
 use dpp::prelude::AssetLockProof;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-use platform_wallet::changeset::{AssetLockChangeSet, SHIELDED_RECIPIENT_SIZE};
+use platform_wallet::changeset::{
+    asset_lock_credit_outputs, tracked_asset_lock_matches_credit, AssetLockChangeSet,
+    AssetLockCreditAccountingState, SHIELDED_RECIPIENT_SIZE,
+};
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
 use platform_wallet::wallet::platform_wallet::WalletId;
 
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{LoadCtx, LoadSite};
 use crate::sqlite::schema::blob;
+use crate::sqlite::util::safe_cast::{i64_to_u32, i64_to_u64, u64_to_i64};
 
 use {
-    dashcore::OutPoint, platform_wallet::changeset::AssetLockEntry,
-    platform_wallet::wallet::asset_lock::tracked::TrackedAssetLock, rusqlite::Connection,
-    std::collections::BTreeMap,
+    dashcore::{OutPoint, TxOut, Txid},
+    platform_wallet::changeset::AssetLockEntry,
+    platform_wallet::wallet::asset_lock::tracked::TrackedAssetLock,
+    rusqlite::Connection,
+    std::collections::{BTreeMap, BTreeSet},
 };
 
 use crate::sqlite::schema::blob::impl_persistable_blob;
@@ -64,6 +70,20 @@ struct AssetLockRecoveryRow {
     operation_id: Option<Vec<u8>>,
     shielded_recipient: Option<Vec<u8>>,
     lifecycle_blob: Vec<u8>,
+}
+
+/// Raw columns read lazily from one `asset_locks` row before decoding so an
+/// oversized or mistyped column is never materialized past `SQLITE_LIMIT_LENGTH`.
+struct RawCreditLockRow {
+    account_index: Option<i64>,
+    identity_index: Option<i64>,
+    amount_duffs: Option<i64>,
+    status: Option<String>,
+    lifecycle_blob: Option<Vec<u8>>,
+    operation_id: Option<Vec<u8>>,
+    operation_id_valid: bool,
+    shielded_recipient: Option<Vec<u8>>,
+    shielded_recipient_valid: bool,
 }
 
 /// Encode an [`AssetLockEntry`] to its on-disk `lifecycle_blob` form via the
@@ -132,6 +152,18 @@ pub fn apply(
     wallet_id: &WalletId,
     cs: &AssetLockChangeSet,
 ) -> Result<(), WalletStorageError> {
+    apply_returning_accepted_txids(tx, wallet_id, cs).map(|_| ())
+}
+
+/// Apply `cs` and return the transaction IDs of asset-lock rows accepted by the
+/// upsert (inserted or updated) or deleted by removal, excluding rows skipped
+/// or rejected by terminal lifecycle guards.
+pub(crate) fn apply_returning_accepted_txids(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    cs: &AssetLockChangeSet,
+) -> Result<BTreeSet<Txid>, WalletStorageError> {
+    let mut accepted_txids = BTreeSet::new();
     if !cs.asset_locks.is_empty() {
         // The upsert's WHERE clause enforces the one terminal lifecycle
         // rule: a stored `consumed` row is never overwritten by a
@@ -211,7 +243,7 @@ pub fn apply(
                     continue;
                 }
             }
-            stmt.execute(params![
+            let changed = stmt.execute(params![
                 wallet_id.as_slice(),
                 &op_bytes[..],
                 status_str(&entry.status),
@@ -227,6 +259,9 @@ pub fn apply(
                     .as_ref()
                     .map(|recipient| recipient.as_slice()),
             ])?;
+            if changed > 0 {
+                accepted_txids.insert(op.txid);
+            }
         }
     }
     if !cs.removed.is_empty() {
@@ -253,10 +288,13 @@ pub fn apply(
         )?;
         for op in &cs.removed {
             let op_bytes = blob::encode_outpoint(op)?;
-            stmt.execute(params![wallet_id.as_slice(), &op_bytes[..]])?;
+            let changed = stmt.execute(params![wallet_id.as_slice(), &op_bytes[..]])?;
+            if changed > 0 {
+                accepted_txids.insert(op.txid);
+            }
         }
     }
-    Ok(())
+    Ok(accepted_txids)
 }
 
 /// Test-only drift guard for the `asset_locks.status` TEXT-column
@@ -323,6 +361,30 @@ fn decode_row(
     shielded_recipient: Option<Vec<u8>>,
     ctx: &LoadCtx,
 ) -> Result<(u32, OutPoint, TrackedAssetLock), WalletStorageError> {
+    let (account_index, outpoint, tracked, _) = decode_row_checked(
+        op_bytes,
+        account_index,
+        blob_bytes,
+        typed_status,
+        operation_id,
+        shielded_recipient,
+        ctx,
+    )?;
+    Ok((account_index, outpoint, tracked))
+}
+
+/// Like [`decode_row`], also reporting whether the typed `status` column
+/// disagreed with `lifecycle_blob` (which is only `Ok(.., true)` under a
+/// policy that tolerates [`LoadSite::AssetLockStatusDrift`]).
+fn decode_row_checked(
+    op_bytes: &[u8],
+    account_index: i64,
+    blob_bytes: &[u8],
+    typed_status: &str,
+    operation_id: Option<Vec<u8>>,
+    shielded_recipient: Option<Vec<u8>>,
+    ctx: &LoadCtx,
+) -> Result<(u32, OutPoint, TrackedAssetLock, bool), WalletStorageError> {
     let outpoint = blob::decode_outpoint(op_bytes)?;
     let wire: AssetLockEntryWire = blob::decode(blob_bytes)?;
     let mut entry = wire.into_entry()?;
@@ -357,7 +419,8 @@ fn decode_row(
         });
     }
     let blob_status = status_str(&entry.status);
-    if blob_status != typed_status {
+    let status_drifted = blob_status != typed_status;
+    if status_drifted {
         let consumed = typed_status == "consumed" || entry.status.is_consumed();
         ctx.tolerate(
             LoadSite::AssetLockStatusDrift,
@@ -386,7 +449,37 @@ fn decode_row(
         operation_id: entry.operation_id,
         shielded_recipient: entry.shielded_recipient,
     };
-    Ok((account_index, outpoint, tracked))
+    Ok((account_index, outpoint, tracked, status_drifted))
+}
+
+/// Whether the typed SQLite metadata columns (`identity_index`, `amount_duffs`)
+/// are valid integers matching `tracked`'s decoded lifecycle fields.
+fn typed_metadata_matches_tracked(
+    tracked: &TrackedAssetLock,
+    typed_identity_index: Option<i64>,
+    typed_amount_duffs: Option<i64>,
+) -> bool {
+    let (Some(identity_index), Some(amount_duffs)) = (typed_identity_index, typed_amount_duffs)
+    else {
+        return false;
+    };
+    let Ok(identity_index) = i64_to_u32("asset_locks.identity_index", identity_index) else {
+        return false;
+    };
+    let Ok(amount_duffs) = i64_to_u64("asset_locks.amount_duffs", amount_duffs) else {
+        return false;
+    };
+    tracked.identity_index == identity_index && tracked.amount == amount_duffs
+}
+
+/// Whether `tracked` strictly vouches for its own `(txid, vout)` credit output
+/// in `tracked.transaction`, reusing [`tracked_asset_lock_matches_credit`].
+fn tracked_matches_own_credit(tracked: &TrackedAssetLock, outpoint: OutPoint) -> bool {
+    let Ok(credit_index) = usize::try_from(outpoint.vout) else {
+        return false;
+    };
+    let credits = asset_lock_credit_outputs(&tracked.transaction);
+    tracked_asset_lock_matches_credit(tracked, outpoint.txid, credits, credit_index)
 }
 
 /// Full-history asset-lock slice bucketed by account index, **including**
@@ -467,6 +560,235 @@ pub fn status_of(
         ctx,
     )?;
     Ok(Some(tracked.status))
+}
+
+/// Whether `wallet_id` holds a valid tracked `asset_locks` row matching the
+/// `credit_index`-th credit output of a transaction whose verified canonical
+/// txid is `verified_txid` and whose payload credit outputs are
+/// `credit_outputs`.
+///
+/// Reuses [`decode_row`] under [`LoadCtx::strict`] so status drift, corrupt
+/// blobs, and outpoint/account mismatches are rejected as ownership evidence,
+/// then delegates semantic matching (independent tracked-transaction hash,
+/// indexed output/amount, and proof checks) to
+/// [`tracked_asset_lock_matches_credit`].
+/// Oversized or malformed rows return `Ok(false)` rather than failing repair;
+/// SQLite errors (including transient ones) still propagate.
+pub(crate) fn has_validated_credit_lock(
+    conn: &Connection,
+    wallet_id: &WalletId,
+    verified_txid: Txid,
+    credit_outputs: &[TxOut],
+    credit_index: usize,
+) -> Result<bool, WalletStorageError> {
+    let Ok(vout) = u32::try_from(credit_index) else {
+        return Ok(false);
+    };
+    let expected_outpoint = OutPoint::new(verified_txid, vout);
+    let op_bytes = blob::encode_outpoint(&expected_outpoint)?;
+    let limit = u64_to_i64(
+        "asset_locks.lifecycle_blob.limit",
+        blob::BLOB_SIZE_LIMIT_BYTES as u64,
+    )?;
+    // CASE is lazy in SQLite: oversized or mistyped columns evaluate to NULL
+    // without materializing past SQLITE_LIMIT_LENGTH.
+    let mut stmt = conn.prepare_cached(
+        "SELECT \
+             CASE WHEN typeof(account_index) = 'integer' THEN account_index END, \
+             CASE WHEN typeof(identity_index) = 'integer' THEN identity_index END, \
+             CASE WHEN typeof(amount_duffs) = 'integer' THEN amount_duffs END, \
+             CASE WHEN typeof(status) = 'text' AND length(status) <= 64 THEN status END, \
+             CASE WHEN typeof(lifecycle_blob) = 'blob' AND length(lifecycle_blob) <= ?3 THEN lifecycle_blob END, \
+             CASE WHEN typeof(operation_id) = 'blob' AND length(operation_id) = 16 THEN operation_id END, \
+             operation_id IS NULL OR (typeof(operation_id) = 'blob' AND length(operation_id) = 16), \
+             CASE WHEN typeof(shielded_recipient) = 'blob' AND length(shielded_recipient) = 43 THEN shielded_recipient END, \
+             shielded_recipient IS NULL OR (typeof(shielded_recipient) = 'blob' AND length(shielded_recipient) = 43) \
+         FROM asset_locks \
+         WHERE wallet_id = ?1 AND outpoint = ?2",
+    )?;
+    let Some(raw) = stmt
+        .query_row(params![wallet_id.as_slice(), &op_bytes[..], limit], |row| {
+            Ok(RawCreditLockRow {
+                account_index: row.get(0)?,
+                identity_index: row.get(1)?,
+                amount_duffs: row.get(2)?,
+                status: row.get(3)?,
+                lifecycle_blob: row.get(4)?,
+                operation_id: row.get(5)?,
+                operation_id_valid: row.get(6)?,
+                shielded_recipient: row.get(7)?,
+                shielded_recipient_valid: row.get(8)?,
+            })
+        })
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    if !raw.operation_id_valid || !raw.shielded_recipient_valid {
+        return Ok(false);
+    }
+    let (Some(account_index), Some(status), Some(blob_bytes)) =
+        (raw.account_index, raw.status, raw.lifecycle_blob)
+    else {
+        return Ok(false);
+    };
+    let Ok((_, decoded_outpoint, tracked, status_drifted)) = decode_row_checked(
+        &op_bytes,
+        account_index,
+        &blob_bytes,
+        &status,
+        raw.operation_id,
+        raw.shielded_recipient,
+        &LoadCtx::strict(),
+    ) else {
+        return Ok(false);
+    };
+    if status_drifted
+        || decoded_outpoint != expected_outpoint
+        || !typed_metadata_matches_tracked(&tracked, raw.identity_index, raw.amount_duffs)
+    {
+        return Ok(false);
+    }
+    Ok(tracked_asset_lock_matches_credit(
+        &tracked,
+        verified_txid,
+        credit_outputs,
+        credit_index,
+    ))
+}
+
+/// Single-pass startup reader returning both the status-filtered active
+/// asset-lock rehydration slice (identical to [`load_unconsumed`]) and the
+/// accounting-only credit ownership state for `wallet_id`.
+///
+/// - Active rows (`status != 'consumed' OR operation_id IS NOT NULL`) follow
+///   [`load_unconsumed`]'s exact decode and [`LoadCtx`] semantics; any restored
+///   active row failing strict accounting validation (status drift, corrupt or
+///   mismatched typed `identity_index`/`amount_duffs`, or failed
+///   [`tracked_asset_lock_matches_credit`]) is recorded in
+///   `excluded_restored_locks` without dropping it from active recovery.
+/// - Non-active rows (terminal `consumed` rows without an `operation_id`) are
+///   never restored into active tracking and never fail wallet load if
+///   malformed or oversized; those passing strict validation are recorded in
+///   `historic_owned_credits` as `(txid, vout)` accounting evidence.
+pub(crate) fn load_unconsumed_with_credit_accounting(
+    conn: &Connection,
+    wallet_id: &WalletId,
+    ctx: &LoadCtx,
+) -> Result<(AssetLocksByAccount, AssetLockCreditAccountingState), WalletStorageError> {
+    let limit = u64_to_i64(
+        "asset_locks.lifecycle_blob.limit",
+        blob::BLOB_SIZE_LIMIT_BYTES as u64,
+    )?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT \
+             CASE WHEN status != 'consumed' OR operation_id IS NOT NULL THEN 1 ELSE 0 END, \
+             CASE WHEN status != 'consumed' OR operation_id IS NOT NULL THEN length(outpoint) END, \
+             CASE WHEN status != 'consumed' OR operation_id IS NOT NULL THEN outpoint \
+                  WHEN typeof(outpoint) = 'blob' AND length(outpoint) <= ?2 THEN outpoint END, \
+             CASE WHEN status != 'consumed' OR operation_id IS NOT NULL THEN account_index \
+                  WHEN typeof(account_index) = 'integer' THEN account_index END, \
+             CASE WHEN status != 'consumed' OR operation_id IS NOT NULL THEN length(lifecycle_blob) END, \
+             CASE WHEN status != 'consumed' OR operation_id IS NOT NULL THEN lifecycle_blob \
+                  WHEN typeof(lifecycle_blob) = 'blob' AND length(lifecycle_blob) <= ?2 THEN lifecycle_blob END, \
+             CASE WHEN status != 'consumed' OR operation_id IS NOT NULL THEN status \
+                  WHEN typeof(status) = 'text' AND length(status) <= 64 THEN status END, \
+             CASE WHEN status != 'consumed' OR operation_id IS NOT NULL THEN operation_id \
+                  WHEN typeof(operation_id) = 'blob' AND length(operation_id) = 16 THEN operation_id END, \
+             CASE WHEN status != 'consumed' OR operation_id IS NOT NULL THEN shielded_recipient \
+                  WHEN typeof(shielded_recipient) = 'blob' AND length(shielded_recipient) = 43 THEN shielded_recipient END, \
+             CASE WHEN typeof(identity_index) = 'integer' THEN identity_index END, \
+             CASE WHEN typeof(amount_duffs) = 'integer' THEN amount_duffs END, \
+             operation_id IS NULL OR (typeof(operation_id) = 'blob' AND length(operation_id) = 16), \
+             shielded_recipient IS NULL OR (typeof(shielded_recipient) = 'blob' AND length(shielded_recipient) = 43) \
+         FROM asset_locks \
+         WHERE wallet_id = ?1",
+    )?;
+    let mut rows = stmt.query(params![wallet_id.as_slice(), limit])?;
+    let mut unused: AssetLocksByAccount = BTreeMap::new();
+    let mut accounting = AssetLockCreditAccountingState::default();
+    while let Some(row) = rows.next()? {
+        let is_active = row.get::<_, i64>(0)? != 0;
+        let typed_identity_index: Option<i64> = row.get(9)?;
+        let typed_amount_duffs: Option<i64> = row.get(10)?;
+        let operation_id_valid: bool = row.get(11)?;
+        let shielded_recipient_valid: bool = row.get(12)?;
+
+        if is_active {
+            blob::check_size(row.get::<_, i64>(1)?)?;
+            let op_bytes: Vec<u8> = row.get(2)?;
+            let account_index: i64 = row.get(3)?;
+            blob::check_size(row.get::<_, i64>(4)?)?;
+            let blob_bytes: Vec<u8> = row.get(5)?;
+            let status: String = row.get(6)?;
+            let operation_id: Option<Vec<u8>> = row.get(7)?;
+            let shielded_recipient: Option<Vec<u8>> = row.get(8)?;
+            let (acct, outpoint, tracked, status_drifted) = decode_row_checked(
+                &op_bytes,
+                account_index,
+                &blob_bytes,
+                &status,
+                operation_id,
+                shielded_recipient,
+                ctx,
+            )?;
+            let accounting_valid = !status_drifted
+                && operation_id_valid
+                && shielded_recipient_valid
+                && typed_metadata_matches_tracked(
+                    &tracked,
+                    typed_identity_index,
+                    typed_amount_duffs,
+                )
+                && tracked_matches_own_credit(&tracked, outpoint);
+            if tracked.status.is_consumed() && tracked.operation_id.is_none() {
+                if accounting_valid {
+                    accounting.historic_owned_credits.insert(outpoint);
+                }
+                continue;
+            }
+            if !accounting_valid {
+                accounting.excluded_restored_locks.insert(outpoint);
+            }
+            unused.entry(acct).or_default().insert(outpoint, tracked);
+        } else {
+            if !operation_id_valid || !shielded_recipient_valid {
+                continue;
+            }
+            let (Some(op_bytes), Some(account_index), Some(blob_bytes), Some(status)) = (
+                row.get::<_, Option<Vec<u8>>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, Option<Vec<u8>>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ) else {
+                continue;
+            };
+            let operation_id: Option<Vec<u8>> = row.get(7)?;
+            let shielded_recipient: Option<Vec<u8>> = row.get(8)?;
+            let Ok((_, outpoint, tracked, status_drifted)) = decode_row_checked(
+                &op_bytes,
+                account_index,
+                &blob_bytes,
+                &status,
+                operation_id,
+                shielded_recipient,
+                &LoadCtx::strict(),
+            ) else {
+                continue;
+            };
+            if !status_drifted
+                && typed_metadata_matches_tracked(
+                    &tracked,
+                    typed_identity_index,
+                    typed_amount_duffs,
+                )
+                && tracked_matches_own_credit(&tracked, outpoint)
+            {
+                accounting.historic_owned_credits.insert(outpoint);
+            }
+        }
+    }
+    Ok((unused, accounting))
 }
 
 /// Status-filtered rehydration feed: every asset lock **except** terminal

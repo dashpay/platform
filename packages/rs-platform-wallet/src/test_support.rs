@@ -4,7 +4,7 @@
 //! Used by the broadcast-failure regression tests in `wallet::core::broadcast`
 //! and `wallet::asset_lock::build`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -220,8 +220,13 @@ impl ExtendedPubKeySigner for WalletSigner {
 /// Runs the live projection's per-txid fold and wallet-level accounting
 /// over upstream per-account records, so downstream crates can pin their
 /// own accounting (the SQLite repair) against the live path.
-pub fn fold_wallet_records(records: &mut Vec<TransactionRecord>) {
-    fold_same_txid_records(records);
+/// `owned_credit_scripts` are the asset-lock credit scripts the wallet's
+/// keys pay.
+pub fn fold_wallet_records(
+    records: &mut Vec<TransactionRecord>,
+    owned_credit_scripts: &BTreeSet<ScriptBuf>,
+) {
+    fold_same_txid_records(records, owned_credit_scripts);
 }
 
 /// Core transaction and wallet fixtures shared by the history tests of this
@@ -458,6 +463,7 @@ async fn funded_wallet_manager_of(
         rewind_barrier: Default::default(),
         tracked_collaterals: Default::default(),
         funding_issuance_floors: Default::default(),
+        asset_lock_credit_accounting: Default::default(),
     };
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
@@ -686,6 +692,7 @@ pub(crate) async fn funded_wallet_manager_dual_standard(
         rewind_barrier: Default::default(),
         tracked_collaterals: Default::default(),
         funding_issuance_floors: Default::default(),
+        asset_lock_credit_accounting: Default::default(),
     };
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
@@ -795,6 +802,7 @@ pub(crate) async fn funded_wallet_manager_with_contact(
         rewind_barrier: Default::default(),
         tracked_collaterals: Default::default(),
         funding_issuance_floors: Default::default(),
+        asset_lock_credit_accounting: Default::default(),
     };
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
@@ -868,6 +876,7 @@ pub(crate) async fn funded_coinjoin_wallet_manager() -> (
         rewind_barrier: Default::default(),
         tracked_collaterals: Default::default(),
         funding_issuance_floors: Default::default(),
+        asset_lock_credit_accounting: Default::default(),
     };
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
@@ -1414,6 +1423,7 @@ pub(crate) async fn mnemonic_wallet_manager(
         rewind_barrier: Default::default(),
         tracked_collaterals: Default::default(),
         funding_issuance_floors: Default::default(),
+        asset_lock_credit_accounting: Default::default(),
     };
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
@@ -1714,6 +1724,7 @@ pub(crate) mod block_rescan {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         };
         let mut manager = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
         let wallet_id = manager.insert_wallet(wallet, info).expect("insert wallet");

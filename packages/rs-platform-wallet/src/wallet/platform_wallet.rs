@@ -46,7 +46,8 @@ use crate::BlockTime;
 // `NetworkShieldedCoordinator` at call time.
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+    AssetLockCreditAccountingState, ClientStartState, PersistenceError, PlatformWalletChangeSet,
+    PlatformWalletPersistence,
 };
 use crate::error::PlatformWalletError;
 #[cfg(feature = "shielded")]
@@ -415,6 +416,12 @@ pub struct PlatformWalletInfo {
     /// Restored at load from
     /// [`ClientWalletStartState::funding_issuance_floors`](crate::changeset::ClientWalletStartState::funding_issuance_floors).
     pub(crate) funding_issuance_floors: BTreeMap<AccountType, u32>,
+    /// Accounting-only credit ownership state restored alongside
+    /// [`Self::tracked_asset_locks`]: validated historic consumed outpoints
+    /// that stay absent from active tracking, plus load-time exclusions for
+    /// unconsumed locks whose persisted metadata failed strict accounting
+    /// validation.
+    pub(crate) asset_lock_credit_accounting: AssetLockCreditAccountingState,
 }
 
 /// A platform wallet that combines core UTXO functionality with identity management.

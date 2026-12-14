@@ -370,6 +370,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         };
         // A tracked masternode's collateral may reach this wallet as it syncs:
         // track it now so it is locked when it arrives. Any lock made here is

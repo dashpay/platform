@@ -4471,6 +4471,7 @@ mod tests {
                     unconfirmed_outgoing_txs: Vec::new(),
                     dashpay_backfill: self.backfill.clone(),
                     funding_issuance_floors: Default::default(),
+                    asset_lock_credit_accounting: Default::default(),
                 },
             );
             Ok(ClientStartState {

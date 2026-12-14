@@ -48,7 +48,7 @@ pub use changeset::{
     WalletMetadataEntry, SHIELDED_RECIPIENT_SIZE,
 };
 pub use client_start_state::ClientStartState;
-pub use client_wallet_start_state::ClientWalletStartState;
+pub use client_wallet_start_state::{AssetLockCreditAccountingState, ClientWalletStartState};
 pub use core_bridge::{
     spawn_wallet_event_adapter, spawn_wallet_event_adapter_with_durable_cursors, DurableCursor,
     DurableCursorState, DurableCursors, RetiredBarrier,
@@ -72,4 +72,7 @@ pub use traits::{
     persists_outbound_account_markers, ListedCoreTxid, PersistenceError, PersistenceErrorKind,
     PlatformWalletPersistence, StoreAndCommitError,
 };
-pub use wallet_accounting::{is_owned, wallet_accounting, wallet_direction};
+pub use wallet_accounting::{
+    asset_lock_credit_outputs, is_owned, tracked_asset_lock_matches_credit, wallet_accounting,
+    wallet_accounting_with_tracked_credits, wallet_direction,
+};

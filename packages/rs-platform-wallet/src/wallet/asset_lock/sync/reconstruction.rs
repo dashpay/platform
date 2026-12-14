@@ -387,6 +387,7 @@ pub(crate) async fn remove_tracked_asset_locks_for_swept(
         .collect();
     for out_point in dead {
         info.tracked_asset_locks.remove(&out_point);
+        info.asset_lock_credit_accounting.note_untracked(&out_point);
         cs.removed.insert(out_point);
         tracing::info!(
             outpoint = %out_point,
@@ -416,8 +417,11 @@ fn apply_record(
             has_proof = lock.proof.is_some(),
             "reconstructed tracked asset lock from on-chain record"
         );
-        cs.asset_locks.insert(lock.out_point, (&lock).into());
-        info.tracked_asset_locks.insert(lock.out_point, lock);
+        let out_point = lock.out_point;
+        cs.asset_locks.insert(out_point, (&lock).into());
+        info.tracked_asset_locks.insert(out_point, lock);
+        info.asset_lock_credit_accounting
+            .note_live_entry(&out_point);
     }
     enrich_from_record(info, record, cs);
 }
@@ -640,6 +644,7 @@ mod tests {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         };
         assert_eq!(
             funding_account_index(&info, &txid),

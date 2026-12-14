@@ -47,6 +47,7 @@ impl WalletInfoInterface for PlatformWalletInfo {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         }
     }
 
@@ -66,6 +67,7 @@ impl WalletInfoInterface for PlatformWalletInfo {
             rewind_barrier: Default::default(),
             tracked_collaterals: Default::default(),
             funding_issuance_floors: Default::default(),
+            asset_lock_credit_accounting: Default::default(),
         }
     }
 

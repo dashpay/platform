@@ -11,10 +11,19 @@
 //! from the `account_address_pools` changeset snapshots; the UTXO writer reads
 //! it back to attribute an outpoint to its owning account.
 
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
 use key_wallet::account::{derivation::AccountDerivation, AccountType};
+use key_wallet::bip32::ChildIndex;
+use key_wallet::managed_account::transaction_record::TransactionRecord;
+use key_wallet::transaction_checking::DerivedAddressInfo;
+use key_wallet::AddressInfo;
 use rusqlite::{params, Connection, Transaction};
 
-use platform_wallet::changeset::AccountAddressPoolEntry;
+use platform_wallet::changeset::{
+    asset_lock_credit_outputs, AccountAddressPoolEntry, CoreChangeSet,
+};
 use platform_wallet::wallet::platform_wallet::WalletId;
 
 use key_wallet::managed_account::address_pool::{
@@ -73,6 +82,28 @@ const UPSERT_POOL_SQL: &str = "INSERT INTO core_address_pool \
             ELSE excluded.reserved_at \
         END";
 
+const INSERT_POOL_ROW_SQL: &str = "INSERT INTO core_address_pool \
+        (wallet_id, account_type, account_index, key_class, user_identity_id, friend_identity_id, \
+         pool_type, address_index, script, used, public_key, key_type, reserved_at) \
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+     ON CONFLICT DO NOTHING";
+
+// Authoritative Used flips advance an existing Available or Reserved row
+// monotonically without inserting missing rows or mutating stored key
+// material. Full coordinates, script, and compatible key material must match.
+const MARK_POOL_ROW_USED_SQL: &str = "UPDATE core_address_pool \
+     SET used = 1, \
+         reserved_at = NULL \
+     WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
+       AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
+       AND pool_type = ?7 AND address_index = ?8 \
+       AND script = ?9 \
+       AND ((public_key IS NULL AND key_type IS NULL) \
+            OR (public_key IS NOT NULL AND key_type IS NOT NULL \
+                AND ((?10 IS NULL AND ?11 IS NULL) \
+                     OR (public_key = ?10 AND key_type = ?11)))) \
+       AND (used = 0 OR reserved_at IS NOT NULL)";
+
 const TYPED_POOL_CONFLICT_SQL: &str = "SELECT EXISTS( \
         SELECT 1 FROM core_address_pool \
         WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
@@ -109,11 +140,55 @@ pub fn apply_pools(
     wallet_id: &WalletId,
     pools: &[AccountAddressPoolEntry],
 ) -> Result<(), WalletStorageError> {
+    apply_pool_rows(tx, wallet_id, pools, PoolWrite::Snapshot).map(|_| ())
+}
+
+/// How [`apply_pool_rows`] writes its rows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PoolWrite {
+    /// Upsert a pool snapshot; contradicting stored key material fails.
+    Snapshot,
+    /// Insert ownership evidence only where no row exists. A row that would
+    /// contradict stored key material is skipped: evidence must not fail
+    /// the Core write it rides in.
+    Evidence,
+}
+
+fn validated_pool_key(
+    public_key: Option<&PublicKeyType>,
+) -> Result<(Option<&[u8]>, Option<i64>), WalletStorageError> {
+    let key_type = public_key.map(key_type_to_i64);
+    let (bytes, expected_key_len): (Option<&[u8]>, Option<usize>) = match public_key {
+        None => (None, None),
+        Some(PublicKeyType::ECDSA(bytes)) => (Some(bytes.as_slice()), Some(ECDSA_PUBLIC_KEY_LEN)),
+        Some(PublicKeyType::EdDSA(bytes)) => (Some(bytes.as_slice()), Some(EDDSA_PUBLIC_KEY_LEN)),
+        Some(PublicKeyType::BLS(bytes)) => (Some(bytes.as_slice()), Some(BLS_PUBLIC_KEY_LEN)),
+    };
+    if let (Some(bytes), Some(expected_key_len)) = (bytes, expected_key_len) {
+        blob::check_fixed_width(
+            i64::try_from(bytes.len()).unwrap_or(i64::MAX),
+            expected_key_len,
+            "core_address_pool.public_key has the wrong length for key_type",
+        )?;
+    }
+    Ok((bytes, key_type))
+}
+
+fn apply_pool_rows(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    pools: &[AccountAddressPoolEntry],
+    write: PoolWrite,
+) -> Result<bool, WalletStorageError> {
     if pools.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let mut conflict_stmt = tx.prepare_cached(TYPED_POOL_CONFLICT_SQL)?;
-    let mut upsert_stmt = tx.prepare_cached(UPSERT_POOL_SQL)?;
+    let mut upsert_stmt = tx.prepare_cached(match write {
+        PoolWrite::Snapshot => UPSERT_POOL_SQL,
+        PoolWrite::Evidence => INSERT_POOL_ROW_SQL,
+    })?;
+    let mut mutated = false;
     for entry in pools {
         // `account_type` discriminates accounts that collapse to the same
         // `(account_index, key_class)` sentinel (e.g. `IdentityRegistration`
@@ -139,27 +214,7 @@ pub fn apply_pools(
                     address_index: info.index,
                 });
             }
-            let key_type = info.public_key.as_ref().map(key_type_to_i64);
-            let (public_key, expected_key_len): (Option<&[u8]>, Option<usize>) =
-                match info.public_key.as_ref() {
-                    None => (None, None),
-                    Some(PublicKeyType::ECDSA(bytes)) => {
-                        (Some(bytes.as_slice()), Some(ECDSA_PUBLIC_KEY_LEN))
-                    }
-                    Some(PublicKeyType::EdDSA(bytes)) => {
-                        (Some(bytes.as_slice()), Some(EDDSA_PUBLIC_KEY_LEN))
-                    }
-                    Some(PublicKeyType::BLS(bytes)) => {
-                        (Some(bytes.as_slice()), Some(BLS_PUBLIC_KEY_LEN))
-                    }
-                };
-            if let (Some(public_key), Some(expected_key_len)) = (public_key, expected_key_len) {
-                blob::check_fixed_width(
-                    i64::try_from(public_key.len()).unwrap_or(i64::MAX),
-                    expected_key_len,
-                    "core_address_pool.public_key has the wrong length for key_type",
-                )?;
-            }
+            let (public_key, key_type) = validated_pool_key(info.public_key.as_ref())?;
             let conflicts = conflict_stmt.query_row(
                 params![
                     wallet_id.as_slice(),
@@ -175,6 +230,14 @@ pub fn apply_pools(
                 ],
                 |row| row.get::<_, bool>(0),
             )?;
+            if conflicts && write == PoolWrite::Evidence {
+                tracing::warn!(
+                    account_type,
+                    address_index = info.index,
+                    "asset-lock credit key contradicts the stored pool key; kept the stored row"
+                );
+                continue;
+            }
             if conflicts {
                 return Err(WalletStorageError::TypedPoolKeyConflict {
                     account_type,
@@ -187,7 +250,7 @@ pub fn apply_pools(
                     crate::sqlite::util::safe_cast::u64_to_i64("core_address_pool.reserved_at", at)
                 })
                 .transpose()?;
-            upsert_stmt.execute(params![
+            let changed = upsert_stmt.execute(params![
                 wallet_id.as_slice(),
                 account_type,
                 account_index,
@@ -202,9 +265,131 @@ pub fn apply_pools(
                 key_type,
                 reserved_at,
             ])?;
+            if changed > 0 {
+                mutated = true;
+            }
         }
     }
-    Ok(())
+    Ok(mutated)
+}
+
+fn apply_used_flips(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    used: &[DerivedAddressInfo],
+) -> Result<bool, WalletStorageError> {
+    if used.is_empty() {
+        return Ok(false);
+    }
+    let mut stmt = tx.prepare_cached(MARK_POOL_ROW_USED_SQL)?;
+    let mut mutated = false;
+    for entry in used {
+        if !entry.info.is_used() {
+            continue;
+        }
+        let account_type = accounts::account_type_db_label(&entry.account_type);
+        let account_index = i64::from(accounts::account_index(&entry.account_type));
+        let key_class = i64::from(accounts::account_key_class(&entry.account_type));
+        let (user_identity_id, friend_identity_id) =
+            accounts::account_dashpay_ids(&entry.account_type);
+        let pool_type = pool_type_to_i64(entry.pool_type);
+        let script_pubkey = entry.info.address.script_pubkey();
+        if script_pubkey.as_bytes().is_empty() {
+            return Err(WalletStorageError::EmptyPoolAddressScript {
+                account_type,
+                address_index: entry.info.index,
+            });
+        }
+        let (public_key, key_type) = validated_pool_key(entry.info.public_key.as_ref())?;
+        let changed = stmt.execute(params![
+            wallet_id.as_slice(),
+            account_type,
+            account_index,
+            key_class,
+            user_identity_id.as_slice(),
+            friend_identity_id.as_slice(),
+            pool_type,
+            i64::from(entry.info.index),
+            script_pubkey.as_bytes(),
+            public_key,
+            key_type,
+        ])?;
+        if changed > 0 {
+            mutated = true;
+        }
+    }
+    Ok(mutated)
+}
+
+/// Apply `cs`'s credit-key ownership evidence and authoritative `Used` flips
+/// to `core_address_pool`, returning `true` when any pool row was inserted or
+/// updated.
+///
+/// Historical evidence for keys paid by `cs.records`' asset-lock credits is
+/// insert-only (`ON CONFLICT DO NOTHING`), so an older `Available` or
+/// `Reserved` snapshot never overwrites an existing row or reservation.
+/// Authoritative `Used` entries in `cs.addresses_marked_used` then advance any
+/// matching durable row (even in a record-free changeset) monotonically to
+/// `used = 1` and clear `reserved_at` when full coordinates, script, and key
+/// material are compatible. See [`PoolWrite::Evidence`] for a row contradicting
+/// stored key material.
+pub(super) fn apply_credit_key_rows(
+    tx: &Transaction<'_>,
+    wallet_id: &WalletId,
+    cs: &CoreChangeSet,
+) -> Result<bool, WalletStorageError> {
+    let mut mutated = false;
+    let credits: BTreeSet<_> = cs
+        .records
+        .iter()
+        .flat_map(|record| asset_lock_credit_outputs(&record.transaction))
+        .map(|output| &output.script_pubkey)
+        .collect();
+    if !credits.is_empty() {
+        // Order strongest-state-first for fresh inserts within one batch: a key
+        // derived and used (or reserved) in the same batch lands directly with
+        // its post-batch state when no row exists yet.
+        let used = cs
+            .addresses_marked_used
+            .iter()
+            .filter(|entry| {
+                entry.info.is_used() && credits.contains(&entry.info.address.script_pubkey())
+            })
+            .map(|entry| AccountAddressPoolEntry {
+                account_type: entry.account_type,
+                pool_type: entry.pool_type,
+                addresses: vec![entry.info.clone()],
+            });
+        let reserved = cs
+            .reserved_credit_keys
+            .iter()
+            .filter(|entry| credits.contains(&entry.info.address.script_pubkey()))
+            .map(|entry| AccountAddressPoolEntry {
+                account_type: entry.account_type,
+                pool_type: entry.pool_type,
+                addresses: vec![entry.info.clone()],
+            });
+        let derived = cs
+            .addresses_derived
+            .iter()
+            .filter(|derived| credits.contains(&derived.address.script_pubkey()))
+            .map(|derived| AccountAddressPoolEntry {
+                account_type: derived.account_type,
+                pool_type: derived.pool_type,
+                addresses: vec![AddressInfo {
+                    address: derived.address.clone(),
+                    public_key: Some(PublicKeyType::ECDSA(derived.public_key.to_bytes())),
+                    index: derived.derivation_index,
+                    // The writer stores only the key, index, script and state.
+                    path: Default::default(),
+                    state: AddressState::Available,
+                }],
+            });
+        let rows: Vec<_> = used.chain(reserved).chain(derived).collect();
+        mutated |= apply_pool_rows(tx, wallet_id, &rows, PoolWrite::Evidence)?;
+    }
+    mutated |= apply_used_flips(tx, wallet_id, &cs.addresses_marked_used)?;
+    Ok(mutated)
 }
 
 /// One restored typed-pool row: `(address_index, script_bytes, public_key, used)`.
@@ -603,7 +788,353 @@ fn refuse_pool_row(
     WalletStorageError::blob_decode(reason)
 }
 
+/// Confirmed on-chain asset-lock credit outputs from one canonical transaction.
+struct ConfirmedCreditTx {
+    block_hash: dashcore::BlockHash,
+    position: Option<u32>,
+    addresses: Vec<dashcore::Address>,
+}
+
+/// Confirmed asset-lock credit transactions sharing a single block height.
+struct ConfirmedCreditHeight {
+    /// True when every transaction at this height comes from the same block
+    /// hash with a distinct persisted `block.vtx` position; `txs` are then
+    /// sorted in ascending position order.
+    ordered_by_position: bool,
+    txs: Vec<ConfirmedCreditTx>,
+}
+
+/// Pre-indexed asset-lock credit history built once per wallet load.
+///
+/// Separates forward-scan discovery evidence (`confirmed_by_height`, strictly
+/// confirmed records in ascending block height order) from spend/duplicate
+/// prevention (`confirmed_used_addresses` and `unconfirmed_used_addresses`) so
+/// known used historical, out-of-window, or unconfirmed keys are protected
+/// whenever reachable without letting their evidence advance lookahead or
+/// letting unconfirmed records clobber live reservations.
+struct CreditProofHistory {
+    confirmed_by_height: BTreeMap<u32, ConfirmedCreditHeight>,
+    confirmed_used_addresses: HashSet<dashcore::Address>,
+    unconfirmed_used_addresses: HashSet<dashcore::Address>,
+}
+
+fn has_reliable_block_positions(txs: &[ConfirmedCreditTx]) -> bool {
+    if txs.len() <= 1 {
+        return true;
+    }
+    let first_hash = txs[0].block_hash;
+    let mut seen_positions = HashSet::with_capacity(txs.len());
+    txs.iter().all(|tx| {
+        tx.block_hash == first_hash && tx.position.is_some_and(|pos| seen_positions.insert(pos))
+    })
+}
+
+impl CreditProofHistory {
+    fn from_records(records: &[TransactionRecord], network: dashcore::Network) -> Self {
+        let mut confirmed_used_addresses = HashSet::new();
+        let mut unconfirmed_used_addresses = HashSet::new();
+        let mut confirmed_by_txid: HashMap<dashcore::Txid, (u32, ConfirmedCreditTx)> =
+            HashMap::new();
+
+        for record in records {
+            if matches!(
+                record.account_type,
+                AccountType::DashpayExternalAccount { .. }
+            ) || record.txid != record.transaction.txid()
+            {
+                continue;
+            }
+            let credit_outputs = asset_lock_credit_outputs(&record.transaction);
+            if credit_outputs.is_empty() {
+                continue;
+            }
+
+            let Some(block_info) = record.block_info() else {
+                for output in credit_outputs {
+                    if let Ok(address) =
+                        dashcore::Address::from_script(&output.script_pubkey, network)
+                    {
+                        if address.script_pubkey() == output.script_pubkey {
+                            unconfirmed_used_addresses.insert(address);
+                        }
+                    }
+                }
+                continue;
+            };
+
+            let mut addresses = Vec::with_capacity(credit_outputs.len());
+            let mut tx_seen =
+                (credit_outputs.len() > 1).then(|| HashSet::with_capacity(credit_outputs.len()));
+            for output in credit_outputs {
+                if let Ok(address) = dashcore::Address::from_script(&output.script_pubkey, network)
+                {
+                    if address.script_pubkey() == output.script_pubkey {
+                        confirmed_used_addresses.insert(address.clone());
+                        let is_new = match tx_seen.as_mut() {
+                            Some(seen) => seen.insert(address.clone()),
+                            None => true,
+                        };
+                        if is_new {
+                            addresses.push(address);
+                        }
+                    }
+                }
+            }
+            if addresses.is_empty() {
+                continue;
+            }
+            let height = block_info.height();
+            let block_hash = block_info.block_hash();
+            let position = block_info.position();
+
+            match confirmed_by_txid.entry(record.txid) {
+                Entry::Vacant(slot) => {
+                    slot.insert((
+                        height,
+                        ConfirmedCreditTx {
+                            block_hash,
+                            position,
+                            addresses,
+                        },
+                    ));
+                }
+                Entry::Occupied(mut slot) => {
+                    let (existing_height, existing_tx) = slot.get_mut();
+                    if height < *existing_height {
+                        *existing_height = height;
+                        existing_tx.block_hash = block_hash;
+                        existing_tx.position = position;
+                    } else if height == *existing_height {
+                        if existing_tx.block_hash != block_hash {
+                            existing_tx.position = None;
+                        } else {
+                            existing_tx.position = match (existing_tx.position, position) {
+                                (Some(a), Some(b)) if a == b => Some(a),
+                                (Some(_), Some(_)) => None,
+                                (Some(p), None) | (None, Some(p)) => Some(p),
+                                (None, None) => None,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut grouped: BTreeMap<u32, Vec<ConfirmedCreditTx>> = BTreeMap::new();
+        for (height, tx) in confirmed_by_txid.into_values() {
+            grouped.entry(height).or_default().push(tx);
+        }
+
+        let confirmed_by_height = grouped
+            .into_iter()
+            .map(|(height, mut txs)| {
+                let ordered_by_position = has_reliable_block_positions(&txs);
+                if ordered_by_position && txs.len() > 1 {
+                    txs.sort_unstable_by_key(|tx| tx.position);
+                }
+                (
+                    height,
+                    ConfirmedCreditHeight {
+                        ordered_by_position,
+                        txs,
+                    },
+                )
+            })
+            .collect();
+
+        Self {
+            confirmed_by_height,
+            confirmed_used_addresses,
+            unconfirmed_used_addresses,
+        }
+    }
+}
+
+fn advance_frontier(index: u32, gap: u32, current: u32) -> u32 {
+    match index.checked_add(gap) {
+        Some(next) if next > current && ChildIndex::new(next).is_ok() => next,
+        _ => current,
+    }
+}
+
+fn ensure_derived_through(
+    pool: &mut AddressPool,
+    key_source: &KeySource,
+    target: u32,
+) -> Result<(), WalletStorageError> {
+    let derived = pool
+        .highest_generated()
+        .map_or(0, |highest| highest.saturating_add(1));
+    if target >= derived {
+        let needed = target - derived + 1;
+        pool.generate_addresses(needed, key_source)
+            .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
+    }
+    Ok(())
+}
+
+/// Reproduce key-wallet's single-transaction matching and rediscovery loop
+/// (`use_addresses_until_settled` + `maintain_gap_limit`) starting from
+/// `start_frontier`, returning the settled frontier for `tx`.
+fn advance_frontier_for_tx(
+    pool: &mut AddressPool,
+    key_source: &KeySource,
+    tx: &ConfirmedCreditTx,
+    start_frontier: u32,
+    gap: u32,
+) -> Result<u32, WalletStorageError> {
+    if let [address] = tx.addresses.as_slice() {
+        let Some(index) = pool.address_index(address) else {
+            return Ok(start_frontier);
+        };
+        if index > start_frontier {
+            return Ok(start_frontier);
+        }
+        let next_frontier = advance_frontier(index, gap, start_frontier);
+        if next_frontier > start_frontier {
+            ensure_derived_through(pool, key_source, next_frontier)?;
+        }
+        return Ok(next_frontier);
+    }
+
+    let mut local_frontier = start_frontier;
+    let mut pending: Vec<&dashcore::Address> = tx.addresses.iter().collect();
+    while !pending.is_empty() {
+        let mut next_frontier = local_frontier;
+        pending.retain(|address| match pool.address_index(address) {
+            Some(index) if index <= local_frontier => {
+                next_frontier = advance_frontier(index, gap, next_frontier);
+                false
+            }
+            _ => true,
+        });
+        if next_frontier == local_frontier {
+            break;
+        }
+        ensure_derived_through(pool, key_source, next_frontier)?;
+        local_frontier = next_frontier;
+    }
+    Ok(local_frontier)
+}
+
+/// Advance a one-time asset-lock funding pool strictly along the forward
+/// address-discovery frontier proven by confirmed on-chain asset-lock credits.
+///
+/// Starting from the initial window `0..gap_limit`, heights are processed in
+/// monotone ascending order without reprocessing historical blocks after later
+/// discoveries. Within a single transaction, key-wallet's rediscovery loop is
+/// reproduced. For same-height transactions, true persisted block positions are
+/// followed when complete and unambiguous; otherwise each transaction is
+/// evaluated independently against the block-start frontier so the result is
+/// safe for any real in-block order. Local `Used` or `Reserved` rows alone
+/// never advance the frontier.
+fn extend_funding_pool_from_confirmed_credits(
+    pool: &mut AddressPool,
+    key_source: &KeySource,
+    history: &CreditProofHistory,
+) -> Result<(), WalletStorageError> {
+    if history.confirmed_by_height.is_empty() || pool.pool_type() == AddressPoolType::AbsentHardened
+    {
+        return Ok(());
+    }
+    let gap = pool.gap_limit();
+    if gap == 0 {
+        return Ok(());
+    }
+    let mut frontier = gap - 1;
+    for height_group in history.confirmed_by_height.values() {
+        if height_group.ordered_by_position {
+            for tx in &height_group.txs {
+                frontier = advance_frontier_for_tx(pool, key_source, tx, frontier, gap)?;
+            }
+        } else {
+            let block_start_frontier = frontier;
+            let mut block_end_frontier = block_start_frontier;
+            for tx in &height_group.txs {
+                let tx_frontier =
+                    advance_frontier_for_tx(pool, key_source, tx, block_start_frontier, gap)?;
+                block_end_frontier = block_end_frontier.max(tx_frontier);
+            }
+            frontier = block_end_frontier;
+        }
+    }
+    Ok(())
+}
+
+/// Mark already-reachable addresses in `pool` that appear in known asset-lock
+/// credit history as `Used`, independent of discovery lookahead.
+///
+/// Confirmed credits (including historical, out-of-window, and same-height
+/// unlinked credits) advance `Available` or `Reserved` entries to `Used`.
+/// Unconfirmed credits protect `Available` entries from reissue while leaving
+/// existing `Reserved` entries intact. Neither ever derives new addresses.
+fn protect_known_used_credits(pool: &mut AddressPool, history: &CreditProofHistory) {
+    if pool.addresses().is_empty() {
+        return;
+    }
+    if !history.confirmed_used_addresses.is_empty() {
+        if history.confirmed_used_addresses.len() <= pool.addresses().len() {
+            for address in &history.confirmed_used_addresses {
+                pool.mark_used(address);
+            }
+        } else {
+            let to_mark: Vec<dashcore::Address> = pool
+                .addresses()
+                .values()
+                .filter(|info| {
+                    !info.is_used() && history.confirmed_used_addresses.contains(&info.address)
+                })
+                .map(|info| info.address.clone())
+                .collect();
+            for address in to_mark {
+                pool.mark_used(&address);
+            }
+        }
+    }
+    if !history.unconfirmed_used_addresses.is_empty() {
+        let to_mark: Vec<dashcore::Address> =
+            if history.unconfirmed_used_addresses.len() <= pool.addresses().len() {
+                history
+                    .unconfirmed_used_addresses
+                    .iter()
+                    .filter(|addr| {
+                        pool.address_info(addr)
+                            .is_some_and(AddressInfo::is_available)
+                    })
+                    .cloned()
+                    .collect()
+            } else {
+                pool.addresses()
+                    .values()
+                    .filter(|info| {
+                        info.is_available()
+                            && history.unconfirmed_used_addresses.contains(&info.address)
+                    })
+                    .map(|info| info.address.clone())
+                    .collect()
+            };
+        for address in to_mark {
+            pool.mark_used(&address);
+        }
+    }
+}
+
 pub(crate) type StaleContactAddresses = std::collections::HashMap<dashcore::Address, AccountType>;
+
+/// Side-channel outputs from [`restore_pools`] that the wallet snapshot loader
+/// forwards to UTXO rehydration and asset-lock issuance guards.
+#[derive(Debug, Default)]
+pub(crate) struct RestoredPools {
+    /// External contact addresses whose stored script differed from the
+    /// account's current xpub derivation.
+    pub(crate) stale_contacts: StaleContactAddresses,
+    /// Per one-time funding account, the highest validated `Used`/`Reserved`
+    /// stored index sitting above the pool's justified issuance frontier.
+    pub(crate) funding_issuance_floors: BTreeMap<AccountType, u32>,
+    /// Validated sparse `Used` addresses of one-time funding accounts kept off
+    /// the live issuance pool and guarded by `funding_issuance_floors`.
+    pub(crate) deferred_used_funding_addresses: Vec<(dashcore::Address, AccountType)>,
+}
 
 /// Restore every persisted Core pool, including handed-out and pre-derived keys.
 ///
@@ -627,7 +1158,12 @@ pub(crate) type StaleContactAddresses = std::collections::HashMap<dashcore::Addr
 /// takes back — its coordinates match no account, it lies above the budget,
 /// or its script cannot be read — fails the wallet: loading without it would
 /// hand the same key out again. A row that is gone altogether leaves nothing
-/// to notice, and a wallet that rebuilds no account is not asked.
+/// to notice, and a wallet that rebuilds no account is not asked. After
+/// restoring stored rows, each healthy one-time funding pool is extended
+/// strictly along the monotone forward-scan frontier proven by confirmed
+/// asset-lock credit outputs in `core_records` (never from local `Used` or
+/// `Reserved` flags alone), and any reachable key with known credit history is
+/// independently marked `Used` so it can never be reissued.
 ///
 /// `AbsentHardened` pools are the exception. A hardened child cannot be
 /// derived from public key material, and a watch-only load holds nothing
@@ -640,16 +1176,19 @@ pub(crate) fn restore_pools(
     wallet_id: &WalletId,
     wallet: &key_wallet::wallet::Wallet,
     wallet_info: &mut key_wallet::wallet::ManagedWalletInfo,
+    core_records: &[TransactionRecord],
     ctx: &LoadCtx,
-) -> Result<StaleContactAddresses, WalletStorageError> {
+) -> Result<RestoredPools, WalletStorageError> {
     let mut stale = StaleContactAddresses::new();
+    let network = wallet_info.network();
     let accounts = wallet_info.accounts.all_accounts_mut();
     // No account, no pool: there is nothing to restore into, and nothing a
     // stored reservation could be handed out from, so the store is not asked,
     // and the key-class audit below waits for a load with an account.
     if accounts.is_empty() {
-        return Ok(stale);
+        return Ok(RestoredPools::default());
     }
+    let credit_history = CreditProofHistory::from_records(core_records, network);
     // Prepared once, and cached like every repeated-shape statement in this
     // module: every account and pool below binds the same three shapes.
     let mut stored_pool_types = conn.prepare_cached(
@@ -674,6 +1213,8 @@ pub(crate) fn restore_pools(
     let mut restored_reservations: i64 = 0;
     // Coordinates of every one-time funding pool restored below.
     let mut one_time_pools = std::collections::HashSet::new();
+    let mut funding_issuance_floors = BTreeMap::new();
+    let mut deferred_used_funding_addresses = Vec::new();
     for mut account in accounts {
         let account_type = account.managed_account_type().to_account_type();
         let label = accounts::account_type_db_label(&account_type);
@@ -741,23 +1282,39 @@ pub(crate) fn restore_pools(
             }
             let (highest_stored, stored): (Option<i64>, i64) =
                 highest_stored_index.query_row(pool_rows, |row| Ok((row.get(0)?, row.get(1)?)))?;
-            if let Some(highest_stored) = highest_stored {
-                derive_towards(
-                    pool,
-                    key_source,
-                    i64_to_u32("core_address_pool.address_index", highest_stored)?,
-                    // Saturating: a larger count only widens the budget.
-                    u32::try_from(stored).unwrap_or(u32::MAX),
-                )?;
-            }
+            let highest_stored = highest_stored
+                .map(|index| i64_to_u32("core_address_pool.address_index", index))
+                .transpose()?;
+            // Saturating: a larger count only widens the budget.
+            let stored_count = u32::try_from(stored).unwrap_or(u32::MAX);
+            // Keep validation-only derivation off the live issuance pool for
+            // one-time funding accounts so sparse high rows cannot materialize
+            // unconfirmed intermediate Available keys.
+            let mut validation_pool = match (one_time, highest_stored) {
+                (true, Some(highest))
+                    if pool.highest_generated().is_none_or(|end| highest > end) =>
+                {
+                    let mut validation = pool.clone();
+                    derive_towards(&mut validation, key_source, highest, stored_count)?;
+                    Some(validation)
+                }
+                (false, Some(highest)) => {
+                    derive_towards(pool, key_source, highest, stored_count)?;
+                    None
+                }
+                _ => None,
+            };
+            let mut one_time_restore =
+                one_time.then(|| OneTimePoolRestore::new(pool.highest_generated()));
             let mut stale_rows = 0;
             let mut beyond_budget = 0usize;
             let mut rows = stored_rows.query(pool_rows)?;
             while let Some(row) = rows.next()? {
+                let check_pool = validation_pool.as_ref().unwrap_or(pool);
                 let index = i64_to_u32("core_address_pool.address_index", row.get(0)?)?;
                 blob::check_size(row.get(1)?)?;
                 let script = dashcore::ScriptBuf::from_bytes(row.get(2)?);
-                let address = match dashcore::Address::from_script(&script, pool.network()) {
+                let address = match dashcore::Address::from_script(&script, check_pool.network()) {
                     Ok(address) => address,
                     Err(source) => {
                         // No earlier reader accounts for a one-time funding key.
@@ -871,21 +1428,21 @@ pub(crate) fn restore_pools(
                 .map_err(|source| WalletStorageError::AccountRecordInvalid {
                     e: key_wallet::error::Error::Bip32(source),
                 })?;
-                let mut path = pool.base_path().clone();
+                let mut path = check_pool.base_path().clone();
                 path.push(child);
                 if let Some(external) = external {
                     // A sparse row still needs a single child check before its coins can be routed.
-                    let derived = match pool.address_at_index(index) {
+                    let derived = match check_pool.address_at_index(index) {
                         Some(current) => current,
                         None => external
                             .derive_address_at(pool_type, index, None)
                             .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?,
                     };
-                    if derived != address && pool.address_index(&address).is_none() {
+                    if derived != address && check_pool.address_index(&address).is_none() {
                         // A typed row is stale only when its key produces its script.
                         if let Some(PublicKeyType::ECDSA(key)) = &public_key {
                             let coherent = dashcore::PublicKey::from_slice(key).is_ok_and(|key| {
-                                dashcore::Address::p2pkh(&key, pool.network()) == address
+                                dashcore::Address::p2pkh(&key, check_pool.network()) == address
                             });
                             if !coherent {
                                 return Err(refuse_pool_row(
@@ -904,15 +1461,17 @@ pub(crate) fn restore_pools(
                         continue;
                     }
                 }
-                if !pool.addresses().contains_key(&index)
+                if !check_pool.addresses().contains_key(&index)
                     && pool_type != AddressPoolType::AbsentHardened
                     // A contact address held at another index still needs the duplicate check below.
-                    && (external.is_none() || !pool.contains_address(&address))
+                    && (external.is_none() || !check_pool.contains_address(&address))
                 {
                     // The pool was derived as far as its budget reaches, so a
                     // row above its end is one the budget left out.
                     if key_source.is_some()
-                        && pool.highest_generated().is_some_and(|end| index > end)
+                        && check_pool
+                            .highest_generated()
+                            .is_some_and(|end| index > end)
                     {
                         if one_time && (used || reserved.is_some()) {
                             return Err(refuse_pool_row(
@@ -936,7 +1495,7 @@ pub(crate) fn restore_pools(
                         "core pool row has no derived entry to be checked against",
                     ));
                 }
-                let previous = pool.addresses().get(&index);
+                let previous = check_pool.addresses().get(&index);
                 if previous.is_some_and(|info| {
                     info.address != address
                         || public_key
@@ -953,7 +1512,7 @@ pub(crate) fn restore_pools(
                         "core pool row conflicts with its derived address or key",
                     ));
                 }
-                if pool
+                if check_pool
                     .address_index(&address)
                     .is_some_and(|other| other != index)
                 {
@@ -966,6 +1525,7 @@ pub(crate) fn restore_pools(
                         "core pool address has multiple derivation indices",
                     ));
                 }
+                let stored_occupied = used || reserved.is_some();
                 let stored_reservation = !used && reserved.is_some();
                 // Chain-derived usage takes precedence over an older pool snapshot.
                 let used = used || previous.is_some_and(|info| info.is_used());
@@ -984,9 +1544,42 @@ pub(crate) fn restore_pools(
                     path,
                     state,
                 };
-                pool.insert(info)
-                    .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
-                restored_reservations += i64::from(stored_reservation);
+                if let Some(state) = one_time_restore.as_mut() {
+                    if let Some(validation) = validation_pool.as_mut() {
+                        validation
+                            .insert(info.clone())
+                            .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
+                    }
+                    state.accept_validated(
+                        pool,
+                        info,
+                        stored_occupied,
+                        stored_reservation,
+                        &mut restored_reservations,
+                    )?;
+                } else {
+                    pool.insert(info)
+                        .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
+                    restored_reservations += i64::from(stored_reservation);
+                }
+            }
+            if one_time && beyond_budget == 0 {
+                if let Some(key_source) = key_source {
+                    extend_funding_pool_from_confirmed_credits(pool, key_source, &credit_history)?;
+                }
+            }
+            if let Some(state) = one_time_restore {
+                state.finalize(
+                    pool,
+                    account_type,
+                    &mut restored_reservations,
+                    &mut excluded_reservations,
+                    &mut funding_issuance_floors,
+                    &mut deferred_used_funding_addresses,
+                )?;
+            }
+            if one_time {
+                protect_known_used_credits(pool, &credit_history);
             }
             if stale_rows > 0 {
                 ctx.note_degraded(
@@ -1102,7 +1695,135 @@ pub(crate) fn restore_pools(
              so those addresses can be handed out again",
         );
     }
-    Ok(stale)
+    Ok(RestoredPools {
+        stale_contacts: stale,
+        funding_issuance_floors,
+        deferred_used_funding_addresses,
+    })
+}
+
+/// Tracks validated stored rows for a one-time funding pool separately from
+/// validation-only derivation so sparse rows beyond the justified frontier
+/// cannot materialize intermediate `Available` keys into the live pool.
+struct OneTimePoolRestore {
+    initial_end: Option<u32>,
+    contiguous_allowed: bool,
+    explicitly_restored: BTreeSet<u32>,
+    highest_occupied: Option<u32>,
+    deferred: Vec<(AddressInfo, bool)>,
+}
+
+impl OneTimePoolRestore {
+    fn new(initial_end: Option<u32>) -> Self {
+        Self {
+            initial_end,
+            contiguous_allowed: true,
+            explicitly_restored: BTreeSet::new(),
+            highest_occupied: None,
+            deferred: Vec::new(),
+        }
+    }
+
+    fn accept_validated(
+        &mut self,
+        pool: &mut AddressPool,
+        info: AddressInfo,
+        stored_occupied: bool,
+        stored_reservation: bool,
+        restored_reservations: &mut i64,
+    ) -> Result<(), WalletStorageError> {
+        let index = info.index;
+        let has_contiguous_predecessor =
+            index == 0 || self.explicitly_restored.contains(&(index - 1));
+        self.explicitly_restored.insert(index);
+        if stored_occupied {
+            self.highest_occupied = Some(
+                self.highest_occupied
+                    .map_or(index, |current| current.max(index)),
+            );
+        }
+        let within_initial = self.initial_end.is_some_and(|end| index <= end);
+        let next_contiguous = pool
+            .highest_generated()
+            .map_or(0, |highest| highest.saturating_add(1));
+        if within_initial
+            || (self.contiguous_allowed && has_contiguous_predecessor && index == next_contiguous)
+        {
+            overlay_pool_entry(pool, info)?;
+            *restored_reservations += i64::from(stored_reservation);
+        } else {
+            self.contiguous_allowed = false;
+            self.deferred.push((info, stored_reservation));
+        }
+        Ok(())
+    }
+
+    fn finalize(
+        self,
+        pool: &mut AddressPool,
+        account_type: AccountType,
+        restored_reservations: &mut i64,
+        excluded_reservations: &mut i64,
+        funding_issuance_floors: &mut BTreeMap<AccountType, u32>,
+        deferred_used_funding_addresses: &mut Vec<(dashcore::Address, AccountType)>,
+    ) -> Result<(), WalletStorageError> {
+        for (info, stored_reservation) in self.deferred {
+            if pool
+                .highest_generated()
+                .is_some_and(|end| info.index <= end)
+            {
+                overlay_pool_entry(pool, info)?;
+                *restored_reservations += i64::from(stored_reservation);
+            } else {
+                // Validated sparse reservation/used row stays guarded by the issuance floor below.
+                *excluded_reservations += i64::from(stored_reservation);
+                if info.is_used() {
+                    deferred_used_funding_addresses.push((info.address, account_type));
+                }
+            }
+        }
+        if let Some(highest_occupied) = self.highest_occupied {
+            if pool
+                .highest_generated()
+                .is_some_and(|end| end >= highest_occupied)
+            {
+                let missing: Vec<dashcore::Address> = pool
+                    .addresses()
+                    .range(..=highest_occupied)
+                    .filter(|(index, info)| {
+                        !self.explicitly_restored.contains(*index) && info.is_available()
+                    })
+                    .map(|(_, info)| info.address.clone())
+                    .collect();
+                for address in missing {
+                    pool.mark_used(&address);
+                }
+            } else {
+                funding_issuance_floors
+                    .entry(account_type)
+                    .and_modify(|floor| *floor = (*floor).max(highest_occupied))
+                    .or_insert(highest_occupied);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn overlay_pool_entry(
+    pool: &mut AddressPool,
+    mut info: AddressInfo,
+) -> Result<(), WalletStorageError> {
+    if let Some(previous) = pool.addresses().get(&info.index) {
+        // Chain-derived usage takes precedence over an older pool snapshot.
+        if previous.is_used() {
+            info.state = AddressState::Used;
+        }
+        if info.public_key.is_none() {
+            info.public_key = previous.public_key.clone();
+        }
+    }
+    pool.insert(info)
+        .map_err(|e| WalletStorageError::AccountRecordInvalid { e })
 }
 
 #[cfg(test)]
@@ -1322,7 +2043,7 @@ mod tests {
 
         let ctx = LoadCtx::strict();
         for round in 1..=2 {
-            restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &ctx).unwrap();
+            restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &[], &ctx).unwrap();
             with_pool_of(&mut info, &address, |pool, index| {
                 assert!(pool.addresses()[&index].is_used(), "restore round {round}");
                 assert_eq!(pool.highest_used(), Some(index), "restore round {round}");
@@ -1356,7 +2077,7 @@ mod tests {
         assert_eq!(moved, 1);
 
         let ctx = LoadCtx::strict();
-        restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &ctx)
+        restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &[], &ctx)
             .expect("an unreachable row must not fail the wallet");
         assert_eq!(
             ctx.degradation()
@@ -1430,6 +2151,7 @@ mod tests {
             &wallet.wallet_id,
             &wallet,
             &mut info,
+            &[],
             &LoadCtx::strict(),
         )
         .expect_err("a row that contradicts its derivation is refused");
@@ -1514,6 +2236,7 @@ mod tests {
             &wallet.wallet_id,
             &wallet,
             &mut info,
+            &[],
             &LoadCtx::strict()
         )
         .is_err());
@@ -1646,5 +2369,899 @@ mod tests {
         let key_discriminants: BTreeSet<_> = key_variants.iter().map(key_type_to_i64).collect();
         assert_eq!(key_discriminants, BTreeSet::from([0, 1, 2]));
         assert_eq!(key_discriminants.len(), key_variants.len());
+    }
+
+    #[test]
+    fn should_keep_validation_only_derivation_separate_from_one_time_issuance_pool() {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+        use key_wallet::wallet::{
+            initialization::WalletAccountCreationOptions, ManagedWalletInfo, Wallet,
+        };
+
+        let mut conn = migrated_conn();
+        let wallet = Wallet::new_random(
+            dashcore::Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+            params![wallet.wallet_id.as_slice()],
+        )
+        .unwrap();
+
+        let probe_infos = |account_type: AccountType, count: u32| -> Vec<AddressInfo> {
+            let mut scratch = ManagedWalletInfo::from_wallet(&wallet, 0);
+            let mut accounts = scratch.accounts.all_accounts_mut();
+            let account = accounts
+                .iter_mut()
+                .find(|a| a.managed_account_type().to_account_type() == account_type)
+                .unwrap();
+            let pool = &mut account.managed_account_type_mut().address_pools_mut()[0];
+            let existing = pool.addresses().len() as u32;
+            if count > existing {
+                pool.generate_addresses(
+                    count - existing,
+                    &wallet.key_source_for_account(account_type),
+                )
+                .unwrap();
+            }
+            (0..count).map(|i| pool.addresses()[&i].clone()).collect()
+        };
+        let with_state = |info: &AddressInfo, state: AddressState| {
+            let mut copy = info.clone();
+            copy.state = state;
+            copy
+        };
+
+        let topup = probe_infos(AccountType::AssetLockAddressTopUp, 9);
+        let reg = probe_infos(AccountType::IdentityRegistration, 11);
+        let invite = probe_infos(AccountType::IdentityInvitation, 6);
+
+        let entries = [
+            // Occupied 0..=4 plus sparse Used row at index 8 (no 5..=7).
+            AccountAddressPoolEntry {
+                account_type: AccountType::AssetLockAddressTopUp,
+                pool_type: AddressPoolType::Absent,
+                addresses: vec![
+                    with_state(&topup[0], AddressState::Used),
+                    with_state(&topup[1], AddressState::Used),
+                    with_state(&topup[2], AddressState::Used),
+                    with_state(&topup[3], AddressState::Reserved { at: 1003 }),
+                    with_state(&topup[4], AddressState::Reserved { at: 1004 }),
+                    with_state(&topup[8], AddressState::Used),
+                ],
+            },
+            // Occupied 0..=4 plus sparse Reserved row at index 10 (no 5..=9).
+            AccountAddressPoolEntry {
+                account_type: AccountType::IdentityRegistration,
+                pool_type: AddressPoolType::Absent,
+                addresses: vec![
+                    with_state(&reg[0], AddressState::Used),
+                    with_state(&reg[1], AddressState::Used),
+                    with_state(&reg[2], AddressState::Used),
+                    with_state(&reg[3], AddressState::Used),
+                    with_state(&reg[4], AddressState::Used),
+                    with_state(&reg[10], AddressState::Reserved { at: 4242 }),
+                ],
+            },
+            // Contiguous authoritative snapshot 0..=5 with explicit Available at index 5.
+            AccountAddressPoolEntry {
+                account_type: AccountType::IdentityInvitation,
+                pool_type: AddressPoolType::Absent,
+                addresses: vec![
+                    with_state(&invite[0], AddressState::Used),
+                    with_state(&invite[1], AddressState::Used),
+                    with_state(&invite[2], AddressState::Used),
+                    with_state(&invite[3], AddressState::Used),
+                    with_state(&invite[4], AddressState::Used),
+                    with_state(&invite[5], AddressState::Available),
+                ],
+            },
+        ];
+        {
+            let tx = conn.transaction().unwrap();
+            apply_pools(&tx, &wallet.wallet_id, &entries).unwrap();
+            tx.commit().unwrap();
+        }
+
+        let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let ctx = LoadCtx::strict();
+        let restored =
+            restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &[], &ctx).unwrap();
+        assert!(
+            !ctx.degradation().degraded,
+            "floor-guarded sparse reservation must load clean: {:?}",
+            ctx.degradation().by_site
+        );
+        assert_eq!(
+            restored.funding_issuance_floors,
+            BTreeMap::from([
+                (AccountType::AssetLockAddressTopUp, 8),
+                (AccountType::IdentityRegistration, 10),
+            ])
+        );
+
+        let topup_acct = info.accounts.asset_lock_address_topup.as_mut().unwrap();
+        assert_eq!(
+            topup_acct.managed_account_type().address_pools()[0].highest_generated(),
+            Some(4),
+            "validation-only derivation for sparse row 8 must not extend the issuance pool"
+        );
+        assert!(topup_acct.next_address(None).is_err());
+
+        let reg_acct = info.accounts.identity_registration.as_mut().unwrap();
+        assert_eq!(
+            reg_acct.managed_account_type().address_pools()[0].highest_generated(),
+            Some(4),
+            "validation-only derivation for sparse row 10 must not extend the issuance pool"
+        );
+        assert!(reg_acct.next_address(None).is_err());
+
+        let invite_acct = info.accounts.identity_invitation.as_mut().unwrap();
+        assert_eq!(
+            invite_acct.managed_account_type().address_pools()[0].highest_generated(),
+            Some(5),
+            "contiguous authoritative snapshot entry at index 5 must be preserved"
+        );
+        assert_eq!(invite_acct.next_address(None).unwrap(), invite[5].address);
+
+        // Corrupting the sparse row must still fail validation.
+        conn.execute(
+            "UPDATE core_address_pool SET script = ?1 \
+             WHERE wallet_id = ?2 AND account_type = 'asset_lock_address_topup' \
+               AND address_index = 8",
+            params![
+                hex::decode(format!("76a914{}88ac", "42".repeat(20))).unwrap(),
+                wallet.wallet_id.as_slice(),
+            ],
+        )
+        .unwrap();
+        let mut fresh = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let err = restore_pools(
+            &conn,
+            &wallet.wallet_id,
+            &wallet,
+            &mut fresh,
+            &[],
+            &LoadCtx::strict(),
+        )
+        .expect_err("a corrupt sparse row must still be refused");
+        assert!(
+            matches!(
+                err,
+                WalletStorageError::BlobDecode { reason }
+                    if reason == "core pool row conflicts with its derived address or key"
+            ),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn should_advance_funding_frontier_only_for_connected_confirmed_credits() {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+        use key_wallet::wallet::{
+            initialization::WalletAccountCreationOptions, ManagedWalletInfo, Wallet,
+        };
+
+        let wallet = Wallet::new_random(
+            dashcore::Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .unwrap();
+        let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let key_source = wallet.key_source_for_account(AccountType::AssetLockAddressTopUp);
+        let account = info.accounts.asset_lock_address_topup.as_mut().unwrap();
+        let pool = &mut account.managed_account_type_mut().address_pools_mut()[0];
+
+        // Mark indices 1..=4 locally Used while leaving index 0 Available (stale).
+        // Confirming only index 0 must mark index 0 Used and unlock index 5 ONLY
+        // (not 6..=9 from local Used 1..=4). A sparse unconnected credit at index 12
+        // must not be reached.
+        let mut probe = pool.clone();
+        probe.generate_addresses(8, &key_source).unwrap();
+        let addr0 = probe.addresses()[&0].address.clone();
+        let addr12 = probe.addresses()[&12].address.clone();
+        for idx in 1..5u32 {
+            let addr = pool.addresses()[&idx].address.clone();
+            assert!(pool.mark_used(&addr));
+        }
+
+        let records = vec![
+            make_asset_lock_record(1, &[&addr0], in_block_ctx(100, 100, Some(0))),
+            make_asset_lock_record(2, &[&addr12], in_block_ctx(101, 101, Some(0))),
+        ];
+        let history = CreditProofHistory::from_records(&records, dashcore::Network::Testnet);
+        extend_funding_pool_from_confirmed_credits(pool, &key_source, &history).unwrap();
+        protect_known_used_credits(pool, &history);
+
+        assert!(
+            pool.addresses()[&0].is_used(),
+            "confirmed index 0 must be marked Used"
+        );
+        assert_eq!(
+            pool.highest_generated(),
+            Some(5),
+            "only index 0 confirmed => frontier is 0 + 5 = 5, never extended by local Used 1..=4 or sparse 12"
+        );
+        assert!(pool.addresses()[&5].is_available());
+    }
+
+    fn make_asset_lock_record(
+        tag: u8,
+        credit_addresses: &[&dashcore::Address],
+        context: key_wallet::transaction_checking::TransactionContext,
+    ) -> TransactionRecord {
+        use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
+        use dashcore::blockdata::transaction::TransactionPayload;
+        use dashcore::{OutPoint, ScriptBuf, Transaction, TxIn, TxOut};
+        use key_wallet::managed_account::transaction_record::TransactionDirection;
+        use key_wallet::transaction_checking::TransactionType;
+
+        let credit_outputs: Vec<TxOut> = credit_addresses
+            .iter()
+            .map(|addr| TxOut {
+                value: 60_000,
+                script_pubkey: addr.script_pubkey(),
+            })
+            .collect();
+        let tx = Transaction {
+            version: 3,
+            lock_time: 0,
+            input: vec![TxIn {
+                previous_output: OutPoint::new(
+                    dashcore::Txid::from_byte_array([tag; 32]),
+                    u32::from(tag),
+                ),
+                ..Default::default()
+            }],
+            output: vec![TxOut {
+                value: 60_000 * credit_outputs.len() as u64,
+                script_pubkey: ScriptBuf::new_op_return(&[]),
+            }],
+            special_transaction_payload: Some(TransactionPayload::AssetLockPayloadType(
+                AssetLockPayload::new(credit_outputs),
+            )),
+        };
+        TransactionRecord::new(
+            tx,
+            AccountType::AssetLockAddressTopUp,
+            context,
+            TransactionType::AssetLock,
+            TransactionDirection::Internal,
+            Vec::new(),
+            Vec::new(),
+            0,
+        )
+    }
+
+    fn in_block_ctx(
+        height: u32,
+        hash_byte: u8,
+        position: Option<u32>,
+    ) -> key_wallet::transaction_checking::TransactionContext {
+        use dashcore::BlockHash;
+        use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
+
+        let info = BlockInfo::new(height, BlockHash::from_byte_array([hash_byte; 32]), height);
+        let info = match position {
+            Some(pos) => info.with_position(pos),
+            None => info,
+        };
+        TransactionContext::InBlock(info)
+    }
+
+    fn topup_fixture() -> (
+        rusqlite::Connection,
+        key_wallet::wallet::Wallet,
+        key_wallet::wallet::ManagedWalletInfo,
+        Vec<dashcore::Address>,
+    ) {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+        use key_wallet::wallet::{
+            initialization::WalletAccountCreationOptions, ManagedWalletInfo, Wallet,
+        };
+
+        let conn = migrated_conn();
+        let wallet = Wallet::new_random(
+            dashcore::Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+            params![wallet.wallet_id.as_slice()],
+        )
+        .unwrap();
+        let info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let key_source = wallet.key_source_for_account(AccountType::AssetLockAddressTopUp);
+        let mut probe = info
+            .accounts
+            .asset_lock_address_topup
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0]
+            .clone();
+        probe.generate_addresses(16, &key_source).unwrap();
+        let addrs = (0..20u32)
+            .map(|idx| probe.addresses()[&idx].address.clone())
+            .collect();
+        (conn, wallet, info, addrs)
+    }
+
+    #[test]
+    fn should_not_join_older_out_of_window_credit_with_later_in_window_credit_and_still_protect_it()
+    {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+
+        let (conn, wallet, mut info, addrs) = topup_fixture();
+        // Older block 100 pays out-of-window index 5; later block 101 pays in-window index 0.
+        let records = vec![
+            make_asset_lock_record(1, &[&addrs[5]], in_block_ctx(100, 100, Some(0))),
+            make_asset_lock_record(2, &[&addrs[0]], in_block_ctx(101, 101, Some(0))),
+        ];
+        restore_pools(
+            &conn,
+            &wallet.wallet_id,
+            &wallet,
+            &mut info,
+            &records,
+            &LoadCtx::strict(),
+        )
+        .unwrap();
+
+        let pool = &info
+            .accounts
+            .asset_lock_address_topup
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        assert_eq!(
+            pool.highest_generated(),
+            Some(5),
+            "older out-of-window credit at height 100 must not join later height 101 to reach index 10"
+        );
+        assert!(pool.addresses()[&0].is_used());
+        assert!(
+            pool.addresses()[&5].is_used(),
+            "historical out-of-window index 5 must still be marked Used once reachable"
+        );
+
+        // Adding a later in-window credit at height 102 (index 1) extends to 6, skipping protected 5.
+        let (conn2, wallet2, mut info2, addrs2) = topup_fixture();
+        let records2 = vec![
+            make_asset_lock_record(1, &[&addrs2[5]], in_block_ctx(100, 100, Some(0))),
+            make_asset_lock_record(2, &[&addrs2[0]], in_block_ctx(101, 101, Some(0))),
+            make_asset_lock_record(3, &[&addrs2[1]], in_block_ctx(102, 102, Some(0))),
+        ];
+        restore_pools(
+            &conn2,
+            &wallet2.wallet_id,
+            &wallet2,
+            &mut info2,
+            &records2,
+            &LoadCtx::strict(),
+        )
+        .unwrap();
+        let pool2 = &info2
+            .accounts
+            .asset_lock_address_topup
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        assert_eq!(pool2.highest_generated(), Some(6));
+        assert!(pool2.addresses()[&5].is_used());
+        assert!(pool2.addresses()[&6].is_available());
+    }
+
+    #[test]
+    fn should_handle_same_height_multiple_txs_safely_with_and_without_positions() {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+
+        // 1. Order unavailable (`position: None`): safe for any real order & permutation-invariant.
+        for reversed in [false, true] {
+            let (conn, wallet, mut info, addrs) = topup_fixture();
+            let mut records = vec![
+                make_asset_lock_record(10, &[&addrs[0]], in_block_ctx(100, 100, None)),
+                make_asset_lock_record(11, &[&addrs[5]], in_block_ctx(100, 100, None)),
+            ];
+            if reversed {
+                records.reverse();
+            }
+            restore_pools(
+                &conn,
+                &wallet.wallet_id,
+                &wallet,
+                &mut info,
+                &records,
+                &LoadCtx::strict(),
+            )
+            .unwrap();
+            let pool = &info
+                .accounts
+                .asset_lock_address_topup
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0];
+            assert_eq!(
+                pool.highest_generated(),
+                Some(5),
+                "unordered same-height txs must use block-start frontier (reversed={reversed})"
+            );
+            assert!(pool.addresses()[&0].is_used());
+            assert!(
+                pool.addresses()[&5].is_used(),
+                "unlinked same-height credit at index 5 must still be protected once reachable"
+            );
+        }
+
+        // 2. Order unavailable, both in block-start window (0 and 3 <= 4): frontier advances to 3 + 5 = 8.
+        {
+            let (conn, wallet, mut info, addrs) = topup_fixture();
+            let records = vec![
+                make_asset_lock_record(12, &[&addrs[0]], in_block_ctx(100, 100, None)),
+                make_asset_lock_record(13, &[&addrs[3]], in_block_ctx(100, 100, None)),
+            ];
+            restore_pools(
+                &conn,
+                &wallet.wallet_id,
+                &wallet,
+                &mut info,
+                &records,
+                &LoadCtx::strict(),
+            )
+            .unwrap();
+            let pool = &info
+                .accounts
+                .asset_lock_address_topup
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0];
+            assert_eq!(pool.highest_generated(), Some(8));
+            assert!(pool.addresses()[&0].is_used());
+            assert!(pool.addresses()[&3].is_used());
+        }
+
+        // 3. Duplicate positions or differing block hashes at same height fall back to block-start frontier.
+        for (hash_b, pos_b) in [(100u8, Some(0u32)), (101u8, Some(1u32))] {
+            let (conn, wallet, mut info, addrs) = topup_fixture();
+            let records = vec![
+                make_asset_lock_record(14, &[&addrs[0]], in_block_ctx(100, 100, Some(0))),
+                make_asset_lock_record(15, &[&addrs[5]], in_block_ctx(100, hash_b, pos_b)),
+            ];
+            restore_pools(
+                &conn,
+                &wallet.wallet_id,
+                &wallet,
+                &mut info,
+                &records,
+                &LoadCtx::strict(),
+            )
+            .unwrap();
+            let pool = &info
+                .accounts
+                .asset_lock_address_topup
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0];
+            assert_eq!(pool.highest_generated(), Some(5));
+            assert!(pool.addresses()[&5].is_used());
+        }
+
+        // 4. True persisted distinct positions in same block: forward order chains, reverse stops at 5.
+        {
+            let (conn, wallet, mut info, addrs) = topup_fixture();
+            // Supplied out of position order to prove sorting by true persisted position.
+            let records = vec![
+                make_asset_lock_record(16, &[&addrs[5]], in_block_ctx(100, 100, Some(2))),
+                make_asset_lock_record(17, &[&addrs[0]], in_block_ctx(100, 100, Some(1))),
+            ];
+            restore_pools(
+                &conn,
+                &wallet.wallet_id,
+                &wallet,
+                &mut info,
+                &records,
+                &LoadCtx::strict(),
+            )
+            .unwrap();
+            let pool = &info
+                .accounts
+                .asset_lock_address_topup
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0];
+            assert_eq!(
+                pool.highest_generated(),
+                Some(10),
+                "true persisted forward positions (1 then 2) must chain 0 -> 5 -> 10"
+            );
+            assert!(pool.addresses()[&0].is_used());
+            assert!(pool.addresses()[&5].is_used());
+        }
+        {
+            let (conn, wallet, mut info, addrs) = topup_fixture();
+            let records = vec![
+                make_asset_lock_record(18, &[&addrs[5]], in_block_ctx(100, 100, Some(1))),
+                make_asset_lock_record(19, &[&addrs[0]], in_block_ctx(100, 100, Some(2))),
+            ];
+            restore_pools(
+                &conn,
+                &wallet.wallet_id,
+                &wallet,
+                &mut info,
+                &records,
+                &LoadCtx::strict(),
+            )
+            .unwrap();
+            let pool = &info
+                .accounts
+                .asset_lock_address_topup
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0];
+            assert_eq!(
+                pool.highest_generated(),
+                Some(5),
+                "reverse persisted positions (5 at pos 1, 0 at pos 2) must not advance past 5"
+            );
+            assert!(pool.addresses()[&0].is_used());
+            assert!(pool.addresses()[&5].is_used());
+        }
+    }
+
+    #[test]
+    fn should_rediscover_chained_credit_outputs_within_a_single_transaction() {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+
+        let (conn, wallet, mut info, addrs) = topup_fixture();
+        // Reverse credit output order within one tx: mirrors key-wallet's `use_addresses_until_settled`.
+        let records = vec![make_asset_lock_record(
+            20,
+            &[&addrs[10], &addrs[5], &addrs[0]],
+            in_block_ctx(100, 100, None),
+        )];
+        restore_pools(
+            &conn,
+            &wallet.wallet_id,
+            &wallet,
+            &mut info,
+            &records,
+            &LoadCtx::strict(),
+        )
+        .unwrap();
+        let pool = &info
+            .accounts
+            .asset_lock_address_topup
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        assert_eq!(pool.highest_generated(), Some(15));
+        for idx in [0, 5, 10] {
+            assert!(pool.addresses()[&idx].is_used());
+        }
+        assert!(pool.addresses()[&15].is_available());
+
+        // Single tx paying [0, 6] cannot bridge gap 5 (0 + 5 = 5 < 6).
+        let (conn2, wallet2, mut info2, addrs2) = topup_fixture();
+        let records2 = vec![make_asset_lock_record(
+            21,
+            &[&addrs2[0], &addrs2[6]],
+            in_block_ctx(100, 100, None),
+        )];
+        restore_pools(
+            &conn2,
+            &wallet2.wallet_id,
+            &wallet2,
+            &mut info2,
+            &records2,
+            &LoadCtx::strict(),
+        )
+        .unwrap();
+        let pool2 = &info2
+            .accounts
+            .asset_lock_address_topup
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()[0];
+        assert_eq!(pool2.highest_generated(), Some(5));
+        assert!(pool2.addresses()[&0].is_used());
+        assert!(!pool2.addresses().contains_key(&6));
+    }
+
+    #[test]
+    fn should_handle_repeat_credits_duplicate_records_and_unconfirmed_protection() {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+        use key_wallet::transaction_checking::TransactionContext;
+
+        // 1. Repeat credit to index 5 at a later in-window height advances to 10.
+        {
+            let (conn, wallet, mut info, addrs) = topup_fixture();
+            let records = vec![
+                make_asset_lock_record(30, &[&addrs[5]], in_block_ctx(100, 100, Some(0))),
+                make_asset_lock_record(31, &[&addrs[0]], in_block_ctx(101, 101, Some(0))),
+                make_asset_lock_record(32, &[&addrs[5]], in_block_ctx(102, 102, Some(0))),
+            ];
+            restore_pools(
+                &conn,
+                &wallet.wallet_id,
+                &wallet,
+                &mut info,
+                &records,
+                &LoadCtx::strict(),
+            )
+            .unwrap();
+            let pool = &info
+                .accounts
+                .asset_lock_address_topup
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0];
+            assert_eq!(
+                pool.highest_generated(),
+                Some(10),
+                "later repeat credit to index 5 (now in-window) must advance frontier to 10"
+            );
+            assert!(pool.addresses()[&5].is_used());
+        }
+
+        // 2. Repeated credits to index 0, duplicate records for same txid, and repeated restore_pools
+        //    must stay idempotent at frontier 5.
+        {
+            let (conn, wallet, mut info, addrs) = topup_fixture();
+            let rec = make_asset_lock_record(33, &[&addrs[0]], in_block_ctx(100, 100, Some(0)));
+            let records = vec![
+                rec.clone(),
+                rec,
+                make_asset_lock_record(34, &[&addrs[0]], in_block_ctx(101, 101, Some(0))),
+            ];
+            for round in 1..=2 {
+                restore_pools(
+                    &conn,
+                    &wallet.wallet_id,
+                    &wallet,
+                    &mut info,
+                    &records,
+                    &LoadCtx::strict(),
+                )
+                .unwrap();
+                let pool = &info
+                    .accounts
+                    .asset_lock_address_topup
+                    .as_ref()
+                    .unwrap()
+                    .managed_account_type()
+                    .address_pools()[0];
+                assert_eq!(pool.highest_generated(), Some(5), "round {round}");
+            }
+        }
+
+        // 3. Stored reservation at index 2 (even with a mempool record) stays Reserved and
+        //    never advances discovery; an unconfirmed credit at index 5 protects index 5 as
+        //    Used once reachable without advancing discovery to 10.
+        {
+            let (mut conn, wallet, mut info, addrs) = topup_fixture();
+            let mut stored_entries: Vec<AddressInfo> = info
+                .accounts
+                .asset_lock_address_topup
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0]
+                .addresses()
+                .values()
+                .cloned()
+                .collect();
+            stored_entries[2].state = AddressState::Reserved { at: 42 };
+            let tx = conn.transaction().unwrap();
+            apply_pools(
+                &tx,
+                &wallet.wallet_id,
+                &[AccountAddressPoolEntry {
+                    account_type: AccountType::AssetLockAddressTopUp,
+                    pool_type: AddressPoolType::Absent,
+                    addresses: stored_entries,
+                }],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+
+            let records = vec![
+                make_asset_lock_record(35, &[&addrs[2]], TransactionContext::Mempool),
+                make_asset_lock_record(38, &[&addrs[5]], TransactionContext::Mempool),
+                make_asset_lock_record(36, &[&addrs[0]], in_block_ctx(101, 101, Some(0))),
+                make_asset_lock_record(37, &[&addrs[1]], in_block_ctx(102, 102, Some(0))),
+            ];
+            restore_pools(
+                &conn,
+                &wallet.wallet_id,
+                &wallet,
+                &mut info,
+                &records,
+                &LoadCtx::strict(),
+            )
+            .unwrap();
+            let pool = &info
+                .accounts
+                .asset_lock_address_topup
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0];
+            assert_eq!(pool.highest_generated(), Some(6));
+            assert_eq!(
+                pool.addresses()[&2].reserved_at(),
+                Some(42),
+                "mempool record must not overwrite an existing reservation"
+            );
+            assert!(
+                pool.addresses()[&5].is_used(),
+                "unconfirmed credit at index 5 must be marked Used once reachable without advancing frontier"
+            );
+            assert!(pool.addresses()[&6].is_available());
+        }
+    }
+
+    #[test]
+    fn should_combine_sparse_finalize_and_credit_protection_across_repeated_restores() {
+        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+        use key_wallet::transaction_checking::TransactionContext;
+
+        // 1. Deferred sparse Reserved row at 8 + mempool credit at 8 + older tx-only
+        //    confirmed credit at 6 + later confirmed 0..=4 (frontier 9):
+        //    finalize must overlay Reserved 8 before protect_known_used_credits so the
+        //    unconfirmed credit does not clobber the reservation, and older height-100
+        //    credit at 6 stays protected without chaining past 9.
+        {
+            let (mut conn, wallet, mut info, addrs) = topup_fixture();
+            let key_source = wallet.key_source_for_account(AccountType::AssetLockAddressTopUp);
+            let mut probe = info
+                .accounts
+                .asset_lock_address_topup
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0]
+                .clone();
+            probe.generate_addresses(5, &key_source).unwrap();
+            let mut stored: Vec<AddressInfo> = (0..5u32)
+                .map(|idx| {
+                    let mut entry = probe.addresses()[&idx].clone();
+                    entry.state = AddressState::Used;
+                    entry
+                })
+                .collect();
+            let mut sparse_reserved = probe.addresses()[&8].clone();
+            sparse_reserved.state = AddressState::Reserved { at: 77 };
+            stored.push(sparse_reserved);
+            let tx = conn.transaction().unwrap();
+            apply_pools(
+                &tx,
+                &wallet.wallet_id,
+                &[AccountAddressPoolEntry {
+                    account_type: AccountType::AssetLockAddressTopUp,
+                    pool_type: AddressPoolType::Absent,
+                    addresses: stored,
+                }],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+
+            let mut records = vec![
+                make_asset_lock_record(40, &[&addrs[6]], in_block_ctx(100, 100, Some(0))),
+                make_asset_lock_record(41, &[&addrs[8]], TransactionContext::Mempool),
+            ];
+            for idx in 0..5u32 {
+                records.push(make_asset_lock_record(
+                    42 + idx as u8,
+                    &[&addrs[idx as usize]],
+                    in_block_ctx(101 + idx, 101 + idx as u8, Some(0)),
+                ));
+            }
+            for round in 1..=2 {
+                let restored = restore_pools(
+                    &conn,
+                    &wallet.wallet_id,
+                    &wallet,
+                    &mut info,
+                    &records,
+                    &LoadCtx::strict(),
+                )
+                .unwrap();
+                assert!(restored.funding_issuance_floors.is_empty(), "round {round}");
+                let pool = &info
+                    .accounts
+                    .asset_lock_address_topup
+                    .as_ref()
+                    .unwrap()
+                    .managed_account_type()
+                    .address_pools()[0];
+                assert_eq!(pool.highest_generated(), Some(9), "round {round}");
+                assert!(pool.addresses()[&6].is_used(), "round {round}");
+                assert_eq!(
+                    pool.addresses()[&8].reserved_at(),
+                    Some(77),
+                    "deferred sparse reservation must survive mempool credit (round {round})"
+                );
+                assert!(pool.addresses()[&9].is_available(), "round {round}");
+            }
+        }
+
+        // 2. Deferred sparse Available row at 6 (no row at 5) + older confirmed credit
+        //    at 6 (height 100) + later confirmed 1..=2 (heights 101..=102, frontier 7):
+        //    deferred Available snapshot must not erase confirmed proof at 6, and
+        //    repeated restore_pools must keep index 5 Available and frontier at 7.
+        {
+            let (mut conn, wallet, mut info, addrs) = topup_fixture();
+            let key_source = wallet.key_source_for_account(AccountType::AssetLockAddressTopUp);
+            let mut probe = info
+                .accounts
+                .asset_lock_address_topup
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()[0]
+                .clone();
+            probe.generate_addresses(3, &key_source).unwrap();
+            let mut stored: Vec<AddressInfo> = (0..5u32)
+                .map(|idx| probe.addresses()[&idx].clone())
+                .collect();
+            stored.push(probe.addresses()[&6].clone());
+            let tx = conn.transaction().unwrap();
+            apply_pools(
+                &tx,
+                &wallet.wallet_id,
+                &[AccountAddressPoolEntry {
+                    account_type: AccountType::AssetLockAddressTopUp,
+                    pool_type: AddressPoolType::Absent,
+                    addresses: stored,
+                }],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+
+            let records = vec![
+                make_asset_lock_record(50, &[&addrs[6]], in_block_ctx(100, 100, Some(0))),
+                make_asset_lock_record(51, &[&addrs[1]], in_block_ctx(101, 101, Some(0))),
+                make_asset_lock_record(52, &[&addrs[2]], in_block_ctx(102, 102, Some(0))),
+            ];
+            for round in 1..=2 {
+                let restored = restore_pools(
+                    &conn,
+                    &wallet.wallet_id,
+                    &wallet,
+                    &mut info,
+                    &records,
+                    &LoadCtx::strict(),
+                )
+                .unwrap();
+                assert!(restored.funding_issuance_floors.is_empty(), "round {round}");
+                let pool = &info
+                    .accounts
+                    .asset_lock_address_topup
+                    .as_ref()
+                    .unwrap()
+                    .managed_account_type()
+                    .address_pools()[0];
+                assert_eq!(pool.highest_generated(), Some(7), "round {round}");
+                assert!(pool.addresses()[&5].is_available(), "round {round}");
+                assert!(
+                    pool.addresses()[&6].is_used(),
+                    "confirmed out-of-window credit at deferred Available row 6 must be protected (round {round})"
+                );
+                assert!(pool.addresses()[&7].is_available(), "round {round}");
+            }
+        }
     }
 }
