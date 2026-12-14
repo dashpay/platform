@@ -1191,6 +1191,7 @@ impl PlatformPaymentAddressProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::RecordingPersister;
     use key_wallet::bip32::ExtendedPrivKey;
     use key_wallet::Network;
     use key_wallet_manager::WalletManager;
@@ -1673,41 +1674,12 @@ mod tests {
         );
     }
 
-    /// Records every changeset handed to `store`, so a test can assert what
-    /// the reconciliation actually persisted.
-    #[derive(Default)]
-    struct CapturingPersister {
-        stored: std::sync::Mutex<Vec<crate::changeset::PlatformWalletChangeSet>>,
-    }
-
-    impl crate::changeset::PlatformWalletPersistence for CapturingPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            changeset: crate::changeset::PlatformWalletChangeSet,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            self.stored.lock().expect("persister mutex").push(changeset);
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), crate::changeset::PersistenceError> {
-            Ok(())
-        }
-
-        fn load(
-            &self,
-        ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError>
-        {
-            Ok(crate::changeset::ClientStartState::default())
-        }
-    }
-
     /// Wallet wired to a capturing persister — the shared fixture for the
     /// reconciliation-seam tests below. `reconcile_address_infos` only
     /// touches provider / wallet_manager / persister; the rest mirrors the
     /// short-circuit fixture.
     async fn reconcile_seam_wallet(
-        recorder: Arc<CapturingPersister>,
+        recorder: Arc<RecordingPersister>,
     ) -> (
         crate::wallet::platform_addresses::PlatformAddressWallet,
         Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -1756,7 +1728,7 @@ mod tests {
     async fn reconcile_address_infos_persists_decremented_balance() {
         use dash_sdk::query_types::AddressInfo;
 
-        let recorder = Arc::new(CapturingPersister::default());
+        let recorder = Arc::new(RecordingPersister::default());
         let (wallet, wallet_manager) = reconcile_seam_wallet(recorder.clone()).await;
 
         // The provider knows the spent address via its persisted bijection
@@ -1787,7 +1759,7 @@ mod tests {
         // Scope the std mutex guard so it isn't held across the provider
         // read await below.
         {
-            let stored = recorder.stored.lock().expect("persister mutex");
+            let stored = recorder.stored_changesets();
             let entry = stored
                 .iter()
                 .filter_map(|cs| cs.platform_addresses.as_ref())
@@ -1833,7 +1805,7 @@ mod tests {
     async fn reconcile_pins_committed_credit_and_keeps_watermark() {
         use dash_sdk::query_types::AddressInfo;
 
-        let recorder = Arc::new(CapturingPersister::default());
+        let recorder = Arc::new(RecordingPersister::default());
         let (wallet, wallet_manager) = reconcile_seam_wallet(recorder).await;
 
         // Mid-incremental-sync provider: non-zero watermark, pre-credit
@@ -1898,7 +1870,7 @@ mod tests {
     async fn reconcile_keeps_watermark_on_input_only_drain() {
         use dash_sdk::query_types::AddressInfo;
 
-        let recorder = Arc::new(CapturingPersister::default());
+        let recorder = Arc::new(RecordingPersister::default());
         let (wallet, wallet_manager) = reconcile_seam_wallet(recorder).await;
 
         let addr = p2pkh(0x11);
@@ -1944,7 +1916,7 @@ mod tests {
     async fn reconcile_skips_entry_identical_to_committed_seed() {
         use dash_sdk::query_types::AddressInfo;
 
-        let recorder = Arc::new(CapturingPersister::default());
+        let recorder = Arc::new(RecordingPersister::default());
         let (wallet, wallet_manager) = reconcile_seam_wallet(recorder).await;
 
         // Seed already carries the post-credit state (600, nonce 1)

@@ -15,6 +15,7 @@ use crate::state_transition::batch_transition::batched_transition::document_tran
 use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
 use crate::state_transition::batch_transition::batched_transition::BatchedTransition;
 use crate::state_transition::batch_transition::document_create_transition::DocumentCreateTransition;
+use crate::state_transition::batch_transition::TokenClaimToPoolTransition;
 use crate::state_transition::batch_transition::{
     BatchTransition, BatchTransitionV0, BatchTransitionV1,
 };
@@ -37,6 +38,7 @@ use crate::state_transition::shield_from_asset_lock_transition::v1::ShieldFromAs
 use crate::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition;
 use crate::state_transition::{StateTransition, StateTransitionSignable};
 use crate::tests::fixtures::get_data_contract_fixture;
+use crate::util::hash::hash_single;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_value::{BinaryData, Identifier, Value};
@@ -403,6 +405,54 @@ fn assert_content_round_trips(label: &str, transition: &StateTransition) -> Vec<
         "{label}: the decoded content encodes to other bytes than it was decoded from"
     );
     signable_bytes
+}
+
+fn claim_to_pool_batch(claim: TokenClaimToPoolTransition) -> StateTransition {
+    StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
+        owner_id: Identifier::from([0x31; 32]),
+        transitions: vec![BatchedTransition::Token(TokenTransition::ClaimToPool(
+            claim,
+        ))],
+        user_fee_increase: 4,
+        signature_public_key_id: 2,
+        signature: BinaryData::new(vec![0x5c; 65]),
+    }))
+}
+
+#[test]
+fn should_keep_claim_to_pool_v0_wire_and_gate_the_nested_v1() {
+    let v0 = claim_to_pool_batch(token_claim_to_pool_transition_fixtures::fixture());
+    let legacy = v0.serialize_to_bytes().unwrap();
+    assert_eq!(
+        hex::encode(hash_single(&legacy)),
+        "dd301c41890244a3d65e51d5d258605c93ed7b66da6a628764a6dc395c5181f7"
+    );
+    // The only differences are the nested discriminant and the amount after claim_up_to.
+    let mut bytes = legacy.clone();
+    bytes[37] = 1;
+    bytes.insert(111, 42);
+    let latest = PlatformVersion::latest();
+    let previous = PlatformVersion::get(15).unwrap();
+    assert_eq!(
+        StateTransition::deserialize_from_bytes_untrusted_exact_in_version(&legacy, previous)
+            .unwrap(),
+        v0
+    );
+    assert!(
+        StateTransition::deserialize_from_bytes_untrusted_exact_in_version(&bytes, previous)
+            .is_err()
+    );
+    let v1 = StateTransition::deserialize_from_bytes_untrusted_exact_in_version(&bytes, latest)
+        .expect("active nested claim version");
+    assert_eq!(v1.serialize_to_bytes().unwrap(), bytes);
+    assert_eq!(*v1.active_version_range().start(), 16);
+    let content = assert_content_round_trips("claim to pool v1", &v1);
+    let mut other_amount = bytes;
+    other_amount[111] = 43;
+    let other =
+        StateTransition::deserialize_from_bytes_untrusted_exact_in_version(&other_amount, latest)
+            .unwrap();
+    assert_ne!(content, other.signable_bytes().unwrap());
 }
 
 /// The content of every kind of transition, in every generation, shielded kinds included,

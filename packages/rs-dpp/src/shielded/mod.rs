@@ -8,6 +8,7 @@ pub mod memo;
 #[cfg(feature = "state-transitions")]
 mod sighash;
 
+use crate::balances::credits::TokenAmount;
 use crate::util::hash::hash_single;
 pub use identity_create_denomination::is_allowed_identity_create_denomination;
 pub use max_actions_per_transition::{
@@ -210,6 +211,24 @@ pub struct OrchardBundleParams {
     pub proof: Vec<u8>,
     /// RedPallas binding signature (64 bytes) over the bundle's value balance.
     pub binding_signature: [u8; 64],
+}
+
+/// A claim bundle and, for version 1, the amount its outputs prove.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TokenClaimToPoolBundle {
+    /// The Orchard bundle creating the claimant's notes in the token pool.
+    pub bundle: OrchardBundleParams,
+    /// The amount signed by a version 1 claim, or `None` for version 0.
+    pub amount: Option<TokenAmount>,
+}
+
+impl From<OrchardBundleParams> for TokenClaimToPoolBundle {
+    fn from(bundle: OrchardBundleParams) -> Self {
+        Self {
+            bundle,
+            amount: None,
+        }
+    }
 }
 
 /// A serialized Orchard action extracted from a bundle.

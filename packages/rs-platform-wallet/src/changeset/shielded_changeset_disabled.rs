@@ -1,15 +1,7 @@
 //! Inert stand-in for [`ShieldedChangeSet`] used when the `shielded`
 //! feature is off.
 //!
-//! [`PlatformWalletChangeSet::shielded`] is a field in every feature
-//! combination so downstream crates can destructure the changeset
-//! exhaustively. They have to: a crate cannot `cfg` on a dependency's
-//! feature, so a field that exists only under `platform-wallet/shielded`
-//! is a field they can neither name nor omit once Cargo's feature
-//! unification turns that feature on behind their back.
-//!
 //! [`ShieldedChangeSet`]: crate::changeset::ShieldedChangeSet
-//! [`PlatformWalletChangeSet::shielded`]: crate::changeset::PlatformWalletChangeSet::shielded
 
 use crate::changeset::merge::Merge;
 
