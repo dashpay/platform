@@ -72,12 +72,21 @@
 //! The seed and any returned scalar are wrapped in [`Zeroizing`] so they
 //! are scrubbed when dropped.
 
+#[cfg(feature = "eddsa")]
+use dashcore::address::Payload;
 use dashcore::bls_sig_utils::BlsScheme;
 use dashcore::eddsa::{EddsaPkBytes, EddsaPkHash, EddsaSecretKey};
+use dashcore::Address;
+#[cfg(feature = "eddsa")]
+use dashcore::PubkeyHash;
 use key_wallet::account::derivation::AccountDerivation;
 use key_wallet::account::{AccountType, BLSAccount, EdDSAAccount};
-use key_wallet::bip32::{ChildIndex, ChildNumber, ExtendedPrivKey};
-use key_wallet::managed_account::address_pool::AddressPoolType;
+use key_wallet::bip32::{ChildIndex, ChildNumber, DerivationPath, ExtendedPrivKey};
+use key_wallet::error::Error as KeyWalletError;
+use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState, PublicKeyType};
+use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
+use key_wallet::{AddressInfo, AddressPool, Network};
 use zeroize::Zeroizing;
 
 use super::platform_wallet::PlatformWallet;
@@ -177,105 +186,256 @@ pub fn derive_platform_node_public_keys(
     Ok(out)
 }
 
+/// Why [`insert_platform_node_key`], [`insert_platform_node_entry`], or
+/// [`restore_platform_node_entry`] could not store a platform-node entry.
+#[derive(Debug, thiserror::Error)]
+pub enum PlatformNodePoolError {
+    /// The wallet has no managed provider-platform account.
+    #[error("wallet has no managed provider platform account")]
+    NoManagedAccount,
+    /// The managed provider-platform account lacks its hardened-only pool.
+    #[error("provider platform account has no AbsentHardened pool")]
+    MissingHardenedPool,
+    /// The index cannot form a hardened child number.
+    #[error("platform-node index {index} cannot form a hardened child number")]
+    InvalidChildIndex {
+        index: u32,
+        #[source]
+        source: KeyWalletError,
+    },
+    /// The hardened-only pool refused the entry.
+    #[error("platform-node pool refused the entry at index {index}")]
+    PoolRefused {
+        index: u32,
+        #[source]
+        source: KeyWalletError,
+    },
+}
+
+/// Build and insert one restored platform-node entry into a hardened
+/// `ProviderPlatformKeys` [`AddressPool`] at hardened `index`, preserving
+/// `state` and any public key already stored for `address` at `index` when
+/// `public_key` is `None`.
+///
+/// This is the single owner shared by typed (`Some(public_key)`) and keyless
+/// (`None`) platform-node restoration as well as [`insert_platform_node_entry`]:
+/// every entry receives the canonical `ProviderPlatformKeys` account path plus
+/// the hardened child `index'`.
+///
+/// As with [`insert_platform_node_entry`], `address` and `public_key` are
+/// stored verbatim and are **not** re-derived against the 20-byte platform node
+/// id (`SHA256(pubkey)[..20]`, rust-dashcore #884).
+///
+/// # Errors
+/// [`PlatformNodePoolError::InvalidChildIndex`] when `index` cannot form a
+/// hardened child number, or [`PlatformNodePoolError::PoolRefused`] when `pool`
+/// refuses the entry.
+pub fn restore_platform_node_entry(
+    pool: &mut AddressPool,
+    network: Network,
+    index: u32,
+    address: Address,
+    public_key: Option<[u8; 32]>,
+    state: AddressState,
+) -> Result<(), PlatformNodePoolError> {
+    let resolved_key = public_key
+        .map(|bytes| PublicKeyType::EdDSA(bytes.to_vec()))
+        .or_else(|| {
+            pool.addresses()
+                .get(&index)
+                .filter(|info| info.address == address)
+                .and_then(|info| info.public_key.clone())
+        });
+    let info = platform_node_entry(network, index, address, resolved_key, state)?;
+    insert_built_platform_node_entry(pool, info)
+}
+
+/// Build and insert one platform-node (Ed25519) entry into a hardened
+/// `ProviderPlatformKeys` [`AddressPool`] at hardened `index`, with its usage
+/// state, so it flows out as an ordinary typed [`PublicKeyType::EdDSA`] address
+/// row.
+///
+/// This is a persisted-row restore API: it stores the supplied `address` and
+/// `public_key` verbatim and does **not** verify that `address` is the key's
+/// 20-byte platform node id (`SHA256(pubkey)[..20]`, rust-dashcore #884);
+/// callers must pass a matching pair.
+///
+/// The recorded path is the `ProviderPlatformKeys` account path plus the
+/// hardened child `index'`, so entries produced by Platform registration
+/// ([`populate_platform_node_pool`]) and SQLite restore share one shape.
+///
+/// # Errors
+/// [`PlatformNodePoolError::InvalidChildIndex`] when `index` cannot form a
+/// hardened child number, or [`PlatformNodePoolError::PoolRefused`] when `pool`
+/// refuses the entry.
+pub fn insert_platform_node_entry(
+    pool: &mut AddressPool,
+    network: Network,
+    index: u32,
+    address: Address,
+    public_key: [u8; 32],
+    used: bool,
+) -> Result<(), PlatformNodePoolError> {
+    let state = if used {
+        AddressState::Used
+    } else {
+        AddressState::Available
+    };
+    restore_platform_node_entry(pool, network, index, address, Some(public_key), state)
+}
+
+fn insert_built_platform_node_entry(
+    pool: &mut AddressPool,
+    info: AddressInfo,
+) -> Result<(), PlatformNodePoolError> {
+    let index = info.index;
+    pool.insert(info)
+        .map_err(|source| PlatformNodePoolError::PoolRefused { index, source })
+}
+
+/// Store one platform-node (Ed25519) key in the managed
+/// `ProviderPlatformKeys` pool of `wallet_info` at its hardened `index`, with
+/// its usage state, so it flows out as an ordinary typed
+/// [`PublicKeyType::EdDSA`] address row.
+///
+/// This is a persisted-row restore API: it stores the supplied `address` and
+/// `public_key` verbatim and does **not** verify that `address` is the key's
+/// 20-byte platform node id (`SHA256(pubkey)[..20]`, rust-dashcore #884);
+/// callers must pass a matching pair.
+///
+/// The recorded path is the `ProviderPlatformKeys` account path plus the
+/// hardened child `index'`, so entries produced by Platform registration
+/// ([`populate_platform_node_pool`]) and SQLite restore share one shape.
+///
+/// # Errors
+/// [`PlatformNodePoolError`] when the wallet has no platform-node account or
+/// hardened pool, the hardened child cannot be built, or the pool refuses the
+/// entry.
+pub fn insert_platform_node_key(
+    wallet_info: &mut ManagedWalletInfo,
+    network: Network,
+    index: u32,
+    address: Address,
+    public_key: [u8; 32],
+    used: bool,
+) -> Result<(), PlatformNodePoolError> {
+    let pool = platform_node_pool(wallet_info)?;
+    insert_platform_node_entry(pool, network, index, address, public_key, used)
+}
+
+/// The hardened-only pool of the wallet's managed platform-node account.
+fn platform_node_pool(
+    wallet_info: &mut ManagedWalletInfo,
+) -> Result<&mut AddressPool, PlatformNodePoolError> {
+    wallet_info
+        .accounts
+        .provider_platform_keys
+        .as_mut()
+        .ok_or(PlatformNodePoolError::NoManagedAccount)?
+        .managed_account_type_mut()
+        .address_pools_mut()
+        .into_iter()
+        .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
+        .ok_or(PlatformNodePoolError::MissingHardenedPool)
+}
+
+/// The pool entry of a platform-node address at hardened `index`.
+fn platform_node_entry(
+    network: Network,
+    index: u32,
+    address: Address,
+    public_key: Option<PublicKeyType>,
+    state: AddressState,
+) -> Result<AddressInfo, PlatformNodePoolError> {
+    let account_path = AccountType::ProviderPlatformKeys.derivation_path(network);
+    let child = ChildIndex::new(index)
+        .map(ChildNumber::Hardened)
+        .map_err(KeyWalletError::Bip32)
+        .map_err(|source| PlatformNodePoolError::InvalidChildIndex { index, source })?;
+    let mut children: Vec<ChildNumber> = account_path.as_ref().to_vec();
+    children.push(child);
+    Ok(AddressInfo {
+        address,
+        public_key,
+        index,
+        path: DerivationPath::from(children),
+        state,
+    })
+}
+
 /// Insert a pre-derived platform-node (Ed25519) key batch into the
-/// managed `ProviderPlatformKeys` pool of a `ManagedWalletInfo` so those
-/// keys flow out as ordinary typed [`PublicKeyType::EdDSA`] address rows.
+/// managed `ProviderPlatformKeys` pool of a `ManagedWalletInfo`, each key
+/// unused. Entries have the shape [`insert_platform_node_key`] stores and are
+/// staged on a copy of the pool, so a refused key leaves the pool untouched.
 ///
 /// Called at registration (`PlatformWalletManager::register_wallet`),
 /// AFTER `ManagedWalletInfo::from_wallet` has created the (empty)
 /// platform-node account but BEFORE the address-pool snapshot is taken,
-/// so the EdDSA keys ride the normal address-persistence pipeline (they
-/// are persisted as typed core-address rows, restored by
-/// `restore_core_address_pools`) and the in-memory pool matches what a
-/// restore reconstructs. SLIP-10 Ed25519 is hardened-only, so this pool
-/// can never be extended later from the account xpub — this one-time
-/// registration-side population is the only source of these keys.
-///
-/// Each entry becomes a pool address keyed by its hardened index: the
-/// address is the P2PKH payload of the entry's 20-byte platform node id
-/// (`SHA256(pubkey)[..20]`, rust-dashcore #884), the path is the
-/// `ProviderPlatformKeys` account path plus the hardened index, and the
-/// typed key is `PublicKeyType::EdDSA(pubkey)`. The `node_id` field is
-/// trusted here — it was just computed by
-/// [`derive_platform_node_public_keys`] from the same pubkey. Mirrors the
-/// `AddressInfo` shape key-wallet's own EdDSA pool derivation produces, so
-/// a freshly-registered wallet and a restored one carry byte-identical
-/// pool entries.
+/// so the EdDSA keys ride the normal address-persistence pipeline and the
+/// in-memory pool matches what a restore reconstructs. SLIP-10 Ed25519 is
+/// hardened-only, so this pool can never be extended later from the account
+/// xpub — this one-time registration-side population is the only source of
+/// these keys. The `node_id` field is trusted here — it was just computed by
+/// [`derive_platform_node_public_keys`] from the same pubkey.
 ///
 /// A no-op when the wallet has no managed platform-node account or no
 /// `AbsentHardened` pool on it.
 ///
 /// # Errors
-/// [`PlatformWalletError::KeyDerivation`] if the `ProviderPlatformKeys`
-/// account derivation path or a hardened child index cannot be built, or
-/// the pool refuses a key whose address it already holds at another index.
+/// [`PlatformWalletError::KeyDerivation`] if a hardened child index cannot
+/// be built, or the pool refuses a key whose address it already holds at
+/// another index.
 #[cfg(feature = "eddsa")]
 pub fn populate_platform_node_pool(
-    wallet_info: &mut key_wallet::wallet::managed_wallet_info::ManagedWalletInfo,
+    wallet_info: &mut ManagedWalletInfo,
     keys: &[ProviderPlatformNodePubKey],
-    network: key_wallet::Network,
+    network: Network,
 ) -> Result<(), PlatformWalletError> {
-    use key_wallet::managed_account::address_pool::{AddressPoolType, AddressState, PublicKeyType};
-    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-    use key_wallet::AddressInfo;
-
     if keys.is_empty() {
         return Ok(());
     }
-    let Some(account) = wallet_info.accounts.provider_platform_keys.as_mut() else {
+    // No platform-node account or hardened pool: nothing to populate.
+    let Ok(pool) = platform_node_pool(wallet_info) else {
         return Ok(());
     };
-
-    let account_path = AccountType::ProviderPlatformKeys.derivation_path(network);
-    let base_children: Vec<key_wallet::bip32::ChildNumber> = account_path.as_ref().to_vec();
-
-    let mut infos: Vec<AddressInfo> = Vec::with_capacity(keys.len());
-    for key in keys {
-        // Trust the entry's node id — it was just derived from `public_key`.
-        let payload = dashcore::address::Payload::PubkeyHash(
-            dashcore::PubkeyHash::from_byte_array(key.node_id),
-        );
-        let address = dashcore::Address::new(network, payload);
-        let child = ChildIndex::new(key.index)
-            .map(ChildNumber::Hardened)
-            .map_err(|e| {
-                PlatformWalletError::KeyDerivation(format!(
-                    "failed to build hardened child index {}: {e:?}",
-                    key.index
-                ))
-            })?;
-        let mut children = base_children.clone();
-        children.push(child);
-        let path = key_wallet::bip32::DerivationPath::from(children);
-        infos.push(AddressInfo {
-            address,
-            public_key: Some(PublicKeyType::EdDSA(key.public_key.to_vec())),
-            index: key.index,
-            path,
-            state: AddressState::Available,
-        });
-    }
-
-    // The platform-node pool is `AbsentHardened` (SLIP-10 hardened-only).
-    if let Some(pool) = account
-        .managed_account_type_mut()
-        .address_pools_mut()
-        .into_iter()
-        .find(|p| p.pool_type() == AddressPoolType::AbsentHardened)
-    {
-        // Insert into a copy and keep it only once every key landed, so a
-        // refused key leaves the pool untouched.
-        let mut staged = pool.clone();
-        for info in infos {
-            let index = info.index;
-            staged.insert(info).map_err(|e| {
-                PlatformWalletError::KeyDerivation(format!(
-                    "failed to store platform node key {index} in its pool: {e}"
-                ))
-            })?;
+    let to_key_derivation = |error: PlatformNodePoolError| match error {
+        PlatformNodePoolError::InvalidChildIndex { index, source } => {
+            let detail = match &source {
+                KeyWalletError::Bip32(bip32_error) => format!("{bip32_error:?}"),
+                other => other.to_string(),
+            };
+            PlatformWalletError::KeyDerivation(format!(
+                "failed to build hardened child index {index}: {detail}"
+            ))
         }
-        *pool = staged;
+        PlatformNodePoolError::PoolRefused { index, source } => PlatformWalletError::KeyDerivation(
+            format!("failed to store platform node key {index} in its pool: {source}"),
+        ),
+        other => PlatformWalletError::KeyDerivation(other.to_string()),
+    };
+    // Build and validate every entry before inserting any into the staged pool
+    // so a later invalid child index is reported ahead of an earlier duplicate.
+    let mut entries = Vec::with_capacity(keys.len());
+    for key in keys {
+        let payload = Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id));
+        let address = Address::new(network, payload);
+        let entry = platform_node_entry(
+            network,
+            key.index,
+            address,
+            Some(PublicKeyType::EdDSA(key.public_key.to_vec())),
+            AddressState::Available,
+        )
+        .map_err(&to_key_derivation)?;
+        entries.push(entry);
     }
+    // Insert into a copy and keep it only once every key landed, so a
+    // refused key leaves the pool untouched.
+    let mut staged = pool.clone();
+    for entry in entries {
+        insert_built_platform_node_entry(&mut staged, entry).map_err(&to_key_derivation)?;
+    }
+    *pool = staged;
     Ok(())
 }
 
@@ -1169,25 +1329,46 @@ mod tests {
     #[cfg(feature = "eddsa")]
     #[test]
     fn populate_platform_node_pool_validates_batch_before_mutating() {
-        use key_wallet::managed_account::address_pool::AddressPoolType;
-        use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-        use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
-
         let wallet = seed_bearing_wallet(Network::Mainnet);
-        let keys = derive_platform_node_public_keys(&wallet, Network::Mainnet, 2)
+        let keys = derive_platform_node_public_keys(&wallet, Network::Mainnet, 3)
             .expect("platform-node derivation");
-        let mut invalid_index = keys.clone();
-        invalid_index[1].index = 1 << 31;
+        let invalid_child_index = 1u32 << 31;
+        let expected_invalid_index_msg = format!(
+            "failed to build hardened child index {invalid_child_index}: \
+             InvalidChildNumber({invalid_child_index})"
+        );
+        let dup_address = Address::new(
+            Network::Mainnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array(keys[0].node_id)),
+        );
+        let expected_dup_msg = format!(
+            "failed to store platform node key 1 in its pool: \
+             Invalid parameter: {dup_address} is already stored at another index"
+        );
+
+        let mut invalid_index = keys[..2].to_vec();
+        invalid_index[1].index = invalid_child_index;
         // Passes entry construction; the pool refuses the second insert.
-        let mut duplicate_node_id = keys;
+        let mut duplicate_node_id = keys[..2].to_vec();
         duplicate_node_id[1].node_id = duplicate_node_id[0].node_id;
 
-        for batch in [invalid_index, duplicate_node_id] {
+        for (label, batch, expected_msg) in [
+            ("invalid_index", invalid_index, &expected_invalid_index_msg),
+            ("duplicate_node_id", duplicate_node_id, &expected_dup_msg),
+        ] {
             let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
 
             let result = populate_platform_node_pool(&mut wallet_info, &batch, Network::Mainnet);
 
-            assert!(matches!(result, Err(PlatformWalletError::KeyDerivation(_))));
+            match result {
+                Err(PlatformWalletError::KeyDerivation(msg)) => {
+                    assert_eq!(
+                        &msg, expected_msg,
+                        "{label}: unexpected KeyDerivation message"
+                    );
+                }
+                other => panic!("{label}: expected Err(KeyDerivation), got {other:?}"),
+            }
             let account = wallet_info
                 .accounts
                 .provider_platform_keys
@@ -1201,9 +1382,51 @@ mod tests {
                 .expect("AbsentHardened pool");
             assert!(
                 pool.addresses().is_empty(),
-                "a refused later key must not leave earlier keys inserted"
+                "{label}: a refused later key must not leave earlier keys inserted"
             );
         }
+    }
+
+    #[cfg(feature = "eddsa")]
+    #[test]
+    fn populate_platform_node_pool_validates_all_indices_before_inserting() {
+        let wallet = seed_bearing_wallet(Network::Mainnet);
+        let mut batch = derive_platform_node_public_keys(&wallet, Network::Mainnet, 3)
+            .expect("platform-node derivation");
+        let invalid_child_index = 1u32 << 31;
+        // Duplicate address at index 1 followed by an invalid hardened child
+        // index at index 2: entry construction validates every index first.
+        batch[1].node_id = batch[0].node_id;
+        batch[2].index = invalid_child_index;
+
+        let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let result = populate_platform_node_pool(&mut wallet_info, &batch, Network::Mainnet);
+
+        let expected = format!(
+            "failed to build hardened child index {invalid_child_index}: \
+             InvalidChildNumber({invalid_child_index})"
+        );
+        match result {
+            Err(PlatformWalletError::KeyDerivation(msg)) => {
+                assert_eq!(msg, expected);
+            }
+            other => panic!("expected Err(KeyDerivation), got {other:?}"),
+        }
+        let account = wallet_info
+            .accounts
+            .provider_platform_keys
+            .as_ref()
+            .expect("managed platform-node account");
+        let pool = account
+            .managed_account_type()
+            .address_pools()
+            .into_iter()
+            .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
+            .expect("AbsentHardened pool");
+        assert!(
+            pool.addresses().is_empty(),
+            "failed batch must leave pool untouched"
+        );
     }
 
     /// The secp256k1 (owner / voting) families must derive at the DIP-3
@@ -1359,5 +1582,378 @@ mod tests {
                 "{kind:?} watch-only derivation must match m/9'/5'/3'/{family}/19"
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "eddsa"))]
+mod platform_node_pool_tests {
+    use super::*;
+    use crate::changeset::provider_key_account::provider_key_test_wallet;
+
+    #[test]
+    fn should_restore_used_bookkeeping_when_inserting_a_used_platform_node_key() {
+        let wallet = provider_key_test_wallet();
+        let key = derive_platform_node_public_keys(&wallet, Network::Testnet, 8)
+            .expect("platform-node derivation")
+            .pop()
+            .expect("derived key");
+        let payload = Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id));
+        let address = Address::new(Network::Testnet, payload);
+        let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+
+        insert_platform_node_key(
+            &mut wallet_info,
+            Network::Testnet,
+            key.index,
+            address,
+            key.public_key,
+            true,
+        )
+        .expect("restore used platform-node row");
+
+        let account = wallet_info
+            .accounts
+            .provider_platform_keys
+            .as_ref()
+            .expect("managed platform-node account");
+        let pool = account
+            .managed_account_type()
+            .address_pools()
+            .into_iter()
+            .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
+            .cloned()
+            .expect("AbsentHardened pool");
+        let restored = pool.addresses().get(&key.index).expect("restored entry");
+        assert!(restored.is_used());
+        assert_eq!(pool.highest_used(), Some(key.index));
+    }
+
+    #[test]
+    fn should_refuse_a_platform_node_key_without_a_managed_account() {
+        let wallet = provider_key_test_wallet();
+        let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        wallet_info.accounts.provider_platform_keys = None;
+        let address = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x42; 20])),
+        );
+
+        let err = insert_platform_node_key(
+            &mut wallet_info,
+            Network::Testnet,
+            0,
+            address.clone(),
+            [0x24; 32],
+            false,
+        )
+        .expect_err("an unmanaged account must not report a successful insert");
+
+        assert!(matches!(err, PlatformNodePoolError::NoManagedAccount));
+    }
+
+    #[test]
+    fn should_clear_stale_used_bookkeeping_when_a_platform_node_key_is_downgraded() {
+        let wallet = provider_key_test_wallet();
+        let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 8)
+            .expect("platform-node derivation");
+        let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+
+        for key in [&keys[2], &keys[7]] {
+            let payload = Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id));
+            let address = Address::new(Network::Testnet, payload);
+            insert_platform_node_key(
+                &mut wallet_info,
+                Network::Testnet,
+                key.index,
+                address.clone(),
+                key.public_key,
+                true,
+            )
+            .expect("insert used platform-node row");
+        }
+
+        for (key, expected_highest) in [(&keys[7], Some(keys[2].index)), (&keys[2], None)] {
+            let payload = Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id));
+            let address = Address::new(Network::Testnet, payload);
+            insert_platform_node_key(
+                &mut wallet_info,
+                Network::Testnet,
+                key.index,
+                address.clone(),
+                key.public_key,
+                false,
+            )
+            .expect("downgrade platform-node row to available");
+
+            let account = wallet_info
+                .accounts
+                .provider_platform_keys
+                .as_ref()
+                .expect("managed platform-node account");
+            let pool = account
+                .managed_account_type()
+                .address_pools()
+                .into_iter()
+                .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
+                .expect("AbsentHardened pool");
+            assert!(!pool.addresses()[&key.index].is_used());
+            assert_eq!(pool.highest_used(), expected_highest);
+        }
+    }
+
+    #[test]
+    fn should_refuse_a_platform_node_key_without_a_hardened_pool() {
+        let wallet = provider_key_test_wallet();
+        let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 1)
+            .expect("platform-node derivation");
+        let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let account = info
+            .accounts
+            .provider_platform_keys
+            .as_mut()
+            .expect("managed platform-node account must exist");
+        for pool in account.managed_account_type_mut().address_pools_mut() {
+            *pool = AddressPool::new_without_generation(
+                pool.base_path().clone(),
+                AddressPoolType::Absent,
+                pool.gap_limit(),
+                pool.network(),
+            );
+        }
+
+        let key = &keys[0];
+        let address = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id)),
+        );
+        let result = insert_platform_node_key(
+            &mut info,
+            Network::Testnet,
+            key.index,
+            address.clone(),
+            key.public_key,
+            false,
+        );
+        assert!(matches!(
+            result,
+            Err(PlatformNodePoolError::MissingHardenedPool)
+        ));
+    }
+
+    #[test]
+    fn should_build_same_entry_as_populate_platform_node_pool() {
+        let wallet = provider_key_test_wallet();
+        let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 2)
+            .expect("platform-node derivation");
+
+        let mut populated_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        populate_platform_node_pool(&mut populated_info, &keys, Network::Testnet)
+            .expect("populate platform-node pool");
+        let populated_pool = platform_node_pool(&mut populated_info).expect("populated pool");
+
+        let mut direct_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let direct_pool = platform_node_pool(&mut direct_info).expect("direct pool");
+        for key in &keys {
+            let address = Address::new(
+                Network::Testnet,
+                Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id)),
+            );
+            insert_platform_node_entry(
+                direct_pool,
+                Network::Testnet,
+                key.index,
+                address,
+                key.public_key,
+                false,
+            )
+            .expect("insert platform-node entry");
+        }
+
+        let expected_account_path =
+            AccountType::ProviderPlatformKeys.derivation_path(Network::Testnet);
+        for key in &keys {
+            let from_populate = populated_pool
+                .addresses()
+                .get(&key.index)
+                .expect("populated entry");
+            let from_entry = direct_pool
+                .addresses()
+                .get(&key.index)
+                .expect("direct entry");
+            let mut expected_path = expected_account_path.clone();
+            expected_path.push(ChildNumber::Hardened(
+                ChildIndex::new(key.index).expect("valid hardened child index"),
+            ));
+            let expected_address: Address = Address::new(
+                Network::Testnet,
+                Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id)),
+            );
+            let expected_public_key = Some(PublicKeyType::EdDSA(key.public_key.to_vec()));
+
+            assert_eq!(from_entry.address, expected_address);
+            assert_eq!(from_entry.path, expected_path);
+            assert_eq!(from_entry.public_key, expected_public_key);
+            assert_eq!(from_entry.state, AddressState::Available);
+            assert_eq!(from_entry.address, from_populate.address);
+            assert_eq!(from_entry.path, from_populate.path);
+            assert_eq!(from_entry.public_key, from_populate.public_key);
+            assert_eq!(from_entry.state, from_populate.state);
+        }
+    }
+
+    #[test]
+    fn should_map_invalid_hardened_child_index_to_invalid_child_index() {
+        let wallet = provider_key_test_wallet();
+        let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let pool = platform_node_pool(&mut wallet_info).expect("AbsentHardened pool");
+        let address = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x42; 20])),
+        );
+        let invalid_index = 1 << 31;
+
+        let err = insert_platform_node_entry(
+            pool,
+            Network::Testnet,
+            invalid_index,
+            address,
+            [0x24; 32],
+            false,
+        )
+        .expect_err("hardened child index >= 2^31 must fail");
+
+        assert!(matches!(
+            err,
+            PlatformNodePoolError::InvalidChildIndex { index, .. } if index == invalid_index
+        ));
+    }
+
+    #[test]
+    fn should_restore_keyless_platform_node_entry_preserving_state_and_existing_key() {
+        let wallet = provider_key_test_wallet();
+        let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 2)
+            .expect("platform-node derivation");
+        let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let pool = platform_node_pool(&mut wallet_info).expect("AbsentHardened pool");
+
+        let addr0 = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array(keys[0].node_id)),
+        );
+        let addr1 = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array(keys[1].node_id)),
+        );
+        let mut expected_path0 =
+            AccountType::ProviderPlatformKeys.derivation_path(Network::Testnet);
+        expected_path0.push(ChildNumber::Hardened(ChildIndex::ZERO));
+
+        // 1. Keyless restore into an empty slot records the hardened path and Reserved state.
+        restore_platform_node_entry(
+            pool,
+            Network::Testnet,
+            0,
+            addr0.clone(),
+            None,
+            AddressState::Reserved { at: 42 },
+        )
+        .expect("restore reserved keyless entry");
+        let entry0 = pool.addresses().get(&0).expect("restored keyless entry");
+        assert_eq!(entry0.address, addr0);
+        assert_eq!(entry0.public_key, None);
+        assert_eq!(entry0.path, expected_path0);
+        assert_eq!(entry0.state, AddressState::Reserved { at: 42 });
+
+        // 2. Typed restore records EdDSA public key and Available state.
+        restore_platform_node_entry(
+            pool,
+            Network::Testnet,
+            1,
+            addr1.clone(),
+            Some(keys[1].public_key),
+            AddressState::Available,
+        )
+        .expect("restore typed entry");
+        let expected_key1 = Some(PublicKeyType::EdDSA(keys[1].public_key.to_vec()));
+        assert_eq!(pool.addresses()[&1].public_key, expected_key1);
+        assert_eq!(pool.addresses()[&1].state, AddressState::Available);
+
+        // 3. Keyless restore over an existing slot preserves its public key while updating state.
+        restore_platform_node_entry(
+            pool,
+            Network::Testnet,
+            1,
+            addr1.clone(),
+            None,
+            AddressState::Used,
+        )
+        .expect("restore keyless overlay preserving existing key");
+        let entry1 = pool.addresses().get(&1).expect("updated entry");
+        assert_eq!(entry1.address, addr1);
+        assert_eq!(entry1.public_key, expected_key1);
+        assert_eq!(entry1.state, AddressState::Used);
+        assert_eq!(pool.highest_used(), Some(1));
+
+        // 4. Invalid hardened child index is rejected with InvalidChildIndex.
+        let invalid_index = 1 << 31;
+        let err = restore_platform_node_entry(
+            pool,
+            Network::Testnet,
+            invalid_index,
+            Address::new(
+                Network::Testnet,
+                Payload::PubkeyHash(PubkeyHash::from_byte_array([0x55; 20])),
+            ),
+            None,
+            AddressState::Available,
+        )
+        .expect_err("hardened child index >= 2^31 must fail");
+        assert!(matches!(
+            err,
+            PlatformNodePoolError::InvalidChildIndex { index, .. } if index == invalid_index
+        ));
+    }
+
+    #[test]
+    fn should_not_retain_existing_key_when_restoring_keyless_entry_at_different_address() {
+        let wallet = provider_key_test_wallet();
+        let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 2)
+            .expect("platform-node derivation");
+        let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let pool = platform_node_pool(&mut wallet_info).expect("AbsentHardened pool");
+
+        let addr0 = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array(keys[0].node_id)),
+        );
+        let addr1 = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array(keys[1].node_id)),
+        );
+
+        restore_platform_node_entry(
+            pool,
+            Network::Testnet,
+            0,
+            addr0,
+            Some(keys[0].public_key),
+            AddressState::Available,
+        )
+        .expect("seed typed entry at index 0");
+
+        restore_platform_node_entry(
+            pool,
+            Network::Testnet,
+            0,
+            addr1.clone(),
+            None,
+            AddressState::Reserved { at: 99 },
+        )
+        .expect("overwrite index 0 with keyless entry at a different address");
+
+        let entry = pool.addresses().get(&0).expect("entry at index 0");
+        assert_eq!(entry.address, addr1);
+        assert_eq!(entry.public_key, None);
+        assert_eq!(entry.state, AddressState::Reserved { at: 99 });
     }
 }
