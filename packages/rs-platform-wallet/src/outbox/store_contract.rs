@@ -278,6 +278,21 @@ pub fn should_keep_the_bytes_and_the_delivery_of_an_attempt(store: &dyn OutboxSt
     assert_eq!(record.kind, probe(Attribution::Unknown));
 }
 
+pub fn should_refuse_an_attempt_whose_hash_is_not_the_hash_of_its_bytes(store: &dyn OutboxStore) {
+    let id = inserted(store, operation(WALLET, "intent", &[]));
+    let mut other_bytes = attempt();
+    *other_bytes.bytes.last_mut().expect("bytes") ^= 1;
+
+    assert!(matches!(
+        store.record_attempt(id, other_bytes),
+        Err(OutboxStoreError::NotAllowed { .. })
+    ));
+
+    // Nothing of it was kept, and the right pair is still accepted.
+    assert!(stored(store, id).attempts.is_empty());
+    store.record_attempt(id, attempt()).expect("attempt");
+}
+
 pub fn should_refuse_a_change_the_state_of_an_operation_does_not_allow(store: &dyn OutboxStore) {
     let not_allowed = |result: Result<(), OutboxStoreError>| {
         matches!(result, Err(OutboxStoreError::NotAllowed { .. }))
@@ -389,6 +404,7 @@ macro_rules! outbox_store_contract_tests {
             should_release_the_intent_key_and_the_gates_when_an_operation_is_closed,
             should_withdraw_a_recorded_operation_with_its_gates,
             should_keep_the_bytes_and_the_delivery_of_an_attempt,
+            should_refuse_an_attempt_whose_hash_is_not_the_hash_of_its_bytes,
             should_refuse_a_change_the_state_of_an_operation_does_not_allow,
             should_answer_not_found_for_a_write_to_a_purged_operation,
             should_purge_one_wallets_operations_and_leave_another_wallets,

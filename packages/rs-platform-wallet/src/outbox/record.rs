@@ -12,6 +12,7 @@
 use std::fmt;
 
 use dpp::address_funds::PlatformAddress;
+use dpp::util::hash::hash_single;
 
 use super::kind::OperationKind;
 use crate::wallet::platform_wallet::WalletId;
@@ -364,9 +365,16 @@ impl PendingOperation {
     }
 
     /// Add a signed transition, before anything is dispatched.
+    ///
+    /// Its hash must be the hash of its bytes
+    /// ([`hash_single`]): the network knows the transition by it, and a
+    /// record that names another one would be resolved as that one.
     pub fn record_attempt(&mut self, attempt: Attempt) -> Result<(), NotAllowed> {
         if self.state != OperationState::Recorded || !self.is_open() {
             return Err(self.refuse("recording an attempt"));
+        }
+        if hash_single(&attempt.bytes) != attempt.hash {
+            return Err(self.refuse("recording an attempt whose hash is not its bytes'"));
         }
         self.attempts.push(attempt);
         Ok(())

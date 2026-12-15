@@ -130,14 +130,17 @@ pub enum InsertOutcome {
 ///   stored kind, state or gate whose `decode` answers `None`, or an attempt
 ///   whose bytes do not hash to the hash stored with them, makes the record
 ///   unreadable: it is answered as [`OutboxStoreError::Unreadable`] by id,
-///   left out of [`open_operations`](Self::open_operations), never dropped,
-///   and while it is open its intent key and its gates still refuse an
-///   [`insert`](Self::insert). Only
-///   [`purge_wallet`](Self::purge_wallet) removes it.
+///   left out of [`open_operations`](Self::open_operations), and while it
+///   is open its intent key and its gates still refuse an
+///   [`insert`](Self::insert). While its dispatch is claimed and it is not
+///   closed, only [`purge_wallet`](Self::purge_wallet) removes it: its
+///   bytes may be on the network, and a build that reads it resolves it.
 /// - **A store that outlives the process cleans up when it is opened**: it
-///   drops every record still [`OperationState::Recorded`] (its dispatch was
-///   never claimed, so nothing of it left the wallet) and every closed
-///   record older than [`CLOSED_RETENTION`].
+///   drops every record whose dispatch was never claimed (stored state
+///   [`STATE_RECORDED`](super::record::STATE_RECORDED): nothing of it left the wallet) and every closed
+///   record older than [`CLOSED_RETENTION`]. This goes by the stored state
+///   tag and the closing time alone, so it takes an unreadable record of
+///   either sort too: neither has anything left to resolve.
 ///
 /// `platform_wallet::outbox::store_contract` (feature `test-utils`) holds
 /// the tests every store passes; an implementation runs them against itself

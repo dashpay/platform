@@ -274,3 +274,99 @@ fn should_refuse_the_store_of_a_database_opened_for_recovery() {
         refused.err()
     );
 }
+
+/// A wallet whose row never reached the disk (a manual-flush persister that
+/// stopped before its first flush) still has the operations it dispatched.
+#[test]
+fn should_remove_the_operations_of_a_deleted_wallet_that_has_no_wallet_row() {
+    let (persister, _directory, _path) = fresh_persister();
+    ensure_wallet_meta(&persister, &OTHER_WALLET);
+    let store = store_of(&persister);
+    let removed = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    let kept = dispatched(&*store, OTHER_WALLET, probe(Attribution::Unknown));
+
+    persister.delete_wallet_skip_backup(WALLET).expect("delete");
+
+    assert_eq!(store.get(removed).expect("get"), None);
+    assert_eq!(store.gate_holder(WALLET, &[gate(1)]).expect("holder"), None);
+    assert_eq!(stored(&*store, kept).state, OperationState::Dispatched);
+    assert_eq!(rows(&persister, "outbox_operations"), 1);
+    assert_eq!(rows(&persister, "outbox_attempts"), 1);
+    assert_eq!(rows(&persister, "outbox_gates"), 1);
+    // With nothing of the wallet left, it is unknown again.
+    assert!(persister.delete_wallet_skip_backup(WALLET).is_err());
+}
+
+#[test]
+fn should_refuse_every_call_of_a_store_kept_past_its_persister() {
+    let (persister, _directory, path) = fresh_persister();
+    let store = store_of(&persister);
+    let id = dispatched(&*store, WALLET, probe(Attribution::Unknown));
+    drop(persister);
+
+    let closed = |result: Result<(), OutboxStoreError>| matches!(result, Err(OutboxStoreError::Storage(why)) if why.contains("closed"));
+    assert!(closed(store.get(id).map(|_| ())));
+    assert!(closed(store.open_operations(WALLET).map(|_| ())));
+    assert!(closed(store.mark_applied(id, CREATED_AT)));
+    assert!(closed(store.purge_wallet(WALLET).map(|_| ())));
+
+    // The kept store holds nothing open: the path is free for a new
+    // persister, whose own store reads what was written.
+    let persister = reopened(&path);
+    assert_eq!(
+        stored(&*store_of(&persister), id).state,
+        OperationState::Dispatched
+    );
+    assert!(closed(store.get(id).map(|_| ())));
+}
+
+/// A purge erases the pages it frees, as a wallet's deletion does: the
+/// steady `secure_delete` setting clears only pages it rewrites.
+#[test]
+fn should_leave_no_purged_attempt_legible_in_the_database_file() {
+    const PURGED: &str = "PENDING-OPERATION-PROBE-PURGED-WALLET";
+    const KEPT: &str = "PENDING-OPERATION-PROBE-KEPT-WALLET";
+    let (persister, _directory, path) = fresh_persister();
+    let store = store_of(&persister);
+    // Attempts large and many enough to fill whole pages of their own.
+    let seed = |wallet_id, marker: &str| {
+        let id = dispatched(&*store, wallet_id, probe(Attribution::Unknown));
+        let bytes: Vec<u8> = marker.bytes().cycle().take(512).collect();
+        let conn = persister.lock_conn_for_test();
+        for seq in 1..=200 {
+            conn.execute(
+                "INSERT INTO outbox_attempts
+                     (op_id, seq, bytes, st_hash, protocol_version, dispatch)
+                 VALUES (?1, ?2, ?3, ?4, 12, 0)",
+                params![id.0.as_slice(), seq, bytes, [0u8; 32].as_slice()],
+            )
+            .expect("seed an attempt");
+        }
+    };
+    seed(WALLET, PURGED);
+    seed(OTHER_WALLET, KEPT);
+    let occurrences = |marker: &str| {
+        let mut bytes = std::fs::read(&path).expect("read the database");
+        let mut wal = path.clone().into_os_string();
+        wal.push("-wal");
+        bytes.extend(std::fs::read(wal).unwrap_or_default());
+        bytes
+            .windows(marker.len())
+            .filter(|window| *window == marker.as_bytes())
+            .count()
+    };
+    assert!(occurrences(PURGED) > 0, "the scan sees what is there");
+
+    assert_eq!(store.purge_wallet(WALLET).expect("purge"), 1);
+    assert!(
+        pragma(&persister, "freelist_count") > 0,
+        "the purge freed whole pages"
+    );
+    // 2 is FAST, the persister's steady setting, back after the purge.
+    assert_eq!(pragma(&persister, "secure_delete"), 2);
+    // Closing checkpoints the log into the database file.
+    drop((store, persister));
+
+    assert!(occurrences(KEPT) > 0, "the scan sees what is still there");
+    assert_eq!(occurrences(PURGED), 0);
+}

@@ -21,7 +21,7 @@ use crate::sqlite::buffer::{Buffer, PendingWrites};
 use crate::sqlite::config::{FlushMode, LoadPolicy, SqlitePersisterConfig, Synchronous};
 use crate::sqlite::error::{AutoBackupOperation, WalletStorageError};
 use crate::sqlite::load_ctx::{LoadCtx, LoadDegradation, LoadSite};
-use crate::sqlite::outbox::SqliteOutboxStore;
+use crate::sqlite::outbox::{self, SqliteOutboxStore};
 use crate::sqlite::rehydrate::{
     apply_persisted_core_state_with_stale_contacts, build_wallet,
     restore_provider_platform_node_pool,
@@ -453,8 +453,9 @@ impl SqlitePersister {
     /// [`SqlitePersisterConfig::synchronous`] is. [`delete_wallet`] removes
     /// the wallet's pending operations with the rest of its rows.
     ///
-    /// The store uses this persister's connection: keep the persister for as
-    /// long as the store is in use.
+    /// The store uses this persister's connection and does not keep the
+    /// database open: once the persister is dropped, every call of the store
+    /// answers [`OutboxStoreError::Storage`].
     ///
     /// # Errors
     ///
@@ -474,7 +475,7 @@ impl SqlitePersister {
             return Ok(Arc::clone(store));
         }
         let store = Arc::new(SqliteOutboxStore::open(
-            Arc::clone(&self.conn),
+            Arc::downgrade(&self.conn),
             self.config.synchronous,
         )?);
         *opened = Some(Arc::clone(&store));
@@ -881,7 +882,10 @@ impl SqlitePersister {
                 )
                 .optional()?
                 .is_some();
-            if !had_buffered && !exists_pre_flush {
+            // Pending operations are written apart from the buffer, so a
+            // wallet whose row never reached the disk can still have them.
+            let has_pending_operations = outbox::wallet_has_rows(&conn, wallet_id)?;
+            if !had_buffered && !exists_pre_flush && !has_pending_operations {
                 return Err(WalletStorageError::WalletNotFound { wallet_id });
             }
 
@@ -986,6 +990,9 @@ impl SqlitePersister {
             // triggers reap the `meta_*` rows (the completeness test
             // asserts nothing survives).
             crate::sqlite::schema::wallets::delete(&tx, &wallet_id)?;
+            // The trigger on the wallet's row removes its pending
+            // operations; a wallet with no row has them removed here.
+            outbox::purge_wallet_rows(&tx, wallet_id)?;
             tx.commit()?;
             // The wallet is gone, so anything still staged for it — a
             // changeset the carve-out above could not persist — dies
@@ -2249,7 +2256,7 @@ fn validate_config(config: &SqlitePersisterConfig) -> Result<(), WalletStorageEr
 /// asked for the wallet to be gone, and refusing to remove it because the file
 /// cannot be scrubbed leaves them strictly worse off. The residue that survives
 /// is the same residue the steady-state mode already leaves.
-fn raise_secure_delete_for_erase(conn: &Connection, wallet_id: WalletId) {
+pub(crate) fn raise_secure_delete_for_erase(conn: &Connection, wallet_id: WalletId) {
     set_secure_delete(
         conn,
         wallet_id,
@@ -2263,7 +2270,7 @@ fn raise_secure_delete_for_erase(conn: &Connection, wallet_id: WalletId) {
 ///
 /// A failure here leaves the connection MORE aggressive than configured, never
 /// less, so it costs I/O rather than confidentiality — logged and tolerated.
-fn restore_secure_delete_steady_state(conn: &Connection, wallet_id: WalletId) {
+pub(crate) fn restore_secure_delete_steady_state(conn: &Connection, wallet_id: WalletId) {
     set_secure_delete(
         conn,
         wallet_id,
