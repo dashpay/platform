@@ -417,6 +417,16 @@ const BROADCAST_TRANSPORT_READY_WAIT: Duration = Duration::from_secs(15);
 /// — and the next catch-up (launch, foreground, reconnect) starts over.
 const DEFERRED_RESUME_TRANSPORT_WAIT: Duration = Duration::from_secs(10 * 60);
 
+/// Who takes a resume's proof.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResumeFor {
+    /// A caller that goes on to spend the lock: its status write wins.
+    Spend,
+    /// An automatic catch-up or retry, whose proof nobody spends: a
+    /// `RecoveredFromChain` classification made while it waited stays.
+    Refresh,
+}
+
 /// RAII membership in the manager's deferred-resume set: dropped on every
 /// exit of the retry task — completion, expiry, or the runtime tearing the
 /// task down — so an outpoint can be deferred again afterwards.
@@ -1127,9 +1137,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
+        self.resume_asset_lock_for(out_point, timeout, ResumeFor::Spend)
+            .await
+    }
+
+    /// [`Self::resume_asset_lock`] for `resume_for`.
+    async fn resume_asset_lock_for(
+        &self,
+        out_point: &OutPoint,
+        timeout: Option<Duration>,
+        resume_for: ResumeFor,
+    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
         let transport_missed = AtomicBool::new(false);
         let result = self
-            .resume_asset_lock_with(out_point, timeout, &transport_missed)
+            .resume_asset_lock_with(out_point, timeout, &transport_missed, resume_for)
             .await;
         if transport_missed.load(Ordering::Relaxed) {
             if let Some(deferred_from) = self.status_needing_a_send(out_point).await {
@@ -1163,7 +1184,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// its addresses and checks them itself.
     ///
     /// Every other lock is resumed as [`Self::resume_asset_lock`] resumes it, with its result,
-    /// as `Ok(Some(..))` or its error.
+    /// as `Ok(Some(..))` or its error, except that nothing spends the proof: a lock a ChainLock
+    /// marks [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain) during the wait keeps
+    /// that status.
     pub async fn catch_up_asset_lock(
         &self,
         out_point: &OutPoint,
@@ -1180,7 +1203,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             );
             return Ok(None);
         }
-        self.resume_asset_lock(out_point, timeout).await.map(Some)
+        self.resume_asset_lock_for(out_point, timeout, ResumeFor::Refresh)
+            .await
+            .map(Some)
     }
 
     /// One resume attempt, with no readiness-deferred retry: what the
@@ -1190,8 +1215,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
-        self.resume_asset_lock_with(out_point, timeout, &AtomicBool::new(false))
-            .await
+        self.resume_asset_lock_with(
+            out_point,
+            timeout,
+            &AtomicBool::new(false),
+            ResumeFor::Refresh,
+        )
+        .await
     }
 
     /// The resume proper. `transport_missed` is set when a broadcasting
@@ -1201,6 +1231,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
         transport_missed: &AtomicBool,
+        resume_for: ResumeFor,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
         tracing::info!(outpoint = %out_point, ?timeout, "resume_asset_lock: entered");
 
@@ -2072,7 +2103,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // tombstone that landed while this resume was suspended wins:
         // `advance_asset_lock_status` refuses to overwrite `Consumed`,
         // so the proof gathered here is never handed out for a lock the
-        // wallet has already spent.
+        // wallet has already spent. A refresh spends nothing, so it never
+        // moves a row out of `RecoveredFromChain`, including one a ChainLock
+        // reclassified while it waited.
         let new_status = if status == AssetLockStatus::RecoveredFromChain {
             AssetLockStatus::RecoveredFromChain
         } else {
@@ -2081,10 +2114,36 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 dpp::prelude::AssetLockProof::Chain(_) => AssetLockStatus::ChainLocked,
             }
         };
-        let cs = self
-            .advance_asset_lock_status(out_point, new_status, Some(proof.clone()))
-            .await?;
-        self.queue_asset_lock_changeset(cs);
+        let keeps_recovery = |current: &AssetLockStatus| {
+            resume_for == ResumeFor::Refresh && *current == AssetLockStatus::RecoveredFromChain
+        };
+        let advanced = match self
+            .advance_asset_lock_status_if(
+                out_point,
+                |current| !keeps_recovery(current),
+                new_status,
+                Some(proof.clone()),
+            )
+            .await?
+        {
+            Some(cs) => Some(cs),
+            None => {
+                // The status asserts a ChainLock proof: an InstantSend one
+                // leaves the row's own.
+                let chain_proof =
+                    matches!(proof, dpp::prelude::AssetLockProof::Chain(_)).then(|| proof.clone());
+                self.advance_asset_lock_status_if(
+                    out_point,
+                    keeps_recovery,
+                    AssetLockStatus::RecoveredFromChain,
+                    chain_proof,
+                )
+                .await?
+            }
+        };
+        if let Some(cs) = advanced {
+            self.queue_asset_lock_changeset(cs);
+        }
         drop(dispatch_claim.take());
 
         // 4. Re-derive the one-time credit-output derivation path. One read

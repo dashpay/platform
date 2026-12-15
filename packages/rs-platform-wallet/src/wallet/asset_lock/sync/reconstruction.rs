@@ -243,7 +243,7 @@ fn reconstruct_candidates(
 ///   transfer.) In the benign race where a live `wait_for_proof` is
 ///   still running, its own `advance_asset_lock_status` overwrites the
 ///   status unconditionally moments later, so the live pipeline still
-///   wins;
+///   wins (an automatic catch-up, which spends nothing, does not);
 /// - [`Built`](AssetLockStatus::Built) (owned by an in-flight build),
 ///   [`Consumed`](AssetLockStatus::Consumed) (terminal), and
 ///   proof-carrying entries are left untouched.

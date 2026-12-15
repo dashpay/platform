@@ -68,7 +68,8 @@ pub enum AssetLockStatus {
     /// transition OUT of this status is therefore a live writer: an explicit resume completing the
     /// spend (`Consumed` via `consume_asset_lock`) or re-driving the proof pipeline; a resume that
     /// proves nothing new keeps this status (`resume_asset_lock` preserves it rather than
-    /// re-entering the pending window).
+    /// re-entering the pending window). An automatic `catch_up_asset_lock` is not a live writer:
+    /// nothing spends its proof, so a classification made while it waits stays.
     ///
     /// Core-side finality is therefore guaranteed (a `ChainAssetLockProof` from the record's height
     /// is attached at creation), but **Platform-side consumption is unknown**: the lock may have

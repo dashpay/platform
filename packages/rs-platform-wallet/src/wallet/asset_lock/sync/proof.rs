@@ -1162,7 +1162,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// ChainLock cover that block. The lookup stays within the deadline; a
     /// zero bound makes none. A proof attached to the tracked lock meanwhile
     /// is returned, and the wallet is re-read every [`RESUMED_RECHECK_INTERVAL`]
-    /// without waiting for a lock event.
+    /// without waiting for a lock event, and once more at the deadline.
     pub(in crate::wallet::asset_lock) async fn wait_for_resumed_proof(
         &self,
         out_point: &OutPoint,
@@ -1189,6 +1189,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // Once-per-wait read diagnostics; see `record_or_persister_for_poll`.
         let mut read_state = PollReadState::default();
         let mut locate_state = LocateState::default();
+        let mut deadline_reread = false;
 
         // Read account_index and transaction from the tracked lock.
         let (account_index, tracked_tx) = {
@@ -1348,7 +1349,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             // is contradicted by the SPV headers: the mined-height lookup can
             // still place it, within this wait's deadline.
             let resumed = lookup == MinedHeightLookup::WhenRecordCannotProve;
-            let look_up = resumed && record_cannot_prove;
+            let look_up = resumed && record_cannot_prove && !deadline_reread;
             if look_up {
                 if let Some(height) = self
                     .located_chain_proof_height(out_point, &mut locate_state, deadline)
@@ -1375,16 +1376,20 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             match deadline {
                 Some(dl) => {
                     let remaining = dl.saturating_duration_since(tokio::time::Instant::now());
-                    if remaining.is_zero() {
-                        return Err(PlatformWalletError::FinalityTimeout(*out_point));
-                    }
-                    tokio::select! {
-                        _ = &mut notified => continue,
-                        _ = retry_tick, if resumed => continue,
-                        _ = tokio::time::sleep(remaining) => {
-                            return Err(PlatformWalletError::FinalityTimeout(*out_point));
+                    if !remaining.is_zero() {
+                        tokio::select! {
+                            _ = &mut notified => continue,
+                            _ = retry_tick, if resumed => continue,
+                            _ = tokio::time::sleep(remaining) => {}
                         }
                     }
+                    // What landed since the last recheck without a lock event
+                    // still counts; the re-read makes no lookup.
+                    if resumed && !deadline_reread {
+                        deadline_reread = true;
+                        continue;
+                    }
+                    return Err(PlatformWalletError::FinalityTimeout(*out_point));
                 }
                 // No deadline: wait indefinitely for the next lock event.
                 None => {

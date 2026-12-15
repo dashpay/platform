@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,6 +27,7 @@ use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::orchestration::{AssetLockFunding, FundingResolution};
 use crate::wallet::asset_lock::sync::locate::{HeaderLookup, Located, MinedHeightLocator};
 use crate::wallet::asset_lock::sync::proof::tests::FakeRecordStore;
+use crate::wallet::asset_lock::sync::reconstruction::enrich_tracked_asset_locks_from_chain_lock;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -2220,6 +2221,126 @@ async fn should_resume_with_a_proof_attached_to_the_row_while_waiting() {
         .await
         .expect("task")
         .expect("a recheck finds the attached proof before the bound");
+    assert_eq!(proof, attached);
+}
+
+/// Runs reconstruction's enrichment for a ChainLock at 150 that promoted the
+/// lock's transaction, as after the ChainLock evicted its record. Returns the
+/// proof it attached.
+async fn reclassify_as_recovered(ctx: &OkCtx) -> AssetLockProof {
+    let promoted = BTreeMap::from([(
+        AccountType::AssetLockShieldedAddressTopUp,
+        vec![ctx.out_point.txid],
+    )]);
+    enrich_tracked_asset_locks_from_chain_lock(&ctx.wallet_manager, &ctx.wallet_id, 150, &promoted)
+        .await;
+    let wm = ctx.wallet_manager.read().await;
+    let row = &wm
+        .get_wallet_info(&ctx.wallet_id)
+        .expect("wallet must remain registered")
+        .tracked_asset_locks[&ctx.out_point];
+    assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
+    row.proof
+        .clone()
+        .expect("enrichment attaches a ChainLock proof")
+}
+
+async fn row_status(ctx: &OkCtx) -> AssetLockStatus {
+    ctx.wallet_manager
+        .read()
+        .await
+        .get_wallet_info(&ctx.wallet_id)
+        .expect("wallet must remain registered")
+        .tracked_asset_locks[&ctx.out_point]
+        .status
+        .clone()
+}
+
+/// A resumable lock whose record is gone and whose transaction the lookup
+/// cannot place, under a ChainLock at 150.
+async fn unplaceable_resumed_lock() -> OkCtx {
+    let locator = ScriptedLocator::new(vec![Located::Unavailable("no DAPI".to_string())]);
+    let ctx = ok_ctx(
+        TransactionContext::Mempool,
+        AssetLockStatus::InstantSendLocked,
+        None,
+        Some(locator as Arc<dyn MinedHeightLocator>),
+    )
+    .await;
+    set_ok_wallet_chain_lock(&ctx, 150).await;
+    drop_funding_record(&ctx).await;
+    ctx
+}
+
+/// Nothing spends an automatic catch-up's proof, so a lock reconstruction
+/// marks `RecoveredFromChain` while the catch-up waits is not put back in
+/// flight as `ChainLocked`.
+#[tokio::test(start_paused = true)]
+async fn should_keep_a_recovery_classification_made_during_an_automatic_catch_up() {
+    let ctx = Arc::new(unplaceable_resumed_lock().await);
+    let caught_up = {
+        let ctx = Arc::clone(&ctx);
+        tokio::spawn(async move {
+            ctx.manager
+                .catch_up_asset_lock(&ctx.out_point, Some(Duration::from_secs(30)))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    let attached = reclassify_as_recovered(&ctx).await;
+
+    let (proof, _path) = caught_up
+        .await
+        .expect("task")
+        .expect("the catch-up finds the attached proof")
+        .expect("an InstantSend-locked lock needs no send to be caught up");
+    assert_eq!(proof, attached);
+    assert_eq!(row_status(&ctx).await, AssetLockStatus::RecoveredFromChain);
+}
+
+/// An explicit resume's caller spends the proof, so its write still wins
+/// over a recovery classification made while it waited.
+#[tokio::test(start_paused = true)]
+async fn should_advance_a_row_reclassified_during_an_explicit_resume() {
+    let ctx = Arc::new(unplaceable_resumed_lock().await);
+    let resumed = {
+        let ctx = Arc::clone(&ctx);
+        tokio::spawn(async move {
+            ctx.manager
+                .resume_asset_lock(&ctx.out_point, Some(Duration::from_secs(30)))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    reclassify_as_recovered(&ctx).await;
+
+    resumed
+        .await
+        .expect("task")
+        .expect("the resume finds the attached proof");
+    assert_eq!(row_status(&ctx).await, AssetLockStatus::ChainLocked);
+}
+
+/// A proof attached after a resumed wait's last recheck but before its
+/// deadline is still returned.
+#[tokio::test(start_paused = true)]
+async fn should_resume_with_a_proof_attached_after_the_last_recheck() {
+    let ctx = Arc::new(unplaceable_resumed_lock().await);
+    let wait = {
+        let ctx = Arc::clone(&ctx);
+        tokio::spawn(async move {
+            ctx.manager
+                .wait_for_resumed_proof(&ctx.out_point, Some(Duration::from_secs(7)))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let attached = reclassify_as_recovered(&ctx).await;
+
+    let proof = wait
+        .await
+        .expect("task")
+        .expect("the deadline re-read finds the attached proof");
     assert_eq!(proof, attached);
 }
 
