@@ -32,7 +32,7 @@ impl Sdk {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "mocks"))]
 mod tests {
     use crate::SdkBuilder;
     use dpp::data_contract::conversion::json::DataContractJsonConversionMethodsV0;

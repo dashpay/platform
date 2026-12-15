@@ -9,7 +9,8 @@ use crate::data_contract::document_type::accessors::{
     DocumentTypeV0Getters, DocumentTypeV2Getters,
 };
 use crate::data_contract::document_type::class_methods::{
-    changes_hands, compile_role, parse_role, role_source_error, writer_reference_leaf_membership,
+    changes_hands, compile_role, role_naming_refusal, role_operand_refusal, role_source_error,
+    writer_reference_leaf_membership,
 };
 use crate::data_contract::document_type::definition::v0::nested::Nested;
 use crate::data_contract::document_type::definition::v0::reference::{
@@ -23,20 +24,23 @@ use crate::data_contract::document_type::property_constraints::{
     ConstraintComparison, PropertyConstraint,
 };
 use crate::data_contract::document_type::restricted_creation::CreationRestrictionMode;
-use crate::data_contract::document_type::{DocumentPropertyReferenceTarget, DocumentTypeRef};
-use crate::data_contract::errors::DataContractError;
+use crate::data_contract::document_type::{
+    DocumentPropertyReferenceTarget, DocumentTypeRef, LookupKeySource,
+};
 use crate::data_contract::DataContract;
 use crate::document::property_names::OWNER_ID;
 use crate::document::transfer::Transferable;
 use crate::nft::TradeMode;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
+use platform_value::string_encoding::Encoding;
 use platform_value::{platform_value, Identifier, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The rule names of a shortcut type, as the book's "Shortcuts as rules" names them.
 const ANYONE_CREATES: &str = "anyoneCreates";
 const CONTRACT_OWNER_CREATES: &str = "contractOwnerCreates";
+const CONTRACT_OWNER_MEMBER_CREATES: &str = "contractOwnerMemberCreates";
 const MEMBERS_CREATE: &str = "membersCreate";
 const OWNER_EDITS: &str = "ownerEdits";
 const MEMBER_OWNER_EDITS: &str = "memberOwnerEdits";
@@ -136,6 +140,15 @@ pub(super) fn writer_reference_form(
     }
 }
 
+/// A writer or creator reference in membership form, as the role standing for it.
+struct MemberRole {
+    keyword: WriterReferenceKeyword,
+    declaration: ContractRole,
+    /// Whether a replace checks the reference again although it changed nothing it reads
+    /// ([`rechecked_on_every_replace`]): then a replace rule names the role.
+    rechecked_on_replace: bool,
+}
+
 /// The rules the keywords of `document_type`, a type of `contract` without permissions, mean.
 pub(super) fn equivalent_rules(
     contract: &DataContract,
@@ -148,7 +161,7 @@ pub(super) fn equivalent_rules(
         return Ok(equivalent);
     }
 
-    let mut member_role = None;
+    let mut member = None;
     for (keyword, target) in [
         (
             WriterReferenceKeyword::OwnerRefersTo,
@@ -175,8 +188,24 @@ pub(super) fn equivalent_rules(
                  memberships alone, and a commitment stays beside the rules whole",
             ),
             WriterReferenceForm::Membership => {
+                let rechecked_on_replace = rechecked_on_every_replace(target);
+                if keyword == WriterReferenceKeyword::CreatorRefersTo && rechecked_on_replace {
+                    equivalent.without(
+                        keyword,
+                        "is checked again on every replace, for the writer, while it finds the \
+                         creator's membership: a role names the identity acting, and no rule \
+                         names the stored creator",
+                    );
+                    continue;
+                }
                 match role_standing_for(contract, document_type, keyword, platform_version)? {
-                    Ok(declaration) => member_role = Some((keyword, declaration)),
+                    Ok(declaration) => {
+                        member = Some(MemberRole {
+                            keyword,
+                            declaration,
+                            rechecked_on_replace,
+                        })
+                    }
                     Err(reason) => equivalent.without(keyword, reason),
                 }
             }
@@ -185,52 +214,57 @@ pub(super) fn equivalent_rules(
 
     let role_subject =
         |keyword: WriterReferenceKeyword| PermissionSubject::Role(keyword.wire_name().to_string());
-    match (document_type.creation_restriction_mode(), &member_role) {
+    match (document_type.creation_restriction_mode(), &member) {
         (CreationRestrictionMode::NoRestrictions, None) => equivalent.grant(
             ANYONE_CREATES,
             PermissionSubject::Authenticated,
             DocumentAction::Create,
             None,
         ),
-        (CreationRestrictionMode::NoRestrictions, Some((keyword, _))) => equivalent.grant(
+        (CreationRestrictionMode::NoRestrictions, Some(member)) => equivalent.grant(
             MEMBERS_CREATE,
-            role_subject(*keyword),
+            role_subject(member.keyword),
             DocumentAction::Create,
             None,
         ),
-        (CreationRestrictionMode::OwnerOnly, member) => {
-            if let Some((keyword, _)) = member {
-                equivalent.without(
-                    *keyword,
-                    "beside creationRestrictionMode 1 the writer must be the contract owner and \
-                     hold the role at once: the subjects of one rule are alternatives, and a \
-                     when cannot read a role",
-                );
-                member_role = None;
-            }
+        (CreationRestrictionMode::OwnerOnly, None) => equivalent.grant(
+            CONTRACT_OWNER_CREATES,
+            PermissionSubject::ContractOwner,
+            DocumentAction::Create,
+            None,
+        ),
+        // The contract owner, holding the role: the subjects of one rule are alternatives, so
+        // the role is the subject and the contract owner, who never changes, the condition
+        (CreationRestrictionMode::OwnerOnly, Some(member)) => {
+            let owner_id = contract.owner_id();
+            let is_contract_owner = PropertyConstraint::IdentifierCompare {
+                comparison: ConstraintComparison::Equal,
+                path: ACTOR_ID.to_string(),
+                value: owner_id,
+            };
+            let declared = platform_value!({
+                "equal": [ACTOR_ID, { "const": owner_id.to_string(Encoding::Base58) }]
+            });
             equivalent.grant(
-                CONTRACT_OWNER_CREATES,
-                PermissionSubject::ContractOwner,
+                CONTRACT_OWNER_MEMBER_CREATES,
+                role_subject(member.keyword),
                 DocumentAction::Create,
-                None,
+                Some((is_contract_owner, declared)),
             );
         }
-        (CreationRestrictionMode::NoCreationAllowed, _) => {
-            // `creatorRefersTo` maps to the create rule alone, and nothing is created
-            if matches!(
-                member_role,
-                Some((WriterReferenceKeyword::CreatorRefersTo, _))
-            ) {
-                member_role = None;
-            }
-        }
+        (CreationRestrictionMode::NoCreationAllowed, _) => {}
     }
 
     if document_type.documents_mutable() {
-        match &member_role {
-            // The role is open to whoever makes a membership, so its replace rule carries the
-            // owner check, which also makes it mean "owner and member"
-            Some((WriterReferenceKeyword::OwnerRefersTo, _)) => {
+        match &member {
+            // The reference is checked again on every replace, so its role is read on every
+            // replace too. The role is open to whoever makes a membership, so the rule carries
+            // the owner check, which also makes it mean "owner and member"
+            Some(MemberRole {
+                keyword: WriterReferenceKeyword::OwnerRefersTo,
+                rechecked_on_replace: true,
+                ..
+            }) => {
                 let owner_check = PropertyConstraint::IdentifierCompareProperties {
                     comparison: ConstraintComparison::Equal,
                     left: ACTOR_ID.to_string(),
@@ -244,6 +278,8 @@ pub(super) fn equivalent_rules(
                     Some((owner_check, declared)),
                 );
             }
+            // A reference checked on the create alone, or a creator reference, leaves a replace
+            // to the owner
             _ => equivalent.grant(
                 OWNER_EDITS,
                 PermissionSubject::Owner,
@@ -291,24 +327,67 @@ pub(super) fn equivalent_rules(
         );
     }
 
-    // A role is listed only where a rule names it: `ownerRefersTo` on a type whose documents
-    // are neither created nor replaced names none
-    if let Some((keyword, declaration)) = member_role.filter(|(keyword, _)| {
-        let subject = role_subject(*keyword);
-        equivalent
+    // A role is listed only where a rule names it: a membership on a type whose documents are
+    // never created names none
+    if let Some(member) = member {
+        let subject = role_subject(member.keyword);
+        if equivalent
             .rules
             .values()
             .any(|rule| rule.rule.names(&subject))
-    }) {
-        equivalent.roles.insert(
-            keyword.wire_name().to_string(),
-            AccessRole {
-                declaration,
-                stands_for: Some(keyword),
-            },
-        );
+        {
+            equivalent.roles.insert(
+                member.keyword.wire_name().to_string(),
+                AccessRole {
+                    declaration: member.declaration,
+                    stands_for: Some(member.keyword),
+                },
+            );
+        }
     }
     Ok(equivalent)
+}
+
+/// Whether a replace that changes nothing `target`, a writer or creator reference of a type
+/// whose documents never change hands, reads checks it again, as Drive's reference validation
+/// decides (`binds_a_changed_property` with nothing changed): a leaf finding a deletable
+/// document, which may be gone, a `where` reading a value that changes without a write (the
+/// writer, or the time of the last update or transfer), or a `findBy` keyed by `$actorId`. An
+/// expression is checked again when any leaf is. A lookup whose key a function computes is
+/// judged on a create alone. A reference that is not checked again leaves a replace to the
+/// owner; one that is, is the role read on every replace.
+fn rechecked_on_every_replace(target: &DocumentPropertyReferenceTarget) -> bool {
+    if target
+        .as_any_document_reference()
+        .and_then(|declaration| declaration.lookup)
+        .is_some_and(|lookup| lookup.is_checked_on_create_only(true))
+    {
+        return false;
+    }
+    let where_rechecked = || {
+        target
+            .as_any_document_reference()
+            .is_some_and(|declaration| declaration.where_is_rechecked_on_every_replace())
+    };
+    match target {
+        DocumentPropertyReferenceTarget::AnyOf(operands)
+        | DocumentPropertyReferenceTarget::AllOf(operands) => {
+            operands.operands().iter().any(rechecked_on_every_replace)
+        }
+        DocumentPropertyReferenceTarget::DeletableDocument { .. }
+        | DocumentPropertyReferenceTarget::DeletableDocumentLookup { .. } => true,
+        DocumentPropertyReferenceTarget::PermanentDocumentLookup { lookup, .. } => {
+            where_rechecked()
+                || lookup
+                    .keys
+                    .values()
+                    .any(|source| matches!(source, LookupKeySource::ActorId))
+        }
+        DocumentPropertyReferenceTarget::PermanentDocument { .. }
+        | DocumentPropertyReferenceTarget::ModeratedDocument { .. }
+        | DocumentPropertyReferenceTarget::ListElement(_) => where_rechecked(),
+        _ => false,
+    }
 }
 
 /// Why the commitment `target` finds could not stay beside permissions, `None` when it could:
@@ -396,16 +475,18 @@ fn role_standing_for(
         Ok(target) => target,
         Err(refusal) => return Ok(Err(format!("as a role {refusal}"))),
     };
-    if let Err(error) = parse_role(
+    // Naming the writer one way may make two operands one
+    if let Some(reason) = role_operand_refusal(&target, contract.id(), platform_version)? {
+        return Ok(Err(format!("as a role {reason}")));
+    }
+    if let Some(reason) = role_naming_refusal(
         declaring,
         document_type.name(),
         keyword.wire_name(),
         &target,
-    ) {
-        return Ok(Err(match error {
-            DataContractError::InvalidContractStructure(message) => message,
-            error => error.to_string(),
-        }));
+        platform_version,
+    )? {
+        return Ok(Err(reason));
     }
     for (leaf_path, leaf) in target.leaves_with_paths() {
         if !leaf.is_in_contract(contract.id()) {
@@ -415,13 +496,22 @@ fn role_standing_for(
         else {
             continue;
         };
+        let at = if leaf_path.is_empty() {
+            String::new()
+        } else {
+            format!(" at {leaf_path}")
+        };
         if let Some(reason) = role_source_error(leaf, found) {
-            let at = if leaf_path.is_empty() {
-                String::new()
-            } else {
-                format!(" at {leaf_path}")
-            };
             return Ok(Err(format!("as a role{at} {reason}")));
+        }
+        // A role stops holding at a membership's expiry, a reference finds the membership
+        // until the cleanup removes it
+        if found.documents_ttl_seconds().is_some() {
+            return Ok(Err(format!(
+                "finds{at} \"{}\", whose documents expire (ttl): a role stops holding at a \
+                 membership's expiry, the reference only once the cleanup removes it",
+                found.name()
+            )));
         }
     }
     Ok(Ok(role))

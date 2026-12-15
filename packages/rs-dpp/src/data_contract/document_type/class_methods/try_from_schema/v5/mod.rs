@@ -15,7 +15,7 @@
 
 mod roles;
 
-pub(in crate::data_contract) use roles::parse_role;
+pub(in crate::data_contract::document_type::class_methods::try_from_schema) use roles::parse_role;
 
 use crate::data_contract::config::role::accessors::v0::ContractRoleV0Getters;
 use crate::data_contract::config::v3::DataContractConfigGettersV3;

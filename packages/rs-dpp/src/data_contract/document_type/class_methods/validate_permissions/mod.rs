@@ -18,12 +18,41 @@ use crate::data_contract::document_type::class_methods::compile_role::RoleCompil
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::class_methods::try_from_schema::typed_properties::TypedSource;
 use crate::data_contract::document_type::class_methods::try_from_schema::ContractDefinitions;
+use crate::data_contract::document_type::permissions::RoleTarget;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::DocumentType;
 use crate::version::PlatformVersion;
 use crate::ProtocolError;
 use platform_value::{Identifier, Value};
 use std::collections::BTreeMap;
+
+/// Why the role `target`, declared in the contract `contract_id`, repeats an operand of one of
+/// its lists, `None` when it repeats none: the contract-wide check every declared role meets,
+/// versioned on `validate_permissions`. `None` refuses nothing, on versions that parse no
+/// permissions. Read by the access view of a shortcut type, whose derived role names the writer
+/// one way where the declaration may name it two.
+pub(in crate::data_contract) fn role_operand_refusal(
+    target: &RoleTarget,
+    contract_id: Identifier,
+    platform_version: &PlatformVersion,
+) -> Result<Option<String>, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .validate_permissions
+    {
+        None => Ok(None),
+        Some(0) => Ok(v0::contract::repeated_operand_error(target, contract_id)
+            .map(|reason| format!("declares a reference {reason}"))),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "role_operand_refusal".to_string(),
+            known_versions: vec![0],
+            received: version,
+        }),
+    }
+}
 
 /// The registration checks of `document_type`'s permissions against the type itself, under
 /// full validation, versioned on `validate_permissions`.

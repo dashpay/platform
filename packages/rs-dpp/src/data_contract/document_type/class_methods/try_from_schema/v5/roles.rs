@@ -69,7 +69,7 @@ fn document_reads<'a>(leaf: RoleLeaf<'a>) -> Vec<&'a str> {
 /// transient), required single value of the type, frozen once written and not under a field the
 /// type's moderators change; the id property of a by-id leaf an identifier; a creation time a
 /// `where` bounds by one the type records. The caller keeps `target` once it is judged.
-pub(in crate::data_contract) fn parse_role(
+pub(in crate::data_contract::document_type::class_methods::try_from_schema) fn parse_role(
     declaring: &DocumentTypeV2,
     type_name: &str,
     role: &str,

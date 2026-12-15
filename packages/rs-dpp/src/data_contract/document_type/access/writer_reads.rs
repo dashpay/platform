@@ -21,7 +21,8 @@ pub enum WriterReadKeyword {
     CreatorRefersTo,
     /// A property's `refersTo` reading `$ownerId` or `$actorId`: as a `findBy` source or a
     /// param of a function, as the value of a `where` equality, or as a `notEqual` or
-    /// `contains` bound.
+    /// `contains` bound; or a contract reference requiring whose the contract is
+    /// (`contractRequirements.owner`).
     RefersTo,
     /// A property's `refersTo` that consumes the document it finds, which is the writer's own
     /// (its `where` entry `"$ownerId": "$ownerId"`).
@@ -150,8 +151,16 @@ fn consumes(leaf: &DocumentPropertyReferenceTarget) -> bool {
 
 /// Whether the reference leaf `leaf` reads the writer, `$ownerId` or `$actorId`: as a `findBy`
 /// source or a param of a function (of the key or of `chooseFirst`), as the referring side of
-/// a `where` equality, or as the bound of a `notEqual` or a `contains`.
+/// a `where` equality, or as the bound of a `notEqual` or a `contains`; or, on a contract
+/// target, through an `owner` requirement, which compares the referenced contract's owner with
+/// the document's.
 fn reads_the_writer(leaf: &DocumentPropertyReferenceTarget) -> bool {
+    if let DocumentPropertyReferenceTarget::Contract {
+        contract_requirements,
+    } = leaf
+    {
+        return contract_requirements.owner.is_some();
+    }
     let Some(declaration) = leaf.as_any_document_reference() else {
         return false;
     };

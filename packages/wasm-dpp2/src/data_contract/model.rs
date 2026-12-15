@@ -1342,15 +1342,6 @@ impl DataContractWasm {
             PlatformVersionLikeJs,
         >,
     ) -> WasmDppResult<DocumentTypeAccessJs> {
-        if self
-            .0
-            .document_type_optional_for_name(document_type_name.as_str())
-            .is_none()
-        {
-            return Err(WasmDppError::invalid_argument(format!(
-                "document type '{document_type_name}' not found in contract"
-            )));
-        }
         let platform_version: PlatformVersion = platform_version
             .map(PlatformVersionWasm::try_from)
             .transpose()?

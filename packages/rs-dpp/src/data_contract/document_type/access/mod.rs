@@ -12,18 +12,25 @@
 //! * `creationRestrictionMode` gives the create rule: `0` any signer, `1` the contract owner,
 //!   `2` none;
 //! * an `ownerRefersTo` or `creatorRefersTo` in membership form becomes a role, named for the
-//!   keyword, that the create rule names and, for `ownerRefersTo`, a replace rule carrying the
-//!   owner check.
+//!   keyword, that the create rule names (beside `creationRestrictionMode` `1`, with a `when`
+//!   naming the contract owner). A replace rule names it, with the owner check, only where
+//!   Drive checks the reference again on every replace (a deletable membership, a `where`
+//!   reading the writer, a key read by `$actorId`); otherwise a replace stays the owner's, as it
+//!   does on the shortcut type.
 //!
 //! A declaration with no rule equivalent is listed with why
 //! ([`DocumentTypeAccess::without_rule_equivalent`]) and keeps deciding beside the rules shown:
 //! one whose role would read a property of the document that can change, or that the role
-//! grammar and its registration checks refuse, and an expression mixing membership and
-//! commitment leaves. A derived role is held to the checks registration makes of a declared
-//! one: it is compiled by [`compile_role`], judged against the type naming it as a declared
-//! role is, and each leaf finding its document in this contract is judged against the type it
-//! finds ([`role_source_error`]). A leaf finding its document in another contract is judged
-//! against that contract's stored state at registration, which this view does not read.
+//! grammar and its registration checks refuse; a membership whose type in this contract
+//! expires (`ttl`), which a role stops holding at expiry and a reference only at removal; a
+//! `creatorRefersTo` checked again on every replace, which reads the stored creator no rule
+//! names; and an expression mixing membership and commitment leaves. A derived role is held to
+//! the checks registration makes of a declared one: it is compiled by [`compile_role`], its
+//! operand lists repeat no operand, it is judged against the type naming it as a declared role
+//! is, and each leaf finding its document in this contract is judged against the type it finds
+//! ([`role_source_error`]). A leaf finding its document in another contract is judged against
+//! that contract's stored state at registration, which this view does not read, its kind and
+//! `ttl` included.
 //!
 //! Nothing here is consensus, and nothing decides an action: Platform judges a type with
 //! permissions by its rules, which read roles and totals from state, and a shortcut type by

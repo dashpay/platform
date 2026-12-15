@@ -4,6 +4,7 @@ use crate::data_contract::document_type::permissions::{DocumentAction, Permissio
 use crate::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use crate::tests::fixtures::document_permissions::{contract_json, forum, marketplace};
 use platform_value::platform_value;
+use platform_value::string_encoding::Encoding;
 use serde_json::{json, Value as JsonValue};
 
 /// A contract of `document_schemas`, registered under full validation at the latest protocol
@@ -245,24 +246,372 @@ fn should_leave_a_membership_reading_a_changeable_property_without_rules() {
     );
 }
 
-/// The subjects of one rule are alternatives: "the contract owner, holding the role" is no
-/// rule.
+/// "The contract owner, holding the role": the role is the subject and the contract owner the
+/// condition, since the subjects of one rule are alternatives. The replace rule keeps the role.
 #[test]
-fn should_leave_a_membership_beside_contract_owner_creation_without_rules() {
+fn should_name_the_contract_owner_in_the_member_create_rule_beside_owner_only_creation() {
     let contract = contract(json!({
         "profile": profile(),
         "post": post(json!({ "creationRestrictionMode": 1 })),
     }));
     let access = access(&contract, "post");
 
-    assert!(access.roles.is_empty());
-    assert_eq!(access.without_rule_equivalent.len(), 1);
-    assert!(access.without_rule_equivalent[0]
-        .reason
-        .contains("creationRestrictionMode"));
+    assert!(access.without_rule_equivalent.is_empty());
     assert_eq!(
         rule_names(&access),
-        ["contractOwnerCreates", "ownerDeletes", "ownerEdits"]
+        [
+            "contractOwnerMemberCreates",
+            "memberOwnerEdits",
+            "ownerDeletes"
+        ]
+    );
+    assert_eq!(
+        subjects(&access, "contractOwnerMemberCreates"),
+        ["@ownerRefersTo"]
+    );
+    let owner = contract.owner_id().to_string(Encoding::Base58);
+    assert_eq!(
+        access.rules["contractOwnerMemberCreates"].when,
+        Some(platform_value!({ "equal": ["$actorId", { "const": owner }] }))
+    );
+    assert!(access.roles.contains_key("ownerRefersTo"));
+}
+
+/// A member type whose documents are never deleted and never replaced.
+fn member(extra_properties: JsonValue) -> JsonValue {
+    let mut properties = json!({ "identityId": { "type": "identifier", "position": 0 } });
+    if let (Some(properties), JsonValue::Object(extra)) =
+        (properties.as_object_mut(), extra_properties)
+    {
+        properties.extend(extra);
+    }
+    json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "indices": [{ "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true }],
+        "properties": properties,
+        "required": ["identityId"],
+        "additionalProperties": false
+    })
+}
+
+/// A note type with `extra` keywords and a writer or creator reference finding a `member`.
+fn note_finding_member(keyword: &str, reference_extra: JsonValue, extra: JsonValue) -> JsonValue {
+    let mut reference = json!({
+        "type": "permanentDocument",
+        "documentType": "member",
+        "findBy": { "identityId": "." }
+    });
+    if let (Some(reference), JsonValue::Object(more)) = (reference.as_object_mut(), reference_extra)
+    {
+        reference.extend(more);
+    }
+    let mut note = note(extra);
+    note[keyword] = reference;
+    note
+}
+
+/// A permanent membership is checked on the create alone: Drive does not read it again on a
+/// replace that changes nothing it reads, so a replace stays the owner's.
+#[test]
+fn should_leave_a_replace_to_the_owner_where_the_membership_is_checked_on_create_alone() {
+    let contract = contract(json!({
+        "member": member(json!({})),
+        "note": note_finding_member(
+            "ownerRefersTo",
+            json!({}),
+            json!({ "transferable": 0, "tradeMode": 0 })
+        ),
+    }));
+    let access = access(&contract, "note");
+
+    assert!(access.without_rule_equivalent.is_empty());
+    assert_eq!(
+        rule_names(&access),
+        ["membersCreate", "ownerDeletes", "ownerEdits"]
+    );
+    assert_eq!(subjects(&access, "ownerEdits"), ["$owner"]);
+    assert_eq!(
+        access.roles["ownerRefersTo"].declaration,
+        serde_json::from_value::<ContractRole>(json!({
+            "$formatVersion": "0",
+            "documentType": "member",
+            "findBy": { "identityId": "$actorId" }
+        }))
+        .expect("a role")
+    );
+}
+
+/// A `where` reading the writer is checked again on every replace, so the replace rule names the
+/// role; its `"$ownerId"` value is the actor in the role.
+#[test]
+fn should_name_the_role_on_replace_where_a_where_entry_reads_the_writer() {
+    let contract = contract(json!({
+        "member": member(json!({})),
+        "note": note_finding_member(
+            "ownerRefersTo",
+            json!({ "where": { "$ownerId": "$ownerId" } }),
+            json!({ "transferable": 0, "tradeMode": 0 })
+        ),
+    }));
+    let access = access(&contract, "note");
+
+    assert!(access.without_rule_equivalent.is_empty());
+    assert_eq!(
+        rule_names(&access),
+        ["memberOwnerEdits", "membersCreate", "ownerDeletes"]
+    );
+    assert_eq!(
+        access.roles["ownerRefersTo"].declaration,
+        serde_json::from_value::<ContractRole>(json!({
+            "$formatVersion": "0",
+            "documentType": "member",
+            "findBy": { "identityId": "$actorId" },
+            "where": { "$ownerId": "$actorId" }
+        }))
+        .expect("a role")
+    );
+}
+
+/// `creatorRefersTo` maps to the create rule alone: on a replace it reads the stored creator.
+#[test]
+fn should_map_a_creator_membership_to_the_create_rule_alone() {
+    let contract = contract(json!({
+        "member": member(json!({})),
+        "note": note_finding_member("creatorRefersTo", json!({}), json!({})),
+        "closed": note_finding_member(
+            "creatorRefersTo",
+            json!({}),
+            json!({ "creationRestrictionMode": 2 })
+        ),
+    }));
+    let access_note = access(&contract, "note");
+
+    assert!(access_note.without_rule_equivalent.is_empty());
+    assert_eq!(
+        subjects(&access_note, "membersCreate"),
+        ["@creatorRefersTo"]
+    );
+    assert_eq!(subjects(&access_note, "ownerEdits"), ["$owner"]);
+    assert_eq!(
+        access_note.roles["creatorRefersTo"].stands_for,
+        Some(WriterReferenceKeyword::CreatorRefersTo)
+    );
+
+    // Nothing is created, so no rule names the role
+    let closed = access(&contract, "closed");
+    assert!(closed.roles.is_empty());
+    assert!(closed.without_rule_equivalent.is_empty());
+    assert!(!closed.rules.contains_key("membersCreate"));
+}
+
+/// A creator reference checked again on every replace judges the writer against the creator's
+/// membership, which no rule says.
+#[test]
+fn should_leave_a_creator_membership_checked_on_every_replace_without_rules() {
+    let contract = contract(json!({
+        "member": member(json!({})),
+        "note": note_finding_member(
+            "creatorRefersTo",
+            json!({ "where": { "identityId": "$ownerId" } }),
+            json!({})
+        ),
+    }));
+    let access = access(&contract, "note");
+
+    assert!(access.roles.is_empty());
+    assert_eq!(access.without_rule_equivalent.len(), 1);
+    assert_eq!(
+        access.without_rule_equivalent[0].keyword,
+        WriterReferenceKeyword::CreatorRefersTo
+    );
+    assert!(access.without_rule_equivalent[0]
+        .reason
+        .contains("stored creator"));
+    assert!(access.rules.contains_key("anyoneCreates"));
+}
+
+/// A role stops holding at a membership's expiry, a reference finds it until the cleanup.
+#[test]
+fn should_leave_an_expiring_membership_without_rules() {
+    let mut expiring = profile();
+    expiring["ttl"] = json!(3600);
+    expiring["required"] = json!(["$createdAt"]);
+    let contract = contract(json!({ "profile": expiring, "post": post(json!({})) }));
+    let access = access(&contract, "post");
+
+    assert!(access.roles.is_empty());
+    assert_eq!(access.without_rule_equivalent.len(), 1);
+    assert!(
+        access.without_rule_equivalent[0].reason.contains("expire"),
+        "{}",
+        access.without_rule_equivalent[0].reason
+    );
+}
+
+/// A commitment the writer made of a secret it reveals.
+fn commitment(extra: JsonValue) -> JsonValue {
+    let mut commitment = json!({
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "indices": [{
+            "name": "ownerAndHash",
+            "properties": [{ "$ownerId": "asc" }, { "hash": "asc" }],
+            "unique": true
+        }],
+        "properties": { "hash": { "type": "bytes", "size": 32, "position": 0 } },
+        "required": ["hash"],
+        "additionalProperties": false
+    });
+    if let (Some(commitment), JsonValue::Object(extra)) = (commitment.as_object_mut(), extra) {
+        commitment.extend(extra);
+    }
+    commitment
+}
+
+/// The leaf finding the writer's commitment to the `secret` a reveal holds.
+fn commitment_leaf() -> JsonValue {
+    json!({
+        "type": "deletableDocument",
+        "documentType": "commitment",
+        "findBy": {
+            "$ownerId": "$ownerId",
+            "hash": { "function": "sys.hash.sha256d", "params": ["secret"] }
+        },
+        "where": { "$ownerId": "$ownerId" }
+    })
+}
+
+/// A reveal type whose `ownerRefersTo` is `reference`.
+fn reveal(reference: JsonValue) -> JsonValue {
+    json!({
+        "type": "object",
+        "documentsMutable": true,
+        "canBeDeleted": true,
+        "immutable": ["secret"],
+        "ownerRefersTo": reference,
+        "properties": { "secret": { "type": "string", "maxLength": 64, "position": 0 } },
+        "required": ["secret"],
+        "additionalProperties": false
+    })
+}
+
+/// A commitment stays as data beside the rules, unless its type may change hands, which a
+/// commitment beside permissions may not.
+#[test]
+fn should_keep_a_commitment_as_data_unless_its_type_changes_hands() {
+    let kept = contract(json!({
+        "commitment": commitment(json!({})),
+        "reveal": reveal(commitment_leaf()),
+    }));
+    let access_kept = access(&kept, "reveal");
+    assert!(access_kept.without_rule_equivalent.is_empty());
+    assert_eq!(
+        rule_names(&access_kept),
+        ["anyoneCreates", "ownerDeletes", "ownerEdits"]
+    );
+    assert!(access_kept.writer_reads.contains(&WriterRead {
+        keyword: WriterReadKeyword::OwnerRefersTo,
+        path: "$ownerId".to_string(),
+    }));
+
+    // Found by its hash alone, the writer's own through `where`, so its type may be
+    // transferable
+    let moving = contract(json!({
+        "commitment": commitment(json!({
+            "transferable": 1,
+            "indices": [{ "name": "byHash", "properties": [{ "hash": "asc" }], "unique": true }]
+        })),
+        "reveal": reveal(json!({
+            "type": "deletableDocument",
+            "documentType": "commitment",
+            "findBy": { "hash": { "function": "sys.hash.sha256d", "params": ["secret"] } },
+            "where": { "$ownerId": "$ownerId" }
+        })),
+    }));
+    let access_moving = access(&moving, "reveal");
+    assert_eq!(access_moving.without_rule_equivalent.len(), 1);
+    assert!(access_moving.without_rule_equivalent[0]
+        .reason
+        .contains("change hands"));
+    assert!(access_moving.writer_reads.contains(&WriterRead {
+        keyword: WriterReadKeyword::OwnerRefersTo,
+        path: "$ownerId".to_string(),
+    }));
+}
+
+#[test]
+fn should_leave_an_expression_mixing_membership_and_commitment_without_rules() {
+    let contract = contract(json!({
+        "commitment": commitment(json!({})),
+        "profile": profile(),
+        "reveal": reveal(json!({ "allOf": [
+            commitment_leaf(),
+            { "type": "deletableDocument", "documentType": "profile", "findBy": { "$ownerId": "." } }
+        ] })),
+    }));
+    let access = access(&contract, "reveal");
+
+    assert!(access.roles.is_empty());
+    assert_eq!(access.without_rule_equivalent.len(), 1);
+    assert!(access.without_rule_equivalent[0].reason.contains("mixes"));
+}
+
+/// A `where` naming the writer `"$ownerId"` in one operand and `"$actorId"` in another is one
+/// role operand twice, which registration refuses.
+#[test]
+fn should_leave_operands_the_role_names_twice_without_rules() {
+    let contract = contract(json!({
+        "profile": profile(),
+        "post": post(json!({ "ownerRefersTo": { "anyOf": [
+            {
+                "type": "deletableDocument", "documentType": "profile",
+                "findBy": { "$ownerId": "." }, "where": { "$ownerId": "$ownerId" }
+            },
+            {
+                "type": "deletableDocument", "documentType": "profile",
+                "findBy": { "$ownerId": "." }, "where": { "$ownerId": "$actorId" }
+            }
+        ] } })),
+    }));
+    let access = access(&contract, "post");
+
+    assert!(access.roles.is_empty());
+    assert_eq!(access.without_rule_equivalent.len(), 1);
+    assert!(
+        access.without_rule_equivalent[0].reason.contains("repeats"),
+        "{}",
+        access.without_rule_equivalent[0].reason
+    );
+}
+
+/// A contract reference's `owner` requirement compares the contract's owner with the writer.
+#[test]
+fn should_list_a_contract_owner_requirement_as_reading_the_writer() {
+    let contract = contract(json!({
+        "app": {
+            "type": "object",
+            "documentsMutable": false,
+            "canBeDeleted": true,
+            "properties": {
+                "contractId": {
+                    "type": "identifier",
+                    "refersTo": { "type": "contract", "contractRequirements": { "owner": "self" } },
+                    "position": 0
+                }
+            },
+            "required": ["contractId"],
+            "additionalProperties": false
+        }
+    }));
+    assert_eq!(
+        access(&contract, "app").writer_reads,
+        [WriterRead {
+            keyword: WriterReadKeyword::RefersTo,
+            path: "contractId".to_string(),
+        }]
     );
 }
 
