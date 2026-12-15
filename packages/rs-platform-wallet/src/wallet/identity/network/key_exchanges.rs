@@ -242,9 +242,13 @@ pub struct KeyExchangeSyncReport {
     /// Per bucket, the entries this sync's proved count holds past where the bucket's cursor
     /// ended because a page came back empty below that count: a node behind the one that
     /// counted. The next sync reads them. Entries served and left for later are in
-    /// `deferred_entries`, not here, so a sync saw every entry it counted when this is empty
-    /// and `deferred_entries` is 0.
+    /// `deferred_entries`, not here, so a sync saw every entry it counted when this is empty,
+    /// `deferred_entries` is 0 and `identities_replaced` is empty.
     pub entries_not_served: BTreeMap<u8, u64>,
+    /// The identities removed and loaded again while the sync read for them: nothing read for
+    /// them after that was kept, and the sync stopped reading for them. The next sync reads
+    /// their new books from where they stand.
+    pub identities_replaced: Vec<Identifier>,
 }
 
 /// An exchange the identity is a party to, opened and checked, with its secret: what is kept of
@@ -545,6 +549,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         "identities removed and loaded again while their key exchanges were \
                          read; the next sync reads them from their new books"
                     );
+                    report.identities_replaced.extend(replaced.iter().copied());
                     readers.retain(|reader| !replaced.contains(&reader.id));
                     if !readers.iter().any(|reader| reader.reads(bucket)) {
                         break;
@@ -919,9 +924,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ///
     /// The exchange is opened as the owner keeps it now, so a copy of it read before a rewrap
     /// opens without reading the entry again. A secret is returned only while this handle's
-    /// wallet and `owner_id` are still held: removed while the store or the network answered,
-    /// the call ends as [`PlatformWalletError::WalletNotFound`] or
-    /// [`PlatformWalletError::IdentityNotFound`].
+    /// wallet and `owner_id` are still held, with the book the call started from: removed while
+    /// the store or the network answered (and loaded again since, included), the call ends as
+    /// [`PlatformWalletError::WalletNotFound`] or [`PlatformWalletError::IdentityNotFound`].
     pub async fn key_exchange_secret<C>(
         &self,
         owner_id: &Identifier,
@@ -946,7 +951,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
-        let (identity_index, key, kept) = {
+        let (identity_index, key, kept, book) = {
             let wm = self.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
             let owner = info
@@ -967,7 +972,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .key_exchanges()
                 .exchange(&exchange.initiator_id, &exchange.exchange_id)
                 .cloned();
-            (identity_index, key, kept)
+            let book = owner.key_exchanges().incarnation().clone();
+            (identity_index, key, kept, book)
         };
         let exchange = kept.as_ref().unwrap_or(exchange);
         if self.generation.key_exchange_wrapping_key().is_none() {
@@ -984,7 +990,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             &exchange.exchange_id,
             &exchange.wrapped_secret,
         ) {
-            self.still_holds(owner_id).await?;
+            self.still_holds(owner_id, &book).await?;
             return Ok(secret);
         }
 
@@ -1071,25 +1077,31 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     }],
                     ..Default::default()
                 },
-                &[],
+                &[(*owner_id, book.clone())],
             )
             .await
         {
             tracing::warn!(error = %e, "a key exchange secret wrapped again was not stored");
         }
-        self.still_holds(owner_id).await?;
+        self.still_holds(owner_id, &book).await?;
         Ok(secret)
     }
 
-    /// Whether this handle's wallet and `owner_id` are still held, after a wait: a secret is
-    /// handed out only for an identity the wallet holds when it returns.
-    /// [`PlatformWalletError::WalletNotFound`] when the wallet left this handle's generation,
-    /// [`PlatformWalletError::IdentityNotFound`] when the identity was removed.
-    async fn still_holds(&self, owner_id: &Identifier) -> Result<(), PlatformWalletError> {
+    /// Whether this handle's wallet and `owner_id` are still held, with the book `book` the
+    /// call started from, after a wait: a secret is handed out only for the identity the call
+    /// read. [`PlatformWalletError::WalletNotFound`] when the wallet left this handle's
+    /// generation, [`PlatformWalletError::IdentityNotFound`] when the identity was removed,
+    /// loaded again since included.
+    async fn still_holds(
+        &self,
+        owner_id: &Identifier,
+        book: &BookIncarnation,
+    ) -> Result<(), PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
         info.identity_manager
             .wallet_identity(&self.wallet_id, owner_id)
+            .filter(|managed| managed.key_exchanges().incarnation().is(book))
             .map(|_| ())
             .ok_or(PlatformWalletError::IdentityNotFound(*owner_id))
     }

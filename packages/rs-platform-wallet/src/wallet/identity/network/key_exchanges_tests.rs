@@ -1916,11 +1916,12 @@ async fn should_keep_nothing_of_a_page_for_an_identity_loaded_again_while_it_was
     };
     *source.on_page.lock().unwrap() = Some(((bucket, 2), reload));
     let persisted = persisted_cursors(&persister, &alice.id);
-    wallet
+    let report = wallet
         .identity()
         .sync_key_exchanges_from(&source, &crypto)
         .await
         .expect("synced");
+    assert_eq!(report.identities_replaced, vec![alice.id]);
     assert_eq!(
         book_of(&wallet, &alice.id).await.next_position(bucket),
         0,
@@ -2094,6 +2095,36 @@ async fn should_not_hand_out_a_secret_once_its_wallet_or_identity_is_removed() {
         matches!(refused, Err(PlatformWalletError::IdentityNotFound(id)) if id == alice.id),
         "{:?}",
         refused.map(|_| ())
+    );
+
+    // The identity removed and loaded again while the entry of a lost copy is read again: its
+    // new book is not the one the call started from
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    let kept = kept_by(Arc::clone(&wallet)).await;
+    crypto.store().key = Some([0x77; 32]);
+    wallet.identity().forget_key_exchange_wrapping_key();
+    *source.on_page.lock().unwrap() = Some((
+        (sealed.bucket, kept.position),
+        reload_identity(&wallet, &alice),
+    ));
+    let refused = wallet
+        .identity()
+        .key_exchange_secret_from(&source, &alice.id, &kept, &crypto)
+        .await;
+    assert!(
+        matches!(refused, Err(PlatformWalletError::IdentityNotFound(id)) if id == alice.id),
+        "{:?}",
+        refused.map(|_| ())
+    );
+    assert!(
+        book_of(&wallet, &alice.id).await.exchanges().is_empty(),
+        "the new book keeps no rewrap"
     );
 
     // The wallet removed while the store gives the wrapping key

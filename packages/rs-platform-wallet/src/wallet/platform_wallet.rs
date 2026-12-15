@@ -4258,13 +4258,10 @@ impl PlatformWallet {
     /// - a wallet removed or re-created since this handle was taken, with
     ///   [`PlatformWalletError::WalletRemovedBeforeSend`];
     /// - a wallet not bound to `coordinator`, with
-    ///   [`PlatformWalletError::ShieldedNotBound`], and an `account` it has no
-    ///   viewing keys for, with [`PlatformWalletError::AccountNotFound`]: a
-    ///   balance not known is never taken for zero;
-    /// - an `account` whose balance is known to be zero, with
-    ///   [`PlatformWalletError::KeyExchangeNoShieldedFunds`], before any key
-    ///   is read;
-    /// - otherwise with [`PlatformWalletError::KeyExchangeSendUnsupported`].
+    ///   [`PlatformWalletError::ShieldedNotBound`];
+    /// - otherwise with [`PlatformWalletError::KeyExchangeSendUnsupported`],
+    ///   whatever `account` holds: the balance is not read, so no balance the
+    ///   wallet has not scanned yet is taken for a lack of funds.
     ///
     /// All are `NotSent`. Once it writes, it follows
     /// [`Self::create_private_document_entry`]: admitted from the liveness
@@ -4288,28 +4285,13 @@ impl PlatformWallet {
         C: crate::KeyExchangeCryptoProvider + Sync,
         P: OrchardProver,
     {
-        let _ = (seed, initiator_id, recipient, crypto, prover);
+        let _ = (seed, account, initiator_id, recipient, crypto, prover);
         if !self.core().is_current_generation().await {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
                 self.wallet_id,
             )));
         }
         self.ensure_shielded_bound_on(coordinator)?;
-        // A balance that cannot be read is a refusal before anything was sent
-        let balance = self
-            .shielded_balances(coordinator)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?
-            .get(&account)
-            .copied()
-            .ok_or_else(|| {
-                PlatformWalletError::AccountNotFound(format!(
-                    "shielded account {account} has no viewing keys in this wallet"
-                ))
-            })?;
-        if balance == 0 {
-            return Err(PlatformWalletError::KeyExchangeNoShieldedFunds { account });
-        }
         Err(PlatformWalletError::KeyExchangeSendUnsupported)
     }
 
