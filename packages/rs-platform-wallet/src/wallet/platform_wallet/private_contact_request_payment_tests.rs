@@ -1012,25 +1012,32 @@ async fn send_key_exchange(
     send_key_exchange_from(wallet, coordinator, 0).await
 }
 
-/// An account with no notes is refused with its own error, before
-/// anything is signed, and nothing was sent.
+/// A balance that is not known is never taken for zero. An account the wallet has no viewing
+/// keys for is refused as not found. An account with no notes that no scan has read is not
+/// refused as one without funds: this send stops before that, at a writer the wallet does not
+/// hold (`key_exchange_send_tests` covers what such an account is told). Nothing was sent.
 #[tokio::test]
-async fn should_refuse_a_key_exchange_from_an_account_without_notes_before_signing() {
+async fn should_not_take_an_unknown_balance_for_an_unfunded_account() {
     let dir = tempfile::tempdir().expect("temporary shielded store");
     let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
 
-    let refused = send_key_exchange(&wallet, &coordinator)
+    let refused = send_key_exchange_from(&wallet, &coordinator, 7)
         .await
-        .expect_err("no notes pay for it");
+        .expect_err("no viewing keys for account 7");
     assert!(
-        matches!(
-            refused,
-            PlatformWalletError::KeyExchangeNoShieldedFunds { account: 0 }
-        ),
+        matches!(refused, PlatformWalletError::AccountNotFound(_)),
         "{refused:?}"
     );
     assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
-    assert!(!refused.is_retryable());
+
+    let refused = send_key_exchange(&wallet, &coordinator)
+        .await
+        .expect_err("the wallet does not hold the writer");
+    assert!(
+        matches!(refused, PlatformWalletError::IdentityNotFound(_)),
+        "{refused:?}"
+    );
+    assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert!(!coordinator.has_admitted_operation());
 }
 
@@ -1084,11 +1091,9 @@ async fn should_refuse_a_funded_key_exchange_the_wallet_cannot_write_before_any_
     assert!(!coordinator.has_admitted_operation());
 }
 
-/// A balance that is not known is never taken for zero: a wallet not bound to the coordinator
-/// is refused as not bound, and an account it has no viewing keys for as not found, neither as
-/// an account without funds.
+/// A wallet not bound to the coordinator is refused as not bound.
 #[tokio::test]
-async fn should_not_take_an_unknown_balance_for_an_unfunded_account() {
+async fn should_refuse_a_key_exchange_from_a_wallet_not_bound() {
     let dir = tempfile::tempdir().expect("temporary shielded store");
     let coordinator = coordinator_at(dir.path());
     let (_manager, unbound) = manager_with_wallet().await;
@@ -1099,17 +1104,6 @@ async fn should_not_take_an_unknown_balance_for_an_unfunded_account() {
         matches!(refused, PlatformWalletError::ShieldedNotBound),
         "{refused:?}"
     );
-
-    let other_dir = tempfile::tempdir().expect("temporary shielded store");
-    let (_manager, wallet, coordinator) = manager_with_bound_wallet(other_dir.path()).await;
-    let refused = send_key_exchange_from(&wallet, &coordinator, 7)
-        .await
-        .expect_err("no viewing keys for account 7");
-    assert!(
-        matches!(refused, PlatformWalletError::AccountNotFound(_)),
-        "{refused:?}"
-    );
-    assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
 }
 
 /// A handle to a removed wallet writes no key exchange.

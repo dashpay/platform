@@ -1,6 +1,7 @@
 use advanced_structure::v1::DocumentsBatchStateTransitionStructureValidationV1;
 use advanced_structure::v2::DocumentsBatchStateTransitionStructureValidationV2;
 pub(in crate::execution::validation::state_transition::state_transitions) mod action_validation;
+pub(in crate::execution::validation::state_transition) use action_validation::token::token_shielded_pool_common::verify_token_pool_bundle;
 mod advanced_structure;
 mod data_triggers;
 mod identity_contract_nonce;
@@ -38,6 +39,9 @@ pub(in crate::execution::validation::state_transition) use action_validation::do
 #[cfg(test)]
 mod tests;
 
+use crate::execution::validation::state_transition::authorization::{
+    BatchMemberAuthorization, ExecutionInput, StateTransitionAuthorization,
+};
 use dpp::address_funds::PlatformAddress;
 use dpp::block::block_info::BlockInfo;
 use dpp::dashcore::Network;
@@ -48,6 +52,7 @@ use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 use drive::state_transition_action::StateTransitionAction;
+use state::v0::validate_state_v1::validate_state_v1;
 use std::collections::BTreeMap;
 
 use drive::grovedb::TransactionArg;
@@ -382,7 +387,10 @@ impl StateTransitionStateValidation for BatchTransition {
             .batch_state_transition
             .state
         {
-            0 => {
+            // This entry point receives a witnessed action, including when admission
+            // validates a sponsored batch. Block processing with stripped inputs uses
+            // validate_batch_state instead.
+            0 | 1 => {
                 let action =
                     action.ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
                         "documents batch structure validation should have an action",
@@ -405,9 +413,73 @@ impl StateTransitionStateValidation for BatchTransition {
             }
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "documents batch transition: validate_state".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
+    }
+}
+
+/// State validation for a block whose processor separates authorization from execution.
+/// A validator expecting a witnessed action cannot be used with a stripped batch.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::execution::validation::state_transition) fn validate_batch_state(
+    batch: &BatchTransition,
+    input: &ExecutionInput,
+    authorization: &dyn StateTransitionAuthorization,
+    action: Option<StateTransitionAction>,
+    platform: &PlatformStateRef,
+    block_info: &BlockInfo,
+    execution_context: &mut StateTransitionExecutionContext,
+    tx: TransactionArg,
+    platform_version: &PlatformVersion,
+) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+    let Some(StateTransitionAction::BatchAction(action)) = action else {
+        return Err(Error::Execution(ExecutionError::CorruptedCodeExecution(
+            "batch state validation requires a batch action",
+        )));
+    };
+    match platform_version
+        .drive_abci
+        .validation_and_processing
+        .state_transitions
+        .batch_state_transition
+        .state
+    {
+        1 => validate_state_v1(
+            batch,
+            input,
+            authorization,
+            action,
+            platform,
+            block_info,
+            execution_context,
+            tx,
+            platform_version,
+        ),
+        version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
+            method: "batch state validation without witnesses".to_string(),
+            known_versions: vec![1],
+            received: version,
+        })),
+    }
+}
+
+/// The legacy validator receives a witnessed action. A block processing a stripped batch
+/// supplies the authorization for this member instead.
+pub(crate) enum BatchMemberValidation<'a> {
+    LegacyForm(ValidationMode),
+    ExecutionInput(BatchMemberAuthorization<'a>),
+}
+
+impl From<ValidationMode> for BatchMemberValidation<'_> {
+    fn from(mode: ValidationMode) -> Self {
+        Self::LegacyForm(mode)
+    }
+}
+
+impl<'a> From<BatchMemberAuthorization<'a>> for BatchMemberValidation<'a> {
+    fn from(member: BatchMemberAuthorization<'a>) -> Self {
+        Self::ExecutionInput(member)
     }
 }

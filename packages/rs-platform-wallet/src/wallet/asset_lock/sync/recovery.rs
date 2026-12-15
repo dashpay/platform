@@ -230,7 +230,8 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::KeyExchangeShieldedBalanceNotKnown { .. }
             | PlatformWalletError::KeyExchangeNotSealed(..)
             | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. }
-            | PlatformWalletError::KeyExchangeSecretNotReopened { .. } => Self::NotReported,
+            | PlatformWalletError::KeyExchangeSecretNotReopened { .. }
+            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. } => Self::NotReported,
         }
     }
 }

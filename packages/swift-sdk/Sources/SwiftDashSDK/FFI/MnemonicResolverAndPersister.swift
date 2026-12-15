@@ -74,6 +74,17 @@ private final class MaskedMnemonicUTF8 {
 /// Swift side the bytes are masked while idle, then deobfuscated only
 /// long enough to copy into the FFI output buffer.
 ///
+/// # Passphrase
+///
+/// The handle is built with a second callback, so every derivation also
+/// reads the wallet's BIP-39 passphrase from `storage`
+/// (`WalletStorage.retrievePassphraseUTF8Bytes(for:)`) right after the
+/// mnemonic. A wallet without one, which is every wallet stored before
+/// passphrases existed, reports "no passphrase" and derives as before. A
+/// passphrase that should be there and is not, or cannot be read, fails the
+/// derivation: Rust derives nothing rather than the keys of the wallet
+/// without it. Swift only copies bytes; Rust judges them.
+///
 /// # Lifetime contract
 ///
 /// Init does NOT retain `self` through the Rust handle —
@@ -112,21 +123,22 @@ public final class MnemonicResolver: @unchecked Sendable {
     private let storage: WalletStorage
     private var handlePtr: UnsafeMutablePointer<MnemonicResolverHandle>?
 
-    /// - Parameter storage: source for the BIP-39 mnemonic per
-    ///   `walletId`. Defaults to a fresh `WalletStorage()` so
-    ///   tests can substitute a mock.
+    /// - Parameter storage: source for the BIP-39 mnemonic and
+    ///   passphrase per `walletId`. Defaults to a fresh
+    ///   `WalletStorage()` so tests can substitute a mock.
     public init(storage: WalletStorage = WalletStorage()) {
         self.storage = storage
 
         let ctx = Unmanaged.passUnretained(self).toOpaque()
-        self.handlePtr = dash_sdk_mnemonic_resolver_create(
+        self.handlePtr = dash_sdk_mnemonic_resolver_create_with_passphrase(
             ctx,
             mnemonicResolverResolveTrampoline,
+            mnemonicResolverResolvePassphraseTrampoline,
             mnemonicResolverDestroyTrampoline
         )
         precondition(
             handlePtr != nil,
-            "dash_sdk_mnemonic_resolver_create returned NULL"
+            "dash_sdk_mnemonic_resolver_create_with_passphrase returned NULL"
         )
     }
 
@@ -206,6 +218,58 @@ public final class MnemonicResolver: @unchecked Sendable {
             return .success
         }
     }
+
+    /// Trampoline-callable: the wallet's BIP-39 passphrase, copied into
+    /// Rust's buffer.
+    ///
+    /// `.success` with a length of 0 is "this wallet has no passphrase", and
+    /// is returned only when `storage` says so. Every failure to read is
+    /// `.other`, never an empty passphrase: Rust then derives nothing.
+    /// Whether the bytes are a passphrase a wallet can have (UTF-8, no NUL,
+    /// length) is Rust's check on what lands in its buffer.
+    ///
+    /// The passphrase is never logged and never becomes a `String`; the
+    /// Swift copies are zeroed once Rust's buffer holds the bytes.
+    fileprivate func resolvePassphrase(
+        walletId: Data,
+        outBuffer: UnsafeMutablePointer<CChar>,
+        outCapacity: UInt,
+        outLen: UnsafeMutablePointer<UInt>
+    ) -> MnemonicResolverResult {
+        var passphraseUTF8Bytes: Data
+        do {
+            guard let stored = try storage.retrievePassphraseUTF8Bytes(for: walletId) else {
+                outLen.pointee = 0
+                return .success
+            }
+            passphraseUTF8Bytes = stored
+        } catch {
+            return .other
+        }
+        var bytes = [UInt8](passphraseUTF8Bytes)
+        passphraseUTF8Bytes.resetBytes(in: 0..<passphraseUTF8Bytes.count)
+        defer { scrubBytes(&bytes) }
+
+        // A stored passphrase is never empty, and a length of 0 would tell
+        // Rust the wallet has none.
+        guard !bytes.isEmpty else {
+            return .other
+        }
+        // Need room for the data plus a trailing NUL byte.
+        guard UInt(bytes.count) + 1 <= outCapacity else {
+            return .bufferTooSmall
+        }
+        let passphraseLen = bytes.count
+        bytes.withUnsafeBufferPointer { source in
+            guard let srcBase = source.baseAddress else { return }
+            srcBase.withMemoryRebound(to: CChar.self, capacity: passphraseLen) { srcPtr in
+                outBuffer.update(from: srcPtr, count: passphraseLen)
+            }
+        }
+        (outBuffer + passphraseLen).pointee = 0
+        outLen.pointee = UInt(passphraseLen)
+        return .success
+    }
 }
 
 // MARK: - MnemonicResolver C trampolines
@@ -223,6 +287,27 @@ private func mnemonicResolverResolveTrampoline(
     let resolver = Unmanaged<MnemonicResolver>.fromOpaque(ctx).takeUnretainedValue()
     let walletId = Data(bytes: walletIdBytes, count: 32)
     let result = resolver.resolve(
+        walletId: walletId,
+        outBuffer: outBuffer,
+        outCapacity: outCapacity,
+        outLen: outLen
+    )
+    return result.rawValue
+}
+
+private func mnemonicResolverResolvePassphraseTrampoline(
+    ctx: UnsafeRawPointer?,
+    walletIdBytes: UnsafePointer<UInt8>?,
+    outBuffer: UnsafeMutablePointer<CChar>?,
+    outCapacity: UInt,
+    outLen: UnsafeMutablePointer<UInt>?
+) -> Int32 {
+    guard let ctx, let walletIdBytes, let outBuffer, let outLen else {
+        return MnemonicResolverResult.other.rawValue
+    }
+    let resolver = Unmanaged<MnemonicResolver>.fromOpaque(ctx).takeUnretainedValue()
+    let walletId = Data(bytes: walletIdBytes, count: 32)
+    let result = resolver.resolvePassphrase(
         walletId: walletId,
         outBuffer: outBuffer,
         outCapacity: outCapacity,

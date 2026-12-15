@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
 }
 
 /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-const VARIANT_COUNT: usize = 158;
+const VARIANT_COUNT: usize = 159;
 
 /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
 /// not compile until it gets the next ordinal here (and
@@ -176,17 +176,18 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::IdentityUpdateKeysAlreadyHeld { .. } => 144,
         E::NewIdentityClassicalDashPayKeys { .. } => 145,
         E::KeyExchangeSecretNotReopened { .. } => 146,
-        E::KeyExchangeRecipientKeyMissing { .. } => 147,
-        E::KeyExchangeRecipientNotFound { .. } => 148,
-        E::KeyExchangeRecipientKeysUnsettled { .. } => 149,
-        E::KeyExchangeProofStale { .. } => 150,
-        E::KeyExchangeSameIdentity => 151,
-        E::KeyExchangePending { .. } => 152,
-        E::KeyExchangeAlreadyEstablished { .. } => 153,
-        E::KeyExchangeScanBehind { .. } => 154,
-        E::KeyExchangeNotSealed(_) => 155,
-        E::KeyExchangeSigningKeyNotHeld { .. } => 156,
-        E::KeyExchangeShieldedBalanceNotKnown { .. } => 157,
+        E::KeyExchangeSecretNotYetReopened { .. } => 147,
+        E::KeyExchangeRecipientKeyMissing { .. } => 148,
+        E::KeyExchangeRecipientNotFound { .. } => 149,
+        E::KeyExchangeRecipientKeysUnsettled { .. } => 150,
+        E::KeyExchangeProofStale { .. } => 151,
+        E::KeyExchangeSameIdentity => 152,
+        E::KeyExchangePending { .. } => 153,
+        E::KeyExchangeAlreadyEstablished { .. } => 154,
+        E::KeyExchangeScanBehind { .. } => 155,
+        E::KeyExchangeNotSealed(_) => 156,
+        E::KeyExchangeSigningKeyNotHeld { .. } => 157,
+        E::KeyExchangeShieldedBalanceNotKnown { .. } => 158,
     }
 }
 
@@ -881,6 +882,17 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
+        // A kept exchange's entry that cannot be read again yet, before anything is sealed.
+        (
+            E::KeyExchangeSecretNotYetReopened {
+                owner_id: Identifier::new([1; 32]),
+                bucket: 2,
+                position: 3,
+                block_height: 4,
+                proved_at_height: None,
+            },
+            NotSent,
+        ),
     ]
 }
 
@@ -948,6 +960,7 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
                 more_keys: false,
                 ..
             }
+            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
     )
 }
 

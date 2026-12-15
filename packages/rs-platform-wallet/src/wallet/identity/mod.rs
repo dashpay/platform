@@ -15,6 +15,7 @@ pub use crypto::{
     ContactXpubData, DEFAULT_CONTACT_GAP_LIMIT,
 };
 pub use network::{DashPayView, IdentityWallet};
+pub(crate) use state::BookIncarnation;
 pub use state::{
     BlockTime, DashPayState, IdentityLocation, IdentityManager, KeyExchangeBook, ManagedIdentity,
     PrivateContact, RegistrationIndex, StoredKeyExchange, WrappedKeyExchangeSecret,

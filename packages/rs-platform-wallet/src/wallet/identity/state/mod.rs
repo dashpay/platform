@@ -3,6 +3,7 @@
 pub mod managed_identity;
 pub mod manager;
 
+pub(crate) use managed_identity::BookIncarnation;
 pub use managed_identity::{
     BlockTime, DashPayState, KeyExchangeBook, ManagedIdentity, PrivateContact, StoredKeyExchange,
     WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN,

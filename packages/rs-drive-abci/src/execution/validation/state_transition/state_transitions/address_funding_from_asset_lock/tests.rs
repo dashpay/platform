@@ -6464,9 +6464,12 @@ mod tests {
             );
         }
 
+        /// 3 signatures for a 2-of-3 multisig: from protocol version 16 a P2SH witness carries
+        /// exactly the threshold of signatures (`verify_p2sh_witness` 1), since an entry past
+        /// it is never needed and anyone relaying the transition could add one, so the funding
+        /// is refused unpaid.
         #[tokio::test]
-        async fn test_p2sh_more_signatures_than_threshold() {
-            // Provide 3 signatures for a 2-of-3 multisig
+        async fn test_p2sh_more_signatures_than_threshold_refused() {
             let platform_version = PlatformVersion::latest();
             let platform_config = PlatformConfig {
                 testing_configs: PlatformTestConfig {
@@ -6532,10 +6535,13 @@ mod tests {
                 )
                 .expect("expected to process state transition");
 
-            // Should succeed - extra signatures are valid
             assert_matches!(
                 processing_result.execution_results().as_slice(),
-                [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+                [StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::SignatureError(
+                        dpp::consensus::signature::SignatureError::InvalidStateTransitionSignatureError(_)
+                    )
+                )]
             );
         }
 

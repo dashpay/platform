@@ -69,7 +69,7 @@ use crate::changeset::{
     PlatformWalletChangeSet,
 };
 use crate::error::PlatformWalletError;
-use crate::wallet::identity::StoredKeyExchange;
+use crate::wallet::identity::{BookIncarnation, StoredKeyExchange};
 
 /// What a recipient's key gave for an entry's ciphertext.
 pub enum KeyExchangeDecapsulation {
@@ -226,7 +226,8 @@ pub struct KeyExchangeSyncReport {
     pub buckets_read: Vec<u8>,
     /// Entries read, over all pages.
     pub entries_read: u64,
-    /// Exchanges opened and kept, one per identity that is a party to one.
+    /// Exchanges this sync added to a book, one per identity that is a party to one: an exchange
+    /// a book already kept, or one kept for an identity removed meanwhile, is not counted.
     pub exchanges_opened: u64,
     /// Entries left for a later sync because an identity they are checked against was proved
     /// only at a block before the one that appended them, or because the exchange they hold
@@ -242,9 +243,13 @@ pub struct KeyExchangeSyncReport {
     /// Per bucket, the entries this sync's proved count holds past where the bucket's cursor
     /// ended because a page came back empty below that count: a node behind the one that
     /// counted. The next sync reads them. Entries served and left for later are in
-    /// `deferred_entries`, not here, so a sync saw every entry it counted when this is empty
-    /// and `deferred_entries` is 0.
+    /// `deferred_entries`, not here, so a sync saw every entry it counted when this is empty,
+    /// `deferred_entries` is 0 and `identities_replaced` is empty.
     pub entries_not_served: BTreeMap<u8, u64>,
+    /// The identities removed and loaded again while the sync read for them: nothing read for
+    /// them after that was kept, and the sync stopped reading for them. The next sync reads
+    /// their new books from where they stand.
+    pub identities_replaced: Vec<Identifier>,
 }
 
 /// An exchange the identity is a party to, opened and checked, with its secret: what is kept of
@@ -328,6 +333,15 @@ impl std::fmt::Debug for KeyExchangeSent {
     }
 }
 
+/// What keeping a page did (`IdentityWallet::keep_key_exchange_page`).
+pub(crate) struct KeptPage {
+    /// Identities whose book is not the one their reader started from: nothing was kept for
+    /// them.
+    pub(crate) replaced: BTreeSet<Identifier>,
+    /// Exchanges the page added to a book: none already kept there.
+    pub(crate) exchanges_added: u64,
+}
+
 /// One of the wallet's identities as the sync reads for it.
 struct Reader {
     id: Identifier,
@@ -336,6 +350,8 @@ struct Reader {
     column: u8,
     buckets: BTreeSet<u8>,
     cursors: BTreeMap<u8, u64>,
+    /// The book the reader started from: what it reads is kept only for that book.
+    book: BookIncarnation,
 }
 
 impl Reader {
@@ -409,6 +425,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let mut identities = ReadIdentities::default();
 
         for bucket in buckets {
+            if !readers.iter().any(|reader| reader.reads(bucket)) {
+                continue;
+            }
             let count = counts[bucket as usize];
             let mut position = readers
                 .iter()
@@ -503,7 +522,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                             );
                             break 'entries;
                         };
-                        report.exchanges_opened += 1;
                         changeset.exchanges.push(KeyExchangeRecord {
                             owner_id: reader.id,
                             exchange: opened.wrapped(&reader.id, &wrapping_key)?,
@@ -520,7 +538,25 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         });
                     }
                 }
-                self.keep_key_exchange_page(changeset).await?;
+                let read_by: Vec<(Identifier, BookIncarnation)> = readers
+                    .iter()
+                    .map(|reader| (reader.id, reader.book.clone()))
+                    .collect();
+                let kept = self.keep_key_exchange_page(changeset, &read_by).await?;
+                report.exchanges_opened += kept.exchanges_added;
+                let replaced = kept.replaced;
+                if !replaced.is_empty() {
+                    tracing::warn!(
+                        identities = replaced.len(),
+                        "identities removed and loaded again while their key exchanges were \
+                         read; the next sync reads them from their new books"
+                    );
+                    report.identities_replaced.extend(replaced.iter().copied());
+                    readers.retain(|reader| !replaced.contains(&reader.id));
+                    if !readers.iter().any(|reader| reader.reads(bucket)) {
+                        break;
+                    }
+                }
                 if deferred {
                     break;
                 }
@@ -538,17 +574,19 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
-        let identities: Vec<(Identifier, u32, BTreeMap<u8, u64>)> = {
+        let identities: Vec<(Identifier, u32, BTreeMap<u8, u64>, BookIncarnation)> = {
             let wm = self.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
             info.identity_manager
                 .wallet_managed_identities(&self.wallet_id)
                 .filter_map(|managed| {
                     managed.identity_index.map(|index| {
+                        let book = managed.key_exchanges();
                         (
                             managed.identity.id(),
                             index,
-                            managed.key_exchanges().cursors().clone(),
+                            book.cursors().clone(),
+                            book.incarnation().clone(),
                         )
                     })
                 })
@@ -559,7 +597,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }
         self.verify_seed_binds(crypto).await?;
         let mut readers = Vec::with_capacity(identities.len());
-        for (id, identity_index, cursors) in identities {
+        for (id, identity_index, cursors, book) in identities {
             let row = crypto.key_exchange_row(identity_index, &id).await?;
             let column = key_exchange_column(id.as_bytes());
             readers.push(Reader {
@@ -569,6 +607,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 column,
                 buckets: identity_buckets(row, column),
                 cursors,
+                book,
             });
         }
         Ok(readers)
@@ -730,14 +769,32 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// is known to be on the host before any cursor moves, so a cursor never runs ahead of the
     /// exchanges kept behind it, after a restart included. When it is not, the error is
     /// returned and nothing moves: the next sync reads the page again.
+    ///
+    /// `read_by` names, per identity, the book its reader started from. An identity whose book
+    /// is now another (`BookIncarnation`) was removed and loaded again while the page was read:
+    /// its new book has not read what the reader read, or skipped, on the old book's word.
+    /// Nothing of the page is kept for it, and it is returned, for the caller to stop reading
+    /// for it.
     async fn keep_key_exchange_page(
         &self,
         changeset: KeyExchangeChangeSet,
-    ) -> Result<(), PlatformWalletError> {
+        read_by: &[(Identifier, BookIncarnation)],
+    ) -> Result<KeptPage, PlatformWalletError> {
         let mut wm = self.wallet_manager.write().await;
         let info = self.current_wallet_info_mut(&mut wm)?;
         let identities = &info.identity_manager;
-        let held = |id: &Identifier| identities.wallet_identity(&self.wallet_id, id).is_some();
+        let replaced: BTreeSet<Identifier> = read_by
+            .iter()
+            .filter(|(id, book)| {
+                identities
+                    .wallet_identity(&self.wallet_id, id)
+                    .is_some_and(|managed| !managed.key_exchanges().incarnation().is(book))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let held = |id: &Identifier| {
+            !replaced.contains(id) && identities.wallet_identity(&self.wallet_id, id).is_some()
+        };
         let changeset = KeyExchangeChangeSet {
             cursors: changeset
                 .cursors
@@ -755,8 +812,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .filter(|rewrap| held(&rewrap.owner_id))
                 .collect(),
         };
+        let mut kept = KeptPage {
+            replaced,
+            exchanges_added: 0,
+        };
         if changeset.is_empty() {
-            return Ok(());
+            return Ok(kept);
         }
         self.persister
             .store_durably(PlatformWalletChangeSet {
@@ -779,7 +840,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .identity_manager
                 .wallet_identity_mut(&self.wallet_id, &record.owner_id)
             {
-                managed.key_exchanges_mut().record(record.exchange.clone());
+                if managed.key_exchanges_mut().record(record.exchange.clone()) {
+                    kept.exchanges_added += 1;
+                }
             }
         }
         for rewrap in &changeset.rewrapped {
@@ -794,7 +857,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 );
             }
         }
-        Ok(())
+        Ok(kept)
     }
 
     /// The newest exchange `owner_id` keeps with `counterparty`, as it is now, that a new
@@ -856,7 +919,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// owner's recovery secret when it wrote the exchange and with its key when the exchange
     /// was written to it, checked to be the exchange by its id, and wrapped again under the
     /// current key. When that entry does not reopen to the exchange, the exchange is reported as
-    /// [`PlatformWalletError::KeyExchangeSecretNotReopened`] and kept as it is.
+    /// [`PlatformWalletError::KeyExchangeSecretNotReopened`] and kept as it is. When the entry
+    /// cannot be read again yet (a node behind its block, or the owner's identity proved below
+    /// it), the call ends as [`PlatformWalletError::KeyExchangeSecretNotYetReopened`], to call
+    /// again later.
+    ///
+    /// The exchange is opened as the owner keeps it now, so a copy of it read before a rewrap
+    /// opens without reading the entry again. A secret is returned only while this handle's
+    /// wallet and `owner_id` are still held, with the book the call started from: removed while
+    /// the store or the network answered (and loaded again since, included), the call ends as
+    /// [`PlatformWalletError::WalletNotFound`] or [`PlatformWalletError::IdentityNotFound`].
     pub async fn key_exchange_secret<C>(
         &self,
         owner_id: &Identifier,
@@ -881,7 +953,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     where
         C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
-        let (identity_index, key) = {
+        let (identity_index, key, kept, book) = {
             let wm = self.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
             let owner = info
@@ -896,8 +968,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 .public_keys()
                 .get(&exchange.recipient_key_id)
                 .cloned();
-            (identity_index, key)
+            // The exchange as the owner keeps it now: a wrap made again since the caller read it
+            // opens without reading the entry again
+            let kept = owner
+                .key_exchanges()
+                .exchange(&exchange.initiator_id, &exchange.exchange_id)
+                .cloned();
+            let book = owner.key_exchanges().incarnation().clone();
+            (identity_index, key, kept, book)
         };
+        let exchange = kept.as_ref().unwrap_or(exchange);
         if self.generation.key_exchange_wrapping_key().is_none() {
             self.verify_seed_binds(crypto).await?;
         }
@@ -912,6 +992,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             &exchange.exchange_id,
             &exchange.wrapped_secret,
         ) {
+            self.still_holds(owner_id, &book).await?;
             return Ok(secret);
         }
 
@@ -924,23 +1005,20 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         };
         // Not knowing is never a failure to reopen: a node behind the exchange's block, or a key
         // this wallet has not read yet, is read again later, as the sync reads it again
-        let read_later = |what: String| {
-            PlatformWalletError::Sdk(dash_sdk::Error::Generic(format!(
-                "the key exchange of identity {owner_id} at position {} of bucket {}: {what}; \
-                 read it again later",
-                exchange.position, exchange.bucket
-            )))
-        };
+        let read_later =
+            |proved_at_height: Option<u64>| PlatformWalletError::KeyExchangeSecretNotYetReopened {
+                owner_id: *owner_id,
+                bucket: exchange.bucket,
+                position: exchange.position,
+                block_height: exchange.block_height,
+                proved_at_height,
+            };
         self.verify_seed_binds(crypto).await?;
         let page = source.page(exchange.bucket, exchange.position).await?;
         let entry = match page.entries.first() {
             Some(entry) if entry.position == exchange.position => entry,
             Some(_) => return Err(not_reopened()),
-            None => {
-                return Err(read_later(
-                    "the node serving the page is behind its block".to_string(),
-                ))
-            }
+            None => return Err(read_later(None)),
         };
         let secret = if exchange.is_initiated_by(owner_id) {
             crypto
@@ -954,10 +1032,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 None => {
                     let proved = source.identity(*owner_id).await?;
                     if proved.proved_at_height < exchange.block_height {
-                        return Err(read_later(format!(
-                            "the identity is proved at height {}, before the exchange's block",
-                            proved.proved_at_height
-                        )));
+                        return Err(read_later(Some(proved.proved_at_height)));
                     }
                     proved
                         .identity
@@ -994,20 +1069,43 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         )?;
         // The rewrap is a copy: one not stored is made again by the next use
         if let Err(e) = self
-            .keep_key_exchange_page(KeyExchangeChangeSet {
-                rewrapped: vec![KeyExchangeRewrap {
-                    owner_id: *owner_id,
-                    initiator_id: exchange.initiator_id,
-                    exchange_id: exchange.exchange_id,
-                    wrapped_secret,
-                }],
-                ..Default::default()
-            })
+            .keep_key_exchange_page(
+                KeyExchangeChangeSet {
+                    rewrapped: vec![KeyExchangeRewrap {
+                        owner_id: *owner_id,
+                        initiator_id: exchange.initiator_id,
+                        exchange_id: exchange.exchange_id,
+                        wrapped_secret,
+                    }],
+                    ..Default::default()
+                },
+                &[(*owner_id, book.clone())],
+            )
             .await
         {
             tracing::warn!(error = %e, "a key exchange secret wrapped again was not stored");
         }
+        self.still_holds(owner_id, &book).await?;
         Ok(secret)
+    }
+
+    /// Whether this handle's wallet and `owner_id` are still held, with the book `book` the
+    /// call started from, after a wait: a secret is handed out only for the identity the call
+    /// read. [`PlatformWalletError::WalletNotFound`] when the wallet left this handle's
+    /// generation, [`PlatformWalletError::IdentityNotFound`] when the identity was removed,
+    /// loaded again since included.
+    async fn still_holds(
+        &self,
+        owner_id: &Identifier,
+        book: &BookIncarnation,
+    ) -> Result<(), PlatformWalletError> {
+        let wm = self.wallet_manager.read().await;
+        let info = self.current_wallet_info(&wm)?;
+        info.identity_manager
+            .wallet_identity(&self.wallet_id, owner_id)
+            .filter(|managed| managed.key_exchanges().incarnation().is(book))
+            .map(|_| ())
+            .ok_or(PlatformWalletError::IdentityNotFound(*owner_id))
     }
 
     /// Drops the key exchange wrapping key this session holds, zeroized: for the host to call
