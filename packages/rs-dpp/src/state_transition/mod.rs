@@ -139,7 +139,9 @@ use crate::state_transition::batch_transition::batched_transition::BatchedTransi
 #[cfg(feature = "state-transition-signing")]
 use crate::state_transition::batch_transition::resolvers::v0::BatchTransitionResolversV0;
 use crate::state_transition::batch_transition::TokenClaimToPoolTransition;
-use crate::state_transition::batch_transition::{BatchTransition, BatchTransitionSignable};
+use crate::state_transition::batch_transition::{
+    BatchTransition, BatchTransitionSignable, BatchTransitionSplitContent,
+};
 use crate::state_transition::contract_fee_claim_transition::{
     ContractFeeClaimTransition, ContractFeeClaimTransitionSignable,
 };
@@ -715,6 +717,7 @@ fn check_size(
 pub enum StateTransition {
     DataContractCreate(DataContractCreateTransition),
     DataContractUpdate(DataContractUpdateTransition),
+    #[platform_split]
     Batch(BatchTransition),
     IdentityCreate(IdentityCreateTransition),
     IdentityTopUp(IdentityTopUpTransition),

@@ -2,8 +2,10 @@ mod from_document;
 pub mod v0_methods;
 
 use crate::prelude::{BlockHeight, CoreBlockHeight, Revision, TimestampMillis};
+use crate::state_transition::batch_transition::document_base_transition::DocumentBaseTransitionSplitContent;
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::Display;
+use platform_serialization_derive::PlatformSplitContent;
 
 use platform_value::{Identifier, Value};
 #[cfg(feature = "serde-conversion")]
@@ -37,8 +39,10 @@ mod property_names {
     serde(rename_all = "camelCase")
 )]
 #[display("Base: {}, Revision: {}, Data: {:?}", "base", "revision", "data")]
+#[derive(PlatformSplitContent)]
 pub struct DocumentReplaceTransitionV0 {
     #[cfg_attr(feature = "serde-conversion", serde(flatten))]
+    #[platform_split(nested)]
     pub base: DocumentBaseTransition,
     #[cfg_attr(feature = "serde-conversion", serde(rename = "$revision"))]
     pub revision: Revision,

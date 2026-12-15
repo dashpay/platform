@@ -1,3 +1,4 @@
+mod batch_shielded;
 mod shielded;
 
 use super::*;
@@ -6,15 +7,10 @@ use crate::serialization::{PlatformSerializable, Signable};
 use crate::state_transition::batch_transition::batched_transition::document_create_transition::{
     json_convertible_tests as create_fixtures, DocumentCreateTransition,
 };
-use crate::state_transition::batch_transition::batched_transition::document_delete_transition::{
-    json_convertible_tests as delete_fixtures, DocumentDeleteTransition,
-};
+use crate::state_transition::batch_transition::batched_transition::document_delete_transition::json_convertible_tests as delete_fixtures;
 use crate::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use crate::state_transition::batch_transition::batched_transition::token_transition::TokenTransition;
 use crate::state_transition::batch_transition::batched_transition::BatchedTransition;
-use crate::state_transition::batch_transition::document_base_transition::{
-    v1::DocumentBaseTransitionV1, DocumentBaseTransition,
-};
 use crate::state_transition::batch_transition::{BatchTransition, BatchTransitionV0};
 use crate::state_transition::identity_create_transition::IdentityCreateTransition;
 use crate::state_transition::identity_credit_transfer_transition::json_convertible_tests as transfers;
@@ -27,10 +23,6 @@ use crate::state_transition::signable_content::tests::{
     contract_transitions_carrying, every_kind_and_generation,
 };
 use crate::state_transition::StateTransition;
-use crate::tokens::token_payment_info::{
-    v1::{TokenPaymentInfoV1, TokenShieldedPayment},
-    TokenPaymentInfo,
-};
 use crate::util::hash::hash_single;
 use crate::util::witness_signature::identity_entry_len;
 use crate::ProtocolError;
@@ -204,64 +196,6 @@ fn should_refuse_every_address_input_kind_including_shield_on_both_paths() {
         }
     }
     assert_eq!(seen.len(), 6);
-}
-
-#[test]
-fn should_refuse_a_batch_with_a_shielded_token() {
-    let (_, st) = every_kind_and_generation()
-        .into_iter()
-        .find(|(label, _)| *label == "Batch V1")
-        .unwrap();
-    let StateTransition::Batch(BatchTransition::V1(batch)) = st else {
-        panic!("expected batch V1")
-    };
-    let mut count = 0;
-    for item in batch
-        .transitions
-        .iter()
-        .filter(|item| is_shielded_token_fixture(item))
-    {
-        let mut single = batch.clone();
-        single.transitions = vec![item.clone()];
-        let st = StateTransition::Batch(BatchTransition::V1(single));
-        assert!(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).is_err());
-        let error = raw_with_declarations(&st, &[1, 0, 2], None)
-            .decode(None, &TEST_PLATFORM_V8)
-            .unwrap_err();
-        assert!(error.to_string().contains("shielded bundle"), "{error}");
-        count += 1;
-    }
-    assert_eq!(count, 7);
-}
-
-#[test]
-fn should_refuse_a_batch_with_a_shielded_document_payment() {
-    let DocumentDeleteTransition::V0(mut delete) = delete_fixtures::fixture();
-    delete.base = DocumentBaseTransition::V1(DocumentBaseTransitionV1 {
-        token_payment_info: Some(TokenPaymentInfo::V1(TokenPaymentInfoV1::from_v0(
-            Default::default(),
-            TokenShieldedPayment {
-                proof: vec![0x44; 100],
-                ..Default::default()
-            },
-        ))),
-        ..Default::default()
-    });
-    let (_, mut st) = every_kind_and_generation()
-        .into_iter()
-        .find(|(label, _)| *label == "Batch V0")
-        .unwrap();
-    let StateTransition::Batch(BatchTransition::V0(b)) = &mut st else {
-        panic!("expected batch V0")
-    };
-    b.transitions = vec![DocumentTransition::Delete(DocumentDeleteTransition::V0(
-        delete,
-    ))];
-    assert!(RawStateTransition::split(&st, None, &TEST_PLATFORM_V8).is_err());
-    let error = raw_with_declarations(&st, &[1, 0, 4], None)
-        .decode(None, &TEST_PLATFORM_V8)
-        .unwrap_err();
-    assert!(error.to_string().contains("shielded bundle"), "{error}");
 }
 
 #[test]
@@ -588,6 +522,8 @@ fn should_commit_the_id_to_every_signature_byte_and_the_signed_part_to_the_key_i
 
 /// Wire vectors use existing signature-shaped bytes to exercise framing independently
 /// of the signature verifier. The identity create carries the historical chain-lock proof.
+/// A vector with shielded bundles also pins each declared proof hash and the split sighash of
+/// each bundle slot, the digest its bundle signatures sign.
 #[test]
 fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
     #[derive(serde::Deserialize)]
@@ -599,8 +535,13 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
         signed_part: String,
         witness_hash: String,
         transition_id: String,
+        #[serde(default)]
+        proof_hashes: Vec<String>,
+        #[serde(default)]
+        split_sighashes: Vec<String>,
     }
     let vectors: Vec<Vector> = serde_json::from_str(include_str!("vectors.json")).unwrap();
+    let mut bundle_slots = Vec::new();
     for v in vectors {
         let legacy = hex::decode(v.legacy).unwrap();
         let st = StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
@@ -618,8 +559,36 @@ fn should_reproduce_the_reference_pair_and_signed_bytes_for_each_slot_kind() {
             hex::encode(split_signed_part(&st, &TEST_PLATFORM_V8).unwrap()),
             v.signed_part
         );
-        assert_eq!(decoded(&raw).transition, st);
+        let decoded = decoded(&raw);
+        assert_eq!(decoded.transition, st);
+        let proof_hashes: Vec<String> = decoded
+            .slots
+            .iter()
+            .filter_map(|slot| match slot {
+                SlotDeclaration::ShieldedBundle { proof_hash, .. } => Some(hex::encode(proof_hash)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(proof_hashes, v.proof_hashes, "{}", v.name);
+        let split_sighashes: Vec<String> = decoded
+            .bundle_sighashes()
+            .unwrap()
+            .iter()
+            .map(hex::encode)
+            .collect();
+        assert_eq!(split_sighashes, v.split_sighashes, "{}", v.name);
+        assert_eq!(
+            split_bundle_sighashes(&st, &TEST_PLATFORM_V8)
+                .unwrap()
+                .iter()
+                .map(hex::encode)
+                .collect::<Vec<_>>(),
+            v.split_sighashes
+        );
+        bundle_slots.push(split_sighashes.len());
     }
+    // Two vectors without a shielded bundle, one with one bundle and one with two.
+    assert_eq!(bundle_slots, [0, 0, 1, 2]);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use super::bundle::{bundles, bundles_mut, Bundle};
+use super::bundle::{bundles, Bundle};
 use super::wire::{
     byte, invalid, invalid_write, put_varint, take, varint, write_error, SPLIT_FORM_VERSION,
 };
@@ -118,7 +118,7 @@ impl SlotDeclaration {
         Ok(())
     }
 
-    pub(super) fn join(
+    pub(super) fn join_signature(
         self,
         content: &mut StateTransition,
         signing_key_type: Option<KeyType>,
@@ -135,16 +135,7 @@ impl SlotDeclaration {
             Ok::<_, ProtocolError>(take(reader, len)?.to_vec().into())
         };
         match self {
-            Self::ShieldedBundle {
-                bundle_index,
-                proof_hash,
-            } => {
-                return bundles_mut(content)
-                    .into_iter()
-                    .nth(bundle_index)
-                    .ok_or_else(|| invalid("missing shielded bundle"))?
-                    .join(reader, proof_hash);
-            }
+            Self::ShieldedBundle { .. } => return Err(invalid("expected a signature slot")),
             Self::IdentityKey { .. } | Self::AssetLockKey => {
                 let signature = read_signature(content, reader)?;
                 if !content.set_signature(signature) {
@@ -259,9 +250,6 @@ pub(super) fn declarations<'a>(
         }
     }
     let bundles = bundles(content);
-    if bundles.is_empty() && content.carries_a_shielded_bundle() {
-        return Err(invalid("unsupported split-form shielded bundle"));
-    }
     for bundle in &bundles {
         if !validate_actions_count(
             bundle.actions,
