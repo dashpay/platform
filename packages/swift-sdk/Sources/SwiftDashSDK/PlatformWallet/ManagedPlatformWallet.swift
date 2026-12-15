@@ -316,6 +316,28 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
         }
     }
 
+    /// The keys a new identity registers, as
+    /// `prePersistIdentityKeysForRegistration(identityIndex:)` returns them,
+    /// and Rust's answer to whether a host may add the classical DashPay pair
+    /// after them.
+    public struct NewIdentityKeySet: Sendable, Equatable {
+        /// The new identity's own keys, in key id order, as Rust decided them.
+        public let keys: [IdentityPubkey]
+        /// Whether the classical DashPay pair (an ENCRYPTION and a DECRYPTION
+        /// secp256k1 key bound to DashPay's `contactRequest` documents) may be
+        /// registered after `keys`: Rust's answer at the same proved protocol
+        /// version the keys were derived at (`true` where the network has no
+        /// key exchange contract, `false` from protocol version 16, where
+        /// every registration refuses the pair). A host adds the pair only
+        /// when this is `true`, and never infers it from the keys.
+        public let takesClassicalDashPayKeys: Bool
+
+        public init(keys: [IdentityPubkey], takesClassicalDashPayKeys: Bool) {
+            self.keys = keys
+            self.takesClassicalDashPayKeys = takesClassicalDashPayKeys
+        }
+    }
+
     /// Swift mirror of `dpp::identity::identity_public_key::contract_bounds::ContractBounds`.
     /// Pinned to three variants (no `MultipleContractsOfSameOwner`)
     /// to match the Rust enum's currently-supported shape.
@@ -2296,8 +2318,16 @@ extension ManagedPlatformWallet {
     /// each key's type, purpose and security level, and the path it is
     /// derived at. The network and the wallet come from this wallet's handle.
     /// The returned rows carry Rust's values unchanged, in key id order, so the
-    /// caller neither counts nor labels the keys; a key it adds after them
-    /// (the DashPay pair) takes the next key id, `rows.count`.
+    /// caller neither counts nor labels the keys.
+    ///
+    /// With them comes Rust's answer, at the same proved protocol version the
+    /// keys were derived at, to whether the classical DashPay pair may be
+    /// registered after them (`NewIdentityKeySet.takesClassicalDashPayKeys`):
+    /// a host adds the pair after `keys` only when it is `true`. Where the
+    /// network has the key exchange contract (protocol version 16 on) it is
+    /// `false`: the keys already hold the two a new identity uses for key
+    /// exchanges, and every registration refuses the pair
+    /// (`PlatformWalletError.newIdentityClassicalDashPayKeys`).
     ///
     /// Why the keys are stored before registration: the `KeychainSigner`
     /// that signs the registration finds a private key by its public key,
@@ -2326,7 +2356,8 @@ extension ManagedPlatformWallet {
     /// last callback to return. The persister therefore writes the Keychain
     /// and nothing else; it calls no wallet or manager API.
     ///
-    /// - Returns: One [`IdentityPubkey`] per key, in key id order.
+    /// - Returns: The keys, one [`IdentityPubkey`] per key in key id order,
+    ///   and whether the classical DashPay pair may follow them.
     /// - Throws: `PlatformWalletError`. Nothing is sent by this call. With
     ///   the wallet's `.notSent` class: `.networkProtocolVersionUnsupported`
     ///   for a network version this build has no tables for (code 81),
@@ -2344,11 +2375,11 @@ extension ManagedPlatformWallet {
         identityIndex: UInt32,
         keychain: KeychainManager = .shared,
         storage: WalletStorage = WalletStorage()
-    ) async throws -> [IdentityPubkey] {
+    ) async throws -> NewIdentityKeySet {
         let handle = self.handle
         let resolver = MnemonicResolver(storage: storage)
         let persister = IdentityKeyPersister(keychain: keychain)
-        return try await Task.detached(priority: .userInitiated) { [self] () -> [IdentityPubkey] in
+        return try await Task.detached(priority: .userInitiated) { [self] () -> NewIdentityKeySet in
             // Pins the wallet (its handle), the resolver and the persister
             // for the synchronous call: Rust calls back into both through
             // `passUnretained` contexts.
@@ -2364,20 +2395,32 @@ extension ManagedPlatformWallet {
                 defer { platform_wallet_new_identity_keys_free(&out) }
                 try result.check()
 
-                let pubkeys = try Self.identityPubkeys(fromNewIdentityKeys: out)
+                let keySet = try Self.newIdentityKeySet(fromNewIdentityKeys: out)
                 // Every returned key must have reached the Keychain, or the
                 // registration's signer could not sign for it. Rust calls
                 // the persister once per key, in key id order.
                 let persistedKeyIds = persister.persistedKeys.map(\.keyId)
-                guard persistedKeyIds == pubkeys.map(\.keyId) else {
+                guard persistedKeyIds == keySet.keys.map(\.keyId) else {
                     throw PlatformWalletError.walletOperation(
                         "derive_and_persist_new_identity_keys returned keys "
-                        + "\(pubkeys.map(\.keyId)) but persisted \(persistedKeyIds)"
+                        + "\(keySet.keys.map(\.keyId)) but persisted \(persistedKeyIds)"
                     )
                 }
-                return pubkeys
+                return keySet
             }
         }.value
+    }
+
+    /// The [`NewIdentityKeySet`] of `keys`, as
+    /// `platform_wallet_derive_and_persist_new_identity_keys` returns them:
+    /// the rows as ``identityPubkeys(fromNewIdentityKeys:)`` reads them, and
+    /// Rust's `takes_classical_dashpay_keys` unchanged. Throws as that
+    /// function does.
+    static func newIdentityKeySet(fromNewIdentityKeys keys: NewIdentityKeysFFI) throws -> NewIdentityKeySet {
+        NewIdentityKeySet(
+            keys: try identityPubkeys(fromNewIdentityKeys: keys),
+            takesClassicalDashPayKeys: keys.takes_classical_dashpay_keys
+        )
     }
 
     /// The [`IdentityPubkey`] rows of `keys`, as
@@ -2527,8 +2570,8 @@ extension ManagedPlatformWallet {
     ///
     /// Two devices planning at the same moment can pick the same key ids.
     /// Rust refuses the second update before signing anything
-    /// (`IdentityUpdateKeysAlreadyHeld`, today `.unknown` (99), not sent); plan
-    /// again by calling this again.
+    /// (`PlatformWalletError.identityUpdateKeysAlreadyHeld`, code 106, not
+    /// sent); plan again by calling this again.
     ///
     /// The call blocks on the network, so it runs on a detached task, off the
     /// caller's actor.
@@ -2612,10 +2655,16 @@ extension ManagedPlatformWallet {
     /// hold, for a screen to show before any key is derived. Bridges
     /// `platform_wallet_new_identity_funding_minimum`: Rust estimates it, at
     /// the protocol version the network proves now, for the keys a new
-    /// identity registers there, and with the DashPay pair the app registers
-    /// after them (an ENCRYPTION and a DECRYPTION secp256k1 key bound to
-    /// DashPay's `contactRequest` documents) when `includeDashPayKeys`. No
-    /// seed is read.
+    /// identity registers there, and with the classical DashPay pair a host
+    /// registers after them (an ENCRYPTION and a DECRYPTION secp256k1 key
+    /// bound to DashPay's `contactRequest` documents) when
+    /// `includeDashPayKeys`. No seed is read.
+    ///
+    /// Where the network has key exchanges (protocol version 16 on),
+    /// `includeDashPayKeys` adds nothing: a new identity registers no pair
+    /// there, and every registration refuses one. Ask
+    /// ``newIdentityTakesClassicalDashPayKeys()`` first, and pass `true` only
+    /// where it answers `true`.
     ///
     /// A lock holds duffs: the credits divided by 1,000, rounded up, is the
     /// smallest lock that holds them. `registerIdentityWithFunding` refuses a
@@ -2643,6 +2692,47 @@ extension ManagedPlatformWallet {
                     &credits
                 ).check()
                 return credits
+            }
+        }.value
+    }
+
+    /// Whether a new identity of this wallet may register the classical
+    /// DashPay pair (an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM
+    /// security level bound to DashPay's `contactRequest` documents) after
+    /// its keys, for a screen to decide whether to offer the pair before any
+    /// key is derived. Bridges
+    /// `platform_wallet_new_identity_takes_classical_dashpay_keys`: Rust
+    /// answers at the protocol version the network proves now, `true` where
+    /// the network has no key exchange contract and `false` where it has
+    /// (protocol version 16 on), as every registration refuses the pair there
+    /// (`PlatformWalletError.newIdentityClassicalDashPayKeys`). No seed is
+    /// read.
+    ///
+    /// Once the keys are derived, follow
+    /// `NewIdentityKeySet.takesClassicalDashPayKeys` instead: it is the same
+    /// answer at the version the keys were derived at. Never infer it from
+    /// the keys or the funding minimum.
+    ///
+    /// The call blocks on the network, so it runs on a detached task, off the
+    /// caller's actor.
+    ///
+    /// - Throws: `PlatformWalletError`, nothing sent: `.nullPointer` (3),
+    ///   `.notFound` for a wallet handle Rust does not know (98),
+    ///   `.walletOperation` when called inside the Rust runtime (6),
+    ///   `.networkProtocolVersionUnsupported` for a network version this build
+    ///   has no tables for (81), or the SDK's error when the network's version
+    ///   could not be proved.
+    public func newIdentityTakesClassicalDashPayKeys() async throws -> Bool {
+        let handle = self.handle
+        return try await Task.detached(priority: .userInitiated) { [self] () -> Bool in
+            // Pins the wallet, whose `deinit` destroys `handle`, for the call.
+            try withExtendedLifetime(self) {
+                var takes = false
+                try platform_wallet_new_identity_takes_classical_dashpay_keys(
+                    handle,
+                    &takes
+                ).check()
+                return takes
             }
         }.value
     }

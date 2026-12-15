@@ -46,9 +46,11 @@ final class NewIdentityKeysTests: XCTestCase {
     /// Calls `body` with a `NewIdentityKeysFFI` holding `specs` in order, laid
     /// out as Rust returns it: no private keys on this export's rows, and each
     /// row's bounds, its document type name a C string the test owns until
-    /// `body` returns.
+    /// `body` returns, with `takesClassicalDashPayKeys` as Rust's answer on
+    /// the classical DashPay pair.
     private func withRows<T>(
         _ specs: [RowSpec],
+        takesClassicalDashPayKeys: Bool = false,
         _ body: (NewIdentityKeysFFI) throws -> T
     ) rethrows -> T {
         let buffers = specs.map { spec -> UnsafeMutableBufferPointer<UInt8> in
@@ -79,23 +81,27 @@ final class NewIdentityKeysTests: XCTestCase {
             try body(NewIdentityKeysFFI(
                 items: items.baseAddress,
                 count: UInt(items.count),
-                funding_minimum_credits: 366_789_000
+                funding_minimum_credits: 366_789_000,
+                takes_classical_dashpay_keys: takesClassicalDashPayKeys
             ))
         }
     }
 
-    /// The struct Rust hands back is read at Rust's offsets: 24 bytes, the
-    /// funding minimum at 16 after the rows and their count, each row 120
-    /// bytes, with its private key's length at 64 and its contract bounds
-    /// after it: the kind at 72, the 32-byte id at 73 and the document type
-    /// name at 112. A header out of step with the library fails here, not in
-    /// a read past the struct.
+    /// The struct Rust hands back is read at Rust's offsets: 32 bytes, the
+    /// funding minimum at 16 after the rows and their count, and Rust's
+    /// answer on the classical DashPay pair at 24; each row 120 bytes, with
+    /// its private key's length at 64 and its contract bounds after it: the
+    /// kind at 72, the 32-byte id at 73 and the document type name at 112. A
+    /// header out of step with the library fails here, not in a read past
+    /// the struct.
     func testTheKeysStructHasRustsLayout() {
-        XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.size, 24)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.size, 32)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.stride, 32)
         XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.alignment, 8)
         XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.offset(of: \.items), 0)
         XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.offset(of: \.count), 8)
         XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.offset(of: \.funding_minimum_credits), 16)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.offset(of: \.takes_classical_dashpay_keys), 24)
         XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.size, 120)
         XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.stride, 120)
         XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.alignment, 8)
@@ -251,6 +257,52 @@ final class NewIdentityKeysTests: XCTestCase {
         XCTAssertEqual(pubkeys.map(\.pubkeyBytes), specs.map(\.publicKey))
     }
 
+    /// The key set carries Rust's answer on the classical DashPay pair as it
+    /// is, beside the rows: `true` with the classical set's four keys, and
+    /// `false` with protocol version 16's six, whose keys 4 and 5 are bound
+    /// to `keyExchange`. The rows are read as without the answer.
+    func testTheKeySetCarriesRustsAnswerOnTheClassicalDashPayPair() throws {
+        let classical = [
+            RowSpec(keyId: 0, keyType: 0, purpose: 0, securityLevel: 0, publicKey: secp256k1Key(0xB0)),
+            RowSpec(keyId: 1, keyType: 0, purpose: 0, securityLevel: 1, publicKey: secp256k1Key(0xB1)),
+            RowSpec(keyId: 2, keyType: 0, purpose: 0, securityLevel: 2, publicKey: secp256k1Key(0xB2)),
+            RowSpec(keyId: 3, keyType: 0, purpose: 3, securityLevel: 1, publicKey: secp256k1Key(0xB3)),
+        ]
+        let classicalSet = try withRows(classical, takesClassicalDashPayKeys: true) {
+            try ManagedPlatformWallet.newIdentityKeySet(fromNewIdentityKeys: $0)
+        }
+        XCTAssertTrue(classicalSet.takesClassicalDashPayKeys)
+        XCTAssertEqual(
+            classicalSet.keys,
+            try withRows(classical) { try ManagedPlatformWallet.identityPubkeys(fromNewIdentityKeys: $0) }
+        )
+
+        let withKeyExchangeKeys = [
+            RowSpec(keyId: 0, keyType: 11, purpose: 0, securityLevel: 0, publicKey: mlDsa65EcdsaP384Key(0xE0)),
+            RowSpec(keyId: 1, keyType: 12, purpose: 0, securityLevel: 2, publicKey: mlDsa44Key(0xE1)),
+            RowSpec(keyId: 2, keyType: 5, purpose: 0, securityLevel: 1, publicKey: mlDsa65Key(0xE2)),
+            RowSpec(keyId: 3, keyType: 5, purpose: 3, securityLevel: 1, publicKey: mlDsa65Key(0xE3)),
+            RowSpec(
+                keyId: 4, keyType: 13, purpose: 2, securityLevel: 3, publicKey: mlKem768EcdhP384Key(0xE4),
+                boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
+            ),
+            RowSpec(
+                keyId: 5, keyType: 11, purpose: 0, securityLevel: 2, publicKey: mlDsa65EcdsaP384Key(0xE5),
+                boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
+            ),
+        ]
+        let keyExchangeSet = try withRows(withKeyExchangeKeys, takesClassicalDashPayKeys: false) {
+            try ManagedPlatformWallet.newIdentityKeySet(fromNewIdentityKeys: $0)
+        }
+        XCTAssertFalse(keyExchangeSet.takesClassicalDashPayKeys)
+        XCTAssertEqual(
+            keyExchangeSet.keys,
+            try withRows(withKeyExchangeKeys) { try ManagedPlatformWallet.identityPubkeys(fromNewIdentityKeys: $0) }
+        )
+        XCTAssertEqual(keyExchangeSet.keys.map(\.keyId), [0, 1, 2, 3, 4, 5])
+        XCTAssertEqual(keyExchangeSet.keys.filter { $0.contractBounds != nil }.map(\.keyId), [4, 5])
+    }
+
     /// A type, purpose or security level byte this SDK does not know is a
     /// broken contract, refused rather than registered under a substitute.
     func testARowWithAnUnknownDiscriminantIsRefused() {
@@ -314,6 +366,22 @@ final class NewIdentityKeysTests: XCTestCase {
             } catch {
                 XCTFail("expected notFound, got \(error)")
             }
+        }
+    }
+
+    /// Whether a new identity takes the classical DashPay pair goes to
+    /// `platform_wallet_new_identity_takes_classical_dashpay_keys` with the
+    /// wallet's handle; a handle Rust does not know comes back as
+    /// `.notFound`, refused at the FFI boundary with no class.
+    func testWhetherANewIdentityOfAnUnknownWalletHandleTakesTheClassicalDashPayPairIsNotFound() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        do {
+            _ = try await wallet.newIdentityTakesClassicalDashPayKeys()
+            XCTFail("an unknown wallet handle has no answer")
+        } catch PlatformWalletError.notFound(_, let payment) {
+            XCTAssertNil(payment)
+        } catch {
+            XCTFail("expected notFound, got \(error)")
         }
     }
 
