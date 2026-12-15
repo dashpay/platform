@@ -456,9 +456,12 @@ CF_EXTERN_C_BEGIN
 @class TenderdashBlockProof_Header;
 @class TenderdashTransactionProof;
 @class WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0;
+@class WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1;
 @class WaitForStateTransitionResultResponse_StateBeforeBlock;
 @class WaitForStateTransitionResultResponse_SuccessWithOwnerBalance;
 @class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0;
+@class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1;
+@class WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -8536,11 +8539,13 @@ GPB_FINAL @interface GetIdentityByNonUniquePublicKeyHashResponse_GetIdentityByNo
 
 typedef GPB_ENUM(WaitForStateTransitionResultRequest_FieldNumber) {
   WaitForStateTransitionResultRequest_FieldNumber_V0 = 1,
+  WaitForStateTransitionResultRequest_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(WaitForStateTransitionResultRequest_Version_OneOfCase) {
   WaitForStateTransitionResultRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   WaitForStateTransitionResultRequest_Version_OneOfCase_V0 = 1,
+  WaitForStateTransitionResultRequest_Version_OneOfCase_V1 = 2,
 };
 
 GPB_FINAL @interface WaitForStateTransitionResultRequest : GPBMessage
@@ -8548,6 +8553,8 @@ GPB_FINAL @interface WaitForStateTransitionResultRequest : GPBMessage
 @property(nonatomic, readonly) WaitForStateTransitionResultRequest_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1 *v1;
 
 @end
 
@@ -8599,15 +8606,50 @@ GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionR
 
 @end
 
+#pragma mark - WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1
+
+typedef GPB_ENUM(WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1_FieldNumber) {
+  WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1_FieldNumber_StateTransitionHash = 1,
+  WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1_FieldNumber_Prove = 2,
+  WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1_FieldNumber_RequestUserBalance = 3,
+  WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1_FieldNumber_ProveStateBeforeBlock = 4,
+};
+
+/**
+ * Version 1 wait request. Accepts single-item transitions and multi-item
+ * batches; `state_transition_hash` is the transition id (in split form, the
+ * SHA-256 hash of the transaction).
+ **/
+GPB_FINAL @interface WaitForStateTransitionResultRequest_WaitForStateTransitionResultRequestV1 : GPBMessage
+
+/** The hash of the state transition to wait for */
+@property(nonatomic, readwrite, copy, null_resettable) NSData *stateTransitionHash;
+
+/** Flag to request a proof as the response */
+@property(nonatomic, readwrite) BOOL prove;
+
+/** Same semantics as V0: unproved owner balance when `prove` is false. */
+@property(nonatomic, readwrite) BOOL requestUserBalance;
+
+/**
+ * Same semantics as V0 for single-item transitions; ignored for multi-item
+ * batches, which never carry `state_before_block`.
+ **/
+@property(nonatomic, readwrite) BOOL proveStateBeforeBlock;
+
+@end
+
 #pragma mark - WaitForStateTransitionResultResponse
 
 typedef GPB_ENUM(WaitForStateTransitionResultResponse_FieldNumber) {
   WaitForStateTransitionResultResponse_FieldNumber_V0 = 1,
+  WaitForStateTransitionResultResponse_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(WaitForStateTransitionResultResponse_Version_OneOfCase) {
   WaitForStateTransitionResultResponse_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   WaitForStateTransitionResultResponse_Version_OneOfCase_V0 = 1,
+  WaitForStateTransitionResultResponse_Version_OneOfCase_V1 = 2,
 };
 
 GPB_FINAL @interface WaitForStateTransitionResultResponse : GPBMessage
@@ -8615,6 +8657,8 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse : GPBMessage
 @property(nonatomic, readonly) WaitForStateTransitionResultResponse_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1 *v1;
 
 @end
 
@@ -8699,6 +8743,98 @@ GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransition
  * Clears whatever value was set for the oneof 'result'.
  **/
 void WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0_ClearResultOneOfCase(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV0 *message);
+
+#pragma mark - WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1
+
+typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber) {
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_Error = 1,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_Proof = 2,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_Metadata = 3,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_SuccessWithOwnerBalance = 4,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_StateBeforeBlock = 5,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_FieldNumber_BatchFinalStateProof = 6,
+};
+
+typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase) {
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_GPBUnsetOneOfCase = 0,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_Error = 1,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_Proof = 2,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_SuccessWithOwnerBalance = 4,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase_BatchFinalStateProof = 6,
+};
+
+GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1 : GPBMessage
+
+@property(nonatomic, readonly) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Result_OneOfCase resultOneOfCase;
+
+/** Any error that occurred during the state transition broadcast or wait */
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error *error;
+
+/** Cryptographic proof for a single-item state transition, if requested */
+@property(nonatomic, readwrite, strong, null_resettable) Proof *proof;
+
+/**
+ * Success with the owner's balance, unproved, when the request asked
+ * for it and for no proof
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_SuccessWithOwnerBalance *successWithOwnerBalance;
+
+/**
+ * Merged GroveDB proof of a multi-item batch's final state. Never comes
+ * with `state_before_block`.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) Proof *batchFinalStateProof;
+
+/** Metadata about the blockchain state */
+@property(nonatomic, readwrite, strong, null_resettable) ResponseMetadata *metadata;
+/** Test to see if @c metadata has been set. */
+@property(nonatomic, readwrite) BOOL hasMetadata;
+
+/**
+ * Same semantics as V0 for single-item transitions (`proof`). Always absent
+ * for `batch_final_state_proof`.
+ **/
+@property(nonatomic, readwrite, strong, null_resettable) WaitForStateTransitionResultResponse_StateBeforeBlock *stateBeforeBlock;
+/** Test to see if @c stateBeforeBlock has been set. */
+@property(nonatomic, readwrite) BOOL hasStateBeforeBlock;
+
+@end
+
+/**
+ * Clears whatever value was set for the oneof 'result'.
+ **/
+void WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_ClearResultOneOfCase(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1 *message);
+
+#pragma mark - WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error
+
+typedef GPB_ENUM(WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error_FieldNumber) {
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error_FieldNumber_Code = 1,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error_FieldNumber_Message = 2,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error_FieldNumber_Data_p = 3,
+  WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error_FieldNumber_ItemIndex = 4,
+};
+
+/**
+ * State transition refusal reported by a version 1 wait. Keeps the exact
+ * serialized `ConsensusError` bytes in `data` unchanged from V0 and adds
+ * `item_index` for refusals of one item in a multi-item batch.
+ **/
+GPB_FINAL @interface WaitForStateTransitionResultResponse_WaitForStateTransitionResultResponseV1_Error : GPBMessage
+
+@property(nonatomic, readwrite) uint32_t code;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSString *message;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *data_p;
+
+/**
+ * Zero-based index of the refused item in the batch as signed. Set only
+ * for the refusal of one item of a multi-item batch.
+ **/
+@property(nonatomic, readwrite) uint32_t itemIndex;
+
+@property(nonatomic, readwrite) BOOL hasItemIndex;
+@end
 
 #pragma mark - WaitForStateTransitionResultResponse_StateBeforeBlock
 

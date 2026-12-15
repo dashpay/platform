@@ -48,6 +48,8 @@ pub mod groups;
 pub mod identity_keys_remaining_budgets;
 pub mod identity_token_balance;
 pub mod identity_with_keys;
+#[cfg(test)]
+mod multi_item_batch_tests;
 pub mod private_document_entries;
 pub mod state_before_block;
 pub mod token_contract_info;
@@ -83,6 +85,11 @@ use dapi_grpc::platform::v0::get_protocol_version_upgrade_vote_status_request::{
     self, GetProtocolVersionUpgradeVoteStatusRequestV0,
 };
 use dapi_grpc::platform::v0::security_level_map::KeyKindRequestType as GrpcKeyKind;
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+    wait_for_state_transition_result_response_v0::Result as WaitV0Result,
+    wait_for_state_transition_result_response_v1::Result as WaitV1Result,
+    Version as WaitResponseVersion,
+};
 use dapi_grpc::platform::v0::{
     get_address_info_request, get_addresses_infos_request,
     get_contested_resource_identity_votes_request, get_data_contract_history_request, get_data_contract_request, get_data_contracts_request, get_document_history_request, get_epochs_info_request, get_evonodes_proposed_epoch_blocks_by_ids_request, get_evonodes_proposed_epoch_blocks_by_range_request, get_finalized_epoch_infos_request, get_identities_balances_request, get_identities_contract_keys_request, get_identity_balance_and_revision_request, get_identity_balance_request, get_identity_by_non_unique_public_key_hash_request,
@@ -106,6 +113,8 @@ use dpp::identity::Purpose;
 use dpp::platform_value::{self};
 use dpp::prelude::{AddressNonce, DataContract, Identifier, Identity};
 use dpp::serialization::PlatformDeserializableUntrusted;
+use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::proof_result::StateTransitionProofOutcome;
 use dpp::state_transition::StateTransition;
 use dpp::version::{PlatformVersion, LATEST_VERSION};
@@ -511,6 +520,29 @@ fn proof_query_platform_version(
 ) -> Result<&'static PlatformVersion, Error> {
     if metadata.protocol_version > LATEST_VERSION {
         return Ok(PlatformVersion::latest());
+    }
+    PlatformVersion::get(metadata.protocol_version).map_err(|_| Error::ResponseDecodeError {
+        error: format!(
+            "unsupported proof query protocol version {}",
+            metadata.protocol_version
+        ),
+    })
+}
+
+// Multi-item batch proofs report explicit absence, which cannot safely fall back to
+// the newest known tables when the producer runs a newer protocol version that may
+// have relocated keys. Refuse unknown versions (including reserved mock versions
+// above `LATEST_VERSION`) before any fallback or root read.
+fn strict_proof_query_platform_version(
+    metadata: &ResponseMetadata,
+) -> Result<&'static PlatformVersion, Error> {
+    if metadata.protocol_version > LATEST_VERSION {
+        return Err(Error::ResponseDecodeError {
+            error: format!(
+                "unsupported multi-item batch proof producer protocol version {}",
+                metadata.protocol_version
+            ),
+        });
     }
     PlatformVersion::get(metadata.protocol_version).map_err(|_| Error::ResponseDecodeError {
         error: format!(
@@ -1989,6 +2021,87 @@ impl FromProof<platform::BroadcastStateTransitionRequest> for StateTransitionPro
     }
 }
 
+/// Which proof field a `WaitForStateTransitionResultResponse` carried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WaitProofKind {
+    SingleItem,
+    BatchFinalState,
+}
+
+/// Extract the proof, proof field kind, and response metadata from a V0 or V1 wait response.
+fn extract_wait_response_proof(
+    response: &platform::WaitForStateTransitionResultResponse,
+) -> Result<(&Proof, WaitProofKind, &ResponseMetadata), Error> {
+    match &response.version {
+        Some(WaitResponseVersion::V0(v0)) => {
+            let proof = match &v0.result {
+                Some(WaitV0Result::Proof(proof)) => proof,
+                _ => return Err(Error::NoProofInResult),
+            };
+            let metadata = v0.metadata.as_ref().ok_or(Error::EmptyResponseMetadata)?;
+            Ok((proof, WaitProofKind::SingleItem, metadata))
+        }
+        Some(WaitResponseVersion::V1(v1)) => {
+            let (proof, kind) = match &v1.result {
+                Some(WaitV1Result::Proof(proof)) => (proof, WaitProofKind::SingleItem),
+                Some(WaitV1Result::BatchFinalStateProof(proof)) => {
+                    if v1.state_before_block.is_some() {
+                        return Err(Error::ResponseDecodeError {
+                            error: "batch final state proof must not include state_before_block"
+                                .to_owned(),
+                        });
+                    }
+                    (proof, WaitProofKind::BatchFinalState)
+                }
+                _ => return Err(Error::NoProofInResult),
+            };
+            let metadata = v1.metadata.as_ref().ok_or(Error::EmptyResponseMetadata)?;
+            Ok((proof, kind, metadata))
+        }
+        None => Err(Error::NoProofInResult),
+    }
+}
+
+/// Whether `state_transition` expects a merged multi-item batch proof under the
+/// producer's `query_platform_version` and the caller's `platform_version`.
+fn expects_merged_batch_proof(
+    state_transition: &StateTransition,
+    query_platform_version: &PlatformVersion,
+    platform_version: &PlatformVersion,
+) -> Result<bool, Error> {
+    if platform_version
+        .drive
+        .methods
+        .verify
+        .state_transition
+        .verify_state_transition_was_executed_with_proof
+        < 2
+    {
+        return Ok(false);
+    }
+    let StateTransition::Batch(BatchTransition::V1(batch)) = state_transition else {
+        return Ok(false);
+    };
+    let cap = query_platform_version
+        .system_limits
+        .max_transitions_in_documents_batch;
+    if cap <= 1 || !(2..=usize::from(cap)).contains(&batch.transitions.len()) {
+        return Ok(false);
+    }
+    match query_platform_version
+        .drive
+        .methods
+        .prove
+        .prove_multi_item_batch_state_transition
+    {
+        None => Ok(false),
+        Some(0) => Ok(true),
+        Some(received) => Err(Error::ResponseDecodeError {
+            error: format!("unsupported multi-item batch prover version {received}"),
+        }),
+    }
+}
+
 /// Verifies the proof of a wait's response for a state transition the caller has decoded, as
 /// [`FromProof`] does for [`StateTransitionProofOutcome`]. The proof and its metadata are lent
 /// from `response`, so a caller that does not keep them copies nothing.
@@ -1998,8 +2111,57 @@ fn verify_state_transition_proof_outcome<'r>(
     provider: &dyn ContextProvider,
     platform_version: &PlatformVersion,
 ) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
-    let proof = response.proof().or(Err(Error::NoProofInResult))?;
-    let mtd = response.metadata().or(Err(Error::EmptyResponseMetadata))?;
+    let (proof, proof_kind, mtd) = extract_wait_response_proof(response)?;
+
+    let is_multi_item_batch = matches!(
+        state_transition,
+        StateTransition::Batch(batch) if batch.transitions_len() > 1
+    );
+    let query_platform_version =
+        if is_multi_item_batch || proof_kind == WaitProofKind::BatchFinalState {
+            strict_proof_query_platform_version(mtd)?
+        } else {
+            proof_query_platform_version(mtd)?
+        };
+
+    verify_state_transition_proof_outcome_for_query_version(
+        state_transition,
+        proof,
+        proof_kind,
+        mtd,
+        provider,
+        query_platform_version,
+        platform_version,
+    )
+}
+
+/// Verifies a wait response proof against an already-resolved producer version.
+fn verify_state_transition_proof_outcome_for_query_version<'r>(
+    state_transition: &StateTransition,
+    proof: &'r Proof,
+    proof_kind: WaitProofKind,
+    mtd: &'r ResponseMetadata,
+    provider: &dyn ContextProvider,
+    query_platform_version: &PlatformVersion,
+    platform_version: &PlatformVersion,
+) -> Result<(StateTransitionProofOutcome, &'r ResponseMetadata, &'r Proof), Error> {
+    let expected_merged =
+        expects_merged_batch_proof(state_transition, query_platform_version, platform_version)?;
+    match (expected_merged, proof_kind) {
+        (true, WaitProofKind::SingleItem) => {
+            return Err(Error::ResponseDecodeError {
+                error: "multi-item batch proof must be returned in batch_final_state_proof"
+                    .to_owned(),
+            });
+        }
+        (false, WaitProofKind::BatchFinalState) => {
+            return Err(Error::ResponseDecodeError {
+                error: "batch_final_state_proof is only valid for an active multi-item batch"
+                    .to_owned(),
+            });
+        }
+        (true, WaitProofKind::BatchFinalState) | (false, WaitProofKind::SingleItem) => {}
+    }
 
     let block_info = BlockInfo {
         time_ms: mtd.time_ms,
@@ -2011,11 +2173,10 @@ fn verify_state_transition_proof_outcome<'r>(
         epoch: Default::default(),
     };
 
-    let query_platform_version = proof_query_platform_version(mtd)?;
-
-    // The proof of a contract create or update carries the contract, which the verification
-    // below builds. Its root is read first, with nothing built, and checked against the
-    // signature, so that the contract is built from a proof the network signed
+    // The proof of a contract create, update, or merged multi-item batch carries
+    // state that full verification parses before returning. Its preliminary root
+    // is read first and checked against the quorum signature before contract
+    // construction or full batch verification.
     let signed_root_hash = match Drive::verify_state_transition_proof_root_before_contract_build(
         state_transition,
         supported_grovedb_proof_bytes(proof)?,
@@ -2033,12 +2194,12 @@ fn verify_state_transition_proof_outcome<'r>(
 
     // Transition families whose proof cannot be bound to execution
     // (balance top-ups, credit transfers/withdrawals, address funds
-    // movements, shields, no-history token operations) yield a verified
-    // snapshot of the affected keys at the proof's block, tagged
-    // `AffectedState` on the `StateTransitionProofOutcome`. The tag is
-    // preserved here so SDK callers can enforce their required
-    // guarantee: strict waits reject snapshots, snapshot waits treat
-    // them as height-pinned state, never as execution evidence.
+    // movements, shields, no-history token operations, multi-item batches)
+    // yield a verified snapshot of the affected keys at the proof's block,
+    // tagged `AffectedState` on the `StateTransitionProofOutcome`. The tag is
+    // preserved here so SDK callers can enforce their required guarantee:
+    // strict waits reject snapshots, snapshot waits treat them as
+    // height-pinned state, never as execution evidence.
     let (root_hash, outcome) =
         with_contract_lookup(provider, platform_version, |contracts_provider_fn| {
             Drive::verify_state_transition_was_executed_with_proof_for_query_version(
@@ -2052,7 +2213,7 @@ fn verify_state_transition_proof_outcome<'r>(
             .map_proved_budget_error(proof, mtd, provider)
         })?;
 
-    // A root checked above is not checked again; any other is checked here
+    // A root checked above is not checked again; any other is checked here.
     if signed_root_hash != Some(root_hash) {
         verify_tenderdash_proof(proof, mtd, &root_hash, provider)?;
     }

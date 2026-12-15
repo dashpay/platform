@@ -19,7 +19,9 @@ use super::{proof_query_platform_version, verify_state_transition_proof_outcome}
 use crate::error::MapGroveDbError;
 use crate::verify::{supported_grovedb_proof_bytes, verify_tenderdash_proof};
 use crate::{ContextProvider, Error};
-use dapi_grpc::platform::v0::wait_for_state_transition_result_response::Version;
+use dapi_grpc::platform::v0::wait_for_state_transition_result_response::{
+    wait_for_state_transition_result_response_v1::Result as V1Result, Version,
+};
 use dapi_grpc::platform::v0::{
     BroadcastStateTransitionRequest, Proof, ResponseMetadata, WaitForStateTransitionResultResponse,
 };
@@ -109,6 +111,16 @@ where
     // is verified without the state before the block, so it is taken out rather than copied.
     let before = match &mut response.version {
         Some(Version::V0(v0)) => v0.state_before_block.take(),
+        Some(Version::V1(v1)) => {
+            if matches!(v1.result, Some(V1Result::BatchFinalStateProof(_)))
+                && v1.state_before_block.is_some()
+            {
+                return Err(Error::ResponseDecodeError {
+                    error: "batch final state proof must not include state_before_block".to_owned(),
+                });
+            }
+            v1.state_before_block.take()
+        }
         None => return Err(Error::EmptyVersion),
     };
     let before = match before {
@@ -180,6 +192,7 @@ fn response_metadata(
 ) -> Result<&ResponseMetadata, Error> {
     match &response.version {
         Some(Version::V0(v0)) => v0.metadata.as_ref().ok_or(Error::EmptyResponseMetadata),
+        Some(Version::V1(v1)) => v1.metadata.as_ref().ok_or(Error::EmptyResponseMetadata),
         None => Err(Error::EmptyVersion),
     }
 }

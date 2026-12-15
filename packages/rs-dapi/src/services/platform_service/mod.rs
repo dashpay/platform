@@ -440,6 +440,8 @@ impl Platform for PlatformServiceImpl {
         request: Request<WaitForStateTransitionResultRequest>,
     ) -> Result<Response<WaitForStateTransitionResultResponse>, Status> {
         let method = type_name_of_val(request.get_ref());
+        let response_version =
+            wait_for_state_transition_result::wait_response_version(request.get_ref());
         trace!(method, "Received wait_for_state_transition_result request");
         match self.wait_for_state_transition_result_impl(request).await {
             Ok(response) => {
@@ -451,6 +453,7 @@ impl Platform for PlatformServiceImpl {
                 let response =
                     wait_for_state_transition_result::build_wait_for_state_transition_error_response(
                         &error,
+                        response_version,
                     );
 
                 Ok(response)

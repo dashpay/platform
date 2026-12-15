@@ -206,9 +206,10 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     // - "GetOwnerTransactionsInBlockResponse" (a Tenderdash block proof, not a GroveDB one)
     // - "GetBlocksResponse" (a Tenderdash block proof in each block)
     // - "GetIdentityByNonUniquePublicKeyHashResponse" (V0 carries two proofs)
+    // - "WaitForStateTransitionResultResponse" (V1 carries either proof or batch_final_state_proof)
     //
     //  "GetEvonodesProposedEpochBlocksResponse" is used for 2 Requests
-    const VERSIONED_RESPONSES: [&str; 72] = [
+    const VERSIONED_RESPONSES: [&str; 71] = [
         "GetContractModerationStatusResponse",
         "GetContractModerationEntriesResponse",
         "GetContractDocumentRemovalsResponse",
@@ -236,7 +237,6 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
         "GetIdentityByPublicKeyHashResponse",
         "GetIdentityKeysResponse",
         "GetIdentityResponse",
-        "WaitForStateTransitionResultResponse",
         "GetEpochsInfoResponse",
         "GetProtocolVersionUpgradeStateResponse",
         "GetProtocolVersionUpgradeVoteStatusResponse",
@@ -304,13 +304,14 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
     //   - Bumping the matching `FeatureVersionBounds.max_version`
     //     to 1 in `rs-platform-version`.
     //   - Implementing the v1 dispatch arm in `drive-abci`.
-    const VERSIONED_AT_V1_REQUESTS: [&str; 6] = [
+    const VERSIONED_AT_V1_REQUESTS: [&str; 7] = [
         "GetDocumentsRequest",
         "GetDocumentHistoryRequest",
         "GetIdentityRequest",
         "GetIdentityKeysRequest",
         "GetIdentityByPublicKeyHashRequest",
         "GetPrivateDocumentEntriesRequest",
+        "WaitForStateTransitionResultRequest",
     ];
     const VERSIONED_AT_V1_RESPONSES: [&str; 5] = [
         "GetDocumentsResponse",
@@ -381,6 +382,18 @@ fn configure_platform(mut platform: MappingConfig) -> MappingConfig {
             )
             .message_attribute(msg, r#"#[grpc_versions(1)]"#);
     }
+
+    // WaitForStateTransitionResultResponse implements VersionedGrpcResponse manually
+    // because V1 carries either a single-item `proof` or a merged `batch_final_state_proof`.
+    platform = platform
+        .message_attribute(
+            "WaitForStateTransitionResultResponse",
+            r#"#[derive(::dash_platform_macros::VersionedGrpcMessage)]"#,
+        )
+        .message_attribute(
+            "WaitForStateTransitionResultResponse",
+            r#"#[grpc_versions(1)]"#,
+        );
 
     // Derive VersionedGrpcMessage and ProofOnlyVersionedGrpcResponse on responses
     for msg in PROOF_ONLY_VERSIONED_RESPONSES {

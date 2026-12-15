@@ -689,6 +689,15 @@ impl TransportRequest for platform_proto::BroadcastStateTransitionRequest {
 mod broadcast;
 
 impl_transport_request_grpc!(
+    needs_protocol_version: |request| match &request.version {
+        // A node before protocol 16 refuses V1, which gets it banned.
+        Some(platform_proto::wait_for_state_transition_result_request::Version::V1(_)) => {
+            Some(PROTOCOL_VERSION_OF_5_2)
+        }
+        Some(platform_proto::wait_for_state_transition_result_request::Version::V0(_)) | None => {
+            None
+        }
+    };
     platform_proto::WaitForStateTransitionResultRequest,
     platform_proto::WaitForStateTransitionResultResponse,
     PlatformGrpcClient,
