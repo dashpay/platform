@@ -5,15 +5,15 @@
 //! Cursors only move forward (`MAX` on conflict), so a peer process holding a
 //! staler view never moves one back, and an exchange already stored under its
 //! owner, initiator and id is left as it is, as the in-memory book keeps the
-//! first.
+//! first. A rewrap replaces only the stored exchange's wrapped secret.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use dpp::prelude::Identifier;
 use rusqlite::{params, Connection, Transaction};
 
-use platform_wallet::changeset::KeyExchangeChangeSet;
-use platform_wallet::wallet::identity::StoredKeyExchange;
+use platform_wallet::changeset::{KeyExchangeChangeSet, KeyExchangeRewrap};
+use platform_wallet::wallet::identity::{StoredKeyExchange, WrappedKeyExchangeSecret};
 use platform_wallet::wallet::platform_wallet::WalletId;
 
 use crate::sqlite::error::WalletStorageError;
@@ -29,7 +29,8 @@ pub struct StoredKeyExchangeBook {
     pub exchanges: Vec<StoredKeyExchange>,
 }
 
-/// Persist `cs`: cursors moved forward, exchanges added. Every identity it
+/// Persist `cs`: cursors moved forward, exchanges added, wrapped secrets
+/// replaced. Every identity it
 /// names must be one of `wallet_id`'s (an identity of another wallet is
 /// [`WalletStorageError::WalletIdMismatch`]); a row for an identity with no
 /// `identities` row is refused by the foreign key.
@@ -43,6 +44,7 @@ pub fn apply(
         .iter()
         .map(|cursor| cursor.identity_id)
         .chain(cs.exchanges.iter().map(|record| record.owner_id))
+        .chain(cs.rewrapped.iter().map(|rewrap| rewrap.owner_id))
         .collect();
     assert_identities_belong_to_wallet(tx, wallet_id, &touched)?;
 
@@ -63,7 +65,7 @@ pub fn apply(
     let mut exchange_stmt = tx.prepare_cached(
         "INSERT INTO key_exchanges (owner_id, initiator_id, exchange_id, recipient_id, \
             initiator_key_id, recipient_key_id, bucket, position, block_height, \
-            block_time_ms, entry) \
+            block_time_ms, wrapped_secret) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
          ON CONFLICT(owner_id, initiator_id, exchange_id) DO NOTHING",
     )?;
@@ -80,7 +82,7 @@ pub fn apply(
             position,
             block_height,
             block_time_ms,
-            ref entry,
+            ref wrapped_secret,
         } = record.exchange;
         exchange_stmt.execute(params![
             record.owner_id.as_slice(),
@@ -93,7 +95,26 @@ pub fn apply(
             u64_to_i64("key_exchanges.position", position)?,
             u64_to_i64("key_exchanges.block_height", block_height)?,
             u64_to_i64("key_exchanges.block_time_ms", block_time_ms)?,
-            entry.as_slice(),
+            wrapped_secret.as_bytes().as_slice(),
+        ])?;
+    }
+
+    let mut rewrap_stmt = tx.prepare_cached(
+        "UPDATE key_exchanges SET wrapped_secret = ?4 \
+         WHERE owner_id = ?1 AND initiator_id = ?2 AND exchange_id = ?3",
+    )?;
+    for KeyExchangeRewrap {
+        owner_id,
+        initiator_id,
+        exchange_id,
+        wrapped_secret,
+    } in &cs.rewrapped
+    {
+        rewrap_stmt.execute(params![
+            owner_id.as_slice(),
+            initiator_id.as_slice(),
+            exchange_id.as_slice(),
+            wrapped_secret.as_bytes().as_slice(),
         ])?;
     }
     Ok(())
@@ -128,7 +149,7 @@ pub fn load_for_wallet(
     let mut stmt = conn.prepare_cached(
         "SELECT k.owner_id, k.initiator_id, k.exchange_id, k.recipient_id, \
             k.initiator_key_id, k.recipient_key_id, k.bucket, k.position, k.block_height, \
-            k.block_time_ms, k.entry \
+            k.block_time_ms, k.wrapped_secret \
          FROM key_exchanges k JOIN identities i ON i.identity_id = k.owner_id \
          WHERE i.wallet_id IS ?1 ORDER BY k.owner_id, k.initiator_id, k.exchange_id",
     )?;
@@ -138,6 +159,7 @@ pub fn load_for_wallet(
         let initiator_id: Vec<u8> = row.get(1)?;
         let exchange_id: Vec<u8> = row.get(2)?;
         let recipient_id: Vec<u8> = row.get(3)?;
+        let wrapped_secret: Vec<u8> = row.get(10)?;
         let exchange = StoredKeyExchange {
             exchange_id: id32("key_exchanges.exchange_id", &exchange_id)?,
             initiator_id: Identifier::from(id32("key_exchanges.initiator_id", &initiator_id)?),
@@ -148,7 +170,11 @@ pub fn load_for_wallet(
             position: i64_to_u64("key_exchanges.position", row.get(7)?)?,
             block_height: i64_to_u64("key_exchanges.block_height", row.get(8)?)?,
             block_time_ms: i64_to_u64("key_exchanges.block_time_ms", row.get(9)?)?,
-            entry: row.get(10)?,
+            wrapped_secret: WrappedKeyExchangeSecret::try_from(wrapped_secret).map_err(|_| {
+                WalletStorageError::BlobDecode {
+                    reason: "a wrapped secret of a key exchange that is not 61 bytes",
+                }
+            })?,
         };
         books
             .entry(Identifier::from(id32("key_exchanges.owner_id", &owner_id)?))

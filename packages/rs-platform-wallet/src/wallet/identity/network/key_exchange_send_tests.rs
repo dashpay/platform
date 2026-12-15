@@ -97,6 +97,104 @@ impl KeyExchangeCryptoProvider for WriterCrypto {
             .key_exchange_decapsulate(identity_index, key, kem_ciphertext)
             .await
     }
+
+    async fn key_exchange_wrapping_key(
+        &self,
+    ) -> Result<KeyExchangeWrappingKey, PlatformWalletError> {
+        self.reader.key_exchange_wrapping_key().await
+    }
+
+    async fn store_key_exchange_wrapping_key(
+        &self,
+        key: &[u8; 32],
+    ) -> Result<(), PlatformWalletError> {
+        self.reader.store_key_exchange_wrapping_key(key).await
+    }
+}
+
+/// The seed binding check's half, answered by the reader's crypto, whose seed is the wallet's.
+#[async_trait::async_trait]
+impl ContactCryptoProvider for WriterCrypto {
+    async fn receiving_xpub(
+        &self,
+        path: &DerivationPath,
+    ) -> Result<ExtendedPubKey, PlatformWalletError> {
+        self.reader.receiving_xpub(path).await
+    }
+
+    async fn ecdh_shared_secret(
+        &self,
+        path: &DerivationPath,
+        peer: &secp256k1::PublicKey,
+    ) -> Result<Zeroizing<[u8; 32]>, PlatformWalletError> {
+        self.reader.ecdh_shared_secret(path, peer).await
+    }
+
+    async fn export_auto_accept_private_key(
+        &self,
+        path: &DerivationPath,
+    ) -> Result<EcdsaSecretKey, PlatformWalletError> {
+        self.reader.export_auto_accept_private_key(path).await
+    }
+
+    async fn account_reference(
+        &self,
+        path: &DerivationPath,
+        compact_xpub: &[u8],
+        account_index: u32,
+        version: u32,
+    ) -> Result<u32, PlatformWalletError> {
+        self.reader
+            .account_reference(path, compact_xpub, account_index, version)
+            .await
+    }
+
+    async fn unmask_account_reference(
+        &self,
+        path: &DerivationPath,
+        compact_xpub: &[u8],
+        account_reference: u32,
+    ) -> Result<(u32, u32), PlatformWalletError> {
+        self.reader
+            .unmask_account_reference(path, compact_xpub, account_reference)
+            .await
+    }
+
+    async fn contact_info_seal(
+        &self,
+        root_path: &DerivationPath,
+        derivation_index: u32,
+        contact_id: &[u8; 32],
+        private_data_plaintext: &[u8],
+        private_data_iv: &[u8; 16],
+    ) -> Result<ContactInfoSealed, PlatformWalletError> {
+        self.reader
+            .contact_info_seal(
+                root_path,
+                derivation_index,
+                contact_id,
+                private_data_plaintext,
+                private_data_iv,
+            )
+            .await
+    }
+
+    async fn contact_info_open(
+        &self,
+        root_path: &DerivationPath,
+        derivation_index: u32,
+        enc_to_user_id: &[u8; 32],
+        private_data_blob: &[u8],
+    ) -> Result<ContactInfoOpened, PlatformWalletError> {
+        self.reader
+            .contact_info_open(
+                root_path,
+                derivation_index,
+                enc_to_user_id,
+                private_data_blob,
+            )
+            .await
+    }
 }
 
 #[async_trait::async_trait]
@@ -1243,7 +1341,9 @@ mod whole_send {
     use crate::PlatformWalletManager;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 
-    const SEED: [u8; 64] = [0x42; 64];
+    /// The seed of the wallet these tests send from: the one the fixtures' crypto resolves, so
+    /// the reader's seed binding check passes.
+    const SEED: [u8; 64] = WALLET_SEED;
 
     struct Events;
     impl EventHandler for Events {}

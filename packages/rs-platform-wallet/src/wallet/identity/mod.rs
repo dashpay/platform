@@ -17,7 +17,8 @@ pub use crypto::{
 pub use network::{DashPayView, IdentityWallet};
 pub use state::{
     BlockTime, DashPayState, IdentityLocation, IdentityManager, KeyExchangeBook, ManagedIdentity,
-    PrivateContact, RegistrationIndex, StoredKeyExchange,
+    PrivateContact, RegistrationIndex, StoredKeyExchange, WrappedKeyExchangeSecret,
+    WRAPPED_KEY_EXCHANGE_SECRET_LEN,
 };
 pub use types::dashpay::profile::{calculate_avatar_hash, calculate_dhash_fingerprint};
 pub use types::{

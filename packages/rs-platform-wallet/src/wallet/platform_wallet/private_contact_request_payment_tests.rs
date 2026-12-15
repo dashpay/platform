@@ -4,7 +4,10 @@ use crate::wallet::persister::NoPlatformPersistence;
 use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
 use crate::wallet::shielded::{FileBackedShieldedStore, ShieldedNote, ShieldedStore, SubwalletId};
 use crate::PlatformWalletManager;
+use crate::{ContactInfoOpened, ContactInfoSealed};
+use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use grovedb_commitment_tree::ProvingKey;
+use key_wallet::bip32::{DerivationPath, ExtendedPubKey};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use std::time::Duration;
 
@@ -867,6 +870,85 @@ impl crate::KeyExchangeCryptoProvider for UnreachableKeyExchangeCrypto {
         _kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
     ) -> Result<crate::KeyExchangeDecapsulation, PlatformWalletError> {
         panic!("nothing is decapsulated")
+    }
+
+    async fn key_exchange_wrapping_key(
+        &self,
+    ) -> Result<crate::KeyExchangeWrappingKey, PlatformWalletError> {
+        panic!("nothing is wrapped")
+    }
+
+    async fn store_key_exchange_wrapping_key(
+        &self,
+        _key: &[u8; 32],
+    ) -> Result<(), PlatformWalletError> {
+        panic!("nothing is wrapped")
+    }
+}
+
+/// The seed binding check's half, which none of these sends reaches either.
+#[async_trait::async_trait]
+impl ContactCryptoProvider for UnreachableKeyExchangeCrypto {
+    async fn receiving_xpub(
+        &self,
+        _path: &DerivationPath,
+    ) -> Result<ExtendedPubKey, PlatformWalletError> {
+        panic!("no key is derived")
+    }
+
+    async fn ecdh_shared_secret(
+        &self,
+        _path: &DerivationPath,
+        _peer: &secp256k1::PublicKey,
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
+        panic!("no key is derived")
+    }
+
+    async fn export_auto_accept_private_key(
+        &self,
+        _path: &DerivationPath,
+    ) -> Result<EcdsaSecretKey, PlatformWalletError> {
+        panic!("no key is derived")
+    }
+
+    async fn account_reference(
+        &self,
+        _path: &DerivationPath,
+        _compact_xpub: &[u8],
+        _account_index: u32,
+        _version: u32,
+    ) -> Result<u32, PlatformWalletError> {
+        panic!("no key is derived")
+    }
+
+    async fn unmask_account_reference(
+        &self,
+        _path: &DerivationPath,
+        _compact_xpub: &[u8],
+        _account_reference: u32,
+    ) -> Result<(u32, u32), PlatformWalletError> {
+        panic!("no key is derived")
+    }
+
+    async fn contact_info_seal(
+        &self,
+        _root_path: &DerivationPath,
+        _derivation_index: u32,
+        _contact_id: &[u8; 32],
+        _private_data_plaintext: &[u8],
+        _private_data_iv: &[u8; 16],
+    ) -> Result<ContactInfoSealed, PlatformWalletError> {
+        panic!("no key is derived")
+    }
+
+    async fn contact_info_open(
+        &self,
+        _root_path: &DerivationPath,
+        _derivation_index: u32,
+        _enc_to_user_id: &[u8; 32],
+        _private_data_blob: &[u8],
+    ) -> Result<ContactInfoOpened, PlatformWalletError> {
+        panic!("no key is derived")
     }
 }
 

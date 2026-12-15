@@ -116,6 +116,7 @@ pub use wallet::identity::network::{
 };
 pub use wallet::identity::network::{
     KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
+    KeyExchangeWrappingKey,
 };
 pub use wallet::identity::network::{
     KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeWriterCryptoProvider,
@@ -134,7 +135,8 @@ pub use wallet::identity::{
     DashPayProfile, DashPayState, DpnsFetch, DpnsNameInfo, EstablishedContact, IdentityLocation,
     IdentityManager, IdentityStatus, KeyExchangeBook, KeyStorage, ManagedIdentity,
     PaymentAddressUpdate, PrivateContact, PrivateKeyData, ProfileUpdate, RegistrationIndex,
-    StoredKeyExchange, DEFAULT_CONTACT_GAP_LIMIT,
+    StoredKeyExchange, WrappedKeyExchangeSecret, DEFAULT_CONTACT_GAP_LIMIT,
+    WRAPPED_KEY_EXCHANGE_SECRET_LEN,
 };
 pub use wallet::masternode_vote::MasternodeVotingKey;
 pub use wallet::masternode_withdrawal::{

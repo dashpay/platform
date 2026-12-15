@@ -25,8 +25,11 @@ use platform_encryption::{key_exchange_row, open_key_exchange_recovery, KEY_EXCH
 
 use super::*;
 use crate::test_support::RecordingPersister;
-use crate::wallet::identity::KeyExchangeBook;
+use crate::wallet::identity::network::{ContactInfoOpened, ContactInfoSealed, SeedCryptoProvider};
+use crate::wallet::identity::{KeyExchangeBook, WrappedKeyExchangeSecret};
 use crate::wallet::platform_wallet::PlatformWallet;
+use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+use key_wallet::bip32::{DerivationPath, ExtendedPubKey};
 
 type KemPrivateKey = [u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE];
 type SigningPrivateKey = [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
@@ -37,6 +40,9 @@ type SigningPrivateKey = [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
 mod send;
 
 const APPENDED_AT: TimestampMillis = 1_800_000_000_000;
+
+/// The seed of the wallet [`wallet_of`] makes.
+const WALLET_SEED: [u8; 64] = [7; 64];
 
 /// One party of the tests: its id, its recovery secret, its signing key (id 1) and its
 /// `ML_KEM_768_ECDH_P384` keys.
@@ -136,19 +142,39 @@ impl Party {
     }
 }
 
+/// The host's secure store as the tests hold it: the wrapping key it keeps, whether it is
+/// locked, whether it refuses to keep a new key, and how often it was read and written.
+#[derive(Default)]
+struct TestStore {
+    key: Option<[u8; 32]>,
+    locked: bool,
+    refuses_new_keys: bool,
+    reads: usize,
+    writes: usize,
+}
+
 /// The wallet's crypto, over the test's keys: the identity at index `i` is `parties[i]`.
 /// Counts its decapsulations. `seed_derives` replaces a key's private key with the one the
-/// seed would derive there instead, for a key registered from another source.
-#[derive(Default)]
+/// seed would derive there instead, for a key registered from another source. Its seed, which
+/// the seed binding check derives from, is the wallet's unless `of_another_wallet`. Its secure
+/// store starts empty and unlocked.
 struct TestCrypto {
     recovery_secrets: BTreeMap<u32, [u8; 32]>,
     kem_keys: BTreeMap<(u32, KeyID), KemPrivateKey>,
     decapsulations: AtomicUsize,
+    seed: SeedCryptoProvider,
+    store: Mutex<TestStore>,
 }
 
 impl TestCrypto {
     fn of(parties: &[&Party]) -> Self {
-        let mut crypto = Self::default();
+        let mut crypto = Self {
+            recovery_secrets: BTreeMap::new(),
+            kem_keys: BTreeMap::new(),
+            decapsulations: AtomicUsize::new(0),
+            seed: SeedCryptoProvider::from_seed(WALLET_SEED, key_wallet::Network::Testnet),
+            store: Mutex::new(TestStore::default()),
+        };
         for (index, party) in parties.iter().enumerate() {
             let index = index as u32;
             crypto.recovery_secrets.insert(index, party.recovery_secret);
@@ -171,6 +197,101 @@ impl TestCrypto {
 
     fn decapsulations(&self) -> usize {
         self.decapsulations.load(Ordering::SeqCst)
+    }
+
+    /// The same keys, behind a provider that resolves another wallet's seed.
+    fn of_another_wallet(mut self) -> Self {
+        self.seed = SeedCryptoProvider::from_seed([8; 64], key_wallet::Network::Testnet);
+        self
+    }
+
+    fn store(&self) -> std::sync::MutexGuard<'_, TestStore> {
+        self.store.lock().unwrap()
+    }
+}
+
+/// The seed binding check's half: the provider's seed, answered by a seed-backed provider.
+#[async_trait::async_trait]
+impl ContactCryptoProvider for TestCrypto {
+    async fn receiving_xpub(
+        &self,
+        path: &DerivationPath,
+    ) -> Result<ExtendedPubKey, PlatformWalletError> {
+        self.seed.receiving_xpub(path).await
+    }
+
+    async fn ecdh_shared_secret(
+        &self,
+        path: &DerivationPath,
+        peer: &secp256k1::PublicKey,
+    ) -> Result<Zeroizing<[u8; 32]>, PlatformWalletError> {
+        self.seed.ecdh_shared_secret(path, peer).await
+    }
+
+    async fn export_auto_accept_private_key(
+        &self,
+        path: &DerivationPath,
+    ) -> Result<EcdsaSecretKey, PlatformWalletError> {
+        self.seed.export_auto_accept_private_key(path).await
+    }
+
+    async fn account_reference(
+        &self,
+        path: &DerivationPath,
+        compact_xpub: &[u8],
+        account_index: u32,
+        version: u32,
+    ) -> Result<u32, PlatformWalletError> {
+        self.seed
+            .account_reference(path, compact_xpub, account_index, version)
+            .await
+    }
+
+    async fn unmask_account_reference(
+        &self,
+        path: &DerivationPath,
+        compact_xpub: &[u8],
+        account_reference: u32,
+    ) -> Result<(u32, u32), PlatformWalletError> {
+        self.seed
+            .unmask_account_reference(path, compact_xpub, account_reference)
+            .await
+    }
+
+    async fn contact_info_seal(
+        &self,
+        root_path: &DerivationPath,
+        derivation_index: u32,
+        contact_id: &[u8; 32],
+        private_data_plaintext: &[u8],
+        private_data_iv: &[u8; 16],
+    ) -> Result<ContactInfoSealed, PlatformWalletError> {
+        self.seed
+            .contact_info_seal(
+                root_path,
+                derivation_index,
+                contact_id,
+                private_data_plaintext,
+                private_data_iv,
+            )
+            .await
+    }
+
+    async fn contact_info_open(
+        &self,
+        root_path: &DerivationPath,
+        derivation_index: u32,
+        enc_to_user_id: &[u8; 32],
+        private_data_blob: &[u8],
+    ) -> Result<ContactInfoOpened, PlatformWalletError> {
+        self.seed
+            .contact_info_open(
+                root_path,
+                derivation_index,
+                enc_to_user_id,
+                private_data_blob,
+            )
+            .await
     }
 }
 
@@ -224,6 +345,34 @@ impl KeyExchangeCryptoProvider for TestCrypto {
                 Err(_) => KeyExchangeDecapsulation::InvalidCiphertext,
             },
         )
+    }
+
+    async fn key_exchange_wrapping_key(
+        &self,
+    ) -> Result<KeyExchangeWrappingKey, PlatformWalletError> {
+        let mut store = self.store();
+        store.reads += 1;
+        Ok(if store.locked {
+            KeyExchangeWrappingKey::Locked
+        } else {
+            match store.key {
+                Some(key) => KeyExchangeWrappingKey::Key(Zeroizing::new(key)),
+                None => KeyExchangeWrappingKey::NotFound,
+            }
+        })
+    }
+
+    async fn store_key_exchange_wrapping_key(
+        &self,
+        key: &[u8; 32],
+    ) -> Result<(), PlatformWalletError> {
+        let mut store = self.store();
+        store.writes += 1;
+        if store.locked || store.refuses_new_keys {
+            return Err(PlatformWalletError::WalletLocked);
+        }
+        store.key = Some(*key);
+        Ok(())
     }
 }
 
@@ -385,7 +534,7 @@ async fn wallet_of(parties: &[&Party]) -> (Arc<PlatformWallet>, Arc<RecordingPer
     let wallet = manager
         .create_wallet_from_seed_bytes(
             key_wallet::Network::Testnet,
-            &[7; 64],
+            &WALLET_SEED,
             WalletAccountCreationOptions::Default,
             Some(0),
         )
@@ -746,7 +895,12 @@ async fn should_keep_an_exchange_once_when_its_entry_is_appended_again() {
         .exchange(&xavier.id, &sealed.exchange_id)
         .expect("kept");
     assert_eq!(kept.position, 0);
-    assert_eq!(kept.entry, sealed.entry);
+    let secret = wallet
+        .identity()
+        .key_exchange_secret(&alice.id, kept, &crypto)
+        .await
+        .expect("opens");
+    assert_eq!(*secret, *sealed.shared_secret);
     assert_eq!(book.exchanges().len(), 1);
     assert_eq!(book.next_position(sealed.bucket), 3);
 }
@@ -793,6 +947,48 @@ async fn should_pass_over_a_key_the_seed_does_not_derive() {
         Some(6)
     );
     assert_eq!(book.next_position(to_key_5.bucket), 2);
+}
+
+/// A provider that resolves another wallet's seed answers `KeyNotHeld` for every key, so
+/// every entry written to the wallet's identities would be passed over and the cursors moved
+/// past it for good: the sync refuses it as `SeedMismatch` before it derives a row or reads a
+/// bucket, and no cursor moves. The wallet's own provider then opens the exchange.
+#[tokio::test]
+async fn should_refuse_a_provider_of_another_wallet_before_any_cursor_moves() {
+    let alice = Party::new(0xA9, &[(5, 0x45)]);
+    let xavier = Party::new(0xC9, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 9);
+    source.append_exchange(&sealed);
+    let crypto = TestCrypto::of(&[&alice]).of_another_wallet();
+
+    let refused = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect_err("another wallet's provider is refused");
+    assert!(
+        matches!(refused, PlatformWalletError::SeedMismatch { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(crypto.decapsulations(), 0);
+    assert!(source.pages_read().is_empty());
+    let book = book_of(&wallet, &alice.id).await;
+    assert!(book.cursors().is_empty());
+    assert!(book.exchanges().is_empty());
+    assert!(persisted_cursors(&persister, &alice.id).is_empty());
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &TestCrypto::of(&[&alice]))
+        .await
+        .expect("synced with the wallet's own provider");
+    assert_eq!(report.exchanges_opened, 1);
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .is_some());
 }
 
 /// The exchange to reuse with a counterparty is the newest whose recipient key still takes
@@ -851,7 +1047,7 @@ fn should_not_print_an_exchange_id() {
         position: 0,
         block_height: 500,
         block_time_ms: APPENDED_AT,
-        entry: vec![0; KEY_EXCHANGE_ENTRY_LEN],
+        wrapped_secret: WrappedKeyExchangeSecret::from_bytes([0x5C; 61]),
     };
     let sent = KeyExchangeSent {
         exchange_id,
@@ -883,13 +1079,18 @@ fn should_not_print_an_exchange_id() {
     );
 }
 
-/// An exchange the wallet cannot open again is named in the error by where its entry is,
-/// never by its id.
+/// A kept exchange whose wrapped secret does not open, and whose entry, read again where it
+/// was kept, does not reopen to it, is reported as not reopened, named by where its entry is
+/// and never by its id, and kept as it is.
 #[tokio::test]
-async fn should_not_name_an_exchange_by_its_id_when_it_does_not_open() {
+async fn should_report_an_exchange_whose_entry_does_not_reopen_and_keep_it() {
     let alice = Party::new(0xAB, &[(5, 0x45)]);
-    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let (wallet, persister) = wallet_of(&[&alice]).await;
     let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice]);
+    for _ in 0..5 {
+        source.append_noise(108);
+    }
     let exchange_id = [0xA7; 32];
     let stored = StoredKeyExchange {
         exchange_id,
@@ -901,17 +1102,277 @@ async fn should_not_name_an_exchange_by_its_id_when_it_does_not_open() {
         position: 4,
         block_height: 500,
         block_time_ms: APPENDED_AT,
-        entry: vec![0xEE; KEY_EXCHANGE_ENTRY_LEN],
+        wrapped_secret: WrappedKeyExchangeSecret::from_bytes([0x5C; 61]),
     };
-    let message = wallet
+    let refused = wallet
         .identity()
-        .key_exchange_secret(&alice.id, &stored, &crypto)
+        .key_exchange_secret_from(&source, &alice.id, &stored, &crypto)
         .await
-        .expect_err("noise does not open")
-        .to_string();
+        .expect_err("noise does not reopen");
+    assert!(
+        matches!(
+            refused,
+            PlatformWalletError::KeyExchangeSecretNotReopened { owner_id, bucket: 108, position: 4 }
+                if owner_id == alice.id
+        ),
+        "{refused:?}"
+    );
+    let message = refused.to_string();
     assert!(message.contains("position 4 of bucket 108"), "{message}");
     assert!(!message.contains(&hex::encode(exchange_id)), "{message}");
     assert!(!message.contains(&format!("{exchange_id:?}")), "{message}");
+    assert_eq!(source.pages_read(), vec![(108, 4)]);
+    assert!(persisted_rewraps(&persister).is_empty());
+}
+
+/// The rewraps persisted, in order.
+fn persisted_rewraps(persister: &RecordingPersister) -> Vec<KeyExchangeRewrap> {
+    persister
+        .stored()
+        .into_iter()
+        .flat_map(|(_, changeset)| changeset.key_exchanges.into_iter())
+        .flat_map(|cs| cs.rewrapped)
+        .collect()
+}
+
+/// The records persisted, in order.
+fn persisted_records(persister: &RecordingPersister) -> Vec<KeyExchangeRecord> {
+    persister
+        .stored()
+        .into_iter()
+        .flat_map(|(_, changeset)| changeset.key_exchanges.into_iter())
+        .flat_map(|cs| cs.exchanges)
+        .collect()
+}
+
+/// A kept exchange holds its secret wrapped under a key the wallet made from the operating
+/// system's random number generator and had the host's store keep, never in the clear: the
+/// record persisted holds the same wrap, and the secret opens from it. The store is read once
+/// per session, and a session after the host locked the wallet reads the same key again.
+#[tokio::test]
+async fn should_keep_an_exchanges_secret_wrapped_under_the_stores_key() {
+    let alice = Party::new(0xB0, &[(5, 0x45)]);
+    let xavier = Party::new(0xC0, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 10);
+    source.append_exchange(&sealed);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 1);
+    assert!(!report.wrapping_key_unavailable);
+    let wrapping_key = {
+        let store = crypto.store();
+        assert_eq!((store.reads, store.writes), (1, 1));
+        store.key.expect("the store keeps the new key")
+    };
+    assert_ne!(wrapping_key, [0; 32]);
+
+    let book = book_of(&wallet, &alice.id).await;
+    let kept = book
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .expect("kept");
+    let bytes = kept.wrapped_secret.as_bytes();
+    assert!(!bytes
+        .windows(32)
+        .any(|window| window == sealed.shared_secret.as_slice()));
+    assert_eq!(
+        persisted_records(&persister)
+            .iter()
+            .map(|record| &record.exchange)
+            .collect::<Vec<_>>(),
+        vec![kept]
+    );
+    let secret = wallet
+        .identity()
+        .key_exchange_secret(&alice.id, kept, &crypto)
+        .await
+        .expect("opens");
+    assert_eq!(*secret, *sealed.shared_secret);
+    assert_eq!(crypto.store().reads, 1, "the session holds the key");
+
+    wallet.identity().forget_key_exchange_wrapping_key();
+    let secret = wallet
+        .identity()
+        .key_exchange_secret(&alice.id, kept, &crypto)
+        .await
+        .expect("opens again");
+    assert_eq!(*secret, *sealed.shared_secret);
+    let store = crypto.store();
+    assert_eq!((store.reads, store.writes), (2, 1));
+}
+
+/// While the host's secure store cannot be read (a locked device), an exchange is never kept
+/// unwrapped: the sync leaves its entry for later, the cursor stops there, and a use of a kept
+/// secret is refused as the wallet being locked. Unlocked, the next sync keeps it.
+#[tokio::test]
+async fn should_leave_an_exchange_for_later_while_the_store_is_locked() {
+    let alice = Party::new(0xB1, &[(5, 0x45)]);
+    let xavier = Party::new(0xC1, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    crypto.store().locked = true;
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 11);
+    source.append_noise(sealed.bucket);
+    source.append_exchange(&sealed);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(report.deferred_entries, 1);
+    assert!(report.wrapping_key_unavailable);
+    let book = book_of(&wallet, &alice.id).await;
+    assert!(book.exchanges().is_empty());
+    assert_eq!(book.next_position(sealed.bucket), 1);
+    assert!(persisted_records(&persister).is_empty());
+
+    let held = StoredKeyExchange {
+        exchange_id: sealed.exchange_id,
+        initiator_id: xavier.id,
+        recipient_id: alice.id,
+        initiator_key_id: 1,
+        recipient_key_id: 5,
+        bucket: sealed.bucket,
+        position: 1,
+        block_height: 1,
+        block_time_ms: APPENDED_AT,
+        wrapped_secret: WrappedKeyExchangeSecret::from_bytes([0x5C; 61]),
+    };
+    let refused = wallet
+        .identity()
+        .key_exchange_secret_from(&source, &alice.id, &held, &crypto)
+        .await
+        .expect_err("locked");
+    assert!(
+        matches!(refused, PlatformWalletError::WalletLocked),
+        "{refused:?}"
+    );
+
+    crypto.store().locked = false;
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced unlocked");
+    assert_eq!(report.exchanges_opened, 1);
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .is_some());
+}
+
+/// A new wrapping key the store did not keep wraps nothing: the sync leaves the exchange for
+/// later as when the store is locked, and the next sync makes another key.
+#[tokio::test]
+async fn should_wrap_nothing_with_a_key_the_store_did_not_keep() {
+    let alice = Party::new(0xB2, &[(5, 0x45)]);
+    let xavier = Party::new(0xC2, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    crypto.store().refuses_new_keys = true;
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 12);
+    source.append_exchange(&sealed);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 0);
+    assert!(report.wrapping_key_unavailable);
+    assert!(book_of(&wallet, &alice.id).await.exchanges().is_empty());
+    assert_eq!(
+        book_of(&wallet, &alice.id)
+            .await
+            .next_position(sealed.bucket),
+        0
+    );
+    assert!(crypto.store().key.is_none());
+
+    crypto.store().refuses_new_keys = false;
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 1);
+    assert_eq!(crypto.store().writes, 2);
+}
+
+/// When the host's wrapping key was replaced, a kept secret no longer opens: the wallet reads
+/// the exchange's one entry again where it was kept, opens it with the seed, checks it is the
+/// exchange, and wraps it again under the new key, in the book and persisted. No cursor moves.
+#[tokio::test]
+async fn should_open_a_secret_again_from_its_entry_once_the_wrapping_key_was_replaced() {
+    let alice = Party::new(0xB3, &[(5, 0x45)]);
+    let xavier = Party::new(0xC3, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 13);
+    source.append_noise(sealed.bucket);
+    source.append_exchange(&sealed);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    let kept = book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .cloned()
+        .expect("kept");
+    let cursors = book_of(&wallet, &alice.id).await.cursors().clone();
+
+    // A restore of the host's store under another key, and a new session
+    crypto.store().key = Some([0x77; 32]);
+    wallet.identity().forget_key_exchange_wrapping_key();
+    let pages_before = source.pages_read().len();
+    let secret = wallet
+        .identity()
+        .key_exchange_secret_from(&source, &alice.id, &kept, &crypto)
+        .await
+        .expect("opened again from its entry");
+    assert_eq!(*secret, *sealed.shared_secret);
+    assert_eq!(
+        source.pages_read()[pages_before..],
+        [(sealed.bucket, kept.position)]
+    );
+
+    let rewrapped = book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .cloned()
+        .expect("still kept");
+    assert_ne!(rewrapped.wrapped_secret, kept.wrapped_secret);
+    assert_eq!(
+        persisted_rewraps(&persister),
+        vec![KeyExchangeRewrap {
+            owner_id: alice.id,
+            initiator_id: xavier.id,
+            exchange_id: sealed.exchange_id,
+            wrapped_secret: rewrapped.wrapped_secret.clone(),
+        }]
+    );
+    assert_eq!(book_of(&wallet, &alice.id).await.cursors(), &cursors);
+    // The rewrap opens under the new key without reading again
+    let secret = wallet
+        .identity()
+        .key_exchange_secret_from(&source, &alice.id, &rewrapped, &crypto)
+        .await
+        .expect("opens");
+    assert_eq!(*secret, *sealed.shared_secret);
+    assert_eq!(source.pages_read().len(), pages_before + 1);
 }
 
 /// An entry's parties are read for the keys it names only: a party too large to read whole

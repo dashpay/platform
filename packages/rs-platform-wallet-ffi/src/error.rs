@@ -2229,7 +2229,8 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::KeyExchangeAlreadyEstablished { .. }
             | PlatformWalletError::KeyExchangeScanBehind { .. }
             | PlatformWalletError::KeyExchangeSigningKeyNotHeld { .. }
-            | PlatformWalletError::KeyExchangeNotSealed(..) => {
+            | PlatformWalletError::KeyExchangeNotSealed(..)
+            | PlatformWalletError::KeyExchangeSecretNotReopened { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
             // Never reach this match: the two payment-class wrappers are

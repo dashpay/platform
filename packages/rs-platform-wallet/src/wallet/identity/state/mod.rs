@@ -5,6 +5,7 @@ pub mod manager;
 
 pub use managed_identity::{
     BlockTime, DashPayState, KeyExchangeBook, ManagedIdentity, PrivateContact, StoredKeyExchange,
+    WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN,
 };
 pub use manager::IdentityLocation;
 pub use manager::IdentityManager;

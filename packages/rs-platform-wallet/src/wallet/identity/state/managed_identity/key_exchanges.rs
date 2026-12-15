@@ -6,17 +6,83 @@
 //! its identities (its column and its private row), opens the entries meant for it, checks
 //! them against the identities as the network proves them, and keeps them here.
 //!
-//! The exchange's secret is not kept. The entry is: its bytes, where it was read and what it
-//! names. The secret is opened from the entry again when a use needs it, through the signer
-//! (`KeyExchangeCryptoProvider`), as the wallet derives private keys from their paths when it
-//! signs rather than keeping them.
+//! The exchange's secret is kept wrapped: encrypted under the wallet's wrapping key, a random
+//! key the host keeps in its secure store (the Keychain, the Android Keystore), so a session
+//! reads the store once however many exchanges there are. The entry's bytes are not kept, only
+//! where it was read and what it names: the wallet reads the entry again from there when the
+//! wrapped secret no longer opens (`IdentityWallet::key_exchange_secret`).
 
 use std::collections::BTreeMap;
 
 use dpp::identity::KeyID;
 use dpp::prelude::{Identifier, TimestampMillis};
 
-/// An exchange the wallet opened and checked, as it is kept: the entry and what it names.
+/// The bytes of a wrapped key exchange secret: a format version, a 12-byte nonce, the 32-byte
+/// secret encrypted and a 16-byte tag.
+pub const WRAPPED_KEY_EXCHANGE_SECRET_LEN: usize = 61;
+
+/// An exchange's secret as the wallet keeps it: ChaCha20-Poly1305 under the wallet's wrapping
+/// key, bound to the owner, the initiator and the exchange id. Only the wallet that holds the
+/// wrapping key opens it (`IdentityWallet::key_exchange_secret`).
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "Vec<u8>", into = "Vec<u8>")
+)]
+pub struct WrappedKeyExchangeSecret([u8; WRAPPED_KEY_EXCHANGE_SECRET_LEN]);
+
+impl WrappedKeyExchangeSecret {
+    /// The wrapped secret of these bytes, as the wallet stored them.
+    pub fn from_bytes(bytes: [u8; WRAPPED_KEY_EXCHANGE_SECRET_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Its bytes, to store.
+    pub fn as_bytes(&self) -> &[u8; WRAPPED_KEY_EXCHANGE_SECRET_LEN] {
+        &self.0
+    }
+}
+
+impl TryFrom<&[u8]> for WrappedKeyExchangeSecret {
+    type Error = String;
+
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        <[u8; WRAPPED_KEY_EXCHANGE_SECRET_LEN]>::try_from(bytes)
+            .map(Self)
+            .map_err(|_| {
+                format!(
+                    "a wrapped key exchange secret is {WRAPPED_KEY_EXCHANGE_SECRET_LEN} bytes, \
+                     not {}",
+                    bytes.len()
+                )
+            })
+    }
+}
+
+impl TryFrom<Vec<u8>> for WrappedKeyExchangeSecret {
+    type Error = String;
+
+    fn try_from(bytes: Vec<u8>) -> Result<Self, Self::Error> {
+        Self::try_from(bytes.as_slice())
+    }
+}
+
+impl From<WrappedKeyExchangeSecret> for Vec<u8> {
+    fn from(wrapped: WrappedKeyExchangeSecret) -> Self {
+        wrapped.0.to_vec()
+    }
+}
+
+// Ciphertext, but bound to the exchange's id, which links every use of the exchange
+impl std::fmt::Debug for WrappedKeyExchangeSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WrappedKeyExchangeSecret(..)")
+    }
+}
+
+/// An exchange the wallet opened and checked, as it is kept: what its entry names, where the
+/// entry is, and its secret, wrapped.
 #[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct StoredKeyExchange {
@@ -40,8 +106,10 @@ pub struct StoredKeyExchange {
     /// The time of the block that appended it, from Drive's proved header: the time both keys
     /// were judged at.
     pub block_time_ms: TimestampMillis,
-    /// The entry's 5,120 bytes, which the secret is opened from again.
-    pub entry: Vec<u8>,
+    /// The exchange's secret, wrapped under the wallet's wrapping key. Where it no longer opens
+    /// (the host's wrapping key was replaced), the entry is read again at `bucket` and
+    /// `position` and opened with the seed.
+    pub wrapped_secret: WrappedKeyExchangeSecret,
 }
 
 impl StoredKeyExchange {
@@ -61,8 +129,8 @@ impl StoredKeyExchange {
     }
 }
 
-// The id links every use of the exchange, so it is not printed. The entry's bytes are not
-// secret, but 5,120 of them help no log.
+// The id links every use of the exchange, so it is not printed, nor the wrapped secret bound
+// to it.
 impl std::fmt::Debug for StoredKeyExchange {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StoredKeyExchange")
@@ -141,6 +209,20 @@ impl KeyExchangeBook {
         self.exchanges
             .entry((exchange.initiator_id, exchange.exchange_id))
             .or_insert(exchange);
+    }
+
+    /// Replaces the wrapped secret of the kept exchange `exchange_id` of `initiator_id` with
+    /// `wrapped_secret`, a wrap of the same secret under the wallet's current wrapping key.
+    /// Nothing when the exchange is not kept.
+    pub(crate) fn rewrap(
+        &mut self,
+        initiator_id: &Identifier,
+        exchange_id: &[u8; 32],
+        wrapped_secret: WrappedKeyExchangeSecret,
+    ) {
+        if let Some(kept) = self.exchanges.get_mut(&(*initiator_id, *exchange_id)) {
+            kept.wrapped_secret = wrapped_secret;
+        }
     }
 
     /// Replay surface for load: the cursors and exchanges as persisted.

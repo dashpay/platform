@@ -4374,7 +4374,7 @@ impl PlatformWallet {
         prover: P,
     ) -> Result<KeyExchangeSendOutcome, PlatformWalletError>
     where
-        C: KeyExchangeWriterCryptoProvider + Sync,
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         P: OrchardProver,
     {
         let sdk = Arc::clone(&self.sdk);
@@ -4442,7 +4442,7 @@ impl PlatformWallet {
         pay: Pay,
     ) -> Result<KeyExchangeSendOutcome, PlatformWalletError>
     where
-        C: KeyExchangeWriterCryptoProvider + Sync,
+        C: KeyExchangeWriterCryptoProvider + ContactCryptoProvider + Sync,
         Pay: FnOnce(u8, Vec<u8>) -> Paid,
         Paid: Future<Output = Result<u64, PlatformWalletError>>,
     {

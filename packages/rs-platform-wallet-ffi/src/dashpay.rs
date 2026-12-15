@@ -56,6 +56,7 @@ use crate::core_wallet::classify_broadcast_result;
 use crate::error::*;
 use crate::established_contact::ESTABLISHED_CONTACT_STORAGE;
 use crate::handle::*;
+use crate::key_exchange_secret_store::KeyExchangeSecretStoreHandle;
 use crate::runtime::{block_on_worker, runtime};
 use crate::types::*;
 use crate::{check_ptr, unwrap_option_or_return, unwrap_result_or_return};
@@ -1109,6 +1110,36 @@ pub extern "C" fn platform_wallet_prepared_dashpay_payment_free(payment_handle: 
 /// drain, the live send/accept flow, AND contactInfo publish.
 pub(crate) struct ResolverContactCryptoProvider {
     signer: MnemonicResolverCoreSigner,
+    /// The host's secure store for the key exchange wrapping key, for the
+    /// key exchange entry points ([`resolver_key_exchange_crypto_provider`]).
+    /// `None` for the contact-crypto ones, which never wrap: asked for the
+    /// wrapping key without a store, the provider refuses rather than invent
+    /// one.
+    key_exchange_secret_store: Option<KeyExchangeSecretStoreRef>,
+}
+
+/// A caller-owned store handle and the wallet it answers for.
+struct KeyExchangeSecretStoreRef {
+    handle: *const KeyExchangeSecretStoreHandle,
+    wallet_id: [u8; 32],
+}
+
+// The handle's callbacks are documented to be callable from any thread, and
+// the caller pins the handle for the provider's use.
+unsafe impl Send for KeyExchangeSecretStoreRef {}
+unsafe impl Sync for KeyExchangeSecretStoreRef {}
+
+impl ResolverContactCryptoProvider {
+    fn key_exchange_secret_store(
+        &self,
+    ) -> Result<(&KeyExchangeSecretStoreHandle, &[u8; 32]), PlatformWalletError> {
+        match &self.key_exchange_secret_store {
+            Some(store) => Ok((unsafe { &*store.handle }, &store.wallet_id)),
+            None => Err(PlatformWalletError::KeyDerivation(
+                "no secure store was given for the key exchange wrapping key".to_string(),
+            )),
+        }
+    }
 }
 
 /// Wrap a caller-owned resolver handle as a [`ContactCryptoProvider`] for a
@@ -1125,6 +1156,31 @@ pub(crate) unsafe fn resolver_contact_crypto_provider(
 ) -> ResolverContactCryptoProvider {
     ResolverContactCryptoProvider {
         signer: MnemonicResolverCoreSigner::new(core_signer_handle, wallet_id, network),
+        key_exchange_secret_store: None,
+    }
+}
+
+/// [`resolver_contact_crypto_provider`] with the host's secure store for the
+/// key exchange wrapping key: the construction the key exchange entry points
+/// share.
+///
+/// # Safety
+/// As [`resolver_contact_crypto_provider`]; `secret_store` must be a valid,
+/// non-destroyed handle from `dash_sdk_key_exchange_secret_store_create`,
+/// pinned for the duration of the provider's use.
+#[allow(dead_code)] // the key exchange entry points come with the hosts' sync export
+pub(crate) unsafe fn resolver_key_exchange_crypto_provider(
+    core_signer_handle: *mut MnemonicResolverHandle,
+    wallet_id: [u8; 32],
+    network: key_wallet::Network,
+    secret_store: *const KeyExchangeSecretStoreHandle,
+) -> ResolverContactCryptoProvider {
+    ResolverContactCryptoProvider {
+        signer: MnemonicResolverCoreSigner::new(core_signer_handle, wallet_id, network),
+        key_exchange_secret_store: (!secret_store.is_null()).then_some(KeyExchangeSecretStoreRef {
+            handle: secret_store,
+            wallet_id,
+        }),
     }
 }
 
@@ -1186,6 +1242,21 @@ impl platform_wallet::KeyExchangeCryptoProvider for ResolverContactCryptoProvide
             }
             Err(error) => Err(private_document_signer_error(error)),
         }
+    }
+
+    async fn key_exchange_wrapping_key(
+        &self,
+    ) -> Result<platform_wallet::KeyExchangeWrappingKey, platform_wallet::PlatformWalletError> {
+        let (store, wallet_id) = self.key_exchange_secret_store()?;
+        store.read_wrapping_key(wallet_id)
+    }
+
+    async fn store_key_exchange_wrapping_key(
+        &self,
+        key: &[u8; 32],
+    ) -> Result<(), platform_wallet::PlatformWalletError> {
+        let (store, wallet_id) = self.key_exchange_secret_store()?;
+        store.write_wrapping_key(wallet_id, key)
     }
 }
 

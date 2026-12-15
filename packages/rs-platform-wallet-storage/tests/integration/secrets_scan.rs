@@ -38,6 +38,14 @@ const ALLOWLIST: &[&str] = &[
     "public material",
     "do not derive private keys",
     "private keys are NOT",
+    // `key_exchanges.wrapped_secret` holds a key exchange's shared key only as
+    // ChaCha20-Poly1305 ciphertext under the wallet's wrapping key, which the
+    // host keeps in its secure store and never in this file: the `.db` alone
+    // opens nothing, and the shared key moves no funds (SECRETS.md,
+    // "Key exchange secrets, stored wrapped").
+    "wrapped_secret",
+    "WrappedKeyExchangeSecret",
+    "wrapped secret",
 ];
 
 fn line_is_allowlisted(line: &str) -> bool {

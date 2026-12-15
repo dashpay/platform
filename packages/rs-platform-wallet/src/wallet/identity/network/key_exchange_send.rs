@@ -95,7 +95,7 @@ use super::key_exchanges::{
     identity_buckets, KeyExchangeCryptoProvider, KeyExchangeSent, KeyExchangeSource,
 };
 use super::loading::FoldStoreFailure;
-use super::IdentityWallet;
+use super::{ContactCryptoProvider, IdentityWallet};
 use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::BlockTime;
@@ -502,7 +502,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         writer_proved_at_height: u64,
     ) -> Result<(), PlatformWalletError>
     where
-        C: KeyExchangeCryptoProvider + Sync,
+        C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         let report = self
             .sync_key_exchanges_from(exchanges, crypto)
@@ -828,7 +828,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         sent: KeyExchangeSent,
     ) -> KeyExchangeSendOutcome
     where
-        C: KeyExchangeCryptoProvider + Sync,
+        C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
     {
         if let Err(error) = self.sync_key_exchanges_from(source, crypto).await {
             tracing::warn!(

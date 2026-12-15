@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
 }
 
 /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-const VARIANT_COUNT: usize = 156;
+const VARIANT_COUNT: usize = 157;
 
 /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
 /// not compile until it gets the next ordinal here (and
@@ -175,16 +175,17 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::KeyExchangeSigningKeyMissing { .. } => 143,
         E::IdentityUpdateKeysAlreadyHeld { .. } => 144,
         E::NewIdentityClassicalDashPayKeys { .. } => 145,
-        E::KeyExchangeRecipientKeyMissing { .. } => 146,
-        E::KeyExchangeRecipientNotFound { .. } => 147,
-        E::KeyExchangeRecipientKeysUnsettled { .. } => 148,
-        E::KeyExchangeProofStale { .. } => 149,
-        E::KeyExchangeSameIdentity => 150,
-        E::KeyExchangePending { .. } => 151,
-        E::KeyExchangeAlreadyEstablished { .. } => 152,
-        E::KeyExchangeScanBehind { .. } => 153,
-        E::KeyExchangeNotSealed(_) => 154,
-        E::KeyExchangeSigningKeyNotHeld { .. } => 155,
+        E::KeyExchangeSecretNotReopened { .. } => 146,
+        E::KeyExchangeRecipientKeyMissing { .. } => 147,
+        E::KeyExchangeRecipientNotFound { .. } => 148,
+        E::KeyExchangeRecipientKeysUnsettled { .. } => 149,
+        E::KeyExchangeProofStale { .. } => 150,
+        E::KeyExchangeSameIdentity => 151,
+        E::KeyExchangePending { .. } => 152,
+        E::KeyExchangeAlreadyEstablished { .. } => 153,
+        E::KeyExchangeScanBehind { .. } => 154,
+        E::KeyExchangeNotSealed(_) => 155,
+        E::KeyExchangeSigningKeyNotHeld { .. } => 156,
     }
 }
 
@@ -866,6 +867,15 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         (E::KeyExchangeScanBehind { entries_left: 1 }, NotSent),
         (E::KeyExchangeNotSealed("no".into()), NotSent),
         (E::KeyExchangeSigningKeyNotHeld { identity: id() }, NotSent),
+        // A kept exchange's secret that did not open, before anything is sealed.
+        (
+            E::KeyExchangeSecretNotReopened {
+                owner_id: Identifier::new([1; 32]),
+                bucket: 2,
+                position: 3,
+            },
+            NotSent,
+        ),
     ]
 }
 
