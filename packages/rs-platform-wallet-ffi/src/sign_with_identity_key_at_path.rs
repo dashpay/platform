@@ -328,6 +328,7 @@ mod tests {
             (KeyType::SLH_DSA_SHA2_128S, 7_856),
             (KeyType::ML_DSA_65_HASH256, 5_261),
             (KeyType::ML_DSA_44, 2_420),
+            (KeyType::ML_DSA_65_ECDSA_P384, 3_405),
         ] {
             let key = derived(key_type, 1, 2);
             let path = path_of(key_type, 1, 2);
@@ -387,7 +388,6 @@ mod tests {
             KeyType::EDDSA_25519_HASH160 as u8,
             KeyType::ML_KEM_768 as u8,
             KeyType::ECDSA_P384 as u8,
-            KeyType::ML_DSA_65_ECDSA_P384 as u8,
             KeyType::ML_KEM_768_ECDH_P384 as u8,
             14,
             0xFF,
@@ -402,7 +402,6 @@ mod tests {
             KeyType::ML_KEM_768,
             KeyType::ML_KEM_1024,
             KeyType::ECDSA_P384,
-            KeyType::ML_DSA_65_ECDSA_P384,
             KeyType::ML_KEM_768_ECDH_P384,
         ] {
             let key = derived(key_type, 0, 1);
@@ -503,10 +502,10 @@ mod tests {
                 "predicate and sign export disagree for key type {key_type} ({code:?})"
             );
             // ECDSA_SECP256K1, ECDSA_HASH160, ML_DSA_65, SLH_DSA_SHA2_128S,
-            // ML_DSA_65_HASH256 and ML_DSA_44.
+            // ML_DSA_65_HASH256, ML_DSA_65_ECDSA_P384 and ML_DSA_44.
             assert_eq!(
                 signs,
-                [0, 2, 5, 8, 9, 12].contains(&key_type),
+                [0, 2, 5, 8, 9, 11, 12].contains(&key_type),
                 "key type {key_type}"
             );
         }

@@ -384,6 +384,7 @@ pub(crate) fn decode_registration_pubkeys_blob(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::golden_v16;
     use dpp::data_contracts::SystemDataContract;
     use dpp::identity::contract_bounds::ContractBounds;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -926,7 +927,7 @@ mod tests {
     /// encoder must give the same bytes for the same keys.
     #[test]
     fn golden_fixture_v16_holds_the_post_quantum_key_set() {
-        let keys = crate::golden_v16::keys();
+        let keys = golden_v16::keys();
         let rows: Vec<Row> = keys
             .keys
             .iter()
@@ -952,7 +953,7 @@ mod tests {
             })
             .collect();
         let bytes = encode(&rows);
-        crate::golden_v16::check_or_write("registration_pubkeys_v16.bin", &bytes);
+        golden_v16::check_or_write("registration_pubkeys_v16.bin", &bytes);
 
         let parsed = parse_pubkey_rows(&bytes).expect("the fixture parses");
         check_registration_invariants(&parsed).expect("a valid registration set");
