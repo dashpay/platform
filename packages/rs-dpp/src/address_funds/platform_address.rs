@@ -992,7 +992,7 @@ impl PlatformAddress {
     /// - Implementing a complete script interpreter
     ///
     /// For Platform's authorization use cases, multisig is the primary expected P2SH pattern.
-    pub(in crate::address_funds) fn parse_multisig_script(
+    pub(crate) fn parse_multisig_script(
         script: &ScriptBuf,
     ) -> Result<(usize, Vec<Vec<u8>>), ProtocolError> {
         use dashcore::blockdata::opcodes::all::*;

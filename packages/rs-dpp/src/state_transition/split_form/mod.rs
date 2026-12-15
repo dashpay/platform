@@ -1,5 +1,6 @@
 //! Transaction and witness codecs for the split form of a state transition.
 
+mod address;
 mod bundle;
 mod codec;
 mod sighash;
@@ -7,6 +8,7 @@ mod slots;
 mod types;
 mod wire;
 
+pub use address::AddressSlot;
 #[cfg(feature = "shielded-client")]
 pub(crate) use codec::require_split_form;
 pub use codec::split_signed_part;
