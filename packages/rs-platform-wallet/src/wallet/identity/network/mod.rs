@@ -120,7 +120,10 @@ pub use invitation::{
 mod key_exchanges;
 pub use key_exchanges::{
     KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
+    KeyExchangeWrappingKey,
 };
+// The wrap of a key exchange's secret the wallet keeps.
+mod key_exchange_wrap;
 mod payment_handler;
 pub(crate) use payment_handler::DashPayPaymentHandler;
 // Re-exported for the payments unit tests, which drive the hooks

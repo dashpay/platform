@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dashcore::{OutPoint, Transaction};
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, RwLockReadGuard};
+use zeroize::Zeroizing;
 
 use super::balance::WalletBalance;
 
@@ -209,10 +210,26 @@ pub struct WalletGeneration {
     /// process restart loses it; see the module-level note on
     /// `InBroadcastFences` for what closing that half requires.
     in_broadcast: Arc<InBroadcastFences>,
+    /// This session's key exchange wrapping key, once the host's secure store gave it (or Rust
+    /// made it and the store took it): the key the wallet's identities' exchange secrets are
+    /// wrapped under. Per generation, so a wallet re-created under the same id asks the store
+    /// again.
+    key_exchange_wrapping_key: KeyExchangeWrappingKeySlot,
     /// Test-only one-shot hook fired at the dispatching→pending midpoint —
     /// see [`WalletGeneration::on_next_settle_boundary`].
     #[cfg(test)]
     settle_boundary_hook: SettleBoundaryHook,
+}
+
+/// Holder for the session's key exchange wrapping key, a newtype so [`WalletGeneration`] keeps
+/// its derived [`Debug`] without printing the key.
+#[derive(Default)]
+struct KeyExchangeWrappingKeySlot(Mutex<Option<Zeroizing<[u8; 32]>>>);
+
+impl std::fmt::Debug for KeyExchangeWrappingKeySlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyExchangeWrappingKeySlot(..)")
+    }
 }
 
 /// Holder for the test-only settle-boundary hook.
@@ -393,9 +410,38 @@ impl WalletGeneration {
             balance: WalletBalance::new(),
             lifecycle: Arc::new(RwLock::new(())),
             in_broadcast: fences,
+            key_exchange_wrapping_key: KeyExchangeWrappingKeySlot::default(),
             #[cfg(test)]
             settle_boundary_hook: SettleBoundaryHook::default(),
         }
+    }
+
+    /// The key exchange wrapping key this session holds, if the host's secure store gave it.
+    pub(crate) fn key_exchange_wrapping_key(&self) -> Option<Zeroizing<[u8; 32]>> {
+        self.key_exchange_wrapping_key
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Holds `key` as this session's key exchange wrapping key.
+    pub(crate) fn keep_key_exchange_wrapping_key(&self, key: Zeroizing<[u8; 32]>) {
+        *self
+            .key_exchange_wrapping_key
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(key);
+    }
+
+    /// Drops this session's key exchange wrapping key (zeroized), so the next use asks the
+    /// host's secure store again.
+    pub(crate) fn forget_key_exchange_wrapping_key(&self) {
+        self.key_exchange_wrapping_key
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
     }
 
     /// This generation's lock-free balance.

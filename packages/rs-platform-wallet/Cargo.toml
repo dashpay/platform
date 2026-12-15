@@ -14,6 +14,8 @@ secp256k1 = { workspace = true }
 dpp = { path = "../rs-dpp", features = ["core_key_wallet"] }
 dash-sdk = { path = "../rs-sdk", default-features = false, features = ["dashpay-contract", "dpns-contract", "key-exchange-contract", "wallet"] }
 platform-encryption = { path = "../rs-platform-encryption" }
+# The wrap of a key exchange's secret the wallet keeps (RFC 8439, the AEAD of the envelopes)
+chacha20poly1305 = { version = "0.10", default-features = false }
 
 # Key wallet dependencies (from rust-dashcore)
 key-wallet = { workspace = true }

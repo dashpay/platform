@@ -13,7 +13,9 @@ mod sync;
 pub(crate) use contact_requests::{freshness, predates, SentContactRequestOutcome};
 pub use dashpay::{DashPayState, PrivateContact};
 pub(crate) use identity_ops::with_raised_limits;
-pub use key_exchanges::{KeyExchangeBook, StoredKeyExchange};
+pub use key_exchanges::{
+    KeyExchangeBook, StoredKeyExchange, WrappedKeyExchangeSecret, WRAPPED_KEY_EXCHANGE_SECRET_LEN,
+};
 
 // `block_time` + `key_storage` moved to `crate::wallet::identity::types`.
 // Re-export so every `impl ManagedIdentity` block below keeps working

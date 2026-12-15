@@ -9,10 +9,11 @@
 //! `key_exchanges` holds the exchanges an identity opened and checked, one
 //! row per owner, initiator and exchange id (the id is derived from the
 //! exchange's shared key, so a second entry under it is the same exchange
-//! and the first row stays). It keeps the entry's 5,120 bytes and what it
-//! names, never the shared key: the wallet opens that from the entry again,
-//! in the signer, when a use needs it, as it derives an identity's keys from
-//! their paths when it signs.
+//! and the first row stays). It keeps what the entry names, where the entry
+//! is, and the shared key wrapped (`wrapped_secret`, 61 bytes: ChaCha20-Poly1305
+//! under the wallet's wrapping key, which the host keeps in its secure store),
+//! never the key in the clear and never the entry's bytes. A row is replaced
+//! only by a wrap of the same key under a new wrapping key.
 //!
 //! Both hang off `identities` and go with the identity: the foreign key is a
 //! single `NOT NULL` column, so the cascade is never dormant.
@@ -41,7 +42,7 @@ CREATE TABLE key_exchanges (
     position INTEGER NOT NULL CHECK (position >= 0),
     block_height INTEGER NOT NULL CHECK (block_height >= 0),
     block_time_ms INTEGER NOT NULL CHECK (block_time_ms >= 0),
-    entry BLOB NOT NULL CHECK (typeof(entry) = 'blob' AND length(entry) = 5120),
+    wrapped_secret BLOB NOT NULL CHECK (typeof(wrapped_secret) = 'blob' AND length(wrapped_secret) = 61),
     PRIMARY KEY (owner_id, initiator_id, exchange_id),
     CHECK (owner_id = initiator_id OR owner_id = recipient_id),
     CHECK (initiator_id <> recipient_id),

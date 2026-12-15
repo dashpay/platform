@@ -12,9 +12,11 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
 use platform_wallet::changeset::{
     IdentityChangeSet, IdentityEntry, KeyExchangeChangeSet, KeyExchangeCursorEntry,
-    KeyExchangeRecord, PlatformWalletChangeSet, PlatformWalletPersistence,
+    KeyExchangeRecord, KeyExchangeRewrap, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
-use platform_wallet::wallet::identity::{IdentityStatus, KeyExchangeBook, StoredKeyExchange};
+use platform_wallet::wallet::identity::{
+    IdentityStatus, KeyExchangeBook, StoredKeyExchange, WrappedKeyExchangeSecret,
+};
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 use rusqlite::params;
@@ -62,7 +64,7 @@ fn exchange(initiator: Identifier, recipient: Identifier, id_byte: u8) -> Stored
         position: 3,
         block_height: 900,
         block_time_ms: 1_700_000_000_000,
-        entry: vec![id_byte; 5_120],
+        wrapped_secret: WrappedKeyExchangeSecret::from_bytes([id_byte; 61]),
     }
 }
 
@@ -93,6 +95,7 @@ fn store_book(
                         exchange,
                     })
                     .collect(),
+                ..Default::default()
             }),
             ..Default::default()
         },
@@ -159,7 +162,7 @@ fn should_never_move_a_stored_cursor_back_nor_replace_a_stored_exchange() {
     // A staler peer: an earlier cursor, and the same exchange from another entry.
     let mut reuse = first.clone();
     reuse.position = 11;
-    reuse.entry = vec![0xEE; 5_120];
+    reuse.wrapped_secret = WrappedKeyExchangeSecret::from_bytes([0xEE; 61]);
     store_book(&persister, w, owner, &[(0x6C, 2)], vec![reuse]);
     drop(persister);
 
@@ -167,6 +170,46 @@ fn should_never_move_a_stored_cursor_back_nor_replace_a_stored_exchange() {
     let book = books.get(&owner).expect("the identity comes back");
     assert_eq!(book.next_position(0x6C), 10);
     assert_eq!(book.exchange(&other, &[0xB1; 32]), Some(&first));
+}
+
+/// A rewrap replaces only the stored exchange's wrapped secret, the last one winning; a
+/// rewrap of an exchange not stored writes nothing.
+#[test]
+fn should_replace_only_the_wrapped_secret_on_a_rewrap() {
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wid(0x66);
+    ensure_wallet_meta(&persister, &w);
+    let owner = Identifier::from([0x08; 32]);
+    let other = Identifier::from([0x09; 32]);
+    store_identity(&persister, w, identity(owner, w, 0));
+    let first = exchange(other, owner, 0xC1);
+    store_book(&persister, w, owner, &[(0x6C, 4)], vec![first.clone()]);
+    let rewrap = |exchange_id: [u8; 32], byte: u8| KeyExchangeRewrap {
+        owner_id: owner,
+        initiator_id: other,
+        exchange_id,
+        wrapped_secret: WrappedKeyExchangeSecret::from_bytes([byte; 61]),
+    };
+    store_and_flush(
+        &persister,
+        w,
+        PlatformWalletChangeSet {
+            key_exchanges: Some(KeyExchangeChangeSet {
+                rewrapped: vec![rewrap([0xC1; 32], 0xD1), rewrap([0xC9; 32], 0xD9)],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    drop(persister);
+
+    let books = reload(&path, &w);
+    let book = books.get(&owner).expect("the identity comes back");
+    let mut expected = first;
+    expected.wrapped_secret = WrappedKeyExchangeSecret::from_bytes([0xD1; 61]);
+    assert_eq!(book.exchange(&other, &[0xC1; 32]), Some(&expected));
+    assert_eq!(book.exchanges().len(), 1);
+    assert_eq!(book.next_position(0x6C), 4);
 }
 
 #[test]
@@ -236,7 +279,7 @@ fn should_refuse_a_book_for_an_identity_of_another_wallet() {
                     bucket: 1,
                     next_position: 1,
                 }],
-                exchanges: Vec::new(),
+                ..Default::default()
             }),
             ..Default::default()
         },
