@@ -10,8 +10,9 @@ import org.dashfoundation.dashsdk.ffi.BlobReader
  * One key a new identity registers, as Rust decided it for the network's
  * protocol version (`platform_wallet_new_identity_keys`): its key id, type,
  * purpose and security level, its public key data, the path the wallet
- * derives it at, and its private key. Kotlin registers it as it comes
- * ([toIdentityPubkey]) and stores its private key; it stamps nothing.
+ * derives it at, its private key and its contract bounds. Kotlin registers
+ * it as it comes ([toIdentityPubkey]) and stores its private key; it stamps
+ * nothing.
  *
  * Built by [IdentityRegistration.newIdentityKeys], inside the
  * [NewIdentityKeySet] that owns every private key. A host builds one only to
@@ -21,6 +22,11 @@ import org.dashfoundation.dashsdk.ffi.BlobReader
  * @property derivationPath the path the wallet derives the key at, read
  *   together with [keyType] (the same numbers name other nodes in another key
  *   type's tree).
+ * @property contractBounds the contract bounds Rust gave the key, or null for
+ *   an unbound key. From protocol version 16 the two keys for key exchanges
+ *   (an `ML_KEM_768_ECDH_P384` DECRYPTION key and an `ML_DSA_65_ECDSA_P384`
+ *   AUTHENTICATION key) are bound to the key exchange contract's
+ *   `keyExchange` document type.
  */
 class NewIdentityKey(
     val keyId: Int,
@@ -30,6 +36,7 @@ class NewIdentityKey(
     publicKey: ByteArray,
     val derivationPath: String,
     privateKey: ByteArray,
+    val contractBounds: ContractBounds? = null,
 ) {
     private val publicKeyBytes: ByteArray = publicKey.copyOf()
 
@@ -39,7 +46,8 @@ class NewIdentityKey(
 
     /**
      * The private key in the form dpp takes it for [keyType] (a secp256k1
-     * scalar, the seed of an ML-DSA-65 key pair). Not a copy: the
+     * scalar, the seed of an ML-DSA key pair, or for `ML_DSA_65_ECDSA_P384`
+     * 80 bytes: the ML-DSA-65 seed, then the P-384 scalar). Not a copy: the
      * [NewIdentityKeySet] this key belongs to owns it and zeroes it when it
      * closes. Read it to store it and keep no reference to it.
      */
@@ -62,12 +70,14 @@ class NewIdentityKey(
         purpose = purpose,
         securityLevel = securityLevel,
         pubkeyBytes = publicKeyBytes.copyOf(),
+        contractBounds = contractBounds,
     )
 
     /** Names the key without its private key. */
     override fun toString(): String =
         "NewIdentityKey(keyId=$keyId, keyType=$keyType, purpose=$purpose, " +
-            "securityLevel=$securityLevel, derivationPath=$derivationPath)"
+            "securityLevel=$securityLevel, derivationPath=$derivationPath, " +
+            "bound=${contractBounds != null})"
 }
 
 /**
@@ -82,9 +92,10 @@ class NewIdentityKey(
  * @property fundingMinimumCredits the credits an asset lock funding an
  *   identity create that registers exactly these keys must hold, by Rust's
  *   estimate at the network's protocol version. It does not cover keys the
- *   host adds after them (the DashPay pair):
- *   [IdentityRegistration.newIdentityFundingMinimumCredits] gives the figure with
- *   that pair.
+ *   host adds after them (the classical DashPay pair, which a new identity
+ *   takes only below protocol version 16):
+ *   [IdentityRegistration.newIdentityFundingMinimumCredits] gives the figure
+ *   with that pair.
  */
 class NewIdentityKeySet(
     val identityIndex: Int,
@@ -127,13 +138,17 @@ class NewIdentityKeySet(
          * `u64 fundingMinimumCredits`, `u32 count`, then per key
          * `u32 keyId, u8 keyType, u8 purpose, u8 securityLevel`, a `u16`
          * length and the public key, a `u16` length and the UTF-8 derivation
-         * path, a `u16` length and the private key.
+         * path, a `u16` length and the private key, then the contract bounds:
+         * `u8 kind` (0 none, 1 a contract, 2 a contract's document type, 3 a
+         * contract group), the 32-byte contract or group id unless the kind
+         * is 0, and for kind 2 a `u16` length and the UTF-8 document type.
          *
          * Strict: a truncated blob, a funding minimum past [Long.MAX_VALUE], a
          * length past what is left, bytes left over, a key id past
          * [Int.MAX_VALUE], a key type, purpose or security level byte that
-         * names no value of [KeyType], [KeyPurpose] or [SecurityLevel], and a
-         * path that is not UTF-8 throw [DashSdkError.SerializationError].
+         * names no value of [KeyType], [KeyPurpose] or [SecurityLevel], an
+         * unknown bounds kind, and a path or document type that is not UTF-8
+         * throw [DashSdkError.SerializationError].
          *
          * Wipes [blob] whatever happens, since it carries the private keys,
          * and on a failure zeroes every private key already copied out.
@@ -161,10 +176,11 @@ class NewIdentityKeySet(
                             ?: throw DashSdkError.SerializationError("$WHAT: unknown security level $value")
                     }
                     val publicKey = reader.shortBytes()
-                    val derivationPath = strictUtf8(reader.shortBytes())
+                    val derivationPath = strictUtf8(reader.shortBytes(), "a derivation path")
                     val privateKey = reader.shortBytes()
                     var owned = false
                     try {
+                        val contractBounds = contractBounds(reader)
                         decoded += NewIdentityKey(
                             keyId = keyId.toInt(),
                             keyType = keyType,
@@ -173,6 +189,7 @@ class NewIdentityKeySet(
                             publicKey = publicKey,
                             derivationPath = derivationPath,
                             privateKey = privateKey,
+                            contractBounds = contractBounds,
                         )
                         owned = true
                     } finally {
@@ -189,15 +206,28 @@ class NewIdentityKeySet(
             }
         }
 
+        /** A row's contract bounds, as the JNI export writes them after the private key. */
+        private fun contractBounds(reader: BlobReader): ContractBounds? =
+            when (val kind = reader.u8()) {
+                0 -> null
+                1 -> ContractBounds.SingleContract(reader.fixed(32))
+                2 -> ContractBounds.SingleContractDocumentType(
+                    contractId = reader.fixed(32),
+                    documentTypeName = strictUtf8(reader.shortBytes(), "a contract bounds document type"),
+                )
+                3 -> ContractBounds.ContractGroup(reader.fixed(32))
+                else -> throw DashSdkError.SerializationError("$WHAT: unknown contract bounds kind $kind")
+            }
+
         /** [bytes] as UTF-8, refusing malformed input instead of replacing it. */
-        private fun strictUtf8(bytes: ByteArray): String = try {
+        private fun strictUtf8(bytes: ByteArray, field: String): String = try {
             Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
                 .decode(ByteBuffer.wrap(bytes))
                 .toString()
         } catch (e: CharacterCodingException) {
-            throw DashSdkError.SerializationError("$WHAT: a derivation path is not UTF-8", e)
+            throw DashSdkError.SerializationError("$WHAT: $field is not UTF-8", e)
         }
     }
 }

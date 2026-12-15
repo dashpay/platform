@@ -76,6 +76,73 @@ class DashpayKeyProvisioningTest {
 
     private fun hex(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
 
+    /**
+     * Rust's answer for identity 5 where the network has the key exchange
+     * contract: a composite master, ML_DSA_44, two ML_DSA_65 keys, and the two
+     * keys for key exchanges bound to `keyExchange`, with each type's private
+     * key size (80 bytes for the composite, 112 for the ML-KEM hybrid).
+     */
+    private fun keyExchangeKeys(): NewIdentityKeySet {
+        val keyExchange = ContractBounds.SingleContractDocumentType(ByteArray(32) { 0x4B }, "keyExchange")
+        val roles = listOf(
+            Triple(KeyType.ML_DSA_65_ECDSA_P384, KeyPurpose.AUTHENTICATION, SecurityLevel.MASTER),
+            Triple(KeyType.ML_DSA_44, KeyPurpose.AUTHENTICATION, SecurityLevel.HIGH),
+            Triple(KeyType.ML_DSA_65, KeyPurpose.AUTHENTICATION, SecurityLevel.CRITICAL),
+            Triple(KeyType.ML_DSA_65, KeyPurpose.TRANSFER, SecurityLevel.CRITICAL),
+            Triple(KeyType.ML_KEM_768_ECDH_P384, KeyPurpose.DECRYPTION, SecurityLevel.MEDIUM),
+            Triple(KeyType.ML_DSA_65_ECDSA_P384, KeyPurpose.AUTHENTICATION, SecurityLevel.HIGH),
+        )
+        val privateKeySizes = listOf(80, 32, 32, 32, 112, 80)
+        return NewIdentityKeySet(
+            identityIndex = 5,
+            keys = roles.mapIndexed { keyId, (keyType, purpose, level) ->
+                NewIdentityKey(
+                    keyId = keyId,
+                    keyType = keyType,
+                    purpose = purpose,
+                    securityLevel = level,
+                    publicKey = ByteArray(64) { (keyId + 2).toByte() },
+                    derivationPath = "m/9'/1'/5'/0'/${keyType.ffiValue}'/5'/$keyId'",
+                    privateKey = ByteArray(privateKeySizes[keyId]) { (keyId + 1).toByte() },
+                    contractBounds = if (keyId >= 4) keyExchange else null,
+                )
+            },
+            fundingMinimumCredits = 514_610_140L,
+        )
+    }
+
+    @Test
+    fun `stores and registers the six keys of a key exchange network as Rust gave them`() = runTest {
+        val keys = keyExchangeKeys()
+        val ownRows = keys.registrationRows()
+        val expectedPrivateKeys = keys.keys.map { it.privateKey.copyOf() }
+        val persister = RecordingPersister()
+        val deriver = RecordingDeriver()
+
+        val keySet = DashpayKeyProvisioning.provision(
+            keys = keys,
+            includeDashPayKeys = false,
+            walletId = walletId,
+            persister = persister,
+            dashPayKeyDeriver = deriver,
+        )
+
+        // The six rows, bounds included, exactly as Rust gave them; no pair.
+        assertEquals(ownRows, keySet.rows)
+        assertEquals(listOf(null, null, null, null), keySet.rows.take(4).map { it.contractBounds })
+        assertTrue(keySet.rows.drop(4).all { it.contractBounds != null })
+        assertTrue(deriver.asked.isEmpty())
+        // Every private key is stored whole under its public key's hex: the
+        // 80-byte composite keys and the 112-byte ML-KEM hybrid key included.
+        assertEquals(keys.keys.map { it.publicKeyHex }, persister.stored.map { it.hex })
+        assertEquals(listOf(80, 32, 32, 32, 112, 80), persister.stored.map { it.privateKey.size })
+        persister.stored.forEachIndexed { index, stored ->
+            assertArrayEquals(expectedPrivateKeys[index], stored.privateKey)
+        }
+        // And zeroed once stored.
+        assertTrue(keys.keys.all { key -> key.privateKey.all { it == 0.toByte() } })
+    }
+
     @Test
     fun `fresh funding stores Rust's keys and places the DashPay pair after them`() = runTest {
         val keys = postQuantumKeys()

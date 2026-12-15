@@ -38,6 +38,10 @@ class NewIdentityKeysTest {
         val publicKey: ByteArray,
         val path: ByteArray,
         val privateKey: ByteArray,
+        /** The bounds kind byte: 0 none, 1 a contract, 2 a document type, 3 a contract group. */
+        val boundsKind: Int = 0,
+        val boundsId: ByteArray = ByteArray(32),
+        val boundsDocumentType: ByteArray = ByteArray(0),
     )
 
     private fun blob(
@@ -61,6 +65,12 @@ class NewIdentityKeysTest {
                 write(row.path)
                 writeShort(row.privateKey.size)
                 write(row.privateKey)
+                writeByte(row.boundsKind)
+                if (row.boundsKind != 0) write(row.boundsId)
+                if (row.boundsKind == 2) {
+                    writeShort(row.boundsDocumentType.size)
+                    write(row.boundsDocumentType)
+                }
             }
             write(trailing)
         }
@@ -126,6 +136,122 @@ class NewIdentityKeysTest {
         }
         // The blob carried the private keys: it is wiped once decoded.
         assertTrue(encoded.all { it == 0.toByte() })
+    }
+
+    /**
+     * Version 16's six keys as Rust gives them: a composite master, an
+     * ML_DSA_44 HIGH key, two ML_DSA_65 keys, and the two keys for key
+     * exchanges bound to the key exchange contract's `keyExchange` type.
+     */
+    private fun keyExchangeRows(): List<Row> = listOf(
+        // keyType, purpose, securityLevel, public key size, private key size, bound
+        listOf(11, 0, 0, 2001, 80, 0),
+        listOf(12, 0, 2, 1312, 32, 0),
+        listOf(5, 0, 1, 1952, 32, 0),
+        listOf(5, 3, 1, 1952, 32, 0),
+        listOf(13, 2, 3, 1233, 112, 2),
+        listOf(11, 0, 2, 2001, 80, 2),
+    ).mapIndexed { keyId, spec ->
+        val (keyType, purpose, level, publicSize, privateSize) = spec
+        val bounds = spec[5]
+        Row(
+            keyId = keyId.toLong(),
+            keyType = keyType,
+            purpose = purpose,
+            securityLevel = level,
+            publicKey = ByteArray(publicSize) { (keyId + 1).toByte() },
+            path = "m/9'/1'/5'/0'/$keyType'/7'/$keyId'".encodeToByteArray(),
+            privateKey = ByteArray(privateSize) { (keyId + 0x40).toByte() },
+            boundsKind = bounds,
+            boundsId = ByteArray(32) { 0x4B },
+            boundsDocumentType = "keyExchange".encodeToByteArray(),
+        )
+    }
+
+    @Test
+    fun `should decode version 16's six keys with their types, 80 byte keys and bounds`() {
+        val rows = keyExchangeRows()
+        NewIdentityKeySet.decode(identityIndex = 7, blob = blob(rows)).use { keys ->
+            assertEquals(6, keys.size)
+            assertEquals(
+                listOf(
+                    KeyType.ML_DSA_65_ECDSA_P384,
+                    KeyType.ML_DSA_44,
+                    KeyType.ML_DSA_65,
+                    KeyType.ML_DSA_65,
+                    KeyType.ML_KEM_768_ECDH_P384,
+                    KeyType.ML_DSA_65_ECDSA_P384,
+                ),
+                keys.keys.map { it.keyType },
+            )
+            assertEquals(listOf(80, 32, 32, 32, 112, 80), keys.keys.map { it.privateKey.size })
+            val keyExchange = ContractBounds.SingleContractDocumentType(ByteArray(32) { 0x4B }, "keyExchange")
+            // Rust's bounds reach the registration rows unchanged; nothing is stamped.
+            assertEquals(
+                listOf(null, null, null, null, keyExchange, keyExchange),
+                keys.registrationRows().map { it.contractBounds },
+            )
+            assertEquals(
+                listOf(
+                    KeyPurpose.AUTHENTICATION to SecurityLevel.MASTER,
+                    KeyPurpose.AUTHENTICATION to SecurityLevel.HIGH,
+                    KeyPurpose.AUTHENTICATION to SecurityLevel.CRITICAL,
+                    KeyPurpose.TRANSFER to SecurityLevel.CRITICAL,
+                    KeyPurpose.DECRYPTION to SecurityLevel.MEDIUM,
+                    KeyPurpose.AUTHENTICATION to SecurityLevel.HIGH,
+                ),
+                keys.registrationRows().map { it.purpose to it.securityLevel },
+            )
+            assertFalse(keys.toString().contains("privateKey"))
+        }
+    }
+
+    @Test
+    fun `should decode a contract bound and a contract group bound key`() {
+        val base = postQuantumRows()
+        val rows = listOf(
+            base[0].copy(boundsKind = 1, boundsId = ByteArray(32) { 1 }),
+            base[1].copy(boundsKind = 3, boundsId = ByteArray(32) { 3 }),
+        )
+        NewIdentityKeySet.decode(0, blob(rows)).use { keys ->
+            assertEquals(
+                listOf(
+                    ContractBounds.SingleContract(ByteArray(32) { 1 }),
+                    ContractBounds.ContractGroup(ByteArray(32) { 3 }),
+                ),
+                keys.keys.map { it.contractBounds },
+            )
+        }
+    }
+
+    @Test
+    fun `should refuse an unknown contract bounds kind and zero the keys already copied`() {
+        assertRefused(blob(listOf(postQuantumRows()[0], postQuantumRows()[1].copy(boundsKind = 4))))
+    }
+
+    @Test
+    fun `should refuse a contract bounds document type that is not UTF-8`() {
+        assertRefused(
+            blob(
+                listOf(
+                    keyExchangeRows()[4].copy(boundsDocumentType = byteArrayOf(0xC3.toByte(), 0x28)),
+                ),
+            ),
+        )
+    }
+
+    @Test
+    fun `should refuse a row cut inside its contract bounds`() {
+        val full = blob(listOf(keyExchangeRows()[4]))
+        // Cut inside the document type, the row's last field.
+        assertRefused(full.copyOf(full.size - 3))
+    }
+
+    @Test
+    fun `should refuse a row without its contract bounds byte`() {
+        // The layout before rows carried bounds: the last row ends at its private key.
+        val full = blob(postQuantumRows())
+        assertRefused(full.copyOf(full.size - 1))
     }
 
     @Test
@@ -452,7 +578,13 @@ class NewIdentityKeysTest {
         purpose: Int = this.purpose,
         securityLevel: Int = this.securityLevel,
         path: ByteArray = this.path,
-    ) = Row(keyId, keyType, purpose, securityLevel, publicKey.copyOf(), path, privateKey.copyOf())
+        boundsKind: Int = this.boundsKind,
+        boundsId: ByteArray = this.boundsId,
+        boundsDocumentType: ByteArray = this.boundsDocumentType,
+    ) = Row(
+        keyId, keyType, purpose, securityLevel, publicKey.copyOf(), path, privateKey.copyOf(),
+        boundsKind, boundsId, boundsDocumentType,
+    )
 
     private companion object {
         /** Version 16's four ML_DSA_65 keys: 366,789 duffs once rounded up. */
