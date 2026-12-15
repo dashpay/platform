@@ -18,7 +18,7 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-const VARIANT_COUNT: usize = 147;
+const VARIANT_COUNT: usize = 148;
 
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
@@ -165,11 +165,12 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::WalletRemovedBeforeKeysStored(_) => 139,
         E::CoreFundsAwaitingFinality { .. } => 140,
         E::TokenBurnFromPoolNotPermitted { .. } => 141,
-        E::KeyExchangeNoShieldedFunds { .. } => 142,
-        E::KeyExchangeSendUnsupported => 143,
-        E::KeyExchangeSecretNotReopened { .. } => 144,
-        E::KeyExchangeSecretNotYetReopened { .. } => 145,
-        E::KeyExchangeNotKept { .. } => 146,
+        E::P2pqkhAddressStorageUnsupported => 142,
+        E::KeyExchangeNoShieldedFunds { .. } => 143,
+        E::KeyExchangeSendUnsupported => 144,
+        E::KeyExchangeSecretNotReopened { .. } => 145,
+        E::KeyExchangeSecretNotYetReopened { .. } => 146,
+        E::KeyExchangeNotKept { .. } => 147,
     }
 }
 
@@ -197,6 +198,7 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         ),
         (E::WalletRemovedBeforeSend(s()), NotSent),
         (E::WalletRemovedBeforeKeysStored(s()), NotSent),
+        (E::P2pqkhAddressStorageUnsupported, NotSent),
         (
             E::IdentityKeysNeedNewerSdkVersion {
                 sdk_version: 15,

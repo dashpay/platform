@@ -1928,6 +1928,42 @@ struct PendingInputStorageListView: View {
     }
 }
 
+// MARK: - PersistentPlatformP2pqkhAddress
+
+/// Each wallet's own post-quantum Platform addresses. Empty unless the
+/// manager was configured to store them.
+struct PlatformP2pqkhAddressStorageListView: View {
+    let network: Network
+    @Query(sort: [
+        SortDescriptor(\PersistentPlatformP2pqkhAddress.accountIndex),
+        SortDescriptor(\PersistentPlatformP2pqkhAddress.addressIndex),
+    ])
+    private var records: [PersistentPlatformP2pqkhAddress]
+
+    var body: some View {
+        let visible = records.filter { $0.networkRaw == network.rawValue }
+        List(visible) { record in
+            NavigationLink(destination: PlatformP2pqkhAddressStorageDetailView(record: record)) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Account \(record.accountIndex) · #\(record.addressIndex)")
+                        .font(.body)
+                    Text(record.addressHash.toHexString())
+                        .font(.system(.caption, design: .monospaced))
+                        .lineLimit(1).truncationMode(.middle)
+                    Text(record.balance.map { "\($0) credits" } ?? "Balance not known")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Post-Quantum Addresses (\(visible.count))")
+        .overlay {
+            if visible.isEmpty {
+                ContentUnavailableView("No Records", systemImage: "shield.lefthalf.filled")
+            }
+        }
+    }
+}
+
 // MARK: - PersistentLockedOutpoint
 
 /// The outpoints each wallet keeps out of coin selection: masternode
