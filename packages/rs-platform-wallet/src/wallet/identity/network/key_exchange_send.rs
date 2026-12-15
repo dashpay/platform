@@ -478,9 +478,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// which would pass for "no longer usable". It is read once more when it is older, and
     /// then refused ([`PlatformWalletError::KeyExchangeProofStale`], retryable). A key proved
     /// absent at such a block is a key no exchange can be written to. A failed read is the
-    /// error, marked as made before anything was dispatched. An exchange written to the writer
-    /// is judged by the writer's key as the wallet holds it, which
-    /// [`Self::read_key_exchange_writer`] has just read from the network.
+    /// error, marked as made before anything was dispatched.
+    ///
+    /// An exchange written to the writer is judged by the writer's key as the wallet holds
+    /// it, which [`Self::read_key_exchange_writer`] read from the network at
+    /// `writer_proved_at_height`, before this scan. That read must be of a block at or after
+    /// the block of every such exchange the wallet keeps with the recipient, for the same
+    /// reason: the scan may keep an exchange written to a key the writer gained after the
+    /// read, which the wallet's copy then lacks. An older read refuses the send
+    /// ([`PlatformWalletError::KeyExchangeProofStale`], retryable): the next send reads the
+    /// writer again.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn refuse_established_key_exchange<C>(
         &self,
@@ -492,6 +499,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         recipient_id: &Identifier,
         now: Clock<'_>,
         settled_at_height: u64,
+        writer_proved_at_height: u64,
     ) -> Result<(), PlatformWalletError>
     where
         C: KeyExchangeCryptoProvider + Sync,
@@ -528,9 +536,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .map_err(PlatformWalletError::before_dispatch)?;
         let buckets = identity_buckets(row, key_exchange_column(initiator_id.as_bytes()));
 
-        // What is left unread of the writer's buckets, and the keys of the recipient the kept
-        // exchanges with it were written to, with the latest block of those exchanges
-        let (entries_left, keeps_any, written_to, kept_at_height) = {
+        // What is left unread of the writer's buckets, the keys of the recipient the kept
+        // exchanges with it were written to with the latest block of those exchanges, and the
+        // latest block of the exchanges it wrote to the writer
+        let (entries_left, keeps_any, written_to, kept_at_height, kept_to_writer_at_height) = {
             let wm = self.wallet_manager.read().await;
             let book = self
                 .current_wallet_info(&wm)
@@ -563,6 +572,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     .map(|exchange| exchange.block_height)
                     .max()
                     .unwrap_or(0),
+                with_recipient
+                    .iter()
+                    .filter(|exchange| exchange.recipient_id == *initiator_id)
+                    .map(|exchange| exchange.block_height)
+                    .max()
+                    .unwrap_or(0),
             )
         };
         if entries_left > 0 {
@@ -570,6 +585,14 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }
         if !keeps_any {
             return Ok(());
+        }
+        // An exchange written to the writer is judged by the writer's keys as held, which
+        // were read before the scan kept it
+        if writer_proved_at_height < kept_to_writer_at_height {
+            return Err(PlatformWalletError::KeyExchangeProofStale {
+                identity: *initiator_id,
+                proved_at_height: writer_proved_at_height,
+            });
         }
         let recipient_keys = if written_to.is_empty() {
             Vec::new()

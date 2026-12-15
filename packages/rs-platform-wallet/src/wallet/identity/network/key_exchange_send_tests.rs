@@ -279,9 +279,13 @@ async fn seal(
     seal_with(wallet, source, crypto, initiator, recipient, &|| NOW).await
 }
 
+/// The block the writer is read at in the tests that do not move it: past every canned entry.
+const WRITER_PROVED_AT_HEIGHT: u64 = 1_000_000;
+
 /// Whether `wallet`'s identity 0, `writer`, may write a new exchange to `recipient`: its
 /// reading of `exchanges` held to the counts `identities` proves, with the device clock at
-/// `now` and its last key exchange payment settled at `settled_at_height`.
+/// `now`, its last key exchange payment settled at `settled_at_height`, and the writer read
+/// at [`WRITER_PROVED_AT_HEIGHT`].
 #[allow(clippy::too_many_arguments)]
 async fn may_write_with(
     wallet: &PlatformWallet,
@@ -304,6 +308,7 @@ async fn may_write_with(
             &recipient.id,
             &move || now,
             settled_at_height,
+            WRITER_PROVED_AT_HEIGHT,
         )
         .await
 }
@@ -1074,6 +1079,55 @@ async fn should_judge_an_exchange_written_to_the_writer_by_its_keys_as_read_now(
         matches!(established, PlatformWalletError::KeyExchangeAlreadyEstablished { counterparty } if counterparty == carol.id),
         "{established:?}"
     );
+
+    // The read of the writer comes before the scan. One proved before the block of an
+    // exchange the scan keeps may lack the key that exchange is written to, so it judges
+    // nothing: the send is refused, to read the writer again
+    let kept_at = book_of(&wallet, &alice.id)
+        .await
+        .exchanges()
+        .values()
+        .next()
+        .expect("kept")
+        .block_height;
+    let counts = WriteSource::new(&alice, &carol, 5).counting(&source);
+    let judged_from = |writer_proved_at_height: u64| {
+        let (wallet, source, counts, crypto) = (&wallet, &source, &counts, &crypto);
+        let (alice_id, carol_id) = (alice.id, carol.id);
+        async move {
+            wallet
+                .identity()
+                .refuse_established_key_exchange(
+                    source,
+                    counts,
+                    crypto,
+                    0,
+                    &alice_id,
+                    &carol_id,
+                    &move || PROVED_AT.time_ms,
+                    0,
+                    writer_proved_at_height,
+                )
+                .await
+        }
+    };
+    let stale = judged_from(kept_at - 1)
+        .await
+        .expect_err("the writer was read before the exchange's block");
+    assert!(
+        matches!(
+            stale,
+            PlatformWalletError::KeyExchangeProofStale { identity, proved_at_height }
+                if identity == alice.id && proved_at_height == kept_at - 1
+        ),
+        "{stale:?}"
+    );
+    assert_eq!(stale.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(stale.is_retryable());
+    assert!(matches!(
+        judged_from(kept_at).await,
+        Err(PlatformWalletError::KeyExchangeAlreadyEstablished { .. })
+    ));
     assert_eq!(crypto.signatures(), 0);
 }
 
@@ -1109,6 +1163,7 @@ async fn should_give_send_steps_a_host_can_spawn() {
         &bob.id,
         &clock,
         0,
+        proved_at.height,
     ))
     .await
     .expect("no exchange yet");

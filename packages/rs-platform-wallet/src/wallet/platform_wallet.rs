@@ -4489,6 +4489,7 @@ impl PlatformWallet {
                 recipient_id,
                 &now_ms,
                 settled_at_height,
+                writer_proved_at.height,
             )
             .await?;
         let KeyExchangeToSend { entry, sent } = self
