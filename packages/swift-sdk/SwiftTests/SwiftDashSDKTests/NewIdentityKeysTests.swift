@@ -7,34 +7,46 @@ import XCTest
 /// The keys a new identity registers, as Swift marshals them:
 /// `ManagedPlatformWallet.prePersistIdentityKeysForRegistration(identityIndex:)`
 /// returns the rows of `platform_wallet_derive_and_persist_new_identity_keys`
-/// with the roles Rust gave each one, and the `IdentityKeyPersister` callback
-/// stores each private key so `KeychainSigner` signs it by its key type, during
+/// with the roles and contract bounds Rust gave each one, and the
+/// `IdentityKeyPersister` callback stores each private key, at the length Rust
+/// gives for its type, so `KeychainSigner` signs it by its key type, during
 /// registration and afterwards. The network decides the set, so no test here
 /// asks Rust for it; they feed the marshalling the rows Rust returns for each
-/// set, and the persister the arguments Rust passes for an ML-DSA-65 key.
+/// set, and the persister the arguments Rust passes for an ML-DSA-65 and an
+/// ML-DSA-65 ECDSA P-384 key.
 @MainActor
 final class NewIdentityKeysTests: XCTestCase {
 
     private typealias Pubkey = ManagedPlatformWallet.IdentityPubkey
+    private typealias Bounds = ManagedPlatformWallet.ContractBounds
 
     private let walletId = Data(repeating: 0x6E, count: 32)
     private let identityId = Data(repeating: 0x6F, count: 32)
     private let payload = Data(repeating: 0x07, count: 32)
+    /// Stands for the key exchange contract's id; not uniform, so a byte
+    /// read out of order shows.
+    private let keyExchangeContractId = Data((0..<32).map { UInt8(0x40 + $0) })
 
     // MARK: - Rows to IdentityPubkey
 
     /// One key as `NewIdentityKeyFFI` carries it, the public key data owned by
-    /// the test.
+    /// the test, with its contract bounds as Rust encodes them: none unless
+    /// given, a kind, a 32-byte id and, for kind 2, a document type name.
     private struct RowSpec {
         let keyId: UInt32
         let keyType: UInt8
         let purpose: UInt8
         let securityLevel: UInt8
         let publicKey: Data
+        var boundsKind: UInt8 = 0
+        var boundsId = Data(count: 32)
+        var boundsDocumentType: String?
     }
 
     /// Calls `body` with a `NewIdentityKeysFFI` holding `specs` in order, laid
-    /// out as Rust returns it (no private keys on this export's rows).
+    /// out as Rust returns it: no private keys on this export's rows, and each
+    /// row's bounds, its document type name a C string the test owns until
+    /// `body` returns.
     private func withRows<T>(
         _ specs: [RowSpec],
         _ body: (NewIdentityKeysFFI) throws -> T
@@ -45,14 +57,22 @@ final class NewIdentityKeysTests: XCTestCase {
             return buffer
         }
         defer { buffers.forEach { $0.deallocate() } }
-        var rows = zip(specs, buffers).map { spec, buffer -> NewIdentityKeyFFI in
+        let documentTypes = specs.map { spec in spec.boundsDocumentType.flatMap { strdup($0) } }
+        defer { documentTypes.forEach { free($0) } }
+        var rows = specs.indices.map { index -> NewIdentityKeyFFI in
+            let spec = specs[index]
             var row = NewIdentityKeyFFI()
             row.key_id = spec.keyId
             row.key_type = spec.keyType
             row.purpose = spec.purpose
             row.security_level = spec.securityLevel
-            row.public_key = buffer.baseAddress
-            row.public_key_len = UInt(buffer.count)
+            row.public_key = buffers[index].baseAddress
+            row.public_key_len = UInt(buffers[index].count)
+            row.private_key = nil
+            row.private_key_len = 0
+            row.contract_bounds_kind = spec.boundsKind
+            withUnsafeMutableBytes(of: &row.contract_bounds_id) { $0.copyBytes(from: spec.boundsId) }
+            row.contract_bounds_document_type = documentTypes[index]
             return row
         }
         return try rows.withUnsafeMutableBufferPointer { items in
@@ -65,28 +85,36 @@ final class NewIdentityKeysTests: XCTestCase {
     }
 
     /// The struct Rust hands back is read at Rust's offsets: 24 bytes, the
-    /// funding minimum at 16 after the rows and their count, each row 72
-    /// bytes. A header out of step with the library fails here, not in a read
-    /// past the struct.
+    /// funding minimum at 16 after the rows and their count, each row 120
+    /// bytes, with its private key's length at 64 and its contract bounds
+    /// after it: the kind at 72, the 32-byte id at 73 and the document type
+    /// name at 112. A header out of step with the library fails here, not in
+    /// a read past the struct.
     func testTheKeysStructHasRustsLayout() {
         XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.size, 24)
         XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.alignment, 8)
         XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.offset(of: \.items), 0)
         XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.offset(of: \.count), 8)
         XCTAssertEqual(MemoryLayout<NewIdentityKeysFFI>.offset(of: \.funding_minimum_credits), 16)
-        XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.size, 72)
-        XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.stride, 72)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.size, 120)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.stride, 120)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.alignment, 8)
         XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.offset(of: \.private_key_len), 64)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.offset(of: \.contract_bounds_kind), 72)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.offset(of: \.contract_bounds_id), 73)
+        XCTAssertEqual(MemoryLayout<NewIdentityKeyFFI>.offset(of: \.contract_bounds_document_type), 112)
     }
 
     private func mlDsa65Key(_ fill: UInt8) -> Data { Data(repeating: fill, count: 1952) }
+    private func mlDsa44Key(_ fill: UInt8) -> Data { Data(repeating: fill, count: 1312) }
+    private func mlDsa65EcdsaP384Key(_ fill: UInt8) -> Data { Data(repeating: fill, count: 2001) }
+    private func mlKem768EcdhP384Key(_ fill: UInt8) -> Data { Data(repeating: fill, count: 1233) }
     private func secp256k1Key(_ fill: UInt8) -> Data { Data([0x02] + [UInt8](repeating: fill, count: 32)) }
 
-    /// The ML-DSA-65 set a new identity registers from protocol version 16:
-    /// 0 AUTHENTICATION MASTER, 1 AUTHENTICATION HIGH, 2 AUTHENTICATION
-    /// CRITICAL, 3 TRANSFER CRITICAL, each a 1,952-byte key. Every row comes
-    /// back with its own type, purpose and security level and its full key
-    /// data, in order.
+    /// The ML-DSA-65 set: 0 AUTHENTICATION MASTER, 1 AUTHENTICATION HIGH,
+    /// 2 AUTHENTICATION CRITICAL, 3 TRANSFER CRITICAL, each a 1,952-byte key.
+    /// Every row comes back with its own type, purpose and security level and
+    /// its full key data, in order.
     func testRowsOfThePostQuantumSetKeepTheRolesRustGaveThem() throws {
         let specs = [
             RowSpec(keyId: 0, keyType: 5, purpose: 0, securityLevel: 0, publicKey: mlDsa65Key(0xA0)),
@@ -108,6 +136,99 @@ final class NewIdentityKeysTests: XCTestCase {
                    pubkeyBytes: mlDsa65Key(0xA3)),
         ])
         XCTAssertTrue(pubkeys.allSatisfy { $0.pubkeyBytes.count == 1952 && !$0.readOnly && $0.contractBounds == nil })
+    }
+
+    /// The six keys a new identity registers on a protocol version 16
+    /// network: 0 AUTHENTICATION MASTER ML-DSA-65 ECDSA P-384, 1
+    /// AUTHENTICATION HIGH ML-DSA-44, 2 AUTHENTICATION CRITICAL and 3
+    /// TRANSFER CRITICAL ML-DSA-65, then the two it holds for key exchanges,
+    /// 4 DECRYPTION MEDIUM ML-KEM-768 ECDH P-384 and 5 AUTHENTICATION HIGH
+    /// ML-DSA-65 ECDSA P-384, each bound to the key exchange contract's
+    /// `keyExchange` type. Every row comes back in order with its role, its
+    /// full key data and its bounds, so keys 4 and 5 are registered bound.
+    func testRowsOfTheProtocolVersion16SetKeepTheirRolesAndBounds() throws {
+        let specs = [
+            RowSpec(keyId: 0, keyType: 11, purpose: 0, securityLevel: 0, publicKey: mlDsa65EcdsaP384Key(0xE0)),
+            RowSpec(keyId: 1, keyType: 12, purpose: 0, securityLevel: 2, publicKey: mlDsa44Key(0xE1)),
+            RowSpec(keyId: 2, keyType: 5, purpose: 0, securityLevel: 1, publicKey: mlDsa65Key(0xE2)),
+            RowSpec(keyId: 3, keyType: 5, purpose: 3, securityLevel: 1, publicKey: mlDsa65Key(0xE3)),
+            RowSpec(
+                keyId: 4, keyType: 13, purpose: 2, securityLevel: 3, publicKey: mlKem768EcdhP384Key(0xE4),
+                boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
+            ),
+            RowSpec(
+                keyId: 5, keyType: 11, purpose: 0, securityLevel: 2, publicKey: mlDsa65EcdsaP384Key(0xE5),
+                boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
+            ),
+        ]
+
+        let pubkeys = try withRows(specs) { try ManagedPlatformWallet.identityPubkeys(fromNewIdentityKeys: $0) }
+
+        let keyExchange = Bounds.singleContractDocumentType(id: keyExchangeContractId, documentTypeName: "keyExchange")
+        XCTAssertEqual(pubkeys, [
+            Pubkey(keyId: 0, keyType: .mlDsa65EcdsaP384, purpose: .authentication, securityLevel: .master,
+                   pubkeyBytes: mlDsa65EcdsaP384Key(0xE0)),
+            Pubkey(keyId: 1, keyType: .mlDsa44, purpose: .authentication, securityLevel: .high,
+                   pubkeyBytes: mlDsa44Key(0xE1)),
+            Pubkey(keyId: 2, keyType: .mlDsa65, purpose: .authentication, securityLevel: .critical,
+                   pubkeyBytes: mlDsa65Key(0xE2)),
+            Pubkey(keyId: 3, keyType: .mlDsa65, purpose: .transfer, securityLevel: .critical,
+                   pubkeyBytes: mlDsa65Key(0xE3)),
+            Pubkey(keyId: 4, keyType: .mlKem768EcdhP384, purpose: .decryption, securityLevel: .medium,
+                   pubkeyBytes: mlKem768EcdhP384Key(0xE4), contractBounds: keyExchange),
+            Pubkey(keyId: 5, keyType: .mlDsa65EcdsaP384, purpose: .authentication, securityLevel: .high,
+                   pubkeyBytes: mlDsa65EcdsaP384Key(0xE5), contractBounds: keyExchange),
+        ])
+        XCTAssertEqual(pubkeys.map(\.pubkeyBytes.count), [2001, 1312, 1952, 1952, 1233, 2001])
+    }
+
+    /// Bounds of a whole contract (kind 1) and of a contract group (kind 3)
+    /// carry no document type, and decode to their own cases with their id.
+    func testRowBoundsOfAWholeContractOrAContractGroupDecodeToTheirOwnCases() throws {
+        let groupId = Data((0..<32).map { UInt8(0xA0 + $0) })
+        let specs = [
+            RowSpec(keyId: 0, keyType: 5, purpose: 0, securityLevel: 0, publicKey: mlDsa65Key(0xF0)),
+            RowSpec(
+                keyId: 1, keyType: 5, purpose: 0, securityLevel: 2, publicKey: mlDsa65Key(0xF1),
+                boundsKind: 1, boundsId: keyExchangeContractId
+            ),
+            RowSpec(
+                keyId: 2, keyType: 5, purpose: 0, securityLevel: 2, publicKey: mlDsa65Key(0xF2),
+                boundsKind: 3, boundsId: groupId
+            ),
+        ]
+
+        let pubkeys = try withRows(specs) { try ManagedPlatformWallet.identityPubkeys(fromNewIdentityKeys: $0) }
+
+        XCTAssertEqual(pubkeys.map(\.contractBounds), [
+            nil,
+            Bounds.singleContract(id: keyExchangeContractId),
+            Bounds.contractGroup(id: groupId),
+        ])
+    }
+
+    /// Bounds of a kind this SDK does not know, or of a document type (kind
+    /// 2) without a document type name, are a broken contract: refused,
+    /// never registered unbound or under other bounds.
+    func testARowWithBrokenBoundsIsRefused() {
+        for kind: UInt8 in [4, 0xFF, 2] {
+            let specs = [
+                RowSpec(keyId: 0, keyType: 5, purpose: 0, securityLevel: 0, publicKey: mlDsa65Key(0xC0)),
+                RowSpec(
+                    keyId: 1, keyType: 11, purpose: 0, securityLevel: 2, publicKey: mlDsa65EcdsaP384Key(0xC1),
+                    boundsKind: kind, boundsId: keyExchangeContractId, boundsDocumentType: nil
+                ),
+            ]
+            XCTAssertThrowsError(
+                try withRows(specs) { try ManagedPlatformWallet.identityPubkeys(fromNewIdentityKeys: $0) },
+                "kind \(kind)"
+            ) { error in
+                guard case PlatformWalletError.walletOperation(let message, _) = error else {
+                    return XCTFail("expected walletOperation, got \(error)")
+                }
+                XCTAssertTrue(message.contains("keyId=1"), message)
+            }
+        }
     }
 
     /// The classical set a new identity registers before protocol version
@@ -225,25 +346,41 @@ final class NewIdentityKeysTests: XCTestCase {
 
     // MARK: - Persister and signer
 
+    /// The arguments Rust passes the persister callback are read at Rust's
+    /// offsets: 80 bytes, alignment 8, the private key's pointer at 56, the
+    /// key's type and security level at 64 and 66, and the private key's
+    /// length at 72. A header out of step with the library fails here, not
+    /// in a read of the wrong number of private key bytes.
+    func testThePersisterArgumentsHaveRustsLayout() {
+        XCTAssertEqual(MemoryLayout<PersistKeyArgs>.size, 80)
+        XCTAssertEqual(MemoryLayout<PersistKeyArgs>.alignment, 8)
+        XCTAssertEqual(MemoryLayout<PersistKeyArgs>.offset(of: \.private_key_bytes), 56)
+        XCTAssertEqual(MemoryLayout<PersistKeyArgs>.offset(of: \.key_type), 64)
+        XCTAssertEqual(MemoryLayout<PersistKeyArgs>.offset(of: \.security_level), 66)
+        XCTAssertEqual(MemoryLayout<PersistKeyArgs>.offset(of: \.private_key_len), 72)
+    }
+
     /// What Rust hands the persister for key `keyId` of a new identity at
-    /// identity index 0: an ML-DSA-65 key whose private key is the 32-byte
-    /// seed `seed`, at the ML-DSA-65 path. Calls the persister's own callback
-    /// through its handle, as Rust does, and returns what the callback
-    /// returned.
-    private func persistMlDsa65Key(
+    /// identity index 0: an AUTHENTICATION MASTER key of `keyType` at `path`,
+    /// whose private key is `privateKey`, `privateKeyLength` bytes of it
+    /// (all of it unless given). Calls the persister's own callback through
+    /// its handle, as Rust does, and returns what the callback returned.
+    private func persistKey(
         _ persister: IdentityKeyPersister,
         keyId: UInt32,
-        seed: Data,
-        publicKey: Data
+        keyType: KeyType,
+        privateKey: Data,
+        publicKey: Data,
+        path: String,
+        privateKeyLength: UInt? = nil
     ) throws -> UInt8 {
         let handle = try XCTUnwrap(persister.handle)
-        let persistKey = try XCTUnwrap(handle.pointee.vtable.pointee.persist_key)
+        let callback = try XCTUnwrap(handle.pointee.vtable.pointee.persist_key)
         let context = UnsafeRawPointer(handle.pointee.ctx)
-        let path = "m/9'/1'/5'/0'/5'/0'/\(keyId)'"
         let hash = [UInt8](repeating: 0x48, count: 20)
         return walletId.withUnsafeBytes { wallet in
             publicKey.withUnsafeBytes { key in
-                seed.withUnsafeBytes { secret in
+                privateKey.withUnsafeBytes { secret in
                     hash.withUnsafeBufferPointer { hashBytes in
                         path.withCString { pathBytes in
                             var args = PersistKeyArgs(
@@ -256,16 +393,22 @@ final class NewIdentityKeysTests: XCTestCase {
                                 public_key_len: UInt(publicKey.count),
                                 public_key_hash_bytes: hashBytes.baseAddress,
                                 private_key_bytes: secret.bindMemory(to: UInt8.self).baseAddress,
-                                key_type: KeyType.mlDsa65.rawValue,
+                                key_type: keyType.rawValue,
                                 purpose: KeyPurpose.authentication.rawValue,
-                                security_level: SecurityLevel.master.rawValue
+                                security_level: SecurityLevel.master.rawValue,
+                                private_key_len: privateKeyLength ?? UInt(privateKey.count)
                             )
-                            return persistKey(context, &args)
+                            return callback(context, &args)
                         }
                     }
                 }
             }
         }
+    }
+
+    /// The Keychain account the persister writes a key derived at `path` to.
+    private func identityKeyAccount(_ path: String) -> String {
+        "identity_privkey.\(walletId.toHexString()).\(path)"
     }
 
     /// Writes the key rows the persister callback writes once Platform
@@ -311,11 +454,12 @@ final class NewIdentityKeysTests: XCTestCase {
         XCTAssertEqual(publicKey.count, 1952)
         let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
         let persister = IdentityKeyPersister(keychain: keychain)
-        let account = "identity_privkey.\(walletId.toHexString()).m/9'/1'/5'/0'/5'/0'/0'"
+        let path = "m/9'/1'/5'/0'/5'/0'/0'"
+        let account = identityKeyAccount(path)
         addTeardownBlock { keychain.deleteKeyData(identifier: account) }
 
         XCTAssertEqual(
-            try persistMlDsa65Key(persister, keyId: 0, seed: seed, publicKey: publicKey),
+            try persistKey(persister, keyId: 0, keyType: .mlDsa65, privateKey: seed, publicKey: publicKey, path: path),
             UInt8(PERSIST_KEY_SUCCESS)
         )
 
@@ -369,5 +513,90 @@ final class NewIdentityKeysTests: XCTestCase {
             ),
             .matches
         )
+    }
+
+    /// The persister reads `private_key_len` bytes of private key, the size
+    /// Rust gives for the key's type: the 80-byte ML-DSA-65 seed and P-384
+    /// scalar of an ML-DSA-65 ECDSA P-384 key, and the 32-byte seed of an
+    /// ML-DSA-65 key. Each is stored whole under its key's type, and the
+    /// signer signs the ML-DSA-65 ECDSA P-384 key with its stored private key
+    /// during registration (no SwiftData row yet): a 3,405-byte signature.
+    func testThePersisterStoresEachPrivateKeyWholeAtTheLengthRustGives() throws {
+        let compositePrivateKey = Data([UInt8](repeating: 0x5E, count: 32) + [UInt8](repeating: 0x5F, count: 48))
+        let compositePublicKey = try identityKeyData(privateKey: compositePrivateKey, keyType: .mlDsa65EcdsaP384)
+        XCTAssertEqual(compositePublicKey.count, 2001)
+        let seed = Data(repeating: 0x5D, count: 32)
+        let mlDsa65PublicKey = try identityKeyData(privateKey: seed, keyType: .mlDsa65)
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let persister = IdentityKeyPersister(keychain: keychain)
+        let compositePath = "m/9'/1'/5'/0'/11'/0'/0'"
+        let mlDsa65Path = "m/9'/1'/5'/0'/5'/0'/2'"
+        let accounts = [compositePath, mlDsa65Path].map { identityKeyAccount($0) }
+        addTeardownBlock { accounts.forEach { keychain.deleteKeyData(identifier: $0) } }
+
+        XCTAssertEqual(
+            try persistKey(
+                persister, keyId: 0, keyType: .mlDsa65EcdsaP384, privateKey: compositePrivateKey,
+                publicKey: compositePublicKey, path: compositePath
+            ),
+            UInt8(PERSIST_KEY_SUCCESS)
+        )
+        XCTAssertEqual(
+            try persistKey(
+                persister, keyId: 2, keyType: .mlDsa65, privateKey: seed,
+                publicKey: mlDsa65PublicKey, path: mlDsa65Path
+            ),
+            UInt8(PERSIST_KEY_SUCCESS)
+        )
+
+        XCTAssertEqual(
+            persister.persistedKeys.map(\.keyType),
+            [KeyType.mlDsa65EcdsaP384.rawValue, KeyType.mlDsa65.rawValue]
+        )
+        let stored = keychain.allIdentityPrivateKeyMetadata()
+        XCTAssertEqual(stored.count, 2)
+        XCTAssertEqual(
+            stored.first { $0.derivationPath == compositePath }?.keyType,
+            KeyType.mlDsa65EcdsaP384.rawValue
+        )
+        XCTAssertEqual(stored.first { $0.derivationPath == mlDsa65Path }?.keyType, KeyType.mlDsa65.rawValue)
+        let storedComposite = keychain.retrieveIdentityPrivateKey(publicKeyHex: compositePublicKey.toHexString())
+        XCTAssertEqual(storedComposite?.count, 80)
+        XCTAssertEqual(storedComposite, compositePrivateKey)
+        let storedSeed = keychain.retrieveIdentityPrivateKey(publicKeyHex: mlDsa65PublicKey.toHexString())
+        XCTAssertEqual(storedSeed?.count, 32)
+        XCTAssertEqual(storedSeed, seed)
+
+        // During registration: no SwiftData row yet.
+        let signer = KeychainSigner(
+            modelContainer: try DashModelContainer.createInMemory(), network: .testnet, keychain: keychain
+        )
+        XCTAssertTrue(signer.canSign(publicKey: compositePublicKey, keyType: KeyType.mlDsa65EcdsaP384.rawValue))
+        XCTAssertEqual(
+            try signer.signOnDemand(
+                publicKey: compositePublicKey, keyType: KeyType.mlDsa65EcdsaP384.rawValue, data: payload
+            ).get().count,
+            3405
+        )
+    }
+
+    /// A private key of length zero is refused: the callback fails, which
+    /// ends Rust's loop, and nothing is stored or captured.
+    func testThePersisterRefusesAnEmptyPrivateKey() throws {
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let persister = IdentityKeyPersister(keychain: keychain)
+        let path = "m/9'/1'/5'/0'/5'/0'/0'"
+        let account = identityKeyAccount(path)
+        addTeardownBlock { keychain.deleteKeyData(identifier: account) }
+
+        XCTAssertEqual(
+            try persistKey(
+                persister, keyId: 0, keyType: .mlDsa65, privateKey: Data(repeating: 0x5D, count: 32),
+                publicKey: mlDsa65Key(0x5D), path: path, privateKeyLength: 0
+            ),
+            UInt8(PERSIST_KEY_FAILURE)
+        )
+        XCTAssertTrue(persister.persistedKeys.isEmpty)
+        XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty)
     }
 }

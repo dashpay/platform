@@ -245,11 +245,16 @@ private func mnemonicResolverDestroyTrampoline(_: UnsafeMutableRawPointer?) {}
 /// payload; this class translates that into a
 /// `KeychainManager.storeIdentityPrivateKey(...)` call.
 ///
-/// The private key is always 32 bytes, in the form dpp signs the key's
-/// type with: a secp256k1 scalar for `key_type` 0, the seed of the key
-/// pair for an ML-DSA-65 key (`key_type` 5). It is stored as Rust gave it,
+/// The private key is `private_key_len` bytes, in the form dpp signs the
+/// key's type with (`KeyType::private_key_size`): 32 bytes for a secp256k1
+/// scalar or the seed of an ML-DSA-65 or ML-DSA-44 key pair, 80 bytes for an
+/// `ML_DSA_65_ECDSA_P384` key (the 32-byte ML-DSA-65 seed, then the 48-byte
+/// P-384 scalar), and 112 bytes for the `ML_KEM_768_ECDH_P384` key an
+/// identity holds for key exchanges (the 64-byte ML-KEM seed, then the
+/// 48-byte P-384 scalar), which signs nothing. It is stored as Rust gave it,
 /// with the key's type in the item's metadata, so `KeychainSigner` signs it
-/// in that type's scheme; nothing here reads it as a secp256k1 scalar.
+/// in that type's scheme; nothing here reads it as a secp256k1 scalar or
+/// assumes its size.
 ///
 /// Per-key DPP metadata (key_type, purpose, security_level) is
 /// computed entirely on the Rust side — Swift just stamps
@@ -332,6 +337,8 @@ public final class IdentityKeyPersister: @unchecked Sendable {
     /// Trampoline-callable internal. Returns `false` to abort
     /// the rest of the Rust derivation loop with an
     /// `ErrorWalletOperation`; returns `true` to let it continue.
+    /// A null pointer or an empty private key (`private_key_len` 0)
+    /// is refused: there is nothing to store.
     fileprivate func persist(args: UnsafePointer<PersistKeyArgs>) -> Bool {
         let a = args.pointee
         guard
@@ -339,7 +346,8 @@ public final class IdentityKeyPersister: @unchecked Sendable {
             let pathPtr = a.derivation_path_cstr,
             let pubKeyPtr = a.public_key_bytes,
             let pubHashPtr = a.public_key_hash_bytes,
-            let privKeyPtr = a.private_key_bytes
+            let privKeyPtr = a.private_key_bytes,
+            a.private_key_len > 0
         else {
             return false
         }
@@ -353,10 +361,11 @@ public final class IdentityKeyPersister: @unchecked Sendable {
         let publicKeyHashHex = publicKeyHashData
             .map { String(format: "%02x", $0) }
             .joined()
-        // The 32 raw private bytes have to enter Swift `Data` to hand
-        // to `KeychainManager.storeIdentityPrivateKey`, which takes
-        // `Data` (Keychain APIs are iOS-only and Rust can't call
-        // `SecItemAdd` directly). This allocation is the only place the
+        // The `private_key_len` raw private bytes (the size Rust gave
+        // for the key's type, never assumed here) have to enter Swift
+        // `Data` to hand to `KeychainManager.storeIdentityPrivateKey`,
+        // which takes `Data` (Keychain APIs are iOS-only and Rust can't
+        // call `SecItemAdd` directly). This allocation is the only place the
         // secret bytes touch the Swift heap; it is zeroed once Keychain
         // has taken its copy. Copies the Security framework makes are
         // out of reach.
@@ -371,7 +380,7 @@ public final class IdentityKeyPersister: @unchecked Sendable {
         // against ABI drift between the two sides — so the only
         // observable effect was an extra non-zeroizable Swift
         // `String` of the private scalar. Removed for that reason.
-        var privateKeyData = Data(bytes: privKeyPtr, count: 32)
+        var privateKeyData = Data(bytes: privKeyPtr, count: Int(a.private_key_len))
         defer { privateKeyData.resetBytes(in: 0..<privateKeyData.count) }
 
         // Identity-id is unknown pre-registration — Rust will

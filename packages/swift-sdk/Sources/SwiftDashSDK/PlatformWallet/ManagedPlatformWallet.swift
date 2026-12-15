@@ -2382,14 +2382,19 @@ extension ManagedPlatformWallet {
 
     /// The [`IdentityPubkey`] rows of `keys`, as
     /// `platform_wallet_derive_and_persist_new_identity_keys` returns them:
-    /// each row's key id, key type, purpose, security level and public key
-    /// bytes, copied unchanged and in order. Reads nothing else: the rows of
-    /// that export carry no private key.
+    /// each row's key id, key type, purpose, security level, public key
+    /// bytes and contract bounds, copied unchanged and in order. The bounds
+    /// are registered with the key, so a key Rust bound (the two a new
+    /// identity holds for key exchanges, bound to the key exchange
+    /// contract's `keyExchange` type) is never registered unbound. The
+    /// private key fields are not read: the rows of that export carry none.
     ///
     /// Throws `PlatformWalletError.walletOperation` for a broken FFI
     /// contract rather than registering something other than what Rust
-    /// decided: no rows, a row without public key bytes, or a type, purpose
-    /// or security level byte this SDK does not know.
+    /// decided: no rows, a row without public key bytes, a type, purpose
+    /// or security level byte this SDK does not know, or contract bounds of
+    /// a kind this SDK does not know or of a document type without a valid
+    /// UTF-8 name.
     static func identityPubkeys(fromNewIdentityKeys keys: NewIdentityKeysFFI) throws -> [IdentityPubkey] {
         guard let items = keys.items, keys.count > 0 else {
             throw PlatformWalletError.walletOperation(
@@ -2414,13 +2419,32 @@ extension ManagedPlatformWallet {
                     + "securityLevel=\(row.security_level)) for keyId=\(row.key_id)"
                 )
             }
+            let contractBounds = try Self.decodedContractBounds(
+                kind: row.contract_bounds_kind,
+                id: row.contract_bounds_id,
+                documentType: row.contract_bounds_document_type
+            ) { broken -> PlatformWalletError in
+                switch broken {
+                case .unknownKind(let kind):
+                    return .walletOperation(
+                        "derive_and_persist_new_identity_keys returned unknown contract-bounds kind "
+                        + "\(kind) for keyId=\(row.key_id)"
+                    )
+                case .missingDocumentType:
+                    return .walletOperation(
+                        "derive_and_persist_new_identity_keys returned document type bounds without "
+                        + "a valid UTF-8 document type for keyId=\(row.key_id)"
+                    )
+                }
+            }
             return IdentityPubkey(
                 keyId: row.key_id,
                 keyType: keyType,
                 purpose: purpose,
                 securityLevel: securityLevel,
                 pubkeyBytes: Data(bytes: publicKey, count: Int(row.public_key_len)),
-                readOnly: false
+                readOnly: false,
+                contractBounds: contractBounds
             )
         }
     }
@@ -5191,35 +5215,62 @@ extension ManagedPlatformWallet {
         from entry: ParsedIdentityUpdatePublicKeyFFI,
         index: Int
     ) throws -> ContractBounds? {
-        switch entry.contract_bounds_kind {
-        case 0:
-            return nil
-        case 1:
-            var idTuple = entry.contract_bounds_id
-            return .singleContract(
-                id: Swift.withUnsafeBytes(of: &idTuple) { Data($0) }
-            )
-        case 2:
-            guard let documentTypePtr = entry.contract_bounds_document_type,
-                  let documentTypeName = String(validatingCString: documentTypePtr) else {
-                throw PlatformWalletError.deserialization(
+        try decodedContractBounds(
+            kind: entry.contract_bounds_kind,
+            id: entry.contract_bounds_id,
+            documentType: entry.contract_bounds_document_type
+        ) { broken -> PlatformWalletError in
+            switch broken {
+            case .unknownKind(let kind):
+                return .deserialization(
+                    "Unknown IdentityUpdateTransition contract-bounds kind \(kind) at key \(index)"
+                )
+            case .missingDocumentType:
+                return .deserialization(
                     "IdentityUpdateTransition contract bounds at key \(index) are missing a valid UTF-8 document type"
                 )
             }
-            var idTuple = entry.contract_bounds_id
-            return .singleContractDocumentType(
-                id: Swift.withUnsafeBytes(of: &idTuple) { Data($0) },
-                documentTypeName: documentTypeName
-            )
+        }
+    }
+
+    /// What is wrong with contract bounds a key row carries.
+    enum BrokenContractBounds {
+        /// A kind this SDK does not know.
+        case unknownKind(UInt8)
+        /// Kind 2 (a document type of a contract) without a document type
+        /// name, or with one that is not valid UTF-8.
+        case missingDocumentType
+    }
+
+    /// The contract bounds of a key row, from the three fields Rust encodes
+    /// them in (`encode_contract_bounds` in `rs-platform-wallet-ffi`):
+    /// `kind` 0 none, 1 a whole contract, 2 a document type of a contract,
+    /// 3 a contract group; `id` the 32-byte contract (or group) id, the
+    /// tuple Swift imports a `[u8; 32]` as; `documentType` the
+    /// NUL-terminated UTF-8 document type name for kind 2. The one decoder
+    /// for every row that carries them. Bounds that are broken are thrown as the error `refuse` makes
+    /// for them, so each caller keeps its own error and message.
+    static func decodedContractBounds<IdTuple>(
+        kind: UInt8,
+        id: IdTuple,
+        documentType: UnsafePointer<CChar>?,
+        refuse: (BrokenContractBounds) -> PlatformWalletError
+    ) throws -> ContractBounds? {
+        switch kind {
+        case 0:
+            return nil
+        case 1:
+            return .singleContract(id: tupleData(id))
+        case 2:
+            guard let documentType,
+                  let documentTypeName = String(validatingCString: documentType) else {
+                throw refuse(.missingDocumentType)
+            }
+            return .singleContractDocumentType(id: tupleData(id), documentTypeName: documentTypeName)
         case 3:
-            var idTuple = entry.contract_bounds_id
-            return .contractGroup(
-                id: Swift.withUnsafeBytes(of: &idTuple) { Data($0) }
-            )
+            return .contractGroup(id: tupleData(id))
         default:
-            throw PlatformWalletError.deserialization(
-                "Unknown IdentityUpdateTransition contract-bounds kind \(entry.contract_bounds_kind) at key \(index)"
-            )
+            throw refuse(.unknownKind(kind))
         }
     }
 
