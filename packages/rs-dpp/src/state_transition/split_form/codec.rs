@@ -7,7 +7,7 @@ use super::types::{
 };
 use super::wire::{
     byte, invalid, invalid_write, put_varint, take, varint, write_error, ENVELOPE_LEN,
-    ENVELOPE_MARKER, ENVELOPE_VERSION,
+    ENVELOPE_MARKER, ENVELOPE_VERSION, WITNESS_HASH_LEN,
 };
 use crate::address_funds::PlatformAddress;
 use crate::consensus::ConsensusError;
@@ -304,7 +304,7 @@ impl RawStateTransition {
         if take(&mut input, 2)? != [ENVELOPE_MARKER, ENVELOPE_VERSION] {
             return Err(invalid("unknown witness envelope version"));
         }
-        let commitment = take(&mut input, 32)?;
+        let commitment = take(&mut input, WITNESS_HASH_LEN)?;
         check_sizes(input, 0, witness.map_or(0, <[u8]>::len), platform_version)?;
         if let Some(bytes) = witness {
             if bytes.is_empty() || hash_single(bytes) != commitment {
