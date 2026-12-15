@@ -1,82 +1,51 @@
-//! Pending operations in a SQLite file the wallet owns.
+//! Pending operations in the wallet database.
+//!
+//! [`SqliteOutboxStore`] is the [`OutboxStore`] of a [`SqlitePersister`]'s
+//! database: the operations a wallet sent, or is about to send, and does not
+//! know the outcome of, in the `outbox_*` tables (migration V026), on the
+//! persister's own connection.
 //!
 //! Every write is one transaction, committed at `synchronous=FULL` with
-//! `fullfsync` on: a record that returned stored survives a power loss. The
-//! file holds signed transitions and no key material.
+//! `fullfsync` on, whatever the persister is configured with: a record that
+//! returned stored survives a power loss, which the engine relies on when it
+//! sends a transition right after its dispatch is claimed. The two settings
+//! are raised for the write and put back after it, so the persister's own
+//! commits keep the durability its configuration asks for.
+//!
+//! [`SqlitePersister`]: crate::sqlite::persister::SqlitePersister
 
-use std::fs::File;
-use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use dashcore::Network;
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
-
-use super::kind::OperationKind;
-use super::now;
-use super::record::{
+use dpp::util::hash::hash_single;
+use platform_wallet::outbox::kind::OperationKind;
+use platform_wallet::outbox::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, NotAllowed, OperationId, OperationState,
     PendingOperation, STATE_RECORDED,
 };
-use super::store::{InsertOutcome, OutboxStore, OutboxStoreError, CLOSED_RETENTION};
-use crate::store_file::{canonical_store_path, lock_owner, StoreFileError};
-use crate::wallet::platform_wallet::WalletId;
+use platform_wallet::outbox::store::{
+    InsertOutcome, OutboxStore, OutboxStoreError, CLOSED_RETENTION,
+};
+use platform_wallet::wallet::platform_wallet::WalletId;
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
-/// The schema this build writes and reads.
-const SCHEMA_VERSION: &str = "1";
+use crate::sqlite::config::Synchronous;
 
-/// How long a statement waits for a lock another connection holds.
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// `PRAGMA synchronous` as SQLite reports `FULL`. `EXTRA` is above it.
+const SYNCHRONOUS_FULL: i64 = 2;
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS outbox_meta (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS outbox_operations (
-    op_id BLOB PRIMARY KEY,
-    wallet_id BLOB NOT NULL,
-    kind INTEGER NOT NULL,
-    payload BLOB NOT NULL,
-    intent_key TEXT NOT NULL,
-    state INTEGER NOT NULL,
-    state_data BLOB NOT NULL,
-    applied INTEGER NOT NULL,
-    open INTEGER NOT NULL,
-    created_at INTEGER NOT NULL,
-    last_attempt_at INTEGER,
-    rebroadcasts INTEGER NOT NULL,
-    closed_at INTEGER
-) WITHOUT ROWID;
-CREATE UNIQUE INDEX IF NOT EXISTS outbox_open_intent
-    ON outbox_operations (wallet_id, intent_key) WHERE open = 1;
-CREATE TABLE IF NOT EXISTS outbox_attempts (
-    op_id BLOB NOT NULL,
-    seq INTEGER NOT NULL,
-    bytes BLOB NOT NULL,
-    st_hash BLOB NOT NULL,
-    protocol_version INTEGER NOT NULL,
-    dispatch INTEGER NOT NULL,
-    PRIMARY KEY (op_id, seq)
-) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS outbox_gates (
-    wallet_id BLOB NOT NULL,
-    gate_kind INTEGER NOT NULL,
-    resource BLOB NOT NULL,
-    op_id BLOB NOT NULL,
-    PRIMARY KEY (wallet_id, gate_kind, resource)
-) WITHOUT ROWID;
-CREATE INDEX IF NOT EXISTS outbox_gates_operation ON outbox_gates (op_id);
-";
-
-/// A store of pending operations in one SQLite file.
+/// The pending operation store of one wallet database.
 ///
-/// One live store per file: it holds an exclusive lock on `<path>.lock` for
-/// its lifetime, because opening a file drops what an earlier process
-/// recorded and never dispatched.
-pub(crate) struct SqliteOutboxStore {
-    conn: Mutex<Connection>,
-    _owner_lock: File,
+/// Taken from its persister
+/// ([`SqlitePersister::pending_operation_store`](crate::sqlite::persister::SqlitePersister::pending_operation_store)),
+/// which hands out one store for its lifetime, and given to the wallet
+/// manager built over that persister. It shares the persister's connection,
+/// so it must not be used after the persister is dropped.
+pub struct SqliteOutboxStore {
+    conn: Arc<Mutex<Connection>>,
+    /// The `synchronous` setting the persister runs at between this store's
+    /// writes.
+    steady_synchronous: Synchronous,
 }
 
 /// A row of `outbox_operations`, as this build reads it.
@@ -103,123 +72,90 @@ fn operation_id(bytes: &[u8]) -> Result<OperationId, OutboxStoreError> {
         .map_err(|_| OutboxStoreError::Storage("an operation id is not 16 bytes".to_string()))
 }
 
+/// The time, in seconds since the Unix epoch.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Run `work` on `conn` with commits synced through to the drive, then put
+/// the connection back at `steady`.
+///
+/// `fullfsync` makes the sync an `F_FULLFSYNC` on Apple platforms, where a
+/// plain `fsync` does not flush the drive's own cache. Neither setting can
+/// change inside a transaction, so `synchronous` is read back before `work`
+/// runs: a write that would commit at less than `FULL` is refused.
+fn with_power_loss_durability<T>(
+    conn: &mut Connection,
+    steady: Synchronous,
+    work: impl FnOnce(&mut Connection) -> Result<T, OutboxStoreError>,
+) -> Result<T, OutboxStoreError> {
+    let raise = match steady {
+        // `validate_config` refuses `Off`; raised all the same.
+        Synchronous::Off | Synchronous::Normal => true,
+        Synchronous::Full | Synchronous::Extra => false,
+    };
+    let fullfsync: i64 = conn
+        .pragma_query_value(None, "fullfsync", |row| row.get(0))
+        .map_err(storage("read fullfsync"))?;
+    conn.pragma_update(None, "fullfsync", "ON")
+        .map_err(storage("set fullfsync"))?;
+    if raise {
+        conn.pragma_update(None, "synchronous", "FULL")
+            .map_err(storage("set synchronous"))?;
+    }
+    let synchronous: Result<i64, OutboxStoreError> = conn
+        .pragma_query_value(None, "synchronous", |row| row.get(0))
+        .map_err(storage("read synchronous"));
+    let result = match synchronous {
+        Ok(synchronous) if synchronous >= SYNCHRONOUS_FULL => work(conn),
+        Ok(synchronous) => Err(OutboxStoreError::Storage(format!(
+            "synchronous is {synchronous}, so a commit would not be synced to disk"
+        ))),
+        Err(error) => Err(error),
+    };
+    // A connection left at the stronger setting loses nothing but speed.
+    if raise {
+        if let Err(error) = conn.pragma_update(None, "synchronous", steady.pragma_value()) {
+            tracing::warn!(%error, "synchronous could not be put back after a pending operation write");
+        }
+    }
+    if fullfsync == 0 {
+        if let Err(error) = conn.pragma_update(None, "fullfsync", "OFF") {
+            tracing::warn!(%error, "fullfsync could not be put back after a pending operation write");
+        }
+    }
+    result
+}
+
 impl SqliteOutboxStore {
-    /// Open, or create, the store at `path` for `network`.
+    /// The store over `conn`, a connection to a migrated wallet database
+    /// that runs at `steady_synchronous`.
     ///
-    /// Refused while another live store has the file open, for a file created
-    /// for another network, and for a file with a schema this build does not
-    /// know. Opening drops the operations an earlier process recorded and
-    /// never dispatched, and the closed ones past their retention.
-    pub(crate) fn open_path(path: &Path, network: Network) -> Result<Self, OutboxStoreError> {
-        Self::open_path_at(path, network, now())
-    }
-
-    /// [`Self::open_path`], at the time `now`, in seconds since the Unix epoch.
-    pub(crate) fn open_path_at(
-        requested: &Path,
-        network: Network,
-        now: u64,
+    /// Opening drops the operations an earlier process recorded and never
+    /// dispatched, and the closed ones past their retention. An operation
+    /// that is being signed in another process which has the database open
+    /// is dropped with them, and that process then sends nothing for it.
+    pub(crate) fn open(
+        conn: Arc<Mutex<Connection>>,
+        steady_synchronous: Synchronous,
     ) -> Result<Self, OutboxStoreError> {
-        let refused = |error: StoreFileError| match error {
-            StoreFileError::AlreadyOpen => OutboxStoreError::AlreadyOpen {
-                path: requested.to_path_buf(),
-            },
-            StoreFileError::NoFileName => OutboxStoreError::Storage(format!(
-                "pending operation store path {} has no file name",
-                requested.display()
-            )),
-            StoreFileError::ResolveDirectory { directory, source } => OutboxStoreError::Storage(
-                format!("resolve directory {}: {source}", directory.display()),
-            ),
-            StoreFileError::IsSymlink => OutboxStoreError::Storage(format!(
-                "pending operation store path {} is a symlink",
-                requested.display()
-            )),
-            StoreFileError::Inspect { path, source } => {
-                OutboxStoreError::Storage(format!("inspect {}: {source}", path.display()))
-            }
-            StoreFileError::OpenLock { lock_path, source } => {
-                OutboxStoreError::Storage(format!("open lock {}: {source}", lock_path.display()))
-            }
-            StoreFileError::Lock { lock_path, source } => {
-                OutboxStoreError::Storage(format!("lock {}: {source}", lock_path.display()))
-            }
+        let store = Self {
+            conn,
+            steady_synchronous,
         };
-        let path = canonical_store_path(requested).map_err(refused)?;
-        let owner_lock = lock_owner(&path).map_err(refused)?;
-
-        let mut conn = Connection::open(&path).map_err(storage("open sqlite"))?;
-        conn.busy_timeout(BUSY_TIMEOUT)
-            .map_err(storage("set busy timeout"))?;
-        // `fullfsync` makes the sync an `F_FULLFSYNC` on Apple platforms,
-        // where a plain `fsync` does not flush the drive's own cache.
-        for (pragma, value) in [
-            ("journal_mode", "WAL"),
-            ("synchronous", "FULL"),
-            ("fullfsync", "ON"),
-        ] {
-            conn.pragma_update(None, pragma, value)
-                .map_err(storage("set pragma"))?;
-        }
-
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage("begin"))?;
-        tx.execute_batch(SCHEMA).map_err(storage("create schema"))?;
-        Self::check_meta(&tx, "schema_version", SCHEMA_VERSION, |found| {
-            OutboxStoreError::UnknownSchema(found)
-        })?;
-        let network = network.to_string();
-        Self::check_meta(&tx, "network", &network, |found| {
-            OutboxStoreError::WrongNetwork {
-                found,
-                expected: network.clone(),
-            }
-        })?;
-        Self::clean_up(&tx, now)?;
-        tx.commit().map_err(storage("commit"))?;
-
-        Ok(Self {
-            conn: Mutex::new(conn),
-            _owner_lock: owner_lock,
-        })
-    }
-
-    /// Write `expected` under `key` in a new file, or refuse a file that
-    /// holds another value.
-    fn check_meta(
-        tx: &Transaction<'_>,
-        key: &'static str,
-        expected: &str,
-        mismatch: impl FnOnce(String) -> OutboxStoreError,
-    ) -> Result<(), OutboxStoreError> {
-        let found: Option<String> = tx
-            .query_row(
-                "SELECT value FROM outbox_meta WHERE key = ?1",
-                params![key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(storage("read meta"))?;
-        match found {
-            Some(found) if found == expected => Ok(()),
-            Some(found) => Err(mismatch(found)),
-            None => tx
-                .execute(
-                    "INSERT INTO outbox_meta (key, value) VALUES (?1, ?2)",
-                    params![key, expected],
-                )
-                .map(|_| ())
-                .map_err(storage("write meta")),
-        }
+        let horizon = now().saturating_sub(CLOSED_RETENTION.as_secs());
+        store.write(|tx| Self::clean_up(tx, horizon))?;
+        Ok(store)
     }
 
     /// Drop what needs no resolution: operations recorded and never
     /// dispatched (the dispatch claim is durable before the first dispatch,
     /// so nothing of them left the wallet), and closed operations past their
-    /// retention.
-    fn clean_up(tx: &Transaction<'_>, now: u64) -> Result<(), OutboxStoreError> {
-        let horizon = as_i64(now.saturating_sub(CLOSED_RETENTION.as_secs()), "time")?;
+    /// retention: those closed before `horizon`.
+    fn clean_up(tx: &Transaction<'_>, horizon: u64) -> Result<(), OutboxStoreError> {
+        let horizon = as_i64(horizon, "time")?;
         let dropped = "SELECT op_id FROM outbox_operations
              WHERE state = ?1 OR (open = 0 AND closed_at IS NOT NULL AND closed_at < ?2)";
         for table in ["outbox_attempts", "outbox_gates"] {
@@ -238,22 +174,28 @@ impl SqliteOutboxStore {
         Ok(())
     }
 
-    fn conn(&self) -> MutexGuard<'_, Connection> {
-        self.conn.lock().unwrap_or_else(PoisonError::into_inner)
+    fn conn(&self) -> Result<MutexGuard<'_, Connection>, OutboxStoreError> {
+        // A poisoned lock is a connection its persister no longer uses.
+        self.conn.lock().map_err(|_| {
+            OutboxStoreError::Storage("the database connection lock is poisoned".to_string())
+        })
     }
 
-    /// Run `work` in one write transaction, committed if it succeeds.
+    /// Run `work` in one write transaction, committed if it succeeds and
+    /// synced to disk before this returns.
     fn write<T>(
         &self,
         work: impl FnOnce(&Transaction<'_>) -> Result<T, OutboxStoreError>,
     ) -> Result<T, OutboxStoreError> {
-        let mut conn = self.conn();
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(storage("begin"))?;
-        let value = work(&tx)?;
-        tx.commit().map_err(storage("commit"))?;
-        Ok(value)
+        let mut conn = self.conn()?;
+        with_power_loss_durability(&mut conn, self.steady_synchronous, |conn| {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(storage("begin"))?;
+            let value = work(&tx)?;
+            tx.commit().map_err(storage("commit"))?;
+            Ok(value)
+        })
     }
 
     /// The row with this id, as this build reads it.
@@ -303,7 +245,7 @@ impl SqliteOutboxStore {
         let mut gates_read = true;
         {
             let mut statement = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT gate_kind, resource FROM outbox_gates
                      WHERE op_id = ?1 ORDER BY gate_kind, resource",
                 )
@@ -329,7 +271,7 @@ impl SqliteOutboxStore {
         let mut attempts_read = true;
         {
             let mut statement = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT bytes, st_hash, protocol_version, dispatch FROM outbox_attempts
                      WHERE op_id = ?1 ORDER BY seq",
                 )
@@ -348,9 +290,15 @@ impl SqliteOutboxStore {
                 let (bytes, hash, protocol_version, dispatch) =
                     attempt.map_err(storage("read attempts"))?;
                 let read = (|| {
+                    let hash = <[u8; 32]>::try_from(hash.as_slice()).ok()?;
+                    // Bytes that are not the ones the hash names are not the
+                    // transition that was sent.
+                    if hash_single(&bytes) != hash {
+                        return None;
+                    }
                     Some(Attempt {
                         bytes,
-                        hash: <[u8; 32]>::try_from(hash.as_slice()).ok()?,
+                        hash,
                         protocol_version: u32::try_from(protocol_version).ok()?,
                         dispatch: DispatchState::from_tag(u8::try_from(dispatch).ok()?)?,
                     })
@@ -501,26 +449,6 @@ impl SqliteOutboxStore {
             .map_err(storage("read gate"))?;
         holder.as_deref().map(operation_id).transpose()
     }
-
-    /// Store the operation `id` under a kind no build knows, as a newer
-    /// build's row reads to this one.
-    #[cfg(test)]
-    pub(crate) fn make_unreadable(&self, id: OperationId) {
-        self.conn()
-            .execute(
-                "UPDATE outbox_operations SET kind = 65535 WHERE op_id = ?1",
-                params![id.0.as_slice()],
-            )
-            .expect("update kind");
-    }
-
-    /// The value of a pragma on the store's connection.
-    #[cfg(test)]
-    pub(crate) fn pragma(&self, name: &str) -> i64 {
-        self.conn()
-            .pragma_query_value(None, name, |row| row.get(0))
-            .expect("read pragma")
-    }
 }
 
 impl OutboxStore for SqliteOutboxStore {
@@ -636,7 +564,7 @@ impl OutboxStore for SqliteOutboxStore {
     }
 
     fn get(&self, id: OperationId) -> Result<Option<PendingOperation>, OutboxStoreError> {
-        match Self::read(&self.conn(), id)? {
+        match Self::read(&*self.conn()?, id)? {
             Some(Stored::Readable(operation)) => Ok(Some(*operation)),
             Some(Stored::Unreadable) => Err(OutboxStoreError::Unreadable(id)),
             None => Ok(None),
@@ -647,10 +575,10 @@ impl OutboxStore for SqliteOutboxStore {
         &self,
         wallet_id: WalletId,
     ) -> Result<Vec<PendingOperation>, OutboxStoreError> {
-        let conn = self.conn();
+        let conn = self.conn()?;
         let ids: Vec<Vec<u8>> = {
             let mut statement = conn
-                .prepare(
+                .prepare_cached(
                     "SELECT op_id FROM outbox_operations
                      WHERE wallet_id = ?1 AND open = 1 ORDER BY created_at, op_id",
                 )
@@ -678,7 +606,7 @@ impl OutboxStore for SqliteOutboxStore {
         wallet_id: WalletId,
         gates: &[Gate],
     ) -> Result<Option<(Gate, OperationId)>, OutboxStoreError> {
-        let conn = self.conn();
+        let conn = self.conn()?;
         for gate in gates {
             if let Some(holder) = Self::holder_of(&conn, wallet_id, gate)? {
                 return Ok(Some((*gate, holder)));
@@ -706,5 +634,63 @@ impl OutboxStore for SqliteOutboxStore {
             )
             .map_err(storage("purge operations"))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(conn: &Connection) -> (i64, i64) {
+        let read = |name| {
+            conn.pragma_query_value(None, name, |row| row.get::<_, i64>(0))
+                .expect("read pragma")
+        };
+        (read("synchronous"), read("fullfsync"))
+    }
+
+    fn connection_at(steady: Synchronous) -> Connection {
+        let conn = Connection::open_in_memory().expect("open");
+        conn.pragma_update(None, "synchronous", steady.pragma_value())
+            .expect("set synchronous");
+        conn
+    }
+
+    #[test]
+    fn should_commit_at_synchronous_full_with_fullfsync_on_and_put_both_back() {
+        let mut conn = connection_at(Synchronous::Normal);
+
+        let during =
+            with_power_loss_durability(&mut conn, Synchronous::Normal, |conn| Ok(settings(conn)))
+                .expect("the write");
+
+        // 2 is FULL, 1 is NORMAL.
+        assert_eq!(during, (2, 1));
+        assert_eq!(settings(&conn), (1, 0));
+    }
+
+    #[test]
+    fn should_put_the_settings_back_when_the_write_fails() {
+        let mut conn = connection_at(Synchronous::Normal);
+
+        let failed = with_power_loss_durability(&mut conn, Synchronous::Normal, |_| {
+            Err::<(), _>(OutboxStoreError::Storage("refused".to_string()))
+        });
+
+        assert!(failed.is_err());
+        assert_eq!(settings(&conn), (1, 0));
+    }
+
+    #[test]
+    fn should_not_lower_a_connection_that_runs_above_full() {
+        let mut conn = connection_at(Synchronous::Extra);
+
+        let during =
+            with_power_loss_durability(&mut conn, Synchronous::Extra, |conn| Ok(settings(conn)))
+                .expect("the write");
+
+        // 3 is EXTRA.
+        assert_eq!(during, (3, 1));
+        assert_eq!(settings(&conn), (3, 0));
     }
 }

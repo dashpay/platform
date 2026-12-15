@@ -151,6 +151,9 @@ impl PlatformWallet {
             }
             // Closed or purged since it was listed.
             Err(ResolveError::NotFound(_)) => Ok(Settled::Gone),
+            Err(ResolveError::WalletRemoved(_)) => Err(
+                PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id())),
+            ),
             // Another call recorded it and is signing or sending it now.
             Err(ResolveError::NotDispatched(_)) => Ok(Settled::Open),
             Err(error @ (ResolveError::OtherWallet(_) | ResolveError::NotReplayable(_))) => {

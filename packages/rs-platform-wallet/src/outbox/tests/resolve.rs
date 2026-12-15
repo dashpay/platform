@@ -24,7 +24,7 @@ use crate::outbox::record::{
     Attempt, CannotLandReason, DispatchState, LandedBy, OperationId, OperationState,
 };
 use crate::outbox::resolve::{OutcomeSource, Resolution, ResolveError, WaitProof};
-use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
+use crate::outbox::store::{InMemoryOutboxStore, OutboxStore, OutboxStoreError};
 use crate::outbox::Outbox;
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::test_platform_wallet_manager_with;
@@ -637,4 +637,82 @@ async fn should_apply_twice_without_harm_after_a_stop_between_the_store_and_the_
     assert!(matches!(resolution, Resolution::Closed(outcome) if outcome == landed));
     assert_eq!(fixture.stores(), stores + 2);
     assert_eq!(source.status_reads(), 1);
+}
+
+#[tokio::test]
+async fn should_resolve_an_operation_one_resolver_at_a_time() {
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(storing_probe(Attribution::Unknown));
+    let source = ScriptedSource::answering(|| Ok(in_block(77, 0)), unreachable_read);
+    let landed = OperationState::Landed {
+        height: 77,
+        by: LandedBy::Hash,
+    };
+    let stores = fixture.stores();
+    // Another resolver of the operation is at work.
+    let lock = fixture.outbox.resolving_lock(id);
+    let other = lock.lock().await;
+
+    {
+        let resolve = fixture.resolve(&source, id);
+        tokio::pin!(resolve);
+        assert!(futures::poll!(resolve.as_mut()).is_pending());
+        // It read and wrote nothing while it waited.
+        assert_eq!(source.status_reads(), 0);
+        assert_eq!(fixture.stores(), stores);
+
+        drop(other);
+        let resolution = resolve.await.expect("resolved");
+        assert!(matches!(resolution, Resolution::Closed(outcome) if outcome == landed));
+    }
+    assert_eq!(fixture.stores(), stores + 1);
+
+    // What the next resolver finds is the closed record: nothing to apply.
+    let resolution = fixture.resolve(&source, id).await.expect("resolved");
+    assert!(matches!(resolution, Resolution::Closed(outcome) if outcome == landed));
+    assert_eq!(fixture.stores(), stores + 1);
+}
+
+#[tokio::test]
+async fn should_not_rebroadcast_for_a_wallet_that_was_removed() {
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Unknown));
+    fixture
+        .manager
+        .remove_wallet(&fixture.wallet_id)
+        .await
+        .expect("remove");
+    let (sdk, _port) = sdk_refusing_connections();
+
+    let delivery = fixture
+        .outbox
+        .rebroadcast_once(&sdk, &fixture.wallet, id)
+        .await;
+
+    assert!(
+        matches!(delivery, Err(ResolveError::WalletRemoved(removed)) if removed == id),
+        "{delivery:?}"
+    );
+    assert!(!fixture.store.calls().contains(&"note_rebroadcast"));
+}
+
+#[tokio::test]
+async fn should_keep_an_operation_a_rebroadcast_may_have_sent_when_the_first_send_sent_nothing() {
+    let fixture = Fixture::new().await;
+    let id = fixture.dispatched(probe(Attribution::Unknown));
+    let (sdk, _port) = sdk_refusing_connections();
+    fixture
+        .outbox
+        .rebroadcast_once(&sdk, &fixture.wallet, id)
+        .await
+        .expect("rebroadcast");
+
+    // What the first send does when none of its own dispatches was sent.
+    let withdrawn = fixture.store.withdraw(id);
+
+    assert!(
+        matches!(withdrawn, Err(OutboxStoreError::NotAllowed { .. })),
+        "{withdrawn:?}"
+    );
+    assert!(fixture.is_open_as(id, OperationState::Dispatched));
 }

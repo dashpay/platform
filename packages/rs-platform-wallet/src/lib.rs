@@ -20,9 +20,8 @@ pub mod error;
 pub mod events;
 pub mod manager;
 pub mod masternode;
-pub(crate) mod outbox;
+pub mod outbox;
 pub mod spv;
-pub(crate) mod store_file;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_support;
 mod util;
@@ -30,8 +29,6 @@ pub mod wallet;
 
 #[cfg(feature = "spv-context")]
 pub mod spv_context_provider;
-
-pub use outbox::{PendingOperationStore, PendingOperationStoreError};
 
 pub use error::{
     handback_failure_payment_class, panicked_payment_class, PaymentDelivery, PlatformWalletError,

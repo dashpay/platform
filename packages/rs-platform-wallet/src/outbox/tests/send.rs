@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use dpp::serialization::PlatformSerializable;
+use tokio::sync::RwLock;
 
 use super::{attempt, gate, probe, stored, transition, ScriptedStore, WALLET};
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
@@ -15,6 +16,11 @@ use crate::outbox::{decodes_back, Outbox, Reservation, ReserveError, SendError, 
 fn engine() -> (Outbox, Arc<ScriptedStore>) {
     let store = ScriptedStore::over(Arc::new(InMemoryOutboxStore::new()));
     (Outbox::new(store.clone()), store)
+}
+
+/// A stand-in for the lock of a wallet's generation.
+fn guard() -> RwLock<()> {
+    RwLock::new(())
 }
 
 fn reserve(outbox: &Outbox) -> Result<Reservation, ReserveError> {
@@ -40,7 +46,13 @@ async fn should_send_nothing_when_the_attempt_cannot_be_stored() {
     store.fail("record_attempt");
 
     let sent = outbox
-        .send_recorded(&sdk, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &guard().read().await,
+            reservation,
+            &transition(),
+            None,
+        )
         .await;
 
     assert!(matches!(sent, Err(SendError::Store(_))), "{sent:?}");
@@ -55,7 +67,13 @@ async fn should_withdraw_the_operation_when_no_dispatch_was_sent() {
     let reservation = reserve(&outbox).expect("reserve");
 
     let sent = outbox
-        .send_recorded(&sdk, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &guard().read().await,
+            reservation,
+            &transition(),
+            None,
+        )
         .await;
 
     assert!(matches!(sent, Err(SendError::NeverSent(_))), "{sent:?}");
@@ -69,7 +87,13 @@ async fn should_keep_the_operation_dispatched_when_a_dispatch_may_have_been_deli
     let reservation = reserve(&outbox).expect("reserve");
 
     let sent = outbox
-        .send_recorded(&sdk, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &guard().read().await,
+            reservation,
+            &transition(),
+            None,
+        )
         .await
         .expect("sent");
 
@@ -104,7 +128,13 @@ async fn should_claim_the_dispatch_durably_before_the_first_dispatch() {
     let reservation = reserve(&outbox).expect("reserve");
 
     outbox
-        .send_recorded(&sdk, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &guard().read().await,
+            reservation,
+            &transition(),
+            None,
+        )
         .await
         .expect("sent");
 
@@ -128,7 +158,13 @@ async fn should_stop_before_dispatching_when_the_claim_fails_with_nothing_sent()
     store.fail("claim_dispatch");
 
     let sent = outbox
-        .send_recorded(&sdk, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &guard().read().await,
+            reservation,
+            &transition(),
+            None,
+        )
         .await;
 
     // Refused at the first dispatch, so nothing was sent: a store failure
@@ -147,7 +183,13 @@ async fn should_say_the_record_stays_when_an_unsent_operation_cannot_be_withdraw
     store.fail("withdraw");
 
     let sent = outbox
-        .send_recorded(&sdk, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &guard().read().await,
+            reservation,
+            &transition(),
+            None,
+        )
         .await;
 
     // Marked dispatched and still stored: a later rebroadcast would send it,
@@ -167,7 +209,13 @@ async fn should_send_nothing_for_a_wallet_whose_records_were_purged() {
     outbox.purge_wallet(WALLET).expect("purge");
 
     let sent = outbox
-        .send_recorded(&sdk, reservation, &transition(), None)
+        .send_recorded(
+            &sdk,
+            &guard().read().await,
+            reservation,
+            &transition(),
+            None,
+        )
         .await;
 
     assert!(matches!(sent, Err(SendError::WalletRemoved)), "{sent:?}");
@@ -199,4 +247,57 @@ fn should_refuse_bytes_that_do_not_decode_back_to_the_same_transition() {
     assert!(!decodes_back(&trailing));
     assert!(!decodes_back(&bytes[..bytes.len() - 1]));
     assert!(!decodes_back(&[]));
+}
+
+#[tokio::test]
+async fn should_keep_the_operation_dispatched_when_the_send_is_cancelled_mid_dispatch() {
+    let (outbox, store) = engine();
+    let (sdk, _port) = sdk_refusing_connections();
+    let reservation = reserve(&outbox).expect("reserve");
+    let id = reservation.id();
+    let lock = guard();
+    let generation = lock.read().await;
+    {
+        let state_transition = transition();
+        let send = outbox.send_recorded(&sdk, &generation, reservation, &state_transition, None);
+        tokio::pin!(send);
+        loop {
+            assert!(
+                futures::poll!(send.as_mut()).is_pending(),
+                "the send ended before it could be cancelled"
+            );
+            if store.calls().contains(&"claim_dispatch") {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        // Dropped here, with a dispatch in flight.
+    }
+
+    // The bytes may be on the network: the record and what it holds stay.
+    assert_eq!(stored(&*store, id).state, OperationState::Dispatched);
+    assert!(!store.calls().contains(&"withdraw"));
+    assert!(matches!(
+        reserve(&outbox),
+        Err(ReserveError::InProgress { by }) if by == id
+    ));
+}
+
+#[test]
+fn should_take_a_gate_named_twice_once() {
+    let (outbox, store) = engine();
+
+    let reservation = outbox
+        .reserve(
+            WALLET,
+            probe(Attribution::Unknown),
+            IntentKey::new("intent"),
+            vec![gate(2), gate(1), gate(2)],
+        )
+        .expect("reserve");
+
+    assert_eq!(
+        stored(&*store, reservation.id()).gates,
+        vec![gate(1), gate(2)]
+    );
 }

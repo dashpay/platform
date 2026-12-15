@@ -331,7 +331,7 @@ struct ContactRequestsView: View {
                     rowErrors[contactId] = "Request not in local state — pull to refresh"
                     return
                 }
-                let signer = KeychainSigner(modelContainer: modelContext.container)
+                let signer = KeychainSigner(modelContainer: modelContext.container, network: identity.network)
                 // The wallet replies the way the request came: privately
                 // (paid from the shielded balance) or with a document.
                 _ = try await walletManager.acceptContactRequestReplyingInKind(

@@ -1,6 +1,7 @@
 use super::*;
 use drive::util::grove_operations::DirectQueryType;
 
+mod claim_to_pool;
 mod gas_sponsored_bundle;
 mod minimum_pool_notes;
 mod nullifier_batch_guard;
@@ -5316,7 +5317,7 @@ mod token_pool_paid_transitions_tests {
 /// Somebody else's copy is refused by the sighash instead, before it can land; those tests are
 /// the front-running ones below. Where the pool's record is read first, the record refuses a
 /// copy too: block validation checks the dummy nullifiers before it verifies the bundle, and
-/// CheckTx cannot verify a claim's bundle at all, so another claimant's copy of a claim that
+/// CheckTx skips a version 0 claim's bundle, so another claimant's version 0 copy of a claim that
 /// has already landed is refused on its nullifier.
 ///
 /// Every test first builds the original through the public builder and shows it admitted by
@@ -6861,7 +6862,7 @@ mod token_pool_outputs_only_copy_tests {
         assert_tokens_conserved(&platform);
     }
 
-    /// CheckTx cannot verify a claim's bundle, whose amount is only known against state, so the
+    /// A version 0 copy omits the amount, so CheckTx cannot verify its bundle and the
     /// pool's record is all it has to go on for another claimant's copy — and once the original
     /// has landed, that record refuses the copy. In the block, the same record refuses it again,
     /// before its proof is looked at.
@@ -7300,7 +7301,7 @@ mod token_pool_outputs_only_copy_tests {
     }
 
     /// A claim into the pool taken from the mempool and submitted by another identity due the
-    /// same release, ahead of its author. CheckTx cannot verify a claim's bundle, so it admits
+    /// same release, ahead of its author. CheckTx cannot verify a version 0 claim, so it admits
     /// the copy; block validation refuses it on the owner the bundle names, before the author's
     /// claim has recorded anything the pool could refuse it with.
     #[tokio::test]

@@ -101,6 +101,9 @@ pub(crate) enum ResolveError {
     /// The stored bytes do not decode to a transition.
     #[error("the stored bytes of pending operation {0} do not decode")]
     NotReplayable(OperationId),
+    /// The wallet was removed, and its records go with it.
+    #[error("the wallet of pending operation {0} was removed")]
+    WalletRemoved(OperationId),
     /// A proved read failed.
     #[error(transparent)]
     Source(dash_sdk::Error),
@@ -127,6 +130,11 @@ impl Outbox {
     /// `wait` is the proof of the result wait, when the caller has one. The
     /// record is closed only once its outcome is durably in the wallet's
     /// state.
+    ///
+    /// It takes the wallet's generation payment guard itself. The caller
+    /// must not hold it, the one it passed to [`Self::send_recorded`]
+    /// included: a teardown queued between the two would wait for the
+    /// caller's, and this one for the teardown.
     pub(crate) async fn resolve(
         &self,
         source: &impl OutcomeSource,
@@ -134,7 +142,11 @@ impl Outbox {
         id: OperationId,
         wait: Option<WaitProof<'_>>,
     ) -> Result<Resolution, ResolveError> {
-        let record = self.load(wallet, id)?;
+        // Taken before the record is read: a second resolver of the same
+        // operation waits, then reads what the first one left.
+        let resolving = self.resolving_lock(id);
+        let _resolving = resolving.lock().await;
+        let mut record = self.load(wallet, id)?;
         let context = HandlerContext { wallet };
         let outcome = match record.state {
             OperationState::Recorded => return Err(ResolveError::NotDispatched(id)),
@@ -144,6 +156,8 @@ impl Outbox {
                     self.store()
                         .set_outcome(id, outcome)
                         .map_err(ResolveError::Store)?;
+                    // The handler sees the record as a later resolve reads it.
+                    record.state = outcome;
                     outcome
                 }
             },
@@ -187,16 +201,27 @@ impl Outbox {
         wallet: &PlatformWallet,
         id: OperationId,
     ) -> Result<BroadcastDelivery, ResolveError> {
+        // Held until the dispatch is over, so the wallet's removal, which
+        // purges the record, waits for it. The caller must not hold it.
+        let _generation = wallet.core().generation_payment_guard().await;
+        if !wallet.core().is_current_generation().await {
+            return Err(ResolveError::WalletRemoved(id));
+        }
         let record = self.load(wallet, id)?;
         if record.state != OperationState::Dispatched {
             return Err(ResolveError::NotDispatched(id));
         }
         let transition = latest_transition(&record)?;
-        let delivery = broadcast_tracking_delivery(sdk, &transition, None).await;
+        // Noted before the dispatch: from here the first send, should it
+        // still be running and end with nothing sent, cannot withdraw the
+        // record. A record withdrawn first is not found, and nothing is sent.
         self.store()
             .note_rebroadcast(id, now())
-            .map_err(ResolveError::Store)?;
-        Ok(delivery)
+            .map_err(|error| match error {
+                OutboxStoreError::NotFound(id) => ResolveError::NotFound(id),
+                other => ResolveError::Store(other),
+            })?;
+        Ok(broadcast_tracking_delivery(sdk, &transition, None).await)
     }
 
     fn load(

@@ -746,6 +746,15 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
     },
 
     // ── Epoch & Block ─────────────────────────────────────────────────────
+    // `QueryDetailView.swift`'s getCurrentEpoch, also in `DiagnosticsView.swift`'s Run All.
+    QueryDefinition(
+        name = "getCurrentEpoch",
+        label = "Get Current Epoch",
+        description = "Get information about the current epoch",
+        inputs = emptyList(),
+    ) { sdk, _ ->
+        sdk.system.currentEpoch()
+    },
     QueryDefinition(
         name = "getEpochsInfo",
         label = "Get Epochs Info",

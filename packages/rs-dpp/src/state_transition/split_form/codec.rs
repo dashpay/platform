@@ -1,3 +1,4 @@
+use super::bundle::bundles_mut;
 use super::slots::{declarations, split_version, SlotDeclaration};
 use super::types::{
     DecodedStateTransition, RawStateTransition, SplitStateTransition, SplitStateTransitionV0,
@@ -9,13 +10,15 @@ use super::wire::{
 };
 use crate::identifier::Identifier;
 use crate::identity::KeyType;
-use crate::serialization::Signable;
+use crate::state_transition::identity_create_from_shielded_pool_transition::{
+    derive_identity_id_from_actions, IdentityCreateFromShieldedPoolTransition,
+};
 use crate::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
 use crate::state_transition::identity_create_transition::IdentityCreateTransition;
 use crate::state_transition::{
     check_size, decode_state_transition_content_prefix_untrusted_in_version,
     decode_state_transition_content_untrusted_in_version, state_transition_size_limit,
-    validate_state_transition_bytes_size, StateTransition, StateTransitionSignable,
+    validate_state_transition_bytes_size, StateTransition, StateTransitionSplitContent,
 };
 use crate::util::hash::hash_single;
 use crate::version::PlatformVersion;
@@ -23,6 +26,7 @@ use crate::ProtocolError;
 
 fn check_sizes(
     body: &[u8],
+    remaining_declarations: usize,
     witness_len: usize,
     platform_version: &PlatformVersion,
 ) -> Result<(), ProtocolError> {
@@ -33,6 +37,7 @@ fn check_sizes(
         .ok_or_else(|| invalid("missing body version"))?;
     let total = ENVELOPE_LEN
         .checked_add(body.len())
+        .and_then(|len| len.checked_add(remaining_declarations))
         .and_then(|len| len.checked_add(witness_len))
         .ok_or_else(|| invalid("transition size overflow"))?;
     check_size(
@@ -56,12 +61,28 @@ fn derived_identity_id(create: &IdentityCreateTransition) -> Result<Identifier, 
     }
 }
 
-fn encode_body(
+enum EncodeMode {
+    Signing,
+    Complete { signing_key_type: Option<KeyType> },
+}
+
+fn encode_parts(
     transition: &StateTransition,
+    mode: EncodeMode,
     platform_version: &PlatformVersion,
-) -> Result<(Vec<u8>, Vec<SlotDeclaration>), ProtocolError> {
+) -> Result<(Vec<u8>, Vec<u8>), ProtocolError> {
     let version = split_version(None, platform_version).map_err(write_error)?;
     let slots = declarations(transition, platform_version).map_err(write_error)?;
+    if let StateTransition::IdentityCreateFromShieldedPool(
+        IdentityCreateFromShieldedPoolTransition::V0(create),
+    ) = transition
+    {
+        if create.identity_id != derive_identity_id_from_actions(&create.actions) {
+            return Err(invalid_write(
+                "identity id differs from its shielded nullifiers",
+            ));
+        }
+    }
     if let StateTransition::IdentityCreate(create) = transition {
         if derived_identity_id(create).map_err(write_error)? != create.identity_id() {
             return Err(invalid_write(
@@ -69,20 +90,48 @@ fn encode_body(
             ));
         }
     }
-    let content = transition.signable_bytes()?;
+    let content = transition.split_content_bytes()?;
+    let mut body = vec![version];
+    body.extend_from_slice(&content);
+    put_varint(&mut body, slots.len() as u64)?;
+    let mut witness = Vec::new();
+    for slot in slots.ordinary {
+        slot.encode(&mut body)?;
+        if let EncodeMode::Complete { signing_key_type } = mode {
+            slot.write_signature(transition, signing_key_type, &mut witness)?;
+        }
+    }
+    // Budget every bundle before copying or hashing proofs. Even before
+    // signing, the action counts determine the size of these witness entries.
+    let mut witness_len = witness.len();
+    for bundle in &slots.bundles {
+        witness_len = witness_len
+            .checked_add(bundle.entry_len()?)
+            .ok_or_else(|| invalid_write("witness size overflow"))?;
+    }
+    let declaration_len = slots
+        .bundles
+        .len()
+        .checked_mul(33)
+        .ok_or_else(|| invalid_write("declaration size overflow"))?;
+    check_sizes(&body, declaration_len, witness_len, platform_version).map_err(write_error)?;
     // The in-memory model can contain values deeper than this protocol can decode.
-    decode_state_transition_content_untrusted_in_version::<StateTransitionSignable>(
+    decode_state_transition_content_untrusted_in_version::<StateTransitionSplitContent>(
         &content,
         platform_version,
     )
     .map_err(write_error)?;
-    let mut body = vec![version];
-    body.extend(content);
-    put_varint(&mut body, slots.len() as u64)?;
-    for slot in &slots {
-        slot.encode(&mut body)?;
+    for (bundle_index, bundle) in slots.bundles.iter().enumerate() {
+        if matches!(mode, EncodeMode::Complete { .. }) {
+            bundle.write_entry(&mut witness)?;
+        }
+        SlotDeclaration::ShieldedBundle {
+            bundle_index,
+            proof_hash: hash_single(bundle.proof),
+        }
+        .encode(&mut body)?;
     }
-    Ok((body, slots))
+    Ok((body, witness))
 }
 
 fn signed_part(body: &[u8]) -> Vec<u8> {
@@ -91,14 +140,23 @@ fn signed_part(body: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// Refuses a protocol version that has no split form, before a writer spends work, such as
+/// proving, on a transaction no node at that version decodes.
+#[cfg(feature = "shielded-client")]
+pub(crate) fn require_split_form(platform_version: &PlatformVersion) -> Result<(), ProtocolError> {
+    split_version(None, platform_version)
+        .map(|_| ())
+        .map_err(write_error)
+}
+
 /// Bytes to sign, also available before signatures have been produced. An identity signer
-/// must set the signing key ID on the transition first: its declaration is part of these bytes.
+/// must set the signing key ID first. A shielded transition must already carry its
+/// proofs, since their hashes are part of the declarations.
 pub fn split_signed_part(
     transition: &StateTransition,
     platform_version: &PlatformVersion,
 ) -> Result<Vec<u8>, ProtocolError> {
-    let (body, _) = encode_body(transition, platform_version)?;
-    check_sizes(&body, 0, platform_version).map_err(write_error)?;
+    let (body, _) = encode_parts(transition, EncodeMode::Signing, platform_version)?;
     Ok(signed_part(&body))
 }
 
@@ -110,12 +168,11 @@ impl RawStateTransition {
         signing_key_type: Option<KeyType>,
         platform_version: &PlatformVersion,
     ) -> Result<Self, ProtocolError> {
-        let (body, slots) = encode_body(transition, platform_version)?;
-        let mut witness = Vec::new();
-        for slot in &slots {
-            slot.write_entry(transition, signing_key_type, &mut witness)?;
-        }
-        check_sizes(&body, witness.len(), platform_version).map_err(write_error)?;
+        let (body, witness) = encode_parts(
+            transition,
+            EncodeMode::Complete { signing_key_type },
+            platform_version,
+        )?;
         let mut transaction = vec![ENVELOPE_MARKER, ENVELOPE_VERSION];
         transaction.extend(hash_single(&witness));
         transaction.extend(body);
@@ -165,7 +222,7 @@ impl RawStateTransition {
             return Err(invalid("unknown witness envelope version"));
         }
         let commitment = take(&mut input, 32)?;
-        check_sizes(input, witness.map_or(0, <[u8]>::len), platform_version)?;
+        check_sizes(input, 0, witness.map_or(0, <[u8]>::len), platform_version)?;
         if let Some(bytes) = witness {
             if bytes.is_empty() || hash_single(bytes) != commitment {
                 return Err(invalid("empty witness or witness hash mismatch"));
@@ -174,7 +231,7 @@ impl RawStateTransition {
         let signed_body = input;
         split_version(Some(byte(&mut input)?), platform_version)?;
         let (content, consumed) = decode_state_transition_content_prefix_untrusted_in_version::<
-            StateTransitionSignable<'static>,
+            StateTransitionSplitContent<'static>,
         >(input, platform_version)?;
         take(&mut input, consumed)?;
         let slot_count = varint(&mut input)?;
@@ -182,10 +239,18 @@ impl RawStateTransition {
             return Err(invalid("split form requires at least one slot"));
         }
         let mut transition = content.into_unsigned_fields();
-        let mut slots = declarations(&transition, platform_version)?;
-        if slot_count != slots.len() as u64 {
+        let required = declarations(&transition, platform_version)?;
+        if slot_count != required.len() as u64 {
             return Err(invalid("slot count differs from content"));
         }
+        let mut slots = required.ordinary;
+        let ordinary_count = slots.len();
+        slots.extend((0..required.bundles.len()).map(|bundle_index| {
+            SlotDeclaration::ShieldedBundle {
+                bundle_index,
+                proof_hash: [0; 32],
+            }
+        }));
         for slot in &mut slots {
             slot.read(&mut input)?;
         }
@@ -198,9 +263,31 @@ impl RawStateTransition {
             let IdentityCreateTransition::V0(st) = create;
             st.identity_id = id;
         }
+        if let StateTransition::IdentityCreateFromShieldedPool(
+            IdentityCreateFromShieldedPoolTransition::V0(create),
+        ) = &mut transition
+        {
+            create.identity_id = derive_identity_id_from_actions(&create.actions);
+        }
         let mut entries = witness;
-        for slot in &slots {
-            slot.join(&mut transition, signing_key_type, entries.as_mut())?;
+        let (ordinary, shielded) = slots
+            .split_at_checked(ordinary_count)
+            .ok_or_else(|| invalid("missing signature slots"))?;
+        for slot in ordinary {
+            slot.join_signature(&mut transition, signing_key_type, entries.as_mut())?;
+        }
+        // Walk a mixed batch once, regardless of how many bundles it contains.
+        if let Some(reader) = entries.as_mut().filter(|_| !shielded.is_empty()) {
+            let bundles = bundles_mut(&mut transition);
+            if bundles.len() != shielded.len() {
+                return Err(invalid("shielded slot count differs from content"));
+            }
+            for (bundle, slot) in bundles.into_iter().zip(shielded) {
+                let SlotDeclaration::ShieldedBundle { proof_hash, .. } = slot else {
+                    return Err(invalid("expected a shielded slot"));
+                };
+                bundle.join(reader, *proof_hash)?;
+            }
         }
         if entries.is_some_and(|rest| !rest.is_empty()) {
             return Err(invalid("trailing witness bytes"));

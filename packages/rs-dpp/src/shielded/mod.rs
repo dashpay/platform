@@ -7,7 +7,10 @@ mod max_actions_per_transition;
 pub mod memo;
 #[cfg(feature = "state-transitions")]
 mod sighash;
+#[cfg(feature = "state-transitions")]
+mod split_sighash;
 
+use crate::balances::credits::TokenAmount;
 use crate::util::hash::hash_single;
 pub use identity_create_denomination::is_allowed_identity_create_denomination;
 pub use max_actions_per_transition::{
@@ -16,6 +19,8 @@ pub use max_actions_per_transition::{
 pub use memo::{ShieldedMemo, MEMO_PAYLOAD_SIZE, MEMO_SIZE};
 
 use bincode::{Decode, DecodeUntrusted, Encode};
+#[cfg(feature = "state-transitions")]
+use platform_serialization_derive::PlatformSplitContent;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
 
@@ -101,6 +106,8 @@ pub use sighash::{
     TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_SHIELD_BUNDLE_TAG,
     TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE,
 };
+#[cfg(feature = "state-transitions")]
+pub use split_sighash::split_bundle_sighash;
 
 /// Calibrated effective storage-byte cost of the Core withdrawal document a
 /// `ShieldedWithdrawal` creates.
@@ -210,6 +217,24 @@ pub struct OrchardBundleParams {
     pub binding_signature: [u8; 64],
 }
 
+/// A claim bundle and, for version 1, the amount its outputs prove.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TokenClaimToPoolBundle {
+    /// The Orchard bundle creating the claimant's notes in the token pool.
+    pub bundle: OrchardBundleParams,
+    /// The amount signed by a version 1 claim, or `None` for version 0.
+    pub amount: Option<TokenAmount>,
+}
+
+impl From<OrchardBundleParams> for TokenClaimToPoolBundle {
+    fn from(bundle: OrchardBundleParams) -> Self {
+        Self {
+            bundle,
+            amount: None,
+        }
+    }
+}
+
 /// A serialized Orchard action extracted from a bundle.
 ///
 /// Each Orchard action structurally contains one spend and one output. The spend
@@ -236,6 +261,7 @@ pub struct OrchardBundleParams {
     derive(Serialize, Deserialize),
     serde(rename_all = "camelCase")
 )]
+#[cfg_attr(feature = "state-transitions", derive(PlatformSplitContent))]
 pub struct SerializedAction {
     /// Unique tag derived from the spent note's position and spending key.
     /// Published on-chain to prevent double-spends: if this nullifier already
@@ -285,6 +311,7 @@ pub struct SerializedAction {
         all(feature = "serde-conversion", not(feature = "json-conversion")),
         serde(with = "crate::serialization::serde_bytes")
     )]
+    #[cfg_attr(feature = "state-transitions", platform_split(witness))]
     pub spend_auth_sig: [u8; 64],
 }
 

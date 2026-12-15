@@ -11,6 +11,7 @@ use platform_wallet::changeset::{
     ClientStartState, ClientWalletStartState, IdentityChangeSet, PersistenceCapabilities,
     PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence, StoreAndCommitError,
 };
+use platform_wallet::outbox::store::OutboxStoreError;
 use platform_wallet::wallet::identity::ManagedIdentity;
 use platform_wallet::wallet::platform_wallet::WalletId;
 
@@ -20,6 +21,7 @@ use crate::sqlite::buffer::{Buffer, PendingWrites};
 use crate::sqlite::config::{FlushMode, LoadPolicy, SqlitePersisterConfig, Synchronous};
 use crate::sqlite::error::{AutoBackupOperation, WalletStorageError};
 use crate::sqlite::load_ctx::{LoadCtx, LoadDegradation, LoadSite};
+use crate::sqlite::outbox::SqliteOutboxStore;
 use crate::sqlite::rehydrate::{
     apply_persisted_core_state_with_stale_contacts, build_wallet,
     restore_provider_platform_node_pool,
@@ -241,6 +243,10 @@ pub struct SqlitePersister {
     /// What the most recent `load()` tolerated. Replaced per `load()`, so
     /// a repaired database that reloads clean reports clean.
     last_load_degradation: Mutex<LoadDegradation>,
+    /// The pending operation store of this database, once it was asked for.
+    /// One per persister: opening it drops what was recorded and never
+    /// dispatched, which a second one would do to the first one's records.
+    pending_operations: Mutex<Option<Arc<SqliteOutboxStore>>>,
     /// Test-only one-shot injector for `flush_inner`.
     #[cfg(any(test, feature = "__test-helpers"))]
     primed_flush_error: Mutex<Option<WalletStorageError>>,
@@ -402,6 +408,7 @@ impl SqlitePersister {
             conn: Arc::new(Mutex::new(conn)),
             buffer: Buffer::new(),
             last_load_degradation: Mutex::new(LoadDegradation::default()),
+            pending_operations: Mutex::new(None),
             #[cfg(any(test, feature = "__test-helpers"))]
             primed_flush_error: Mutex::new(None),
             #[cfg(any(test, feature = "__test-helpers"))]
@@ -431,6 +438,47 @@ impl SqlitePersister {
             return Err(WalletStorageError::ReadOnlyRecoveryMode { operation });
         }
         Ok(())
+    }
+
+    /// The pending operation store of this database: where a wallet manager
+    /// built over this persister keeps the operations it sent and does not
+    /// know the outcome of
+    /// (`PlatformWalletManager::with_pending_operation_store`), so that they
+    /// are still known after a restart.
+    ///
+    /// Every call returns the same store. The first one opens it, which
+    /// drops the operations an earlier process recorded and never
+    /// dispatched and the closed ones past their retention. Its writes are
+    /// synced to disk before they return, whatever
+    /// [`SqlitePersisterConfig::synchronous`] is. [`delete_wallet`] removes
+    /// the wallet's pending operations with the rest of its rows.
+    ///
+    /// The store uses this persister's connection: keep the persister for as
+    /// long as the store is in use.
+    ///
+    /// # Errors
+    ///
+    /// [`OutboxStoreError::Storage`] in [`LoadPolicy::Recovery`], which
+    /// writes nothing, and when the database refuses the opening write.
+    ///
+    /// [`delete_wallet`]: Self::delete_wallet
+    pub fn pending_operation_store(&self) -> Result<Arc<SqliteOutboxStore>, OutboxStoreError> {
+        let refused = |error: WalletStorageError| OutboxStoreError::Storage(error.to_string());
+        self.ensure_writable("pending_operation_store")
+            .map_err(refused)?;
+        let mut opened = self
+            .pending_operations
+            .lock()
+            .map_err(|_| refused(WalletStorageError::LockPoisoned))?;
+        if let Some(store) = opened.as_ref() {
+            return Ok(Arc::clone(store));
+        }
+        let store = Arc::new(SqliteOutboxStore::open(
+            Arc::clone(&self.conn),
+            self.config.synchronous,
+        )?);
+        *opened = Some(Arc::clone(&store));
+        Ok(store)
     }
 
     /// What the most recent [`load`](PlatformWalletPersistence::load)
@@ -2603,6 +2651,9 @@ mod tests {
             "meta_store_generation",   // schema::versions
             "meta_token",              // the kv object store
             "meta_wallet",             // the kv object store
+            "outbox_attempts",         // pending_operation_store
+            "outbox_gates",            // pending_operation_store
+            "outbox_operations",       // pending_operation_store
             "tracked_masternodes",     // load_tracked_masternodes
         ];
         const INFRASTRUCTURE: &[&str] = &["refinery_schema_history"];

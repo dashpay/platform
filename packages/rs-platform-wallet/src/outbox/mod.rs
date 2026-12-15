@@ -14,42 +14,48 @@
 //!
 //! An operation keeps only what is its own ([`kind`]): recognising its
 //! outcome, and writing it.
+//!
+//! Where the records are kept is the manager's host's choice: a store is an
+//! implementation of [`store::OutboxStore`], and this crate has only the one
+//! that keeps them in memory. The types a store reads and writes are public
+//! for that; the engine itself is not.
 
 // The tests drive the engine through a scripted kind, which reads no
-// evidence and never fails, so what only a real kind reads is unused there.
+// evidence and never fails, so what only a real kind reads is unused there;
+// a build with `test-utils` has that kind and still no caller of the engine.
 #![cfg_attr(
-    test,
+    any(test, feature = "test-utils"),
     allow(
         dead_code,
         reason = "the scripted test kind reads no evidence and never fails"
     )
 )]
 
-pub(crate) mod kind;
-pub(crate) mod record;
+pub mod kind;
+pub mod record;
 pub(crate) mod resolve;
-pub(crate) mod sqlite_store;
-pub(crate) mod store;
+pub mod store;
+#[cfg(any(test, feature = "test-utils"))]
+pub mod store_contract;
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dash_sdk::platform::transition::broadcast_request::checked_broadcast_request;
 use dash_sdk::platform::transition::put_settings::PutSettings;
-use dashcore::Network;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::state_transition::StateTransition;
 use dpp::util::hash::hash_single;
+use tokio::sync::{Mutex as AsyncMutex, RwLockReadGuard};
 
 use self::kind::{DurablyApplied, OperationKind};
 use self::record::{
     Attempt, DispatchState, Gate, IntentKey, NewOperation, OperationId, OperationState,
     PendingOperation,
 };
-use self::sqlite_store::SqliteOutboxStore;
 use self::store::{InMemoryOutboxStore, InsertOutcome, OutboxStore, OutboxStoreError};
 use crate::broadcast_outcome::{
     broadcast_tracking_delivery_checked, BroadcastDelivery, DispatchStopped,
@@ -63,43 +69,6 @@ pub(crate) fn now() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
 }
-
-/// Where a wallet manager keeps the operations it sent and does not know the
-/// outcome of.
-///
-/// [`Self::in_memory`] forgets them when the process ends.
-/// [`Self::open_path`] keeps them in a file, so an operation interrupted by
-/// a restart is still known after it.
-pub struct PendingOperationStore(pub(crate) Arc<dyn OutboxStore>);
-
-impl PendingOperationStore {
-    /// A store that lives as long as the process.
-    pub fn in_memory() -> Self {
-        Self(Arc::new(InMemoryOutboxStore::new()))
-    }
-
-    /// Open, or create, the store in the SQLite file at `path`, for
-    /// `network`.
-    ///
-    /// The file belongs to this store alone: it is not a host's database,
-    /// and one live store has it open at a time. It holds signed transitions
-    /// and no key material. Opening is refused while another store has the
-    /// file open, for a file created for another network, and for a file a
-    /// newer build wrote with a schema this one does not know.
-    pub fn open_path(
-        path: impl AsRef<Path>,
-        network: Network,
-    ) -> Result<Self, PendingOperationStoreError> {
-        SqliteOutboxStore::open_path(path.as_ref(), network)
-            .map(|store| Self(Arc::new(store)))
-            .map_err(PendingOperationStoreError)
-    }
-}
-
-/// Why a [`PendingOperationStore`] could not be opened.
-#[derive(Debug, thiserror::Error)]
-#[error(transparent)]
-pub struct PendingOperationStoreError(OutboxStoreError);
 
 /// Why an operation was not reserved.
 #[derive(Debug, thiserror::Error)]
@@ -246,12 +215,30 @@ pub(crate) enum SendError {
 /// The engine: one per wallet manager, over the manager's store.
 pub(crate) struct Outbox {
     store: Arc<dyn OutboxStore>,
+    /// One lock per operation being resolved: an outcome is applied by one
+    /// resolver at a time.
+    resolving: Mutex<HashMap<OperationId, Arc<AsyncMutex<()>>>>,
 }
 
 impl Outbox {
     /// The engine over `store`.
     pub(crate) fn new(store: Arc<dyn OutboxStore>) -> Self {
-        Self { store }
+        Self {
+            store,
+            resolving: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The lock a resolver of the operation `id` holds from before it reads
+    /// the record until it is done with it.
+    pub(super) fn resolving_lock(&self, id: OperationId) -> Arc<AsyncMutex<()>> {
+        let mut resolving = self
+            .resolving
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Locks no resolver holds or waits for.
+        resolving.retain(|_, lock| Arc::strong_count(lock) > 1);
+        Arc::clone(resolving.entry(id).or_default())
     }
 
     /// An engine over a store of its own, in memory: what a wallet handle
@@ -272,8 +259,11 @@ impl Outbox {
         wallet_id: WalletId,
         kind: OperationKind,
         intent_key: IntentKey,
-        gates: Vec<Gate>,
+        mut gates: Vec<Gate>,
     ) -> Result<Reservation, ReserveError> {
+        // Once each and in one order, whatever the store.
+        gates.sort_unstable();
+        gates.dedup();
         let outcome = self
             .store
             .insert(NewOperation {
@@ -391,9 +381,14 @@ impl Outbox {
     /// Its exact bytes are stored before anything is dispatched, and the
     /// record is marked dispatched, durably, before the first dispatch. A
     /// store that cannot write either stops the send with nothing sent.
+    ///
+    /// `_generation` is the payment guard of the wallet's generation, which
+    /// the caller holds: the wallet's removal, which purges its records,
+    /// waits until the send is over.
     pub(crate) async fn send_recorded(
         &self,
         sdk: &dash_sdk::Sdk,
+        _generation: &RwLockReadGuard<'_, ()>,
         mut reservation: Reservation,
         state_transition: &StateTransition,
         settings: Option<PutSettings>,
@@ -422,19 +417,21 @@ impl Outbox {
             )
             .map_err(stored)?;
 
-        let mut claimed = false;
+        // From the claim on the bytes may be on the network, and the record
+        // is no longer the reservation's to withdraw. The reservation learns
+        // it inside the check, so a send cancelled while a dispatch is in
+        // flight leaves the record dispatched.
+        let unclaimed = &mut reservation.withdraw_on_drop;
         let delivery = broadcast_tracking_delivery_checked(sdk, state_transition, settings, || {
-            if claimed {
+            if !*unclaimed {
                 return Ok(());
             }
             self.store.claim_dispatch(id, now())?;
-            claimed = true;
+            *unclaimed = false;
             Ok::<(), OutboxStoreError>(())
         })
         .await;
-        // From the claim on the bytes may be on the network, and the record
-        // is no longer the reservation's to withdraw.
-        reservation.withdraw_on_drop = !claimed;
+        let claimed = !reservation.withdraw_on_drop;
 
         match delivery {
             Ok(BroadcastDelivery::Admitted) => {

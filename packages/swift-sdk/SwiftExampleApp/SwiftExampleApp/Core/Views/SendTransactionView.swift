@@ -54,11 +54,16 @@ struct SendTransactionView: View {
     /// credits".
     @Query private var syncStates: [PersistentPlatformAddressesSyncState]
 
-    init(wallet: PersistentWallet) {
+    /// The network this screen signs on: the wallet's own, or the app's
+    /// when the wallet row has none.
+    private let network: Network
+
+    init(wallet: PersistentWallet, network: Network) {
         self.wallet = wallet
-        _viewModel = StateObject(wrappedValue: SendViewModel(network: wallet.network ?? .testnet))
+        self.network = network
+        _viewModel = StateObject(wrappedValue: SendViewModel(network: network))
         let walletId = wallet.walletId
-        let walletNetworkRaw = (wallet.network ?? .testnet).rawValue
+        let walletNetworkRaw = network.rawValue
         _addressBalances = Query(
             filter: #Predicate<PersistentPlatformAddress> { $0.walletId == walletId }
         )
@@ -388,13 +393,12 @@ struct SendTransactionView: View {
 
     @ViewBuilder
     private var qrScannerSheet: some View {
-        // Same network the view model was built with
-        // (`wallet.network ?? .testnet`) so the scanner validates
-        // against the wallet's chain. Assigning `recipientAddress`
-        // triggers the view model's `didSet` address-type
-        // detection; the amount is only adopted when the user
-        // hasn't already typed one.
-        QRScannerView(network: wallet.network ?? .testnet) { payment in
+        // Same network the view model was built with (`network`), so
+        // the scanner validates against the wallet's chain. Assigning
+        // `recipientAddress` triggers the view model's `didSet`
+        // address-type detection; the amount is only adopted when the
+        // user hasn't already typed one.
+        QRScannerView(network: network) { payment in
             viewModel.recipientAddress = payment.address
             if let amount = payment.amount, viewModel.amountString.isEmpty {
                 viewModel.amountString = amount
@@ -472,7 +476,8 @@ struct SendTransactionView: View {
             // source addresses in the credit-balance model),
             // so there's no change address to pick here.
             let signer = KeychainSigner(
-                modelContainer: modelContext.container
+                modelContainer: modelContext.container,
+                network: network
             )
             await viewModel.executeSend(
                 sdk: sdk,
@@ -605,7 +610,7 @@ struct SendTransactionView: View {
             ForEach($viewModel.additionalCoreRecipients) { $recipient in
                 CoreRecipientRow(
                     recipient: $recipient,
-                    network: wallet.network ?? .testnet,
+                    network: network,
                     onRemove: { viewModel.removeCoreRecipient(recipient.id) }
                 )
             }

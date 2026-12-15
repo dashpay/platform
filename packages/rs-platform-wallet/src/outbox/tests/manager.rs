@@ -12,7 +12,7 @@ use crate::outbox::store::{InMemoryOutboxStore, OutboxStore};
 use crate::test_support::persisters::RecordingPersister;
 use crate::test_support::{test_platform_wallet_manager_over, test_platform_wallet_manager_with};
 use crate::wallet::platform_wallet::WalletId;
-use crate::{PendingOperationStore, PlatformWalletManager};
+use crate::PlatformWalletManager;
 
 /// A manager with one wallet, over a store the test can read and fail.
 async fn manager_over_a_store() -> (
@@ -27,7 +27,7 @@ async fn manager_over_a_store() -> (
             .build()
             .expect("mock sdk"),
         Arc::new(RecordingPersister::new()),
-        PendingOperationStore(store.clone()),
+        store.clone(),
     )
     .await;
     (manager, wallet_id, store)

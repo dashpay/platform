@@ -1,12 +1,4 @@
 //! Delta-based changesets for the platform wallet.
-//!
-//! This module provides:
-//!
-//! - [`Merge`] — a trait for composing changeset deltas.
-//! - [`PlatformWalletChangeSet`] — the top-level delta type encompassing all wallet state.
-//! - [`ClientStartState`] — the snapshot returned by
-//!   [`PlatformWalletPersistence::load`] so the platform wallet can boot without re-syncing.
-//! - [`PlatformWalletPersistence`] — storage backend trait.
 
 #[allow(clippy::module_inception)]
 pub mod changeset;
