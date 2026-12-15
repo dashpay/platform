@@ -20,7 +20,7 @@ fn sdk_generic() -> dash_sdk::Error {
 }
 
 /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-const VARIANT_COUNT: usize = 145;
+const VARIANT_COUNT: usize = 146;
 
 /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
 /// not compile until it gets the next ordinal here (and
@@ -174,6 +174,7 @@ fn ordinal(error: &PlatformWalletError) -> usize {
         E::KeyExchangeNoShieldedFunds { .. } => 142,
         E::KeyExchangeSendUnsupported => 143,
         E::KeyExchangeSecretNotReopened { .. } => 144,
+        E::KeyExchangeSecretNotYetReopened { .. } => 145,
     }
 }
 
@@ -813,6 +814,17 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
+        // A kept exchange's entry that cannot be read again yet, before anything is sealed.
+        (
+            E::KeyExchangeSecretNotYetReopened {
+                owner_id: Identifier::new([1; 32]),
+                bucket: 2,
+                position: 3,
+                block_height: 4,
+                proved_at_height: None,
+            },
+            NotSent,
+        ),
     ]
 }
 
@@ -868,6 +880,7 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
             | PlatformWalletError::ShieldedOperationInProgress
             | PlatformWalletError::TokenConfigurationUnavailable { .. }
             | PlatformWalletError::ShieldedSpendNotExecuted { .. }
+            | PlatformWalletError::KeyExchangeSecretNotYetReopened { .. }
     )
 }
 

@@ -1310,7 +1310,40 @@ async fn should_read_a_lost_copy_again_later_rather_than_fail_it() {
         .key_exchange_secret_from(&source, &alice.id, &kept, &crypto)
         .await
         .expect_err("the node is behind");
-    assert!(matches!(later, PlatformWalletError::Sdk(_)), "{later:?}");
+    assert!(
+        matches!(
+            later,
+            PlatformWalletError::KeyExchangeSecretNotYetReopened {
+                owner_id,
+                bucket,
+                position,
+                proved_at_height: None,
+                ..
+            } if owner_id == alice.id && bucket == kept.bucket && position == kept.position
+        ),
+        "{later:?}"
+    );
+    assert!(later.is_retryable());
+
+    // The page served, but the identity proved only below the exchange's block
+    source.served_below.lock().unwrap().clear();
+    *source.proved_at_height.lock().unwrap() = kept.block_height - 1;
+    let later = wallet
+        .identity()
+        .key_exchange_secret_from(&source, &alice.id, &kept, &crypto)
+        .await
+        .expect_err("the identity is proved below the exchange's block");
+    assert!(
+        matches!(
+            later,
+            PlatformWalletError::KeyExchangeSecretNotYetReopened {
+                proved_at_height: Some(height),
+                ..
+            } if height == kept.block_height - 1
+        ),
+        "{later:?}"
+    );
+    *source.proved_at_height.lock().unwrap() = 1_000_000;
 
     source.served_below.lock().unwrap().clear();
     let secret = wallet

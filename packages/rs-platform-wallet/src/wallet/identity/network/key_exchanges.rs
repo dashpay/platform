@@ -912,7 +912,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// owner's recovery secret when it wrote the exchange and with its key when the exchange
     /// was written to it, checked to be the exchange by its id, and wrapped again under the
     /// current key. When that entry does not reopen to the exchange, the exchange is reported as
-    /// [`PlatformWalletError::KeyExchangeSecretNotReopened`] and kept as it is.
+    /// [`PlatformWalletError::KeyExchangeSecretNotReopened`] and kept as it is. When the entry
+    /// cannot be read again yet (a node behind its block, or the owner's identity proved below
+    /// it), the call ends as [`PlatformWalletError::KeyExchangeSecretNotYetReopened`], to call
+    /// again later.
     ///
     /// The exchange is opened as the owner keeps it now, so a copy of it read before a rewrap
     /// opens without reading the entry again. A secret is returned only while this handle's
@@ -994,23 +997,20 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         };
         // Not knowing is never a failure to reopen: a node behind the exchange's block, or a key
         // this wallet has not read yet, is read again later, as the sync reads it again
-        let read_later = |what: String| {
-            PlatformWalletError::Sdk(dash_sdk::Error::Generic(format!(
-                "the key exchange of identity {owner_id} at position {} of bucket {}: {what}; \
-                 read it again later",
-                exchange.position, exchange.bucket
-            )))
-        };
+        let read_later =
+            |proved_at_height: Option<u64>| PlatformWalletError::KeyExchangeSecretNotYetReopened {
+                owner_id: *owner_id,
+                bucket: exchange.bucket,
+                position: exchange.position,
+                block_height: exchange.block_height,
+                proved_at_height,
+            };
         self.verify_seed_binds(crypto).await?;
         let page = source.page(exchange.bucket, exchange.position).await?;
         let entry = match page.entries.first() {
             Some(entry) if entry.position == exchange.position => entry,
             Some(_) => return Err(not_reopened()),
-            None => {
-                return Err(read_later(
-                    "the node serving the page is behind its block".to_string(),
-                ))
-            }
+            None => return Err(read_later(None)),
         };
         let secret = if exchange.is_initiated_by(owner_id) {
             crypto
@@ -1024,10 +1024,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 None => {
                     let proved = source.identity(*owner_id).await?;
                     if proved.proved_at_height < exchange.block_height {
-                        return Err(read_later(format!(
-                            "the identity is proved at height {}, before the exchange's block",
-                            proved.proved_at_height
-                        )));
+                        return Err(read_later(Some(proved.proved_at_height)));
                     }
                     proved
                         .identity
