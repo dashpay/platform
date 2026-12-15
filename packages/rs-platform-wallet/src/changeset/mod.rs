@@ -52,7 +52,9 @@ pub use dashpay_backfill::{
 pub(crate) use flush_ledger::FlushLedger;
 pub use identity_manager_start_state::IdentityManagerStartState;
 pub use identity_scan_state::IdentityScanStateEntry;
-pub use key_exchange::{KeyExchangeChangeSet, KeyExchangeCursorEntry, KeyExchangeRecord};
+pub use key_exchange::{
+    KeyExchangeChangeSet, KeyExchangeCursorEntry, KeyExchangeRecord, KeyExchangeRewrap,
+};
 pub use merge::Merge;
 pub use persistence_capabilities::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};
 pub use platform_address_sync_start_state::PlatformAddressSyncStartState;

@@ -2218,7 +2218,8 @@ impl PlatformWalletFFIResult {
             // Key exchanges: no entry point writes one yet; the class
             // (`NotSent`) and the message carry the refusal.
             | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
-            | PlatformWalletError::KeyExchangeSendUnsupported => {
+            | PlatformWalletError::KeyExchangeSendUnsupported
+            | PlatformWalletError::KeyExchangeSecretNotReopened { .. } => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
             // Never reach this match: the two payment-class wrappers are

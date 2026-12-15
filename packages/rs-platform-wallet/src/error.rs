@@ -1858,6 +1858,21 @@ pub enum PlatformWalletError {
          ML_DSA_65_ECDSA_P384 key; nothing was signed or sent"
     )]
     KeyExchangeSendUnsupported,
+
+    /// The secret the wallet keeps for a key exchange did not open under its wrapping key, and
+    /// the exchange's entry, read again at `bucket` and `position` and opened with the seed,
+    /// did not reopen to that exchange. The exchange is kept as it is and named by where its
+    /// entry is, never by its id. Raised before anything is sealed, signed or sent. Not
+    /// retryable as it is.
+    #[error(
+        "The key exchange of identity {owner_id} at position {position} of bucket {bucket} \
+         could not be opened again; nothing was signed or sent"
+    )]
+    KeyExchangeSecretNotReopened {
+        owner_id: Identifier,
+        bucket: u8,
+        position: u64,
+    },
 }
 
 /// The SDK's invitation errors map onto the variants the wallet used before
@@ -2172,6 +2187,8 @@ impl PlatformWalletError {
             // The key exchange send refuses before anything is sealed, signed
             // or paid.
             Self::KeyExchangeNoShieldedFunds { .. } | Self::KeyExchangeSendUnsupported => NotSent,
+            // A kept exchange's secret that did not open: nothing was sealed or sent.
+            Self::KeyExchangeSecretNotReopened { .. } => NotSent,
             // Reads that move no money: an object Platform does not have, a
             // balance history page proved below a height already read, a
             // shielded balance the wallet was too busy to read.
@@ -2576,6 +2593,7 @@ impl PlatformWalletError {
                 | Self::PrivateContactRecoveryUnsupported
                 | Self::KeyExchangeNoShieldedFunds { .. }
                 | Self::KeyExchangeSendUnsupported
+                | Self::KeyExchangeSecretNotReopened { .. }
                 | Self::TransactionBroadcast(_)
                 | Self::Sdk(_)
                 | Self::TokenOperationFailed { .. } => false,

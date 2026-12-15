@@ -868,6 +868,19 @@ impl crate::KeyExchangeCryptoProvider for UnreachableKeyExchangeCrypto {
     ) -> Result<crate::KeyExchangeDecapsulation, PlatformWalletError> {
         panic!("nothing is decapsulated")
     }
+
+    async fn key_exchange_wrapping_key(
+        &self,
+    ) -> Result<crate::KeyExchangeWrappingKey, PlatformWalletError> {
+        panic!("nothing is wrapped")
+    }
+
+    async fn store_key_exchange_wrapping_key(
+        &self,
+        _key: &[u8; 32],
+    ) -> Result<(), PlatformWalletError> {
+        panic!("nothing is wrapped")
+    }
 }
 
 /// Write a key exchange from `wallet`'s account 0.
