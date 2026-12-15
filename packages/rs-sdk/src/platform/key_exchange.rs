@@ -1499,40 +1499,7 @@ impl Sdk {
     /// is refused with [`Error::ProtocolVersionNotActive`] before any store is read: the SDK
     /// may first ask the network which version it runs.
     pub async fn fetch_key_exchange_counts(&self) -> Result<[u64; KEY_EXCHANGE_BUCKETS], Error> {
-        self.establish_protocol_requirement(
-            key_exchange_requirement(GET_PATH_ELEMENTS_METHOD),
-            None,
-        )
-        .await?;
-        let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
-        for query in key_exchange_count_queries()? {
-            let elements = Element::fetch_many(self, query).await?;
-            for (key, element) in elements {
-                let [bucket] = key.as_slice() else {
-                    return Err(Error::Generic(format!(
-                        "a key exchange bucket count under the key {}, which is not one byte",
-                        hex::encode(&key)
-                    )));
-                };
-                match element {
-                    Some(Element::PrivateDocumentStore(count, ..)) => {
-                        counts[*bucket as usize] = count
-                    }
-                    Some(other) => {
-                        return Err(Error::Generic(format!(
-                            "bucket {bucket} of the key exchanges is not a private document \
-                             store: {other:?}"
-                        )))
-                    }
-                    None => {
-                        return Err(Error::Generic(format!(
-                            "bucket {bucket} of the key exchanges does not exist"
-                        )))
-                    }
-                }
-            }
-        }
-        Ok(counts)
+        Ok(self.fetch_key_exchange_counts_proved().await?.0)
     }
 
     /// The identities `needed` lists, each with only the keys it names of it, proved at or
@@ -1685,9 +1652,10 @@ pub enum KeyExchangeRecipientKeyRead {
         proved_at: KeyExchangeProvedAt,
     },
     /// No key was found, and the keys read do not prove there is none: the recipient holds
-    /// more keys than [`KEY_EXCHANGE_RECIPIENT_KEY_PAGES`] pages (`more_keys`), or its pages
-    /// were of different blocks. Nothing is proved about the keys not read. Pages of different
-    /// blocks may read at one block the next time; a recipient past the bound reads the same.
+    /// more keys than [`KEY_EXCHANGE_RECIPIENT_KEY_PAGES`] pages (`more_keys`), its pages
+    /// were of different blocks, or a page was proved before the first read, which it could
+    /// contradict. Nothing is proved about the keys not read. Such pages may read at one block
+    /// the next time; a recipient past the bound reads the same.
     Unsettled {
         /// How many keys were read.
         keys_read: usize,
@@ -1876,6 +1844,56 @@ fn recipient_key_to_write_to(
 }
 
 impl Sdk {
+    /// [`Self::fetch_key_exchange_counts`] with the block its four reads are proved at: the
+    /// earliest of them, by height and by time. Entries are only ever appended, so every count
+    /// is at least the bucket's count at that block. A writer holds its own reading of the
+    /// buckets to these counts, and knows by the height whether they are recent enough to
+    /// show an entry it paid for.
+    pub async fn fetch_key_exchange_counts_proved(
+        &self,
+    ) -> Result<([u64; KEY_EXCHANGE_BUCKETS], KeyExchangeProvedAt), Error> {
+        self.establish_protocol_requirement(
+            key_exchange_requirement(GET_PATH_ELEMENTS_METHOD),
+            None,
+        )
+        .await?;
+        let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
+        let mut proved_at = KeyExchangeProvedAt {
+            height: u64::MAX,
+            time_ms: TimestampMillis::MAX,
+        };
+        for query in key_exchange_count_queries()? {
+            let (elements, metadata) = Element::fetch_many_with_metadata(self, query, None).await?;
+            proved_at.height = proved_at.height.min(metadata.height);
+            proved_at.time_ms = proved_at.time_ms.min(metadata.time_ms);
+            for (key, element) in elements {
+                let [bucket] = key.as_slice() else {
+                    return Err(Error::Generic(format!(
+                        "a key exchange bucket count under the key {}, which is not one byte",
+                        hex::encode(&key)
+                    )));
+                };
+                match element {
+                    Some(Element::PrivateDocumentStore(count, ..)) => {
+                        counts[*bucket as usize] = count
+                    }
+                    Some(other) => {
+                        return Err(Error::Generic(format!(
+                            "bucket {bucket} of the key exchanges is not a private document \
+                             store: {other:?}"
+                        )))
+                    }
+                    None => {
+                        return Err(Error::Generic(format!(
+                            "bucket {bucket} of the key exchanges does not exist"
+                        )))
+                    }
+                }
+            }
+        }
+        Ok((counts, proved_at))
+    }
+
     /// The key of the identity `recipient_id` to write an exchange to, proved, without reading
     /// the identity whole: what a writer needs of an identity that is not its own.
     ///
@@ -1895,6 +1913,12 @@ impl Sdk {
     /// [`KeyExchangeRecipientKeyRead::Unsettled`], never
     /// [`KeyExchangeRecipientKeyRead::NoUsableKey`]. A failed read is the error, to read again:
     /// it says nothing of the recipient.
+    ///
+    /// No page contradicts the first read. A node may serve a page from the block before it
+    /// (the SDK's height tolerance), where a key the first read proved disabled still reads as
+    /// in force, or where the identity does not exist yet. So a page proved before the first
+    /// read is read once more, and when it is still older, or says the identity is absent, the
+    /// answer is [`KeyExchangeRecipientKeyRead::Unsettled`]: neither a key nor a verdict.
     ///
     /// The proof is of the block [`KeyExchangeProvedAt`] names, which a node that is behind
     /// may serve from the past. The writer decides how old a read it writes from.
@@ -1936,22 +1960,28 @@ impl Sdk {
         let mut every_key_read = false;
         let mut keys_read = 0usize;
         let mut start_after = None;
+        // The first read proved the identity exists and what its current key is: a page proved
+        // before it could show a key since disabled as in force, or no identity at all
+        let first_read_at = proved_at.height;
         for _ in 0..KEY_EXCHANGE_RECIPIENT_KEY_PAGES {
-            let (page, metadata) = IdentityKeysPage::fetch_with_metadata(
-                self,
-                IdentityKeysPageQuery {
-                    identity_id: recipient_id,
-                    start_after,
-                },
-                None,
-            )
-            .await?;
+            let query = IdentityKeysPageQuery {
+                identity_id: recipient_id,
+                start_after,
+            };
+            let (mut page, mut metadata) =
+                IdentityKeysPage::fetch_with_metadata(self, query, None).await?;
+            if metadata.height < first_read_at {
+                (page, metadata) = IdentityKeysPage::fetch_with_metadata(self, query, None).await?;
+            }
             let proved_at = KeyExchangeProvedAt {
                 height: metadata.height,
                 time_ms: metadata.time_ms,
             };
-            let Some(page) = page else {
-                return Ok(KeyExchangeRecipientKeyRead::IdentityNotFound { proved_at });
+            let Some(page) = page.filter(|_| proved_at.height >= first_read_at) else {
+                return Ok(KeyExchangeRecipientKeyRead::Unsettled {
+                    keys_read,
+                    more_keys: false,
+                });
             };
             of_one_block &= pages_at.get_or_insert(proved_at).height == proved_at.height;
             keys_read += page.public_keys.len();
@@ -4074,6 +4104,153 @@ mod tests {
                     time_ms: APPENDED_AT
                 }
             }
+        );
+    }
+
+    /// A page proved before the first read cannot overrule it. The first read, at height H,
+    /// shows the current key disabled. A node one block behind still serves that key as in
+    /// force, and a node from before the identity existed serves no identity at all: neither
+    /// is taken, as a key or as a verdict, and the answer is "cannot tell", to read again.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_not_let_an_older_page_overrule_the_first_read() {
+        let disabled = recipient_key(9, &[0x46; 112], Some(APPENDED_AT - 1));
+        let still_enabled = recipient_key(9, &[0x46; 112], None);
+
+        // The page, at H - 1, holds key 9 as in force
+        let mut sdk = sdk_with_current_key(Some(vec![disabled.clone()])).await;
+        sdk.mock()
+            .expect_fetch(
+                keys_page_query(None),
+                Some(keys_page(vec![still_enabled], None)),
+            )
+            .await
+            .expect("the page is expected");
+        sdk.mock().set_response_height_for::<IdentityKeysPage, _>(
+            keys_page_query(None),
+            APPENDED_AT_HEIGHT - 1,
+        );
+        assert_eq!(
+            sdk.fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+                .await
+                .expect("read"),
+            KeyExchangeRecipientKeyRead::Unsettled {
+                keys_read: 0,
+                more_keys: false
+            }
+        );
+
+        // The page, at H - 1, proves no identity, which the first read proved exists
+        let mut sdk = sdk_with_current_key(Some(vec![disabled.clone()])).await;
+        sdk.mock()
+            .expect_fetch(keys_page_query(None), None::<IdentityKeysPage>)
+            .await
+            .expect("the page is expected");
+        sdk.mock().set_response_height_for::<IdentityKeysPage, _>(
+            keys_page_query(None),
+            APPENDED_AT_HEIGHT - 1,
+        );
+        assert_eq!(
+            sdk.fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+                .await
+                .expect("read"),
+            KeyExchangeRecipientKeyRead::Unsettled {
+                keys_read: 0,
+                more_keys: false
+            }
+        );
+
+        // A page at the first read's height or after it is taken as before
+        let older = recipient_key(RECIPIENT_KEY_ID, &RECIPIENT_PRIVATE_KEY, None);
+        let mut sdk = sdk_with_current_key(Some(vec![disabled.clone()])).await;
+        sdk.mock()
+            .expect_fetch(
+                keys_page_query(None),
+                Some(keys_page(vec![older.clone(), disabled], None)),
+            )
+            .await
+            .expect("the page is expected");
+        sdk.mock().set_response_height_for::<IdentityKeysPage, _>(
+            keys_page_query(None),
+            APPENDED_AT_HEIGHT + 1,
+        );
+        assert_eq!(
+            sdk.fetch_key_exchange_recipient_key(Identifier::new(RECIPIENT_ID), 1)
+                .await
+                .expect("read"),
+            KeyExchangeRecipientKeyRead::Key {
+                key: older,
+                proved_at: KeyExchangeProvedAt {
+                    height: APPENDED_AT_HEIGHT + 1,
+                    time_ms: APPENDED_AT
+                }
+            }
+        );
+    }
+
+    /// The bucket counts come with the block they are proved at: the earliest of the four
+    /// reads, since every count is at least what it was then. The plain count read gives the
+    /// same counts.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_give_the_bucket_counts_with_the_earliest_block_they_are_proved_at() {
+        use drive_proof_verifier::types::Elements;
+
+        let mut sdk: Sdk = crate::SdkBuilder::new_mock()
+            .with_version(PlatformVersion::latest())
+            .build()
+            .expect("a mock sdk");
+        sdk.mock()
+            .set_response_height(APPENDED_AT_HEIGHT)
+            .set_response_time_ms(APPENDED_AT);
+        let queries = key_exchange_count_queries().expect("the count queries");
+        for query in &queries {
+            // Bucket `b` holds `b` entries
+            let counts: Elements = query
+                .keys
+                .iter()
+                .map(|key| {
+                    (
+                        key.clone(),
+                        Some(Element::PrivateDocumentStore(
+                            u64::from(key[0]),
+                            5_120,
+                            0,
+                            None,
+                        )),
+                    )
+                })
+                .collect();
+            sdk.mock()
+                .expect_fetch_many(query.clone(), Some(counts))
+                .await
+                .expect("the count read is expected");
+        }
+        // The third read is served from the block before
+        sdk.mock()
+            .set_response_height_for_many::<Vec<u8>, Element, _, Elements>(
+                queries[2].clone(),
+                APPENDED_AT_HEIGHT - 1,
+            );
+
+        let (counts, proved_at) = sdk
+            .fetch_key_exchange_counts_proved()
+            .await
+            .expect("counted");
+        assert_eq!(
+            proved_at,
+            KeyExchangeProvedAt {
+                height: APPENDED_AT_HEIGHT - 1,
+                time_ms: APPENDED_AT
+            }
+        );
+        assert!(counts
+            .iter()
+            .enumerate()
+            .all(|(bucket, count)| *count == bucket as u64));
+        assert_eq!(
+            sdk.fetch_key_exchange_counts().await.expect("counted"),
+            counts
         );
     }
 

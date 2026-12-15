@@ -1851,13 +1851,14 @@ pub enum PlatformWalletError {
 
     /// A key exchange was not written: `identity`, the wallet's identity that
     /// would write it, holds no `ML_DSA_65_ECDSA_P384` key that signs
-    /// exchanges, as the network proves it, or the wallet's seed does not
-    /// derive the one it holds. Raised before anything is sealed or sent. Not
-    /// retryable as it is: add the key with an identity update first
-    /// (`IdentityWallet::key_exchange_key_slot`).
+    /// exchanges, as the network proves it (or is proved not to exist).
+    /// Raised before anything is sealed or sent. Not retryable as it is: add
+    /// the key with an identity update first
+    /// (`IdentityWallet::key_exchange_key_slot`). An identity that holds such
+    /// a key the wallet's seed does not derive is
+    /// [`Self::KeyExchangeSigningKeyNotHeld`].
     #[error(
-        "Identity {identity} holds no key this wallet signs a key exchange with; nothing was \
-         signed or sent"
+        "Identity {identity} holds no key that signs a key exchange; nothing was signed or sent"
     )]
     KeyExchangeSigningKeyMissing { identity: Identifier },
 
@@ -1894,18 +1895,20 @@ pub enum PlatformWalletError {
     },
 
     /// A key exchange was not written: `identity`, the writer or the
-    /// recipient, was proved at a block `age_ms` older than the device clock,
-    /// past what the wallet writes an exchange from: a key disabled since would
-    /// make an exchange its readers refuse. The node is behind, or the device
-    /// clock is wrong. Raised before anything is sealed or sent. Retryable.
+    /// recipient, was proved at `proved_at_height`, a block too old to write
+    /// an exchange from. Its block time is further from the device clock than
+    /// the wallet allows, or it is before the block of an exchange the wallet
+    /// keeps with that identity, whose keys it was read to judge. A key
+    /// changed since would make an exchange its readers refuse, or hide one
+    /// the pair already has. The node is behind, or the device clock is wrong.
+    /// Raised before anything is sealed or sent. Retryable.
     #[error(
-        "Identity {identity} was proved at height {proved_at_height}, {age_ms} ms ago: too old \
-         to write a key exchange from; nothing was signed or sent"
+        "Identity {identity} was proved at height {proved_at_height}: too old to write a key \
+         exchange from; nothing was signed or sent"
     )]
     KeyExchangeProofStale {
         identity: Identifier,
         proved_at_height: u64,
-        age_ms: u64,
     },
 
     /// A key exchange was not written: it would be from an identity to
@@ -1913,14 +1916,16 @@ pub enum PlatformWalletError {
     #[error("A key exchange is between two identities; nothing was signed or sent")]
     KeyExchangeSameIdentity,
 
-    /// A key exchange was not written: an earlier one from the same identity
-    /// to `recipient` was paid for and its payment is unconfirmed, so it may
-    /// still be appended. Nothing was sealed or sent by this call. Not
-    /// retryable until that payment settles: sync
-    /// (`IdentityWallet::sync_key_exchanges`), then call again.
+    /// A key exchange was not written: an earlier one between the same two
+    /// identities, written by either when the wallet holds both, was paid for
+    /// and its payment is unconfirmed, so it may still be appended. Nothing
+    /// was sealed or sent by this call. Not retryable until that payment
+    /// settles, which the wallet's shielded sync does (it proves the spend
+    /// executed or never can). `IdentityWallet::sync_key_exchanges` then reads
+    /// the exchange, if it was appended.
     #[error(
-        "A key exchange to {recipient} is already paid for and unconfirmed; no second one was \
-         signed or sent"
+        "A key exchange with {recipient} is already paid for and unconfirmed; no second one \
+         was signed or sent"
     )]
     KeyExchangePending { recipient: Identifier },
 
@@ -1936,14 +1941,18 @@ pub enum PlatformWalletError {
     KeyExchangeAlreadyEstablished { counterparty: Identifier },
 
     /// A key exchange was not written: the wallet's reading of its key
-    /// exchange buckets left `deferred_entries` entries for a later sync, so it
-    /// cannot rule out that one of them is an exchange it already wrote to the
-    /// same recipient. Raised before anything is sealed or sent. Retryable.
+    /// exchange buckets is not at their end, so it cannot rule out that an
+    /// exchange the two identities already have is among what it has not read.
+    /// `entries_left` entries of the writer's buckets were left for a later
+    /// sync or were counted, proved, and not yet served as a page. It is 0
+    /// when the counts themselves were proved too long ago, or before the
+    /// block the wallet's last key exchange payment settled in. Raised before
+    /// anything is sealed or sent. Retryable.
     #[error(
-        "The key exchange buckets are not read to their end ({deferred_entries} entries left \
-         for later); no key exchange was signed or sent"
+        "The key exchange buckets are not read to their end ({entries_left} entries left); no \
+         key exchange was signed or sent"
     )]
-    KeyExchangeScanBehind { deferred_entries: u64 },
+    KeyExchangeScanBehind { entries_left: u64 },
 
     /// A key exchange was not written: preparing, signing or sealing it
     /// failed in the wallet, or the sealed entry did not give its secret back
@@ -1951,6 +1960,20 @@ pub enum PlatformWalletError {
     /// paid or sent.
     #[error("The key exchange could not be sealed: {0}; nothing was sent")]
     KeyExchangeNotSealed(String),
+
+    /// A key exchange was not written: `identity`, the wallet's identity that
+    /// would write it, holds a key that signs exchanges, and the wallet's seed
+    /// derives none of them: they were registered from another source. Raised
+    /// before anything is sealed or sent. `IdentityWallet::key_exchange_key_slot`
+    /// gives no slot for such an identity, since it holds a signing key. Not
+    /// retryable as it is: sign from the wallet that holds the key, or disable
+    /// it with an identity update, after which a slot is given for one this
+    /// wallet derives.
+    #[error(
+        "Identity {identity} holds a key that signs a key exchange, and this wallet's seed does \
+         not derive it; nothing was signed or sent"
+    )]
+    KeyExchangeSigningKeyNotHeld { identity: Identifier },
 }
 
 /// The SDK's invitation errors map onto the variants the wallet used before
@@ -2274,7 +2297,8 @@ impl PlatformWalletError {
             | Self::KeyExchangePending { .. }
             | Self::KeyExchangeAlreadyEstablished { .. }
             | Self::KeyExchangeScanBehind { .. }
-            | Self::KeyExchangeNotSealed(_) => NotSent,
+            | Self::KeyExchangeNotSealed(_)
+            | Self::KeyExchangeSigningKeyNotHeld { .. } => NotSent,
             // Reads that move no money: an object Platform does not have, a
             // balance history page proved below a height already read, a
             // shielded balance the wallet was too busy to read.
@@ -2693,6 +2717,7 @@ impl PlatformWalletError {
                 | Self::KeyExchangeSameIdentity
                 | Self::KeyExchangeAlreadyEstablished { .. }
                 | Self::KeyExchangeNotSealed(_)
+                | Self::KeyExchangeSigningKeyNotHeld { .. }
                 | Self::TransactionBroadcast(_)
                 | Self::Sdk(_)
                 | Self::TokenOperationFailed { .. } => false,

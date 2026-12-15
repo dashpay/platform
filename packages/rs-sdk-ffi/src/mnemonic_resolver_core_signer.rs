@@ -717,6 +717,14 @@ impl MnemonicResolverCoreSigner {
         message: &[u8; 32],
     ) -> Result<Vec<u8>, MnemonicResolverSignerError> {
         const KEY_TYPE: KeyType = KeyType::ML_DSA_65_ECDSA_P384;
+        // A key id the hardened tree has no child for is a key no seed derives: not held, as
+        // any other key registered from another source, so a caller tries its next key.
+        if ChildIndex::new(key_index).is_err() {
+            return Err(MnemonicResolverSignerError::KeyNotHeld(format!(
+                "no seed derives an identity key at key id {key_index}: a hardened index is \
+                 below 2^31"
+            )));
+        }
         self.resolve_seed(|seed| {
             let private_key = derive_seed_tree_identity_private_key(
                 seed,
@@ -1559,8 +1567,9 @@ mod tests {
             .expect("an answer")
             .is_none());
 
-        // Another key of the identity, and the same key of another identity: not signed
-        for (identity_index, key_index) in [(2, 6), (3, 5)] {
+        // Another key of the identity, the same key of another identity, and a key id the
+        // hardened tree has no child for: not signed, and not held, so a caller tries its next
+        for (identity_index, key_index) in [(2, 6), (3, 5), (2, 1 << 31)] {
             let refusal = signer
                 .sign_key_exchange(identity_index, key_index, &registered, &message)
                 .expect_err("another slot's key is not the registered one");

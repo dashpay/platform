@@ -226,6 +226,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::KeyExchangePending { .. }
             | PlatformWalletError::KeyExchangeAlreadyEstablished { .. }
             | PlatformWalletError::KeyExchangeScanBehind { .. }
+            | PlatformWalletError::KeyExchangeSigningKeyNotHeld { .. }
             | PlatformWalletError::KeyExchangeNotSealed(..)
             | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. } => Self::NotReported,
         }

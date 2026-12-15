@@ -574,36 +574,47 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         })?;
         let proved_at = metadata.height;
         let block_time = BlockTime::from(metadata);
-
-        // Update the managed identity.
-        {
-            let mut wm = self.wallet_manager.write().await;
-            let info = self.current_wallet_info_mut(&mut wm)?;
-            // Removed from the wallet while the fetch was in flight: say so rather than
-            // report a refresh that folded nothing.
-            let managed = info
-                .identity_manager
-                .managed_identity_mut(identity_id)
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            let mut refreshed = managed.clone();
-            refreshed.status = IdentityStatus::Active;
-            if let Err(e) = refreshed.store_fetched_identity(&identity, block_time, &self.persister)
-            {
-                match on_store_failure {
-                    FoldStoreFailure::Log => {
-                        tracing::error!("Failed to persist changeset: {}", e)
-                    }
-                    FoldStoreFailure::Return => {
-                        return Err(self.persister.classify_store_failure(e))
-                    }
-                }
-            }
-            *managed = refreshed;
-            // The cache as folded.
-            identity = managed.identity.clone();
-        }
+        identity = self
+            .fold_fetched_identity(identity_id, &identity, block_time, on_store_failure)
+            .await?;
 
         Ok((identity, proved_at))
+    }
+
+    /// Folds `identity`, the identity `identity_id` as a proved fetch gave it at
+    /// `block_time`, into the wallet's cache of it, and returns the identity the
+    /// cache holds afterwards: the fold of [`Self::fetch_and_fold_identity`], for
+    /// a caller that made the proved fetch itself. Applied only while the wallet is
+    /// still this handle's generation, and only to an identity it still holds
+    /// ([`PlatformWalletError::IdentityNotFound`] for one removed meanwhile).
+    pub(crate) async fn fold_fetched_identity(
+        &self,
+        identity_id: &Identifier,
+        identity: &Identity,
+        block_time: BlockTime,
+        on_store_failure: FoldStoreFailure,
+    ) -> Result<Identity, PlatformWalletError> {
+        let mut wm = self.wallet_manager.write().await;
+        let info = self.current_wallet_info_mut(&mut wm)?;
+        // Removed from the wallet while the fetch was in flight: say so rather than
+        // report a refresh that folded nothing.
+        let managed = info
+            .identity_manager
+            .managed_identity_mut(identity_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
+        let mut refreshed = managed.clone();
+        refreshed.status = IdentityStatus::Active;
+        if let Err(e) = refreshed.store_fetched_identity(identity, block_time, &self.persister) {
+            match on_store_failure {
+                FoldStoreFailure::Log => {
+                    tracing::error!("Failed to persist changeset: {}", e)
+                }
+                FoldStoreFailure::Return => return Err(self.persister.classify_store_failure(e)),
+            }
+        }
+        *managed = refreshed;
+        // The cache as folded.
+        Ok(managed.identity.clone())
     }
 }
 

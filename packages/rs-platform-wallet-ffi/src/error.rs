@@ -2228,6 +2228,7 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::KeyExchangePending { .. }
             | PlatformWalletError::KeyExchangeAlreadyEstablished { .. }
             | PlatformWalletError::KeyExchangeScanBehind { .. }
+            | PlatformWalletError::KeyExchangeSigningKeyNotHeld { .. }
             | PlatformWalletError::KeyExchangeNotSealed(..) => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }

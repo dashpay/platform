@@ -10,7 +10,7 @@ use crate::wallet::identity::network::key_exchange_send::{
     KeyExchangeSendOutcome, KeyExchangeSignature, KeyExchangeToSend, KeyExchangeWriteSource,
     KeyExchangeWriterCryptoProvider, KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS,
 };
-use crate::PaymentDelivery;
+use crate::{BlockTime, PaymentDelivery};
 
 /// The device clock of a send: before the canned buckets' block time, so an exchange sealed
 /// now reads back as appended later.
@@ -131,18 +131,22 @@ impl KeyExchangeWriterCryptoProvider for WriterCrypto {
     }
 }
 
-/// Canned proved reads of the writer and of the recipient's key.
+/// Canned proved reads of the writer, of the recipient's key and of the bucket counts.
 struct WriteSource {
     initiator: Option<Identity>,
     initiator_proved_at: KeyExchangeProvedAt,
     recipient: KeyExchangeRecipientKeyRead,
+    /// The count of every bucket, as the send's own proved read gives it: no entry anywhere
+    /// unless a test counts some.
+    counts: [u64; KEY_EXCHANGE_BUCKETS],
+    counted_at: KeyExchangeProvedAt,
     /// Every read fails, as a node that does not answer fails it.
     failing: bool,
 }
 
 impl WriteSource {
     /// `initiator` whole, and `recipient`'s key `recipient_key_id`, both proved at
-    /// [`PROVED_AT`].
+    /// [`PROVED_AT`], as the counts are.
     fn new(initiator: &Party, recipient: &Party, recipient_key_id: KeyID) -> Self {
         Self {
             initiator: Some(initiator.identity()),
@@ -151,6 +155,8 @@ impl WriteSource {
                 key: key_of(&recipient.identity(), recipient_key_id),
                 proved_at: PROVED_AT,
             },
+            counts: [0; KEY_EXCHANGE_BUCKETS],
+            counted_at: PROVED_AT,
             failing: false,
         }
     }
@@ -159,6 +165,21 @@ impl WriteSource {
         self.recipient = recipient;
         self
     }
+
+    /// The counts of `buckets`, as a node that holds them all proves them.
+    fn counting(mut self, buckets: &TestSource) -> Self {
+        self.counts = counts_of(buckets);
+        self
+    }
+}
+
+/// The number of entries in every bucket of `buckets`.
+fn counts_of(buckets: &TestSource) -> [u64; KEY_EXCHANGE_BUCKETS] {
+    let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
+    for (bucket, entries) in &buckets.buckets {
+        counts[*bucket as usize] = entries.len() as u64;
+    }
+    counts
 }
 
 fn key_of(identity: &Identity, key_id: KeyID) -> IdentityPublicKey {
@@ -174,11 +195,27 @@ impl KeyExchangeWriteSource for WriteSource {
     async fn initiator(
         &self,
         _id: Identifier,
-    ) -> Result<(Option<Identity>, KeyExchangeProvedAt), PlatformWalletError> {
+    ) -> Result<(Option<Identity>, BlockTime), PlatformWalletError> {
         if self.failing {
             return Err(not_answered());
         }
-        Ok((self.initiator.clone(), self.initiator_proved_at))
+        Ok((
+            self.initiator.clone(),
+            BlockTime::new(
+                self.initiator_proved_at.height,
+                0,
+                self.initiator_proved_at.time_ms,
+            ),
+        ))
+    }
+
+    async fn bucket_counts(
+        &self,
+    ) -> Result<([u64; KEY_EXCHANGE_BUCKETS], KeyExchangeProvedAt), PlatformWalletError> {
+        if self.failing {
+            return Err(not_answered());
+        }
+        Ok((self.counts, self.counted_at))
     }
 
     async fn recipient_key(
@@ -207,7 +244,26 @@ fn proved(age_ms: u64) -> KeyExchangeProvedAt {
     }
 }
 
-/// Seals an exchange from `wallet`'s identity 0, `initiator`, to `recipient`.
+/// Reads `initiator`, `wallet`'s identity 0, and seals an exchange from it to `recipient`, as a
+/// send does, with the device clock at `clock`.
+async fn seal_with(
+    wallet: &PlatformWallet,
+    source: &WriteSource,
+    crypto: &WriterCrypto,
+    initiator: &Party,
+    recipient: &Party,
+    clock: &(dyn Fn() -> TimestampMillis + Send + Sync),
+) -> Result<KeyExchangeToSend, PlatformWalletError> {
+    let identity = wallet.identity();
+    let (writer, proved_at) = identity
+        .read_key_exchange_writer(source, &initiator.id, clock)
+        .await?;
+    identity
+        .seal_key_exchange_to_send(source, crypto, 0, &writer, proved_at, &recipient.id, clock)
+        .await
+}
+
+/// [`seal_with`] the device clock at [`NOW`].
 async fn seal(
     wallet: &PlatformWallet,
     source: &WriteSource,
@@ -215,10 +271,61 @@ async fn seal(
     initiator: &Party,
     recipient: &Party,
 ) -> Result<KeyExchangeToSend, PlatformWalletError> {
+    seal_with(wallet, source, crypto, initiator, recipient, &|| NOW).await
+}
+
+/// Whether `wallet`'s identity 0, `writer`, may write a new exchange to `recipient`: its
+/// reading of `exchanges` held to the counts `identities` proves, with the device clock at
+/// `now` and its last key exchange payment settled at `settled_at_height`.
+#[allow(clippy::too_many_arguments)]
+async fn may_write_with(
+    wallet: &PlatformWallet,
+    exchanges: &TestSource,
+    identities: &WriteSource,
+    crypto: &WriterCrypto,
+    writer: &Party,
+    recipient: &Party,
+    now: TimestampMillis,
+    settled_at_height: u64,
+) -> Result<(), PlatformWalletError> {
     wallet
         .identity()
-        .seal_key_exchange_to_send(source, crypto, 0, &initiator.id, &recipient.id, NOW)
+        .refuse_established_key_exchange(
+            exchanges,
+            identities,
+            crypto,
+            0,
+            &writer.id,
+            &recipient.id,
+            &move || now,
+            settled_at_height,
+        )
         .await
+}
+
+/// [`may_write_with`] counts that are those of `exchanges`, proved now, and no payment
+/// settled yet.
+async fn may_write(
+    wallet: &PlatformWallet,
+    exchanges: &TestSource,
+    crypto: &WriterCrypto,
+    writer: &Party,
+    recipient: &Party,
+    now: TimestampMillis,
+) -> Result<(), PlatformWalletError> {
+    let mut identities = WriteSource::new(writer, recipient, 5).counting(exchanges);
+    identities.counted_at.time_ms = now;
+    may_write_with(
+        wallet,
+        exchanges,
+        &identities,
+        crypto,
+        writer,
+        recipient,
+        now,
+        0,
+    )
+    .await
 }
 
 /// The refusal of a seal that must not succeed, checked to have paid and sent nothing.
@@ -268,8 +375,7 @@ async fn should_seal_an_exchange_its_own_reader_proves_appended_and_the_recipien
         .refuse_pending_key_exchange(&crypto, 0, &alice.id, &bob.id, &[])
         .await
         .expect("nothing is pending");
-    identity
-        .refuse_established_key_exchange(&source, &crypto, &alice.id, &bob.id, NOW)
+    may_write(&wallet, &source, &crypto, &alice, &bob, NOW)
         .await
         .expect("no exchange with bob yet");
 
@@ -326,8 +432,7 @@ async fn should_seal_an_exchange_its_own_reader_proves_appended_and_the_recipien
         .is_some());
 
     // A second send to bob: refused, nothing signed
-    let again = identity
-        .refuse_established_key_exchange(&source, &crypto, &alice.id, &bob.id, NOW)
+    let again = may_write(&wallet, &source, &crypto, &alice, &bob, NOW)
         .await
         .expect_err("alice already keeps one with bob");
     assert!(
@@ -354,13 +459,11 @@ async fn should_write_a_new_exchange_once_the_kept_one_s_recipient_key_is_disabl
     let mut source = TestSource::new(&[&alice, &bob, &carol]);
     source.append_exchange(&alice.write_to(&bob, 5, 1));
     source.append_exchange(&carol.write_to(&alice, 5, 2));
-    let identity = wallet.identity();
     // Judged after the kept entries' block
     let now = APPENDED_AT + 1;
 
     for counterparty in [&bob, &carol] {
-        let established = identity
-            .refuse_established_key_exchange(&source, &crypto, &alice.id, &counterparty.id, now)
+        let established = may_write(&wallet, &source, &crypto, &alice, counterparty, now)
             .await
             .expect_err("a usable exchange is kept");
         assert!(
@@ -373,31 +476,27 @@ async fn should_write_a_new_exchange_once_the_kept_one_s_recipient_key_is_disabl
     source
         .identities
         .insert(bob.id, bob.identity_with_disabled(&[5]));
-    identity
-        .refuse_established_key_exchange(&source, &crypto, &alice.id, &bob.id, now)
+    may_write(&wallet, &source, &crypto, &alice, &bob, now)
         .await
         .expect("the kept exchange no longer takes new documents");
     // The new one goes to key 6, the key in force
     let rotated = WriteSource::new(&alice, &bob, 6);
-    let KeyExchangeToSend { sent, .. } = wallet
-        .identity()
-        .seal_key_exchange_to_send(&rotated, &crypto, 0, &alice.id, &bob.id, now)
-        .await
-        .expect("a new exchange to the key in force");
+    let KeyExchangeToSend { sent, .. } =
+        seal_with(&wallet, &rotated, &crypto, &alice, &bob, &move || now)
+            .await
+            .expect("a new exchange to the key in force");
     assert_eq!(sent.recipient_key_id, 6);
 
     // Proved not to hold the key at all: the same
     source.identities.insert(bob.id, bob.identity());
     source.without_named_keys.insert(bob.id);
-    identity
-        .refuse_established_key_exchange(&source, &crypto, &alice.id, &bob.id, now)
+    may_write(&wallet, &source, &crypto, &alice, &bob, now)
         .await
         .expect("a key proved absent takes no exchange");
 
     // A failed read of the recipient's keys is no verdict: not sent, and not "none kept"
     source.failing_identities.insert(bob.id);
-    let unread = identity
-        .refuse_established_key_exchange(&source, &crypto, &alice.id, &bob.id, now)
+    let unread = may_write(&wallet, &source, &crypto, &alice, &bob, now)
         .await
         .expect_err("the recipient's key was not read");
     assert!(
@@ -518,8 +617,8 @@ async fn should_refuse_before_paying_and_never_take_an_unsettled_read_for_a_verd
         assert!(
             matches!(
                 refusal,
-                PlatformWalletError::KeyExchangeProofStale { identity, proved_at_height: 7, age_ms }
-                    if identity == bob.id && age_ms == too_old
+                PlatformWalletError::KeyExchangeProofStale { identity, proved_at_height: 7 }
+                    if identity == bob.id
             ),
             "{refusal:?}"
         );
@@ -532,6 +631,19 @@ async fn should_refuse_before_paying_and_never_take_an_unsettled_read_for_a_verd
         matches!(refusal, PlatformWalletError::KeyExchangeProofStale { identity, .. } if identity == alice.id),
         "{refusal:?}"
     );
+    // The bound holds on both sides of the device clock: a proof of a block further in its
+    // future is no more written from, the clock being as likely wrong as the node
+    let mut from_the_future = source();
+    from_the_future.initiator_proved_at = KeyExchangeProvedAt {
+        height: 7,
+        time_ms: NOW + too_old,
+    };
+    let refusal = refused(&wallet, &from_the_future, &crypto, &alice, &bob).await;
+    assert!(
+        matches!(refusal, PlatformWalletError::KeyExchangeProofStale { identity, .. } if identity == alice.id),
+        "{refusal:?}"
+    );
+    assert_eq!(crypto.signatures(), 0, "nothing was signed for a refusal");
     // At the bound itself the proof is still written from
     let mut at_the_bound = source();
     at_the_bound.initiator_proved_at = proved(KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS);
@@ -539,6 +651,32 @@ async fn should_refuse_before_paying_and_never_take_an_unsettled_read_for_a_verd
         .await
         .map(|_| ())
         .expect("a proof at the bound");
+    // A send that stalls while it signs is not handed over from proofs that aged past the
+    // bound meanwhile: the clock is read again once the entry is sealed
+    let signed = crypto.signatures();
+    let stalled_while_signing = || {
+        if crypto.signatures() > signed {
+            NOW + too_old
+        } else {
+            NOW
+        }
+    };
+    let refusal = seal_with(
+        &wallet,
+        &source(),
+        &crypto,
+        &alice,
+        &bob,
+        &stalled_while_signing,
+    )
+    .await
+    .map(|_| ())
+    .expect_err("the proofs aged while the signer signed");
+    assert!(
+        matches!(refusal, PlatformWalletError::KeyExchangeProofStale { identity, .. } if identity == alice.id),
+        "{refusal:?}"
+    );
+    assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
     let signed = crypto.signatures();
 
     // A read that fails: not sent, and no verdict
@@ -550,8 +688,8 @@ async fn should_refuse_before_paying_and_never_take_an_unsettled_read_for_a_verd
         "{refusal:?}"
     );
 
-    // The writer: proved absent, without a key that signs exchanges, or with one the seed does
-    // not derive
+    // The writer: proved absent or without a key that signs exchanges (it adds one), or with
+    // one the seed does not derive (which adding one does not help)
     let mut gone = source();
     gone.initiator = None;
     let mut keyless_writer = source();
@@ -567,12 +705,10 @@ async fn should_refuse_before_paying_and_never_take_an_unsettled_read_for_a_verd
     let another_seed = WriterCrypto::of(&[&alice]).signing_with(0, [0x99; 80]);
     let refusal = refused(&wallet, &source(), &another_seed, &alice, &bob).await;
     assert!(
-        matches!(
-            refusal,
-            PlatformWalletError::KeyExchangeSigningKeyMissing { .. }
-        ),
+        matches!(refusal, PlatformWalletError::KeyExchangeSigningKeyNotHeld { identity } if identity == alice.id),
         "{refusal:?}"
     );
+    assert!(!refusal.is_retryable());
     assert_eq!(another_seed.signatures(), 0);
     assert_eq!(
         crypto.signatures(),
@@ -654,17 +790,13 @@ async fn should_not_send_while_its_buckets_are_not_read_to_their_end() {
     // The node proves the identities at a block before the one that appended the entry
     *source.proved_at_height.lock().unwrap() = 10;
 
-    let behind = wallet
-        .identity()
-        .refuse_established_key_exchange(&source, &crypto, &alice.id, &bob.id, NOW)
+    let behind = may_write(&wallet, &source, &crypto, &alice, &bob, NOW)
         .await
         .expect_err("an entry of alice's row was left for later");
     assert!(
         matches!(
             behind,
-            PlatformWalletError::KeyExchangeScanBehind {
-                deferred_entries: 1
-            }
+            PlatformWalletError::KeyExchangeScanBehind { entries_left: 1 }
         ),
         "{behind:?}"
     );
@@ -674,9 +806,7 @@ async fn should_not_send_while_its_buckets_are_not_read_to_their_end() {
 
     // Once the node has caught up, the scan finds the exchange and the send is refused for it
     *source.proved_at_height.lock().unwrap() = 1_000_000;
-    let established = wallet
-        .identity()
-        .refuse_established_key_exchange(&source, &crypto, &alice.id, &bob.id, NOW)
+    let established = may_write(&wallet, &source, &crypto, &alice, &bob, NOW)
         .await
         .expect_err("the exchange alice wrote is in her row");
     assert!(
@@ -686,6 +816,241 @@ async fn should_not_send_while_its_buckets_are_not_read_to_their_end() {
         ),
         "{established:?}"
     );
+}
+
+/// An exchange serves both identities, so a wallet that holds both does not write one each
+/// way: while one written by either is paid for and unconfirmed, a send from the other is
+/// refused too. The saved entry opens with its writer's recovery secret, which the wallet
+/// tries for the recipient as well when the recipient is its own.
+#[tokio::test]
+async fn should_refuse_a_send_while_the_wallet_s_other_identity_has_one_unconfirmed() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let carol = Party::new(0xC0, &[(5, 0x49)]);
+    // Alice at identity index 0 and bob at 1, in one wallet
+    let (wallet, _) = wallet_of(&[&alice, &bob]).await;
+    let crypto = WriterCrypto::of(&[&alice, &bob]);
+    let identity = wallet.identity();
+    let from_alice = alice.write_to(&bob, 5, 1);
+    let saved = [(from_alice.bucket, from_alice.entry)];
+
+    // Bob, at index 1, to alice: alice's unconfirmed exchange to bob is theirs
+    let pending = identity
+        .refuse_pending_key_exchange(&crypto, 1, &bob.id, &alice.id, &saved)
+        .await
+        .expect_err("alice's exchange to bob is unconfirmed");
+    assert!(
+        matches!(pending, PlatformWalletError::KeyExchangePending { recipient } if recipient == alice.id),
+        "{pending:?}"
+    );
+    assert_eq!(pending.payment_delivery(), PaymentDelivery::NotSent);
+    // And still alice's own direction
+    assert!(identity
+        .refuse_pending_key_exchange(&crypto, 0, &alice.id, &bob.id, &saved)
+        .await
+        .is_err());
+    // Bob to someone else is another pair
+    identity
+        .refuse_pending_key_exchange(&crypto, 1, &bob.id, &carol.id, &saved)
+        .await
+        .expect("nothing between bob and carol is pending");
+    assert_eq!(crypto.signatures(), 0);
+}
+
+/// The wallet's reading of its buckets lets a send through only when it is at their end, by
+/// counts the send proves itself. A node that counted an entry the reader was not served (it
+/// read from one a block behind, or got a page short of the count) leaves the reader's cursor
+/// below the count: refused, to try again, and once the entry is served the send is refused
+/// for the exchange it holds. Counts proved before the block the wallet's last key exchange
+/// payment settled in may not hold the entry it appended, and counts proved too long ago hold
+/// nothing recent: refused too. Only the writer's own 31 buckets are held to their counts.
+#[tokio::test]
+async fn should_let_a_send_through_only_on_a_reading_held_to_proved_counts() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let (wallet, _) = wallet_of(&[&alice]).await;
+    let crypto = WriterCrypto::of(&[&alice]);
+    let written = alice.write_to(&bob, 5, 1);
+    let behind = |refusal: &PlatformWalletError, entries_left: u64| {
+        assert!(
+            matches!(refusal, PlatformWalletError::KeyExchangeScanBehind { entries_left: left } if *left == entries_left),
+            "{refusal:?}"
+        );
+        assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
+        assert!(refusal.is_retryable());
+    };
+
+    // The node the reader reads from does not show the entry yet; the counts do
+    let mut served = TestSource::new(&[&alice, &bob]);
+    let mut counted = TestSource::new(&[&alice, &bob]);
+    counted.append_exchange(&written);
+    let counts = WriteSource::new(&alice, &bob, 5).counting(&counted);
+    let refusal = may_write_with(&wallet, &served, &counts, &crypto, &alice, &bob, NOW, 0)
+        .await
+        .expect_err("one entry of alice's row is counted and was not read");
+    behind(&refusal, 1);
+    assert!(book_of(&wallet, &alice.id).await.exchanges().is_empty());
+
+    // An entry in a bucket alice does not read holds nothing back
+    let elsewhere = key_exchange_bucket((alice.row() + 1) % 16, (alice.column() + 1) % 16);
+    let mut others = WriteSource::new(&alice, &bob, 5);
+    others.counts[elsewhere as usize] = 9;
+    may_write_with(&wallet, &served, &others, &crypto, &alice, &bob, NOW, 0)
+        .await
+        .expect("no bucket of alice's is behind");
+
+    // Counts proved before the block the last payment settled in, and counts proved too long
+    // ago or too far ahead of the device clock
+    let empty = WriteSource::new(&alice, &bob, 5);
+    let refusal = may_write_with(
+        &wallet,
+        &served,
+        &empty,
+        &crypto,
+        &alice,
+        &bob,
+        NOW,
+        PROVED_AT.height + 1,
+    )
+    .await
+    .expect_err("the counts are of a block before the payment's");
+    behind(&refusal, 0);
+    may_write_with(
+        &wallet,
+        &served,
+        &empty,
+        &crypto,
+        &alice,
+        &bob,
+        NOW,
+        PROVED_AT.height,
+    )
+    .await
+    .expect("counts of the payment's block hold its entry");
+    for off in [
+        NOW - KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS - 1,
+        NOW + KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS + 1,
+    ] {
+        let mut stale = WriteSource::new(&alice, &bob, 5);
+        stale.counted_at.time_ms = off;
+        let refusal = may_write_with(&wallet, &served, &stale, &crypto, &alice, &bob, NOW, 0)
+            .await
+            .expect_err("the counts are not recent");
+        behind(&refusal, 0);
+    }
+    // A count read that fails is not sent, and no verdict
+    let mut unanswered = WriteSource::new(&alice, &bob, 5);
+    unanswered.failing = true;
+    let refusal = may_write_with(&wallet, &served, &unanswered, &crypto, &alice, &bob, NOW, 0)
+        .await
+        .expect_err("the counts were not read");
+    assert_eq!(refusal.payment_delivery(), PaymentDelivery::NotSent);
+
+    // The entry is served: read, kept, and the send is refused for it
+    served.append_exchange(&written);
+    let established = may_write_with(&wallet, &served, &counts, &crypto, &alice, &bob, NOW, 0)
+        .await
+        .expect_err("the exchange is in alice's row");
+    assert!(
+        matches!(
+            established,
+            PlatformWalletError::KeyExchangeAlreadyEstablished { .. }
+        ),
+        "{established:?}"
+    );
+    assert_eq!(crypto.signatures(), 0);
+}
+
+/// A kept exchange is judged by its recipient's key as proved at or after the block that
+/// appended it. A node that proves the key at an earlier block may predate the key and show
+/// it absent, which would pass for "no longer usable" and let a second exchange be paid for:
+/// such a read is asked again, then refused as stale, to try again.
+#[tokio::test]
+async fn should_not_judge_a_kept_exchange_by_keys_proved_before_its_block() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let (wallet, _) = wallet_of(&[&alice]).await;
+    let crypto = WriterCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &bob]);
+    source.append_exchange(&alice.write_to(&bob, 5, 1));
+    let now = APPENDED_AT + 1;
+    assert!(may_write(&wallet, &source, &crypto, &alice, &bob, now)
+        .await
+        .is_err());
+    let kept_at = book_of(&wallet, &alice.id)
+        .await
+        .exchanges()
+        .values()
+        .next()
+        .expect("kept")
+        .block_height;
+
+    // The node now proves bob before that block, and without the key
+    *source.proved_at_height.lock().unwrap() = kept_at - 1;
+    source.without_named_keys.insert(bob.id);
+    let stale = may_write(&wallet, &source, &crypto, &alice, &bob, now)
+        .await
+        .expect_err("bob's key was proved before the exchange's block");
+    assert!(
+        matches!(
+            stale,
+            PlatformWalletError::KeyExchangeProofStale { identity, proved_at_height }
+                if identity == bob.id && proved_at_height == kept_at - 1
+        ),
+        "{stale:?}"
+    );
+    assert_eq!(stale.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(stale.is_retryable());
+
+    // Proved at the exchange's block, the key's absence is a verdict
+    *source.proved_at_height.lock().unwrap() = kept_at;
+    may_write(&wallet, &source, &crypto, &alice, &bob, now)
+        .await
+        .expect("a key proved absent at the exchange's block takes no exchange");
+    assert_eq!(crypto.signatures(), 0);
+}
+
+/// An exchange written to the writer is judged by the writer's key as the wallet holds it, so
+/// a send reads the writer from the network and folds it into the wallet's copy before it
+/// looks. Here another device added key 6 and carol wrote to it: the reader opens the exchange
+/// with the identity as proved, but the wallet's copy, read before, has no key 6. Judged by
+/// that copy the exchange takes no document and a second one would be paid for. Once the
+/// writer is read, it stands.
+#[tokio::test]
+async fn should_judge_an_exchange_written_to_the_writer_by_its_keys_as_read_now() {
+    let alice_before = Party::new(0xA0, &[(5, 0x45)]);
+    let alice = Party::new(0xA0, &[(5, 0x45), (6, 0x46)]);
+    let carol = Party::new(0xC0, &[(5, 0x49)]);
+    let (wallet, _) = wallet_of(&[&alice_before]).await;
+    let crypto = WriterCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &carol]);
+    source.append_exchange(&carol.write_to(&alice, 6, 1));
+    let now = APPENDED_AT + 1;
+    let clock = move || now;
+
+    // By the copy the wallet read before key 6 existed: nothing stands in the way
+    may_write(&wallet, &source, &crypto, &alice, &carol, now)
+        .await
+        .expect("the wallet's copy of alice has no key 6");
+    assert_eq!(book_of(&wallet, &alice.id).await.exchanges().len(), 1);
+
+    // A send reads the writer first
+    let mut writer_read = WriteSource::new(&alice, &carol, 5);
+    writer_read.initiator_proved_at.time_ms = now;
+    let (held, _) = wallet
+        .identity()
+        .read_key_exchange_writer(&writer_read, &alice.id, &clock)
+        .await
+        .expect("alice is read");
+    assert!(held.public_keys().contains_key(&6));
+    let established = may_write(&wallet, &source, &crypto, &alice, &carol, now)
+        .await
+        .expect_err("carol's exchange to key 6 takes new documents");
+    assert!(
+        matches!(established, PlatformWalletError::KeyExchangeAlreadyEstablished { counterparty } if counterparty == carol.id),
+        "{established:?}"
+    );
+    assert_eq!(crypto.signatures(), 0);
 }
 
 /// A host spawns a send, so the futures of its steps must be `Send`: the encapsulation's
@@ -706,16 +1071,31 @@ async fn should_give_send_steps_a_host_can_spawn() {
     spawnable(identity.refuse_pending_key_exchange(&crypto, 0, &alice.id, &bob.id, &[]))
         .await
         .expect("nothing is pending");
-    spawnable(identity.refuse_established_key_exchange(&source, &crypto, &alice.id, &bob.id, NOW))
-        .await
-        .expect("no exchange yet");
-    let KeyExchangeToSend { sent, .. } = spawnable(identity.seal_key_exchange_to_send(
+    let clock = || NOW;
+    let (writer, proved_at) =
+        spawnable(identity.read_key_exchange_writer(&write_source, &alice.id, &clock))
+            .await
+            .expect("the writer is read");
+    spawnable(identity.refuse_established_key_exchange(
+        &source,
         &write_source,
         &crypto,
         0,
         &alice.id,
         &bob.id,
-        NOW,
+        &clock,
+        0,
+    ))
+    .await
+    .expect("no exchange yet");
+    let KeyExchangeToSend { sent, .. } = spawnable(identity.seal_key_exchange_to_send(
+        &write_source,
+        &crypto,
+        0,
+        &writer,
+        proved_at,
+        &bob.id,
+        &clock,
     ))
     .await
     .expect("sealed");
@@ -891,25 +1271,61 @@ mod whole_send {
         (manager, wallet, coordinator)
     }
 
-    /// The parties' proved reads, as a send judges them at the device's real clock.
-    struct Now;
+    /// The height of the block the canned counts are proved at.
+    const COUNTED_AT_HEIGHT: u64 = 2_000;
 
-    impl Now {
-        fn proved_at() -> KeyExchangeProvedAt {
-            KeyExchangeProvedAt {
+    /// The send's own reads over the shared buckets, as a send judges them at the device's
+    /// real clock: the two identities canned, and the bucket counts those of the buckets as
+    /// they are when asked.
+    struct LiveWrites<'a> {
+        reads: WriteSource,
+        buckets: &'a SharedSource,
+    }
+
+    impl<'a> LiveWrites<'a> {
+        fn new(writer: &Party, recipient: &Party, buckets: &'a SharedSource) -> Self {
+            let proved_at = KeyExchangeProvedAt {
                 height: 990,
                 time_ms: crate::util::now_ms(),
-            }
+            };
+            let mut reads = WriteSource::new(writer, recipient, 5);
+            reads.initiator_proved_at = proved_at;
+            reads.recipient = KeyExchangeRecipientKeyRead::Key {
+                key: key_of(&recipient.identity(), 5),
+                proved_at,
+            };
+            Self { reads, buckets }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl KeyExchangeWriteSource for LiveWrites<'_> {
+        async fn initiator(
+            &self,
+            id: Identifier,
+        ) -> Result<(Option<Identity>, BlockTime), PlatformWalletError> {
+            self.reads.initiator(id).await
         }
 
-        fn write_source(writer: &Party, recipient: &Party) -> WriteSource {
-            let mut source = WriteSource::new(writer, recipient, 5);
-            source.initiator_proved_at = Self::proved_at();
-            source.recipient = KeyExchangeRecipientKeyRead::Key {
-                key: key_of(&recipient.identity(), 5),
-                proved_at: Self::proved_at(),
-            };
-            source
+        async fn recipient_key(
+            &self,
+            id: Identifier,
+            at_ms: TimestampMillis,
+        ) -> Result<KeyExchangeRecipientKeyRead, PlatformWalletError> {
+            self.reads.recipient_key(id, at_ms).await
+        }
+
+        async fn bucket_counts(
+            &self,
+        ) -> Result<([u64; KEY_EXCHANGE_BUCKETS], KeyExchangeProvedAt), PlatformWalletError>
+        {
+            Ok((
+                counts_of(&*self.buckets.0.lock().await),
+                KeyExchangeProvedAt {
+                    height: COUNTED_AT_HEIGHT,
+                    time_ms: crate::util::now_ms(),
+                },
+            ))
         }
     }
 
@@ -926,14 +1342,17 @@ mod whole_send {
         let alice = Party::new(0xA0, &[(5, 0x45)]);
         let bob = Party::new(0xB0, &[(5, 0x47)]);
         let carol = Party::new(0xC0, &[(5, 0x49)]);
+        let dave = Party::new(0xD0, &[(5, 0x4A)]);
         let dir = tempfile::tempdir().expect("temporary shielded store");
         let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
         let crypto = WriterCrypto::of(&[&alice]);
-        let source = SharedSource(AsyncMutex::new(TestSource::new(&[&alice, &bob, &carol])));
+        let source = SharedSource(AsyncMutex::new(TestSource::new(&[
+            &alice, &bob, &carol, &dave,
+        ])));
 
         // The node does not show the entry yet
         let paid: AsyncMutex<Vec<(u8, Vec<u8>)>> = AsyncMutex::new(Vec::new());
-        let to_bob = Now::write_source(&alice, &bob);
+        let to_bob = LiveWrites::new(&alice, &bob, &source);
         let outcome = wallet
             .send_key_exchange_through(
                 &coordinator,
@@ -947,7 +1366,7 @@ mod whole_send {
                     let paid = &paid;
                     async move {
                         paid.lock().await.push((bucket, entry));
-                        Ok(())
+                        Ok(1_000)
                     }
                 },
             )
@@ -993,7 +1412,7 @@ mod whole_send {
             .is_some());
 
         // To carol, with a payment that appends the entry: read back, proved
-        let to_carol = Now::write_source(&alice, &carol);
+        let to_carol = LiveWrites::new(&alice, &carol, &source);
         let outcome = wallet
             .send_key_exchange_through(
                 &coordinator,
@@ -1007,7 +1426,7 @@ mod whole_send {
                     let source = &source;
                     async move {
                         source.0.lock().await.append(bucket, entry);
-                        Ok(())
+                        Ok(COUNTED_AT_HEIGHT + 1)
                     }
                 },
             )
@@ -1036,6 +1455,32 @@ mod whole_send {
             .await
             .exchange(&alice.id, &to_carol_sent.exchange_id)
             .is_some());
+
+        // That payment settled in a block past the one the counts are proved at. Until the
+        // wallet reads counts of that block or a later one, no send goes through on its
+        // reading of the buckets: an entry the payment appended may not be in them
+        let to_dave = LiveWrites::new(&alice, &dave, &source);
+        let behind = wallet
+            .send_key_exchange_through(
+                &coordinator,
+                0,
+                &alice.id,
+                &dave.id,
+                &crypto,
+                &source,
+                &to_dave,
+                |_, _| async { panic!("nothing is paid for") },
+            )
+            .await
+            .expect_err("the counts are of a block before the last payment's");
+        assert!(
+            matches!(
+                behind,
+                PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 }
+            ),
+            "{behind:?}"
+        );
+        assert!(behind.is_retryable());
     }
 
     /// A payment whose result is unknown ends the send with the payment's own error and class:
@@ -1047,7 +1492,7 @@ mod whole_send {
         let bob = Party::new(0xB0, &[(5, 0x47)]);
         let crypto = WriterCrypto::of(&[&alice]);
         let source = SharedSource(AsyncMutex::new(TestSource::new(&[&alice, &bob])));
-        let to_bob = Now::write_source(&alice, &bob);
+        let to_bob = LiveWrites::new(&alice, &bob, &source);
 
         let dir = tempfile::tempdir().expect("temporary shielded store");
         let (_manager, wallet, coordinator) = bound_wallet_of(dir.path(), &alice, true).await;
