@@ -19,11 +19,13 @@
 //! The first two return [`NewIdentityKeysFFI`], released with
 //! [`platform_wallet_new_identity_keys_free`], which wipes the private keys.
 //!
-//! An identity that wants to be written key exchanges adds one more key after it exists, by an
-//! identity update: [`platform_wallet_identity_needs_key_exchange_key`] says whether it lacks
-//! it, and [`platform_wallet_key_exchange_key`] gives it, at the key id the wallet picks, with
-//! its contract bounds, in a [`KeyExchangeKeyFFI`] released with
-//! [`platform_wallet_key_exchange_key_free`].
+//! Where the network has the key exchange contract, a new identity's keys include the two it
+//! holds for key exchanges, bound to the `keyExchange` type (each row carries its bounds). An
+//! identity created before adds them by one identity update:
+//! [`platform_wallet_identity_needs_key_exchange_keys`] says whether it lacks either, and
+//! [`platform_wallet_key_exchange_keys`] gives the ones it lacks, at the key ids the wallet
+//! picks, their private keys to the host's persister and their rows in a
+//! [`NewIdentityKeysFFI`].
 //!
 //! [`IdentityWallet::new_identity_keys_now`]: platform_wallet::wallet::IdentityWallet::new_identity_keys_now
 //! [`IdentityWallet::persist_new_identity_keys`]: platform_wallet::wallet::IdentityWallet::persist_new_identity_keys
@@ -33,13 +35,14 @@ use std::ffi::{c_void, CString};
 use std::os::raw::c_char;
 use std::ptr;
 
-use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::IdentityPublicKey;
 use key_wallet::bip32::DerivationPath;
 use platform_wallet::wallet::IdentityWallet;
-use platform_wallet::{NewIdentityKey, NewIdentityKeys, PlatformWalletError};
+use platform_wallet::{
+    NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey, PlatformWalletError,
+};
 use rs_sdk_ffi::MnemonicResolverHandle;
 use zeroize::Zeroize;
 
@@ -50,6 +53,7 @@ use crate::derive_and_persist_callbacks::{
 use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
+use crate::identity_update::encode_contract_bounds;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 
 /// One key a new identity registers.
@@ -57,22 +61,26 @@ use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 /// Every pointer is owned by Rust until the array it is in is released with
 /// [`platform_wallet_new_identity_keys_free`].
 ///
-/// Layout on a 64-bit target (72 bytes, alignment 8):
+/// Layout on a 64-bit target (120 bytes, alignment 8):
 ///
-/// | offset | field             | size |
-/// |--------|-------------------|------|
-/// | 0      | `key_id`          | 4    |
-/// | 4      | `key_type`        | 1    |
-/// | 5      | `purpose`         | 1    |
-/// | 6      | `security_level`  | 1    |
-/// | 7      | (padding)         | 1    |
-/// | 8      | `public_key`      | 8    |
-/// | 16     | `public_key_len`  | 8    |
-/// | 24     | `public_key_hash` | 20   |
-/// | 44     | (padding)         | 4    |
-/// | 48     | `derivation_path` | 8    |
-/// | 56     | `private_key`     | 8    |
-/// | 64     | `private_key_len` | 8    |
+/// | offset | field                           | size |
+/// |--------|---------------------------------|------|
+/// | 0      | `key_id`                        | 4    |
+/// | 4      | `key_type`                      | 1    |
+/// | 5      | `purpose`                       | 1    |
+/// | 6      | `security_level`                | 1    |
+/// | 7      | (padding)                       | 1    |
+/// | 8      | `public_key`                    | 8    |
+/// | 16     | `public_key_len`                | 8    |
+/// | 24     | `public_key_hash`               | 20   |
+/// | 44     | (padding)                       | 4    |
+/// | 48     | `derivation_path`               | 8    |
+/// | 56     | `private_key`                   | 8    |
+/// | 64     | `private_key_len`               | 8    |
+/// | 72     | `contract_bounds_kind`          | 1    |
+/// | 73     | `contract_bounds_id`            | 32   |
+/// | 105    | (padding)                       | 7    |
+/// | 112    | `contract_bounds_document_type` | 8    |
 #[repr(C)]
 pub struct NewIdentityKeyFFI {
     /// The key id, also the key index of its derivation path.
@@ -108,10 +116,20 @@ pub struct NewIdentityKeyFFI {
     pub private_key: *mut u8,
     /// Length of `private_key`, `0` when it is null.
     pub private_key_len: usize,
+    /// The key's contract bounds, as the registration rows carry them: `0` none, `1` a whole
+    /// contract, `2` a document type of a contract, `3` a contract group. The two keys a new
+    /// identity holds for key exchanges are `2`, bound to the key exchange contract's
+    /// `keyExchange` type; the others are `0`.
+    pub contract_bounds_kind: u8,
+    /// The bound contract's (or group's) id; zeros when `contract_bounds_kind` is `0`.
+    pub contract_bounds_id: [u8; 32],
+    /// NUL-terminated UTF-8 document type name when `contract_bounds_kind` is `2`, null
+    /// otherwise.
+    pub contract_bounds_document_type: *mut c_char,
 }
 
 // Compile-time layout checks: the Swift and Kotlin sides read the row at these offsets.
-const _: [u8; 72] = [0u8; std::mem::size_of::<NewIdentityKeyFFI>()];
+const _: [u8; 120] = [0u8; std::mem::size_of::<NewIdentityKeyFFI>()];
 const _: [u8; 8] = [0u8; std::mem::align_of::<NewIdentityKeyFFI>()];
 
 /// The keys a new identity registers, in key id order: `count` rows at `items`, and the credits
@@ -191,6 +209,10 @@ unsafe fn release_row(row: &mut NewIdentityKeyFFI) {
         row.private_key = ptr::null_mut();
         row.private_key_len = 0;
     }
+    if !row.contract_bounds_document_type.is_null() {
+        drop(CString::from_raw(row.contract_bounds_document_type));
+        row.contract_bounds_document_type = ptr::null_mut();
+    }
 }
 
 /// Releases rows not handed to the host yet.
@@ -220,12 +242,17 @@ fn new_identity_key_row(
 ) -> Result<NewIdentityKeyFFI, PlatformWalletFFIResult> {
     let public_key_hash = public_key_hash_of(key)?;
     let derivation_path = CString::new(derivation_path.to_string())?;
+    let (contract_bounds_kind, contract_bounds_id, contract_bounds_document_type) =
+        encode_contract_bounds(key.contract_bounds())?;
     let (public_key, public_key_len) = leak_bytes(key.data().as_slice());
     let (private_key, private_key_len) = match private_key {
         Some(private_key) => leak_bytes(private_key),
         None => (ptr::null_mut(), 0),
     };
     Ok(NewIdentityKeyFFI {
+        contract_bounds_kind,
+        contract_bounds_id,
+        contract_bounds_document_type,
         key_id: key.id(),
         key_type: key.key_type() as u8,
         purpose: key.purpose() as u8,
@@ -295,6 +322,77 @@ unsafe fn new_identity_keys_of_wallet(
             .await
     })?;
     Ok((wallet_id, identity_wallet, keys))
+}
+
+/// Hands each of `keys`, in order, to the host's persister behind `persister_handle`
+/// ([`PersistKeyArgs`], `private_key_len` bytes of private key), while the wallet is the one the
+/// manager holds (`IdentityWallet::persist_new_identity_keys`), and returns them without their
+/// private keys, which are wiped as each callback returns. The persister's own failure is
+/// returned as `ErrorWalletOperation`; the wallet's refusals as their codes.
+///
+/// # Safety
+/// `persister_handle` must come from [`crate::dash_sdk_identity_key_persister_create`] and stay
+/// valid for the call.
+unsafe fn persist_with_host(
+    identity_wallet: &IdentityWallet,
+    persister_handle: *mut IdentityKeyPersisterHandle,
+    wallet_id: &[u8; 32],
+    identity_index: u32,
+    keys: Vec<NewIdentityKey>,
+) -> Result<Vec<PersistedNewIdentityKey>, PlatformWalletFFIResult> {
+    let persister = &*persister_handle;
+    let persister_vtable = &*persister.vtable;
+    // The persister's own failure, which the wallet only sees as a refusal of the key.
+    let persister_failure: Cell<Option<PlatformWalletFFIResult>> = Cell::new(None);
+    let persist = |key: &NewIdentityKey| -> Result<(), PlatformWalletError> {
+        // The wallet ends the loop on the refusal; the result reported is the FFI's own.
+        let refuse = |result: PlatformWalletFFIResult| {
+            persister_failure.set(Some(result));
+            PlatformWalletError::Persistence("the new identity's key was not stored".to_string())
+        };
+        let public_key_hash = public_key_hash_of(&key.key).map_err(refuse)?;
+        let derivation_path = CString::new(key.derivation_path.to_string())
+            .map_err(|e| refuse(PlatformWalletFFIResult::from(e)))?;
+        let public_key = key.key.data().as_slice();
+        let args = PersistKeyArgs {
+            wallet_id_bytes: wallet_id.as_ptr(),
+            identity_index,
+            key_id: key.key.id(),
+            key_index: key.key.id(),
+            derivation_path_cstr: derivation_path.as_ptr(),
+            public_key_bytes: public_key.as_ptr(),
+            public_key_len: public_key.len(),
+            public_key_hash_bytes: public_key_hash.as_ptr(),
+            private_key_bytes: key.private_key.as_ptr(),
+            key_type: key.key.key_type() as u8,
+            purpose: key.key.purpose() as u8,
+            security_level: key.key.security_level() as u8,
+            private_key_len: key.private_key.len(),
+        };
+        // SAFETY: the caller keeps the persister valid for the call, and every pointer in
+        // `args` lives until the callback returns, which may not keep them.
+        let persisted =
+            unsafe { (persister_vtable.persist_key)(persister.ctx as *const c_void, &args) };
+        if persisted == PERSIST_KEY_SUCCESS {
+            Ok(())
+        } else {
+            Err(refuse(PlatformWalletFFIResult::err(
+                PlatformWalletFFIResultCode::ErrorWalletOperation,
+                format!(
+                    "persister callback failed at (identity={identity_index}, key={})",
+                    key.key.id()
+                ),
+            )))
+        }
+    };
+    // Polled on this thread, so the persister runs on the caller's thread, as the hosts expect.
+    runtime()
+        .block_on(identity_wallet.persist_new_identity_keys(keys, persist))
+        .map_err(|error| {
+            persister_failure
+                .take()
+                .unwrap_or_else(|| PlatformWalletFFIResult::from(error))
+        })
 }
 
 /// Derive the keys the identity at `identity_index` of the wallet behind `wallet_handle`
@@ -372,60 +470,15 @@ pub unsafe extern "C" fn platform_wallet_derive_and_persist_new_identity_keys(
         ..
     } = keys;
 
-    let persister = &*persister_handle;
-    let persister_vtable = &*persister.vtable;
-    // The persister's own failure, which the wallet only sees as a refusal of the key.
-    let persister_failure: Cell<Option<PlatformWalletFFIResult>> = Cell::new(None);
-    let persist = |key: &NewIdentityKey| -> Result<(), PlatformWalletError> {
-        // The wallet ends the loop on the refusal; the result reported is the FFI's own.
-        let refuse = |result: PlatformWalletFFIResult| {
-            persister_failure.set(Some(result));
-            PlatformWalletError::Persistence("the new identity's key was not stored".to_string())
-        };
-        let public_key_hash = public_key_hash_of(&key.key).map_err(refuse)?;
-        let derivation_path = CString::new(key.derivation_path.to_string())
-            .map_err(|e| refuse(PlatformWalletFFIResult::from(e)))?;
-        let public_key = key.key.data().as_slice();
-        let args = PersistKeyArgs {
-            wallet_id_bytes: wallet_id.as_ptr(),
-            identity_index,
-            key_id: key.key.id(),
-            key_index: key.key.id(),
-            derivation_path_cstr: derivation_path.as_ptr(),
-            public_key_bytes: public_key.as_ptr(),
-            public_key_len: public_key.len(),
-            public_key_hash_bytes: public_key_hash.as_ptr(),
-            private_key_bytes: key.private_key.as_ptr(),
-            key_type: key.key.key_type() as u8,
-            purpose: key.key.purpose() as u8,
-            security_level: key.key.security_level() as u8,
-            private_key_len: key.private_key.len(),
-        };
-        // SAFETY: the caller keeps the persister valid for the call, and every pointer in
-        // `args` lives until the callback returns, which may not keep them.
-        let persisted =
-            unsafe { (persister_vtable.persist_key)(persister.ctx as *const c_void, &args) };
-        if persisted == PERSIST_KEY_SUCCESS {
-            Ok(())
-        } else {
-            Err(refuse(PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                format!(
-                    "persister callback failed at (identity={identity_index}, key={})",
-                    key.key.id()
-                ),
-            )))
-        }
-    };
-    // Polled on this thread, so the persister runs on the caller's thread, as the hosts expect.
-    let persisted = runtime().block_on(identity_wallet.persist_new_identity_keys(keys, persist));
-    let persisted = match persisted {
+    let persisted = match persist_with_host(
+        &identity_wallet,
+        persister_handle,
+        &wallet_id,
+        identity_index,
+        keys,
+    ) {
         Ok(persisted) => persisted,
-        Err(error) => {
-            return persister_failure
-                .take()
-                .unwrap_or_else(|| PlatformWalletFFIResult::from(error));
-        }
+        Err(result) => return result,
     };
 
     let mut rows = Vec::with_capacity(persisted.len());
@@ -548,152 +601,60 @@ pub unsafe extern "C" fn platform_wallet_new_identity_funding_minimum(
     }
 }
 
-/// The key an identity adds so that a key exchange can be written to it, with everything an
-/// identity update registering it carries: its key id, type, purpose, security level, data
-/// and contract bounds. Filled by [`platform_wallet_key_exchange_key`], released with
-/// [`platform_wallet_key_exchange_key_free`]. The empty form (`present` false, every pointer
-/// null, every number zero) says no key is needed, and is released as a no-op.
+/// The keys the identity `identity_id` (32 bytes) of the wallet behind `wallet_handle` lacks
+/// for key exchanges (protocol version 16), for the host to add with one identity update: the
+/// key an exchange is written to (an `ML_KEM_768_ECDH_P384` DECRYPTION key of MEDIUM level) and
+/// the key that signs the exchanges it writes (an `ML_DSA_65_ECDSA_P384` AUTHENTICATION key of
+/// HIGH level), each bound to the key exchange contract's `keyExchange` type, whichever it
+/// lacks. A new identity registers both at creation
+/// ([`platform_wallet_derive_and_persist_new_identity_keys`]); this is for an identity created
+/// before.
 ///
-/// The key carries no private key: the wallet's signer derives it from the mnemonic when it
-/// opens a key exchange, at the slot of `key_id`, so the host registers the key under exactly
-/// that `key_id` and stores nothing else for it.
+/// The wallet decides (`IdentityWallet::key_exchange_key_slot`): keys are given where the
+/// network proves a protocol version with key exchanges and the identity, as the network holds
+/// it now, lacks an enabled key of either role. It picks the key ids, the ones after the
+/// identity's highest, recipient key first, and derives the keys there
+/// (`IdentityWallet::key_exchange_keys_at`). Where none is needed `out_keys` is left empty
+/// (`count` 0) and neither the resolver nor the persister is called. Otherwise the wallet's seed
+/// is resolved through `mnemonic_resolver_handle`, keyed by the wallet's id, checked to be the
+/// wallet's own and wiped once the keys are derived, and each key's private key is given to the
+/// persister as for a new identity's keys: the update's proof of possession of the signing key
+/// is made with it, by the host's signer, and the key signs the exchanges the identity writes.
 ///
-/// Layout on a 64-bit target (72 bytes, alignment 8):
+/// On success `out_keys` holds one row per key, without private keys, with their bounds
+/// (`contract_bounds_kind` `2`) and `funding_minimum_credits` 0 (an update is paid from the
+/// identity's balance); release it with [`platform_wallet_new_identity_keys_free`]. On failure
+/// it is left empty, and keys the persister took before the failure stay where it put them.
 ///
-/// | offset | field             | size |
-/// |--------|-------------------|------|
-/// | 0      | `present`         | 1    |
-/// | 1      | `key_type`        | 1    |
-/// | 2      | `purpose`         | 1    |
-/// | 3      | `security_level`  | 1    |
-/// | 4      | `key_id`          | 4    |
-/// | 8      | `public_key`      | 8    |
-/// | 16     | `public_key_len`  | 8    |
-/// | 24     | `contract_id`     | 32   |
-/// | 56     | `document_type`   | 8    |
-/// | 64     | `derivation_path` | 8    |
-#[repr(C)]
-pub struct KeyExchangeKeyFFI {
-    /// Whether a key is given. `false` when the identity needs none.
-    pub present: bool,
-    /// DPP `KeyType` discriminant: `ML_KEM_768_ECDH_P384`.
-    pub key_type: u8,
-    /// DPP `Purpose` discriminant: `DECRYPTION`.
-    pub purpose: u8,
-    /// DPP `SecurityLevel` discriminant: `MEDIUM`.
-    pub security_level: u8,
-    /// The key id the identity registers the key under: the one after the identity's highest.
-    pub key_id: u32,
-    /// The key's data, `public_key_len` bytes (1,233 for `ML_KEM_768_ECDH_P384`).
-    pub public_key: *mut u8,
-    /// Length of `public_key`.
-    pub public_key_len: usize,
-    /// The contract of the key's bounds (`ContractBounds::SingleContractDocumentType`): the key
-    /// exchange system contract.
-    pub contract_id: [u8; 32],
-    /// NUL-terminated UTF-8 name of the document type of the key's bounds, `keyExchange`.
-    pub document_type: *mut c_char,
-    /// NUL-terminated UTF-8 path the wallet derives the key at,
-    /// `m/9'/coin'/5'/0'/13'/identity_index'/key_id'`.
-    pub derivation_path: *mut c_char,
-}
-
-const _: [u8; 72] = [0u8; std::mem::size_of::<KeyExchangeKeyFFI>()];
-const _: [u8; 8] = [0u8; std::mem::align_of::<KeyExchangeKeyFFI>()];
-
-impl KeyExchangeKeyFFI {
-    fn empty() -> Self {
-        Self {
-            present: false,
-            key_type: 0,
-            purpose: 0,
-            security_level: 0,
-            key_id: 0,
-            public_key: ptr::null_mut(),
-            public_key_len: 0,
-            contract_id: [0; 32],
-            document_type: ptr::null_mut(),
-            derivation_path: ptr::null_mut(),
-        }
-    }
-
-    /// `key` as the host registers it, or the refusal of a key without the bounds it must
-    /// carry.
-    fn of(key: &NewIdentityKey) -> Result<Self, PlatformWalletFFIResult> {
-        let Some(ContractBounds::SingleContractDocumentType {
-            id,
-            document_type_name,
-        }) = key.key.contract_bounds()
-        else {
-            return Err(PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                format!(
-                    "the key exchange key {} is not bound to a document type",
-                    key.key.id()
-                ),
-            ));
-        };
-        let document_type = CString::new(document_type_name.as_str())?;
-        let derivation_path = CString::new(key.derivation_path.to_string())?;
-        let (public_key, public_key_len) = leak_bytes(key.key.data().as_slice());
-        Ok(Self {
-            present: true,
-            key_type: key.key.key_type() as u8,
-            purpose: key.key.purpose() as u8,
-            security_level: key.key.security_level() as u8,
-            key_id: key.key.id(),
-            public_key,
-            public_key_len,
-            contract_id: id.to_buffer(),
-            document_type: document_type.into_raw(),
-            derivation_path: derivation_path.into_raw(),
-        })
-    }
-}
-
-/// The key the identity `identity_id` (32 bytes) of the wallet behind `wallet_handle` adds so
-/// that a key exchange can be written to it (`keyExchange` documents of the key exchange system
-/// contract, protocol version 16): an `ML_KEM_768_ECDH_P384` DECRYPTION key of MEDIUM security
-/// level, bound to that contract's `keyExchange` documents. Another identity writes a key
-/// exchange to it, a private entry of that contract. The host adds it with an
-/// identity update: a new identity's keys do not include it.
-///
-/// The wallet decides (`IdentityWallet::key_exchange_key_slot`): a key is given where the
-/// network proves a protocol version with key exchanges and the identity, as the wallet holds
-/// it, has no enabled key an exchange can be written to. It picks the key id, the one after the
-/// identity's highest, and derives the key there (`IdentityWallet::key_exchange_key_at`). Where
-/// no key is needed `out_key` is left empty (`present` false) and the mnemonic resolver is not
-/// called. Otherwise the wallet's seed is resolved through `mnemonic_resolver_handle`, keyed by
-/// the wallet's id, checked to be the wallet's own, and wiped once the key is derived.
-///
-/// On success `out_key` holds the key, or is left empty; release it with
-/// [`platform_wallet_key_exchange_key_free`]. On failure it is left empty.
-///
-/// Errors: `ErrorNullPointer` for a null pointer; `NotFound` for an unknown wallet handle,
-/// and for a wallet removed or re-created while its key was derived; `ErrorIdentityNotFound`
-/// for an identity the wallet does not hold; `ErrorWalletOperation` inside a Tokio runtime or
-/// when the resolver cannot give the mnemonic; the wallet's errors otherwise, each marked as
-/// not sent: `ErrorSdkPinnedBelowProtocolVersion` for an SDK pinned below the version that
-/// brought the key type, `ErrorUnknown` for a resolver that gave another wallet's seed, for a
-/// wallet removed or re-created before its identity was read and for an identity without an
-/// identity index, and the SDK's error when the network's version cannot be proved.
+/// Errors: `ErrorNullPointer` for a null pointer; `NotFound` for an unknown wallet handle, and
+/// for a wallet removed or re-created while its keys were derived or persisted;
+/// `ErrorIdentityNotFound` for an identity the wallet does not hold; `ErrorWalletOperation`
+/// inside a Tokio runtime, when the resolver cannot give the mnemonic or the persister fails;
+/// the wallet's errors otherwise, each marked as not sent: `ErrorSdkPinnedBelowProtocolVersion`
+/// for an SDK pinned below the version that brought a key type, `ErrorUnknown` for a resolver
+/// that gave another wallet's seed, for a wallet removed or re-created before its identity was
+/// read and for an identity without an identity index, and the SDK's error when the network's
+/// version cannot be proved.
 ///
 /// # Safety
 /// - `identity_id` must point to 32 readable bytes.
-/// - `mnemonic_resolver_handle` must come from `dash_sdk_mnemonic_resolver_create` and stay
-///   valid for the call; the caller keeps ownership.
-/// - `out_key` must be valid for writes.
+/// - `mnemonic_resolver_handle` must come from `dash_sdk_mnemonic_resolver_create` and
+///   `persister_handle` from [`crate::dash_sdk_identity_key_persister_create`]; both must stay
+///   valid for the call. The caller keeps ownership of both.
+/// - `out_keys` must be valid for writes.
 #[no_mangle]
-pub unsafe extern "C" fn platform_wallet_key_exchange_key(
+pub unsafe extern "C" fn platform_wallet_key_exchange_keys(
     wallet_handle: Handle,
     identity_id: *const u8,
     mnemonic_resolver_handle: *mut MnemonicResolverHandle,
-    out_key: *mut KeyExchangeKeyFFI,
+    persister_handle: *mut IdentityKeyPersisterHandle,
+    out_keys: *mut NewIdentityKeysFFI,
 ) -> PlatformWalletFFIResult {
-    check_ptr!(out_key);
-    *out_key = KeyExchangeKeyFFI::empty();
+    check_ptr!(out_keys);
+    *out_keys = NewIdentityKeysFFI::empty();
     check_ptr!(identity_id);
     check_ptr!(mnemonic_resolver_handle);
+    check_ptr!(persister_handle);
     if let Err(result) = ensure_not_on_runtime("key exchange key derivation") {
         return result;
     }
@@ -711,72 +672,63 @@ pub unsafe extern "C" fn platform_wallet_key_exchange_key(
             Err(error) => return error.into(),
         };
     // An SDK that cannot build the update is refused before the host is asked to unlock
-    if let Err(error) = identity_wallet.refuse_if_sdk_cannot_add_key_exchange_key(&slot) {
+    if let Err(error) = identity_wallet.refuse_if_sdk_cannot_add_key_exchange_keys(&slot) {
         return error.into();
     }
     let seed = match resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) {
         Ok(seed) => seed,
         Err(result) => return result,
     };
-    let key =
-        match block_on_worker(
-            async move { identity_wallet.key_exchange_key_at(&seed, &slot).await },
-        ) {
-            Ok(key) => key,
-            Err(error) => return error.into(),
-        };
-    // The private key stays with the wallet's key, which is wiped when it drops here.
-    match KeyExchangeKeyFFI::of(&key) {
-        Ok(filled) => {
-            *out_key = filled;
-            PlatformWalletFFIResult::ok()
+    let identity_index = slot.identity_index;
+    let derive_wallet = identity_wallet.clone();
+    let keys = match block_on_worker(async move {
+        derive_wallet.key_exchange_keys_at(&seed, &slot).await
+    }) {
+        Ok(keys) => keys,
+        Err(error) => return error.into(),
+    };
+    let persisted = match persist_with_host(
+        &identity_wallet,
+        persister_handle,
+        &wallet_id,
+        identity_index,
+        keys,
+    ) {
+        Ok(persisted) => persisted,
+        Err(result) => return result,
+    };
+    let mut rows = Vec::with_capacity(persisted.len());
+    for key in &persisted {
+        match new_identity_key_row(&key.key, &key.derivation_path, None) {
+            Ok(row) => rows.push(row),
+            Err(result) => {
+                release_rows(rows);
+                return result;
+            }
         }
-        Err(result) => result,
     }
-}
-
-/// Release what [`platform_wallet_key_exchange_key`] filled. `key` is reset to the empty form,
-/// so a second call does nothing; a null `key` or the empty form is a no-op.
-///
-/// # Safety
-/// `key` must be null or point to a struct that export filled, not released already.
-#[no_mangle]
-pub unsafe extern "C" fn platform_wallet_key_exchange_key_free(key: *mut KeyExchangeKeyFFI) {
-    if key.is_null() {
-        return;
-    }
-    let owned = std::mem::replace(&mut *key, KeyExchangeKeyFFI::empty());
-    if !owned.public_key.is_null() {
-        release_bytes(owned.public_key, owned.public_key_len, false);
-    }
-    if !owned.document_type.is_null() {
-        drop(CString::from_raw(owned.document_type));
-    }
-    if !owned.derivation_path.is_null() {
-        drop(CString::from_raw(owned.derivation_path));
-    }
+    hand_over(rows, 0, out_keys);
+    PlatformWalletFFIResult::ok()
 }
 
 /// Whether the identity `identity_id` (32 bytes) of the wallet behind `wallet_handle` has yet
-/// to add the key a key exchange is written to
-/// (`IdentityWallet::identity_needs_key_exchange_key`): the network proves a protocol version
-/// with key exchanges and the identity, as the wallet holds it, has no enabled
-/// `ML_KEM_768_ECDH_P384` DECRYPTION key bound to the `keyExchange` document type. Until it
-/// adds [`platform_wallet_key_exchange_key`] with an identity update, no identity can write a
-/// key exchange to it there; opening the exchanges it wrote needs no such key. Written to `out_needs` on
+/// to add a key for key exchanges (`IdentityWallet::identity_needs_key_exchange_keys`): the
+/// network proves a protocol version with key exchanges and the identity, as the network holds
+/// it, lacks an enabled key an exchange can be written to or one that can sign an exchange.
+/// [`platform_wallet_key_exchange_keys`] gives what it lacks. Written to `out_needs` on
 /// success; `false` where the network has no key exchanges. Reads no seed.
 ///
 /// Errors: `ErrorNullPointer` for a null pointer; `NotFound` for an unknown wallet handle;
 /// `ErrorIdentityNotFound` for an identity the wallet does not hold, on every network;
 /// `ErrorWalletOperation` inside a Tokio runtime; `ErrorUnknown` for a wallet removed or
-/// re-created during the call and for an identity without an identity index where the key is
+/// re-created during the call and for an identity without an identity index where a key is
 /// needed; and the SDK's error when the network's version cannot be proved.
 ///
 /// # Safety
 /// - `identity_id` must point to 32 readable bytes.
 /// - `out_needs` must be valid for writes.
 #[no_mangle]
-pub unsafe extern "C" fn platform_wallet_identity_needs_key_exchange_key(
+pub unsafe extern "C" fn platform_wallet_identity_needs_key_exchange_keys(
     wallet_handle: Handle,
     identity_id: *const u8,
     out_needs: *mut bool,
@@ -794,7 +746,7 @@ pub unsafe extern "C" fn platform_wallet_identity_needs_key_exchange_key(
     let identity_id = dpp::prelude::Identifier::from(*(identity_id as *const [u8; 32]));
     match block_on_worker(async move {
         identity_wallet
-            .identity_needs_key_exchange_key(&identity_id)
+            .identity_needs_key_exchange_keys(&identity_id)
             .await
     }) {
         Ok(needs) => {
@@ -839,6 +791,7 @@ mod tests {
     };
     use dash_sdk::platform::identity_keys::NEW_IDENTITY_KEYS;
     use dpp::identity::KeyType;
+    use dpp::identity::{Purpose, SecurityLevel};
     use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
     use dpp::version::PlatformVersion;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -1041,17 +994,14 @@ mod tests {
             .with_item(handle, |wallet| wallet.wallet_id())
             .expect("the wallet");
         let persisted = unsafe { (*captured).0.lock().unwrap().clone() };
-        assert_eq!(persisted.len(), NEW_IDENTITY_KEYS.len());
+        // The SDK's four keys and the two for key exchanges.
+        assert_eq!(persisted.len(), NEW_IDENTITY_KEYS.len() + 2);
         let returned = unsafe { rows(&out) };
-        assert_eq!(returned.len(), NEW_IDENTITY_KEYS.len());
-        for (((key, persisted), (row, path, public_key, private_key)), &(_, _, key_type)) in
-            expected
-                .iter()
-                .zip(&persisted)
-                .zip(&returned)
-                .zip(&NEW_IDENTITY_KEYS)
+        assert_eq!(returned.len(), NEW_IDENTITY_KEYS.len() + 2);
+        for ((key, persisted), (row, path, public_key, private_key)) in
+            expected.iter().zip(&persisted).zip(&returned)
         {
-            assert_eq!(key.key.key_type(), key_type);
+            let key_type = key.key.key_type();
             assert_eq!(persisted.wallet_id, wallet_id);
             assert_eq!(persisted.identity_index, IDENTITY_INDEX);
             assert_eq!(persisted.key_id, key.key.id());
@@ -1095,18 +1045,46 @@ mod tests {
             assert!(row.private_key.is_null());
             assert_eq!(row.private_key_len, 0);
             assert!(private_key.is_empty());
+            if key.key.contract_bounds().is_some() {
+                assert_eq!(row.contract_bounds_kind, 2);
+                assert_eq!(
+                    row.contract_bounds_id,
+                    dpp::data_contracts::SystemDataContract::KeyExchange
+                        .id()
+                        .to_buffer()
+                );
+                assert_eq!(
+                    unsafe { CStr::from_ptr(row.contract_bounds_document_type) }
+                        .to_str()
+                        .expect("UTF-8"),
+                    dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME
+                );
+            } else {
+                assert_eq!(row.contract_bounds_kind, 0);
+                assert!(row.contract_bounds_document_type.is_null());
+            }
         }
-        // The roles and types of the SDK's set, by key id.
+        // The roles and types of the SDK's set by key id, then the two for key exchanges.
         let roles: Vec<(u8, u8, u8)> = returned
             .iter()
             .map(|(row, ..)| (row.purpose, row.security_level, row.key_type))
             .collect();
-        let sdk_roles: Vec<(u8, u8, u8)> = NEW_IDENTITY_KEYS
+        let mut sdk_roles: Vec<(u8, u8, u8)> = NEW_IDENTITY_KEYS
             .iter()
             .map(|(purpose, security_level, key_type)| {
                 (*purpose as u8, *security_level as u8, *key_type as u8)
             })
             .collect();
+        sdk_roles.push((
+            Purpose::DECRYPTION as u8,
+            SecurityLevel::MEDIUM as u8,
+            KeyType::ML_KEM_768_ECDH_P384 as u8,
+        ));
+        sdk_roles.push((
+            Purpose::AUTHENTICATION as u8,
+            SecurityLevel::HIGH as u8,
+            KeyType::ML_DSA_65_ECDSA_P384 as u8,
+        ));
         assert_eq!(roles, sdk_roles);
 
         unsafe {
@@ -1547,14 +1525,16 @@ mod tests {
         id
     }
 
-    /// The key for key exchanges reaches the host complete: the key the wallet derives at the
-    /// key id after the identity's highest, with its role and its bounds (the key exchange
-    /// contract and `keyExchange`), and no private key, where the network proves a version
-    /// with key exchanges. Where it does not, the result is the empty form, both pointers
-    /// null, and the mnemonic resolver is never called: one with no mnemonic would fail.
+    /// The keys for key exchanges an identity lacks reach the host complete: the key an
+    /// exchange is written to and the key that signs exchanges, at the two key ids after the
+    /// identity's highest, with their roles and bounds (the key exchange contract and
+    /// `keyExchange`), each private key given to the persister and none in the rows, where the
+    /// network proves a version with key exchanges. Where it does not, no row is given and
+    /// neither the mnemonic resolver nor the persister is called: a resolver with no mnemonic
+    /// would fail.
     #[test]
-    fn should_give_the_key_exchange_key_where_the_network_has_key_exchanges() {
-        use platform_wallet::key_exchange_key;
+    fn should_give_the_key_exchange_keys_where_the_network_has_key_exchanges() {
+        use platform_wallet::{key_exchange_key, key_exchange_signing_key};
 
         const KEYS: u32 = 6;
         let latest = PlatformVersion::latest().protocol_version;
@@ -1566,13 +1546,18 @@ mod tests {
             } else {
                 missing_mnemonic_resolver()
             };
-            let mut out = KeyExchangeKeyFFI::empty();
+            let captured = Box::into_raw(Box::new(Capture(Mutex::new(Vec::new()))));
+            let persister = unsafe {
+                dash_sdk_identity_key_persister_create(captured as *mut c_void, capture, no_destroy)
+            };
+            let mut out = NewIdentityKeysFFI::empty();
 
             let result = unsafe {
-                platform_wallet_key_exchange_key(
+                platform_wallet_key_exchange_keys(
                     handle,
                     identity_id.as_bytes().as_ptr(),
                     resolver,
+                    persister,
                     &mut out,
                 )
             };
@@ -1588,10 +1573,9 @@ mod tests {
                         .into_owned()
                 }
             );
-            assert_eq!(out.present, has_key_exchanges, "at {version}");
             let mut needs = !has_key_exchanges;
             let result = unsafe {
-                platform_wallet_identity_needs_key_exchange_key(
+                platform_wallet_identity_needs_key_exchange_keys(
                     handle,
                     identity_id.as_bytes().as_ptr(),
                     &mut needs,
@@ -1599,49 +1583,65 @@ mod tests {
             };
             assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
             assert_eq!(needs, has_key_exchanges, "at {version}");
+            let persisted = unsafe { (*captured).0.lock().unwrap().clone() };
             if has_key_exchanges {
                 let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
-                let expected =
-                    key_exchange_key(&seed, dashcore::Network::Testnet, IDENTITY_INDEX, KEYS)
-                        .expect("the key for key exchanges");
-                assert_eq!(out.key_id, KEYS, "the key id after the identity's highest");
-                assert_eq!(out.key_type, KeyType::ML_KEM_768_ECDH_P384 as u8);
-                assert_eq!(out.purpose, expected.key.purpose() as u8);
-                assert_eq!(out.security_level, expected.key.security_level() as u8);
-                let public_key =
-                    unsafe { std::slice::from_raw_parts(out.public_key, out.public_key_len) };
-                assert_eq!(public_key, expected.key.data().as_slice());
-                assert_eq!(
-                    out.contract_id,
-                    dpp::data_contracts::SystemDataContract::KeyExchange
-                        .id()
-                        .to_buffer()
-                );
-                let document_type = unsafe { CStr::from_ptr(out.document_type) };
-                assert_eq!(
-                    document_type.to_str().expect("UTF-8"),
-                    dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME
-                );
-                let path = unsafe { CStr::from_ptr(out.derivation_path) };
-                assert_eq!(
-                    path.to_str().expect("UTF-8"),
-                    expected.derivation_path.to_string()
-                );
+                let network = dashcore::Network::Testnet;
+                let expected = [
+                    key_exchange_key(&seed, network, IDENTITY_INDEX, KEYS).expect("a key"),
+                    key_exchange_signing_key(&seed, network, IDENTITY_INDEX, KEYS + 1)
+                        .expect("a key"),
+                ];
+                let returned = unsafe { rows(&out) };
+                assert_eq!(returned.len(), 2);
+                assert_eq!(persisted.len(), 2);
+                assert_eq!(out.funding_minimum_credits, 0);
+                for ((key, (row, path, public_key, private_key)), persisted) in
+                    expected.iter().zip(&returned).zip(&persisted)
+                {
+                    assert_eq!(row.key_id, key.key.id());
+                    assert_eq!(row.key_type, key.key.key_type() as u8);
+                    assert_eq!(row.purpose, key.key.purpose() as u8);
+                    assert_eq!(row.security_level, key.key.security_level() as u8);
+                    assert_eq!(public_key.as_slice(), key.key.data().as_slice());
+                    assert_eq!(*path, key.derivation_path.to_string());
+                    assert!(private_key.is_empty());
+                    assert_eq!(row.contract_bounds_kind, 2);
+                    assert_eq!(
+                        row.contract_bounds_id,
+                        dpp::data_contracts::SystemDataContract::KeyExchange
+                            .id()
+                            .to_buffer()
+                    );
+                    let document_type =
+                        unsafe { CStr::from_ptr(row.contract_bounds_document_type) };
+                    assert_eq!(
+                        document_type.to_str().expect("UTF-8"),
+                        dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME
+                    );
+                    assert_eq!(persisted.key_id, key.key.id());
+                    assert_eq!(persisted.private_key, key.private_key.as_slice());
+                    assert_eq!(
+                        persisted.private_key.len(),
+                        key.key.key_type().private_key_size()
+                    );
+                }
+                assert_eq!(returned[0].0.key_id, KEYS, "the key id after the highest");
+                assert_eq!(returned[0].0.key_type, KeyType::ML_KEM_768_ECDH_P384 as u8);
+                assert_eq!(returned[1].0.key_type, KeyType::ML_DSA_65_ECDSA_P384 as u8);
             } else {
-                // The empty form: nothing to read, nothing to free.
-                assert!(out.public_key.is_null());
-                assert_eq!(out.public_key_len, 0);
-                assert!(out.document_type.is_null());
-                assert!(out.derivation_path.is_null());
-                assert_eq!(out.key_id, 0);
+                assert!(out.items.is_null());
+                assert_eq!(out.count, 0);
+                assert!(persisted.is_empty());
             }
 
             unsafe {
-                platform_wallet_key_exchange_key_free(&mut out);
-                assert!(!out.present && out.public_key.is_null());
-                platform_wallet_key_exchange_key_free(&mut out);
-                platform_wallet_key_exchange_key_free(ptr::null_mut());
+                platform_wallet_new_identity_keys_free(&mut out);
+                assert!(out.items.is_null());
+                platform_wallet_new_identity_keys_free(&mut out);
+                dash_sdk_identity_key_persister_destroy(persister);
                 dash_sdk_mnemonic_resolver_destroy(resolver);
+                drop(Box::from_raw(captured));
             }
             PLATFORM_WALLET_STORAGE.remove(handle);
         }
@@ -1654,22 +1654,31 @@ mod tests {
     fn should_refuse_an_identity_the_wallet_does_not_hold_and_an_unknown_handle() {
         let latest = PlatformVersion::latest().protocol_version;
         let stranger = [7u8; 32];
+        // Never reached: every call is refused first.
+        let persister =
+            unsafe { dash_sdk_identity_key_persister_create(ptr::null_mut(), refuse, no_destroy) };
         for version in [latest, 15] {
             let (_manager, handle) = wallet_at(Some(version));
             let resolver = missing_mnemonic_resolver();
-            let mut out = KeyExchangeKeyFFI::empty();
+            let mut out = NewIdentityKeysFFI::empty();
             let result = unsafe {
-                platform_wallet_key_exchange_key(handle, stranger.as_ptr(), resolver, &mut out)
+                platform_wallet_key_exchange_keys(
+                    handle,
+                    stranger.as_ptr(),
+                    resolver,
+                    persister,
+                    &mut out,
+                )
             };
             assert_eq!(
                 result.code,
                 PlatformWalletFFIResultCode::ErrorIdentityNotFound,
                 "{version}"
             );
-            assert!(!out.present);
+            assert!(out.items.is_null());
             let mut needs = true;
             let result = unsafe {
-                platform_wallet_identity_needs_key_exchange_key(
+                platform_wallet_identity_needs_key_exchange_keys(
                     handle,
                     stranger.as_ptr(),
                     &mut needs,
@@ -1686,39 +1695,65 @@ mod tests {
         }
 
         let resolver = test_mnemonic_resolver();
-        let mut out = KeyExchangeKeyFFI::empty();
+        let mut out = NewIdentityKeysFFI::empty();
         let result = unsafe {
-            platform_wallet_key_exchange_key(Handle::MAX, stranger.as_ptr(), resolver, &mut out)
+            platform_wallet_key_exchange_keys(
+                Handle::MAX,
+                stranger.as_ptr(),
+                resolver,
+                persister,
+                &mut out,
+            )
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
         for result in [
             unsafe {
-                platform_wallet_key_exchange_key(
+                platform_wallet_key_exchange_keys(
                     Handle::MAX,
                     stranger.as_ptr(),
+                    ptr::null_mut(),
+                    persister,
+                    &mut out,
+                )
+            },
+            unsafe {
+                platform_wallet_key_exchange_keys(
+                    Handle::MAX,
+                    stranger.as_ptr(),
+                    resolver,
                     ptr::null_mut(),
                     &mut out,
                 )
             },
             unsafe {
-                platform_wallet_key_exchange_key(Handle::MAX, ptr::null(), resolver, &mut out)
+                platform_wallet_key_exchange_keys(
+                    Handle::MAX,
+                    ptr::null(),
+                    resolver,
+                    persister,
+                    &mut out,
+                )
             },
             unsafe {
-                platform_wallet_key_exchange_key(
+                platform_wallet_key_exchange_keys(
                     Handle::MAX,
                     stranger.as_ptr(),
                     resolver,
+                    persister,
                     ptr::null_mut(),
                 )
             },
         ] {
             assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
         }
-        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+        unsafe {
+            dash_sdk_mnemonic_resolver_destroy(resolver);
+            dash_sdk_identity_key_persister_destroy(persister);
+        }
 
         let mut needs = true;
         let result = unsafe {
-            platform_wallet_identity_needs_key_exchange_key(
+            platform_wallet_identity_needs_key_exchange_keys(
                 Handle::MAX,
                 stranger.as_ptr(),
                 &mut needs,

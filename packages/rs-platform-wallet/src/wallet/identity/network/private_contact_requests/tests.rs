@@ -22,6 +22,7 @@ use crate::wallet::identity::network::contacts::RegisterExternalError;
 #[cfg(feature = "shielded")]
 use crate::wallet::identity::network::derive_ecdsa_identity_auth_keypair_from_master;
 use crate::wallet::identity::network::identity_auth_derivation_path_for_type;
+use crate::wallet::identity::network::key_exchange_signing_key;
 use crate::wallet::identity::network::SeedCryptoProvider;
 #[cfg(feature = "shielded")]
 use crate::wallet::identity::network::MASTER_KEY_INDEX;
@@ -12977,6 +12978,26 @@ fn identity_with_key_exchange_key(phrase: &str, id: [u8; 32]) -> Identity {
     identity
 }
 
+/// The key id [`identity_with_key_exchange_keys`] holds the key that signs exchanges at.
+const KEY_EXCHANGE_SIGNING_KEY_ID: KeyID = 5;
+
+/// [`identity_with_key_exchange_key`] with the key that signs exchanges too, at
+/// [`KEY_EXCHANGE_SIGNING_KEY_ID`]: the wallet's `key_exchange_signing_key` for `phrase`'s seed.
+fn identity_with_key_exchange_keys(phrase: &str, id: [u8; 32]) -> Identity {
+    let mut identity = identity_with_key_exchange_key(phrase, id);
+    identity.add_public_key(
+        key_exchange_signing_key(
+            &seed(phrase),
+            Network::Testnet,
+            0,
+            KEY_EXCHANGE_SIGNING_KEY_ID,
+        )
+        .expect("the signing key derives")
+        .key,
+    );
+    identity
+}
+
 /// [`wallet_at`] at `platform_version`, on a network a verified answer showed at
 /// `network_version`.
 async fn wallet_proved_at(
@@ -12998,12 +13019,15 @@ async fn wallet_proved_at(
     .await
 }
 
-/// The wallet tells a host whether an identity has yet to add the key a key exchange is
-/// written to, and where: the key id after the identity's highest, at its identity index.
-/// It derives the key there from its own seed only, and reads no seed to say the key is
-/// not needed. On a network that proves a version without key exchanges neither applies.
+/// The wallet tells a host whether an identity has yet to add the keys it holds for key
+/// exchanges, and where: the key ids after the identity's highest, at its identity index, the
+/// key an exchange is written to first. It derives the keys there from its own seed only, and
+/// reads no seed to say none is needed. An identity that holds one of the two is given a slot
+/// for the other alone. On a network that proves a version without key exchanges none of
+/// this applies.
 #[tokio::test]
-async fn should_give_the_slot_of_the_key_exchange_key_an_identity_lacks_and_derive_it() {
+async fn should_give_the_slot_of_the_key_exchange_keys_an_identity_lacks_and_derive_them() {
+    let with_keys = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
     let with_key = identity_with_key_exchange_key(ALICE_PHRASE, ALICE);
     let without = without_key(&with_key, KEY_EXCHANGE_KEY_ID);
     let bob = identity(BOB_PHRASE, BOB);
@@ -13018,14 +13042,38 @@ async fn should_give_the_slot_of_the_key_exchange_key_an_identity_lacks_and_deri
     )
     .await;
     let iw = alice_wallet.identity();
+    let slot = iw
+        .key_exchange_key_slot(&with_key.id())
+        .await
+        .expect("an answer")
+        .expect("the identity lacks the signing key");
+    assert_eq!(slot.recipient_key_id, None, "it holds the key written to");
+    assert_eq!(slot.signing_key_id, Some(KEY_EXCHANGE_KEY_ID + 1));
+    let derived = iw
+        .key_exchange_keys_at(&seed(ALICE_PHRASE), &slot)
+        .await
+        .expect("the wallet's own seed derives it");
+    assert_eq!(derived.len(), 1);
+    assert_eq!(derived[0].key.key_type(), KeyType::ML_DSA_65_ECDSA_P384);
+    assert_eq!(derived[0].key.security_level(), SecurityLevel::HIGH);
+
+    let (_manager, alice_wallet) = wallet_proved_at(
+        ALICE_PHRASE,
+        &with_keys,
+        &[&with_keys, &bob],
+        latest,
+        latest.protocol_version,
+    )
+    .await;
+    let iw = alice_wallet.identity();
     assert_eq!(
-        iw.key_exchange_key_slot(&with_key.id())
+        iw.key_exchange_key_slot(&with_keys.id())
             .await
             .expect("a slot"),
         None
     );
     assert!(!iw
-        .identity_needs_key_exchange_key(&with_key.id())
+        .identity_needs_key_exchange_keys(&with_keys.id())
         .await
         .expect("the answer"));
 
@@ -13043,26 +13091,41 @@ async fn should_give_the_slot_of_the_key_exchange_key_an_identity_lacks_and_deri
         .await
         .expect("an answer")
         .expect("the identity lacks the key");
-    // Keys 0, 1 and 2 remain: the key goes after them.
-    assert_eq!(slot.key_id, DECRYPTION_KEY_ID + 1);
+    // Keys 0, 1 and 2 remain: the keys go after them, the key written to first.
+    assert_eq!(slot.recipient_key_id, Some(DECRYPTION_KEY_ID + 1));
+    assert_eq!(slot.signing_key_id, Some(DECRYPTION_KEY_ID + 2));
     assert_eq!(slot.identity_index, 0);
     assert_eq!(slot.identity_id, without.id());
     assert!(iw
-        .identity_needs_key_exchange_key(&without.id())
+        .identity_needs_key_exchange_keys(&without.id())
         .await
         .expect("the answer"));
     let derived = iw
-        .key_exchange_key_at(&seed(ALICE_PHRASE), &slot)
+        .key_exchange_keys_at(&seed(ALICE_PHRASE), &slot)
         .await
-        .expect("the wallet's own seed derives it");
-    assert_eq!(derived.key.id(), slot.key_id);
+        .expect("the wallet's own seed derives them");
+    assert_eq!(derived.len(), 2);
+    let recipient_key_id = DECRYPTION_KEY_ID + 1;
+    assert_eq!(derived[0].key.id(), recipient_key_id);
     assert_eq!(
-        derived.key.data().as_slice(),
-        ml_kem_public_key(ALICE_PHRASE, slot.key_id).as_slice(),
+        derived[0].key.data().as_slice(),
+        ml_kem_public_key(ALICE_PHRASE, recipient_key_id).as_slice(),
         "the key the identity registers at that id"
     );
-    assert_eq!(derived.key.purpose(), Purpose::DECRYPTION);
-    let refused = iw.key_exchange_key_at(&seed(BOB_PHRASE), &slot).await;
+    assert_eq!(derived[0].key.purpose(), Purpose::DECRYPTION);
+    assert_eq!(derived[1].key.id(), recipient_key_id + 1);
+    assert_eq!(
+        derived[1].key,
+        key_exchange_signing_key(
+            &seed(ALICE_PHRASE),
+            Network::Testnet,
+            0,
+            recipient_key_id + 1
+        )
+        .expect("the signing key")
+        .key
+    );
+    let refused = iw.key_exchange_keys_at(&seed(BOB_PHRASE), &slot).await;
     assert!(
         matches!(
             source_of(&refused),
@@ -13126,7 +13189,7 @@ async fn should_decide_the_key_exchange_key_by_the_network_version_not_the_sdk_p
     // Asked with no seed, as a host asks before it unlocks the mnemonic
     let refused = behind
         .identity()
-        .refuse_if_sdk_cannot_add_key_exchange_key(&slot);
+        .refuse_if_sdk_cannot_add_key_exchange_keys(&slot);
     assert!(
         matches!(
             source_of(&refused),
@@ -13136,7 +13199,7 @@ async fn should_decide_the_key_exchange_key_by_the_network_version_not_the_sdk_p
     );
     let refused = behind
         .identity()
-        .key_exchange_key_at(&seed(ALICE_PHRASE), &slot)
+        .key_exchange_keys_at(&seed(ALICE_PHRASE), &slot)
         .await;
     assert!(
         matches!(
@@ -13153,8 +13216,11 @@ async fn should_decide_the_key_exchange_key_by_the_network_version_not_the_sdk_p
 /// key, leaves nothing to add.
 #[tokio::test]
 async fn should_plan_the_key_exchange_key_slot_from_the_identity_the_network_holds() {
-    let with_key = identity_with_key_exchange_key(ALICE_PHRASE, ALICE);
-    let without = without_key(&with_key, KEY_EXCHANGE_KEY_ID);
+    let with_keys = identity_with_key_exchange_keys(ALICE_PHRASE, ALICE);
+    let without = without_key(
+        &identity_with_key_exchange_key(ALICE_PHRASE, ALICE),
+        KEY_EXCHANGE_KEY_ID,
+    );
     let bob = identity(BOB_PHRASE, BOB);
     let latest = PlatformVersion::latest();
 
@@ -13188,15 +13254,15 @@ async fn should_plan_the_key_exchange_key_slot_from_the_identity_the_network_hol
         .expect("an answer")
         .expect("the identity lacks the key");
     assert_eq!(
-        slot.key_id,
-        DECRYPTION_KEY_ID + 2,
+        (slot.recipient_key_id, slot.signing_key_id),
+        (Some(DECRYPTION_KEY_ID + 2), Some(DECRYPTION_KEY_ID + 3)),
         "past the key another device added"
     );
 
     let (_manager, alice_wallet) = wallet_proved_at(
         ALICE_PHRASE,
         &without,
-        &[&with_key, &bob],
+        &[&with_keys, &bob],
         latest,
         latest.protocol_version,
     )
@@ -13208,7 +13274,7 @@ async fn should_plan_the_key_exchange_key_slot_from_the_identity_the_network_hol
             .await
             .expect("an answer"),
         None,
-        "the network already holds the key"
+        "the network already holds the keys"
     );
 }
 
@@ -13244,7 +13310,7 @@ async fn should_derive_the_key_exchange_key_only_for_a_slot_of_this_wallet() {
         ..slot.clone()
     };
     let refused = iw
-        .key_exchange_key_at(&seed(ALICE_PHRASE), &of_another_identity)
+        .key_exchange_keys_at(&seed(ALICE_PHRASE), &of_another_identity)
         .await;
     assert!(
         matches!(
@@ -13259,7 +13325,7 @@ async fn should_derive_the_key_exchange_key_only_for_a_slot_of_this_wallet() {
         ..slot.clone()
     };
     let refused = iw
-        .key_exchange_key_at(&seed(ALICE_PHRASE), &at_another_index)
+        .key_exchange_keys_at(&seed(ALICE_PHRASE), &at_another_index)
         .await;
     assert!(
         matches!(
@@ -13282,7 +13348,7 @@ async fn should_derive_the_key_exchange_key_only_for_a_slot_of_this_wallet() {
     .await;
     let refused = other_wallet
         .identity()
-        .key_exchange_key_at(&seed(ALICE_PHRASE), &slot)
+        .key_exchange_keys_at(&seed(ALICE_PHRASE), &slot)
         .await;
     assert!(
         matches!(
@@ -13292,7 +13358,7 @@ async fn should_derive_the_key_exchange_key_only_for_a_slot_of_this_wallet() {
         "{refused:?}"
     );
     // The wallet that gave it still derives there
-    iw.key_exchange_key_at(&seed(ALICE_PHRASE), &slot)
+    iw.key_exchange_keys_at(&seed(ALICE_PHRASE), &slot)
         .await
         .expect("the issuing wallet derives the key");
 }
@@ -13320,7 +13386,7 @@ async fn should_answer_the_key_exchange_key_check_only_for_a_held_identity_of_th
         )
         .await;
         let iw = alice_wallet.identity().clone();
-        let not_held = iw.identity_needs_key_exchange_key(&bob.id()).await;
+        let not_held = iw.identity_needs_key_exchange_keys(&bob.id()).await;
         assert!(
             matches!(
                 source_of(&not_held),
@@ -13333,7 +13399,7 @@ async fn should_answer_the_key_exchange_key_check_only_for_a_held_identity_of_th
             .remove_wallet(&alice_wallet.wallet_id())
             .await
             .expect("removed");
-        let removed = iw.identity_needs_key_exchange_key(&alice.id()).await;
+        let removed = iw.identity_needs_key_exchange_keys(&alice.id()).await;
         assert!(
             matches!(
                 source_of(&removed),

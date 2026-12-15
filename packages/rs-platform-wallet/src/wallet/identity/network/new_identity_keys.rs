@@ -3,7 +3,9 @@
 //! registered key its derivation breadcrumb when its type alone does not.
 //!
 //! Where the network admits post-quantum identity keys, a new identity registers the SDK's set
-//! (`dash_sdk::platform::identity_keys::derive_new_identity_keys`). Before that the network does
+//! (`dash_sdk::platform::identity_keys::derive_new_identity_keys`), and where it has the key
+//! exchange contract the two keys it holds for key exchanges after them ([`key_exchange_key`],
+//! [`key_exchange_signing_key`]). Before that the network does
 //! not know the key type, so a new identity registers the classical set this module owns
 //! ([`classical_new_identity_keys`]): secp256k1 keys on DIP-9's ECDSA identity path. The SDK's
 //! admission rule (`check_identity_create_keys`) makes the choice, here alone: a host asks for
@@ -16,7 +18,8 @@ use dash_sdk::platform::identity_keys::{
     check_identity_create_keys, derive_new_identity_keys, IdentityCreateKeysError,
 };
 use dash_sdk::platform::key_exchange::{
-    key_exchange_recipient_keys, KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+    key_exchange_initiator_keys, key_exchange_recipient_keys, key_exchange_recipient_public_key,
+    key_exchange_signing_public_key,
 };
 use dash_sdk::Sdk;
 use dpp::data_contracts::SystemDataContract;
@@ -51,83 +54,103 @@ use super::key_admission::{
 /// How many keys the classical set of a new identity holds ([`classical_new_identity_keys`]).
 pub const CLASSICAL_NEW_IDENTITY_KEY_COUNT: u32 = 4;
 
-/// The key the identity at `identity_index` of the wallet whose BIP39 seed is `seed` holds for
-/// key exchanges (`keyExchange` documents of the key exchange system contract, protocol
-/// version 16), at key id `key_id`, with its private key and path: an `ML_KEM_768_ECDH_P384`
-/// DECRYPTION key of MEDIUM security level, bound to that contract's `keyExchange` documents,
-/// derived in the hardened tree at the slot of its key id ([`identity_key_derivation_path`]).
+/// The key the identity at `identity_index` of the wallet whose BIP39 seed is `seed` holds so
+/// that key exchanges can be written to it (`keyExchange` entries of the key exchange system
+/// contract, protocol version 16), at key id `key_id`, with its private key and path: the SDK's
+/// `key_exchange_recipient_public_key`, an `ML_KEM_768_ECDH_P384` DECRYPTION key of MEDIUM
+/// level bound to the `keyExchange` type, derived at the slot of its key id
+/// ([`identity_key_derivation_path`]).
 ///
 /// It is the key another identity encapsulates a key exchange to: a private entry of the key
-/// exchange contract, whose sender the recipient learns only by opening it. Only an identity
-/// that wants to be written a new exchange needs it. Without it, an identity still opens the
-/// exchanges it wrote, through its recovery secret, and nobody can write one to it. Writing an
-/// exchange takes the writer's `ML_DSA_65_ECDSA_P384` signing key instead, not this one.
+/// exchange contract, whose sender the recipient learns only by opening it. Without it, an
+/// identity still opens the exchanges it wrote, through its recovery secret, and nobody can
+/// write one to it.
 ///
-/// An identity adds it with an identity update once it exists: a new identity's keys
-/// ([`new_identity_keys`]) do not include it. [`IdentityWallet::key_exchange_key_slot`] picks
-/// `key_id` for an identity of the wallet and [`IdentityWallet::key_exchange_key_at`] derives
-/// the key there.
-///
-/// The wallet opens an exchange with the key at the slot of the key id its envelope names
-/// (`KeyExchangeCryptoProvider::key_exchange_decapsulate`), so the key must be registered
-/// under the `key_id` it was derived for.
-///
-/// The writer's signing key, an `ML_DSA_65_ECDSA_P384` (type 11) AUTHENTICATION key of HIGH
-/// or CRITICAL level, is provisioned here too once it is decided how a new identity gets it:
-/// as one of its base keys at creation, or added by an identity update like this one. Until
-/// then the wallet neither derives nor counts it.
+/// A new identity registers it where the network has the key exchange contract
+/// ([`new_identity_keys`]); an identity created before adds it with an identity update
+/// ([`IdentityWallet::key_exchange_key_slot`], [`IdentityWallet::key_exchange_keys_at`]). The
+/// wallet opens an exchange with the key at the slot of the key id its envelope names
+/// (`KeyExchangeCryptoProvider::key_exchange_decapsulate`), so the key must be registered under
+/// the `key_id` it was derived for.
 pub fn key_exchange_key(
     seed: &[u8; 64],
     network: Network,
     identity_index: u32,
     key_id: KeyID,
 ) -> Result<NewIdentityKey, PlatformWalletError> {
-    let key_type = KeyType::ML_KEM_768_ECDH_P384;
+    derived_key_exchange_key(
+        seed,
+        network,
+        identity_index,
+        key_id,
+        KeyType::ML_KEM_768_ECDH_P384,
+        key_exchange_recipient_public_key,
+    )
+}
+
+/// The key the identity at `identity_index` of the wallet whose BIP39 seed is `seed` signs the
+/// key exchanges it writes with, at key id `key_id`, with its private key and path: the SDK's
+/// `key_exchange_signing_public_key`, an `ML_DSA_65_ECDSA_P384` AUTHENTICATION key of HIGH
+/// level bound to the `keyExchange` type, derived at the slot of its key id. Bound so, it signs
+/// no state transition (Platform refuses it on every one), only the exchanges, whose signature
+/// is inside the encrypted entry.
+///
+/// A new identity registers it where the network has the key exchange contract
+/// ([`new_identity_keys`]); an identity created before adds it with an identity update, which
+/// carries its proof of possession, as [`key_exchange_key`] is added.
+pub fn key_exchange_signing_key(
+    seed: &[u8; 64],
+    network: Network,
+    identity_index: u32,
+    key_id: KeyID,
+) -> Result<NewIdentityKey, PlatformWalletError> {
+    derived_key_exchange_key(
+        seed,
+        network,
+        identity_index,
+        key_id,
+        KeyType::ML_DSA_65_ECDSA_P384,
+        key_exchange_signing_public_key,
+    )
+}
+
+/// The key of `key_type` the wallet derives at `(identity_index, key_id)`, in the role `role`
+/// gives it, with its private key and path.
+fn derived_key_exchange_key(
+    seed: &[u8; 64],
+    network: Network,
+    identity_index: u32,
+    key_id: KeyID,
+    key_type: KeyType,
+    role: fn(KeyID, Vec<u8>) -> IdentityPublicKey,
+) -> Result<NewIdentityKey, PlatformWalletError> {
     let derived = derive_identity_key_from_seed(seed, network, key_type, identity_index, key_id)?;
     Ok(NewIdentityKey {
-        key: key_exchange_public_key(key_id, derived.public_key_data),
+        key: role(key_id, derived.public_key_data),
         private_key: derived.private_key,
         derivation_path: identity_key_derivation_path(network, key_type, identity_index, key_id)?,
     })
-}
-
-/// The key a key exchange is written to, at `key_id`, with the public key `data`: an
-/// `ML_KEM_768_ECDH_P384` DECRYPTION key, MEDIUM, bound to the key exchange contract's
-/// `keyExchange` type. The one place its role is written down.
-fn key_exchange_public_key(key_id: KeyID, data: Vec<u8>) -> IdentityPublicKey {
-    IdentityPublicKeyV0 {
-        id: key_id,
-        purpose: Purpose::DECRYPTION,
-        security_level: SecurityLevel::MEDIUM,
-        contract_bounds: Some(ContractBounds::SingleContractDocumentType {
-            id: SystemDataContract::KeyExchange.id(),
-            document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
-        }),
-        key_type: KeyType::ML_KEM_768_ECDH_P384,
-        read_only: false,
-        data: data.into(),
-        disabled_at: None,
-    }
-    .into()
 }
 
 /// The key ids the wallet derives an identity key at: hardened child indices, below 2^31
 /// (`identity_key_derivation_path`).
 const DERIVABLE_KEY_IDS: KeyID = 1 << 31;
 
-/// The key id the key a key exchange is written to takes on `identity`: the one after its
-/// highest, where the wallet can derive a key there, and otherwise the lowest id below
-/// [`DERIVABLE_KEY_IDS`] it does not hold. `None` when it holds every one.
-fn key_exchange_key_id(identity: &Identity) -> Option<KeyID> {
-    let keys = identity.public_keys();
-    match keys
-        .keys()
-        .max()
-        .map_or(Some(0), |last| last.checked_add(1))
-    {
-        Some(next) if next < DERIVABLE_KEY_IDS => Some(next),
-        _ => (0..DERIVABLE_KEY_IDS).find(|key_id| !keys.contains_key(key_id)),
-    }
+/// The key ids `count` keys added to `identity` take, in order: each the one after the highest
+/// taken so far, where the wallet can derive a key there, and otherwise the lowest id below
+/// [`DERIVABLE_KEY_IDS`] not taken. `None` when fewer than `count` are free.
+fn key_exchange_key_ids(identity: &Identity, count: usize) -> Option<Vec<KeyID>> {
+    let mut taken: BTreeSet<KeyID> = identity.public_keys().keys().copied().collect();
+    (0..count)
+        .map(|_| {
+            let next = match taken.last().map_or(Some(0), |last| last.checked_add(1)) {
+                Some(next) if next < DERIVABLE_KEY_IDS => Some(next),
+                _ => (0..DERIVABLE_KEY_IDS).find(|key_id| !taken.contains(key_id)),
+            }?;
+            taken.insert(next);
+            Some(next)
+        })
+        .collect()
 }
 
 /// The seed the funding minimum of a new identity's keys is worked out with
@@ -159,10 +182,12 @@ impl std::fmt::Debug for NewIdentityKey {
     }
 }
 
-/// Where an identity of the wallet adds the key a key exchange is written to
-/// ([`IdentityWallet::key_exchange_key_slot`]).
+/// Where an identity of the wallet adds the keys it lacks for key exchanges
+/// ([`IdentityWallet::key_exchange_key_slot`]): the key an exchange is written to
+/// ([`key_exchange_key`]), the key that signs the exchanges it writes
+/// ([`key_exchange_signing_key`]), or both, in one identity update. At least one is lacking.
 ///
-/// Only the wallet that gave a slot derives a key at it ([`IdentityWallet::key_exchange_key_at`]):
+/// Only the wallet that gave a slot derives keys at it ([`IdentityWallet::key_exchange_keys_at`]):
 /// the slot carries that wallet's generation, which no caller outside this crate can set, so a
 /// slot cannot be built by hand or carried to another wallet, not even one that holds the same
 /// identity at the same index.
@@ -170,10 +195,14 @@ impl std::fmt::Debug for NewIdentityKey {
 pub struct KeyExchangeKeySlot {
     /// The identity.
     pub identity_id: Identifier,
-    /// Its identity index, the index of the key's derivation path.
+    /// Its identity index, the index of the keys' derivation paths.
     pub identity_index: u32,
-    /// The key id the key is registered under: the one after the identity's highest.
-    pub key_id: KeyID,
+    /// The key id the key an exchange is written to is registered under, when the identity
+    /// lacks one: the one after the identity's highest.
+    pub recipient_key_id: Option<KeyID>,
+    /// The key id the key that signs exchanges is registered under, when the identity lacks
+    /// one: the one after the recipient key's, or after the identity's highest.
+    pub signing_key_id: Option<KeyID>,
     /// The protocol version the network proved when the slot was taken.
     pub network_version: u32,
     /// The generation of the wallet that gave the slot. Held weakly: a slot keeps no wallet
@@ -181,11 +210,27 @@ pub struct KeyExchangeKeySlot {
     pub(crate) issuer: Weak<WalletGeneration>,
 }
 
+impl KeyExchangeKeySlot {
+    /// The keys the slot adds, with empty data, in key id order: their types, roles and
+    /// bounds, which is what the SDK pin check reads.
+    fn roles(&self) -> Vec<IdentityPublicKey> {
+        self.recipient_key_id
+            .map(|key_id| key_exchange_recipient_public_key(key_id, Vec::new()))
+            .into_iter()
+            .chain(
+                self.signing_key_id
+                    .map(|key_id| key_exchange_signing_public_key(key_id, Vec::new())),
+            )
+            .collect()
+    }
+}
+
 impl PartialEq for KeyExchangeKeySlot {
     fn eq(&self, other: &Self) -> bool {
         self.identity_id == other.identity_id
             && self.identity_index == other.identity_index
-            && self.key_id == other.key_id
+            && self.recipient_key_id == other.recipient_key_id
+            && self.signing_key_id == other.signing_key_id
             && self.network_version == other.network_version
             && Weak::ptr_eq(&self.issuer, &other.issuer)
     }
@@ -346,7 +391,12 @@ fn sdk_new_identity_keys(
 /// and the credits an asset lock funding them must hold:
 ///
 /// - the SDK's set (`dash_sdk::platform::identity_keys::derive_new_identity_keys`) when the SDK's
-///   admission rule (`check_identity_create_keys`) takes it at `network_version`;
+///   admission rule (`check_identity_create_keys`) takes it at `network_version`, followed,
+///   where the network has the key exchange contract ([`network_has_key_exchanges_at`]), by the
+///   two keys an identity holds for key exchanges at the next two key ids: the key an exchange
+///   is written to ([`key_exchange_key`]) and the key that signs exchanges
+///   ([`key_exchange_signing_key`]). The six keys fill an identity create
+///   (`max_public_keys_in_creation`);
 /// - the classical set ([`classical_new_identity_keys`], [`CLASSICAL_NEW_IDENTITY_KEY_COUNT`]
 ///   keys) when the rule finds the SDK's set not active there yet, once the rule takes the
 ///   classical set at `network_version`.
@@ -373,6 +423,20 @@ pub fn new_identity_keys(
         sdk_new_identity_keys(seed, network, identity_index).map_err(|e| e.before_dispatch())?;
     let keys =
         match check_identity_create_keys(network_version, sdk_keys.iter().map(|key| &key.key)) {
+            Ok(()) if network_has_key_exchanges_at(network_version)? => {
+                let mut keys = sdk_keys;
+                let recipient_key_id = keys.len() as KeyID;
+                keys.push(
+                    key_exchange_key(seed, network, identity_index, recipient_key_id)
+                        .map_err(|e| e.before_dispatch())?,
+                );
+                keys.push(
+                    key_exchange_signing_key(seed, network, identity_index, recipient_key_id + 1)
+                        .map_err(|e| e.before_dispatch())?,
+                );
+                refuse_keys_the_network_refuses(network_version, keys.iter().map(|key| &key.key))?;
+                keys
+            }
             Ok(()) => sdk_keys,
             Err(IdentityCreateKeysError::NotActive { .. }) => {
                 drop(sdk_keys);
@@ -471,9 +535,8 @@ pub async fn new_identity_keys_now(
 /// and every create refuses it (`key_admission::refuse_classical_dashpay_keys`). Errors as
 /// [`new_identity_keys`] does, and as an invalid identity when Platform would refuse the set.
 ///
-/// The key a key exchange is written to ([`key_exchange_key`]) is not counted: a new identity
-/// does not register it, and adds it with an identity update once it exists, paid from its
-/// balance.
+/// Where the network has the key exchange contract the two keys a new identity holds for key
+/// exchanges are among the keys [`new_identity_keys`] decides, so the minimum counts them.
 pub fn new_identity_funding_minimum(
     network: Network,
     include_dashpay_keys: bool,
@@ -575,23 +638,24 @@ impl IdentityWallet {
         new_identity_keys_now(&self.sdk, seed, self.sdk.network, identity_index).await
     }
 
-    /// Where the identity `identity_id` of this wallet adds the key a key exchange is written
-    /// to ([`key_exchange_key`]), `None` when it does not: the network has no key exchanges
-    /// at the protocol version it proves now, or the identity, as the network holds it now,
-    /// already holds a key an exchange can be written to, in force now (the SDK's
-    /// `key_exchange_recipient_keys`). Reads no seed.
+    /// Where the identity `identity_id` of this wallet adds the keys it lacks for key
+    /// exchanges ([`KeyExchangeKeySlot`]), `None` when it lacks none: the network has no key
+    /// exchanges at the protocol version it proves now, or the identity, as the network holds it
+    /// now, already holds a key an exchange can be written to (the SDK's
+    /// `key_exchange_recipient_keys`) and a key that can sign one (`key_exchange_initiator_keys`),
+    /// each in force now. Reads no seed.
     ///
     /// The identity is read from the network and folded into the wallet's cache
     /// ([`Self::refresh_identity`]) before the slot is chosen, as an identity update does
     /// before it is built: another device may have added a key, or an update that landed
-    /// without its confirmation may already have added this one. A slot planned from a stale
+    /// without its confirmation may already have added these. A slot planned from a stale
     /// cache would be an update that adds a key at an id already taken, which the network
     /// refuses after the fee is charged.
     ///
-    /// The slot is the key id after the identity's highest, where the wallet can derive a key
-    /// there, at its identity index ([`key_exchange_key_id`]). The key is added with an
-    /// identity update and must be registered under that id, since the wallet opens an
-    /// exchange with the key at the slot of the id the exchange names.
+    /// The keys take the key ids after the identity's highest, the recipient key first, where
+    /// the wallet can derive a key there, at its identity index ([`key_exchange_key_ids`]).
+    /// They are added with one identity update and must be registered under those ids, since
+    /// the wallet opens an exchange with the key at the slot of the id the exchange names.
     ///
     /// The network's version is proved (`Sdk::network_protocol_version_now`), not read from a
     /// contract the context provider serves at the SDK's own version, which a fresh or pinned
@@ -603,9 +667,8 @@ impl IdentityWallet {
     /// [`PlatformWalletError::WalletNotFound`] for a wallet removed or re-created since the
     /// handle was taken, [`PlatformWalletError::IdentityNotFound`] for an identity the wallet
     /// does not hold, [`PlatformWalletError::IdentityIndexNotSet`] for one it holds without an
-    /// identity index (where the key is needed), the refresh's error when the identity cannot
-    /// be read from the network, and the SDK's error when the network's version cannot be
-    /// proved.
+    /// identity index (where a key is needed), the refresh's error when the identity cannot be
+    /// read from the network, and the SDK's error when the network's version cannot be proved.
     pub async fn key_exchange_key_slot(
         &self,
         identity_id: &Identifier,
@@ -632,73 +695,88 @@ impl IdentityWallet {
             .map_err(PlatformWalletError::before_dispatch)?;
         // Judged at this device's clock: a provisioning decision, not a check of an entry,
         // which the SDK judges at the entry's proved append time instead
-        if key_exchange_recipient_keys(&identity, now_ms())
-            .next()
-            .is_some()
-        {
+        let now = now_ms();
+        let lacks_recipient_key = key_exchange_recipient_keys(&identity, now).next().is_none();
+        let lacks_signing_key = key_exchange_initiator_keys(&identity, now).is_empty();
+        let lacking = usize::from(lacks_recipient_key) + usize::from(lacks_signing_key);
+        if lacking == 0 {
             return Ok(None);
         }
         let identity_index = identity_index.ok_or_else(|| {
             PlatformWalletError::IdentityIndexNotSet(*identity_id).before_dispatch()
         })?;
-        let key_id = key_exchange_key_id(&identity).ok_or_else(|| {
-            PlatformWalletError::KeyDerivation(format!(
-                "identity {identity_id} has no key id left the wallet can derive the key a key \
-                 exchange is written to at"
-            ))
-            .before_dispatch()
-        })?;
+        let mut key_ids = key_exchange_key_ids(&identity, lacking)
+            .ok_or_else(|| {
+                PlatformWalletError::KeyDerivation(format!(
+                    "identity {identity_id} has no key ids left the wallet can derive its keys for \
+                     key exchanges at"
+                ))
+                .before_dispatch()
+            })?
+            .into_iter();
         Ok(Some(KeyExchangeKeySlot {
             identity_id: *identity_id,
             identity_index,
-            key_id,
+            recipient_key_id: if lacks_recipient_key {
+                key_ids.next()
+            } else {
+                None
+            },
+            signing_key_id: if lacks_signing_key {
+                key_ids.next()
+            } else {
+                None
+            },
             network_version,
             issuer: Arc::downgrade(&self.generation),
         }))
     }
 
-    /// Refuses unless this SDK can build the identity update that adds the key a key exchange
-    /// is written to at `slot`: an SDK pinned below the protocol version that brought the key
-    /// type is refused ([`PlatformWalletError::IdentityKeysNeedNewerSdkVersion`]). Reads no
-    /// seed, so a host asks this before it unlocks the mnemonic: the pin is then what has to
-    /// change, not the unlock. The rule is the one every new key is held to
-    /// (`refuse_keys_the_sdk_cannot_build`), applied to a key of the type, role and bounds the
-    /// slot takes. Its bytes are left empty: the rule reads the key's type and bounds, not its
-    /// data, so nothing is derived.
-    pub fn refuse_if_sdk_cannot_add_key_exchange_key(
+    /// Refuses unless this SDK can build the identity update that adds the keys at `slot`: an
+    /// SDK pinned below the protocol version that brought a key type is refused
+    /// ([`PlatformWalletError::IdentityKeysNeedNewerSdkVersion`]). Reads no seed, so a host asks
+    /// this before it unlocks the mnemonic: the pin is then what has to change, not the unlock.
+    /// The rule is the one every new key is held to (`refuse_keys_the_sdk_cannot_build`),
+    /// applied to keys of the types, roles and bounds the slot takes. Their bytes are left
+    /// empty: the rule reads a key's type and bounds, not its data, so nothing is derived.
+    pub fn refuse_if_sdk_cannot_add_key_exchange_keys(
         &self,
         slot: &KeyExchangeKeySlot,
     ) -> Result<(), PlatformWalletError> {
         refuse_keys_the_sdk_cannot_build(
             self.sdk.version().protocol_version,
             slot.network_version,
-            [&key_exchange_public_key(slot.key_id, Vec::new())],
+            &slot.roles(),
         )
     }
 
-    /// The key a key exchange is written to, derived at `slot` ([`Self::key_exchange_key_slot`])
-    /// from the wallet's BIP39 `seed`, for the host to add to the identity with an identity
-    /// update.
+    /// The keys the identity lacks for key exchanges, derived at `slot`
+    /// ([`Self::key_exchange_key_slot`]) from the wallet's BIP39 `seed`, in key id order, each
+    /// with its private key, for the host to add to the identity with one identity update: the
+    /// key an exchange is written to ([`key_exchange_key`]) and the key that signs exchanges
+    /// ([`key_exchange_signing_key`]), whichever the slot names. The update carries the signing
+    /// key's proof of possession, which its private key makes; the key an exchange is written
+    /// to carries none.
     ///
     /// The slot must be one this wallet gave: the wallet must hold `slot.identity_id` at
-    /// `slot.identity_index`, or the key would be derived where the identity's wallet does not
-    /// look for it ([`PlatformWalletError::IdentityNotFound`], or
+    /// `slot.identity_index`, or the keys would be derived where the identity's wallet does not
+    /// look for them ([`PlatformWalletError::IdentityNotFound`], or
     /// [`PlatformWalletError::KeyDerivation`] for another index). `seed` must be this wallet's,
     /// as for [`Self::new_identity_keys_now`]. An SDK pinned below the protocol version that
-    /// brought the key type is refused before the seed is read
-    /// ([`Self::refuse_if_sdk_cannot_add_key_exchange_key`]). A wallet removed or re-created
+    /// brought a key type is refused before the seed is read
+    /// ([`Self::refuse_if_sdk_cannot_add_key_exchange_keys`]). A wallet removed or re-created
     /// since the handle was taken is refused as
     /// [`PlatformWalletError::WalletRemovedBeforeKeysStored`]. Every error is marked as made
     /// before anything was dispatched.
-    pub async fn key_exchange_key_at(
+    pub async fn key_exchange_keys_at(
         &self,
         seed: &[u8; 64],
         slot: &KeyExchangeKeySlot,
-    ) -> Result<NewIdentityKey, PlatformWalletError> {
+    ) -> Result<Vec<NewIdentityKey>, PlatformWalletError> {
         if !Weak::ptr_eq(&slot.issuer, &Arc::downgrade(&self.generation)) {
             return Err(PlatformWalletError::KeyDerivation(format!(
                 "the slot for identity {} was given by another wallet: only the wallet that \
-                 gave it derives the key there",
+                 gave it derives the keys there",
                 slot.identity_id
             ))
             .before_dispatch());
@@ -723,23 +801,37 @@ impl IdentityWallet {
                 .before_dispatch());
             }
         }
-        self.refuse_if_sdk_cannot_add_key_exchange_key(slot)?;
+        self.refuse_if_sdk_cannot_add_key_exchange_keys(slot)?;
         self.refuse_a_seed_of_another_wallet(seed)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        let key = key_exchange_key(seed, self.sdk.network, slot.identity_index, slot.key_id)
-            .map_err(PlatformWalletError::before_dispatch)?;
+        let network = self.sdk.network;
+        let mut keys = Vec::with_capacity(2);
+        if let Some(key_id) = slot.recipient_key_id {
+            keys.push(
+                key_exchange_key(seed, network, slot.identity_index, key_id)
+                    .map_err(PlatformWalletError::before_dispatch)?,
+            );
+        }
+        if let Some(key_id) = slot.signing_key_id {
+            keys.push(
+                key_exchange_signing_key(seed, network, slot.identity_index, key_id)
+                    .map_err(PlatformWalletError::before_dispatch)?,
+            );
+        }
+        keys.sort_by_key(|key| key.key.id());
         self.refuse_if_wallet_replaced()
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        Ok(key)
+        Ok(keys)
     }
 
-    /// Whether the identity `identity_id` of this wallet has yet to add the key a key exchange
-    /// is written to: [`Self::key_exchange_key_slot`] gives a slot. Until it adds one with an
-    /// identity update, no identity can write a key exchange to it there. Opening the
-    /// exchanges it wrote needs no such key. Errors as [`Self::key_exchange_key_slot`] does.
-    pub async fn identity_needs_key_exchange_key(
+    /// Whether the identity `identity_id` of this wallet has yet to add a key for key
+    /// exchanges: [`Self::key_exchange_key_slot`] gives a slot. Without the key an exchange is
+    /// written to, no identity can write one to it; without the signing key, it cannot write
+    /// one. Opening the exchanges it wrote needs neither. Errors as
+    /// [`Self::key_exchange_key_slot`] does.
+    pub async fn identity_needs_key_exchange_keys(
         &self,
         identity_id: &Identifier,
     ) -> Result<bool, PlatformWalletError> {

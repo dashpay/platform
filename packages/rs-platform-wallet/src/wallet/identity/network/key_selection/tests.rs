@@ -2,6 +2,7 @@ use super::super::signing_key::tests::{available, KeyFilter};
 use super::*;
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
 use crate::util::now_ms;
+use crate::wallet::identity::network::new_identity_keys;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -1677,4 +1678,123 @@ fn should_list_only_key_types_a_private_key_signs_for() {
     for key_type in WALLET_SIGNING_KEY_TYPES {
         assert!(key_type.signs_with_private_key(), "{key_type}");
     }
+}
+
+/// The keys a new identity registers where the network has key exchanges: its composite
+/// MASTER key (0) signs identity updates, and the composite HIGH key bound to `keyExchange`
+/// (5) never does. Key 5 signs no transition the wallet picks a key for (a document, a
+/// contract, a token): the HIGH ML-DSA-44 key (1) does, and without it no HIGH key is taken,
+/// key 5 not in its place. Key 5 alone signs an exchange, never the MASTER key, and key 4 is
+/// the one an exchange is written to.
+#[test]
+fn should_keep_the_bound_signing_key_to_key_exchanges_and_the_master_key_to_updates() {
+    use dash_sdk::platform::key_exchange::{
+        key_exchange_initiator_keys, key_exchange_recipient_keys,
+    };
+    use dash_sdk::platform::transition::update_identity::{update_signing_key, UpdateSigningKey};
+    use dpp::data_contracts::SystemDataContract;
+    use simple_signer::signer::SimpleSigner;
+
+    let latest = dpp::version::PlatformVersion::latest().protocol_version;
+    let keys = new_identity_keys(&[0x5A; 64], key_wallet::Network::Testnet, 0, latest)
+        .expect("the keys")
+        .keys;
+    assert_eq!(
+        keys.iter()
+            .map(|key| key.key.key_type())
+            .collect::<Vec<_>>(),
+        vec![
+            KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ML_DSA_44,
+            KeyType::ML_DSA_65,
+            KeyType::ML_DSA_65,
+            KeyType::ML_KEM_768_ECDH_P384,
+            KeyType::ML_DSA_65_ECDSA_P384,
+        ]
+    );
+    let mut signer = SimpleSigner::default();
+    for key in keys
+        .iter()
+        .filter(|key| key.key.key_type().signs_with_private_key())
+    {
+        signer.add_identity_public_key_with_private_key_bytes(
+            key.key.clone(),
+            key.private_key.to_vec(),
+        );
+    }
+    let identity_of = |key_ids: &[KeyID]| -> Identity {
+        IdentityV0 {
+            id: Identifier::new([9; 32]),
+            public_keys: keys
+                .iter()
+                .filter(|key| key_ids.contains(&key.key.id()))
+                .map(|key| (key.key.id(), key.key.clone()))
+                .collect(),
+            balance: 0,
+            revision: 0,
+        }
+        .into()
+    };
+    let identity = identity_of(&[0, 1, 2, 3, 4, 5]);
+    let stopped = StoppedKeyTypes::none();
+
+    assert!(
+        matches!(
+            update_signing_key(&identity, &signer, &stopped),
+            UpdateSigningKey::Signable(key) if key.id() == 0
+        ),
+        "the composite MASTER key signs updates"
+    );
+
+    let contact_request = SigningScope::DocumentType {
+        contract_id: SystemDataContract::Dashpay.id(),
+        document_type_name: "contactRequest",
+    };
+    let token = SigningScope::Token {
+        contract_id: Identifier::new([1; 32]),
+        position: 0,
+    };
+    let picked = |identity: &Identity, levels: &[SecurityLevel], scope| {
+        usable_signing_key(
+            identity,
+            &signer,
+            Purpose::AUTHENTICATION,
+            levels,
+            &WALLET_SIGNING_KEY_TYPES,
+            scope,
+            &stopped,
+        )
+        .expect("a signer that holds the keys")
+        .map(|key| key.id())
+    };
+    let high = [SecurityLevel::HIGH];
+    let high_or_critical = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
+    assert_eq!(picked(&identity, &high, contact_request), Some(1));
+    assert_eq!(
+        picked(&identity, &high_or_critical, SigningScope::NonBatch),
+        Some(1)
+    );
+    assert_eq!(
+        picked(&identity, &[SecurityLevel::CRITICAL], token),
+        Some(2)
+    );
+    let without_high = identity_of(&[0, 2, 3, 4, 5]);
+    assert_eq!(picked(&without_high, &high, contact_request), None);
+    assert_eq!(picked(&without_high, &high, SigningScope::NonBatch), None);
+    assert_eq!(picked(&without_high, &high, token), None);
+
+    let now = now_ms();
+    assert_eq!(
+        key_exchange_initiator_keys(&identity, now)
+            .iter()
+            .map(|key| key.id())
+            .collect::<Vec<_>>(),
+        vec![5]
+    );
+    assert_eq!(
+        key_exchange_recipient_keys(&identity, now)
+            .map(|key| key.id())
+            .collect::<Vec<_>>(),
+        vec![4]
+    );
 }

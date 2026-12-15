@@ -8,10 +8,12 @@ use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
 use crate::wallet::identity::network::identity_auth_derivation_path_for_type;
 use crate::wallet::identity::network::key_admission::refuse_classical_dashpay_keys;
 
-/// The key exchange key takes the id after the identity's highest where the wallet can
-/// derive a key there, and otherwise the lowest id below 2^31 the identity does not hold.
+/// The keys for key exchanges take the ids after the identity's highest where the wallet can
+/// derive a key there, and otherwise the lowest ids below 2^31 the identity does not hold.
 #[test]
 fn should_take_a_key_exchange_key_id_the_wallet_can_derive() {
+    let key_exchange_key_id =
+        |identity: &Identity| key_exchange_key_ids(identity, 1).map(|ids| ids[0]);
     use dpp::identity::v0::IdentityV0;
     let with_ids = |ids: &[KeyID]| {
         Identity::V0(IdentityV0 {
@@ -48,6 +50,15 @@ fn should_take_a_key_exchange_key_id_the_wallet_can_derive() {
         Some(2)
     );
     assert_eq!(key_exchange_key_id(&with_ids(&[0, KeyID::MAX])), Some(1));
+    // Two keys: the next two ids, or the lowest two free ones.
+    assert_eq!(
+        key_exchange_key_ids(&with_ids(&[0, 1, 2, 3]), 2),
+        Some(vec![4, 5])
+    );
+    assert_eq!(
+        key_exchange_key_ids(&with_ids(&[0, 2, DERIVABLE_KEY_IDS - 1]), 2),
+        Some(vec![1, 3])
+    );
     assert!(
         identity_key_derivation_path(
             Network::Testnet,
@@ -118,7 +129,9 @@ fn assert_refused_before_dispatch(error: &PlatformWalletError) {
 /// Where the network admits them, a new identity registers the SDK's post-quantum keys (an
 /// `ML_DSA_65_ECDSA_P384` MASTER key, an `ML_DSA_44` HIGH key and two `ML_DSA_65` keys)
 /// exactly as the SDK derives them, at the paths the SDK derives them at, each private key of
-/// its type's size, and they pass the SDK's admission rule there.
+/// its type's size, followed where the network has the key exchange contract by the two keys
+/// for key exchanges at ids 4 and 5; the six pass the SDK's admission rule there and fill an
+/// identity create.
 #[test]
 fn should_return_the_sdks_post_quantum_keys_where_the_network_admits_them() {
     let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, latest())
@@ -127,8 +140,32 @@ fn should_return_the_sdks_post_quantum_keys_where_the_network_admits_them() {
     let expected =
         derive_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX).expect("the SDK's keys");
 
-    assert_eq!(keys.len(), expected.len());
-    assert_eq!(keys.len(), NEW_IDENTITY_KEYS.len());
+    assert_eq!(keys.len(), expected.len() + 2);
+    assert_eq!(
+        keys.len(),
+        usize::from(
+            PlatformVersion::latest()
+                .dpp
+                .state_transitions
+                .identities
+                .max_public_keys_in_creation
+        )
+    );
+    assert_eq!(
+        keys[4].key,
+        key_exchange_key(&SEED, NETWORK, IDENTITY_INDEX, 4)
+            .expect("the key written to")
+            .key
+    );
+    assert_eq!(
+        keys[5].key,
+        key_exchange_signing_key(&SEED, NETWORK, IDENTITY_INDEX, 5)
+            .expect("the signing key")
+            .key
+    );
+    for key in &keys[4..] {
+        assert_eq!(key.private_key.len(), key.key.key_type().private_key_size());
+    }
     for ((key, expected), &(_, _, key_type)) in keys.iter().zip(&expected).zip(&NEW_IDENTITY_KEYS) {
         assert_eq!(key.key, expected.public_key);
         assert_eq!(key.key.key_type(), key_type);
@@ -275,11 +312,18 @@ async fn should_return_the_keys_of_the_version_the_network_proves() {
         .await
         .expect("keys")
         .keys;
-    assert_eq!(keys.len(), NEW_IDENTITY_KEYS.len());
+    assert_eq!(keys.len(), NEW_IDENTITY_KEYS.len() + 2);
     assert!(keys
         .iter()
         .zip(&NEW_IDENTITY_KEYS)
         .all(|(key, &(_, _, key_type))| key.key.key_type() == key_type));
+    assert_eq!(
+        keys[4..]
+            .iter()
+            .map(|key| key.key.key_type())
+            .collect::<Vec<_>>(),
+        vec![KeyType::ML_KEM_768_ECDH_P384, KeyType::ML_DSA_65_ECDSA_P384]
+    );
 
     let sdk = sdk_at(latest(), before_post_quantum_keys());
     let keys = new_identity_keys_now(&sdk, &SEED, NETWORK, IDENTITY_INDEX)
@@ -605,7 +649,16 @@ fn should_not_price_the_classical_dashpay_pair_where_the_network_has_key_exchang
         );
     }
 
-    let with_pair = with_classical_dashpay_pair(&keys);
+    // The pair after the four base keys, as a host adds it: the six keys Platform takes.
+    let base = NewIdentityKeys {
+        keys: keys
+            .keys
+            .into_iter()
+            .take(NEW_IDENTITY_KEYS.len())
+            .collect(),
+        ..keys
+    };
+    let with_pair = with_classical_dashpay_pair(&base);
     check_identity_create_keys(version, &with_pair)
         .unwrap_or_else(|e| panic!("Platform still takes the pair ({version}): {e}"));
     let refused = refuse_classical_dashpay_keys(version, &with_pair).expect_err("refused");
@@ -780,7 +833,7 @@ async fn should_refuse_to_derive_the_keys_of_a_wallet_from_another_wallets_seed(
         .new_identity_keys_now(&seed, 0)
         .await
         .expect("the wallet's own seed");
-    assert_eq!(keys.keys.len(), NEW_IDENTITY_KEYS.len());
+    assert_eq!(keys.keys.len(), NEW_IDENTITY_KEYS.len() + 2);
 }
 
 /// The host's store gets every key, in order, while the wallet is the one the manager

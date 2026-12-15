@@ -85,6 +85,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::contract_bounds::{ContractBounds, DocumentTypeBoundsCheck};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::TimestampMillis;
@@ -113,6 +114,58 @@ use zeroize::Zeroizing;
 
 /// The document type of a key exchange, in the key exchange contract.
 pub const KEY_EXCHANGE_DOCUMENT_TYPE_NAME: &str = key_exchange::NAME;
+
+/// The contract bounds both keys an identity holds for key exchanges carry: the key exchange
+/// contract's `keyExchange` type, the narrowest bound each may have. The recipient key's
+/// purpose, DECRYPTION, may only be bound to a document type that declares
+/// `requiresIdentityDecryptionBoundedKey`, as `keyExchange` does; a whole-contract bound is
+/// refused for it. The signing key could be bound to the whole contract too, but would then
+/// cover any type the contract gains.
+pub fn key_exchange_key_bounds() -> ContractBounds {
+    ContractBounds::SingleContractDocumentType {
+        id: key_exchange_contract::ID,
+        document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+    }
+}
+
+/// The key `key_id` an exchange is written to, with the public key `data`: an
+/// `ML_KEM_768_ECDH_P384` DECRYPTION key of MEDIUM level, bound to the `keyExchange` type
+/// ([`key_exchange_key_bounds`]). It meets [`key_exchange_recipient_keys`]'s rule. The one place
+/// its role is written down.
+pub fn key_exchange_recipient_public_key(key_id: KeyID, data: Vec<u8>) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id: key_id,
+        purpose: Purpose::DECRYPTION,
+        security_level: SecurityLevel::MEDIUM,
+        contract_bounds: Some(key_exchange_key_bounds()),
+        key_type: KeyType::ML_KEM_768_ECDH_P384,
+        read_only: false,
+        data: data.into(),
+        disabled_at: None,
+    }
+    .into()
+}
+
+/// The key `key_id` that signs the exchanges an identity writes, with the public key `data`: an
+/// `ML_DSA_65_ECDSA_P384` AUTHENTICATION key of HIGH level, bound to the `keyExchange` type
+/// ([`key_exchange_key_bounds`]). It meets [`key_exchange_initiator_keys`]'s rule. Bound so, it
+/// can sign no state transition: Platform refuses a contract-bound AUTHENTICATION key on any
+/// transition but a batch, and a batch naming `keyExchange`, a private type, at all. A client
+/// picking a key to sign a transition passes over it for the same reason. The one place its
+/// role is written down.
+pub fn key_exchange_signing_public_key(key_id: KeyID, data: Vec<u8>) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id: key_id,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::HIGH,
+        contract_bounds: Some(key_exchange_key_bounds()),
+        key_type: KeyType::ML_DSA_65_ECDSA_P384,
+        read_only: false,
+        data: data.into(),
+        disabled_at: None,
+    }
+    .into()
+}
 
 /// How many bucket counts one proved read asks for: four reads cover the 256 buckets, under the
 /// query limit of 100 keys, and ask for every bucket, so the service learns no row or column.
@@ -1778,6 +1831,62 @@ mod tests {
                 .expect("a public key"),
             disabled_at,
         )
+    }
+
+    /// The keys a new identity registers for key exchanges, as the role functions define them,
+    /// are the keys the rules take: key 4 is the one an exchange is written to, key 5 the one
+    /// that signs. A composite MASTER key of the same type as key 5 (the new identity's key 0)
+    /// never signs an exchange, though it is in force: the rule takes HIGH and CRITICAL only.
+    #[test]
+    fn should_take_the_defined_key_exchange_keys_and_never_the_composite_master_key() {
+        let composite = ml_dsa_65_ecdsa_p384::public_key_from_private_key(&INITIATOR_PRIVATE_KEY)
+            .expect("a public key");
+        let master = key_v0(
+            0,
+            KeyType::ML_DSA_65_ECDSA_P384,
+            Purpose::AUTHENTICATION,
+            SecurityLevel::MASTER,
+            None,
+            composite.clone(),
+            None,
+        );
+        let recipient = key_exchange_recipient_public_key(
+            4,
+            ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(&[7u8; 112])
+                .expect("an encapsulation key"),
+        );
+        let signing = key_exchange_signing_public_key(5, composite);
+        assert_eq!(
+            recipient.contract_bounds(),
+            Some(&key_exchange_key_bounds())
+        );
+        assert_eq!(signing.contract_bounds(), Some(&key_exchange_key_bounds()));
+        let identity = identity([3; 32], vec![master, recipient, signing]);
+
+        assert_eq!(
+            key_exchange_recipient_keys(&identity, 1)
+                .map(|key| key.id())
+                .collect::<Vec<_>>(),
+            vec![4]
+        );
+        assert_eq!(
+            key_exchange_initiator_keys(&identity, 1)
+                .iter()
+                .map(|key| key.id())
+                .collect::<Vec<_>>(),
+            vec![5]
+        );
+        assert!(matches!(
+            key_exchange_initiator_key(&identity, 0, 1),
+            Err(KeyExchangeError::UnusableKey { key_id: 0, .. })
+        ));
+        // Signing an ordinary transition is a different rule: a contract-bound
+        // AUTHENTICATION key signs nothing but a batch inside its bounds.
+        assert!(!identity
+            .public_keys()
+            .get(&5)
+            .expect("key 5")
+            .can_sign_non_batch());
     }
 
     fn identity(id: [u8; 32], keys: Vec<IdentityPublicKey>) -> Identity {

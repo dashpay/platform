@@ -86,9 +86,9 @@ fn transfer_of(
 }
 
 /// The size of an address-funded identity create worked out before signing is the size of
-/// the create its signers then make, with the four post-quantum keys of a new identity and
-/// their proofs of possession, three ML-DSA-65 inputs, an output and a fee increase: never
-/// below it, and above it only by the bytes a small nonce saves.
+/// the create its signers then make, with the six keys of a new identity and their proofs of
+/// possession, three ML-DSA-65 inputs, an output and a fee increase: never below it, and above
+/// it only by the bytes a small nonce saves.
 #[tokio::test]
 async fn should_work_out_the_size_of_the_identity_registration_its_signers_will_make() {
     let book = book(3);
@@ -151,10 +151,12 @@ async fn should_work_out_the_size_of_the_identity_registration_its_signers_will_
         estimated <= signed + 4 * inputs.len(),
         "{estimated} > {signed} + 12"
     );
-    // Four keys and their proofs of possession: the composite MASTER key (2,001 + 3,405
-    // bytes), the ML-DSA-44 HIGH key (1,312 + 2,420) and two ML-DSA-65 keys (1,952 + 3,309
-    // each); three ML-DSA-65 witnesses of some 5,261 bytes each.
-    let keys_and_proofs = 2_001 + 3_405 + 1_312 + 2_420 + 2 * (1_952 + 3_309);
+    // Six keys and their proofs of possession: the composite MASTER key (2,001 + 3,405
+    // bytes), the ML-DSA-44 HIGH key (1,312 + 2,420), two ML-DSA-65 keys (1,952 + 3,309
+    // each), the ML-KEM key an exchange is written to (1,233, no proof) and the composite key
+    // that signs exchanges (2,001 + 3,405); three ML-DSA-65 witnesses of some 5,261 bytes
+    // each.
+    let keys_and_proofs = 2 * (2_001 + 3_405) + 1_312 + 2_420 + 2 * (1_952 + 3_309) + 1_233;
     let witnesses = 3 * 5_261;
     assert!(
         signed > keys_and_proofs + witnesses && signed < keys_and_proofs + witnesses + 1_000,

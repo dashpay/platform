@@ -16,7 +16,8 @@ fn p2pqkh(byte: u8) -> PlatformAddress {
     PlatformAddress::P2pqkh([byte; 32])
 }
 
-/// The four `ML_DSA_65` keys a new identity registers at the latest protocol version.
+/// The six keys a new identity registers at the latest protocol version: its four post-quantum
+/// keys and the two it holds for key exchanges.
 fn new_identitys_keys() -> Vec<IdentityPublicKey> {
     new_identity_keys(
         &[0x5A; 64],
@@ -31,12 +32,12 @@ fn new_identitys_keys() -> Vec<IdentityPublicKey> {
     .collect()
 }
 
-/// Nine ML-DSA-65 addresses of 1,000,000,000 credits and a P2PKH one of 990,000,000, for an
-/// identity of 8,500,000,000 credits registering the four `ML_DSA_65` keys of a new
-/// identity: the nine largest balances cover it, but the keys with their proofs of
-/// possession and nine ML-DSA-65 witnesses make a registration above 65,535 bytes. Eight of
-/// them and the P2PKH address cover it too and fit, the P2PKH address keeping the fee, so
-/// that selection is taken, before anything is signed.
+/// Eight ML-DSA-65 addresses of 1,000,000,000 credits and a P2PKH one of 990,000,000, for an
+/// identity of 7,300,000,000 credits registering the six keys of a new identity: the eight
+/// largest balances cover it, but the keys with their proofs of possession and eight
+/// ML-DSA-65 witnesses make a registration above 65,535 bytes. Seven of them and the P2PKH
+/// address cover it too and fit, the P2PKH address keeping the fee, so that selection is
+/// taken, before anything is signed.
 #[test]
 fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_not_fit() {
     let latest = LATEST_PLATFORM_VERSION;
@@ -44,7 +45,7 @@ fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_
     let fee_for_inputs = identity_funding_fee_for_inputs(&keys, false, 0, latest.protocol_version)
         .expect("the fees");
     let create_size = identity_create_size_for_inputs(&keys, None, 0);
-    let ml_dsa: Vec<PlatformAddress> = (1..=9).map(p2pqkh).collect();
+    let ml_dsa: Vec<PlatformAddress> = (1..=8).map(p2pqkh).collect();
     let key_types: BTreeMap<PlatformAddress, KeyType> = ml_dsa
         .iter()
         .map(|address| (*address, KeyType::ML_DSA_65))
@@ -54,13 +55,13 @@ fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_
         .map(|address| (*address, 1_000_000_000))
         .collect();
     candidates.push((p2pkh(1), 990_000_000));
-    let amount = 8_500_000_000;
+    let amount = 7_300_000_000;
     let limit = latest.system_limits.max_state_transition_size as usize;
 
     let preferred =
         select_identity_funding_inputs(candidates.clone(), amount, &fee_for_inputs, latest)
-            .expect("the nine largest balances cover it");
-    assert_eq!(preferred.len(), 9);
+            .expect("the eight largest balances cover it");
+    assert_eq!(preferred.len(), 8);
     assert!(preferred.keys().all(PlatformAddress::is_p2pqkh));
     let too_large = create_size(&preferred, &key_types).expect("a size");
     assert!(too_large > limit, "{too_large}");
@@ -106,7 +107,7 @@ fn should_refuse_before_signing_when_no_selection_fits() {
 
     let error = select_identity_funding_inputs_within_limits(
         candidates,
-        9_500_000_000,
+        9_300_000_000,
         &fee_for_inputs,
         |selected| create_size(selected, &key_types),
         &key_types,

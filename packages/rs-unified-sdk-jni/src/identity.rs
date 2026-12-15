@@ -321,8 +321,9 @@ unsafe fn encode_preview_rows(previews: &IdentityKeyPreviewsFFI) -> Vec<u8> {
 
 /// The keys the identity at `identityIndex` of the wallet registers, with their private keys:
 /// thin marshaler over `platform_wallet_new_identity_keys`. Rust decides the keys at the
-/// protocol version the network proves now (the SDK's `ML_DSA_65` keys where the network admits
-/// them, the classical secp256k1 set before), resolving the wallet's seed through
+/// protocol version the network proves now (the SDK's post-quantum keys where the network admits
+/// them, with the two keys for key exchanges where it has their contract, the classical secp256k1
+/// set before), resolving the wallet's seed through
 /// `resolverHandle` and checking it is the wallet's, and estimates the credits an asset lock
 /// funding them must hold. Kotlin stores and registers each row as it comes, and stamps nothing.
 ///
@@ -347,6 +348,12 @@ unsafe fn encode_preview_rows(previews: &IdentityKeyPreviewsFFI) -> Vec<u8> {
 ///   u16  private_key_len
 ///   u8[private_key_len]  private key (32 bytes, or 80 for ML_DSA_65_ECDSA_P384: its
 ///                        ML-DSA-65 seed, then its P-384 scalar)
+///   u8   contract_bounds_kind (0 none, 1 contract, 2 document type, 3 contract group)
+///   u8[32]               contract (or group) id, when contract_bounds_kind is not 0
+///   u16  document_type_len, when contract_bounds_kind is 2
+///   u8[document_type_len] document type name (UTF-8), when contract_bounds_kind is 2
+///                        (the two keys for key exchanges: the key exchange contract's
+///                        `keyExchange`)
 /// ```
 ///
 /// The blob carries the private keys: the caller zeroes the array once it has stored them.
@@ -441,9 +448,16 @@ unsafe fn encode_new_identity_keys(
     // buffer a reallocation freed.
     let capacity = rows.iter().fold(12usize, |total, row| {
         total
-            .saturating_add(13)
+            .saturating_add(13 + 1 + 32 + 2)
             .saturating_add(row.public_key_len)
             .saturating_add(row.private_key_len)
+            .saturating_add(if row.contract_bounds_document_type.is_null() {
+                0
+            } else {
+                CStr::from_ptr(row.contract_bounds_document_type)
+                    .to_bytes()
+                    .len()
+            })
             .saturating_add(if row.derivation_path.is_null() {
                 0
             } else {
@@ -474,6 +488,18 @@ unsafe fn encode_new_identity_keys(
             bytes(row.private_key, row.private_key_len),
             "a private key",
         )?;
+        out.push(row.contract_bounds_kind);
+        if row.contract_bounds_kind != 0 {
+            out.extend_from_slice(&row.contract_bounds_id);
+        }
+        if row.contract_bounds_kind == 2 {
+            let document_type: &[u8] = if row.contract_bounds_document_type.is_null() {
+                &[]
+            } else {
+                CStr::from_ptr(row.contract_bounds_document_type).to_bytes()
+            };
+            push_u16_prefixed(&mut out, document_type, "a contract bounds document type")?;
+        }
     }
     Ok(out)
 }
@@ -1676,6 +1702,9 @@ mod tests {
         public_key: Vec<u8>,
         path: String,
         private_key: Vec<u8>,
+        /// `(kind, contract id, document type)`: the id when the kind is not 0, the type when
+        /// it is 2.
+        bounds: (u8, Option<[u8; 32]>, Option<String>),
     }
 
     /// The decoder Kotlin mirrors: strict, refusing trailing bytes. Returns the funding minimum
@@ -1705,6 +1734,14 @@ mod tests {
                     public_key: u16_prefixed(&mut blob),
                     path: String::from_utf8(u16_prefixed(&mut blob)).unwrap(),
                     private_key: u16_prefixed(&mut blob),
+                    bounds: {
+                        let kind = take(&mut blob, 1)[0];
+                        let id =
+                            (kind != 0).then(|| <[u8; 32]>::try_from(take(&mut blob, 32)).unwrap());
+                        let document_type = (kind == 2)
+                            .then(|| String::from_utf8(u16_prefixed(&mut blob)).unwrap());
+                        (kind, id, document_type)
+                    },
                 }
             })
             .collect();
@@ -1731,12 +1768,16 @@ mod tests {
             derivation_path: path.as_ptr() as *mut _,
             private_key: private_key.as_mut_ptr(),
             private_key_len: private_key.len(),
+            contract_bounds_kind: 0,
+            contract_bounds_id: [0; 32],
+            contract_bounds_document_type: std::ptr::null_mut(),
         }
     }
 
     /// Variable-length keys round-trip through the blob: a 1,952 byte `ML_DSA_65` key and a
-    /// 33 byte secp256k1 key, each with its path and 32 byte private key, in row order, after
-    /// the funding minimum.
+    /// 33 byte secp256k1 key, each with its path and 32 byte private key, and a 2,001 byte
+    /// `ML_DSA_65_ECDSA_P384` key with its 80 byte private key, bound to a document type, in
+    /// row order, after the funding minimum.
     #[test]
     fn should_encode_new_identity_keys_with_variable_length_keys() {
         let mut ml_dsa = vec![0xA5; 1952];
@@ -1745,6 +1786,20 @@ mod tests {
         let mut secp256k1 = vec![0x02; 33];
         let mut secp256k1_private = vec![0x22; 32];
         let secp256k1_path = CString::new("m/9'/1'/5'/0'/0'/2'/1'").unwrap();
+        let mut composite = vec![0x5A; 2001];
+        let mut composite_private = vec![0x33; 80];
+        let composite_path = CString::new("m/9'/1'/5'/0'/11'/2'/5'").unwrap();
+        let document_type = CString::new("keyExchange").unwrap();
+        let mut bound = row(
+            5,
+            11,
+            &mut composite,
+            &composite_path,
+            &mut composite_private,
+        );
+        bound.contract_bounds_kind = 2;
+        bound.contract_bounds_id = [0x4B; 32];
+        bound.contract_bounds_document_type = document_type.as_ptr() as *mut _;
         let mut rows = [
             row(0, 5, &mut ml_dsa, &ml_dsa_path, &mut ml_dsa_private),
             row(
@@ -1754,6 +1809,7 @@ mod tests {
                 &secp256k1_path,
                 &mut secp256k1_private,
             ),
+            bound,
         ];
         let keys = NewIdentityKeysFFI {
             items: rows.as_mut_ptr(),
@@ -1776,6 +1832,7 @@ mod tests {
                         public_key: ml_dsa.clone(),
                         path: "m/9'/1'/5'/0'/5'/2'/0'".to_string(),
                         private_key: ml_dsa_private.clone(),
+                        bounds: (0, None, None),
                     },
                     DecodedKey {
                         key_id: 1,
@@ -1785,6 +1842,17 @@ mod tests {
                         public_key: secp256k1.clone(),
                         path: "m/9'/1'/5'/0'/0'/2'/1'".to_string(),
                         private_key: secp256k1_private.clone(),
+                        bounds: (0, None, None),
+                    },
+                    DecodedKey {
+                        key_id: 5,
+                        key_type: 11,
+                        purpose: 0,
+                        security_level: 2,
+                        public_key: composite.clone(),
+                        path: "m/9'/1'/5'/0'/11'/2'/5'".to_string(),
+                        private_key: composite_private.clone(),
+                        bounds: (2, Some([0x4B; 32]), Some("keyExchange".to_string())),
                     },
                 ]
             )

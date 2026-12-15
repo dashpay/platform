@@ -157,8 +157,7 @@ async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_bread
         .keys;
         assert!(keys
             .iter()
-            .all(|key| key.key.key_type().signs_with_private_key()
-                && key.key.key_type() != KeyType::ECDSA_SECP256K1));
+            .all(|key| key.key.key_type() != KeyType::ECDSA_SECP256K1));
         let identity = Identity::V0(IdentityV0 {
             id: Identifier::from([0xB2; 32]),
             public_keys: keys
