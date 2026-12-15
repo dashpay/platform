@@ -1380,6 +1380,17 @@ pub enum PlatformWalletError {
     )]
     WalletRemovedBeforeKeysStored(String),
 
+    /// The wallet's storage backend does not store and restore `P2pqkh` platform addresses
+    /// (`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`), so the wallet holds none and
+    /// takes no seed to derive any: an address the backend does not store is one a restarted
+    /// wallet no longer watches. A retry does not lift it: only a backend that stores them
+    /// does.
+    #[error(
+        "this wallet's storage does not keep post-quantum (P2PQKH) platform addresses, so none \
+         was derived"
+    )]
+    P2pqkhAddressStorageUnsupported,
+
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
     /// Distinct from [`ShieldedInsufficientBalance`](Self::ShieldedInsufficientBalance),
@@ -2098,6 +2109,7 @@ impl PlatformWalletError {
             | Self::IdentityKeysNeedNewerSdkVersion { .. }
             | Self::IdentityFundingBelowMinimum { .. }
             | Self::WalletRemovedBeforeKeysStored(_)
+            | Self::P2pqkhAddressStorageUnsupported
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
@@ -2502,6 +2514,8 @@ impl PlatformWalletError {
                 | Self::IdentityKeysNeedNewerSdkVersion { .. }
                 | Self::IdentityFundingBelowMinimum { .. }
                 | Self::WalletRemovedBeforeKeysStored(_)
+                // A storage backend to change.
+                | Self::P2pqkhAddressStorageUnsupported
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound

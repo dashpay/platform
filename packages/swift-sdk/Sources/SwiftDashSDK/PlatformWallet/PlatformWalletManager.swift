@@ -132,6 +132,13 @@ public struct PlatformWalletPersistenceCapabilities: Equatable, Sendable {
     /// Mirrors `PersistenceCapabilities::OUTPOINT_LOCKS`; Rust only honours
     /// the declaration when all three slots are wired.
     public static let outpointLocks: UInt64 = 1 << 16
+    /// The wallet's own post-quantum (`P2pqkh`) Platform addresses are
+    /// persisted and restored across restarts. Declaring it is what makes a
+    /// wallet hold such addresses at all, so it is declared only by a manager
+    /// configured with `storesP2pqkhAddresses: true`. Mirrors
+    /// `PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`; Rust only honours
+    /// the declaration when the extension carries the three address slots.
+    public static let platformP2pqkhAddresses: UInt64 = 1 << 17
 
     public let version: UInt32
     public let bits: UInt64
@@ -1348,6 +1355,37 @@ public class PlatformWalletManager: ObservableObject {
     /// Spawns a background task that polls SPV sync progress every
     /// second and publishes it to [`spvProgress`].
     public func configure(sdk: SDK, modelContainer: ModelContainer? = nil) throws {
+        try configure(sdk: sdk, modelContainer: modelContainer, p2pqkhAddressStorage: false)
+    }
+
+    /// Configure the manager as `configure(sdk:modelContainer:)` does, and
+    /// say whether it stores the wallets' own post-quantum (`P2pqkh`)
+    /// Platform addresses.
+    ///
+    /// With `storesP2pqkhAddresses: true` every wallet of this manager
+    /// derives such addresses when it is registered, looks for what they hold
+    /// in each Platform address sync, counts it in its credits, and stores
+    /// them as `PersistentPlatformP2pqkhAddress` rows. With `false`, as with
+    /// `configure(sdk:modelContainer:)`, a wallet holds none and behaves as
+    /// it did before these addresses existed.
+    ///
+    /// Turning it off again keeps the stored rows but stops reading them, so
+    /// credits held by those addresses leave the wallet's total until it is
+    /// turned back on.
+    public func configure(
+        sdk: SDK,
+        modelContainer: ModelContainer,
+        storesP2pqkhAddresses: Bool
+    ) throws {
+        try configure(
+            sdk: sdk, modelContainer: modelContainer, p2pqkhAddressStorage: storesP2pqkhAddresses)
+    }
+
+    private func configure(
+        sdk: SDK,
+        modelContainer: ModelContainer?,
+        p2pqkhAddressStorage: Bool
+    ) throws {
         try ensureConfigurationAllowed()
         guard let sdkHandle = sdk.handle else {
             throw PlatformWalletError.invalidParameter("SDK has no handle")
@@ -1366,7 +1404,8 @@ public class PlatformWalletManager: ObservableObject {
             sdkPointer: UnsafeRawPointer(innerSdkPtr),
             sdkHandle: sdkHandle,
             modelContainer: modelContainer,
-            network: sdk.network
+            network: sdk.network,
+            p2pqkhAddressStorage: p2pqkhAddressStorage
         )
     }
 
@@ -1383,7 +1422,8 @@ public class PlatformWalletManager: ObservableObject {
             sdkPointer: sdkPointer,
             sdkHandle: nil,
             modelContainer: modelContainer,
-            network: network
+            network: network,
+            p2pqkhAddressStorage: false
         )
     }
 
@@ -1391,7 +1431,8 @@ public class PlatformWalletManager: ObservableObject {
         sdkPointer: UnsafeRawPointer,
         sdkHandle: OpaquePointer?,
         modelContainer: ModelContainer?,
-        network: Network?
+        network: Network?,
+        p2pqkhAddressStorage: Bool
     ) throws {
         try ensureConfigurationAllowed()
         SDKLogger.event(
@@ -1411,7 +1452,8 @@ public class PlatformWalletManager: ObservableObject {
         if let container = modelContainer {
             let h = PlatformWalletPersistenceHandler(
                 modelContainer: container,
-                network: network
+                network: network,
+                storesP2pqkhAddresses: p2pqkhAddressStorage
             )
             persistence = h.makeCallbacks()
             declaredCapabilities = h.makePersistenceCapabilities()

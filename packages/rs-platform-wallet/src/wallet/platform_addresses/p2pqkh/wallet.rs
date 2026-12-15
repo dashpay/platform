@@ -206,9 +206,10 @@ impl PlatformAddressWallet {
     /// its seed to offer a receive address or to find what its further addresses hold.
     ///
     /// # Errors
-    /// - [`PlatformWalletError::Persistence`] when the wallet's backend does not store
-    ///   `P2pqkh` addresses ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]): the
-    ///   wallet holds none there and
+    /// - [`PlatformWalletError::P2pqkhAddressStorageUnsupported`] when the wallet's backend
+    ///   does not store `P2pqkh` addresses
+    ///   ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]): the wallet holds none there
+    ///   and
     ///   [`derive_p2pqkh_addresses`](Self::derive_p2pqkh_addresses) would refuse the seed.
     /// - [`PlatformWalletError::KeyDerivation`] when `key_type` is not one a `P2pqkh` address
     ///   may use: a seed would derive nothing of it.
@@ -264,8 +265,8 @@ impl PlatformAddressWallet {
     ///   the wallet holds.
     /// - [`PlatformWalletError::PersisterStore`] or [`PlatformWalletError::PersisterFlush`]
     ///   when the new addresses could not be stored and committed.
-    /// - [`PlatformWalletError::Persistence`] when the wallet's backend does not store
-    ///   `P2pqkh` addresses at all
+    /// - [`PlatformWalletError::P2pqkhAddressStorageUnsupported`] when the wallet's backend
+    ///   does not store `P2pqkh` addresses at all
     ///   ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]).
     /// - [`PlatformWalletError::AccountNotFound`] when the wallet has no platform payment
     ///   account, and so nothing to check the seed against or to derive an address in.
@@ -372,10 +373,7 @@ impl PlatformAddressWallet {
         if self.persister.persists_p2pqkh_addresses() {
             return Ok(());
         }
-        Err(PlatformWalletError::Persistence(format!(
-            "holding P2PQKH addresses requires persistence capabilities {:?}",
-            PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES.names()
-        )))
+        Err(PlatformWalletError::P2pqkhAddressStorageUnsupported)
     }
 
     /// Refuses a wallet with none of `accounts`, its platform payment accounts: it has
