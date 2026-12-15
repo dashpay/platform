@@ -5,6 +5,7 @@
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use dash_sdk::platform::key_exchange::{
     key_exchange_buckets_to_scan, prepare_key_exchange, SealedKeyExchange,
@@ -37,6 +38,8 @@ use crate::PlatformWalletManager;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use key_wallet::bip32::{DerivationPath, ExtendedPubKey};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use tokio::sync::Notify;
+use tokio::time::timeout;
 
 type KemPrivateKey = [u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE];
 type SigningPrivateKey = [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
@@ -422,7 +425,7 @@ struct TestSource {
     /// sync to be dropped while it waits.
     pub(crate) stall_page: Mutex<Option<(u8, u64)>>,
     /// Notified when a read reaches [`Self::stall_page`].
-    pub(crate) stall_entered: tokio::sync::Notify,
+    pub(crate) stall_entered: Notify,
     /// Run once when the page of a bucket from a position is read, as another task's work
     /// would while the read is outstanding.
     on_page: Mutex<Option<OnPage>>,
@@ -448,7 +451,7 @@ impl TestSource {
             pages_read: Mutex::new(Vec::new()),
             served_below: Mutex::new(BTreeMap::new()),
             stall_page: Mutex::new(None),
-            stall_entered: tokio::sync::Notify::new(),
+            stall_entered: Notify::new(),
             on_page: Mutex::new(None),
         }
     }
@@ -2044,6 +2047,59 @@ async fn should_not_hand_out_a_secret_recovered_after_its_wallet_was_removed() {
     );
 }
 
+/// An identity removed while a page of its own was read is named among the identities replaced
+/// and read no further: a later page only it needs is not asked for, so its failure cannot end
+/// the sync, and the identity the wallet keeps is read to the end.
+#[tokio::test]
+async fn should_read_no_further_for_an_identity_removed_while_it_was_read() {
+    let alice = Party::new(0xBD, &[(5, 0x45)]);
+    let bob = Party::new(0xB5, &[(5, 0x47)]);
+    let (wallet, _persister) = wallet_of(&[&alice, &bob]).await;
+    let crypto = TestCrypto::of(&[&alice, &bob]);
+    let mut source = TestSource::new(&[&alice, &bob]);
+    let alice_buckets = identity_buckets(alice.row(), alice.column());
+    let bob_buckets = identity_buckets(bob.row(), bob.column());
+    let alice_only = *alice_buckets
+        .difference(&bob_buckets)
+        .next()
+        .expect("a bucket only Alice reads");
+    let bob_only = *bob_buckets
+        .difference(&alice_buckets)
+        .next()
+        .expect("a bucket only Bob reads");
+    for _ in 0..3 {
+        source.append_noise(alice_only);
+    }
+    source.append_noise(bob_only);
+    source.page_size = 2;
+    // Asked for only if Alice is still read after her removal
+    *source.failing_page.lock().unwrap() = Some((alice_only, 2));
+    let remove = {
+        let wallet = Arc::clone(&wallet);
+        let alice = alice.id;
+        Box::new(move || {
+            let handle = wallet.identity();
+            let mut wm = handle
+                .wallet_manager
+                .try_write()
+                .expect("not held while a page is read");
+            let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+            info.identity_manager
+                .remove_identity(&alice, &handle.persister)
+                .expect("removed");
+        }) as Box<dyn FnOnce() + Send>
+    };
+    *source.on_page.lock().unwrap() = Some(((alice_only, 0), remove));
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced: Alice's second page is not asked for");
+    assert_eq!(report.identities_replaced, vec![alice.id]);
+    assert_eq!(book_of(&wallet, &bob.id).await.next_position(bob_only), 1);
+}
+
 /// Removes `party` from `wallet` and loads it again, as a host's rediscovery would: a hook for
 /// a read that is outstanding.
 fn reload_identity(wallet: &Arc<PlatformWallet>, party: &Party) -> Box<dyn FnOnce() + Send> {
@@ -2284,11 +2340,8 @@ async fn should_answer_only_for_an_exchange_the_current_book_keeps() {
 
 /// Runs `future` until it reaches the page its source stalls on (`stall_entered`). Fails when it
 /// finishes first; the bound only keeps a broken run from hanging.
-pub(crate) async fn run_into_stall<F: Future + Unpin>(
-    future: &mut F,
-    stall_entered: &tokio::sync::Notify,
-) {
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+pub(crate) async fn run_into_stall<F: Future + Unpin>(future: &mut F, stall_entered: &Notify) {
+    timeout(Duration::from_secs(30), async {
         tokio::select! {
             _ = future => panic!("finished before the page it stalls on"),
             _ = stall_entered.notified() => {}
@@ -2313,8 +2366,6 @@ pub(crate) async fn assert_waits<F: Future + Unpin>(future: &mut F, what: &str) 
 /// next one run.
 #[tokio::test]
 async fn should_run_one_sync_at_a_time_and_let_the_next_run_after_a_failure_or_a_drop() {
-    use std::time::Duration;
-
     let alice = Party::new(0xBF, &[(5, 0x45)]);
     let (wallet, _persister) = wallet_of(&[&alice]).await;
     let crypto = TestCrypto::of(&[&alice]);
@@ -2337,7 +2388,7 @@ async fn should_run_one_sync_at_a_time_and_let_the_next_run_after_a_failure_or_a
 
         // Dropped while it waits: the second runs
         drop(first);
-        let report = tokio::time::timeout(Duration::from_secs(5), &mut second)
+        let report = timeout(Duration::from_secs(5), &mut second)
             .await
             .expect("runs once the first is dropped")
             .expect("synced");
@@ -2352,7 +2403,7 @@ async fn should_run_one_sync_at_a_time_and_let_the_next_run_after_a_failure_or_a
         .await
         .is_err());
     *source.failing_page.lock().unwrap() = None;
-    let report = tokio::time::timeout(
+    let report = timeout(
         Duration::from_secs(5),
         identity.sync_key_exchanges_from(&source, &crypto),
     )

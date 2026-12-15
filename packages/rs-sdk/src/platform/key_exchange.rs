@@ -227,7 +227,9 @@ pub enum KeyExchangeError {
     #[error("key {key_id} of identity {identity} the entry names was not read")]
     KeyNotRead { identity: Identifier, key_id: KeyID },
     /// The row given for the initiator is not one of the 16 of the grid
-    /// ([`prepare_key_exchange_in_row_with`]). Writing only: the caller's signer gave it.
+    /// ([`prepare_key_exchange_in_row_with`]). Writing only: the caller's signer gave it. It is
+    /// raised from that argument alone, never from an entry's bytes, so it is the caller's own
+    /// failure ([`Self::is_callers_own_failure`]) and no entry can produce it.
     #[error("row {0} is not one of the 16 rows of the key exchange buckets")]
     InvalidRow(u8),
 }
@@ -238,10 +240,20 @@ impl KeyExchangeError {
     /// past it. Every other error of opening or checking an entry is final: the entry is
     /// passed over.
     pub fn is_callers_own_failure(&self) -> bool {
-        matches!(
-            self,
-            Self::Encapsulation(_) | Self::OtherParties { .. } | Self::KeyNotRead { .. }
-        )
+        match self {
+            Self::Encapsulation(_)
+            | Self::OtherParties { .. }
+            | Self::KeyNotRead { .. }
+            | Self::InvalidRow(_) => true,
+            Self::UnusableKey { .. }
+            | Self::SameIdentity
+            | Self::Envelope(_)
+            | Self::Signature(_)
+            | Self::NotForRecipient
+            | Self::WrongBucket { .. }
+            | Self::OtherRecipientKey { .. }
+            | Self::IdentityNotFound(_) => false,
+        }
     }
 }
 
@@ -3784,10 +3796,19 @@ mod tests {
         assert_eq!(elsewhere.bucket(), 0xFC);
 
         let sealed = std::cell::Cell::new(0);
-        assert!(matches!(
-            prepare_in_row(&initiator(), &recipient(), 16, &sealed).await,
-            Ok(Err(KeyExchangeError::InvalidRow(16)))
-        ));
+        let out_of_grid = prepare_in_row(&initiator(), &recipient(), 16, &sealed)
+            .await
+            .expect("the signer is not asked")
+            .expect_err("row 16 is not one of the 16");
+        assert!(matches!(out_of_grid, KeyExchangeError::InvalidRow(16)));
+        // The row is the caller's argument, checked before anything is encapsulated or read:
+        // the caller's own failure, which judges no entry
+        assert!(out_of_grid.is_callers_own_failure());
+        assert_eq!(
+            sealed.get(),
+            0,
+            "nothing was sealed for a row out of the grid"
+        );
         let disabled = identity(
             RECIPIENT_ID,
             vec![recipient_key(

@@ -41,8 +41,9 @@ const ALLOWLIST: &[&str] = &[
 ];
 
 /// Names that hold a forbidden token without being secret material. Unlike an
-/// [`ALLOWLIST`] phrase, a name exempts only itself: the rest of its line is
-/// still scanned.
+/// [`ALLOWLIST`] phrase, a name exempts only itself, and only as a whole
+/// identifier: the rest of its line is still scanned, and so is a longer name
+/// holding it (`not_wrapped_secret`).
 const ALLOWED_NAMES: &[&str] = &[
     // `key_exchanges.wrapped_secret` holds a key exchange's shared key only as
     // ChaCha20-Poly1305 ciphertext under the wallet's wrapping key, which the
@@ -52,6 +53,7 @@ const ALLOWED_NAMES: &[&str] = &[
     "wrapped_secret",
     "WrappedKeyExchangeSecret",
     "wrapped secret",
+    "wrapped secrets",
 ];
 
 /// Substrings that keep a line from being allow-listed, whatever it also
@@ -73,7 +75,7 @@ fn forbidden_in(line: &str) -> Vec<&'static str> {
     } else {
         ALLOWED_NAMES
             .iter()
-            .fold(line.to_string(), |rest, name| rest.replace(name, " "))
+            .fold(line.to_string(), |rest, name| without_name(&rest, name))
     };
     let lower = rest.to_ascii_lowercase();
     FORBIDDEN
@@ -81,6 +83,26 @@ fn forbidden_in(line: &str) -> Vec<&'static str> {
         .copied()
         .filter(|needle| lower.contains(needle))
         .collect()
+}
+
+/// `line` with each occurrence of `name` that stands as a whole identifier
+/// taken out. One a letter, digit or `_` touches on either side is part of a
+/// longer name and stays.
+fn without_name(line: &str, name: &str) -> String {
+    let is_identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let mut rest = String::with_capacity(line.len());
+    let mut from = 0;
+    while let Some(found) = line[from..].find(name) {
+        let start = from + found;
+        let end = start + name.len();
+        let longer = line[..start].chars().next_back().is_some_and(is_identifier)
+            || line[end..].chars().next().is_some_and(is_identifier);
+        rest.push_str(&line[from..start]);
+        rest.push_str(if longer { name } else { " " });
+        from = end;
+    }
+    rest.push_str(&line[from..]);
+    rest
 }
 
 fn scan_dir(dir: &Path, offenders: &mut Vec<String>) {
@@ -131,12 +153,16 @@ fn scan_dir(dir: &Path, offenders: &mut Vec<String>) {
 }
 
 /// An allowed name exempts only itself: a forbidden token elsewhere on its
-/// line is reported, and so is a never-allow-listed name holding one.
+/// line is reported, and so is a longer name holding it.
 #[test]
 fn should_exempt_only_the_allowed_name_of_a_line() {
     assert!(forbidden_in("    wrapped_secret BLOB NOT NULL,").is_empty());
     assert_eq!(forbidden_in("seed TEXT, wrapped_secret BLOB"), vec!["seed"]);
     assert_eq!(forbidden_in("unwrapped_secret BLOB"), vec!["secret"]);
+    assert_eq!(forbidden_in("not_wrapped_secret BLOB"), vec!["secret"]);
+    assert_eq!(forbidden_in("wrapped_secret_key BLOB"), vec!["secret"]);
+    assert_eq!(forbidden_in("WrappedKeyExchangeSecrets"), vec!["secret"]);
+    assert!(forbidden_in("/// exchanges added, wrapped secrets replaced").is_empty());
     assert_eq!(
         forbidden_in("WrappedKeyExchangeSecret, mnemonic"),
         vec!["mnemonic"]
