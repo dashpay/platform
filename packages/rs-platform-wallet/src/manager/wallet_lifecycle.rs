@@ -667,8 +667,28 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         };
 
-        // Detach under the same gate as bind. Invalidate the handle even without a coordinator,
-        // or it could later bind after removal.
+        // Detach the wallet's shielded state from the network
+        // coordinator. After the Phase-2b refactor the coordinator
+        // owns the per-`SubwalletId` viewing-key registry and the
+        // per-wallet `WalletPersister`; without this call a deleted
+        // wallet's shielded notes keep getting fetched,
+        // trial-decrypted, and re-persisted through the stale
+        // persister on the next `coordinator.sync()` pass —
+        // resurrecting private shielded history on disk after the
+        // host believed the wallet was gone. Drops the registry +
+        // persister entries and the per-subwallet store state.
+        //
+        // The handle is marked detached first: a caller that resolved
+        // this wallet before the removal can still be inside a bind
+        // (the seed-backed path resolves a mnemonic through the host,
+        // so it may take arbitrarily long), and its registration would
+        // otherwise land after the unregister below and resurrect
+        // exactly the state this call exists to drop. The flag is read
+        // inside the coordinator's install transaction, which the
+        // unregister also takes, so the two cannot interleave.
+        // Unconditional: a removal with no coordinator yet has nothing
+        // to unregister, but the handle must still be barred from
+        // binding onto one a later `configure_shielded` installs.
         //
         // Inside the shielded admission protocol, in its lock order after
         // the generation gate: the wallet's `shield_guard`, then a shared

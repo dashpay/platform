@@ -177,6 +177,7 @@ impl AssetLockCatchUpReport {
             | PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. }
             | PlatformWalletError::IdentityFundingBelowMinimum { .. }
             | PlatformWalletError::WalletRemovedBeforeKeysStored(..)
+            | PlatformWalletError::P2pqkhAddressStorageUnsupported
             | PlatformWalletError::PlatformShieldCapacityExceeded { .. }
             | PlatformWalletError::ShieldedBuildError(..)
             | PlatformWalletError::ShieldedBroadcastFailed(..)

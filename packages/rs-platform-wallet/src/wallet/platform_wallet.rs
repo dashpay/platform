@@ -454,8 +454,6 @@ pub(crate) struct ShieldedOperationLocks<'a> {
     _lifecycle: tokio::sync::RwLockReadGuard<'a, ()>,
 }
 
-/// A coordinator a wallet handle's shielded keys were installed on, with the coordinator's clear
-/// generation at that install: a later generation means a Clear has dropped the registration since.
 #[cfg(feature = "shielded")]
 impl ShieldedOperationLocks<'_> {
     /// Admit on the coordinator, then refuse a wallet removed from the
@@ -5025,6 +5023,10 @@ struct PrivatePaymentRestores {
 
 #[cfg(feature = "shielded")]
 impl PrivatePaymentRestore {
+    /// Restore, and raise or release the wallet's hold as it went: released
+    /// once a restoration succeeds, raised when it fails, and when it cannot
+    /// run yet unless this generation already restored from this store.
+    /// `Ok(None)` when the store is busy and `wait` is false.
     ///
     /// Runs under the coordinator's admission, held until the last store and
     /// persister write, so a Clear lands entirely before or after it. A

@@ -2012,6 +2012,9 @@ impl ShieldedStore for FileBackedShieldedStore {
     }
 
     fn purge_subwallet(&mut self, id: SubwalletId) -> Result<(), Self::Error> {
+        // Note-spend redrives are account-scoped and go with the account.
+        // Empty-nullifier ShieldFromIdentity guards are wallet-wide: the signed
+        // debit remains executable after its recipient account is re-bound, so
         // retain those rows and their minimal in-memory state. One
         // transaction with the token pool rows, so a failure keeps them all.
         {
@@ -2052,6 +2055,7 @@ impl ShieldedStore for FileBackedShieldedStore {
     }
 
     fn purge_all_subwallets(&mut self) -> Result<(), Self::Error> {
+        // Durable redrive rows for every wallet go with the in-memory
         // purge, SQL first and in one transaction with the token pool rows,
         // so a failed Clear keeps every recovery row.
         {

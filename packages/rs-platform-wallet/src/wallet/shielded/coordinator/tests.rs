@@ -1974,9 +1974,6 @@ async fn clear_success_empties_tree_and_registries() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// notes, the registrations and the Clear epoch stay as they were, and
-/// the host is not asked to wipe. Once the operation has returned, the
-/// same Clear goes through.
 #[tokio::test]
 async fn should_refuse_a_clear_at_once_and_change_nothing_while_an_operation_is_admitted() {
     let dir = temp_dir("clear_refused");
@@ -3660,8 +3657,6 @@ async fn should_leave_a_wallet_unbound_when_its_registration_is_dropped_midway()
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Clear must wait for an in-flight install transaction, purge and
-/// host wipe included. The admission is taken before the store reset so
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn clear_waits_for_an_in_flight_install_transaction() {
     let dir = temp_dir("clear_vs_install");

@@ -848,6 +848,28 @@ impl PlatformWallet {
         })
     }
 
+    /// Record a confirmed `ShieldFromAssetLock` (Type 18) activity entry
+    /// over the landed bundle's `actions`.
+    ///
+    /// Deliberately records ONLY the landed bundle (no Pending row before
+    /// broadcast, no Failed row after): the activity id is keyed to the
+    /// bundle's output cmxs, and a call that fails leaves its lock to a
+    /// resume that proves a fresh bundle with different cmxs. A
+    /// pre-broadcast Pending row would then orphan (unconfirmable
+    /// forever, its cmxs never on-chain). In-flight and failed Type 18s are
+    /// surfaced through the tracked asset-lock lifecycle instead
+    /// (Built/Broadcast/Locked/Consumed + the resumable-funding UI),
+    /// which tracks the L1 lock — the artifact that actually carries the
+    /// recoverable value on failure.
+    ///
+    /// Best-effort and non-fatal: the broadcast already succeeded, so a
+    /// recording miss (no bound shielded keyset, or no wallet-visible
+    /// output cmx in the bundle) must not turn the funding into a
+    /// failure — it just omits the activity row (a later scan still
+    /// surfaces the note via OVK recovery). Finds the keyset whose IVK
+    /// recognizes the funded note's recipient (the row then lands under
+    /// that account), falling back to the lowest bound account — mirrors
+    /// the `sender_ovk` selection above.
     ///
     /// `funding_epoch` is the Clear epoch the funding was admitted under
     /// before its broadcast. A Clear completing since then dropped the state

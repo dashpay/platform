@@ -751,8 +751,6 @@ async fn add_account_rejects_a_viewing_key_change_for_a_persisted_account() {
     assert_eq!(persister.stored_count(), persisted_before);
 }
 
-/// meanwhile to be refused at once with nothing changed. The Clear goes
-/// through once the operation has returned.
 async fn assert_clear_refused_while_in_flight<F>(
     persister: &CapturingPersistence,
     coordinator: &NetworkShieldedCoordinator,
@@ -836,7 +834,6 @@ async fn should_refuse_a_clear_while_a_persisted_bind_is_in_flight() {
     assert!(coordinator.registered_subwallets().await.is_empty());
 }
 
-/// is refused while one is in flight as it is for a bind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn should_refuse_a_clear_while_an_account_add_is_in_flight() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -883,8 +880,6 @@ async fn should_refuse_an_account_add_after_a_clear_until_the_wallet_is_bound_ag
     assert_eq!(wallet.shielded_account_indices().await, vec![0, 1]);
 }
 
-/// its keys. The public entry points refuse it as not bound and never sent,
-/// before any network read, note selection, signing or proving.
 #[tokio::test]
 async fn should_refuse_token_pool_spends_after_a_clear_until_the_wallet_is_bound_again() {
     use dpp::address_funds::AddressWitness;

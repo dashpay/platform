@@ -3930,6 +3930,23 @@ pub async fn withdraw_with_plan<S: ShieldedStore, P: OrchardProver>(
 
 /// Create a brand-new Platform identity funded directly from `account`'s shielded notes.
 ///
+/// Spends notes covering `denomination` (a member of the versioned exit-denomination set); the whole
+/// denomination leaves the pool (`value_balance == denomination` EXACTLY, the ShieldedTransfer
+/// exact-equality model) and the metered fee is taken FROM the denomination at execution, so the new
+/// identity is created holding `denomination - total_fee`. Any spent value above the denomination
+/// re-enters the pool as a single change note to `account`'s default Orchard address.
+///
+/// `public_keys` is the new identity's key set (each entry is the `IdentityPublicKey` and its
+/// `IdentityPublicKeyInCreation` form); `identity_signer` produces each key's proof-of-possession
+/// signature over the transition's signable bytes. Authorization is 100% the Orchard proof +
+/// per-action spend-auth signatures + binding signature (which commits the derived id + denomination
+/// + full key set) + the per-key PoP — there is NO platform identity signature.
+///
+/// Returns the new identity's id (`double_sha256(sorted nullifiers)`, derived deterministically
+/// from the spent notes' nullifiers) together with the proof-verified [`Identity`] returned by the
+/// SDK broadcast. The caller registers that `Identity` in its local `IdentityManager` so the host
+/// persister emits the row, mirroring the address-funded registration path.
+///
 /// `held` is what the caller locked to admit the create; it is dropped once the notes are reserved
 /// and witnessed, before the build, so neither the proof nor an open signing prompt holds a wallet
 /// removal or a Clear back. `reacquire` locks again after the build and refuses a removed wallet or

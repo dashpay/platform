@@ -332,11 +332,6 @@ const SHIELD_CLASS_SPENDS: [CreditPoolSpend; 3] = [
     CreditPoolSpend::ShieldFromIdentity,
 ];
 
-/// takes, waits for the guard before it is admitted: it has read, reserved
-/// and signed nothing, so a Clear requested meanwhile finds no operation
-/// admitted and is not refused for it. It holds the lifecycle gate while it
-/// waits, as the funding does, so a removal waits for both. It is admitted
-/// when its turn comes.
 #[tokio::test]
 async fn should_refuse_no_clear_while_a_shield_class_spend_waits_for_another() {
     for spend in SHIELD_CLASS_SPENDS {
@@ -434,9 +429,6 @@ async fn should_hold_removal_and_clear_admission_while_a_shield_runs() {
     }
 }
 
-/// their turn once it finishes, one at a time under the single-flight
-/// guard, and none is admitted while it waits. Each is polled until it
-/// waits before the operation in flight finishes.
 #[tokio::test]
 async fn should_run_every_shield_class_spend_that_waited_for_another() {
     let dir = tempfile::tempdir().unwrap();
@@ -519,9 +511,6 @@ async fn should_refuse_a_clear_while_a_credit_pool_spend_runs() {
         .unwrap();
 }
 
-/// turn. The spend is told that the wallet is not bound when its turn comes:
-/// the Clear dropped the wallet's registration while it waited, and it is
-/// admitted, and its registration checked, only once it has the guard.
 #[tokio::test]
 async fn should_tell_a_spend_that_waited_through_a_clear_that_the_wallet_is_not_bound() {
     let dir = tempfile::tempdir().unwrap();

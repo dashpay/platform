@@ -89,8 +89,41 @@ pub struct NetworkShieldedCoordinator {
 
     tree_progress_handler: std::sync::Mutex<Option<ShieldedTreeProgressCallback>>,
 
+    /// Serializes every shielded lifecycle TRANSACTION on this
+    /// coordinator: a wallet's whole bind install (see
     /// [`ShieldedAdmission::begin_install`]),
+    /// [`unregister_wallet`](Self::unregister_wallet), and
     /// a [Clear](Self::clear_admitted).
+    ///
+    /// Two properties depend on it.
+    ///
+    /// *Registry atomicity.* `accounts` / `persisters` sit behind
+    /// separate `RwLock`s (readers like `sync()` take them
+    /// independently), so without this outer mutex a concurrent
+    /// register + unregister could interleave as *insert persister →
+    /// remove accounts → insert accounts → remove persister*, leaving
+    /// visible accounts with no persister — a state in which `sync()`
+    /// silently drops that wallet's changeset. With the mutex, the
+    /// only accounts-without-persister window a `sync()` pass can
+    /// observe is a wallet being genuinely removed mid-pass, where
+    /// dropping its changeset is the intended outcome.
+    ///
+    /// *Install atomicity.* A bind is not one map write but a
+    /// sequence — compare the incoming registration, replace it,
+    /// restore the host snapshot, commit the hydration flag — and each
+    /// step reads state the previous one established. Serializing only
+    /// the individual steps would let two binds of the same wallet
+    /// commit their registrations in the opposite order to their
+    /// key-slot writes (leaving the coordinator decrypting under one
+    /// key while addresses and spends use another), and would let an
+    /// `unregister_wallet` / `clear` purge state between a restore's
+    /// registration check and its store write (repopulating a purged
+    /// wallet and re-arming its hydration flag). Holding the mutex
+    /// across the whole transaction is what makes "the registration a
+    /// restore commits against is the one it checked" hold.
+    ///
+    /// Lock order is `lifecycle` → `store`; nothing takes them the
+    /// other way round.
     lifecycle: tokio::sync::Mutex<()>,
 
     /// What tells a Clear that a shielded operation a caller started is in
@@ -128,6 +161,7 @@ pub struct NetworkShieldedCoordinator {
 
     /// Wallets registered since the last Clear, whatever that Clear's
     /// outcome ([`is_wallet_registered`](Self::is_wallet_registered)).
+    ///
     /// Not the `persisters` map: a Clear whose store reset failed keeps the
     /// registries, so sync goes on for wallets the host still holds rows
     /// for, yet it may have reset the tree under their notes. A payment
@@ -137,6 +171,7 @@ pub struct NetworkShieldedCoordinator {
     /// The identity accounts each wallet has had registered, as the store
     /// keeps them durably ([`FileBackedShieldedStore::keep_identity_accounts`]):
     /// the copy a bind reads, so it takes no store lock for it.
+    ///
     /// A bind adds them to the accounts it registers
     /// ([`kept_identity_accounts`](Self::kept_identity_accounts)). The
     /// host's viewing key rows record the same accounts until a Clear wipes
@@ -147,6 +182,7 @@ pub struct NetworkShieldedCoordinator {
 
     /// The wallets removed from this coordinator in this process and not
     /// registered again since.
+    ///
     /// A removal drops the wallet's kept identity accounts here, and the
     /// host deletes the wallet's rows only after the removal has returned.
     /// A Clear that reads the host in between still finds the viewing key
@@ -159,6 +195,7 @@ pub struct NetworkShieldedCoordinator {
     /// The shielded admission: the one shared/exclusive lock every durable
     /// shielded mutation and a [Clear](Self::clear_admitted) agree on. See
     /// [`admit`](Self::admit) for the protocol.
+    ///
     /// Shared ([`ShieldedAdmission`]): a bind (host snapshot load,
     /// viewing-key persistence, install, private payment restoration), an
     /// account add, a spend from its note selection to its last store and
@@ -173,8 +210,10 @@ pub struct NetworkShieldedCoordinator {
     /// completes after the wipe. A Clear waits here, within its budget, only
     /// for the spans that are not a caller's operation; one of those refuses
     /// the Clear before it gets here (see `operation_admission`).
+    ///
     /// The guarded value is the Clear state: how many Clears completed (the
     /// epoch) and whether the last one reset Rust but could not wipe the host.
+    ///
     /// Lock order: the wallet generation's lifecycle gate → wallet
     /// `shield_guard` → `operation_admission` → `admission` → wallet
     /// `shielded_config_lock` → `lifecycle` → `store`. Wallet removal takes
@@ -189,7 +228,15 @@ pub struct NetworkShieldedCoordinator {
 
     store_epoch: StoreEpoch,
 
+    /// Serializes [`sync`](Self::sync) passes on this coordinator. The
+    /// manager already runs one pass at a time, but a pass no longer
+    /// holds the store lock for its duration, so this is what keeps the
+    /// pass the shared tree's only appender (a second concurrent pass
+    /// would otherwise only be caught, and abandoned, by the leaf-count
     /// check). Clear ([`clear_admitted`](Self::clear_admitted)) holds it too, so no pass can start
+    /// between its reset and its registry clear and write into the emptied
+    /// store. Taken after `lifecycle` (by Clear) and before `fan_out` and
+    /// any store lock; nothing takes them the other way round.
     sync_pass: tokio::sync::Mutex<()>,
 
     /// Makes a sync pass's changeset fan-out atomic with the lifecycle operations that purge store
@@ -297,6 +344,7 @@ fn host_wipe_pending_error() -> PlatformWalletError {
 /// Shared admission to durable shielded state, from
 /// [`NetworkShieldedCoordinator::admit`]. While one is alive, no Clear runs,
 /// and none exists while a Clear's host wipe is pending.
+///
 /// Hold it across the whole span whose writes must not outlive a Clear, and
 /// never take a second one while holding it (see the `admission` field doc).
 pub(crate) struct ShieldedAdmission<'a> {
@@ -395,9 +443,29 @@ impl ShieldedClearAdmission<'_> {
 
 const MAX_SUPERSEDED_SYNC_RETRIES: usize = 2;
 
-/// Exclusive handle on one wallet's shielded install transaction, returned by
+/// Exclusive handle on one wallet's shielded install transaction,
+/// returned by
 /// [`begin_install`](ShieldedAdmission::begin_install).
+///
+/// Holds the coordinator's lifecycle mutex for as long as it lives, so
+/// every step taken through it — registration comparison, registration
+/// replacement, snapshot restore, hydration commit — observes the same
+/// registration, and no `register` / `unregister_wallet` / `clear` from
+/// another task can slip between two of them. Callers that need only a
+/// single step can use the equivalent method on the coordinator, which
+/// wraps it in a one-step transaction.
+///
+/// Drop it as soon as the install commits: it blocks wallet removal and
+/// Clear for the whole scope.
+///
+/// Crate-internal: holding one across a call to any other lifecycle
+/// entry point self-deadlocks on the non-reentrant mutex, and Rust's
+/// temporary scopes make that easy to write by accident (both operands
+/// of an `&&` share one scope, so a guard built in the left operand is
+/// still alive while the right one runs). Keeping the type and
 /// [`begin_install`](ShieldedAdmission::begin_install) inside
+/// the crate confines that hazard to code reviewed alongside the
+/// coordinator.
 pub(crate) struct ShieldedInstall<'a> {
     coordinator: &'a NetworkShieldedCoordinator,
     wallet_id: WalletId,
@@ -901,7 +969,13 @@ impl NetworkShieldedCoordinator {
         self.operation_admission.try_write().is_err()
     }
 
+    /// Whether a Clear is admitted right now ([`Self::try_admit_clear`]):
+    /// from before it stops the sync loop until it has wiped the state and
     /// advanced the epoch, or gave up without wiping anything.
+    ///
+    /// Asks without touching the admission, so asking never refuses a
+    /// Clear: a local read that must not use rows a Clear is purging checks
+    /// this after it read them, instead of taking
     /// [`admit_operation`](Self::admit_operation) for the read.
     pub(crate) fn clear_in_progress(&self) -> bool {
         self.clear_admission_held.load(AtomicOrdering::Acquire)
@@ -1127,8 +1201,9 @@ impl NetworkShieldedCoordinator {
         Ok(())
     }
 
-    /// Whether `wallet_id`'s per-subwallet store state has been successfully hydrated from the host
-    /// snapshot this session (see [`mark_hydrated`](Self::mark_hydrated)).
+    /// Whether `wallet_id`'s per-subwallet store state has been
+    /// successfully hydrated from the host snapshot this session
+    /// (see [`mark_hydrated`](Self::mark_hydrated)).
     /// `false` while a Clear's host wipe is pending.
     pub async fn is_hydrated(&self, wallet_id: WalletId) -> bool {
         let Ok(admission) = self.admit().await else {
@@ -2008,6 +2083,7 @@ impl NetworkShieldedCoordinator {
         // cooldown so the first post-clear background pass runs immediately.
         // The registries survive a failed store reset: dropping them would
         // make the coordinator forget every bound wallet while the host,
+        // told the clear failed, keeps its own state.
         self.accounts.write().await.clear();
         self.persisters.write().await.clear();
         self.store_epoch.bump_all(&mut self.store.write().await);
@@ -2060,36 +2136,46 @@ impl NetworkShieldedCoordinator {
         }
     }
 
-    /// Run one shielded sync pass for every registered wallet on this coordinator's network.
-    /// Returns a per-wallet outcome summary suitable for emission to UI / persistence layers via
-    /// [`PlatformEventManager::on_shielded_sync_completed`].
+    /// Run one shielded sync pass for every registered wallet on
+    /// this coordinator's network. Returns a per-wallet outcome
+    /// summary suitable for emission to UI / persistence layers
+    /// via [`PlatformEventManager::on_shielded_sync_completed`].
     ///
-    /// `force=false` honors the coordinator-scoped caught-up cooldown — a sync pass that observed
-    /// nothing new on any registered subwallet suppresses subsequent background passes for
-    /// [`CAUGHT_UP_COOLDOWN`]. `force=true` (the user-initiated "Sync Now" path) bypasses the
-    /// cooldown and always walks Platform.
+    /// `force=false` honors the coordinator-scoped caught-up
+    /// cooldown — a sync pass that observed nothing new on any
+    /// registered subwallet suppresses subsequent background
+    /// passes for [`CAUGHT_UP_COOLDOWN`]. `force=true` (the
+    /// user-initiated "Sync Now" path) bypasses the cooldown and
+    /// always walks Platform.
     ///
-    /// Phase-2b shape: the union of every registered subwallet's [`AccountViewingKeys`] drives a
-    /// **single** SDK fetch via [`sync_notes_across`]; the SDK's `all_notes` is locally
-    /// trial-decrypted against every other subwallet's IVK in the same pass. The consolidated
-    /// changeset is then split per-[`WalletId`] and queued through each registered
+    /// Phase-2b shape: the union of every registered subwallet's
+    /// [`AccountViewingKeys`] drives a **single** SDK fetch via
+    /// [`sync_notes_across`]; the SDK's `all_notes` is locally
+    /// trial-decrypted against every other subwallet's IVK in
+    /// the same pass. The consolidated changeset is then split
+    /// per-[`WalletId`] and queued through each registered
     /// [`WalletPersister`].
     ///
-    /// Cancellation: `cancel` is checked before every network step and between note batches. A scan
-    /// cut short keeps the commitments it appended to the local tree and publishes nothing else
-    /// (see [`sync_notes_across`]): the pass then returns the empty summary, so the manager reports
-    /// no completion and the host sees no partial ledger. A stop that lands after the scan
-    /// completed skips the remaining network work (spend re-drives, stranded releases,
-    /// identity-shield re-drives) but still runs the store-only steps and flushes the completed
-    /// scan to the host persisters. The caught-up cooldown is never stamped by a cancelled pass.
+    /// Cancellation: `cancel` is checked before every network step and
+    /// between note batches. A scan cut short keeps the commitments it
+    /// appended to the local tree and publishes nothing else (see
+    /// [`sync_notes_across`]): the pass then returns the empty summary,
+    /// so the manager reports no completion and the host sees no
+    /// partial ledger. A stop that lands after the scan completed skips
+    /// the remaining network work (spend re-drives, stranded releases,
+    /// identity-shield re-drives) but still runs the store-only steps
+    /// and flushes the completed scan to the host persisters. The
+    /// caught-up cooldown is never stamped by a cancelled pass.
     ///
-    /// A scan that stops at a gap between two fetched ranges ends the pass the same way: its tree
-    /// progress is kept, nothing else is published, the empty summary is returned and the caught-up
-    /// cooldown is cleared, so the next pass reads the pool again at once.
+    /// A scan that stops at a gap between two fetched ranges ends the pass
+    /// the same way: its tree progress is kept, nothing else is published,
+    /// the empty summary is returned and the caught-up cooldown is cleared,
+    /// so the next pass reads the pool again at once.
     ///
-    /// A pass cut short either way returns the default summary: no wallet results and a
-    /// `sync_unix_seconds` of 0, which means no pass ran. Every pass that completed, a skipped or
-    /// failed one included, sets the timestamp.
+    /// A pass cut short either way returns the default summary: no wallet
+    /// results and a `sync_unix_seconds` of 0, which means no pass ran.
+    /// Every pass that completed, a skipped or failed one included, sets the
+    /// timestamp.
     ///
     /// [`sync_notes_across`]: super::sync::sync_notes_across
     /// [`PlatformEventManager::on_shielded_sync_completed`]:
@@ -2320,6 +2406,27 @@ impl NetworkShieldedCoordinator {
         summary
     }
 
+    /// Queue a completed pass's changeset to each wallet's persister. The
+    /// note-side changeset already carries saves, synced indices AND the
+    /// scan-detected spends, so it is split per WalletId directly.
+    ///
+    /// The pass committed before releasing the store guard, so an unregister,
+    /// re-bind or Clear may since have purged part of that state and
+    /// installed a replacement persister. Drop every subwallet whose state
+    /// the pass no longer owns ([`EpochWatch::state_kept`]): the host must
+    /// not get back what the store forgot. Restores and store-free re-binds
+    /// purge nothing, so their wallets still get the pass's results.
+    ///
+    /// A send may also have spent one of the pass's notes since, and its own
+    /// round may already have reached the host. That round carries the note
+    /// itself marked spent, even when the host had no row for it yet, and
+    /// hosts keep a spent flag once set
+    /// ([`ShieldedChangeSet::notes_saved`](crate::changeset::ShieldedChangeSet::notes_saved)),
+    /// so this round's unspent copy can't revert it. As a second line of
+    /// defence for a persister that doesn't, every note delivered unspent
+    /// that the store has marked spent by the time delivery ends gets a
+    /// correction round; a send marking it later queues its own round after
+    /// this one. No store guard is held across the host write.
     ///
     /// A wallet with no persister had its registration released while the
     /// pass ran, so the host will never receive what the pass scanned for
@@ -2424,6 +2531,7 @@ impl NetworkShieldedCoordinator {
         discarded
     }
 
+    /// Split `changeset` per wallet and queue each slice on that wallet's
     /// persister. Returns the wallets that have none, whose slice was
     /// dropped.
     fn deliver(

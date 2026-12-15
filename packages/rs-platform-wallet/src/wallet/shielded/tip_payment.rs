@@ -414,6 +414,8 @@ impl PlatformWallet {
             &recipient,
             previous.as_ref(),
         );
+        // The rows were read under the store guard still held. They are not
+        // this wallet's history if a Clear is purging them (it is admitted
         // from before its purge until it has advanced the epoch) or if one
         // finished since the review started: the review would then show a
         // changed or still unpaid recipient as new and free. Neither check
@@ -432,13 +434,11 @@ impl PlatformWallet {
     /// Send a shielded tip of `amount` credits to `username`, from `source`,
     /// with `memo` on the recipient's note.
     ///
-    /// Refused with [`PlatformWalletError::ShieldedTipPending`], before anything is selected, built
-    /// or sent, while an earlier shielded transfer to the recipient (its current address, or the
-    /// address last confirmed for the name) may still execute. A tip to an address of the account
-    /// it is paid from is refused too ([`PlatformWalletError::InvalidParameter`]): its payment
-    /// could not be told from its change. That payment's record is saved before its first dispatch
-    /// and survives a restart, so a relaunch refuses the same tip. A shielded sync resolves it: it
-    /// is seen executed, or its anchor is proven pruned, after which it can never execute.
+    /// The tip pays `expected_recipient`, what the user confirmed in a review
+    /// ([`Self::review_shielded_tip`]), and nothing else: the name and its
+    /// profile are resolved again, and a recipient that differs is refused
+    /// with [`PlatformWalletError::InvalidIdentityData`], for the user to
+    /// review again. There is no fallback to a transparent address.
     ///
     /// `expected_identity` is the identity the caller expects the name to
     /// belong to, as for [`Self::review_shielded_tip`]: a reviewed recipient
@@ -495,6 +495,10 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
     ) -> Result<(), PlatformWalletError> {
+        // Everything up to the transfer below only checks and looks up:
+        // nothing is built or sent, so every refusal here (a changed
+        // recipient, a name or profile lookup that failed) is proven before
+        // the dispatch. The guards it takes are held through the transfer.
         //
         // The tip pays `expected_recipient` or nothing, so a recipient of
         // another identity than the caller expects is refused before any
@@ -694,12 +698,17 @@ impl PlatformWallet {
         #[cfg(test)]
         super::tips::test_hooks::after_balance_read(self).await;
         let clearing = coordinator.clear_in_progress();
+        // A Clear ends the preparation: one that finished since the
+        // preparation was read leaves the account unproved. Checked after
         // the read rather than by holding the coordinator's admission
         // across it, which would refuse a Clear for as long as the read
         // waited for the store.
         let standing = self.prepared_shielded_identity_account(identity_id).await;
+        // A Clear that was admitted and had not finished may be purging the
+        // ledger just read, and may also give up without wiping anything,
         // with the preparation still standing; while it holds the admission
         // the preparation is not read at all. None of it is known yet, so
+        // nothing is reported: the caller reads again.
         if clearing || coordinator.clear_in_progress() {
             return Err(PlatformWalletError::ShieldedBalanceBusy);
         }

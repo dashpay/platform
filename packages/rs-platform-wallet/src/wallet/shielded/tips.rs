@@ -1,5 +1,12 @@
 //! Dedicated DashPay identity shielded accounts. Account selection is wallet policy, not
 //! consensus: external Orchard addresses remain valid profile values.
+//!
+//! Reserve the upper half of the ZIP-32 account space for identities. A wallet-owned
+//! identity at index i uses account 0x40000000 + i. Ordinary accounts use the
+//! lower half. This mapping never depends on a username, the current profile,
+//! or local allocation history: identity discovery followed by shielded bind
+//! reconstructs it even after publication was removed. Address rotation uses
+//! another diversifier in the same account, so all old addresses remain covered.
 
 use crate::wallet::identity::types::dashpay::profile::parse_shielded_address;
 use crate::wallet::mnemonic::root_key_is_of_wallet;
@@ -149,10 +156,11 @@ impl PlatformWallet {
         Ok(())
     }
 
-    /// Prepare a dedicated receiving account without publishing anything. Full bind persists its
-    /// viewing key and registers it with the coordinator before callers can publish the returned
-    /// address. Repeated calls are idempotent. Requires an existing shielded bind so preparing a
-    /// tip account cannot silently replace the host's ordinary account configuration.
+    /// Prepare a dedicated receiving account without publishing anything. Full
+    /// bind persists its viewing key and registers it with the coordinator before
+    /// callers can publish the returned address. Repeated calls are idempotent.
+    /// Requires an existing shielded bind so preparing a tip account cannot
+    /// silently replace the host's ordinary account configuration.
     ///
     /// Runs on the manager's coordinator under the generation's lifecycle
     /// gate, `shield_guard` and one admission, from the seed proof through
@@ -183,6 +191,8 @@ impl PlatformWallet {
         // replaces the registration, so another bind landing in between
         // would have its ordinary accounts dropped by this stale snapshot.
         let _config = self.shielded_config_lock.lock().await;
+        // The keys this handle holds outlive a Clear, which drops the
+        // registration without touching them. Preparing from them would bind
         // the wallet again on its own: the wallet must be bound, with no
         // Clear since.
         if !coordinator.is_wallet_registered(self.wallet_id()).await {
