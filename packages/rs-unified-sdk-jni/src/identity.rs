@@ -1831,6 +1831,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_update
 #[cfg(test)]
 mod tests {
     use super::{encode_new_identity_keys, NewIdentityKeyFFI, NewIdentityKeysFFI};
+    use crate::golden_v16;
     use dpp::data_contracts::SystemDataContract;
     use dpp::identity::contract_bounds::ContractBounds;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -2028,7 +2029,7 @@ mod tests {
     #[test]
     fn should_encode_the_v16_keys_as_the_cross_language_golden_fixture() {
         const FUNDING_MINIMUM: u64 = 514_610_140;
-        let keys = crate::golden_v16::keys();
+        let keys = golden_v16::keys();
         let mut public_keys: Vec<Vec<u8>> = keys
             .keys
             .iter()
@@ -2093,7 +2094,7 @@ mod tests {
         };
 
         let blob = unsafe { encode_new_identity_keys(&ffi) }.expect("a blob");
-        crate::golden_v16::check_or_write("new_identity_keys_v16.bin", &blob);
+        golden_v16::check_or_write("new_identity_keys_v16.bin", &blob);
 
         let (funding_minimum, takes_classical_dashpay_keys, decoded) = decode(&blob);
         assert_eq!(funding_minimum, FUNDING_MINIMUM);
@@ -2122,7 +2123,7 @@ mod tests {
             assert_eq!(key.bounds, expected, "key {}", key.key_id);
         }
         assert_eq!(
-            crate::golden_v16::PROTOCOL_VERSION,
+            golden_v16::PROTOCOL_VERSION,
             keys.network_version,
             "the fixture's protocol version"
         );

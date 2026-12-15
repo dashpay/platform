@@ -401,7 +401,7 @@ mod binding_tests {
     use bip39::Mnemonic;
     use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dash_sdk::dpp::identity::signer::Signer;
-    use dash_sdk::dpp::util::ml_dsa_65;
+    use dash_sdk::dpp::util::{ml_dsa_44, ml_dsa_65, ml_dsa_65_ecdsa_p384};
     use js_sys::{Object, Reflect, Uint8Array};
     use std::future::Future;
     use std::task::{Context, Poll, Waker};
@@ -516,8 +516,9 @@ mod binding_tests {
         );
     }
 
-    /// The four keys of a new identity, and a signer that signs for each in its own scheme: the
-    /// derivation and the signature run on wasm32, as an app runs them.
+    /// The six keys of a new identity at the latest protocol version, and a signer that signs
+    /// for each signing key in its own scheme (key 4, the DECRYPTION key for key exchanges,
+    /// signs nothing): the derivation and the signature run on wasm32, as an app runs them.
     #[wasm_bindgen_test]
     fn should_derive_new_identity_keys_and_sign_for_each() {
         let options: NewIdentityKeysOptionsJs = object(&[
@@ -533,18 +534,41 @@ mod binding_tests {
             .map(IdentityPublicKey::from)
             .collect();
         let signer = keys.signer();
-        assert_eq!(public_keys.len(), 4);
-        assert_eq!(signer.key_count(), 4);
-        for (key_id, key) in (0u32..).zip(&public_keys) {
-            assert_eq!(key.id(), key_id);
-            assert_eq!(key.key_type(), KeyType::ML_DSA_65);
-            let signature = ready(signer.sign(key, b"signable bytes")).expect("signs");
-            ml_dsa_65::verify_data_signature(
-                b"signable bytes",
-                signature.as_slice(),
-                key.data().as_slice(),
-            )
-            .expect("the signature verifies");
+        assert_eq!(
+            public_keys
+                .iter()
+                .map(|key| (key.id(), key.key_type()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, KeyType::ML_DSA_65_ECDSA_P384),
+                (1, KeyType::ML_DSA_44),
+                (2, KeyType::ML_DSA_65),
+                (3, KeyType::ML_DSA_65),
+                (4, KeyType::ML_KEM_768_ECDH_P384),
+                (5, KeyType::ML_DSA_65_ECDSA_P384),
+            ]
+        );
+        assert_eq!(signer.key_count(), 5);
+        for key in public_keys
+            .iter()
+            .filter(|key| key.key_type() != KeyType::ML_KEM_768_ECDH_P384)
+        {
+            let data = b"signable bytes";
+            let signature = ready(signer.sign(key, data)).expect("signs");
+            let (signature, public_key) = (signature.as_slice(), key.data().as_slice());
+            let verified = match key.key_type() {
+                KeyType::ML_DSA_65_ECDSA_P384 => {
+                    ml_dsa_65_ecdsa_p384::verify_data_signature(data, signature, public_key).is_ok()
+                }
+                KeyType::ML_DSA_44 => {
+                    ml_dsa_44::verify_data_signature(data, signature, public_key).is_ok()
+                }
+                KeyType::ML_DSA_65 => {
+                    ml_dsa_65::verify_data_signature(data, signature, public_key).is_ok()
+                }
+                other => panic!("key {} of type {other:?} signs", key.id()),
+            };
+            assert!(verified, "key {}'s signature verifies", key.id());
         }
     }
 
@@ -563,7 +587,8 @@ mod binding_tests {
         .expect("derives");
         let public_keys: js_sys::Array =
             keys.public_keys().into_iter().map(JsValue::from).collect();
-        for (identity_index, held) in [(3, 4), (4, 0)] {
+        // The five signing keys; key 4, the DECRYPTION key for key exchanges, signs nothing.
+        for (identity_index, held) in [(3, 5), (4, 0)] {
             let signer = WasmSdk::identity_signer_from_seed(
                 object(&[
                     ("seed", seed()),
