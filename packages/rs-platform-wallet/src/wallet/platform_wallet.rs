@@ -4295,9 +4295,11 @@ impl PlatformWallet {
             )));
         }
         self.ensure_shielded_bound_on(coordinator)?;
+        // A balance that cannot be read is a refusal before anything was sent
         let balance = self
             .shielded_balances(coordinator)
-            .await?
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?
             .get(&account)
             .copied()
             .ok_or_else(|| {

@@ -12,7 +12,9 @@
 //! where it was read and what it names: the wallet reads the entry again from there when the
 //! wrapped secret no longer opens (`IdentityWallet::key_exchange_secret`).
 
+use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use dpp::identity::KeyID;
 use dpp::prelude::{Identifier, TimestampMillis};
@@ -146,10 +148,36 @@ impl std::fmt::Debug for StoredKeyExchange {
     }
 }
 
+/// Which book a [`KeyExchangeBook`] is. A book made anew, for an identity added or loaded
+/// again, is another book; a clone of a book is the same one. A reader takes it when it starts
+/// and keeps what it read only for the same book (`IdentityWallet::keep_key_exchange_page`):
+/// a book made anew since has not read what the reader skipped on the old one's word.
+///
+/// It is not content: two books holding the same compare equal, whichever books they are.
+#[derive(Clone, Default)]
+pub(crate) struct BookIncarnation(Arc<()>);
+
+impl BookIncarnation {
+    /// Whether `other` is this book.
+    pub(crate) fn is(&self, other: &BookIncarnation) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl PartialEq for BookIncarnation {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for BookIncarnation {}
+
 /// What an identity knows of the key exchanges: where its reading of each bucket has got to,
 /// and the exchanges it has opened.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct KeyExchangeBook {
+    /// Which book this is (not content).
+    incarnation: BookIncarnation,
     /// The position of the next entry to read in each bucket the identity reads. A bucket
     /// absent here starts at 0: nothing proves where the identity's history in it begins, so
     /// none of it is skipped.
@@ -170,6 +198,11 @@ impl std::fmt::Debug for KeyExchangeBook {
 }
 
 impl KeyExchangeBook {
+    /// Which book this is.
+    pub(crate) fn incarnation(&self) -> &BookIncarnation {
+        &self.incarnation
+    }
+
     /// The position of the next entry to read in `bucket`.
     pub fn next_position(&self, bucket: u8) -> u64 {
         self.cursors.get(&bucket).copied().unwrap_or(0)
@@ -205,10 +238,19 @@ impl KeyExchangeBook {
     /// Records `exchange`. An exchange already kept under its initiator and id is left as it
     /// is: the id is derived from the secret, so an entry with the same id, the same one read
     /// again or another, is the same exchange.
-    pub(crate) fn record(&mut self, exchange: StoredKeyExchange) {
-        self.exchanges
+    ///
+    /// Returns whether it was added.
+    pub(crate) fn record(&mut self, exchange: StoredKeyExchange) -> bool {
+        match self
+            .exchanges
             .entry((exchange.initiator_id, exchange.exchange_id))
-            .or_insert(exchange);
+        {
+            Entry::Vacant(vacant) => {
+                vacant.insert(exchange);
+                true
+            }
+            Entry::Occupied(_) => false,
+        }
     }
 
     /// Replaces the wrapped secret of the kept exchange `exchange_id` of `initiator_id` with

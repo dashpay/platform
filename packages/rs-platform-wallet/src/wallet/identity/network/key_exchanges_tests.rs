@@ -27,12 +27,15 @@ use platform_encryption::{
 
 use super::*;
 use crate::changeset::PersistenceErrorKind;
+use crate::events::{EventHandler, PlatformEventHandler};
 use crate::test_support::RecordingPersister;
 use crate::wallet::identity::network::{ContactInfoOpened, ContactInfoSealed, SeedCryptoProvider};
 use crate::wallet::identity::{KeyExchangeBook, WrappedKeyExchangeSecret};
 use crate::wallet::platform_wallet::PlatformWallet;
+use crate::PlatformWalletManager;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use key_wallet::bip32::{DerivationPath, ExtendedPubKey};
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 
 type KemPrivateKey = [u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE];
 type SigningPrivateKey = [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
@@ -564,10 +567,6 @@ impl KeyExchangeSource for TestSource {
 
 /// A wallet owning `parties`, the first at identity index 0, and the persister it stores to.
 async fn wallet_of(parties: &[&Party]) -> (Arc<PlatformWallet>, Arc<RecordingPersister>) {
-    use crate::events::{EventHandler, PlatformEventHandler};
-    use crate::PlatformWalletManager;
-    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-
     struct Events;
     impl EventHandler for Events {}
     impl PlatformEventHandler for Events {}
@@ -1722,13 +1721,16 @@ async fn should_open_a_secret_again_from_its_entry_once_the_wrapping_key_was_rep
         }]
     );
     assert_eq!(book_of(&wallet, &alice.id).await.cursors(), &cursors);
-    // The rewrap opens under the new key without reading again
-    let secret = wallet
-        .identity()
-        .key_exchange_secret_from(&source, &alice.id, &rewrapped, &crypto)
-        .await
-        .expect("opens");
-    assert_eq!(*secret, *sealed.shared_secret);
+    // The rewrap opens under the new key without reading again, and so does the copy read
+    // before it: the exchange is opened as the book keeps it now
+    for copy in [&rewrapped, &kept] {
+        let secret = wallet
+            .identity()
+            .key_exchange_secret_from(&source, &alice.id, copy, &crypto)
+            .await
+            .expect("opens");
+        assert_eq!(*secret, *sealed.shared_secret);
+    }
     assert_eq!(source.pages_read().len(), pages_before + 1);
 }
 
@@ -1938,6 +1940,150 @@ async fn should_not_hand_out_a_secret_recovered_after_its_wallet_was_removed() {
         }) as Box<dyn FnOnce() + Send>
     };
     *source.on_page.lock().unwrap() = Some(((sealed.bucket, kept.position), remove));
+    let refused = wallet
+        .identity()
+        .key_exchange_secret_from(&source, &alice.id, &kept, &crypto)
+        .await;
+    assert!(
+        matches!(refused, Err(PlatformWalletError::WalletNotFound(_))),
+        "{:?}",
+        refused.map(|_| ())
+    );
+}
+
+/// Removes `party` from `wallet` and loads it again, as a host's rediscovery would: a hook for
+/// a read that is outstanding.
+fn reload_identity(wallet: &Arc<PlatformWallet>, party: &Party) -> Box<dyn FnOnce() + Send> {
+    let wallet = Arc::clone(wallet);
+    let identity = party.identity();
+    Box::new(move || {
+        let handle = wallet.identity();
+        let mut wm = handle
+            .wallet_manager
+            .try_write()
+            .expect("not held while a page is read");
+        let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+        info.identity_manager
+            .remove_identity(&identity.id(), &handle.persister)
+            .expect("removed");
+        info.identity_manager
+            .add_identity(identity, 0, wallet.wallet_id(), &handle.persister)
+            .expect("loaded again");
+    })
+}
+
+/// A book loaded again while its first page was read, from position 0 as the old book's, is
+/// still not the book the page was read for: nothing of the page, its exchange included, is kept
+/// for it, and the next sync keeps the exchange.
+#[tokio::test]
+async fn should_keep_nothing_for_a_book_loaded_again_at_the_same_cursor() {
+    let alice = Party::new(0xBC, &[(5, 0x45)]);
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 19);
+    source.append_exchange(&sealed);
+    *source.on_page.lock().unwrap() = Some(((sealed.bucket, 0), reload_identity(&wallet, &alice)));
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 0);
+    let book = book_of(&wallet, &alice.id).await;
+    assert_eq!(book.next_position(sealed.bucket), 0);
+    assert!(book.exchanges().is_empty());
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 1);
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .is_some());
+}
+
+/// A secret is handed out only while the wallet and the identity are still held: an identity
+/// removed while a lost copy's entry was read again, or a wallet removed while the store gave
+/// the wrapping key, ends the call with that removal.
+#[tokio::test]
+async fn should_not_hand_out_a_secret_once_its_wallet_or_identity_is_removed() {
+    let alice = Party::new(0xBD, &[(5, 0x45)]);
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 5, 23);
+    source.append_exchange(&sealed);
+    let kept_by = |wallet: Arc<PlatformWallet>| async move {
+        book_of(&wallet, &alice.id)
+            .await
+            .exchange(&xavier.id, &sealed.exchange_id)
+            .cloned()
+            .expect("kept")
+    };
+
+    // The identity removed while the entry of a lost copy is read again
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    let kept = kept_by(Arc::clone(&wallet)).await;
+    crypto.store().key = Some([0x77; 32]);
+    wallet.identity().forget_key_exchange_wrapping_key();
+    let remove_identity = {
+        let wallet = Arc::clone(&wallet);
+        let id = alice.id;
+        Box::new(move || {
+            let handle = wallet.identity();
+            let mut wm = handle
+                .wallet_manager
+                .try_write()
+                .expect("not held while a page is read");
+            let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+            info.identity_manager
+                .remove_identity(&id, &handle.persister)
+                .expect("removed");
+        }) as Box<dyn FnOnce() + Send>
+    };
+    *source.on_page.lock().unwrap() = Some(((sealed.bucket, kept.position), remove_identity));
+    let refused = wallet
+        .identity()
+        .key_exchange_secret_from(&source, &alice.id, &kept, &crypto)
+        .await;
+    assert!(
+        matches!(refused, Err(PlatformWalletError::IdentityNotFound(id)) if id == alice.id),
+        "{:?}",
+        refused.map(|_| ())
+    );
+
+    // The wallet removed while the store gives the wrapping key
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    let kept = kept_by(Arc::clone(&wallet)).await;
+    wallet.identity().forget_key_exchange_wrapping_key();
+    crypto.store().on_read = Some({
+        let wallet = Arc::clone(&wallet);
+        Box::new(move || {
+            let mut wm = wallet
+                .identity()
+                .wallet_manager
+                .try_write()
+                .expect("not held while the store is read");
+            wm.remove_wallet(&wallet.wallet_id()).expect("removed");
+        })
+    });
     let refused = wallet
         .identity()
         .key_exchange_secret_from(&source, &alice.id, &kept, &crypto)
