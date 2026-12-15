@@ -48,8 +48,6 @@ pub mod groups;
 pub mod identity_keys_remaining_budgets;
 pub mod identity_token_balance;
 pub mod identity_with_keys;
-#[cfg(test)]
-mod multi_item_batch_tests;
 pub mod private_document_entries;
 pub mod state_before_block;
 pub mod token_contract_info;
@@ -3741,6 +3739,9 @@ impl<L: Length> IntoOption for L {
         }
     }
 }
+
+#[cfg(test)]
+mod multi_item_batch_tests;
 
 #[cfg(test)]
 mod tests {
