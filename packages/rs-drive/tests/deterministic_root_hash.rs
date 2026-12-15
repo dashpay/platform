@@ -325,7 +325,7 @@ mod tests {
             // new property, with a rule for it and one for the address of the earlier types,
             // and the private `privateContactRequestV2` type, whose 256 stores (one per bucket)
             // the insert creates.
-            _ => "be69d514f4a2167f559c5e1b837e603e7b0c2ae1508b80bd324132a36f1ff768",
+            _ => "0c6d391d3831b20a477d9715706e2ada274f3582f877f1d5df4b3c1c1d723733",
         };
 
         assert_eq!(

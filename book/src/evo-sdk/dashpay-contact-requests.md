@@ -218,8 +218,8 @@ internally.
 ## Private contact requests through a key exchange (protocol version 16)
 
 From protocol version 16, DashPay v4 has a private type,
-`privateContactRequestV2`, for contact requests whose contents and parties only
-the two identities know. Two
+`privateContactRequestV2`, for contact requests whose contents are encrypted
+and whose entries name neither identity. Two
 identities first share a key exchange (`docs/protocol/key-exchange.md` in the
 repository); each then writes the other a request as an entry of version 2 of
 the private document envelope, keyed by that exchange. An entry is 784 bytes,
@@ -250,8 +250,11 @@ to read the others' requests and pay them:
 What stays public: an append names the contract, the type and the bucket, and
 carries the encrypted entries; the node serving the reads sees which pages of
 which stores a wallet asks for (`docs/protocol/key-exchange.md`, "What the
-serving node learns"). The contents, and who the request is between, stay
-with the two identities.
+serving node learns"). The contents stay private, and the chain does not
+record who a request is between. The node serving a wallet's reads can still
+link the wallet's key exchanges to both identities, because the wallet fetches
+their keys to check an exchange. A wallet that must hide its contacts reads
+through a node it trusts.
 
 The `OP_2 <root>` output type is not active on mainnet or testnet yet
 (dashpay/dips#202). Until it is, clients must not pay the `addressRoots` on

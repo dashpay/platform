@@ -383,7 +383,7 @@
   },
   "privateContactRequestV2": {
     "type": "object",
-    "description": "A contact request nobody else can see, keyed by a key exchange between the two identities: an entry of version 2 of the private document envelope, appended without an identity by a transition paid from the shielded pool. These properties describe the plaintext the recipient opens; the chain never reads it.",
+    "description": "A contact request whose contents are encrypted through a key exchange between the two identities: an entry of version 2 of the private document envelope, appended without an identity by a transition paid from the shielded pool. The entry names neither identity; the contract, the type and the bucket of an append are public. These properties describe the plaintext the recipient opens; the chain never reads it.",
     "private": {
       "entrySize": 784,
       "buckets": 256

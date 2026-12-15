@@ -805,7 +805,7 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28018179520
+            28018224000
         );
 
         let check_result = platform
@@ -1511,7 +1511,7 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28036359040
+            28036448000
         );
 
         let check_result = platform
@@ -2274,7 +2274,7 @@ mod tests {
             // more for each of the contract's four types, none declaring permissions)
             // and DashPay v4 adds the private type `privateContactRequestV2`: a fifth document
             // type to register, without an index, and its definition's bytes
-            28018179520
+            28018224000
         );
 
         platform
@@ -2391,7 +2391,7 @@ mod tests {
             // and DashPay v4 adds the private type `privateContactRequestV2`: a sixth document
             // type in the updated contract, without an index, and its definition's bytes, read
             // and stored
-            33003628850
+            33003679570
         );
 
         let check_result = platform
