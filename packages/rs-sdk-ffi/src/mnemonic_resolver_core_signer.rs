@@ -59,16 +59,17 @@
 use async_trait::async_trait;
 use dash_sdk::dpp::data_contract::DataContract;
 use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dash_sdk::dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
-use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType};
+use dash_sdk::dpp::identity::{Identity, IdentityPublicKey, KeyID};
 use dash_sdk::dpp::platform_value::BinaryData;
 use dash_sdk::dpp::prelude::Identifier;
-use dash_sdk::dpp::util::ml_kem_768_ecdh_p384;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::dashpay::{
     seal_private_contact_request, PrivateContactRequest, PrivateContactRequestSender,
 };
-use dash_sdk::platform::identity_keys::{sender_recovery_path, sign_with_seed_identity_key};
+use dash_sdk::platform::identity_keys::{
+    decapsulate_with_seed_identity_key, sender_recovery_path, sign_with_seed_identity_key,
+    SeedIdentityKeyDecapsulation,
+};
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::{PrivateDocumentScan, PrivateDocumentScanKeys};
 use dash_sdk::platform::private_document_seal::{
@@ -571,58 +572,45 @@ impl MnemonicResolverCoreSigner {
     }
 
     /// The shared secret of `kem_ciphertext`, the ciphertext of a key exchange written to
-    /// the identity (a `keyExchange` document, protocol version 16), decapsulated in-process
-    /// with the private key of the identity's `ML_KEM_768_ECDH_P384` key at `identity_index`,
-    /// `key_index`: the 112 bytes the seed derives in the hardened tree
-    /// (`dpp::identity::identity_public_key::hardened_derivation`). The private key is wiped
-    /// before this returns; only the 32-byte secret crosses the boundary, as the ECDH
+    /// the identity (a `keyExchange` entry, protocol version 16), decapsulated in-process
+    /// with the private key the seed derives for `key`, the identity's `ML_KEM_768_ECDH_P384`
+    /// key, at `identity_index`. Only the 32-byte secret crosses the boundary, as the ECDH
     /// product does for [`Self::ecdh_shared_secret`].
     ///
-    /// `expected_public_key` is the data of the key the identity registered under
-    /// `key_index`. The derived private key must be that key's, as dpp's ownership check
-    /// decides (`KeyType::private_key_matches_public_key_data`), before anything is
-    /// decapsulated: a ciphertext made for another key decapsulates too, to a secret that is
-    /// nobody's. A key the seed does not derive there is
-    /// [`MnemonicResolverSignerError::KeyNotHeld`].
+    /// The signer resolves the seed and translates; whether the seed holds `key`, and the
+    /// decapsulation, are the SDK's (`decapsulate_with_seed_identity_key`): a key the seed
+    /// does not derive is [`MnemonicResolverSignerError::KeyNotHeld`], and a ciphertext that
+    /// is not one [`MnemonicResolverSignerError::InvalidKeyExchangeCiphertext`].
     pub fn key_exchange_shared_secret(
         &self,
         identity_index: u32,
-        key_index: u32,
-        expected_public_key: &[u8],
+        key: &IdentityPublicKey,
         kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
         self.resolve_seed(|seed| {
-            let private_key = derive_seed_tree_identity_private_key(
+            match decapsulate_with_seed_identity_key(
                 seed,
                 self.network,
-                KeyType::ML_KEM_768_ECDH_P384,
                 identity_index,
-                key_index,
+                key,
+                kem_ciphertext,
             )
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
-            if !KeyType::ML_KEM_768_ECDH_P384
-                .private_key_matches_public_key_data(
-                    expected_public_key,
-                    private_key.as_slice(),
-                    self.network,
-                )
-                .unwrap_or(false)
+            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?
             {
-                return Err(MnemonicResolverSignerError::KeyNotHeld(format!(
-                    "the seed derives another ML_KEM_768_ECDH_P384 key at identity \
-                     {identity_index} key {key_index} than the one the identity registered \
-                     there"
-                )));
+                SeedIdentityKeyDecapsulation::Secret(secret) => Ok(secret),
+                SeedIdentityKeyDecapsulation::NotHeld => {
+                    Err(MnemonicResolverSignerError::KeyNotHeld(format!(
+                        "the seed does not derive the ML_KEM_768_ECDH_P384 key the identity at \
+                         index {identity_index} registered at key {}",
+                        key.id()
+                    )))
+                }
+                SeedIdentityKeyDecapsulation::InvalidCiphertext => {
+                    Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(
+                        "the key exchange ciphertext is not one".to_string(),
+                    ))
+                }
             }
-            let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
-                private_key.as_slice().try_into().map_err(|_| {
-                    MnemonicResolverSignerError::DerivationFailed(
-                        "the ML_KEM_768_ECDH_P384 private key is not 112 bytes".to_string(),
-                    )
-                })?;
-            ml_kem_768_ecdh_p384::decapsulate(kem_ciphertext, private_key).map_err(|e| {
-                MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(e.to_string())
-            })
         })
     }
 
@@ -1073,9 +1061,10 @@ mod tests {
         dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_create_with_passphrase,
         dash_sdk_mnemonic_resolver_destroy, mnemonic_resolver_result,
     };
+    use dash_sdk::dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
     use dash_sdk::dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dash_sdk::dpp::identity::{Purpose, SecurityLevel};
-    use dash_sdk::dpp::util::ml_dsa_65_ecdsa_p384;
+    use dash_sdk::dpp::identity::{KeyType, Purpose, SecurityLevel};
+    use dash_sdk::dpp::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
     use std::ffi::c_void;
     use std::os::raw::c_char;
     use std::str::FromStr;
@@ -1350,9 +1339,22 @@ mod tests {
                 .expect("a ciphertext of 1137 bytes");
 
         let registered = encapsulation_key(5);
+        let key_at = |key_index: u32| -> IdentityPublicKey {
+            IdentityPublicKeyV0 {
+                id: key_index,
+                key_type: KeyType::ML_KEM_768_ECDH_P384,
+                purpose: Purpose::DECRYPTION,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: None,
+                read_only: false,
+                data: registered.clone().into(),
+                disabled_at: None,
+            }
+            .into()
+        };
         assert_eq!(
             *signer
-                .key_exchange_shared_secret(2, 5, &registered, &kem_ciphertext)
+                .key_exchange_shared_secret(2, &key_at(5), &kem_ciphertext)
                 .expect("the signer decapsulates"),
             *shared_secret
         );
@@ -1361,7 +1363,7 @@ mod tests {
         // and the refusal is a key this wallet does not hold.
         for (identity_index, key_index) in [(2, 6), (3, 5)] {
             let refusal = signer
-                .key_exchange_shared_secret(identity_index, key_index, &registered, &kem_ciphertext)
+                .key_exchange_shared_secret(identity_index, &key_at(key_index), &kem_ciphertext)
                 .expect_err("another slot's key is not the registered one");
             assert!(
                 matches!(refusal, MnemonicResolverSignerError::KeyNotHeld(_)),

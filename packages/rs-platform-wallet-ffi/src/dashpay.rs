@@ -1223,16 +1223,13 @@ impl platform_wallet::KeyExchangeCryptoProvider for ResolverContactCryptoProvide
         kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
     ) -> Result<platform_wallet::KeyExchangeDecapsulation, platform_wallet::PlatformWalletError>
     {
-        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
         use platform_wallet::KeyExchangeDecapsulation;
-        // The wallet's identity keys are derived at their key id in the
-        // hardened tree.
-        match self.signer.key_exchange_shared_secret(
-            identity_index,
-            key.id(),
-            key.data().as_slice(),
-            kem_ciphertext,
-        ) {
+        // The SDK decides whether the seed holds the key; the signer
+        // translates.
+        match self
+            .signer
+            .key_exchange_shared_secret(identity_index, key, kem_ciphertext)
+        {
             Ok(secret) => Ok(KeyExchangeDecapsulation::Secret(secret)),
             Err(MnemonicResolverSignerError::KeyNotHeld(_)) => {
                 Ok(KeyExchangeDecapsulation::KeyNotHeld)

@@ -234,6 +234,12 @@ pub struct KeyExchangeSyncReport {
     /// Whether an exchange was left for later because the host's secure store could not give
     /// the wrapping key (a locked device), or did not keep a new one.
     pub wrapping_key_unavailable: bool,
+    /// Per bucket, the entries this sync's proved count holds past where the bucket's cursor
+    /// ended because a page came back empty below that count: a node behind the one that
+    /// counted. The next sync reads them. Entries served and left for later are in
+    /// `deferred_entries`, not here, so a sync saw every entry it counted when this is empty
+    /// and `deferred_entries` is 0.
+    pub entries_not_served: BTreeMap<u8, u64>,
 }
 
 /// An exchange the identity is a party to, opened and checked, with its secret: what is kept of
@@ -417,6 +423,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 let page = source.page(bucket, position).await?;
                 if page.entries.is_empty() {
                     // A node behind the one that counted: the next sync reads on.
+                    report.entries_not_served.insert(bucket, count - position);
                     break;
                 }
                 if let Some((index, entry)) = page

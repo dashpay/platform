@@ -392,6 +392,9 @@ struct TestSource {
     page_size: usize,
     failing_page: Mutex<Option<(u8, u64)>>,
     pages_read: Mutex<Vec<(u8, u64)>>,
+    /// Per bucket, how many of its entries the node serving pages holds: a node behind the one
+    /// that counted serves the rest as empty pages.
+    served_below: Mutex<BTreeMap<u8, usize>>,
 }
 
 impl TestSource {
@@ -409,6 +412,7 @@ impl TestSource {
             page_size: 100,
             failing_page: Mutex::new(None),
             pages_read: Mutex::new(Vec::new()),
+            served_below: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -463,11 +467,19 @@ impl KeyExchangeSource for TestSource {
             .push((bucket, start_position));
         let entries = self.buckets.get(&bucket).cloned().unwrap_or_default();
         let total_count = entries.len() as u64;
+        let served = self
+            .served_below
+            .lock()
+            .unwrap()
+            .get(&bucket)
+            .copied()
+            .unwrap_or(usize::MAX);
         Ok(KeyExchangePage::new(
             bucket,
             PrivateDocumentEntries {
                 entries: entries
                     .into_iter()
+                    .take(served)
                     .skip(start_position as usize)
                     .take(self.page_size)
                     .collect(),
@@ -583,6 +595,50 @@ fn persisted_cursors(persister: &RecordingPersister, id: &Identifier) -> BTreeMa
         }
     }
     cursors
+}
+
+/// A node behind the one that counted serves a bucket's pages empty past what it holds: the
+/// sync stops that bucket there, its cursor unchanged past the last entry served, and reports
+/// the entries counted and not served for that bucket. Once a node serves them, nothing is
+/// reported.
+#[tokio::test]
+async fn should_report_the_entries_it_counted_and_was_not_served() {
+    let alice = Party::new(0xB5, &[(5, 0x45)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice]);
+    let bucket = key_exchange_bucket(0, alice.column());
+    source.append_noise(bucket);
+    source.append_noise(bucket);
+
+    source.served_below.lock().unwrap().insert(bucket, 0);
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.entries_not_served, BTreeMap::from([(bucket, 2)]));
+    assert_eq!(report.deferred_entries, 0);
+    assert_eq!(book_of(&wallet, &alice.id).await.next_position(bucket), 0);
+    assert_eq!(persisted_cursors(&persister, &alice.id).get(&bucket), None);
+
+    source.served_below.lock().unwrap().insert(bucket, 1);
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.entries_not_served, BTreeMap::from([(bucket, 1)]));
+    assert_eq!(book_of(&wallet, &alice.id).await.next_position(bucket), 1);
+
+    source.served_below.lock().unwrap().clear();
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert!(report.entries_not_served.is_empty());
+    assert_eq!(book_of(&wallet, &alice.id).await.next_position(bucket), 2);
 }
 
 /// Each identity reads its column and its private row, 31 buckets, the same the SDK names;
