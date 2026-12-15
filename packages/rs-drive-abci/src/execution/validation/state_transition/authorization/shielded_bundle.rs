@@ -1,6 +1,4 @@
-use super::batch_shielded_bundle::{
-    batch_bundles, batch_bundles_mut, BatchShieldedBundleAuthorization,
-};
+use super::batch_shielded_bundle::{batch_bundles, batch_bundles_mut};
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::validation::state_transition::processor::shielded_proof::validate_shielded_proof_v2;
@@ -29,9 +27,10 @@ use dpp::state_transition::unshield_transition::UnshieldTransition;
 use dpp::state_transition::StateTransition;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
+use grovedb_commitment_tree::Proof;
 
 /// Verifies the shielded bundles of a state transition.
-pub trait ShieldedBundleAuthorization: BatchShieldedBundleAuthorization {
+pub trait ShieldedBundleAuthorization {
     /// Valid, or the refusal of shielded bundles that do not authorize `transition`, the
     /// transition execution reads: a proof, a spend authorization signature or a binding
     /// signature that does not verify for the actions, the anchor, the value balance and the
@@ -309,6 +308,20 @@ fn shielded_bundles_mut(state_transition: &mut StateTransition) -> Vec<BundleWit
         return batch_bundles_mut(batch);
     }
     shielded_bundles_of!(state_transition, bundle_witness_fields_mut)
+}
+
+/// A pruned proof has no bytes to count. Use the circuit size for both forms of delivery.
+pub(super) fn clear_split_bundle_witnesses(transition: &mut StateTransition) {
+    for bundle in shielded_bundles_mut(transition) {
+        bundle.proof.clear();
+        bundle
+            .proof
+            .resize(Proof::expected_proof_size(bundle.actions.len()), 0);
+        *bundle.binding_signature = [0; 64];
+        for action in bundle.actions {
+            action.spend_auth_sig = [0; 64];
+        }
+    }
 }
 
 /// Takes the witness of each shielded bundle `state_transition` carries out of it,

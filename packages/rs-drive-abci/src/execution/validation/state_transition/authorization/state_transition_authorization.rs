@@ -1,6 +1,6 @@
 use crate::execution::validation::state_transition::authorization::{
-    AddressWitnessAuthorization, AssetLockSignatureAuthorization, IdentitySignatureAuthorization,
-    ProofOfPossessionAuthorization, ShieldedBundleAuthorization,
+    AddressWitnessAuthorization, AssetLockSignatureAuthorization, BatchShieldedBundleAuthorization,
+    IdentitySignatureAuthorization, ProofOfPossessionAuthorization, ShieldedBundleAuthorization,
 };
 use dpp::state_transition::StateTransition;
 
@@ -12,13 +12,14 @@ use dpp::state_transition::StateTransition;
 /// shield from identity, which execution turns into the paid failure of their legacy form
 /// ([`ShieldedBundleAuthorization`]). Each kind of witness has its own supertrait: the identity
 /// signature, the asset lock signature, the witnesses of the address inputs, the proofs of
-/// possession of added keys and the shielded bundles.
+/// possession of added keys, standalone bundles and batch member bundles.
 pub trait StateTransitionAuthorization:
     IdentitySignatureAuthorization
     + AssetLockSignatureAuthorization
     + AddressWitnessAuthorization
     + ProofOfPossessionAuthorization
     + ShieldedBundleAuthorization
+    + BatchShieldedBundleAuthorization
 {
 }
 
