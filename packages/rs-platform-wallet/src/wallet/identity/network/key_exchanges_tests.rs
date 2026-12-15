@@ -428,7 +428,7 @@ pub(crate) struct TestSource {
     served_below: Mutex<BTreeMap<u8, usize>>,
     /// A bucket and a position whose page, read once, never answers: a node that hangs, for a
     /// sync to be dropped while it waits.
-    stall_page: Mutex<Option<(u8, u64)>>,
+    pub(crate) stall_page: Mutex<Option<(u8, u64)>>,
     /// Run once when the page of a bucket from a position is read, as another task's work
     /// would while the read is outstanding.
     pub(crate) on_page: Mutex<Option<OnPage>>,

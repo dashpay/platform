@@ -190,6 +190,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// `crypto` does not resolve this wallet's seed. A page that cannot be read, or a store that
     /// fails, ends the read with its error, and every cursor stays where the last processed
     /// page left it. Each processed page is persisted before the next is read.
+    ///
+    /// One at a time with [`Self::sync_key_exchanges`] and with itself: each waits for the
+    /// other to finish.
     pub async fn sync_private_contact_requests_v2<C>(
         &self,
         crypto: &C,
@@ -202,7 +205,24 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .await
     }
 
+    /// [`Self::sync_private_contact_requests_v2`] over `source`, holding the wallet's key
+    /// exchange reads for its whole run, as the key exchange sync does. A failed or dropped read
+    /// releases them.
     pub(crate) async fn sync_private_contact_requests_v2_from<C>(
+        &self,
+        source: &dyn PrivateContactRequestV2Source,
+        exchange_source: &dyn KeyExchangeSource,
+        crypto: &C,
+    ) -> Result<PrivateContactRequestV2SyncReport, PlatformWalletError>
+    where
+        C: KeyExchangeCryptoProvider + ContactCryptoProvider + Sync,
+    {
+        let _reads = self.generation.lock_key_exchange_reads().await;
+        self.sync_private_contact_requests_v2_unlocked(source, exchange_source, crypto)
+            .await
+    }
+
+    async fn sync_private_contact_requests_v2_unlocked<C>(
         &self,
         source: &dyn PrivateContactRequestV2Source,
         exchange_source: &dyn KeyExchangeSource,

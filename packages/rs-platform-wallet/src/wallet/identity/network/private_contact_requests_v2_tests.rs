@@ -35,6 +35,11 @@ struct TestRequestSource {
     behind_after_first: Mutex<BTreeMap<u16, usize>>,
     /// Run once when the page of a bucket from a position is read.
     on_page: Mutex<Option<OnRequestPage>>,
+    /// A bucket and a position whose page, read once, never answers: a node that hangs, for a
+    /// read to be dropped while it waits.
+    stall_page: Mutex<Option<(u16, u64)>>,
+    /// A bucket and a position whose page, read once, fails.
+    failing_page: Mutex<Option<(u16, u64)>>,
 }
 
 /// A bucket and a position, and what runs when the page there is read.
@@ -48,6 +53,8 @@ impl TestRequestSource {
             pages_read: Mutex::new(Vec::new()),
             behind_after_first: Mutex::new(BTreeMap::new()),
             on_page: Mutex::new(None),
+            stall_page: Mutex::new(None),
+            failing_page: Mutex::new(None),
         }
     }
 
@@ -91,6 +98,21 @@ impl PrivateContactRequestV2Source for TestRequestSource {
         };
         if let Some(run) = on_page {
             run();
+        }
+        let at = (bucket, start_position);
+        let stall = self.stall_page.lock().unwrap().take_if(|page| *page == at);
+        if stall.is_some() {
+            std::future::pending::<()>().await;
+        }
+        let failing = self
+            .failing_page
+            .lock()
+            .unwrap()
+            .take_if(|page| *page == at);
+        if failing.is_some() {
+            return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(
+                "the node did not answer".to_string(),
+            )));
         }
         let mut entries = self.buckets.get(&bucket).cloned().unwrap_or_default();
         if start_position > 0 {
@@ -920,4 +942,103 @@ async fn should_read_no_further_bucket_for_an_identity_removed_while_it_was_read
 
     fixture.read(&requests).await.expect("read");
     assert_eq!(requests.pages_read(), vec![(first, 0)]);
+}
+
+/// A read of requests holds the wallet's key exchange reads for its whole run: while one waits
+/// on a page, a key exchange sync and a second read wait for it, and a key exchange sync
+/// waiting on a page holds back a read. A read that is dropped, or that fails on a page, lets
+/// the next one run.
+#[tokio::test]
+async fn should_run_one_read_at_a_time_with_the_key_exchange_sync() {
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let waiting = Duration::from_millis(50);
+    let to_finish = Duration::from_secs(5);
+    let mut fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let contract = dashpay_contract().unwrap();
+    let first = *private_contact_request_v2_buckets_to_read(
+        &contract,
+        identity_buckets(fixture.alice.row(), fixture.alice.column()),
+    )
+    .unwrap()
+    .iter()
+    .next()
+    .unwrap();
+    let requests = TestRequestSource::new();
+    *requests.stall_page.lock().unwrap() = Some((first, 0));
+
+    {
+        let identity = fixture.wallet.identity();
+        let mut stalled = Box::pin(fixture.read(&requests));
+        let mut exchanges =
+            Box::pin(identity.sync_key_exchanges_from(&fixture.source, &fixture.crypto));
+        let mut second = Box::pin(fixture.read(&requests));
+        assert!(
+            timeout(waiting, &mut stalled).await.is_err(),
+            "the read waits on its page"
+        );
+        assert!(
+            timeout(waiting, &mut exchanges).await.is_err(),
+            "the key exchange sync waits for it"
+        );
+        assert!(
+            timeout(waiting, &mut second).await.is_err(),
+            "so does a second read"
+        );
+        assert_eq!(
+            requests.pages_read(),
+            vec![(first, 0)],
+            "only the first reads"
+        );
+
+        // Dropped while it waits: the others run
+        drop(stalled);
+        timeout(to_finish, &mut exchanges)
+            .await
+            .expect("runs once the read is dropped")
+            .expect("synced");
+        timeout(to_finish, &mut second)
+            .await
+            .expect("runs")
+            .expect("read");
+    }
+
+    // A key exchange sync waiting on a page holds back a read
+    let bucket = fixture.exchange.bucket;
+    fixture.source.append_noise(bucket);
+    *fixture.source.stall_page.lock().unwrap() = Some((bucket, 1));
+    {
+        let identity = fixture.wallet.identity();
+        let mut exchanges =
+            Box::pin(identity.sync_key_exchanges_from(&fixture.source, &fixture.crypto));
+        let mut read = Box::pin(fixture.read(&requests));
+        assert!(
+            timeout(waiting, &mut exchanges).await.is_err(),
+            "the key exchange sync waits on its page"
+        );
+        let pages = requests.pages_read().len();
+        assert!(
+            timeout(waiting, &mut read).await.is_err(),
+            "a read waits for it"
+        );
+        assert_eq!(
+            requests.pages_read().len(),
+            pages,
+            "and reads nothing meanwhile"
+        );
+        drop(exchanges);
+        timeout(to_finish, &mut read)
+            .await
+            .expect("runs once the sync is dropped")
+            .expect("read");
+    }
+
+    // A read that fails on a page lets the next one run
+    *requests.failing_page.lock().unwrap() = Some((first, 0));
+    assert!(fixture.read(&requests).await.is_err());
+    timeout(to_finish, fixture.read(&requests))
+        .await
+        .expect("runs after the failure")
+        .expect("read");
 }
