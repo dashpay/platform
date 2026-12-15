@@ -1,3 +1,4 @@
+use crate::version::consensus_versions::{ConsensusBlockParams, ConsensusVersions};
 use crate::version::dpp_versions::dpp_contract_versions::v8::CONTRACT_VERSIONS_V8;
 use crate::version::dpp_versions::dpp_method_versions::v5::DPP_METHOD_VERSIONS_V5;
 use crate::version::dpp_versions::dpp_state_transition_method_versions::v4::STATE_TRANSITION_METHOD_VERSIONS_V4;
@@ -960,11 +961,22 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       exactly `threshold` signatures in their one form, the walk trying at most the
 ///       script's keys. Such a script is only an address funded before this version, since a
 ///       P2SH address can no longer be credited (note 13), so no rule is added for it.
+///
+/// 31. **Blocks of at most 1 MiB**: the activation block's consensus parameter update lowers
+///     Tenderdash's `block.max_bytes` from 2 MiB (2,097,152 bytes) to 1 MiB (1,048,576 bytes)
+///     starting at the next height; on an upgraded chain, the activation block itself still uses
+///     the previous limit. Tenderdash replaces the whole block message when an update carries one
+///     and resets a field the update leaves out, so the update also carries `block.max_gas`, at
+///     the 57,631,392,000 every network's genesis has set. `consensus_params_update` 3
+///     (`DRIVE_ABCI_METHOD_VERSIONS_V12`) installs the block parameters when they differ from
+///     the previous protocol version's, as generation 2 does the evidence parameters (v15 note
+///     16), so a chain created at this version gets them in `InitChain` from height 1. Protocol
+///     v15 and earlier leave the block parameters unchanged.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name, and document_from_replace_transition_action 2 records the editor (note 28)
     drive_abci: DriveAbciVersion {
-        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19)
+        methods: DRIVE_ABCI_METHOD_VERSIONS_V12, // changed: decode_raw_state_transitions 2 selects the wire limit by type (note 9), evaluate_emergency_switches Some(0) advances the switches once per block, and the withdrawal steps towards Core do nothing while StopTransfersToCore is paused or off (note 2); pool_withdrawals_into_transactions_queue 3 also passes over a queued withdrawal that does not fit the limits (note 19); consensus_params_update 3 installs the block parameters when they change (note 31)
         validation_and_processing: DRIVE_ABCI_VALIDATION_VERSIONS_V12, // changed: identity update state 2 refuses with a fee an added non-unique key the identity already holds (note 5); validate_emergency_switches Some(0) refuses a gated state transition, and masternode vote transform_into_action 2 transforms a flip (note 2); validate_large_withdrawal_total_credits Some(0) refuses a withdrawal above 1500 Dash while Platform holds less than 50,000 Dash (note 19); validate_address_witnesses 1 verifies a P2pqkh witness that leaves its public key out with the key stored for its address (note 12); shielded_unshield_address_storage_bytes 246 covers a balance written to a new P2pqkh address (note 12); data_contract_reference_validation 1 also checks the leaves of shared roles, and the batch document_reference_validation 2 checks a reference reading the actor with the identity signing, and the batch transform_into_action 3, contract_moderation_gate Some(1), create and replace structure 3 and 1, and create, replace, delete, erase, transfer, update price and purchase state 4, 3, 2, Some(1), 1, 1 and 1 enforce document permissions, and permission_reservation Some(0) reserves their reads in check tx (note 28); the batch token_claim_to_pool_transition_structure_validation 1 bounds the signed amount of a claim to pool (note 29)
         query: DRIVE_ABCI_QUERY_VERSIONS_V4, // changed: getIdentity and getIdentityByPublicKeyHash accept request V1 and getIdentityByNonUniquePublicKeyHash request V2, which say which keys of the identity they want, and getIdentityKeys accepts request V1, which pages all keys with a proof (note 21); getPrivateDocumentEntries accepts request V1, which names a bucket (note 27)
         ..PLATFORM_V15.drive_abci
@@ -981,5 +993,12 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address and whose `privateContactRequestV2` goes through key exchanges (notes 22 and 26); the key exchange contract (note 25)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_contract_state_transition_size is 112,000 bytes and max_state_transition_size is 65,535 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores (note 27)
+    consensus: ConsensusVersions {
+        block: Some(ConsensusBlockParams {
+            max_bytes: 1_048_576,
+            max_gas: 57_631_392_000,
+        }), // changed: blocks of at most 1 MiB, keeping the gas limit (note 31)
+        ..PLATFORM_V15.consensus
+    },
     ..PLATFORM_V15
 };
