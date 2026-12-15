@@ -291,7 +291,7 @@ struct ContractFeePotsSection: View {
             return
         }
         // Fresh `KeychainSigner` per claim, as `CreateDocumentView` does.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: appState.currentNetwork)
         claimingPot = pot
         claimError = nil
         claimResult = nil

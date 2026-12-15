@@ -58,13 +58,15 @@ pub fn decode_committed_state_transition(
         .decode_raw_state_transitions
     {
         0 => StateTransition::deserialize_from_bytes_untrusted_in_version(bytes, platform_version),
-        1 => StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
+        // Generation 2 changes the pre-decode size check. The encoding of a
+        // transition that made it into a block is still exact.
+        1 | 2 => StateTransition::deserialize_from_bytes_untrusted_exact_in_version(
             bytes,
             platform_version,
         ),
         version => Err(ProtocolError::UnknownVersionMismatch {
             method: "decode_committed_state_transition".to_string(),
-            known_versions: vec![0, 1],
+            known_versions: vec![0, 1, 2],
             received: version,
         }),
     }

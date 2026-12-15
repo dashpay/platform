@@ -44,6 +44,7 @@ members = [
     "packages/moderation-charters-contract",
     "packages/decision-proposals-contract",
     "packages/token-market-contract",
+    "packages/key-exchange-contract",
     "packages/rs-sdk-ffi",
     "packages/rs-sdk-cxx",
     "packages/wasm-drive-verify",
@@ -72,14 +73,14 @@ grovedb-storage = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
 grovedb-version = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
 grovedb-epoch-based-storage-flags = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
 grovedb-commitment-tree = { git = "https://github.com/dashpay/grovedb", tag = "v7.0.0" }
-dashcore = { git = "https://github.com/dashpay/rust-dashcore", rev = "773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e" }
-dash-network-seeds = { git = "https://github.com/dashpay/rust-dashcore", rev = "773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e" }
-dash-spv = { git = "https://github.com/dashpay/rust-dashcore", rev = "773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e" }
-key-wallet = { git = "https://github.com/dashpay/rust-dashcore", rev = "773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e" }
-key-wallet-manager = { git = "https://github.com/dashpay/rust-dashcore", rev = "773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e" }
-dash-network = { git = "https://github.com/dashpay/rust-dashcore", rev = "773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e" }
-dashcore-rpc = { git = "https://github.com/dashpay/rust-dashcore", rev = "773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e" }
-dashcore-crypto = { git = "https://github.com/dashpay/rust-dashcore", rev = "773109ef55ed93a694b1fb1a5f8cc3f00d4ccc4e" }
+dashcore = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+dash-network-seeds = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+dash-spv = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+key-wallet = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+key-wallet-manager = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+dash-network = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+dashcore-rpc = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
+dashcore-crypto = { git = "https://github.com/dashpay/rust-dashcore", rev = "61757e8d6d4d103c2996b834597a28f73b8887c8" }
 tokio = { version = "1.54.1", default-features = false }
 tokio-metrics = "0.5"
 

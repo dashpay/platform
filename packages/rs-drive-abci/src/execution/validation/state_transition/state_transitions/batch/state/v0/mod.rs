@@ -65,6 +65,9 @@ mod index_only_batch_entries;
 mod moderators_pot_settle;
 mod seated_charter_reads;
 
+// The next state validator shares this module's private per-batch bookkeeping.
+pub(in crate::execution::validation::state_transition::state_transitions::batch) mod validate_state_v1;
+
 pub(in crate::execution::validation::state_transition::state_transitions::batch) trait DocumentsBatchStateTransitionStateValidationV0
 {
     #[allow(clippy::too_many_arguments)]

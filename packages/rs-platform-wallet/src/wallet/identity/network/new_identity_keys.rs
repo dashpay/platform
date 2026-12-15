@@ -1,13 +1,6 @@
 //! The keys a new identity of the wallet registers, as the protocol version the network runs
 //! admits them, the credits an identity create carrying them needs, and the check that gives a
 //! registered key its derivation breadcrumb when its type alone does not.
-//!
-//! Where the network admits `ML_DSA_65` identity keys, a new identity registers the SDK's set
-//! (`dash_sdk::platform::identity_keys::derive_new_identity_keys`). Before that the network does
-//! not know the key type, so a new identity registers the classical set this module owns
-//! ([`classical_new_identity_keys`]): secp256k1 keys on DIP-9's ECDSA identity path. The SDK's
-//! admission rule (`check_identity_create_keys`) makes the choice, here alone: a host asks for
-//! the keys of a new identity and registers what it gets.
 
 use std::collections::BTreeSet;
 
@@ -42,16 +35,8 @@ use super::key_admission::{
 /// How many keys the classical set of a new identity holds ([`classical_new_identity_keys`]).
 pub const CLASSICAL_NEW_IDENTITY_KEY_COUNT: u32 = 4;
 
-/// The DashPay document type the DashPay pair the hosts register with a new identity is bound
-/// to, the one the DashPay contract requires an identity encryption key bound to
-/// (`requiresIdentityEncryptionBoundedKey`): what the funding minimum's estimate of that pair
-/// prices ([`new_identity_funding_minimum`]).
 const DASHPAY_KEYS_DOCUMENT_TYPE: &str = "contactRequest";
 
-/// The seed the funding minimum of a new identity's keys is worked out with
-/// ([`new_identity_funding_minimum`]), when no wallet's seed is at hand: the keys a new identity
-/// registers have the same types, roles and sizes whatever seed derives them, and the estimate
-/// reads nothing else of them.
 const FUNDING_MINIMUM_SEED: [u8; 64] = [0; 64];
 
 /// A key a new identity registers, with its private key and the path the wallet derives it at.
@@ -59,7 +44,7 @@ pub struct NewIdentityKey {
     /// The key as the identity registers it, with its key id, purpose and security level.
     pub key: IdentityPublicKey,
     /// Its private key, in the form dpp signs with (`KeyType::private_key_size`): the 32 byte
-    /// scalar of a secp256k1 key, the 32 byte seed of an `ML_DSA_65` key. Wiped on drop.
+    /// scalar of a secp256k1 key, the 32 byte seed of an `ML_DSA_65` key.
     pub private_key: Zeroizing<Vec<u8>>,
     /// The path the wallet derives the key at, for its type ([`identity_key_derivation_path`]):
     /// DIP-9's ECDSA identity path for a secp256k1 key, the hardened tree's path for an
@@ -99,8 +84,6 @@ pub struct PersistedNewIdentityKey {
     pub derivation_path: DerivationPath,
 }
 
-/// The purpose and security level of the key of the classical set at `key_id`, as
-/// [`classical_new_identity_keys`] lists them.
 fn classical_new_identity_key_role(key_id: KeyID) -> (Purpose, SecurityLevel) {
     match key_id {
         0 => (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
@@ -195,7 +178,6 @@ pub fn classical_new_identity_keys(
         .collect()
 }
 
-/// The SDK's keys of a new identity (`derive_new_identity_keys`), with their paths.
 fn sdk_new_identity_keys(
     seed: &[u8; 64],
     network: Network,
@@ -341,12 +323,11 @@ pub async fn new_identity_keys_now(
 
 /// The credits an asset lock funding a new identity must hold when the network runs protocol
 /// version `network_version`: [`NewIdentityKeys::funding_minimum_credits`] of the keys
-/// [`new_identity_keys`] decides there, worked out without a wallet's seed (the keys have the
-/// same types, roles and sizes whatever seed derives them, and the estimate reads nothing else of
-/// them). With `include_dashpay_keys`, the estimate also counts the DashPay pair the hosts
-/// register after those keys: an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security
-/// level, bound to the DashPay contract's `contactRequest` documents. Errors as
-/// [`new_identity_keys`] does.
+/// [`new_identity_keys`] decides there, worked out without a wallet's seed (the keys have the same
+/// types, roles and sizes whatever seed derives them, and the estimate reads nothing else of them).
+/// With `include_dashpay_keys`, the estimate also counts the DashPay pair the hosts register after
+/// those keys: an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security level, bound to the
+/// DashPay contract's `contactRequest` documents. Errors as [`new_identity_keys`] does.
 pub fn new_identity_funding_minimum(
     network: Network,
     include_dashpay_keys: bool,
@@ -368,10 +349,6 @@ pub async fn new_identity_funding_minimum_now(
     funding_minimum_with_dashpay_keys(keys, network, include_dashpay_keys)
 }
 
-/// `keys`' funding minimum, or with `include_dashpay_keys` the minimum of `keys` and the DashPay
-/// pair the hosts register after them, at the key ids that follow, in the shape they register it
-/// (only its types, roles, bounds and sizes count, so it is derived from
-/// [`FUNDING_MINIMUM_SEED`]).
 fn funding_minimum_with_dashpay_keys(
     keys: NewIdentityKeys,
     network: Network,
@@ -458,13 +435,12 @@ impl IdentityWallet {
     /// key without its private key, which is wiped as soon as `persist` returns.
     ///
     /// Before each key the wallet is checked ([`Self::refuse_if_wallet_replaced`]): once it was
-    /// removed, or re-created under its id, since this handle was taken, no further key is
-    /// handed over and [`PlatformWalletError::WalletRemovedBeforeKeysStored`] is returned. The
-    /// wallet's lifecycle gate is held, shared, for the whole loop, so a removal that starts
-    /// while it runs waits for it to end; `persist` must therefore return in bounded time (a
-    /// Keychain or Keystore write). A failure `persist` returns ends the loop with it. Keys
-    /// handed over before a refusal or a failure stay where `persist` put them; the rest are
-    /// wiped.
+    /// removed, or re-created under its id, since this handle was taken, no further key is handed
+    /// over and [`PlatformWalletError::WalletRemovedBeforeKeysStored`] is returned. The wallet's
+    /// lifecycle gate is held, shared, for the whole loop, so a removal that starts while it runs
+    /// waits for it to end; `persist` must therefore return in bounded time (a Keychain or Keystore
+    /// write). A failure `persist` returns ends the loop with it. Keys handed over before a refusal
+    /// or a failure stay where `persist` put them; the rest are wiped.
     ///
     /// `persist` runs on the thread that polls this future, so a host whose store must be
     /// called on its own thread blocks on this future there.
@@ -514,21 +490,10 @@ impl IdentityWallet {
 pub type IdentityKeySeedResolver<'a> =
     &'a (dyn Fn() -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> + Send + Sync);
 
-/// Whether a key of `key_type` takes its derivation breadcrumb at registration only once the
-/// wallet derived the key of its type at the key's slot and found it equal: a type the wallet
-/// derives ([`identity_key_derivation`]) that is not stamped by type alone
-/// ([`takes_a_derivation_breadcrumb`], the secp256k1 family). `ML_DSA_65` and the other types of
-/// the hardened tree and the P-384 tree.
 fn takes_a_breadcrumb_once_checked(key_type: KeyType) -> bool {
     identity_key_derivation(key_type).is_some() && !takes_a_derivation_breadcrumb(key_type)
 }
 
-/// The ids of the keys among `keys` that take their derivation breadcrumb only once checked
-/// ([`takes_a_breadcrumb_once_checked`]) and that the wallet whose BIP39 seed is `seed` derives at
-/// `(identity_index, key_id)` (`derive_identity_key_from_seed_for_key`, the rule the hosts check
-/// a key's private key with). A key the derived one is not, and a key the check cannot decide or
-/// derive (a key id of 2^31 or more), are left out and logged under `flow`; no key material is
-/// logged.
 pub(crate) fn seed_verified_key_ids<'a>(
     seed: &[u8; 64],
     network: Network,
@@ -577,13 +542,6 @@ pub(crate) fn seed_verified_key_ids<'a>(
 }
 
 impl IdentityWallet {
-    /// [`seed_verified_key_ids`] on this wallet's network with the seed `key_seed` produces,
-    /// asked for only when one of `keys` needs the check, and used only once it is shown to be
-    /// this wallet's ([`Self::refuse_a_seed_of_another_wallet`]): a resolver mapped to the wrong
-    /// wallet gives another wallet's seed, which may well derive the keys registered, and would
-    /// stamp them with breadcrumbs this wallet cannot derive from. With no `key_seed`, one that
-    /// fails, or one not shown to be this wallet's (each logged under `flow`), no key is
-    /// checked: the keys that need the check take no breadcrumb.
     pub(crate) async fn seed_verified_key_ids_from<'a>(
         &self,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
@@ -630,697 +588,4 @@ impl IdentityWallet {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::PaymentDelivery;
-    use dash_sdk::platform::identity_keys::{
-        derive_identity_key, NEW_IDENTITY_KEYS, NEW_IDENTITY_KEY_TYPE,
-    };
-    use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
-    use dpp::version::PlatformVersion;
-    use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
-
-    use crate::wallet::identity::network::identity_auth_derivation_path_for_type;
-
-    const SEED: [u8; 64] = [0x5A; 64];
-    const NETWORK: Network = Network::Testnet;
-    const IDENTITY_INDEX: u32 = 7;
-
-    /// The newest protocol version this build knows.
-    fn latest() -> u32 {
-        PlatformVersion::latest().protocol_version
-    }
-
-    /// The protocol version before the first one an identity create carrying the SDK's set is
-    /// active at, by dpp's activation rule.
-    fn before_post_quantum_keys() -> u32 {
-        let keys: Vec<IdentityPublicKeyInCreation> =
-            derive_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX)
-                .expect("the SDK's keys")
-                .iter()
-                .map(|key| IdentityPublicKeyInCreation::from(&key.public_key))
-                .collect();
-        let active = IdentityPublicKeyInCreation::identity_create_active_version_range(&keys);
-        active.start() - 1
-    }
-
-    /// The key ids of `keys`.
-    fn key_ids(keys: &[NewIdentityKey]) -> BTreeSet<KeyID> {
-        keys.iter().map(|key| key.key.id()).collect()
-    }
-
-    /// A mock SDK that builds at protocol version `sdk_version`, on a network a verified answer
-    /// showed at `network_version`. An unpinned SDK a verified answer reached builds at least
-    /// at the network's version; a pin holds it where it is.
-    fn sdk_at(sdk_version: u32, network_version: u32) -> Sdk {
-        let sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_version(PlatformVersion::get(sdk_version).expect("a version"))
-            .build()
-            .expect("a mock SDK");
-        sdk.mock_verified_protocol_version(network_version)
-            .expect("a mock SDK");
-        sdk
-    }
-
-    fn assert_refused_before_dispatch(error: &PlatformWalletError) {
-        assert_eq!(
-            error.payment_delivery(),
-            PaymentDelivery::NotSent,
-            "{error:?}"
-        );
-    }
-
-    /// Where the network admits them, a new identity registers the SDK's `ML_DSA_65` keys
-    /// exactly as the SDK derives them, at the paths the SDK derives them at, and they pass the
-    /// SDK's admission rule there.
-    #[test]
-    fn should_return_the_sdks_post_quantum_keys_where_the_network_admits_them() {
-        let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, latest())
-            .expect("keys")
-            .keys;
-        let expected =
-            derive_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX).expect("the SDK's keys");
-
-        assert_eq!(keys.len(), expected.len());
-        assert_eq!(keys.len(), NEW_IDENTITY_KEYS.len());
-        for (key, expected) in keys.iter().zip(&expected) {
-            assert_eq!(key.key, expected.public_key);
-            assert_eq!(key.key.key_type(), NEW_IDENTITY_KEY_TYPE);
-            assert_eq!(key.key.key_type(), KeyType::ML_DSA_65);
-            assert_eq!(*key.private_key, *expected.private_key);
-            assert_eq!(key.private_key.len(), 32);
-            let sdk_path = derive_identity_key(
-                &SEED,
-                NETWORK,
-                key.key.key_type(),
-                IDENTITY_INDEX,
-                key.key.id(),
-            )
-            .expect("the SDK's key")
-            .path;
-            assert_eq!(key.derivation_path.to_string(), sdk_path);
-        }
-        check_identity_create_keys(latest(), keys.iter().map(|key| &key.key))
-            .expect("the network takes them");
-    }
-
-    /// Before the network admits `ML_DSA_65` keys, a new identity registers the classical set:
-    /// byte for byte the keys, roles and paths the iOS derive-and-persist export derived from a
-    /// master key built from the seed, and they pass the admission rule there.
-    #[test]
-    fn should_return_the_classical_set_before_the_network_admits_post_quantum_keys() {
-        let before = before_post_quantum_keys();
-        let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, before)
-            .expect("keys")
-            .keys;
-
-        let master = ExtendedPrivKey::new_master(NETWORK, &SEED).expect("a master key");
-        let roles = [
-            (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
-            (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
-            (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
-            (Purpose::TRANSFER, SecurityLevel::CRITICAL),
-        ];
-        assert_eq!(keys.len(), roles.len());
-        for (key_id, (key, (purpose, security_level))) in (0u32..).zip(keys.iter().zip(roles)) {
-            let path = identity_auth_derivation_path_for_type(
-                NETWORK,
-                KeyDerivationType::ECDSA,
-                IDENTITY_INDEX,
-                key_id,
-            )
-            .expect("a path");
-            let derived = master.derive_priv(&path).expect("a derived key");
-            let public_key = ExtendedPubKey::from_priv(&derived)
-                .public_key
-                .to_compressed();
-
-            assert_eq!(key.key.id(), key_id);
-            assert_eq!(key.key.key_type(), KeyType::ECDSA_SECP256K1);
-            assert_eq!(key.key.purpose(), purpose);
-            assert_eq!(key.key.security_level(), security_level);
-            assert_eq!(key.key.data().as_slice(), public_key.as_slice());
-            assert_eq!(
-                key.private_key.as_slice(),
-                &derived.private_key.to_bytes()[..]
-            );
-            assert_eq!(key.derivation_path, path);
-            assert_eq!(
-                key.derivation_path.to_string(),
-                format!("m/9'/1'/5'/0'/0'/{IDENTITY_INDEX}'/{key_id}'")
-            );
-            assert!(!key.key.read_only());
-            assert!(key.key.contract_bounds().is_none());
-        }
-        check_identity_create_keys(before, keys.iter().map(|key| &key.key))
-            .expect("the network takes them");
-    }
-
-    /// The classical set's table goes on past the keys a new identity registers: a further
-    /// key is a HIGH authentication key.
-    #[test]
-    fn should_give_classical_keys_past_the_set_the_high_authentication_role() {
-        let keys = classical_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, 6).expect("keys");
-        assert_eq!(keys.len(), 6);
-        for key in &keys[4..] {
-            assert_eq!(key.key.purpose(), Purpose::AUTHENTICATION);
-            assert_eq!(key.key.security_level(), SecurityLevel::HIGH);
-        }
-        assert!(
-            classical_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, 0)
-                .expect("no keys")
-                .is_empty()
-        );
-    }
-
-    /// A count whose last key would be at a key index of 2^31 or more is refused before any key
-    /// is derived (without the check, these counts would derive two billion keys before the
-    /// derivation refused the last), while the last hardened index stays valid and a small
-    /// count derives its keys.
-    #[test]
-    fn should_refuse_a_key_count_past_the_hardened_range_before_deriving_any_key() {
-        for key_count in [u32::MAX, (1 << 31) + 1] {
-            let error = classical_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, key_count)
-                .expect_err("past the hardened range");
-            assert!(
-                matches!(&error, PlatformWalletError::InvalidIdentityData(message)
-                    if message.contains("Invalid key index")),
-                "{error:?}"
-            );
-        }
-        assert!(ChildIndex::new((1 << 31) - 1).is_ok());
-        assert_eq!(
-            classical_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, 3)
-                .expect("keys")
-                .len(),
-            3
-        );
-    }
-
-    /// A version this build has no tables for is refused, before anything was dispatched.
-    #[test]
-    fn should_refuse_a_network_version_this_build_does_not_know() {
-        let error = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, u32::MAX)
-            .expect_err("an unknown version is refused");
-        assert!(
-            matches!(
-                error.dispatched_source(),
-                PlatformWalletError::NetworkProtocolVersionUnsupported { network, .. }
-                    if *network == u32::MAX
-            ),
-            "{error:?}"
-        );
-        assert_refused_before_dispatch(&error);
-    }
-
-    /// An identity index the derivation refuses is refused, before anything was dispatched.
-    #[test]
-    fn should_refuse_an_identity_index_the_derivation_refuses() {
-        let error = new_identity_keys(&SEED, NETWORK, 1 << 31, latest())
-            .expect_err("a hardened index is refused");
-        assert_refused_before_dispatch(&error);
-    }
-
-    /// At the version a mock SDK takes as the network's, the keys are the set that version
-    /// admits.
-    #[tokio::test]
-    async fn should_return_the_keys_of_the_version_the_network_proves() {
-        let sdk = sdk_at(latest(), latest());
-        let keys = new_identity_keys_now(&sdk, &SEED, NETWORK, IDENTITY_INDEX)
-            .await
-            .expect("keys")
-            .keys;
-        assert_eq!(keys.len(), NEW_IDENTITY_KEYS.len());
-        assert!(keys
-            .iter()
-            .all(|key| key.key.key_type() == KeyType::ML_DSA_65));
-
-        let sdk = sdk_at(latest(), before_post_quantum_keys());
-        let keys = new_identity_keys_now(&sdk, &SEED, NETWORK, IDENTITY_INDEX)
-            .await
-            .expect("keys")
-            .keys;
-        assert_eq!(keys.len(), CLASSICAL_NEW_IDENTITY_KEY_COUNT as usize);
-        assert!(keys
-            .iter()
-            .all(|key| key.key.key_type() == KeyType::ECDSA_SECP256K1));
-    }
-
-    /// A network whose version cannot be proved gets no keys: the refusal is made before
-    /// anything was dispatched.
-    #[tokio::test]
-    async fn should_refuse_when_the_networks_version_cannot_be_proved() {
-        let sdk = dash_sdk::SdkBuilder::new_mock()
-            .build()
-            .expect("a mock SDK");
-        let error = new_identity_keys_now(&sdk, &SEED, NETWORK, IDENTITY_INDEX)
-            .await
-            .expect_err("no version was proved");
-        assert!(
-            matches!(error.dispatched_source(), PlatformWalletError::Sdk(_)),
-            "{error:?}"
-        );
-        assert_refused_before_dispatch(&error);
-    }
-
-    /// The SDK's keys verify against the seed that derived them and not against another; the
-    /// classical keys take their breadcrumb by type, so they are never checked.
-    #[test]
-    fn should_verify_the_post_quantum_keys_against_the_seed_that_derived_them() {
-        let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, latest())
-            .expect("keys")
-            .keys;
-        let verified = seed_verified_key_ids(
-            &SEED,
-            NETWORK,
-            IDENTITY_INDEX,
-            keys.iter().map(|key| &key.key),
-            "test",
-        );
-        assert_eq!(verified, key_ids(&keys));
-
-        let other_seed = [0x11; 64];
-        assert!(seed_verified_key_ids(
-            &other_seed,
-            NETWORK,
-            IDENTITY_INDEX,
-            keys.iter().map(|key| &key.key),
-            "test",
-        )
-        .is_empty());
-        assert!(seed_verified_key_ids(
-            &SEED,
-            NETWORK,
-            IDENTITY_INDEX + 1,
-            keys.iter().map(|key| &key.key),
-            "test",
-        )
-        .is_empty());
-
-        let classical =
-            new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, before_post_quantum_keys())
-                .expect("keys")
-                .keys;
-        assert!(seed_verified_key_ids(
-            &SEED,
-            NETWORK,
-            IDENTITY_INDEX,
-            classical.iter().map(|key| &key.key),
-            "test",
-        )
-        .is_empty());
-    }
-
-    /// The seed is asked for only when a key needs the check, and a seed that cannot be read, or
-    /// that is not this wallet's, verifies nothing: another wallet's seed is not used even for
-    /// keys it derived itself.
-    #[tokio::test]
-    async fn should_ask_for_the_seed_only_when_a_key_needs_the_check() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::sync::Arc;
-
-        use crate::wallet::identity::network::signing_key::tests::wallet_with_signing_keys_on;
-        use crate::wallet::persister::NoPlatformPersistence;
-
-        // The seed of the wallet `wallet_with_signing_keys_on` creates.
-        const WALLET_SEED: [u8; 64] = [7; 64];
-        let wallet = wallet_with_signing_keys_on(
-            dash_sdk::SdkBuilder::new_mock()
-                .build()
-                .expect("a mock SDK"),
-            Arc::new(NoPlatformPersistence),
-        )
-        .await;
-        let wallet = wallet.identity();
-        let network = wallet.sdk.network;
-
-        let asked = AtomicUsize::new(0);
-        let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
-            asked.fetch_add(1, Ordering::SeqCst);
-            Ok(Zeroizing::new(WALLET_SEED))
-        };
-        let classical = new_identity_keys(
-            &WALLET_SEED,
-            network,
-            IDENTITY_INDEX,
-            before_post_quantum_keys(),
-        )
-        .expect("keys")
-        .keys;
-        assert!(wallet
-            .seed_verified_key_ids_from(
-                Some(&resolve),
-                IDENTITY_INDEX,
-                classical.iter().map(|key| &key.key),
-                "test",
-            )
-            .await
-            .is_empty());
-        assert_eq!(asked.load(Ordering::SeqCst), 0, "no key needs the seed");
-
-        let post_quantum = new_identity_keys(&WALLET_SEED, network, IDENTITY_INDEX, latest())
-            .expect("keys")
-            .keys;
-        assert_eq!(
-            wallet
-                .seed_verified_key_ids_from(
-                    Some(&resolve),
-                    IDENTITY_INDEX,
-                    post_quantum.iter().map(|key| &key.key),
-                    "test",
-                )
-                .await,
-            key_ids(&post_quantum)
-        );
-        assert_eq!(asked.load(Ordering::SeqCst), 1);
-
-        let unreadable = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
-            Err(PlatformWalletError::KeyDerivation("locked".to_string()))
-        };
-        assert!(wallet
-            .seed_verified_key_ids_from(
-                Some(&unreadable),
-                IDENTITY_INDEX,
-                post_quantum.iter().map(|key| &key.key),
-                "test",
-            )
-            .await
-            .is_empty());
-        assert!(wallet
-            .seed_verified_key_ids_from(
-                None,
-                IDENTITY_INDEX,
-                post_quantum.iter().map(|key| &key.key),
-                "test",
-            )
-            .await
-            .is_empty());
-
-        // Keys another wallet's seed derived, checked against that very seed.
-        let foreign = new_identity_keys(&SEED, network, IDENTITY_INDEX, latest())
-            .expect("keys")
-            .keys;
-        let foreign_seed =
-            || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> { Ok(Zeroizing::new(SEED)) };
-        assert!(wallet
-            .seed_verified_key_ids_from(
-                Some(&foreign_seed),
-                IDENTITY_INDEX,
-                foreign.iter().map(|key| &key.key),
-                "test",
-            )
-            .await
-            .is_empty());
-    }
-
-    /// The keys come with the credits an asset lock funding them must hold: the estimate for
-    /// that very set at the network's version, the fee where it is above the processing floor
-    /// (the post-quantum set) and the floor where the fee is below it (the classical set).
-    #[test]
-    fn should_give_the_keys_the_funding_minimum_the_estimate_gives_them() {
-        for version in [latest(), before_post_quantum_keys()] {
-            let platform_version = PlatformVersion::get(version).expect("a version");
-            let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, version).expect("keys");
-            assert_eq!(keys.network_version, version);
-            let public_keys: Vec<IdentityPublicKey> =
-                keys.keys.iter().map(|key| key.key.clone()).collect();
-            assert_eq!(
-                keys.funding_minimum_credits,
-                IdentityCreateTransition::estimated_funding_for_keys(
-                    &public_keys,
-                    0,
-                    platform_version
-                )
-                .expect("an estimate")
-            );
-            assert!(
-                keys.funding_minimum_credits
-                    >= IdentityCreateTransition::estimated_fee_for_keys(
-                        &public_keys,
-                        0,
-                        platform_version
-                    )
-                    .expect("an estimate")
-            );
-        }
-    }
-
-    /// The funding minimum a screen asks for before any key is derived is that of the keys a
-    /// wallet would get, whatever its seed; with the DashPay pair it also counts the two
-    /// MEDIUM secp256k1 keys bound to DashPay's `contactRequest` documents the hosts add.
-    #[test]
-    fn should_give_the_funding_minimum_without_a_seed_with_and_without_the_dashpay_pair() {
-        for version in [latest(), before_post_quantum_keys()] {
-            let platform_version = PlatformVersion::get(version).expect("a version");
-            let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, version).expect("keys");
-            assert_eq!(
-                new_identity_funding_minimum(NETWORK, false, version).expect("a minimum"),
-                keys.funding_minimum_credits
-            );
-
-            let bounds = ContractBounds::SingleContractDocumentType {
-                id: SystemDataContract::Dashpay.id(),
-                document_type_name: "contactRequest".to_string(),
-            };
-            let first_dashpay_key_id = keys.keys.len() as KeyID;
-            let mut with_pair: Vec<IdentityPublicKey> =
-                keys.keys.iter().map(|key| key.key.clone()).collect();
-            for (key_id, purpose) in
-                (first_dashpay_key_id..).zip([Purpose::ENCRYPTION, Purpose::DECRYPTION])
-            {
-                with_pair.push(
-                    IdentityPublicKeyV0 {
-                        id: key_id,
-                        purpose,
-                        security_level: SecurityLevel::MEDIUM,
-                        contract_bounds: Some(bounds.clone()),
-                        key_type: KeyType::ECDSA_SECP256K1,
-                        read_only: false,
-                        data: vec![2; 33].into(),
-                        disabled_at: None,
-                    }
-                    .into(),
-                );
-            }
-            let with_dashpay =
-                new_identity_funding_minimum(NETWORK, true, version).expect("a minimum");
-            assert_eq!(
-                with_dashpay,
-                IdentityCreateTransition::estimated_funding_for_keys(
-                    &with_pair,
-                    0,
-                    platform_version
-                )
-                .expect("an estimate")
-            );
-            assert!(with_dashpay > keys.funding_minimum_credits);
-        }
-    }
-
-    /// An SDK pinned below the version that brought the post-quantum key type, on a network
-    /// that admits them, gets no keys, and no minimum: it could not build the create. The
-    /// refusal is typed, made before anything was dispatched, and the classical set the network
-    /// refuses is never given instead.
-    #[tokio::test]
-    async fn should_refuse_keys_an_sdk_pinned_below_their_version_cannot_build() {
-        let pinned = before_post_quantum_keys();
-        let sdk = sdk_at(pinned, latest());
-        let error = new_identity_keys_now(&sdk, &SEED, NETWORK, IDENTITY_INDEX)
-            .await
-            .expect_err("the SDK cannot build the keys");
-        assert!(
-            matches!(
-                error.dispatched_source(),
-                PlatformWalletError::IdentityKeysNeedNewerSdkVersion {
-                    sdk_version,
-                    network_version,
-                    active_from,
-                } if *sdk_version == pinned
-                    && *network_version == latest()
-                    && *active_from == pinned + 1
-            ),
-            "{error:?}"
-        );
-        assert_refused_before_dispatch(&error);
-
-        let error = new_identity_funding_minimum_now(&sdk, NETWORK, true)
-            .await
-            .expect_err("no minimum either");
-        assert!(
-            matches!(
-                error.dispatched_source(),
-                PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. }
-            ),
-            "{error:?}"
-        );
-    }
-
-    /// A wallet on an SDK at the latest version, whose network a verified answer showed there.
-    async fn wallet_at_the_latest_version() -> (
-        std::sync::Arc<crate::PlatformWalletManager<crate::test_support::NoopTestPersister>>,
-        std::sync::Arc<crate::wallet::PlatformWallet>,
-    ) {
-        let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager_on(
-            sdk_at(latest(), latest()),
-            std::sync::Arc::new(crate::test_support::NoopTestPersister),
-        )
-        .await;
-        let wallet = manager.get_wallet(&wallet_id).await.expect("the wallet");
-        (manager, wallet)
-    }
-
-    /// The seed a resolver gives must be the wallet's: another wallet's seed, which a resolver
-    /// mapped to the wrong wallet gives, derives no keys for this one.
-    #[tokio::test]
-    async fn should_refuse_to_derive_the_keys_of_a_wallet_from_another_wallets_seed() {
-        let (_manager, wallet) = wallet_at_the_latest_version().await;
-        let error = wallet
-            .identity()
-            .new_identity_keys_now(&[0x11; 64], 0)
-            .await
-            .expect_err("another wallet's seed");
-        assert!(
-            matches!(
-                error.dispatched_source(),
-                PlatformWalletError::SeedMismatch { .. }
-            ),
-            "{error:?}"
-        );
-        assert_refused_before_dispatch(&error);
-
-        let seed = crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC)
-            .expect("the wallet's seed");
-        let keys = wallet
-            .identity()
-            .new_identity_keys_now(&seed, 0)
-            .await
-            .expect("the wallet's own seed");
-        assert_eq!(keys.keys.len(), NEW_IDENTITY_KEYS.len());
-    }
-
-    /// The host's store gets every key, in order, while the wallet is the one the manager
-    /// holds, and nothing once it was removed or re-created: the keys come back without their
-    /// private keys.
-    #[tokio::test]
-    async fn should_hand_the_keys_to_the_store_only_while_the_wallet_is_the_managers() {
-        let seed = crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC)
-            .expect("the wallet's seed");
-
-        let (_manager, wallet) = wallet_at_the_latest_version().await;
-        let keys = wallet
-            .identity()
-            .new_identity_keys_now(&seed, 0)
-            .await
-            .expect("keys");
-        let expected: Vec<(KeyID, DerivationPath)> = keys
-            .keys
-            .iter()
-            .map(|key| (key.key.id(), key.derivation_path.clone()))
-            .collect();
-        let mut stored = Vec::new();
-        let persisted = wallet
-            .identity()
-            .persist_new_identity_keys(keys.keys, |key| {
-                stored.push(key.key.id());
-                Ok(())
-            })
-            .await
-            .expect("stored");
-        assert_eq!(
-            stored,
-            expected.iter().map(|(id, _)| *id).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            persisted
-                .iter()
-                .map(|key| (key.key.id(), key.derivation_path.clone()))
-                .collect::<Vec<_>>(),
-            expected
-        );
-
-        // Removed after the keys were derived.
-        let (manager, wallet) = wallet_at_the_latest_version().await;
-        let identity = wallet.identity().clone();
-        let keys = identity
-            .new_identity_keys_now(&seed, 0)
-            .await
-            .expect("keys");
-        manager
-            .remove_wallet(&wallet.wallet_id())
-            .await
-            .expect("removed");
-        let mut calls = 0;
-        let error = identity
-            .persist_new_identity_keys(keys.keys, |_| {
-                calls += 1;
-                Ok(())
-            })
-            .await
-            .expect_err("the wallet is gone");
-        assert!(
-            matches!(error, PlatformWalletError::WalletRemovedBeforeKeysStored(_)),
-            "{error:?}"
-        );
-        assert_refused_before_dispatch(&error);
-        assert_eq!(calls, 0);
-
-        // Re-created under its id after the keys were derived.
-        let (manager, wallet) = wallet_at_the_latest_version().await;
-        let identity = wallet.identity().clone();
-        let keys = identity
-            .new_identity_keys_now(&seed, 0)
-            .await
-            .expect("keys");
-        manager
-            .remove_wallet(&wallet.wallet_id())
-            .await
-            .expect("removed");
-        manager
-            .create_wallet_from_seed_bytes(
-                NETWORK,
-                &seed,
-                key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
-                Some(0),
-            )
-            .await
-            .expect("re-created");
-        let mut calls = 0;
-        let error = identity
-            .persist_new_identity_keys(keys.keys, |_| {
-                calls += 1;
-                Ok(())
-            })
-            .await
-            .expect_err("another wallet now holds the id");
-        assert!(
-            matches!(error, PlatformWalletError::WalletRemovedBeforeKeysStored(_)),
-            "{error:?}"
-        );
-        assert_eq!(calls, 0);
-        assert!(identity.refuse_if_wallet_replaced().await.is_err());
-    }
-
-    /// A store that fails ends the hand-over with its failure: no later key reaches it.
-    #[tokio::test]
-    async fn should_stop_at_the_first_key_the_store_refuses() {
-        let seed = crate::seed_for_mnemonic(crate::test_support::TEST_PLATFORM_WALLET_MNEMONIC)
-            .expect("the wallet's seed");
-        let (_manager, wallet) = wallet_at_the_latest_version().await;
-        let keys = wallet
-            .identity()
-            .new_identity_keys_now(&seed, 0)
-            .await
-            .expect("keys");
-        let mut calls = 0;
-        let error = wallet
-            .identity()
-            .persist_new_identity_keys(keys.keys, |_| {
-                calls += 1;
-                Err(PlatformWalletError::Persistence("refused".to_string()))
-            })
-            .await
-            .expect_err("the store refused");
-        assert!(matches!(error, PlatformWalletError::Persistence(_)));
-        assert_eq!(calls, 1);
-    }
-}
+mod tests;

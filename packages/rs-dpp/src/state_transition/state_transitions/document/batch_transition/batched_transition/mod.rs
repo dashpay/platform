@@ -1,5 +1,10 @@
+use self::{
+    document_transition::DocumentTransitionSplitContent,
+    token_transition::TokenTransitionSplitContent,
+};
 use bincode::{Decode, DecodeUntrusted, Encode};
 use derive_more::From;
+use platform_serialization_derive::PlatformSplitContent;
 #[cfg(feature = "serde-conversion")]
 use serde::{Deserialize, Serialize};
 
@@ -72,6 +77,8 @@ pub const PROPERTY_ACTION: &str = "$action";
     //   { "$transition": "document", "$type": "create", "$formatVersion": "0", ... }
     serde(tag = "$transition", rename_all = "camelCase")
 )]
+#[derive(PlatformSplitContent)]
+#[platform_split(embedded)]
 pub enum BatchedTransition {
     #[display("DocumentTransition({})", "_0")]
     Document(DocumentTransition),

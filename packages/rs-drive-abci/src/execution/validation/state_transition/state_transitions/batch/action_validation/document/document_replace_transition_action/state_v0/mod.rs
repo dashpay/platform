@@ -14,9 +14,14 @@ use crate::execution::validation::state_transition::batch::action_validation::do
 use crate::platform_types::platform::PlatformStateRef;
 
 pub(in crate::execution::validation::state_transition::state_transitions::batch::action_validation) trait DocumentReplaceTransitionActionStateValidationV0 {
+    /// The state validation of a replace signed by `signer_id` of a document owned by
+    /// `owner_id`: the signer's contract nonce is checked, and a unique index holding
+    /// `$ownerId` reads the owner.
+    #[allow(clippy::too_many_arguments)]
     fn validate_state_v0(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -28,6 +33,7 @@ impl DocumentReplaceTransitionActionStateValidationV0 for DocumentReplaceTransit
     fn validate_state_v0(
         &self,
         platform: &PlatformStateRef,
+        signer_id: Identifier,
         owner_id: Identifier,
         block_info: &BlockInfo,
         execution_context: &mut StateTransitionExecutionContext,
@@ -36,7 +42,7 @@ impl DocumentReplaceTransitionActionStateValidationV0 for DocumentReplaceTransit
     ) -> Result<SimpleConsensusValidationResult, Error> {
         let validation_result = self.base().validate_state(
             platform,
-            owner_id,
+            signer_id,
             block_info,
             "replace",
             execution_context,

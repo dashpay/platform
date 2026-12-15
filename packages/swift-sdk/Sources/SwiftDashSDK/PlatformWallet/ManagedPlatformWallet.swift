@@ -4533,6 +4533,13 @@ extension ManagedPlatformWallet {
     /// Withdraw `amount` credits from `identityId` to `toAddress` (a
     /// network-aware Dash P2PKH address string) using the supplied
     /// `KeychainSigner` for the identity-state-transition signature.
+    ///
+    /// The Core fee rate is fixed at `WithdrawalFees.defaultCoreFeePerByte`
+    /// (144 duffs/byte); this method takes no rate. From protocol version 14
+    /// the Core fee is taken out of `amount`, so at that rate the minimum
+    /// withdrawal is 28,360,000 credits (versions 12 and 13: 1,000,000).
+    /// Nothing here checks the minimum: a smaller amount is signed and
+    /// broadcast, and the node refuses it.
     public func withdrawCredits(
         identityId: Identifier,
         amount: UInt64,
@@ -5716,19 +5723,22 @@ extension ManagedPlatformWallet {
     }
 
     /// Replace + broadcast `documentId`'s properties on `contractId`'s
-    /// `documentType`, owned by `ownerIdentityId`. Returns the 32-byte
-    /// document id and the confirmed document's canonical query-side
-    /// JSON (now at the bumped revision) once Platform confirms the
-    /// transition.
+    /// `documentType`, signed as `ownerIdentityId`: the document's owner
+    /// or, on a type with permissions, an identity of the wallet the
+    /// type's rules may grant the replace. Returns the 32-byte document
+    /// id and the proved document's canonical query-side JSON (now at the
+    /// bumped revision). On a type with permissions the proof shows the
+    /// resulting document, not that this submission executed: another
+    /// identity's write may leave the same document.
     ///
     /// Sibling to `createDocument`. Routes through
     /// `IdentityWallet::replace_document_with_signer` (via
     /// `platform_wallet_document_replace`): the Rust side fetches the
     /// current document, applies `propertiesJSON` (the full replacement
     /// property object, same hex/base58 encoding rules as create),
-    /// bumps the revision, selects the owner's AUTHENTICATION key that
-    /// the document type's security level requires and `signer` can
-    /// sign with, broadcasts on the platform-wallet 8 MB worker stack,
+    /// bumps the revision, selects the signing identity's AUTHENTICATION
+    /// key that the document type's security level requires and `signer`
+    /// can sign with, broadcasts on the platform-wallet 8 MB worker stack,
     /// and waits for confirmation. No key is chosen in Swift, so an
     /// identity restored from its wallet mnemonic (whose private keys
     /// the `KeychainSigner` derives on demand) signs too.
@@ -5970,12 +5980,15 @@ extension ManagedPlatformWallet {
     }
 
     /// Transfer + broadcast `documentId` on `contractId`'s
-    /// `documentType`, from `ownerIdentityId` to `recipientId`. Returns
-    /// the 32-byte document id and the confirmed document's canonical
-    /// JSON (now reflecting the new owner) once Platform confirms the
-    /// transition. Rust selects the owner's AUTHENTICATION key that the
-    /// document type's security level requires and `signer` can sign
-    /// with.
+    /// `documentType` to `recipientId`, signed as `ownerIdentityId`: the
+    /// document's owner or, on a type with permissions, an identity of the
+    /// wallet the type's rules may grant the transfer. Returns the 32-byte
+    /// document id and the proved document's canonical JSON (now
+    /// reflecting the new owner). On a type with permissions the proof
+    /// shows the resulting document, not that this submission executed:
+    /// another identity's write may leave the same document. Rust selects
+    /// the signing identity's AUTHENTICATION key that the document type's
+    /// security level requires and `signer` can sign with.
     ///
     /// Sibling to `createDocument`. Routes through
     /// `IdentityWallet::transfer_document_with_signer` (via
@@ -6048,12 +6061,15 @@ extension ManagedPlatformWallet {
     }
 
     /// Set (update) the trade price of `documentId` on `contractId`'s
-    /// `documentType` to `price` credits, owned by `ownerIdentityId`.
-    /// Returns the 32-byte document id and the confirmed document's
-    /// canonical JSON (now carrying `$price`) once Platform confirms the
-    /// transition. Rust selects the owner's AUTHENTICATION key that the
-    /// document type's security level requires and `signer` can sign
-    /// with.
+    /// `documentType` to `price` credits, signed as `ownerIdentityId`:
+    /// the document's owner or, on a type with permissions, an identity
+    /// of the wallet the type's rules may grant the price update. Returns
+    /// the 32-byte document id and the proved document's canonical JSON
+    /// (now carrying `$price`). On a type with permissions the proof shows
+    /// the resulting document, not that this submission executed: another
+    /// identity's write may leave the same document. Rust selects the
+    /// signing identity's AUTHENTICATION key that the document type's
+    /// security level requires and `signer` can sign with.
     ///
     /// Sibling to `createDocument`. Routes through
     /// `IdentityWallet::set_document_price_with_signer` (via

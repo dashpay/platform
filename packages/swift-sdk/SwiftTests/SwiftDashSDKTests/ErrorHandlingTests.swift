@@ -1434,6 +1434,15 @@ final class ErrorHandlingTests: XCTestCase {
             ),
             KeychainSignerCompletionErrorCode.signingKeyUnavailable
         )
+        // A breadcrumb that did not sign with nothing stored is the
+        // lookup's "no key" outcome, whatever the breadcrumb's own error.
+        XCTAssertEqual(
+            keychainSignerCompletionErrorCode(
+                for: .noPrivateKeyAfterDerivationFailed(
+                    derivationFailure: .ffiSignFailed(message: "boom"))
+            ),
+            KeychainSignerCompletionErrorCode.signingKeyUnavailable
+        )
         XCTAssertEqual(
             keychainSignerCompletionErrorCode(for: .ffiSignFailed(message: "boom")),
             KeychainSignerCompletionErrorCode.generic

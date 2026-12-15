@@ -2,6 +2,7 @@ mod advanced_structure;
 mod basic_structure;
 pub(crate) mod identity_and_signatures;
 mod state;
+mod transform_into_action;
 
 use crate::error::Error;
 use dpp::dashcore::Network;
@@ -12,6 +13,7 @@ use crate::execution::validation::state_transition::identity_create::basic_struc
 use crate::execution::validation::state_transition::identity_create::basic_structure::v1::IdentityCreateStateTransitionBasicStructureValidationV1;
 use crate::execution::validation::state_transition::identity_create::state::v0::IdentityCreateStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_create::state::v1::IdentityCreateStateTransitionStateValidationV1;
+use crate::execution::validation::state_transition::identity_create::transform_into_action::v1::IdentityCreateStateTransitionTransformIntoActionV1;
 use crate::platform_types::platform::PlatformRef;
 
 use crate::rpc::core::CoreRPCLike;
@@ -23,9 +25,13 @@ use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
 
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use crate::execution::validation::state_transition::authorization::{
+    AssetLockSignatureAuthorization, StateTransitionAuthorization,
+};
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v0::IdentityCreateStateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v1::IdentityCreateStateTransitionAdvancedStructureValidationV1;
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v2::IdentityCreateStateTransitionAdvancedStructureValidationV2;
+use crate::execution::validation::state_transition::identity_create::advanced_structure::v3::IdentityCreateStateTransitionAdvancedStructureValidationV3;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::ValidationMode;
 use crate::platform_types::platform_state::PlatformStateV0Methods;
@@ -35,11 +41,13 @@ use drive::state_transition_action::StateTransitionAction;
 
 /// A trait for transforming into an action for the identity create transition
 pub trait StateTransitionActionTransformerForIdentityCreateTransitionV0 {
-    /// Transforming into the action
+    /// Transforming into the action. `authorization` verifies the asset lock signature from
+    /// generation 1; generation 0 verifies the signature the transition carries.
     fn transform_into_action_for_identity_create_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
         signable_bytes: Vec<u8>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -51,6 +59,7 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
         &self,
         platform: &PlatformRef<C>,
         signable_bytes: Vec<u8>,
+        authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
         tx: TransactionArg,
@@ -71,9 +80,18 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
                 tx,
                 platform_version,
             ),
+            1 => self.transform_into_action_v1(
+                platform,
+                signable_bytes,
+                authorization,
+                validation_mode,
+                execution_context,
+                tx,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity create transition: transform_into_action".to_string(),
-                known_versions: vec![0],
+                known_versions: vec![0, 1],
                 received: version,
             })),
         }
@@ -113,11 +131,13 @@ impl StateTransitionBasicStructureValidationV0 for IdentityCreateTransition {
 
 /// A trait for advanced structure validation after transforming into an action
 pub trait StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0 {
-    /// Validation of the advanced structure
+    /// Validation of the advanced structure. From generation 3 `authorization` verifies the
+    /// proofs of possession of the keys; the earlier generations read them from `self`.
     fn validate_advanced_structure_from_state_for_identity_create_transition(
         &self,
         action: &IdentityCreateTransitionAction,
         signable_bytes: Vec<u8>,
+        authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error>;
@@ -130,6 +150,7 @@ impl StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0
         &self,
         action: &IdentityCreateTransitionAction,
         signable_bytes: Vec<u8>,
+        authorization: &dyn StateTransitionAuthorization,
         execution_context: &mut StateTransitionExecutionContext,
         platform_version: &PlatformVersion,
     ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
@@ -158,16 +179,23 @@ impl StateTransitionStructureKnownInStateValidationForIdentityCreateTransitionV0
                 execution_context,
                 platform_version,
             ),
+            Some(3) => self.validate_advanced_structure_from_state_v3(
+                action,
+                signable_bytes,
+                authorization,
+                execution_context,
+                platform_version,
+            ),
             Some(version) => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity create transition: validate_advanced_structure_from_state"
                     .to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
                 received: version,
             })),
             None => Err(Error::Execution(ExecutionError::VersionNotActive {
                 method: "identity create transition: validate_advanced_structure_from_state"
                     .to_string(),
-                known_versions: vec![0, 1, 2],
+                known_versions: vec![0, 1, 2, 3],
             })),
         }
     }

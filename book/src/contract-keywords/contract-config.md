@@ -100,7 +100,7 @@ The keyword search system contract indexes each contract by its keywords and des
 | **On update** | The keys below are fixed, with the exceptions each one names (`DataContractConfigUpdateError`, 40002) |
 | **Errors** | `DataContractConfigUpdateError` (40002), `DataContractIsReadonlyError` (40001) |
 
-`$formatVersion` is the config's own version: `"0"` before protocol version 9, `"1"` from 9, and `"2"` from 14, which adds `moderation`. From protocol version 14 every new contract carries config version 2, moderated or not, and an older contract moves to it with its next update.
+`$formatVersion` is the config's own version: `"0"` before protocol version 9, `"1"` from 9, `"2"` from 14, which adds `moderation`, and `"3"` from 16, which adds `roles`, the shared roles that document types' `permissions` name. From protocol version 14 version 2 is the default, the version a contract built at the running protocol version (by a client SDK or the contract factory) gives a config that names none, moderated or not, and version 1 stays admitted; a `config` in a serialized contract always names its `$formatVersion`. From protocol version 16 a config declaring `roles` is version 3, and the default stays version 2. From that version an update never lowers a contract's config version.
 
 ### `canBeDeleted`
 
@@ -183,7 +183,7 @@ The width also decides what a summed property may be: see [Counts, Sums and Aver
 
 | | |
 |---|---|
-| **Where** | `config` (config version 2) |
+| **Where** | `config` (config version 2 or later) |
 | **Value** | object: `banlist`, `suspensions`, `warnings` (booleans, default `false`) and `moderators` |
 | **Default** | absent: the contract is not moderated |
 | **Since** | protocol version 14 |
@@ -199,6 +199,19 @@ Declares which moderation lists the contract keeps and who edits them. An identi
 A declaration keeps at least one list, unless a document type gives its moderators an ability (`moderatorAbilities`: deleting its documents or writing the fields it keeps for them), and is refused otherwise (`InvalidContractModerationConfigError`, 10900). An unknown key is refused rather than ignored, so a misspelled list name cannot silently leave the contract without it. Because the lists are fixed, a contract that will ever need moderation declares it when it is created.
 
 `moderation` is what [`moderatorAbilities`](moderator-abilities.md) and the moderators' share of [`actionFees`](action-fees.md) require.
+
+### `roles`
+
+| | |
+|---|---|
+| **Where** | `config` (config version 3) |
+| **Value** | object: role name → a role, each a lookup in the grammar of `ownerRefersTo` with its own `"$formatVersion": "0"` |
+| **Default** | absent: no roles |
+| **Since** | protocol version 16 |
+| **On update** | Fixed: adding, removing or changing a role is refused (40002); an update resends every role unchanged (see [`config.roles`](permissions.md#configroles)) |
+| **Errors** | `InvalidContractStructure` (10231) |
+
+The contract's shared roles, which the [`permissions`](permissions.md) of its document types name as `@<name>`: whoever a lookup into a membership document type finds for the identity acting holds the role. See [`config.roles`](permissions.md#configroles).
 
 ## See also
 

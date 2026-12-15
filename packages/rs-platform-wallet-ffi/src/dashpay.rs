@@ -1665,6 +1665,15 @@ pub unsafe extern "C" fn platform_wallet_verify_seed_binds_to_wallet(
 /// no derivation. A rewritten mnemonic item, a re-imported wallet, or a
 /// missing stamp all fall through to the full resolver check.
 ///
+/// The stamp must cover everything the seed is read from. A host whose
+/// resolver has a passphrase callback
+/// (`dash_sdk_mnemonic_resolver_create_with_passphrase`) derives the seed from
+/// two stored items, so its stamp must change when either is written or
+/// deleted, and must tell a wallet with a passphrase from one without. A
+/// mnemonic-only stamp there would let a marker match after the passphrase
+/// was replaced or removed. A host that cannot build such a stamp passes
+/// null, and the full check runs every time.
+///
 /// Contract: `*out_marker` is set to a heap C string (free with
 /// [`platform_wallet_string_free`](crate::platform_wallet_string_free)) ONLY
 /// when the full check ran, bound, and a stamp was supplied — that is the

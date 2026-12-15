@@ -214,7 +214,7 @@ struct ContractDocumentRemovalsView: View {
             return
         }
         // Fresh `KeychainSigner` per restore, as `CreateDocumentView` does.
-        let signer = KeychainSigner(modelContainer: modelContext.container)
+        let signer = KeychainSigner(modelContainer: modelContext.container, network: appState.currentNetwork)
         let contractIdBase58 = contractId
         let typeName = documentTypeName
         restoringDocumentId = removal.documentId
