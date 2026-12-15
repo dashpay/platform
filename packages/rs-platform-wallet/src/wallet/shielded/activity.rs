@@ -1,7 +1,5 @@
 //! Derived shielded-activity log: a user-facing history of shielded
 //! operations.
-//!   best-effort from the data the wallet already holds — separating
-//!   receipts from groups of sends and change. Classification is
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -289,7 +287,6 @@ struct ClusterKey {
 }
 
 /// One cluster of a subwallet's shielded events.
-/// Remaining limitation: outgoing operations that share a batch
 #[derive(Debug, Clone, Default)]
 struct HeightCluster<'a> {
     received: Vec<&'a ShieldedNote>,
@@ -311,8 +308,6 @@ fn is_own_recipient(recipient: &[u8], own_addresses: &[Vec<u8>]) -> bool {
     own_addresses.iter().any(|a| a.as_slice() == recipient)
 }
 
-/// the same action as the real spend only ~half the time. OVK recovery
-/// keeps change with the outgoing cluster even when this link is missed.
 fn note_rho(note_data: &[u8]) -> Option<[u8; 32]> {
     if note_data.len() != 115 {
         return None;
@@ -621,7 +616,6 @@ fn derive_clusters(
         }
         let id = compute_activity_id(&visible_cmxs);
         let min_note_position = cluster.received.iter().map(|n| n.position).min();
-        // cluster.
         let mut overlapping = visible_cmxs
             .iter()
             .filter_map(|c| existing_cmxs.get(c))

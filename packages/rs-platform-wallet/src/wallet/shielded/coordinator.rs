@@ -2021,7 +2021,7 @@ impl NetworkShieldedCoordinator {
         }
     }
 
-    /// persister. Returns whether every slice was queued.
+    /// Returns whether every slice was queued.
     fn deliver(
         persisters: &BTreeMap<WalletId, WalletPersister>,
         changeset: ShieldedChangeSet,
