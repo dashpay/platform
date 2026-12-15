@@ -224,18 +224,25 @@ mod derivation {
     use crate::platform::Fetch;
     use crate::{Error, Sdk};
 
-    /// The DIP-9 sub-feature of the identities feature (`m/9'/coin_type'/5'`) a wallet's sender
-    /// recovery secrets are derived under, one per identity index ([`sender_recovery_path`]).
+    /// The identities feature's sub-feature 8 (`m/9'/coin_type'/5'/8'`), which a wallet's sender
+    /// recovery secrets for key exchanges are derived under, one per identity index
+    /// ([`sender_recovery_path`]): the next free one after the 0 to 7 DIP-9 and key-wallet give
+    /// the identities feature.
     ///
-    /// It is a sub-feature of its own, and far above the small numbers DIP-9 gives its
-    /// sub-features, so that the secret is no identity key and no child of one. An identity
-    /// key is derived at `m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_id'`, and a
-    /// wallet exports the private key of any slot there it is asked for; a secret derived in
-    /// that subtree, or under a key of it, would be handed out by such an export.
-    pub const KEY_EXCHANGE_SENDER_RECOVERY_SUBFEATURE: u32 = (1 << 16) + 2;
+    /// It is a sub-feature of its own, so that the secret is no identity key and no child of
+    /// one. An identity key is derived at
+    /// `m/9'/coin_type'/5'/0'/key_type'/identity_index'/key_id'`, and a wallet exports the
+    /// private key of any slot there it is asked for; a secret derived in that subtree, or under
+    /// a key of it, would be handed out by such an export.
+    ///
+    /// The number is an ordinary one: sub-feature numbers as high as DIP-15's 65536 and 65537
+    /// belong to one dapp (DashPay), while the key exchange is a Platform system every dapp's
+    /// private documents go through. Named as key-wallet names its identities sub-features, so
+    /// that it can move there unchanged.
+    pub const FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_RECOVERY: u32 = 8;
 
     /// The path of the sender recovery secret of the identity at `identity_index` on `network`:
-    /// `m/9'/coin_type'/5'/65538'/identity_index'`, every level hardened, the coin type 5 on
+    /// `m/9'/coin_type'/5'/8'/identity_index'`, every level hardened, the coin type 5 on
     /// mainnet and 1 on every other network, as DIP-9 gives it. The secret is the 32-byte
     /// private key at that path. It opens every key exchange the identity wrote, so it is as
     /// sensitive as the seed, and no public key of the path is published.
@@ -256,7 +263,7 @@ mod derivation {
             FEATURE_PURPOSE,
             coin_type,
             FEATURE_PURPOSE_IDENTITIES,
-            KEY_EXCHANGE_SENDER_RECOVERY_SUBFEATURE,
+            FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_RECOVERY,
             identity_index,
         ]
         .into_iter()
@@ -1046,6 +1053,51 @@ mod tests {
             assert!(
                 derive_identity_key(&seed(), Network::Testnet, KeyType::ECDSA_SECP256K1, 0, 0)
                     .is_err()
+            );
+        }
+
+        /// The sender recovery secrets take the identities feature's sub-feature 8, which
+        /// key-wallet gives nothing (its identities sub-features are 0 to 7), at the identity's
+        /// index under it, every level hardened.
+        #[test]
+        fn should_put_the_sender_recovery_path_at_the_identities_sub_feature_8() {
+            use dpp::key_wallet::dip9::{
+                FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_ADDRESS_TOPUP,
+                FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_SHIELDED_ADDRESS_TOPUP,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_REGISTRATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_TOPUP,
+            };
+            assert_eq!(
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_RECOVERY,
+                8
+            );
+            let taken = [
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_REGISTRATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_TOPUP,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+                FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_ADDRESS_TOPUP,
+                FEATURE_PURPOSE_ASSET_LOCK_SUBFEATURE_SHIELDED_ADDRESS_TOPUP,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION,
+                FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_ENCRYPTION,
+            ];
+            assert_eq!(taken, [0, 1, 2, 3, 4, 5, 6, 7]);
+            assert!(!taken.contains(&FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_KEY_EXCHANGE_RECOVERY));
+            assert_eq!(
+                sender_recovery_path(Network::Testnet, 2)
+                    .expect("a path")
+                    .to_string(),
+                "m/9'/1'/5'/8'/2'"
+            );
+            assert_eq!(
+                sender_recovery_path(Network::Mainnet, 2)
+                    .expect("a path")
+                    .to_string(),
+                "m/9'/5'/5'/8'/2'"
             );
         }
 
