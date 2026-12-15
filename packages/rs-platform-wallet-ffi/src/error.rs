@@ -1060,6 +1060,19 @@ pub enum PlatformWalletFFIResultCode {
     /// Numbered 100, after the 98 and 99 sentinels, because 27 to 97 are
     /// held by merged or proposed codes (`ERROR_CODE_REGISTRY.md`).
     ErrorIdentityFundingBelowMinimum = 100,
+
+    /// Maps `PlatformWalletError::P2pqkhAddressStorageUnsupported`: the call
+    /// derives the wallet's own `P2pqkh` platform addresses, and the host does
+    /// not store them
+    /// (`PLATFORM_WALLET_PERSISTENCE_CAPABILITY_PLATFORM_P2PQKH_ADDRESSES` is
+    /// not attested). From `platform_address_wallet_p2pqkh_addresses_to_derive`
+    /// and `platform_address_wallet_derive_p2pqkh_addresses`, refused before
+    /// the mnemonic resolver is asked for a seed; nothing was sent. Not
+    /// retryable: only a manager created with such storage lifts it.
+    ///
+    /// Numbered 107 because 101 to 106 are held by proposed codes
+    /// (`ERROR_CODE_REGISTRY.md`).
+    ErrorP2pqkhAddressStorageUnsupported = 107,
 }
 
 /// Whether a failed payment may have left the wallet, carried on every
@@ -1756,6 +1769,9 @@ impl PlatformWalletFFIResult {
             // refusal.
             PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. } => {
                 PlatformWalletFFIResultCode::ErrorSdkPinnedBelowProtocolVersion
+            }
+            PlatformWalletError::P2pqkhAddressStorageUnsupported => {
+                PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported
             }
             // A coin selection that picked an input still held by an in-flight
             // broadcast dispatch. Typed on the Rust side (it carries the
@@ -3001,6 +3017,27 @@ mod tests {
             detail,
             serde_json::json!({"feeDuffs": 37_400, "maxFeeDuffs": 22_600})
         );
+    }
+
+    /// A host that does not store `P2pqkh` addresses reads its own code, as not sent and not
+    /// retryable. Code 107 is ABI, mirrored by hand in the Swift result enum.
+    #[test]
+    fn should_report_missing_p2pqkh_address_storage_by_its_own_code() {
+        let result: PlatformWalletFFIResult =
+            PlatformWalletError::P2pqkhAddressStorageUnsupported.into();
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported
+        );
+        assert_eq!(
+            PlatformWalletFFIResultCode::ErrorP2pqkhAddressStorageUnsupported as i32,
+            107
+        );
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
     }
 
     /// A funding amount below what a new identity's keys need crosses with its own code, the

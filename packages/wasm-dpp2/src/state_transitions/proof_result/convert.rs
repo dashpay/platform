@@ -36,7 +36,7 @@ use super::token::{
 };
 use super::voting::{VerifiedMasternodeVoteWasm, VerifiedNextDistributionWasm};
 use crate::IdentifierWasm;
-use crate::error::WasmDppResult;
+use crate::error::{WasmDppError, WasmDppResult};
 use crate::utils::JsMapExt;
 use dpp::data_contract::config::moderation::ContractModerationListStatus;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
@@ -469,6 +469,11 @@ pub fn convert_proof_result(
             status,
         }
         .into(),
+        StateTransitionProofResult::VerifiedBatchFinalState(_) => {
+            return Err(WasmDppError::conversion(
+                "The single-transition result bindings cannot represent a batch snapshot",
+            ));
+        }
     };
 
     Ok(js_value.into())
