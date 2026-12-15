@@ -5,7 +5,7 @@
 //! know the outcome of, in the `outbox_*` tables (migration V026), on the
 //! persister's own connection.
 //!
-//! Every write is one transaction, committed at `synchronous=FULL` with
+//! Every write is one transaction, committed at `synchronous=EXTRA` with
 //! `fullfsync` on, whatever the persister is configured with: a record that
 //! returned stored survives a power loss, which the engine relies on when it
 //! sends a transition right after its dispatch is claimed. The two settings
@@ -31,8 +31,8 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 
 use crate::sqlite::config::Synchronous;
 
-/// `PRAGMA synchronous` as SQLite reports `FULL`. `EXTRA` is above it.
-const SYNCHRONOUS_FULL: i64 = 2;
+/// `PRAGMA synchronous` as SQLite reports `EXTRA`, its highest setting.
+const SYNCHRONOUS_EXTRA: i64 = 3;
 
 /// The pending operation store of one wallet database.
 ///
@@ -85,7 +85,12 @@ fn now() -> u64 {
 /// `fullfsync` makes the sync an `F_FULLFSYNC` on Apple platforms, where a
 /// plain `fsync` does not flush the drive's own cache. Neither setting can
 /// change inside a transaction, so `synchronous` is read back before `work`
-/// runs: a write that would commit at less than `FULL` is refused.
+/// runs: a write that would commit at less than `EXTRA` is refused.
+///
+/// `EXTRA` and not `FULL`: with a rollback journal (the persister accepts
+/// `JournalMode::Delete`) `FULL` does not sync the directory after the
+/// journal is unlinked, so a power loss right after a commit can still roll
+/// it back. In WAL mode the two are the same.
 fn with_power_loss_durability<T>(
     conn: &mut Connection,
     steady: Synchronous,
@@ -93,8 +98,8 @@ fn with_power_loss_durability<T>(
 ) -> Result<T, OutboxStoreError> {
     let raise = match steady {
         // `validate_config` refuses `Off`; raised all the same.
-        Synchronous::Off | Synchronous::Normal => true,
-        Synchronous::Full | Synchronous::Extra => false,
+        Synchronous::Off | Synchronous::Normal | Synchronous::Full => true,
+        Synchronous::Extra => false,
     };
     let fullfsync: i64 = conn
         .pragma_query_value(None, "fullfsync", |row| row.get(0))
@@ -102,14 +107,14 @@ fn with_power_loss_durability<T>(
     conn.pragma_update(None, "fullfsync", "ON")
         .map_err(storage("set fullfsync"))?;
     if raise {
-        conn.pragma_update(None, "synchronous", "FULL")
+        conn.pragma_update(None, "synchronous", "EXTRA")
             .map_err(storage("set synchronous"))?;
     }
     let synchronous: Result<i64, OutboxStoreError> = conn
         .pragma_query_value(None, "synchronous", |row| row.get(0))
         .map_err(storage("read synchronous"));
     let result = match synchronous {
-        Ok(synchronous) if synchronous >= SYNCHRONOUS_FULL => work(conn),
+        Ok(synchronous) if synchronous >= SYNCHRONOUS_EXTRA => work(conn),
         Ok(synchronous) => Err(OutboxStoreError::Storage(format!(
             "synchronous is {synchronous}, so a commit would not be synced to disk"
         ))),
@@ -657,15 +662,15 @@ mod tests {
     }
 
     #[test]
-    fn should_commit_at_synchronous_full_with_fullfsync_on_and_put_both_back() {
+    fn should_commit_at_synchronous_extra_with_fullfsync_on_and_put_both_back() {
         let mut conn = connection_at(Synchronous::Normal);
 
         let during =
             with_power_loss_durability(&mut conn, Synchronous::Normal, |conn| Ok(settings(conn)))
                 .expect("the write");
 
-        // 2 is FULL, 1 is NORMAL.
-        assert_eq!(during, (2, 1));
+        // 3 is EXTRA, 1 is NORMAL.
+        assert_eq!(during, (3, 1));
         assert_eq!(settings(&conn), (1, 0));
     }
 
@@ -682,7 +687,20 @@ mod tests {
     }
 
     #[test]
-    fn should_not_lower_a_connection_that_runs_above_full() {
+    fn should_raise_a_connection_that_runs_at_full_and_put_it_back() {
+        let mut conn = connection_at(Synchronous::Full);
+
+        let during =
+            with_power_loss_durability(&mut conn, Synchronous::Full, |conn| Ok(settings(conn)))
+                .expect("the write");
+
+        // 3 is EXTRA, 2 is FULL.
+        assert_eq!(during, (3, 1));
+        assert_eq!(settings(&conn), (2, 0));
+    }
+
+    #[test]
+    fn should_leave_a_connection_that_runs_at_extra_as_it_is() {
         let mut conn = connection_at(Synchronous::Extra);
 
         let during =

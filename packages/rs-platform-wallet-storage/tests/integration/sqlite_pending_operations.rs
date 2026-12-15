@@ -68,7 +68,7 @@ fn should_leave_the_persisters_durability_setting_as_it_was_after_a_write() {
 
     dispatched(&*store, WALLET, probe(Attribution::Unknown));
 
-    // 1 is NORMAL, the persister's default; the write itself ran at FULL
+    // 1 is NORMAL, the persister's default; the write itself ran at EXTRA
     // with fullfsync on (`sqlite::outbox`'s own tests read that).
     assert_eq!(pragma(&persister, "synchronous"), 1);
     assert_eq!(pragma(&persister, "fullfsync"), 0);

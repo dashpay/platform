@@ -135,7 +135,11 @@ impl Drop for Reservation {
             Ok(()) | Err(OutboxStoreError::NotFound(_)) => {}
             // It stays recorded, holding its intent key, until the store is
             // next opened, which drops what was never dispatched.
-            Err(error) => tracing::warn!(
+            Err(
+                error @ (OutboxStoreError::NotAllowed { .. }
+                | OutboxStoreError::Unreadable(_)
+                | OutboxStoreError::Storage(_)),
+            ) => tracing::warn!(
                 operation = %self.id,
                 %error,
                 "a pending operation that was never dispatched could not be withdrawn"
@@ -326,7 +330,9 @@ impl Outbox {
         let hash = hash_single(&bytes);
         let stored = |error| match error {
             OutboxStoreError::NotFound(_) => SendError::WalletRemoved,
-            other => SendError::Store(other),
+            other @ (OutboxStoreError::NotAllowed { .. }
+            | OutboxStoreError::Unreadable(_)
+            | OutboxStoreError::Storage(_)) => SendError::Store(other),
         };
         self.store
             .record_attempt(
@@ -382,7 +388,11 @@ impl Outbox {
                     Ok(()) | Err(OutboxStoreError::NotFound(_)) => {
                         Err(SendError::NeverSent(never_sent))
                     }
-                    Err(store) => Err(SendError::NotWithdrawn { never_sent, store }),
+                    Err(
+                        store @ (OutboxStoreError::NotAllowed { .. }
+                        | OutboxStoreError::Unreadable(_)
+                        | OutboxStoreError::Storage(_)),
+                    ) => Err(SendError::NotWithdrawn { never_sent, store }),
                 }
             }
             Err(DispatchStopped {

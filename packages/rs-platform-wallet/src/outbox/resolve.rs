@@ -219,7 +219,9 @@ impl Outbox {
             .note_rebroadcast(id, now())
             .map_err(|error| match error {
                 OutboxStoreError::NotFound(id) => ResolveError::NotFound(id),
-                other => ResolveError::Store(other),
+                other @ (OutboxStoreError::NotAllowed { .. }
+                | OutboxStoreError::Unreadable(_)
+                | OutboxStoreError::Storage(_)) => ResolveError::Store(other),
             })?;
         Ok(broadcast_tracking_delivery(sdk, &transition, None).await)
     }
