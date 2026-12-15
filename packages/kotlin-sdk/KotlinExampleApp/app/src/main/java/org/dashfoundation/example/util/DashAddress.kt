@@ -1,6 +1,7 @@
 package org.dashfoundation.example.util
 
 import org.dashfoundation.dashsdk.Network
+import org.dashfoundation.dashsdk.keywallet.Address
 
 /**
  * Recipient-address family detection + Orchard display encoding — port of
@@ -8,11 +9,11 @@ import org.dashfoundation.dashsdk.Network
  * screen's flow routing (Core / Platform / Shielded recipient) and the
  * Receive sheet's shielded tab.
  *
- * Detection only: a matched address is re-validated authoritatively on the
- * Rust side when the transition is built (`PlatformAddress::from_bech32m_string`,
- * `OrchardAddress::from_raw_bytes`, Core Base58Check parsing). The Core arm
- * mirrors the send screen's original light check (Base58 payload length)
- * because the network-aware `Address.validate` FFI isn't bridged on Android.
+ * Platform and Orchard detection only: a matched address is re-validated
+ * authoritatively on the Rust side when the transition is built
+ * (`PlatformAddress::from_bech32m_string`, `OrchardAddress::from_raw_bytes`).
+ * A Core address is validated by Rust here, as in Swift: Base58Check and
+ * network, through the SDK's `Address.validate`.
  */
 sealed interface DashAddressType {
     /** Base58Check Core L1 address (25-byte decoded payload). */
@@ -41,12 +42,27 @@ object DashAddress {
         if (network == Network.MAINNET) "dash" else "tdash"
 
     /**
+     * Rust's Core address check for [network]: mainnet, or testnet for every
+     * other network, whose addresses share testnet's prefixes
+     * (← DashAddress.swift `keyWalletNetwork`).
+     */
+    private fun isValidCoreAddress(address: String, network: Network): Boolean =
+        Address.validate(address, if (network == Network.MAINNET) Network.MAINNET else Network.TESTNET)
+
+    /**
      * Parse any address string and detect its family — port of
      * `DashAddress.parse(_:network:)`. Platform and Orchard share the
      * dash/tdash HRP and are distinguished by the payload's leading type
      * byte (0xb0/0x80 = platform, 0x10 = orchard).
+     *
+     * [isValidCoreAddress] is Rust's Core address check; JVM tests, which do
+     * not load the native library, pass their own.
      */
-    fun parse(input: String, network: Network): DashAddressType {
+    fun parse(
+        input: String,
+        network: Network,
+        isValidCoreAddress: (String, Network) -> Boolean = ::isValidCoreAddress,
+    ): DashAddressType {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) return DashAddressType.Unknown
 
@@ -66,9 +82,11 @@ object DashAddress {
             return DashAddressType.Unknown
         }
 
-        // 2. Core Base58Check — light check (version + hash160 + checksum
-        //    = 25 bytes), same validation SendTransactionScreen shipped with.
-        if (Base58.decode(trimmed)?.size == 25) {
+        // 2. Core: Rust checks Base58Check and the network
+        //    (← DashAddress.swift `Address.validate`). Text that does not
+        //    decode to a 25-byte payload cannot be a Core address, so it
+        //    never needs the native call.
+        if (Base58.decode(trimmed)?.size == 25 && isValidCoreAddress(trimmed, network)) {
             return DashAddressType.Core(trimmed)
         }
 

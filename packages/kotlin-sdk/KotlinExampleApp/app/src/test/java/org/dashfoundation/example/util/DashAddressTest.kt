@@ -68,14 +68,33 @@ class DashAddressTest {
     }
 
     @Test
-    fun coreBase58AddressDetected() {
-        // 25 decoded bytes = version + hash160 + checksum, the same light
-        // check the send screen shipped with (checksum unverified — the
-        // authoritative validation is Rust-side at send time).
+    fun coreAddressDetectedWhenRustAcceptsIt() {
         val core = Base58.encode(ByteArray(25) { (it + 1).toByte() })
-        val parsed = DashAddress.parse(core, Network.TESTNET)
+        val asked = mutableListOf<Pair<String, Network>>()
+        val parsed = DashAddress.parse(core, Network.TESTNET) { address, network ->
+            asked += address to network
+            true
+        }
         assertTrue(parsed is DashAddressType.Core)
         assertEquals(core, (parsed as DashAddressType.Core).address)
+        assertEquals(listOf(core to Network.TESTNET), asked)
+    }
+
+    @Test
+    fun coreAddressRustRefusesIsUnknown() {
+        // A wrong network or a bad checksum: Rust's answer decides.
+        val core = Base58.encode(ByteArray(25) { (it + 1).toByte() })
+        assertEquals(DashAddressType.Unknown, DashAddress.parse(core, Network.MAINNET) { _, _ -> false })
+    }
+
+    @Test
+    fun textThatIsNoBase58PayloadNeverReachesTheCoreCheck() {
+        val check: (String, Network) -> Boolean = { _, _ -> error("not a Core payload") }
+        assertEquals(DashAddressType.Unknown, DashAddress.parse("not-an-address", Network.TESTNET, check))
+        assertEquals(
+            DashAddressType.Unknown,
+            DashAddress.parse(Base58.encode(ByteArray(24) { 1 }), Network.TESTNET, check),
+        )
     }
 
     @Test
