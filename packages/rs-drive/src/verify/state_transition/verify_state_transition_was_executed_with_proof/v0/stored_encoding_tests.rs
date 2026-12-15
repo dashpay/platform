@@ -35,31 +35,41 @@ struct Fixture {
     owner: Identity,
 }
 
-fn fixture() -> Fixture {
-    let platform_version = PlatformVersion::latest();
-    let drive = setup_drive_with_initial_state_structure(None);
+/// The reading contract at `version`, its `reading` type declared by `reading`.
+fn reading_contract(version: u32, reading: serde_json::Value) -> DataContract {
     let contract = json!({
         "$formatVersion": "1",
         "id": Identifier::from([0x72; 32]).to_string(Encoding::Base58),
         "ownerId": Identifier::from([0x73; 32]).to_string(Encoding::Base58),
-        "version": 1,
+        "version": version,
         "config": { "$formatVersion": "1" },
-        "documentSchemas": {
-            "reading": {
-                "type": "object",
-                "documentsMutable": true,
-                "properties": { "value": { "type": "number", "position": 0 } },
-                "required": ["value"],
-                "additionalProperties": false
-            }
-        }
+        "documentSchemas": { "reading": reading }
     });
-    let contract = DataContract::from_value(
+    DataContract::from_value(
         platform_value::to_value(contract).expect("the contract converts"),
         true,
-        platform_version,
+        PlatformVersion::latest(),
     )
-    .expect("the contract registers");
+    .expect("the contract registers")
+}
+
+fn fixture() -> Fixture {
+    fixture_with(reading_contract(
+        1,
+        json!({
+            "type": "object",
+            "documentsMutable": true,
+            "properties": { "value": { "type": "number", "position": 0 } },
+            "required": ["value"],
+            "additionalProperties": false
+        }),
+    ))
+}
+
+/// A drive holding `contract` and the identity that owns the readings.
+fn fixture_with(contract: DataContract) -> Fixture {
+    let platform_version = PlatformVersion::latest();
+    let drive = setup_drive_with_initial_state_structure(None);
     drive
         .insert_contract(
             &contract,
@@ -108,10 +118,18 @@ impl Fixture {
 
     /// A create of the reading carrying `value`.
     fn create(&self, value: Value) -> (StateTransition, DocumentCreateTransition) {
+        self.create_with(BTreeMap::from([("value".to_string(), value)]))
+    }
+
+    /// A create of the reading carrying `data`.
+    fn create_with(
+        &self,
+        data: BTreeMap<String, Value>,
+    ) -> (StateTransition, DocumentCreateTransition) {
         let create = DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
             base: self.base(),
             entropy: [0x74; 32],
-            data: BTreeMap::from([("value".to_string(), value)]),
+            data,
             prefunded_voting_balance: None,
         });
         (
@@ -134,7 +152,11 @@ impl Fixture {
     /// Stores `document` as Drive writes it: serialized by its type, so `value` is written as
     /// the float the type stores.
     fn store(&self, document: &Document) {
-        let platform_version = PlatformVersion::latest();
+        self.store_at(document, PlatformVersion::latest())
+    }
+
+    /// Stores `document` as Drive writes it at `platform_version`.
+    fn store_at(&self, document: &Document, platform_version: &PlatformVersion) {
         self.drive
             .add_document_for_contract(
                 DocumentAndContractInfo {
@@ -177,36 +199,61 @@ impl Fixture {
 
     /// Stores the reading at revision 2 holding `value`, as a replace to that revision writes it.
     fn store_replaced(&self, value: Value) {
-        self.store(&Document::V0(DocumentV0 {
-            id: Identifier::from(DOCUMENT),
-            owner_id: self.owner.id(),
-            properties: BTreeMap::from([("value".to_string(), value)]),
-            revision: Some(2),
-            ..Default::default()
-        }));
+        self.store_replaced_at(value, PlatformVersion::latest())
+    }
+
+    /// [`Self::store_replaced`], written at `platform_version`.
+    fn store_replaced_at(&self, value: Value, platform_version: &PlatformVersion) {
+        self.store_at(
+            &Document::V0(DocumentV0 {
+                id: Identifier::from(DOCUMENT),
+                owner_id: self.owner.id(),
+                properties: BTreeMap::from([("value".to_string(), value)]),
+                revision: Some(2),
+                ..Default::default()
+            }),
+            platform_version,
+        );
     }
 
     /// The prover's proof of `transition`, made at the latest version and verified by
-    /// `caller`.
+    /// `caller` with the fixture's contract.
     fn verify(
         &self,
         transition: &StateTransition,
         caller: &PlatformVersion,
     ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
+        self.verify_with(
+            transition,
+            PlatformVersion::latest(),
+            caller,
+            &self.contract,
+        )
+    }
+
+    /// The proof of `transition` a prover at `producer` makes, verified by `caller` with
+    /// `contract` as the copy of the contract it holds.
+    fn verify_with(
+        &self,
+        transition: &StateTransition,
+        producer: &PlatformVersion,
+        caller: &PlatformVersion,
+        contract: &DataContract,
+    ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
         let proof = self
             .drive
-            .prove_state_transition(transition, None, PlatformVersion::latest())
+            .prove_state_transition(transition, None, producer)
             .expect("expected to prove the transition")
             .into_data()
             .expect("expected proof bytes");
-        let contract = Arc::new(self.contract.clone());
+        let contract = Arc::new(contract.clone());
         let known_contracts: &ContractLookupFn = &|_| Ok(Some(contract.clone()));
         Drive::verify_state_transition_was_executed_with_proof_for_query_version(
             transition,
             &BlockInfo::default(),
             &proof,
             known_contracts,
-            PlatformVersion::latest(),
+            producer,
             caller,
         )
     }
@@ -322,4 +369,98 @@ fn should_compare_by_value_in_the_generations_released_versions_select() {
             });
         assert!(outcome.is_execution_proved());
     }
+}
+
+/// The caller's generation, not the producer's, selects the comparison: the latest caller reads
+/// a proof made at protocol version 15 as the document type stores it.
+#[test]
+fn should_compare_an_older_producers_proof_as_the_latest_caller_does() {
+    let producer = PlatformVersion::get(15).expect("a released version");
+    let latest = PlatformVersion::latest();
+
+    let fixture = fixture();
+    fixture.store_replaced_at(Value::U64(5), producer);
+    let (_, outcome) = fixture
+        .verify_with(
+            &fixture.replace(Value::U64(5)),
+            producer,
+            latest,
+            &fixture.contract,
+        )
+        .expect("the replace's proof verifies");
+    assert!(outcome.is_execution_proved(), "{outcome:?}");
+
+    let fixture = self::fixture();
+    fixture.store_replaced_at(Value::Float(0.0), producer);
+    assert!(matches!(
+        fixture.verify_with(
+            &fixture.replace(Value::Float(-0.0)),
+            producer,
+            latest,
+            &fixture.contract,
+        ),
+        Err(Error::Proof(ProofError::IncorrectProof(_)))
+    ));
+}
+
+/// A copy of the contract from before an update added a member to an object cannot tell what
+/// a write stored for that member: read with it, the proved document leaves the member out, so
+/// the create that carried it is not proved by that copy. With the contract the create was made
+/// under, it is.
+#[test]
+fn should_refuse_a_member_the_callers_copy_of_the_contract_does_not_declare() {
+    let reading = |meta: serde_json::Value| {
+        json!({
+            "type": "object",
+            "documentsMutable": true,
+            "properties": {
+                "value": { "type": "number", "position": 0 },
+                "meta": {
+                    "type": "object",
+                    "position": 1,
+                    "properties": meta,
+                    "required": ["level"],
+                    "additionalProperties": false
+                }
+            },
+            "required": ["value"],
+            "additionalProperties": false
+        })
+    };
+    let before_the_update = reading_contract(
+        1,
+        reading(json!({ "level": { "type": "number", "position": 0 } })),
+    );
+    let fixture = fixture_with(reading_contract(
+        2,
+        reading(json!({
+            "level": { "type": "number", "position": 0 },
+            "unit": { "type": "string", "maxLength": 10, "position": 1 }
+        })),
+    ));
+    let (create, create_transition) = fixture.create_with(BTreeMap::from([
+        ("value".to_string(), Value::Float(5.0)),
+        (
+            "meta".to_string(),
+            Value::Map(vec![
+                (Value::Text("level".to_string()), Value::Float(2.0)),
+                (
+                    Value::Text("unit".to_string()),
+                    Value::Text("kg".to_string()),
+                ),
+            ]),
+        ),
+    ]));
+    fixture.store_created(&create_transition);
+    let latest = PlatformVersion::latest();
+
+    let (_, outcome) = fixture
+        .verify(&create, latest)
+        .expect("the create's proof verifies with its contract");
+    assert!(outcome.is_execution_proved(), "{outcome:?}");
+
+    assert!(matches!(
+        fixture.verify_with(&create, latest, latest, &before_the_update),
+        Err(Error::Proof(ProofError::IncorrectProof(_)))
+    ));
 }

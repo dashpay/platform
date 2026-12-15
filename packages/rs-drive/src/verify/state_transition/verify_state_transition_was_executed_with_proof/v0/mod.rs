@@ -215,9 +215,9 @@ impl Drive {
     /// credit balance: a document batch's proof is verified strictly as one merged
     /// query, an identity update's through the identity keys verifier's own
     /// composition, and the others as subsets of the merged proof; the outcome
-    /// carries the balance. With `compares_as_stored` (generation 2) the document a
-    /// create or a replace describes is compared with the proved one as the document
-    /// type stores each property; generations 0 and 1 compare them by value.
+    /// carries the balance. `written_document_comparison`, a fact of the calling
+    /// generation, says how the document a create or a replace describes is compared
+    /// with the proved one.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn verify_state_transition_was_executed_with_proof_v0(
         state_transition: &StateTransition,
@@ -228,7 +228,7 @@ impl Drive {
         proof_document_history_layout: u16,
         producer_registers_contracts_from_definitions: bool,
         writes_in_the_owners_name: bool,
-        compares_as_stored: bool,
+        written_document_comparison: WrittenDocumentComparison,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
         // The balance a document batch's proof carried, set by its arm.
@@ -632,7 +632,7 @@ impl Drive {
                                     &document,
                                     &expected_document,
                                     document_type,
-                                    compares_as_stored,
+                                    written_document_comparison,
                                     platform_version,
                                 )? {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not contain expected document (time fields were not checked) after create, got: [{}] vs expected: [{}], state transition is [{}]", document, expected_document, create_transition))));
@@ -700,7 +700,7 @@ impl Drive {
                                     &document,
                                     &expected_document,
                                     document_type,
-                                    compares_as_stored,
+                                    written_document_comparison,
                                     platform_version,
                                 )? {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not contain expected document (time fields were not checked) after replace, got: [{}] vs expected: [{}], state transition is [{}]", document, expected_document, replace_transition))));
@@ -3965,22 +3965,32 @@ fn verify_contract_document_change_execution(
     }
 }
 
+/// How a verifier generation compares the document a create or a replace describes with the
+/// proved one. Each generation's dispatcher arm passes its own, as a constant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WrittenDocumentComparison {
+    /// By value (`is_equal_ignoring_time_based_fields`), as generations 0 and 1 shipped.
+    ByValue,
+    /// As the document type stores each property
+    /// ([`DocumentTypeBasicMethods::stores_the_same_properties`]), generation 2.
+    AsStored,
+}
+
 /// Whether `proved` is the document `expected`, rebuilt from a create or a replace, describes,
 /// time-based fields and the type's transient properties left out: the same id, owner and
-/// revision, and the same properties. With `compares_as_stored` (verifier generation 2) each
-/// property is compared as `document_type` stores it
-/// ([`DocumentTypeBasicMethods::stores_the_same_properties`]): an integer a `number` property
-/// stores as the same float is the value written, and a negative zero is not zero. Generations
-/// 0 and 1 compare them by value (`is_equal_ignoring_time_based_fields`), as they shipped: the
-/// refactor into this function leaves their outcome unchanged.
+/// revision, and the same properties. [`WrittenDocumentComparison::AsStored`] (verifier
+/// generation 2) compares each property as `document_type` stores it: an integer a `number`
+/// property stores as the same float is the value written, and a negative zero is not zero.
+/// [`WrittenDocumentComparison::ByValue`] (generations 0 and 1) compares them by value, as
+/// they shipped: the refactor into this function leaves their outcome unchanged.
 fn is_the_document_written(
     proved: &Document,
     expected: &Document,
     document_type: DocumentTypeRef,
-    compares_as_stored: bool,
+    comparison: WrittenDocumentComparison,
     platform_version: &PlatformVersion,
 ) -> Result<bool, Error> {
-    if compares_as_stored {
+    if comparison == WrittenDocumentComparison::AsStored {
         return Ok(proved.id() == expected.id()
             && proved.owner_id() == expected.owner_id()
             && proved.revision() == expected.revision()

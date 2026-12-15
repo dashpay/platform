@@ -455,13 +455,15 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
 
     /// Whether two documents of this type holding the properties `a` and `b` store the same
     /// ones, the type's transient properties left out: each holds every property the other
-    /// does, and each declared property is stored the same
-    /// ([`DocumentProperty::stores_the_same`](crate::data_contract::document_type::DocumentProperty::stores_the_same)),
-    /// so an integer a `number` property stores as the same float matches it and a negative
-    /// zero does not match zero. A property the type does not declare, a `$` key such as
-    /// `$price` included, is compared by value. A proof verifier rebuilds the document a create
-    /// or a replace wrote and compares it with the proved one this way, as the document stores
-    /// it.
+    /// does, and each declared property is stored the same, its two values encoded as the
+    /// document serializer encodes them, so an integer a `number` property stores as the same
+    /// float matches it and a negative zero does not match zero. A value holding an object
+    /// member the type does not declare, at any depth, matches nothing: the serializer would
+    /// leave the member out, so this type, such as a copy of the contract from before an
+    /// update added the member, cannot tell what was stored for it. A property the type does
+    /// not declare, a `$` key such as `$price` included, is compared by value. A proof
+    /// verifier rebuilds the document a create or a replace wrote and compares it with the
+    /// proved one this way, as the document stores it.
     fn stores_the_same_properties(
         &self,
         a: &BTreeMap<String, Value>,
@@ -480,7 +482,11 @@ pub trait DocumentTypeBasicMethods: DocumentTypeV0Getters {
                 .all(|(field, value)| {
                     b.get(field)
                         .is_some_and(|other| match self.properties().get(field) {
-                            Some(property) => property.stores_the_same(value, other),
+                            Some(property) => {
+                                property.property_type.declares_every_member(value)
+                                    && property.property_type.declares_every_member(other)
+                                    && property.stores_the_same(value, other)
+                            }
                             None => value.equal_underlying_data(other),
                         })
                 })
@@ -1680,10 +1686,20 @@ mod tests {
             "a negative zero is stored apart from zero"
         );
 
+        // A member the type does not declare, which the serializer would leave out, as a copy
+        // of the contract from before an update that added it reads
+        let with_undeclared_member = Value::Map(vec![
+            (Value::Text("level".to_string()), Value::Float(2.0)),
+            (
+                Value::Text("unit".to_string()),
+                Value::Text("kg".to_string()),
+            ),
+        ]);
         for (field, value) in [
             ("amount", Some(Value::U64(6))),
             ("digest", None),
             ("meta", Some(level(Value::Float(2.5)))),
+            ("meta", Some(with_undeclared_member)),
             ("$price", Some(Value::U64(11))),
             ("note", Some(Value::Text("undeclared".to_string()))),
         ] {
