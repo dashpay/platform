@@ -1336,9 +1336,8 @@ fn merge_map_section(
     Ok(())
 }
 
-/// The caller's `config_json` as a JSON object, its fields in the caller's order: the first
-/// half of the assembly `build_config_object` describes, which reads no protocol version.
-/// [`tag_config_object`] writes the `$formatVersion` over any the caller gave, in its place.
+/// The caller's `config_json` as a JSON object, its fields in the caller's order. It reads no
+/// protocol version: [`tag_config_object`] writes the `$formatVersion`, over any the caller gave.
 fn parse_config_object(
     config_json: Option<&str>,
 ) -> Result<serde_json::Map<String, serde_json::Value>, PlatformWalletError> {
@@ -1352,7 +1351,7 @@ fn parse_config_object(
 }
 
 /// `config_obj`, parsed by [`parse_config_object`], tagged with the version dpp reads it as
-/// at `platform_version`: the second half of the assembly `build_config_object` describes.
+/// at `platform_version`.
 fn tag_config_object(
     mut config_obj: serde_json::Map<String, serde_json::Value>,
     platform_version: &PlatformVersion,
