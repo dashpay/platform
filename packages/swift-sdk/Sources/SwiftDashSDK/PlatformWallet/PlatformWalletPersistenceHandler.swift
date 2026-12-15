@@ -7598,7 +7598,11 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     backgroundContext.delete(row)
                 }
                 // So do the wallet's own post-quantum Platform addresses,
-                // which go whether or not this handler stores new ones.
+                // which go whether or not this handler stores new ones. They
+                // are deleted in PHASE 3, in one save with the accounts: until
+                // the accounts are gone a wipe that stopped halfway restores
+                // the wallet, and without these rows it would come back not
+                // watching addresses it has no seed to derive again.
                 let p2pqkhAddresses: FetchDescriptor<PersistentPlatformP2pqkhAddress>
                 if let raw = metadataNetwork?.rawValue {
                     p2pqkhAddresses = FetchDescriptor(predicate: #Predicate {
@@ -7607,10 +7611,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 } else {
                     p2pqkhAddresses = FetchDescriptor(predicate: #Predicate { $0.walletId == walletId })
                 }
-                for row in try backgroundContext.fetch(p2pqkhAddresses)
-                    where !claimedNetworks.contains(row.networkRaw) {
-                    backgroundContext.delete(row)
-                }
+                let p2pqkhAddressRows = try backgroundContext.fetch(p2pqkhAddresses)
+                    .filter { !claimedNetworks.contains($0.networkRaw) }
 
                 if let walletRow = walletRow {
                     // Wallet → identities is `.nullify`; this delete
@@ -7687,7 +7689,15 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     for account in accountsToDelete {
                         backgroundContext.delete(account)
                     }
+                    for row in p2pqkhAddressRows {
+                        backgroundContext.delete(row)
+                    }
                     try backgroundContext.save()
+                } else {
+                    // Left by a wipe whose wallet row is already gone.
+                    for row in p2pqkhAddressRows {
+                        backgroundContext.delete(row)
+                    }
                 }
 
                 // The txo / pending-input / asset-lock tables are keyed

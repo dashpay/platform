@@ -1362,12 +1362,20 @@ public class PlatformWalletManager: ObservableObject {
     /// say whether it stores the wallets' own post-quantum (`P2pqkh`)
     /// Platform addresses.
     ///
-    /// With `storesP2pqkhAddresses: true` every wallet of this manager
-    /// derives such addresses when it is registered, looks for what they hold
-    /// in each Platform address sync, counts it in its credits, and stores
-    /// them as `PersistentPlatformP2pqkhAddress` rows. With `false`, as with
-    /// `configure(sdk:modelContainer:)`, a wallet holds none and behaves as
-    /// it did before these addresses existed.
+    /// With `storesP2pqkhAddresses: true` a wallet that `createWallet` makes
+    /// from its mnemonic with a Platform payment account derives such
+    /// addresses and stores them as `PersistentPlatformP2pqkhAddress` rows.
+    /// Each Platform address sync looks for what they hold, and
+    /// `ManagedPlatformAddressWallet.totalCredits()` counts it;
+    /// `addressesWithBalances()` still lists only P2PKH addresses. With
+    /// `false`, as with `configure(sdk:modelContainer:)`, a wallet holds none
+    /// and behaves as it did before these addresses existed.
+    ///
+    /// Turning it on derives nothing for a wallet that is already stored:
+    /// `loadFromPersistor` restores the rows there are, without a seed.
+    ///
+    /// `resetPlatformAddressSyncState()` does not reach these rows: see there
+    /// what the host has to clear.
     ///
     /// Turning it off again keeps the stored rows but stops reading them, so
     /// credits held by those addresses leave the wallet's total until it is

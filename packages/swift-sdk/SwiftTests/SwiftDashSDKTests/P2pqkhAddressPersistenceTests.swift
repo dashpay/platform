@@ -142,6 +142,99 @@ final class P2pqkhAddressPersistenceTests: XCTestCase {
         XCTAssertEqual(try loaded(handler(on: container), otherWalletId), [entry(0, hash: 0x66)])
     }
 
+    /// A wipe saves more than once, and one that stops halfway leaves a
+    /// wallet that still restores for as long as its accounts are stored. At
+    /// every save its addresses are there if the accounts are.
+    func testShouldKeepTheAddressesForAsLongAsAWipedWalletRestores() throws {
+        let (container, handler) = try makeHandler()
+        try round(handler, [entry(0, hash: 0x11)])
+        let setup = ModelContext(container)
+        let id = walletId
+        let wallet = try XCTUnwrap(
+            setup.fetch(FetchDescriptor<PersistentWallet>(predicate: #Predicate { $0.walletId == id })).first)
+        setup.insert(PersistentAccount(wallet: wallet, accountType: 14, accountIndex: 0, accountTypeName: "Platform"))
+        // Deleted in a save of its own, before the accounts.
+        let identity = PersistentIdentity(identityId: Data(repeating: 7, count: 32), network: .testnet)
+        setup.insert(identity)
+        identity.wallet = wallet
+        try setup.save()
+
+        var saves: [(accounts: Int, addresses: Int)] = []
+        let observer = NotificationCenter.default.addObserver(
+            forName: ModelContext.didSave, object: nil, queue: nil
+        ) { _ in
+            let reader = ModelContext(container)
+            saves.append((
+                (try? reader.fetchCount(FetchDescriptor<PersistentAccount>())) ?? -1,
+                (try? reader.fetchCount(FetchDescriptor<PersistentPlatformP2pqkhAddress>())) ?? -1))
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        try handler.deleteWalletData(walletId: walletId)
+
+        XCTAssertTrue(saves.contains { $0.accounts == 1 }, "no save was seen before the accounts went")
+        for save in saves {
+            XCTAssertEqual(save.addresses, save.accounts, "\(saves)")
+        }
+        XCTAssertEqual(saves.last?.addresses, 0)
+    }
+
+    /// Rows a stopped wipe left behind go on the next try, wallet row or not.
+    func testShouldPurgeAddressesWhoseWalletRowIsGone() throws {
+        let (container, handler) = try makeHandler()
+        try round(handler, [entry(0, hash: 0x11)])
+        let context = ModelContext(container)
+        let id = walletId
+        try context.delete(model: PersistentWallet.self, where: #Predicate { $0.walletId == id })
+        try context.save()
+
+        try handler.deleteWalletData(walletId: walletId)
+        XCTAssertTrue(try loaded(self.handler(on: container)).isEmpty)
+    }
+
+    /// Through the public opt-in and the native wallet: what Rust derives at
+    /// registration is stored, and a second manager restores it.
+    @MainActor
+    func testShouldStoreWhatANativeWalletDerivesAndRestoreIt() async throws {
+        let sdk = try SDK(mockVectorsDirectory: nil)
+        let container = try DashModelContainer.createInMemory()
+        let mnemonic = try Mnemonic.generate(wordCount: 12)
+
+        let first = PlatformWalletManager()
+        try first.configure(sdk: sdk, modelContainer: container, storesP2pqkhAddresses: true)
+        let created = try await first.createWallet(mnemonic: mnemonic, network: sdk.network)
+        let derived = try nativeHashes(created)
+        XCTAssertFalse(derived.isEmpty)
+        _ = await first.shutdown()
+        let rows = try ModelContext(container).fetch(FetchDescriptor<PersistentPlatformP2pqkhAddress>())
+        XCTAssertEqual(rows.count, derived.count)
+        XCTAssertEqual(Set(rows.map(\.addressHash)), derived)
+
+        let second = PlatformWalletManager()
+        try second.configure(sdk: sdk, modelContainer: container, storesP2pqkhAddresses: true)
+        let restored: [ManagedPlatformWallet] = try await second.loadFromPersistor()
+        XCTAssertEqual(try nativeHashes(XCTUnwrap(restored.first)), derived)
+        _ = await second.shutdown()
+
+        // Without the opt-in the same wallet holds and stores none.
+        let plain = try DashModelContainer.createInMemory()
+        let third = PlatformWalletManager()
+        try third.configure(sdk: sdk, modelContainer: plain)
+        let without = try await third.createWallet(mnemonic: mnemonic, network: sdk.network)
+        XCTAssertTrue(try nativeHashes(without).isEmpty)
+        _ = await third.shutdown()
+        XCTAssertEqual(
+            try ModelContext(plain).fetchCount(FetchDescriptor<PersistentPlatformP2pqkhAddress>()), 0)
+    }
+
+    private func nativeHashes(_ wallet: ManagedPlatformWallet) throws -> Set<Data> {
+        let addresses = try wallet.platformAddressWallet()
+        var entries: UnsafeMutablePointer<P2pqkhAddressEntryFFI>?
+        var count: UInt = 0
+        try platform_address_wallet_p2pqkh_addresses(addresses.handle, &entries, &count).check()
+        defer { platform_address_wallet_free_p2pqkh_addresses(entries, count) }
+        return Set(UnsafeBufferPointer(start: entries, count: Int(count)).map { hashData($0.hash) })
+    }
+
     func testShouldWriteNothingOutsideARoundOrForAWalletWithNoRow() throws {
         let (container, handler) = try makeHandler()
         XCTAssertThrowsError(
@@ -173,6 +266,7 @@ final class P2pqkhAddressPersistenceTests: XCTestCase {
         let load = try XCTUnwrap(ext.on_load_wallet_p2pqkh_addresses_fn)
         let free = try XCTUnwrap(ext.on_load_wallet_p2pqkh_addresses_free_fn)
         let context = Unmanaged.passUnretained(handler).toOpaque()
+        defer { withExtendedLifetime(handler) {} }
 
         var sent = P2pqkhAddressEntryFFI()
         sent.account_index = 1
