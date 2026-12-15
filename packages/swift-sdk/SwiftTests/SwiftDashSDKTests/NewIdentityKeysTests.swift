@@ -344,6 +344,118 @@ final class NewIdentityKeysTests: XCTestCase {
         }
     }
 
+    // MARK: - Keys for key exchanges
+
+    /// Whether a resolver asked a ``RecordingWalletStorage`` for a mnemonic.
+    /// The resolver may ask from a Rust thread. Kept apart from the storage,
+    /// which the call it is passed to takes, so the test can read it after.
+    private final class MnemonicRequests: @unchecked Sendable {
+        private let lock = NSLock()
+        private var asked = false
+
+        var wereMade: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return asked
+        }
+
+        func record() {
+            lock.lock()
+            asked = true
+            lock.unlock()
+        }
+    }
+
+    /// A `WalletStorage` that holds no mnemonic and records each request for
+    /// one in `requests`.
+    private final class RecordingWalletStorage: WalletStorage {
+        private let requests: MnemonicRequests
+
+        init(requests: MnemonicRequests) {
+            self.requests = requests
+            super.init()
+        }
+
+        override func retrieveMnemonicUTF8Bytes(for walletId: Data) throws -> Data {
+            requests.record()
+            throw WalletStorageError.mnemonicNotFound
+        }
+    }
+
+    /// Whether an identity needs keys for key exchanges goes to
+    /// `platform_wallet_identity_needs_key_exchange_keys` with the wallet's
+    /// handle; a handle Rust does not know comes back as `.notFound`, refused
+    /// at the FFI boundary with no class.
+    func testWhetherAnIdentityOfAnUnknownWalletHandleNeedsKeyExchangeKeysIsNotFound() async {
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        do {
+            _ = try await wallet.identityNeedsKeyExchangeKeys(identityId: identityId)
+            XCTFail("an unknown wallet handle has no answer")
+        } catch PlatformWalletError.notFound(_, let payment) {
+            XCTAssertNil(payment)
+        } catch {
+            XCTFail("expected notFound, got \(error)")
+        }
+    }
+
+    /// The keys for key exchanges of a wallet handle Rust does not know are
+    /// refused as `.notFound` before the resolver or the persister is called:
+    /// no mnemonic is read and nothing is stored.
+    func testTheKeyExchangeKeysOfAnUnknownWalletHandleStoreNothing() async {
+        let keychain = KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
+        let requests = MnemonicRequests()
+        let wallet = ManagedPlatformWallet(handle: NULL_HANDLE, walletId: walletId)
+        do {
+            _ = try await wallet.prePersistKeyExchangeKeys(
+                identityId: identityId,
+                keychain: keychain,
+                storage: RecordingWalletStorage(requests: requests)
+            )
+            XCTFail("an unknown wallet handle derives no keys")
+        } catch PlatformWalletError.notFound(_, let payment) {
+            XCTAssertNil(payment, "refused at the FFI boundary, before any wallet error classified it")
+        } catch {
+            XCTFail("expected notFound, got \(error)")
+        }
+        XCTAssertFalse(requests.wereMade, "the resolver is not called")
+        XCTAssertTrue(keychain.allIdentityPrivateKeyMetadata().isEmpty, "the persister is not called")
+    }
+
+    /// No rows from `platform_wallet_key_exchange_keys` mean the identity
+    /// needs no key for key exchanges: no keys, not a broken contract.
+    func testNoKeyExchangeRowsAreNoKeys() throws {
+        XCTAssertEqual(try ManagedPlatformWallet.keyExchangePubkeys(fromKeys: NewIdentityKeysFFI()), [])
+    }
+
+    /// The rows of the two keys an identity adds for key exchanges come back
+    /// in order with the key ids Rust picked (here 7 and 8, after the
+    /// identity's highest), their roles, their full key data and their bounds
+    /// to the key exchange contract's `keyExchange` type: the ML-KEM-768 ECDH
+    /// P-384 DECRYPTION MEDIUM key an exchange is written to, then the
+    /// ML-DSA-65 ECDSA P-384 AUTHENTICATION HIGH key that signs exchanges.
+    func testKeyExchangeRowsKeepTheKeyIdsRolesAndBoundsRustGave() throws {
+        let specs = [
+            RowSpec(
+                keyId: 7, keyType: 13, purpose: 2, securityLevel: 3, publicKey: mlKem768EcdhP384Key(0x97),
+                boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
+            ),
+            RowSpec(
+                keyId: 8, keyType: 11, purpose: 0, securityLevel: 2, publicKey: mlDsa65EcdsaP384Key(0x98),
+                boundsKind: 2, boundsId: keyExchangeContractId, boundsDocumentType: "keyExchange"
+            ),
+        ]
+
+        let pubkeys = try withRows(specs) { try ManagedPlatformWallet.keyExchangePubkeys(fromKeys: $0) }
+
+        let keyExchange = Bounds.singleContractDocumentType(id: keyExchangeContractId, documentTypeName: "keyExchange")
+        XCTAssertEqual(pubkeys, [
+            Pubkey(keyId: 7, keyType: .mlKem768EcdhP384, purpose: .decryption, securityLevel: .medium,
+                   pubkeyBytes: mlKem768EcdhP384Key(0x97), contractBounds: keyExchange),
+            Pubkey(keyId: 8, keyType: .mlDsa65EcdsaP384, purpose: .authentication, securityLevel: .high,
+                   pubkeyBytes: mlDsa65EcdsaP384Key(0x98), contractBounds: keyExchange),
+        ])
+    }
+
     // MARK: - Persister and signer
 
     /// The arguments Rust passes the persister callback are read at Rust's
