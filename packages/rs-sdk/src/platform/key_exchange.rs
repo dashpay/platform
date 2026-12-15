@@ -177,10 +177,17 @@ impl KeyExchangeError {
     /// past it. Every other error of opening or checking an entry is final: the entry is
     /// passed over.
     pub fn is_callers_own_failure(&self) -> bool {
-        matches!(
-            self,
-            Self::Encapsulation(_) | Self::OtherParties { .. } | Self::KeyNotRead { .. }
-        )
+        match self {
+            Self::Encapsulation(_) | Self::OtherParties { .. } | Self::KeyNotRead { .. } => true,
+            Self::UnusableKey { .. }
+            | Self::SameIdentity
+            | Self::Envelope(_)
+            | Self::Signature(_)
+            | Self::NotForRecipient
+            | Self::WrongBucket { .. }
+            | Self::OtherRecipientKey { .. }
+            | Self::IdentityNotFound(_) => false,
+        }
     }
 }
 
