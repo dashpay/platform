@@ -35,6 +35,7 @@ mod identity_key_limits;
 mod identity_public_keys;
 mod identity_removal;
 mod identity_withdrawals;
+mod keywallet;
 mod masternode_voting_key;
 mod mnemonic;
 mod multiple_choice_proposals;
