@@ -32,9 +32,10 @@ filters, block by block, from a chosen height onward.
   - `identities`: up to 64 identity ids (32 bytes each) and a `role`, which must be
     `RECIPIENT` (other roles are refused). The recipient filter matches exactly these
     transitions: `IdentityCreditTransfer` (to `recipient_id`), `IdentityTopUp`,
-    `IdentityTopUpFromAddresses`, `IdentityTopUpFromShieldedPool` (to their `identity_id`). Any other change to an identity's
-    balance (for example moderator-pot payouts, storage refunds, sale proceeds paid to a
-    contract owner, an identity's starting balance) is not reported.
+    `IdentityTopUpFromAddresses`, `IdentityTopUpFromShieldedPool` (to their `identity_id`).
+    Any other change to an identity's balance (for example moderator-pot payouts, storage
+    refunds, sale proceeds paid to a seller or contract owner, an identity's starting
+    balance) is not reported.
 - `fromBlockHeight`: first height to scan (inclusive); unset to start after the current tip.
   At most 50,000 blocks behind or 1,000 ahead of the node's tip. A node asked for a height
   above the block after its tip scans from that block: a checkpoint says every height up to it

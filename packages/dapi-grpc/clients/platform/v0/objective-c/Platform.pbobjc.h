@@ -17315,7 +17315,8 @@ typedef GPB_ENUM(SubscribeToStateTransitionsRequest_IdentityFilter_FieldNumber) 
 };
 
 /**
- * Transitions that credit one of these identities.
+ * Transitions that credit one of these identities: exactly the closed list
+ * on `role` below.
  **/
 GPB_FINAL @interface SubscribeToStateTransitionsRequest_IdentityFilter : GPBMessage
 
@@ -17330,8 +17331,8 @@ GPB_FINAL @interface SubscribeToStateTransitionsRequest_IdentityFilter : GPBMess
  * IdentityCreditTransfer (to recipient_id), IdentityTopUp,
  * IdentityTopUpFromAddresses, IdentityTopUpFromShieldedPool (to their
  * identity_id). Any other change to an identity's balance (for example
- * moderator-pot payouts, storage refunds, sale proceeds paid to a contract
- * owner, an identity's starting balance) is not reported.
+ * moderator-pot payouts, storage refunds, sale proceeds paid to a seller or
+ * contract owner, an identity's starting balance) is not reported.
  **/
 @property(nonatomic, readwrite) SubscribeToStateTransitionsRequest_Role role;
 

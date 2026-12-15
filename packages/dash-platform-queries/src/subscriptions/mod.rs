@@ -226,13 +226,13 @@ pub enum StateTransitionFilter {
         /// The side they must be on.
         role: Role,
     },
-    /// Transitions that credit one of these identities as recipient.
+    /// Transitions that credit one of these identities: exactly the closed list below.
     ///
     /// The recipient filter matches exactly these transitions: IdentityCreditTransfer (to
     /// recipient_id), IdentityTopUp, IdentityTopUpFromAddresses, IdentityTopUpFromShieldedPool
     /// (to their identity_id). Any other change to an identity's balance (for example
-    /// moderator-pot payouts, storage refunds, sale proceeds paid to a contract owner, an
-    /// identity's starting balance) is not reported.
+    /// moderator-pot payouts, storage refunds, sale proceeds paid to a seller or contract
+    /// owner, an identity's starting balance) is not reported.
     IdentityRecipients(Vec<Identifier>),
 }
 

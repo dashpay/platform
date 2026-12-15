@@ -90,8 +90,8 @@ pub(super) fn addresses(state_transition: &StateTransition) -> Vec<(PlatformAddr
 /// The recipient filter matches exactly these transitions: IdentityCreditTransfer (to
 /// recipient_id), IdentityTopUp, IdentityTopUpFromAddresses, IdentityTopUpFromShieldedPool (to
 /// their identity_id). Any other change to an identity's balance (for example moderator-pot
-/// payouts, storage refunds, sale proceeds paid to a contract owner, an identity's starting
-/// balance) is not reported.
+/// payouts, storage refunds, sale proceeds paid to a seller or contract owner, an identity's
+/// starting balance) is not reported.
 /// `None` for every other transition.
 pub(super) fn credited_identity(state_transition: &StateTransition) -> Option<Identifier> {
     // Every variant is listed, so a new one must be classified here.

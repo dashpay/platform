@@ -5158,7 +5158,8 @@ message SubscribeToStateTransitionsRequest {
     Role role = 2;
   }
 
-  // Transitions that credit one of these identities.
+  // Transitions that credit one of these identities: exactly the closed list
+  // on `role` below.
   message IdentityFilter {
     // 32-byte identity ids.
     repeated bytes identity_ids = 1;
@@ -5167,8 +5168,8 @@ message SubscribeToStateTransitionsRequest {
     // IdentityCreditTransfer (to recipient_id), IdentityTopUp,
     // IdentityTopUpFromAddresses, IdentityTopUpFromShieldedPool (to their
     // identity_id). Any other change to an identity's balance (for example
-    // moderator-pot payouts, storage refunds, sale proceeds paid to a contract
-    // owner, an identity's starting balance) is not reported.
+    // moderator-pot payouts, storage refunds, sale proceeds paid to a seller or
+    // contract owner, an identity's starting balance) is not reported.
     Role role = 2;
   }
 
