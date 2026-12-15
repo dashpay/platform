@@ -755,7 +755,7 @@ by (`st_hash`). They are signed bytes; no key material is stored.
 address, say), so that no second spend from one is signed while the first
 may still execute. A closed operation has no rows here.
 
-Every write to these tables is committed at `synchronous=FULL` with
+Every write to these tables is committed at `synchronous=EXTRA` with
 `fullfsync` on, whatever the persister is configured with: the wallet
 sends a transition right after its dispatch is recorded.
 
