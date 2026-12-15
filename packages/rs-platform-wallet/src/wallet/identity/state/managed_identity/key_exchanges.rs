@@ -19,7 +19,7 @@
 //! the DashPay contact requests opened through them ([`StoredPrivateContactRequestV2`]).
 
 use std::collections::btree_map::Entry;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use dash_sdk::platform::dashpay::PrivateContactRequestV2;
@@ -226,7 +226,9 @@ pub struct StoredPrivateContactRequestV2 {
     pub initiator_id: Identifier,
     /// The id of the exchange it was written under.
     pub exchange_id: [u8; 32],
-    /// The party that wrote it.
+    /// The party whose channel it came under: the identity for a request in its own direction,
+    /// the counterparty for one written to it. It names the direction, not who wrote it: both
+    /// parties hold the exchange's secret, so either can write in either direction.
     pub writer_id: Identifier,
     /// The writer's counter in that bucket.
     pub counter: u64,
@@ -236,11 +238,16 @@ pub struct StoredPrivateContactRequestV2 {
     pub block_time_ms: TimestampMillis,
     /// What it holds.
     pub contents: PrivateContactRequestV2Contents,
+    /// The SHA-256 of the entry's bytes: a byte-identical copy appended later, at another
+    /// position, is the same request and is not kept again.
+    pub entry_hash: [u8; 32],
 }
 
 impl StoredPrivateContactRequestV2 {
-    /// Whether `owner_id` sent it.
-    pub fn is_sent_by(&self, owner_id: &Identifier) -> bool {
+    /// Whether it came in `owner_id`'s own direction, the one its own requests take. It is not
+    /// proof that `owner_id` wrote it ([`Self::writer_id`]): a wallet that wants that checks its
+    /// own record of what it sent.
+    pub fn is_outgoing(&self, owner_id: &Identifier) -> bool {
         self.writer_id == *owner_id
     }
 }
@@ -311,6 +318,8 @@ pub struct KeyExchangeBook {
     pub(crate) document_cursors: BTreeMap<(Identifier, String, u16), u64>,
     /// The DashPay contact requests through a key exchange opened, by bucket and position.
     pub(crate) private_contact_requests_v2: BTreeMap<(u16, u64), StoredPrivateContactRequestV2>,
+    /// The entry hashes of those requests, to know a copy.
+    private_contact_request_v2_entries: BTreeSet<[u8; 32]>,
 }
 
 // The exchanges are keyed by their ids, which link every use of an exchange, so the keys are
@@ -524,14 +533,51 @@ impl KeyExchangeBook {
         &self.private_contact_requests_v2
     }
 
-    /// Records `request`. One already kept at its bucket and position stays.
+    /// Whether a request whose entry has `entry_hash` is kept: a byte-identical copy of one
+    /// opened before.
+    pub fn keeps_private_contact_request_v2_entry(&self, entry_hash: &[u8; 32]) -> bool {
+        self.private_contact_request_v2_entries.contains(entry_hash)
+    }
+
+    /// Records `request`. One already kept at its bucket and position, or a copy of one kept
+    /// (the same entry hash), stays as it is. Returns whether it was added.
     pub(crate) fn record_private_contact_request_v2(
         &mut self,
         request: StoredPrivateContactRequestV2,
-    ) {
-        self.private_contact_requests_v2
+    ) -> bool {
+        if self
+            .private_contact_request_v2_entries
+            .contains(&request.entry_hash)
+        {
+            return false;
+        }
+        match self
+            .private_contact_requests_v2
             .entry((request.bucket, request.position))
-            .or_insert(request);
+        {
+            Entry::Vacant(vacant) => {
+                self.private_contact_request_v2_entries
+                    .insert(request.entry_hash);
+                vacant.insert(request);
+                true
+            }
+            Entry::Occupied(_) => false,
+        }
+    }
+
+    /// The tag key of each writer of each use of a kept exchange.
+    pub(crate) fn tag_keys(&self) -> &BTreeMap<ExchangeWriter, [u8; 32]> {
+        &self.tag_keys
+    }
+
+    /// The highest counter opened of each writer in each bucket.
+    pub(crate) fn channel_counters(&self) -> &BTreeMap<(ExchangeWriter, u8), u64> {
+        &self.channel_counters
+    }
+
+    /// The cursors of the private types read under exchanges, by contract, type and bucket.
+    pub(crate) fn document_cursors(&self) -> &BTreeMap<(Identifier, String, u16), u64> {
+        &self.document_cursors
     }
 }
 

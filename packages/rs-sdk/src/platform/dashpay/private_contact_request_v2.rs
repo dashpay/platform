@@ -16,8 +16,10 @@
 //!   as they are. A writer seals there, and a reader follows both directions there
 //!   ([`add_private_contact_request_v2_channels`]). A reader reads the same 31 bucket numbers it
 //!   reads for exchanges, in DashPay's own store, not only the buckets of the exchanges it keeps
-//!   ([`private_contact_request_v2_buckets_to_read`]), so its reads show the serving node no
-//!   more than its exchange reads do.
+//!   ([`private_contact_request_v2_buckets_to_read`]), so the buckets it asks for do not tell
+//!   which of them hold its exchanges. A reader that asks for a page of each on every read
+//!   shows the serving node those bucket numbers on every read, where the exchange reads page
+//!   only buckets whose counts moved.
 //! - **Paying.** A request carries 16 script tree roots ([`PrivateContactRequestV2::address_roots`]);
 //!   an address pays to `OP_2 <root>`. A payer pays the lowest root it has not seen paid yet,
 //!   then, once all 16 are paid, one chosen uniformly at random for each payment
@@ -269,8 +271,8 @@ pub fn private_contact_request_v2_bucket(
 /// reduced to the type's buckets, once each. Pass the buckets the wallet reads for exchanges
 /// (`key_exchange::key_exchange_buckets_to_scan`, the union over its identities), not only
 /// those of the exchanges it keeps: every kept exchange's bucket is among them, and reading all
-/// of them shows the serving node no more than the exchange reads do. Register channels only
-/// for the exchanges the wallet keeps ([`add_private_contact_request_v2_channels`]).
+/// of them does not tell the serving node which hold the wallet's exchanges. Register channels
+/// only for the exchanges the wallet keeps ([`add_private_contact_request_v2_channels`]).
 pub fn private_contact_request_v2_buckets_to_read(
     contract: &DataContract,
     scan_buckets: impl IntoIterator<Item = u8>,
@@ -420,8 +422,10 @@ impl Sdk {
     /// network which version it runs.
     ///
     /// The request names the bucket, so the node that serves it learns which buckets a reader
-    /// reads: read the buckets [`private_contact_request_v2_buckets_to_read`] gives, which are
-    /// the ones the reader's exchange reads already name.
+    /// reads: read the buckets [`private_contact_request_v2_buckets_to_read`] gives, the bucket
+    /// numbers the reader's exchange reads select, so the buckets asked for do not tell which
+    /// hold its exchanges. A reader that asks for each of them on every read shows them on every
+    /// read, where the exchange reads page only buckets whose counts moved.
     pub async fn fetch_private_contact_request_v2_page(
         &self,
         contract_id: Identifier,

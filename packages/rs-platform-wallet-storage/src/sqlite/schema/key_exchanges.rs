@@ -236,9 +236,10 @@ fn apply_exchange_documents(
     let mut request_stmt = tx.prepare_cached(
         "INSERT INTO private_contact_requests_v2 (owner_id, bucket, position, initiator_id, \
             exchange_id, writer_id, counter, block_height, block_time_ms, account_reference, \
-            address_roots, account_label, auto_accept_proof, shielded_address, rejected_reason) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15) \
-         ON CONFLICT(owner_id, bucket, position) DO NOTHING",
+            address_roots, account_label, auto_accept_proof, shielded_address, rejected_reason, \
+            entry_hash) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16) \
+         ON CONFLICT DO NOTHING",
     )?;
     for record in &cs.private_contact_requests_v2 {
         // Named so a field added to the request is a compile error here rather
@@ -253,6 +254,7 @@ fn apply_exchange_documents(
             block_height,
             block_time_ms,
             ref contents,
+            entry_hash,
         } = record.request;
         let (request, rejected_reason) = match contents {
             PrivateContactRequestV2Contents::Request(request) => (Some(request), None),
@@ -274,6 +276,7 @@ fn apply_exchange_documents(
             request.and_then(|request| request.auto_accept_proof.as_deref()),
             request.and_then(|request| request.shielded_address.as_ref().map(|a| a.as_slice())),
             rejected_reason,
+            entry_hash.as_slice(),
         ])?;
     }
     Ok(())
@@ -454,7 +457,8 @@ fn load_exchange_documents(
     let mut stmt = conn.prepare_cached(
         "SELECT r.owner_id, r.bucket, r.position, r.initiator_id, r.exchange_id, r.writer_id, \
             r.counter, r.block_height, r.block_time_ms, r.account_reference, r.address_roots, \
-            r.account_label, r.auto_accept_proof, r.shielded_address, r.rejected_reason \
+            r.account_label, r.auto_accept_proof, r.shielded_address, r.rejected_reason, \
+            r.entry_hash \
          FROM private_contact_requests_v2 r \
          JOIN identities i ON i.identity_id = r.owner_id WHERE i.wallet_id IS ?1 \
          ORDER BY r.owner_id, r.bucket, r.position",
@@ -464,6 +468,7 @@ fn load_exchange_documents(
         let owner_id = identifier(row, 0, "private_contact_requests_v2.owner_id")?;
         let exchange_id: Vec<u8> = row.get(4)?;
         let rejected_reason: Option<String> = row.get(14)?;
+        let entry_hash: Vec<u8> = row.get(15)?;
         let contents = match rejected_reason {
             Some(reason) => PrivateContactRequestV2Contents::Rejected(reason),
             None => PrivateContactRequestV2Contents::Request(stored_request(row)?),
@@ -486,6 +491,7 @@ fn load_exchange_documents(
                     row.get(8)?,
                 )?,
                 contents,
+                entry_hash: id32("private_contact_requests_v2.entry_hash", &entry_hash)?,
             });
     }
     Ok(())

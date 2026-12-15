@@ -36,7 +36,8 @@
 //!   exchange an identity opened, by bucket and position, each with the
 //!   exchange and the writer it came under: the request's fields, or, for an
 //!   entry that opened but is not a request the type takes, why
-//!   (`rejected_reason`) and no field.
+//!   (`rejected_reason`) and no field; and the SHA-256 of the entry, one per
+//!   identity, so a byte-identical copy appended later is not kept again.
 //!
 //! The first and the cursors hang off `identities`; the tag keys and the
 //! requests off the exchange they are of, and the counters off their tag key,
@@ -133,7 +134,9 @@ CREATE TABLE private_contact_requests_v2 (
     auto_accept_proof BLOB CHECK (auto_accept_proof IS NULL OR typeof(auto_accept_proof) = 'blob'),
     shielded_address BLOB CHECK (shielded_address IS NULL OR (typeof(shielded_address) = 'blob' AND length(shielded_address) = 43)),
     rejected_reason TEXT CHECK (rejected_reason IS NULL OR typeof(rejected_reason) = 'text'),
+    entry_hash BLOB NOT NULL CHECK (typeof(entry_hash) = 'blob' AND length(entry_hash) = 32),
     PRIMARY KEY (owner_id, bucket, position),
+    UNIQUE (owner_id, entry_hash),
     CHECK (
         (rejected_reason IS NULL AND account_reference IS NOT NULL AND address_roots IS NOT NULL)
         OR (rejected_reason IS NOT NULL AND account_reference IS NULL AND address_roots IS NULL

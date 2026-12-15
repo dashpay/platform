@@ -245,8 +245,9 @@ impl Merge for KeyExchangeChangeSet {
         for incoming in other.private_contact_requests_v2 {
             let kept = self.private_contact_requests_v2.iter().any(|kept| {
                 kept.owner_id == incoming.owner_id
-                    && kept.request.bucket == incoming.request.bucket
-                    && kept.request.position == incoming.request.position
+                    && ((kept.request.bucket == incoming.request.bucket
+                        && kept.request.position == incoming.request.position)
+                        || kept.request.entry_hash == incoming.request.entry_hash)
             });
             if !kept {
                 self.private_contact_requests_v2.push(incoming);
@@ -400,6 +401,7 @@ mod tests {
                         block_height: 10,
                         block_time_ms: 11,
                         contents: PrivateContactRequestV2Contents::Rejected(reason.to_string()),
+                        entry_hash: [0xE0; 32],
                     },
                 }],
                 ..Default::default()

@@ -1459,6 +1459,7 @@ fn should_not_print_an_exchange_id() {
         block_height: 600,
         block_time_ms: APPENDED_AT,
         contents: PrivateContactRequestV2Contents::Rejected("not a request".to_string()),
+        entry_hash: [0xE1; 32],
     };
     book.keep_tag_key(writer.clone(), tag_key.tag_key);
     book.record_private_contact_request_v2(request.clone());
@@ -2017,7 +2018,10 @@ async fn should_not_hand_out_a_secret_recovered_after_its_wallet_was_removed() {
 
 /// Removes `party` from `wallet` and loads it again, as a host's rediscovery would: a hook for
 /// a read that is outstanding.
-fn reload_identity(wallet: &Arc<PlatformWallet>, party: &Party) -> Box<dyn FnOnce() + Send> {
+pub(crate) fn reload_identity(
+    wallet: &Arc<PlatformWallet>,
+    party: &Party,
+) -> Box<dyn FnOnce() + Send> {
     let wallet = Arc::clone(wallet);
     let identity = party.identity();
     Box::new(move || {

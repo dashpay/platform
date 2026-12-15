@@ -73,7 +73,9 @@ use crate::changeset::{
     KeyExchangeRewrap, KeyExchangeTagKeyEntry, Merge, PlatformWalletChangeSet,
 };
 use crate::error::PlatformWalletError;
-use crate::wallet::identity::{BookIncarnation, ExchangeWriter, StoredKeyExchange};
+use crate::wallet::identity::{
+    BookIncarnation, ExchangeWriter, PrivateContactRequestV2Contents, StoredKeyExchange,
+};
 
 /// What a recipient's key gave for an entry's ciphertext.
 pub enum KeyExchangeDecapsulation {
@@ -370,6 +372,10 @@ pub(crate) struct KeptPage {
     pub(crate) replaced: BTreeSet<Identifier>,
     /// Exchanges the page added to a book: none already kept there.
     pub(crate) exchanges_added: u64,
+    /// Contact requests through a key exchange the page added to a book, as requests.
+    pub(crate) requests_added: u64,
+    /// Contact requests through a key exchange the page added to a book, as rejected.
+    pub(crate) rejections_added: u64,
 }
 
 /// One of the wallet's identities as the sync reads for it.
@@ -467,8 +473,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .flat_map(|reader| reader.buckets.iter().copied())
             .collect();
         let mut identities = ReadIdentities::default();
-        // The buckets whose entries this sync did not all read up to their count
-        let mut not_read_to_count: BTreeSet<u8> = BTreeSet::new();
 
         for bucket in buckets {
             if !readers.iter().any(|reader| reader.reads(bucket)) {
@@ -490,7 +494,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 if page.entries.is_empty() {
                     // A node behind the one that counted: the next sync reads on.
                     report.entries_not_served.insert(bucket, count - position);
-                    not_read_to_count.insert(bucket);
                     break;
                 }
                 if let Some((index, entry)) = page
@@ -607,18 +610,23 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     }
                 }
                 if deferred {
-                    not_read_to_count.insert(bucket);
                     break;
                 }
                 position = next;
             }
         }
-        // An identity whose every bucket was read to its count has read every exchange
-        // appended to them up to the height the counts were proved at: kept only for the book
-        // its reader started from, as every page is
+        // An identity whose cursor reached its count in every bucket it reads has read every
+        // exchange appended to them up to the height the counts were proved at, whatever another
+        // identity reading the same bucket left for later: kept only for the book its reader
+        // started from, as every page is
         let exchanges_read_to: Vec<KeyExchangeReadToEntry> = readers
             .iter()
-            .filter(|reader| reader.buckets.is_disjoint(&not_read_to_count))
+            .filter(|reader| {
+                reader
+                    .buckets
+                    .iter()
+                    .all(|bucket| reader.next_position(*bucket) >= counts[*bucket as usize])
+            })
             .map(|reader| KeyExchangeReadToEntry {
                 identity_id: reader.id,
                 height: proved_at_height,
@@ -917,6 +925,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let mut kept = KeptPage {
             replaced,
             exchanges_added: 0,
+            requests_added: 0,
+            rejections_added: 0,
         };
         if changeset.is_empty() {
             return Ok(kept);
@@ -997,9 +1007,15 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }
         for record in &changeset.private_contact_requests_v2 {
             if let Some(managed) = identities.wallet_identity_mut(&wallet_id, &record.owner_id) {
-                managed
+                if managed
                     .key_exchanges_mut()
-                    .record_private_contact_request_v2(record.request.clone());
+                    .record_private_contact_request_v2(record.request.clone())
+                {
+                    match record.request.contents {
+                        PrivateContactRequestV2Contents::Request(_) => kept.requests_added += 1,
+                        PrivateContactRequestV2Contents::Rejected(_) => kept.rejections_added += 1,
+                    }
+                }
             }
         }
         Ok(kept)

@@ -18,9 +18,11 @@ use super::*;
 use crate::changeset::PersistenceErrorKind;
 use crate::test_support::RecordingPersister;
 use crate::wallet::identity::network::key_exchanges::tests::{
-    book_of, wallet_of, Party, TestCrypto, TestSource, APPENDED_AT, COUNTS_PROVED_AT,
+    book_of, reload_identity, wallet_of, Party, TestCrypto, TestSource, APPENDED_AT,
+    COUNTS_PROVED_AT,
 };
 use crate::wallet::identity::network::KeyExchangeSyncReport;
+use crate::wallet::identity::KeyExchangeBook;
 use crate::wallet::platform_wallet::PlatformWallet;
 
 /// Canned pages of DashPay's `privateContactRequestV2` store.
@@ -28,7 +30,15 @@ struct TestRequestSource {
     buckets: BTreeMap<u16, Vec<PrivateDocumentEntry>>,
     page_size: usize,
     pages_read: Mutex<Vec<(u16, u64)>>,
+    /// Per bucket, how many entries a node behind holds: it serves every page after the first
+    /// of a walk, so a walk past them gets an empty page proving that many.
+    behind_after_first: Mutex<BTreeMap<u16, usize>>,
+    /// Run once when the page of a bucket from a position is read.
+    on_page: Mutex<Option<OnRequestPage>>,
 }
+
+/// A bucket and a position, and what runs when the page there is read.
+type OnRequestPage = ((u16, u64), Box<dyn FnOnce() + Send>);
 
 impl TestRequestSource {
     fn new() -> Self {
@@ -36,6 +46,8 @@ impl TestRequestSource {
             buckets: BTreeMap::new(),
             page_size: 100,
             pages_read: Mutex::new(Vec::new()),
+            behind_after_first: Mutex::new(BTreeMap::new()),
+            on_page: Mutex::new(None),
         }
     }
 
@@ -67,7 +79,25 @@ impl PrivateContactRequestV2Source for TestRequestSource {
             .lock()
             .unwrap()
             .push((bucket, start_position));
-        let entries = self.buckets.get(&bucket).cloned().unwrap_or_default();
+        let on_page = {
+            let mut on_page = self.on_page.lock().unwrap();
+            match on_page.take() {
+                Some((at, run)) if at == (bucket, start_position) => Some(run),
+                other => {
+                    *on_page = other;
+                    None
+                }
+            }
+        };
+        if let Some(run) = on_page {
+            run();
+        }
+        let mut entries = self.buckets.get(&bucket).cloned().unwrap_or_default();
+        if start_position > 0 {
+            if let Some(held) = self.behind_after_first.lock().unwrap().get(&bucket) {
+                entries.truncate(*held);
+            }
+        }
         let total_count = entries.len() as u64;
         Ok(PrivateDocumentEntries {
             entries: entries
@@ -103,6 +133,23 @@ fn seal(
     counter: u64,
     request: &PrivateContactRequestV2,
 ) -> Vec<u8> {
+    seal_with_salt(
+        exchange,
+        writer,
+        counter,
+        request,
+        [counter as u8 ^ 0x5A; 16],
+    )
+}
+
+/// [`seal`] with its salt given: another device of the writer at the same counter.
+fn seal_with_salt(
+    exchange: &SealedKeyExchange,
+    writer: &Identifier,
+    counter: u64,
+    request: &PrivateContactRequestV2,
+    salt: [u8; 16],
+) -> Vec<u8> {
     seal_private_contact_request_v2(
         &dashpay_contract().unwrap(),
         ExchangeSecret::new(&exchange.shared_secret),
@@ -110,7 +157,7 @@ fn seal(
         *writer,
         counter,
         request,
-        &[counter as u8 ^ 0x5A; 16],
+        &salt,
         PlatformVersion::latest(),
     )
     .expect("sealed")
@@ -290,14 +337,14 @@ async fn should_open_requests_both_ways_under_a_kept_exchange() {
     );
     let received = &kept[&(bucket, 0)];
     assert_eq!(received.writer_id, xavier.id);
-    assert!(!received.is_sent_by(&alice.id));
+    assert!(!received.is_outgoing(&alice.id));
     assert_eq!((received.counter, received.block_height), (0, REQUESTED_AT));
     assert_eq!(
         received.contents,
         PrivateContactRequestV2Contents::Request(request(1))
     );
     let sent = &kept[&(bucket, 3)];
-    assert!(sent.is_sent_by(&alice.id));
+    assert!(sent.is_outgoing(&alice.id));
     assert_eq!(
         sent.contents,
         PrivateContactRequestV2Contents::Request(request(2))
@@ -608,4 +655,162 @@ async fn should_not_mark_a_book_loaded_again_during_the_sync_as_read() {
     let book = fixture.book().await;
     assert_eq!(book.exchanges_read_to(), None);
     assert!(book.exchanges().is_empty());
+}
+
+/// A byte-identical copy of a request kept by an earlier read, appended at a later position, is
+/// passed over: the request is kept once, with no secret taken for the copy. A second entry
+/// under the same counter from another device of the writer, with another salt, is kept.
+#[tokio::test]
+async fn should_keep_a_request_once_when_a_copy_comes_in_a_later_read() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let bucket = fixture.bucket();
+    let xavier = fixture.xavier.id;
+    let original = seal(&fixture.exchange, &xavier, 0, &request(1));
+    let mut requests = TestRequestSource::new();
+    requests.append_at(bucket, REQUESTED_AT, original.clone());
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!(report.requests_opened, 1);
+
+    requests.append_at(bucket, REQUESTED_AT + 1, original);
+    requests.append_at(
+        bucket,
+        REQUESTED_AT + 2,
+        seal_with_salt(&fixture.exchange, &xavier, 0, &request(1), [0x99; 16]),
+    );
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!(report.entries_read, 2);
+    assert_eq!(
+        report.requests_opened, 1,
+        "the other device's entry, not the copy"
+    );
+    let book = fixture.book().await;
+    assert_eq!(
+        book.private_contact_requests_v2()
+            .keys()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![(bucket, 0), (bucket, 2)]
+    );
+    assert_eq!(fixture.next_position().await, 3);
+}
+
+/// A walk that a later page ends early, because the node serving it is behind the one that
+/// served the first, reports the entries the first page proved and none served, and its cursor
+/// stays where the walk got to: the next read reads them.
+#[tokio::test]
+async fn should_report_the_entries_a_lagging_node_did_not_serve() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let bucket = fixture.bucket();
+    let xavier = fixture.xavier.id;
+    let mut requests = TestRequestSource::new();
+    requests.page_size = 1;
+    for counter in 0..3 {
+        requests.append_at(
+            bucket,
+            REQUESTED_AT,
+            seal(&fixture.exchange, &xavier, counter, &request(counter as u8)),
+        );
+    }
+    requests
+        .behind_after_first
+        .lock()
+        .unwrap()
+        .insert(bucket, 1);
+
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!(report.entries_not_served, BTreeMap::from([(bucket, 2)]));
+    assert_eq!(report.requests_opened, 1);
+    assert_eq!(fixture.next_position().await, 1);
+
+    requests.behind_after_first.lock().unwrap().clear();
+    let report = fixture.read(&requests).await.expect("read");
+    assert!(report.entries_not_served.is_empty());
+    assert_eq!(report.requests_opened, 2);
+    assert_eq!(fixture.next_position().await, 3);
+}
+
+/// An identity removed and loaded again while a page of its requests is read, at the cursor its
+/// old book had, keeps nothing of the page: the report counts no request, and the next read,
+/// once its exchanges are read again, opens it.
+#[tokio::test]
+async fn should_count_no_request_kept_for_a_book_loaded_again_while_it_was_read() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let bucket = fixture.bucket();
+    let mut requests = TestRequestSource::new();
+    requests.append_at(
+        bucket,
+        REQUESTED_AT,
+        seal(&fixture.exchange, &fixture.xavier.id, 0, &request(1)),
+    );
+    *requests.on_page.lock().unwrap() = Some((
+        (bucket, 0),
+        reload_identity(&fixture.wallet, &fixture.alice),
+    ));
+
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!((report.requests_opened, report.requests_rejected), (0, 0));
+    let book = fixture.book().await;
+    assert!(book.private_contact_requests_v2().is_empty());
+    assert_eq!(fixture.next_position().await, 0);
+
+    fixture.sync_exchanges().await;
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!(report.requests_opened, 1);
+}
+
+/// An identity that has read every entry its buckets were counted to has its exchanges read to
+/// the counts' height, even while another identity reading one of the same buckets leaves an
+/// entry there for later.
+#[tokio::test]
+async fn should_mark_an_identity_read_whatever_another_left_in_a_shared_bucket() {
+    let alice = Party::new(0xAA, &[(5, 0x45)]);
+    let bob = Party::new(0xB5, &[(5, 0x47)]);
+    // Someone whose column is Alice's: an exchange from Bob to them is in a bucket of Bob's
+    // row and Alice's column, which both read
+    let xavier = (1..=0xFFu8)
+        .filter(|byte| ![0xAA, 0xB5, 0xCC].contains(byte))
+        .map(|byte| Party::new(byte, &[(5, byte ^ 0x11)]))
+        .find(|party| party.column() == alice.column())
+        .expect("a party in Alice's column");
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice, &bob]);
+    let mut source = TestSource::new(&[&alice, &bob, &xavier]);
+    let shared = bob.write_to(&xavier, 5, 31);
+    assert_eq!(shared.bucket, (bob.row() << 4) | alice.column());
+    source.append_exchange(&shared);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(
+        book_of(&wallet, &alice.id)
+            .await
+            .next_position(shared.bucket),
+        1
+    );
+
+    // Bob joins; his exchange cannot be wrapped while the store is locked
+    {
+        let handle = wallet.identity();
+        let mut wm = handle.wallet_manager.write().await;
+        let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+        info.identity_manager
+            .add_identity(bob.identity(), 1, wallet.wallet_id(), &handle.persister)
+            .unwrap();
+    }
+    wallet.identity().forget_key_exchange_wrapping_key();
+    crypto.store().locked = true;
+    *source.counts_proved_at.lock().unwrap() = COUNTS_PROVED_AT + 10;
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.deferred_entries, 1);
+    assert_eq!(
+        book_of(&wallet, &alice.id).await.exchanges_read_to(),
+        Some(COUNTS_PROVED_AT + 10)
+    );
+    assert_eq!(book_of(&wallet, &bob.id).await.exchanges_read_to(), None);
 }

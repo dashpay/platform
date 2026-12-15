@@ -5,8 +5,11 @@
 //!
 //! - **Which buckets.** Each identity reads the 31 buckets of DashPay's store that bear the
 //!   numbers of its 31 key exchange buckets (`private_contact_request_v2_buckets_to_read`),
-//!   whether or not it keeps an exchange there, so its reads show the serving node no more than
-//!   its exchange reads do. An exchange's requests go to its own bucket, in both directions.
+//!   whether or not it keeps an exchange there, so the buckets it asks for do not tell which of
+//!   them hold its exchanges. It asks for a page of each of them on every read, where the
+//!   exchange reads page only the buckets whose counts moved: the node serving it sees the
+//!   identity's bucket numbers on every read, not only when an exchange arrives. An exchange's
+//!   requests go to its own bucket, in both directions.
 //! - **Recognising.** An identity follows two channels per exchange it keeps, its own requests
 //!   and the counterparty's, by the tag keys the key exchange sync kept with the exchange. An
 //!   entry is matched by its first bytes, with no secret; only a match takes the exchange's
@@ -16,7 +19,9 @@
 //!   than the entry, so one no channel matches by then is not the identity's. An identity whose
 //!   exchanges no key exchange sync has read to the end yet reads nothing.
 //! - **Keeping.** An entry that opens is kept, by its bucket and position: as the request it
-//!   holds, or, when its bytes are not a request the type takes, as rejected, with why. Its
+//!   holds, or, when its bytes are not a request the type takes, as rejected, with why. A
+//!   byte-identical copy of one kept, appended later at another position, is passed over by its
+//!   entry hash before any secret is taken. Its
 //!   channel's highest counter opened is kept too, which gives the identity's next counter there
 //!   and the counters expected next. A cursor per bucket moves only once a page has been
 //!   processed and kept.
@@ -26,9 +31,14 @@
 //! | Class | What the reader does | Outcomes |
 //! | --- | --- | --- |
 //! | Opened | keeps it, its cursor moves past | a request, or a rejected one |
-//! | Passed over | its cursor moves past | not a channel's, a copy of one opened, a match that does not open |
+//! | Passed over | its cursor moves past | not a channel's, a copy of one opened or kept, a match that does not open |
 //! | Not yet | the identity's cursor stops at it; a later read reads it again | above the height the exchanges are read to; matched while the host's secure store is locked; matched under an exchange whose kept secret does not reopen |
 //! | Error | the read ends, no cursor moves past the page | a page or a store that fails |
+//!
+//! A node behind the one that served a bucket's first page, which serves no further entries, ends
+//! that bucket's walk early: its cursor stays where the walk got to, and the entries left are
+//! reported ([`PrivateContactRequestV2SyncReport::entries_not_served`]). An identity removed
+//! while it is read stops being read; the others go on.
 //!
 //! Not done here: sending a request, establishing a contact from one, paying it, and checking
 //! an auto-accept proof.
@@ -45,6 +55,7 @@ use dash_sdk::platform::private_document_exchange::{
     ExchangeChannelId, ExchangeDocumentReader, ExchangeEntryMatch, ExchangeEntryOutcome,
     ExchangeSecret, ExchangeTagKey,
 };
+use dpp::dashcore::hashes::sha256;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::{DataContract, Identifier};
@@ -59,8 +70,8 @@ use crate::changeset::{
 };
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::{
-    BookIncarnation, ExchangeWriter, KeyExchangeBook, PrivateContactRequestV2Contents,
-    StoredKeyExchange, StoredPrivateContactRequestV2,
+    BookIncarnation, ExchangeWriter, PrivateContactRequestV2Contents, StoredKeyExchange,
+    StoredPrivateContactRequestV2,
 };
 
 /// Where the reader reads DashPay's `privateContactRequestV2` store from: the network, through
@@ -97,10 +108,11 @@ pub struct PrivateContactRequestV2SyncReport {
     pub buckets_read: Vec<u16>,
     /// Entries read, over all pages.
     pub entries_read: u64,
-    /// Requests opened and kept, one per identity that opened one.
+    /// Requests opened and kept, one per identity that kept one: not a copy of one kept, nor one
+    /// for an identity removed meanwhile.
     pub requests_opened: u64,
-    /// Entries that opened but are not a request the type takes: kept as rejected, one per
-    /// identity that opened one.
+    /// Entries that opened but are not a request the type takes: kept as rejected, counted as
+    /// `requests_opened` is.
     pub requests_rejected: u64,
     /// Entries left for a later read: above the height an identity's exchanges are read to, or
     /// matched while their exchange's secret could not be had (see `wrapping_key_unavailable`).
@@ -111,6 +123,10 @@ pub struct PrivateContactRequestV2SyncReport {
     /// The wallet's identities that read nothing: no key exchange sync has read every entry it
     /// counted in their buckets yet.
     pub identities_waiting_for_exchanges: Vec<Identifier>,
+    /// Per bucket, the entries a page proved the bucket to hold past where its walk ended,
+    /// because a later page came from a node behind: the next read reads them. Entries served
+    /// and left for later are in `entries_not_yet`, not here.
+    pub entries_not_served: BTreeMap<u16, u64>,
 }
 
 /// What a channel of an identity's reader follows.
@@ -147,12 +163,17 @@ impl Reader {
     }
 }
 
-/// An identity the read starts from: its id, its identity index and its book.
+/// An identity the read starts from: its id, its identity index, and what reading needs of its
+/// book (not the requests it already keeps).
 struct Owner {
     id: Identifier,
     identity_index: u32,
     exchanges_read_to: u64,
-    book: KeyExchangeBook,
+    book: BookIncarnation,
+    exchanges: Vec<StoredKeyExchange>,
+    tag_keys: BTreeMap<ExchangeWriter, [u8; 32]>,
+    channel_counters: BTreeMap<(ExchangeWriter, u8), u64>,
+    cursors: BTreeMap<u16, u64>,
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
@@ -202,12 +223,41 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     continue;
                 };
                 let book = managed.key_exchanges();
+                let of_type = |contract_id: &Identifier, document_type_name: &str| {
+                    *contract_id == contract.id()
+                        && document_type_name == PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME
+                };
                 match book.exchanges_read_to() {
                     Some(exchanges_read_to) => owners.push(Owner {
                         id: managed.identity.id(),
                         identity_index,
                         exchanges_read_to,
-                        book: book.clone(),
+                        book: book.incarnation().clone(),
+                        exchanges: book.exchanges().values().cloned().collect(),
+                        tag_keys: book
+                            .tag_keys()
+                            .iter()
+                            .filter(|(writer, _)| {
+                                of_type(&writer.contract_id, &writer.document_type_name)
+                            })
+                            .map(|(writer, tag_key)| (writer.clone(), *tag_key))
+                            .collect(),
+                        channel_counters: book
+                            .channel_counters()
+                            .iter()
+                            .filter(|((writer, _), _)| {
+                                of_type(&writer.contract_id, &writer.document_type_name)
+                            })
+                            .map(|(key, highest)| (key.clone(), *highest))
+                            .collect(),
+                        cursors: book
+                            .document_cursors()
+                            .iter()
+                            .filter(|((contract_id, document_type_name, _), _)| {
+                                of_type(contract_id, document_type_name)
+                            })
+                            .map(|((_, _, bucket), next)| (*bucket, *next))
+                            .collect(),
                     }),
                     None => report
                         .identities_waiting_for_exchanges
@@ -251,9 +301,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             report.buckets_read.push(bucket);
             // Per identity, the position its cursor stops at in this bucket, once it stopped
             let mut stopped: BTreeMap<usize, u64> = BTreeMap::new();
+            // The most entries a page of this walk proved the bucket to hold
+            let mut proved_count = 0u64;
             loop {
                 let page = source.page(contract.id(), bucket, position).await?;
+                proved_count = proved_count.max(page.total_count);
                 if page.entries.is_empty() {
+                    if position < proved_count {
+                        report
+                            .entries_not_served
+                            .insert(bucket, proved_count - position);
+                    }
                     break;
                 }
                 if let Some((index, entry)) = page
@@ -295,6 +353,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                     continue;
                                 }
                             };
+                        let owner_id = reader.owner_id;
+                        // A copy of a request kept since an earlier read, appended again at
+                        // another position: passed over before any secret is taken
+                        let entry_hash = sha256::Hash::hash(&entry.data).to_byte_array();
+                        if self
+                            .keeps_private_contact_request_v2_entry(&owner_id, &entry_hash)
+                            .await?
+                        {
+                            continue;
+                        }
+                        let reader = &mut readers[index];
                         let channel = reader
                             .channels
                             .get(&matched.channel())
@@ -306,7 +375,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                         .to_string(),
                                 )
                             })?;
-                        let owner_id = reader.owner_id;
                         let secret = match self
                             .key_exchange_secret_from(
                                 exchange_source,
@@ -329,6 +397,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                      had; left for a later read");
                                 stopped.insert(index, entry.position);
                                 report.entries_not_yet += 1;
+                                continue;
+                            }
+                            // Removed while it was read: nothing more is read for it
+                            Err(PlatformWalletError::IdentityNotFound(id)) if id == owner_id => {
+                                readers[index].replaced = true;
+                                stopped.insert(index, entry.position);
                                 continue;
                             }
                             Err(e) => return Err(e),
@@ -356,12 +430,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                             &payload,
                             self.sdk.version(),
                         ) {
-                            Ok(request) => {
-                                report.requests_opened += 1;
-                                PrivateContactRequestV2Contents::Request(request)
-                            }
+                            Ok(request) => PrivateContactRequestV2Contents::Request(request),
                             Err(e) => {
-                                report.requests_rejected += 1;
                                 tracing::debug!(bucket, position = entry.position, error = %e,
                                     "a private contact request that opens but is not one; kept \
                                      as rejected");
@@ -382,6 +452,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                     block_height: entry.block_height,
                                     block_time_ms: entry.block_time_ms,
                                     contents,
+                                    entry_hash,
                                 },
                             });
                         if let Ok(Some(highest_opened)) = reader.reader.highest_opened(opened) {
@@ -417,10 +488,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     .iter()
                     .map(|index| (readers[*index].owner_id, readers[*index].book.clone()))
                     .collect();
-                let replaced = self
-                    .keep_key_exchange_page(changeset, &read_by)
-                    .await?
-                    .replaced;
+                let kept = self.keep_key_exchange_page(changeset, &read_by).await?;
+                report.requests_opened += kept.requests_added;
+                report.requests_rejected += kept.rejections_added;
+                let replaced = kept.replaced;
                 if !replaced.is_empty() {
                     tracing::warn!(
                         identities = replaced.len(),
@@ -435,7 +506,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                         }
                     }
                 }
-                if stopped.len() == reading.len() || page_end >= page.total_count {
+                if stopped.len() == reading.len() {
+                    break;
+                }
+                if page_end >= page.total_count {
+                    // A page from a node behind an earlier one proved the bucket to hold more
+                    if page_end < proved_count {
+                        report
+                            .entries_not_served
+                            .insert(bucket, proved_count - page_end);
+                    }
                     break;
                 }
                 position = page_end;
@@ -463,7 +543,7 @@ fn request_reader(
     reader.set_exchanges_read_to(owner.exchanges_read_to);
     let mut channels = BTreeMap::new();
     let mut without_tag_keys = BTreeSet::new();
-    for exchange in owner.book.exchanges().values() {
+    for exchange in &owner.exchanges {
         let bucket =
             private_contact_request_v2_bucket(contract, exchange.bucket).map_err(invalid)?;
         let Ok(channel_bucket) = u8::try_from(bucket) else {
@@ -479,7 +559,7 @@ fn request_reader(
                 document_type_name: PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME.to_string(),
                 writer_id,
             };
-            let Some(tag_key) = owner.book.tag_key(&writer) else {
+            let Some(tag_key) = owner.tag_keys.get(&writer) else {
                 tracing::warn!(owner = %owner.id, bucket,
                     "a key exchange kept without its tag keys; its bucket is not read");
                 without_tag_keys.insert(bucket);
@@ -489,7 +569,10 @@ fn request_reader(
                 &ExchangeTagKey::from_bytes(*tag_key),
                 &writer_id,
                 channel_bucket,
-                owner.book.highest_opened(&writer, channel_bucket),
+                owner
+                    .channel_counters
+                    .get(&(writer.clone(), channel_bucket))
+                    .copied(),
             );
             channels.insert(
                 channel,
@@ -503,16 +586,7 @@ fn request_reader(
     }
     let cursors = buckets
         .iter()
-        .map(|bucket| {
-            (
-                *bucket,
-                owner.book.document_next_position(
-                    &contract_id,
-                    PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
-                    *bucket,
-                ),
-            )
-        })
+        .map(|bucket| (*bucket, owner.cursors.get(bucket).copied().unwrap_or(0)))
         .collect();
     Ok(Reader {
         owner_id: owner.id,
@@ -522,8 +596,29 @@ fn request_reader(
         channels,
         without_tag_keys,
         replaced: false,
-        book: owner.book.incarnation().clone(),
+        book: owner.book,
     })
+}
+
+impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
+    /// Whether `owner_id` keeps a contact request through a key exchange whose entry has
+    /// `entry_hash`: one read on the book as it is now, not a copy of it.
+    async fn keeps_private_contact_request_v2_entry(
+        &self,
+        owner_id: &Identifier,
+        entry_hash: &[u8; 32],
+    ) -> Result<bool, PlatformWalletError> {
+        let wm = self.wallet_manager.read().await;
+        let info = self.current_wallet_info(&wm)?;
+        Ok(info
+            .identity_manager
+            .wallet_identity(&self.wallet_id, owner_id)
+            .is_some_and(|managed| {
+                managed
+                    .key_exchanges()
+                    .keeps_private_contact_request_v2_entry(entry_hash)
+            }))
+    }
 }
 
 #[cfg(test)]
