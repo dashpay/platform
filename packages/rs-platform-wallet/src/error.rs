@@ -1848,8 +1848,8 @@ pub enum PlatformWalletError {
     /// block.
     #[error(
         "The key exchange of identity {owner_id} at position {position} of bucket {bucket} cannot \
-         be read again yet: the node is behind its block {block_height}; nothing was signed or \
-         sent"
+         be read again yet: {}; nothing was signed or sent",
+        not_yet_reopened_reason(*.block_height, *.proved_at_height)
     )]
     KeyExchangeSecretNotYetReopened {
         owner_id: Identifier,
@@ -1858,6 +1858,18 @@ pub enum PlatformWalletError {
         block_height: u64,
         proved_at_height: Option<u64>,
     },
+}
+
+/// Which read of a lost key exchange copy was behind its block: the owner's identity proof, at
+/// `proved_at_height`, or the page of its entry.
+fn not_yet_reopened_reason(block_height: u64, proved_at_height: Option<u64>) -> String {
+    match proved_at_height {
+        Some(height) => format!(
+            "the identity is proved only at height {height}, below the exchange's block \
+             {block_height}"
+        ),
+        None => format!("the node serving its entry is behind its block {block_height}"),
+    }
 }
 
 /// The SDK's invitation errors map onto the variants the wallet used before

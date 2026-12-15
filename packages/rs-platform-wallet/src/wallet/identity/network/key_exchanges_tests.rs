@@ -1324,6 +1324,9 @@ async fn should_read_a_lost_copy_again_later_rather_than_fail_it() {
         "{later:?}"
     );
     assert!(later.is_retryable());
+    assert!(later
+        .to_string()
+        .contains("the node serving its entry is behind"));
 
     // The page served, but the identity proved only below the exchange's block
     source.served_below.lock().unwrap().clear();
@@ -1343,6 +1346,9 @@ async fn should_read_a_lost_copy_again_later_rather_than_fail_it() {
         ),
         "{later:?}"
     );
+    assert!(later
+        .to_string()
+        .contains(&format!("proved only at height {}", kept.block_height - 1)));
     *source.proved_at_height.lock().unwrap() = 1_000_000;
 
     source.served_below.lock().unwrap().clear();
