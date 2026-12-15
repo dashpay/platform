@@ -625,6 +625,8 @@ struct DiagnosticsView: View {
                 return "Internal Error: \(msg)"
             case .stateTransitionResultUnconfirmed:
                 return sdkError.localizedDescription
+            case .identityCreateKeysRefused:
+                return sdkError.localizedDescription
             case .consensusRejection(let consensus, let msg):
                 return "Rejected by Platform (code \(consensus.code)): \(msg)"
             case .unknown(let msg):
