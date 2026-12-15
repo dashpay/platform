@@ -1,5 +1,6 @@
 use super::*;
 use crate::platform::private_document_exchange::{ExchangeEntryMatch, ExchangeEntryOutcome};
+use crate::platform::private_document_seal::PrivateDocumentSealError;
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::SeedableRng;
 use dpp::data_contract::document_type::encode_private_document_payload;
@@ -208,12 +209,14 @@ fn should_route_an_exchanges_requests_to_its_own_bucket() {
 #[test]
 fn should_refuse_a_request_out_of_its_bounds() {
     let contract = dashpay();
-    let mut too_long = largest_request();
+    // On the smallest request, so that the schema refuses them and nothing else could: the
+    // payload is far below the entry's size
+    let mut too_long = smallest_request();
     too_long.account_label = Some("a".repeat(64));
-    let mut too_short = largest_request();
+    let mut too_short = smallest_request();
     too_short.auto_accept_proof = Some(vec![0x22; 37]);
     for request in [too_long, too_short] {
-        assert!(seal_private_contact_request_v2(
+        let refused = seal_private_contact_request_v2(
             &contract,
             ExchangeSecret::new(&SHARED_SECRET),
             EXCHANGE_BUCKET,
@@ -223,7 +226,16 @@ fn should_refuse_a_request_out_of_its_bounds() {
             &[1; PRIVATE_DOCUMENT_EXCHANGE_SALT_LEN],
             PlatformVersion::latest(),
         )
-        .is_err());
+        .expect_err("out of the schema's bounds");
+        assert!(
+            matches!(
+                refused,
+                ExchangeDocumentSealError::Request(
+                    PrivateDocumentSealError::InvalidProperties { .. }
+                )
+            ),
+            "{refused:?}"
+        );
     }
 
     let with = |name: &str, value: Value| {
@@ -242,6 +254,19 @@ fn should_refuse_a_request_out_of_its_bounds() {
     let mut without_roots = smallest_request().to_properties();
     without_roots.remove(ADDRESS_ROOTS);
     assert!(PrivateContactRequestV2::from_properties(without_roots).is_err());
+
+    // An optional property read back as null is absent; an unknown one is refused, null or not
+    let mut optionals_null = smallest_request().to_properties();
+    for name in [ACCOUNT_LABEL, AUTO_ACCEPT_PROOF, SHIELDED_ADDRESS] {
+        optionals_null.insert(name.to_string(), Value::Null);
+    }
+    assert_eq!(
+        PrivateContactRequestV2::from_properties(optionals_null).expect("read"),
+        smallest_request()
+    );
+    assert!(
+        PrivateContactRequestV2::from_properties(with("extendedPublicKey", Value::Null)).is_err()
+    );
 
     assert_eq!(
         PrivateContactRequestV2::from_properties(largest_request().to_properties()).expect("read"),

@@ -13,8 +13,11 @@
 //! - **The bucket.** Every entry written under an exchange, by either party, goes to the
 //!   exchange's own bucket ([`private_contact_request_v2_bucket`]): the initiator's row and the
 //!   recipient's column of the key exchange contract's 256, which DashPay v4's 256 buckets take
-//!   as they are. A writer seals there, and a reader reads there for both directions
-//!   ([`add_private_contact_request_v2_channels`], [`private_contact_request_v2_buckets_to_read`]).
+//!   as they are. A writer seals there, and a reader follows both directions there
+//!   ([`add_private_contact_request_v2_channels`]). A reader reads the same 31 bucket numbers it
+//!   reads for exchanges, in DashPay's own store, not only the buckets of the exchanges it keeps
+//!   ([`private_contact_request_v2_buckets_to_read`]), so its reads show the serving node no
+//!   more than its exchange reads do.
 //! - **Paying.** A request carries 16 script tree roots ([`PrivateContactRequestV2::address_roots`]);
 //!   an address pays to `OP_2 <root>`. A payer pays the lowest root it has not seen paid yet,
 //!   then, once all 16 are paid, one chosen uniformly at random for each payment
@@ -121,8 +124,10 @@ impl PrivateContactRequestV2 {
     }
 
     /// The request the type's `properties` hold: exactly 16 roots, a `shieldedAddress` of 43
-    /// bytes, and no property the type does not declare. The other bounds are the schema's,
-    /// which [`Self::from_payload`] checks first.
+    /// bytes when present, and no property the type does not declare. The schema's other bounds,
+    /// the account label's length and the auto-accept proof's size among them, are not checked
+    /// here: [`Self::from_payload`] checks them first. A caller reading properties directly
+    /// checks them first, or gets a request holding the values it passed.
     pub fn from_properties(mut properties: BTreeMap<String, Value>) -> Result<Self, Error> {
         let invalid = |message: String| {
             Error::Generic(format!(
@@ -254,16 +259,20 @@ pub fn private_contact_request_v2_bucket(
     Ok(u16::from(exchange_bucket) % request_buckets(contract)?)
 }
 
-/// The buckets of `contract`'s `privateContactRequestV2` store a wallet reads: the bucket of
-/// each exchange it keeps ([`private_contact_request_v2_bucket`]), once each.
+/// The buckets of `contract`'s `privateContactRequestV2` store a wallet reads: `scan_buckets`
+/// reduced to the type's buckets, once each. Pass the buckets the wallet reads for exchanges
+/// (`key_exchange::key_exchange_buckets_to_scan`, the union over its identities), not only
+/// those of the exchanges it keeps: every kept exchange's bucket is among them, and reading all
+/// of them shows the serving node no more than the exchange reads do. Register channels only
+/// for the exchanges the wallet keeps ([`add_private_contact_request_v2_channels`]).
 pub fn private_contact_request_v2_buckets_to_read(
     contract: &DataContract,
-    exchange_buckets: impl IntoIterator<Item = u8>,
+    scan_buckets: impl IntoIterator<Item = u8>,
 ) -> Result<BTreeSet<u16>, Error> {
     let buckets = request_buckets(contract)?;
-    Ok(exchange_buckets
+    Ok(scan_buckets
         .into_iter()
-        .map(|exchange_bucket| u16::from(exchange_bucket) % buckets)
+        .map(|scan_bucket| u16::from(scan_bucket) % buckets)
         .collect())
 }
 
@@ -307,6 +316,12 @@ pub fn seal_private_contact_request_v2(
 }
 
 /// A reader of `contract`'s `privateContactRequestV2` store, following no channel yet.
+///
+/// Add the channels of every exchange read through some height
+/// ([`add_private_contact_request_v2_channels`]), then set that height
+/// ([`ExchangeDocumentReader::set_exchanges_read_to`]): until then the reader judges no entry
+/// appended above height 0 (`ExchangeEntryMatch::NotYet`), since its exchange may not be read
+/// yet.
 pub fn private_contact_request_v2_reader(contract: &DataContract) -> ExchangeDocumentReader {
     ExchangeDocumentReader::new(contract.id(), PRIVATE_CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME)
 }
