@@ -961,17 +961,16 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             let identity_index = owner
                 .identity_index
                 .ok_or(PlatformWalletError::IdentityIndexNotSet(*owner_id))?;
-            let key = owner
-                .identity
-                .public_keys()
-                .get(&exchange.recipient_key_id)
-                .cloned();
             // The exchange as the owner keeps it now: a wrap made again since the caller read it
-            // opens without reading the entry again
+            // opens without reading the entry again, and the key it was written to is the row's
             let kept = owner
                 .key_exchanges()
                 .exchange(&exchange.initiator_id, &exchange.exchange_id)
                 .cloned();
+            let recipient_key_id = kept
+                .as_ref()
+                .map_or(exchange.recipient_key_id, |kept| kept.recipient_key_id);
+            let key = owner.identity.public_keys().get(&recipient_key_id).cloned();
             let book = owner.key_exchanges().incarnation().clone();
             (identity_index, key, kept, book)
         };
