@@ -103,17 +103,26 @@ fn encode_parts(
     if slots.addresses.len() != witnesses.len() {
         return Err(invalid_write("address witness count differs from inputs"));
     }
+    let mut pending_address_bytes = 0usize;
     for (address, input) in slots.addresses.into_iter().zip(witnesses) {
         let entry = matches!(mode, EncodeMode::Complete { .. }).then_some(&mut witness);
-        let slot =
+        let (slot, entry_len) =
             AddressSlot::split(address, input, entry, platform_version).map_err(write_error)?;
+        if matches!(mode, EncodeMode::Signing) {
+            pending_address_bytes = pending_address_bytes
+                .checked_add(entry_len)
+                .ok_or_else(|| invalid_write("witness size overflow"))?;
+        }
         SlotDeclaration::Address(slot)
             .encode(&mut body)
             .map_err(write_error)?;
     }
     // Budget every bundle before copying or hashing proofs. Even before
     // signing, the action counts determine the size of these witness entries.
-    let mut witness_len = witness.len();
+    let mut witness_len = witness
+        .len()
+        .checked_add(pending_address_bytes)
+        .ok_or_else(|| invalid_write("witness size overflow"))?;
     for bundle in &slots.bundles {
         witness_len = witness_len
             .checked_add(bundle.entry_len()?)
@@ -198,6 +207,10 @@ impl RawStateTransition {
     /// With `signing_key_type: None`, an identity witness entry may have any supported
     /// identity entry length. Pass the resolved key type to check its exact length before
     /// treating the pair as complete. Signature verification is a separate step.
+    ///
+    /// A known split version outside the active range (including a disabled split form)
+    /// returns the consensus `BasicError::UnsupportedFeatureError`. Drive ABCI must
+    /// treat it as a fee-less not-active refusal, never as `FailedToDecode`.
     pub fn decode(
         &self,
         signing_key_type: Option<KeyType>,

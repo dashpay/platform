@@ -1,14 +1,9 @@
 //! Platform wallet with identity management
 
-// The crate's error enum wraps several large variants (SDK errors, DPP
-// consensus errors, etc.). Shrinking it (e.g. boxing variants) would be a
-// broader refactor; allow the lints for now.
 #![allow(clippy::result_large_err)]
 #![allow(clippy::large_enum_variant)]
-// Test-code-heavy lints used intentionally across this crate's unit tests.
 #![cfg_attr(test, allow(clippy::bool_assert_comparison))]
 #![cfg_attr(test, allow(clippy::field_reassign_with_default))]
-// Doc list formatting nits from our Markdown-style bullet lists in rustdoc.
 #![allow(clippy::doc_lazy_continuation)]
 #![allow(clippy::doc_overindented_list_items)]
 
@@ -35,10 +30,6 @@ pub use error::{
 };
 pub use events::{PlatformEventHandler, PlatformEventManager};
 pub use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-// Surface the upstream `DerivedAddress` event payload through this
-// crate so downstream FFI consumers (rs-platform-wallet-ffi) can
-// project `CoreChangeSet.addresses_derived` without taking an extra
-// direct dependency on `key-wallet-manager`.
 pub use key_wallet_manager::DerivedAddress;
 // Re-export the path-rendering helpers so FFI shims and other
 // consumers can render `DerivedAddress.derivation_path` without
@@ -161,7 +152,6 @@ pub use wallet::{
     DEFAULT_P2PQKH_KEY_TYPE, P2PQKH_GAP_LIMIT,
 };
 
-// Re-export changeset types for caller-level staging.
 pub use changeset::Merge;
 pub use changeset::{
     AssetLockChangeSet, AssetLockEntry, ClientStartState, ClientWalletStartState, ContactChangeSet,
@@ -173,9 +163,6 @@ pub use changeset::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};
 
 pub use key_wallet_manager;
 
-// Re-export the per-wallet persistence handle so callers outside
-// the crate can pass it to `ManagedIdentity` mutation methods
-// (`set_dashpay_profile`, `record_dashpay_payment`, `add_identity`, …).
 pub use wallet::persister::WalletPersister;
 
 pub use wallet::identity::types::dashpay::payment_address::{

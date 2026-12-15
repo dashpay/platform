@@ -1,21 +1,17 @@
 use super::super::signing_key::tests::{wallet_with_signing_keys_on, CapturingStore};
 use super::*;
-use crate::changeset::{PersistenceErrorKind, PlatformWalletPersistence};
 use crate::error::PaymentDelivery;
+use crate::test_support::prelude::*;
 use crate::test_support::RecordingPersister;
-use crate::wallet::persister::NoPlatformPersistence;
-use crate::PlatformWallet;
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{KeyType, SecurityLevel};
+use dpp::{
+    identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0, ProtocolError,
+};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
 
 async fn cached_identity(wallet: &IdentityWallet, identity_id: &Identifier) -> Identity {
     let wm = wallet.wallet_manager.read().await;
-    wm.get_wallet_info(&wallet.wallet_id)
-        .unwrap()
+    wm.info(&wallet.wallet_id)
         .identity_manager
         .identity(identity_id)
         .unwrap()
@@ -23,28 +19,20 @@ async fn cached_identity(wallet: &IdentityWallet, identity_id: &Identifier) -> I
         .clone()
 }
 
-/// A wallet whose cached identity is at `revision` and also holds a
-/// signable MASTER key (id 0).
 async fn wallet_at_revision(revision: u64) -> Arc<PlatformWallet> {
     wallet_at_revision_on(revision, Arc::new(NoPlatformPersistence)).await
 }
 
-/// [`wallet_at_revision`] over a given store.
 async fn wallet_at_revision_on<P: PlatformWalletPersistence + 'static>(
     revision: u64,
     persistence: Arc<P>,
 ) -> Arc<PlatformWallet> {
-    let wallet = wallet_with_signing_keys_on(
-        dash_sdk::SdkBuilder::new_mock().build().unwrap(),
-        persistence,
-    )
-    .await;
+    let wallet = wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), persistence).await;
     {
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.wallet_manager.write().await;
         let managed = wm
-            .get_wallet_info_mut(&identity_wallet.wallet_id)
-            .unwrap()
+            .info_mut(&identity_wallet.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap();
@@ -195,7 +183,6 @@ async fn should_refuse_an_update_adding_a_key_the_identity_already_holds() {
     );
 }
 
-/// The key the landed-update tests add.
 fn key_3() -> IdentityPublicKey {
     IdentityPublicKeyV0 {
         id: 3,
@@ -212,8 +199,6 @@ fn key_3() -> IdentityPublicKey {
 async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
     let identity_id = Identifier::default();
     let added = key_3();
-    // A transition at 5 landed and the cache is still at 4: it takes
-    // the revision and the payload.
     let wallet = wallet_at_revision(4).await;
     let wallet = wallet.identity();
     wallet
@@ -234,19 +219,13 @@ async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
     assert_eq!(identity.revision(), 5);
     assert!(identity.public_keys()[&1].disabled_at().is_some());
 
-    // A cache refreshed to 5 or past it already holds the update and
-    // what came after, and is left as it is: one past the chain would
-    // get the next update refused.
     for cached in [5, 6] {
         let wallet = wallet_at_revision(cached).await;
         let wallet = wallet.identity();
         {
             let mut wm = wallet.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet.wallet_id)
-                .unwrap()
-                .identity_manager
-                .managed_identity_mut(&identity_id)
-                .unwrap()
+            wm.info_mut(&wallet.wallet_id)
+                .managed_mut(&identity_id)
                 .identity
                 .add_public_key(added.clone());
         }
@@ -263,11 +242,6 @@ async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
     }
 }
 
-/// An update at 5 added key 3, a later one at 6 disabled it, and the
-/// cache was refreshed to 6 before the confirmation of 5 came back: key
-/// 3 stays disabled, and is stored that way with the breadcrumb the
-/// update gives it (a refresh stores its rows without one). A cache at
-/// the transition that lacks the added key takes the update's copy.
 #[tokio::test]
 async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead() {
     let identity_id = Identifier::default();
@@ -278,11 +252,8 @@ async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead()
     disabled.set_disabled_at(1);
     {
         let mut wm = wallet.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&wallet.wallet_id)
-            .unwrap()
-            .identity_manager
-            .managed_identity_mut(&identity_id)
-            .unwrap()
+        wm.info_mut(&wallet.wallet_id)
+            .managed_mut(&identity_id)
             .identity
             .add_public_key(disabled.clone());
     }
@@ -293,7 +264,7 @@ async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead()
     let identity = cached_identity(wallet, &identity_id).await;
     assert_eq!(identity.revision(), 6);
     assert_eq!(identity.public_keys()[&3], disabled);
-    let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+    let stored = store.stored_key(identity_id, 3).unwrap();
     assert_eq!(stored.public_key, disabled);
     assert_eq!(stored.wallet_id, Some(wallet.wallet_id));
     assert_eq!(
@@ -313,18 +284,10 @@ async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead()
     let identity = cached_identity(wallet, &identity_id).await;
     assert_eq!(identity.revision(), 5);
     assert_eq!(identity.public_keys().get(&3), Some(&key_3()));
-    let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+    let stored = store.stored_key(identity_id, 3).unwrap();
     assert!(stored.derivation_indices.is_some());
 }
 
-/// An SLH_DSA_SHA2_128S key an update added may have come from outside the
-/// wallet, and nothing here checks its bytes against the key the wallet
-/// derives at the slot, so it is stored without a derivation breadcrumb,
-/// and again when a later update disables it. A post-quantum key gets its
-/// breadcrumb only where Rust derived it and compared it (discovery and
-/// loading). With an unchecked slot, a host would report the key as one it
-/// can sign with and select it over a key that can. An ECDSA key added in
-/// the same update keeps its slot.
 #[tokio::test]
 async fn should_store_an_slh_dsa_sha2_128s_key_without_a_derivation_breadcrumb() {
     let identity_id = Identifier::default();
@@ -342,7 +305,6 @@ async fn should_store_an_slh_dsa_sha2_128s_key_without_a_derivation_breadcrumb()
     let slh_dsa_key = key_of_type(3, KeyType::SLH_DSA_SHA2_128S);
     let ecdsa_key = key_of_type(4, KeyType::ECDSA_SECP256K1);
 
-    // The cache is behind the update (4), and already at it (5).
     for cached in [4, 5] {
         let store = Arc::new(CapturingStore::default());
         let wallet = wallet_at_revision_on(cached, store.clone()).await;
@@ -357,35 +319,30 @@ async fn should_store_an_slh_dsa_sha2_128s_key_without_a_derivation_breadcrumb()
             )
             .await
             .unwrap();
-        let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+        let stored = store.stored_key(identity_id, 3).unwrap();
         assert_eq!(stored.public_key, slh_dsa_key);
         assert_eq!(stored.derivation_indices, None, "cached at {cached}");
         assert!(
             store
                 .stored_key(identity_id, 4)
-                .expect("key 4 stored")
+                .unwrap()
                 .derivation_indices
                 .is_some(),
             "cached at {cached}"
         );
 
-        // A later update disables the key: still no breadcrumb.
         if cached == 4 {
             wallet
                 .apply_landed_update(&identity_id, Some(0), 6, vec![], vec![3])
                 .await
                 .unwrap();
-            let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+            let stored = store.stored_key(identity_id, 3).unwrap();
             assert!(stored.public_key.disabled_at().is_some());
-            assert_eq!(stored.derivation_indices, None, "disabled");
+            assert_eq!(stored.derivation_indices, None);
         }
     }
 }
 
-/// The wallet derives an ECDSA_P384 key in the P-384 tree and an ML_DSA_65_ECDSA_P384 key in
-/// the hardened tree, not on the ECDSA identity path, the only one an added key takes its
-/// slot's breadcrumb on by its type alone. So one an update added is stored without a
-/// derivation breadcrumb, while an ECDSA_SECP256K1 key keeps its slot.
 #[test]
 fn should_give_an_ecdsa_p384_key_no_derivation_breadcrumb() {
     assert!(!takes_a_derivation_breadcrumb(KeyType::ECDSA_P384));
@@ -395,11 +352,6 @@ fn should_give_an_ecdsa_p384_key_no_derivation_breadcrumb() {
     assert!(takes_a_derivation_breadcrumb(KeyType::ECDSA_SECP256K1));
 }
 
-/// An ML_DSA_65_HASH256 key an update added is not checked against the key
-/// the wallet derives at the slot either, so it is stored without a
-/// derivation breadcrumb, and again when a later update disables it.
-/// Discovery and loading give it one once they have derived it and
-/// compared it. An ECDSA key added in the same update keeps its slot.
 #[tokio::test]
 async fn should_store_an_ml_dsa_65_hash256_key_without_a_derivation_breadcrumb() {
     let identity_id = Identifier::default();
@@ -417,7 +369,6 @@ async fn should_store_an_ml_dsa_65_hash256_key_without_a_derivation_breadcrumb()
     let hashed_key = key_of_type(3, KeyType::ML_DSA_65_HASH256);
     let ecdsa_key = key_of_type(4, KeyType::ECDSA_SECP256K1);
 
-    // The cache is behind the update (4), and already at it (5).
     for cached in [4, 5] {
         let store = Arc::new(CapturingStore::default());
         let wallet = wallet_at_revision_on(cached, store.clone()).await;
@@ -432,38 +383,30 @@ async fn should_store_an_ml_dsa_65_hash256_key_without_a_derivation_breadcrumb()
             )
             .await
             .unwrap();
-        let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+        let stored = store.stored_key(identity_id, 3).unwrap();
         assert_eq!(stored.public_key, hashed_key);
         assert_eq!(stored.derivation_indices, None, "cached at {cached}");
         assert!(
             store
                 .stored_key(identity_id, 4)
-                .expect("key 4 stored")
+                .unwrap()
                 .derivation_indices
                 .is_some(),
             "cached at {cached}"
         );
 
-        // A later update disables the key: still no breadcrumb.
         if cached == 4 {
             wallet
                 .apply_landed_update(&identity_id, Some(0), 6, vec![], vec![3])
                 .await
                 .unwrap();
-            let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+            let stored = store.stored_key(identity_id, 3).unwrap();
             assert!(stored.public_key.disabled_at().is_some());
-            assert_eq!(stored.derivation_indices, None, "disabled");
+            assert_eq!(stored.derivation_indices, None);
         }
     }
 }
 
-/// The wallet derives an ML-KEM key in the hardened tree, and nothing here
-/// checks an added key's bytes against the key it derives at the slot, so
-/// one an update added is stored without a derivation breadcrumb, whether
-/// the cache is behind the update or already holds it, and again when a
-/// later update disables it. A host that re-derives a breadcrumb on the
-/// ECDSA identity path would otherwise keep that slot's ECDSA key under
-/// the ML-KEM key's name.
 #[tokio::test]
 async fn should_store_an_ml_kem_key_without_a_derivation_breadcrumb() {
     let identity_id = Identifier::default();
@@ -485,7 +428,6 @@ async fn should_store_an_ml_kem_key_without_a_derivation_breadcrumb() {
         }
         .into();
 
-        // The cache is behind the update (4), and already at it (5).
         for cached in [4, 5] {
             let store = Arc::new(CapturingStore::default());
             let wallet = wallet_at_revision_on(cached, store.clone()).await;
@@ -494,20 +436,19 @@ async fn should_store_an_ml_kem_key_without_a_derivation_breadcrumb() {
                 .apply_landed_update(&identity_id, Some(0), 5, vec![ml_kem_key.clone()], vec![])
                 .await
                 .unwrap();
-            let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+            let stored = store.stored_key(identity_id, 3).unwrap();
             assert_eq!(stored.public_key, ml_kem_key, "{key_type}");
             assert_eq!(
                 stored.derivation_indices, None,
                 "{key_type}, cached at {cached}"
             );
 
-            // A later update disables the key: still no breadcrumb.
             if cached == 4 {
                 wallet
                     .apply_landed_update(&identity_id, Some(0), 6, vec![], vec![3])
                     .await
                     .unwrap();
-                let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+                let stored = store.stored_key(identity_id, 3).unwrap();
                 assert!(stored.public_key.disabled_at().is_some(), "{key_type}");
                 assert_eq!(stored.derivation_indices, None, "{key_type}, disabled");
             }
@@ -515,9 +456,6 @@ async fn should_store_an_ml_kem_key_without_a_derivation_breadcrumb() {
     }
 }
 
-/// An identity that replaced its ECDSA master key with an ML_DSA_65 one, disabling the
-/// old key, signs its next update with the new key, though the signer still holds the old
-/// one; with the old key enabled and both signable, the first in key id order is taken.
 #[test]
 fn should_sign_an_update_with_the_enabled_post_quantum_master_key() {
     use super::super::signing_key::tests::KeyFilter;
@@ -562,8 +500,6 @@ fn should_sign_an_update_with_the_enabled_post_quantum_master_key() {
         .map(|key| key.id());
     assert_eq!(chosen, Some(0));
 
-    // A signer that can sign with no eligible key is asked once per key, and the answer is
-    // the signer-unavailable error for the first of them.
     let asked = std::sync::atomic::AtomicUsize::new(0);
     let no_key = KeyFilter(|_: &IdentityPublicKey| {
         asked.fetch_add(1, Ordering::Relaxed);
@@ -579,11 +515,6 @@ fn should_sign_an_update_with_the_enabled_post_quantum_master_key() {
     );
 }
 
-/// An added key takes its wallet slot's breadcrumb by its type alone only on the BIP32
-/// identity path (`takes_a_derivation_breadcrumb`). A post-quantum key, which the wallet
-/// derives in the hardened tree, takes one only where Rust derived and compared it
-/// (discovery and loading), not here, and a key of a type the wallet does not derive (a
-/// script hash key) takes none.
 #[tokio::test]
 async fn should_store_a_key_of_a_type_the_wallet_does_not_derive_without_a_breadcrumb() {
     let identity_id = Identifier::default();
@@ -604,11 +535,10 @@ async fn should_store_a_key_of_a_type_the_wallet_does_not_derive_without_a_bread
             .apply_landed_update(&identity_id, Some(0), 5, vec![key], vec![])
             .await
             .unwrap();
-        let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+        let stored = store.stored_key(identity_id, 3).unwrap();
         assert_eq!(
             stored.derivation_indices.is_some(),
-            takes_a_derivation_breadcrumb(key_type),
-            "{key_type}"
+            takes_a_derivation_breadcrumb(key_type)
         );
         if matches!(key_type, KeyType::ML_DSA_65 | KeyType::BIP13_SCRIPT_HASH) {
             assert_eq!(stored.derivation_indices, None, "{key_type}");
@@ -616,12 +546,6 @@ async fn should_store_a_key_of_a_type_the_wallet_does_not_derive_without_a_bread
     }
 }
 
-/// A disabled key is stored without the breadcrumb of the identity's
-/// wallet slot, whether the cache is behind the update or already at
-/// it: the wallet keeps no record of which keys it derived, and a key
-/// another client added would otherwise get the coordinates of a key it
-/// is not, which a host derives and keeps under its name. The
-/// persisters keep the breadcrumb a derived key's row already holds.
 #[tokio::test]
 async fn should_store_a_disabled_key_without_the_breadcrumb_of_the_wallet_slot() {
     let identity_id = Identifier::default();
@@ -631,12 +555,7 @@ async fn should_store_a_disabled_key_without_the_breadcrumb_of_the_wallet_slot()
         let wallet = wallet.identity();
         if cached == 5 {
             let mut wm = wallet.wallet_manager.write().await;
-            let managed = wm
-                .get_wallet_info_mut(&wallet.wallet_id)
-                .unwrap()
-                .identity_manager
-                .managed_identity_mut(&identity_id)
-                .unwrap();
+            let managed = wm.info_mut(&wallet.wallet_id).managed_mut(&identity_id);
             let mut disabled = managed.identity.public_keys()[&1].clone();
             disabled.set_disabled_at(1);
             managed.identity.add_public_key(disabled);
@@ -645,7 +564,7 @@ async fn should_store_a_disabled_key_without_the_breadcrumb_of_the_wallet_slot()
             .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
             .await
             .unwrap();
-        let stored = store.stored_key(identity_id, 1).expect("key 1 stored");
+        let stored = store.stored_key(identity_id, 1).unwrap();
         assert!(
             stored.public_key.disabled_at().is_some(),
             "cached at {cached}"
@@ -655,11 +574,6 @@ async fn should_store_a_disabled_key_without_the_breadcrumb_of_the_wallet_slot()
     }
 }
 
-/// A disable-only update at 5 whose confirmation finds the cache already
-/// at 5 with the disable (a concurrent fetch's fold whose store failed):
-/// the disabled key and the scalar snapshot are stored now, so a restart
-/// does not bring the key back active. With no key matched, the snapshot
-/// is still stored.
 #[tokio::test]
 async fn should_store_a_disable_the_cache_already_holds_when_the_confirmation_comes_back() {
     let identity_id = Identifier::default();
@@ -668,12 +582,7 @@ async fn should_store_a_disable_the_cache_already_holds_when_the_confirmation_co
     let wallet = wallet.identity();
     {
         let mut wm = wallet.wallet_manager.write().await;
-        let managed = wm
-            .get_wallet_info_mut(&wallet.wallet_id)
-            .unwrap()
-            .identity_manager
-            .managed_identity_mut(&identity_id)
-            .unwrap();
+        let managed = wm.info_mut(&wallet.wallet_id).managed_mut(&identity_id);
         let mut key = managed.identity.public_keys()[&1].clone();
         key.set_disabled_at(7);
         managed.identity.add_public_key(key);
@@ -683,33 +592,26 @@ async fn should_store_a_disable_the_cache_already_holds_when_the_confirmation_co
         .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
         .await
         .unwrap();
-    let stored = store.stored_key(identity_id, 1).expect("key 1 stored");
-    assert_eq!(stored.public_key.disabled_at(), Some(7), "the cache's copy");
+    let stored = store.stored_key(identity_id, 1).unwrap();
+    assert_eq!(stored.public_key.disabled_at(), Some(7));
     assert_eq!(stored.derivation_indices, None);
     let changesets = store.take();
     assert_eq!(changesets.len(), 1);
-    assert!(
-        changesets[0].identities.is_some(),
-        "with the scalar snapshot"
-    );
+    assert!(changesets[0].identities.is_some());
 
     wallet
         .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![9])
         .await
         .unwrap();
     let changesets = store.take();
-    assert_eq!(changesets.len(), 1, "the snapshot alone");
+    assert_eq!(changesets.len(), 1);
     assert!(changesets[0].identities.is_some());
 }
 
-/// A cache at 4 behind an update that landed at 5 stores the landed
-/// revision with the update's keys as one write: an added key with a
-/// disable, and a disable of a key the cache lacks, which stores the
-/// snapshot alone. A failed store is returned.
 #[tokio::test]
 async fn should_store_a_landed_revision_with_its_keys_in_one_write() {
     let identity_id = Identifier::default();
-    let stored_revision = |changesets: &[crate::changeset::PlatformWalletChangeSet]| {
+    let stored_revision = |changesets: &[PlatformWalletChangeSet]| {
         changesets[0]
             .identities
             .as_ref()
@@ -748,15 +650,9 @@ async fn should_store_a_landed_revision_with_its_keys_in_one_write() {
         .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
         .await
         .unwrap_err();
-    assert!(
-        matches!(&error, PlatformWalletError::Persistence(text) if text.contains("do not resubmit")),
-        "{error:?}"
-    );
+    assert_matches!(&error, PlatformWalletError::Persistence(text) if text.contains("do not resubmit"));
 }
 
-/// Drive's refusal of an update for an identity it holds at `current`,
-/// in the shape `shape` picks: the wait-stream envelope Drive answers
-/// with, or a bare consensus error, matched as well.
 fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash_sdk::Error {
     use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
     use dpp::consensus::ConsensusError;
@@ -774,11 +670,6 @@ fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash
     }
 }
 
-/// A cache one past the chain (6 over Drive's 5, which a build before
-/// this one could leave) is refused on every update, and no fetch heals
-/// it: each comes back older. Drive's refusal carries 5, the cache takes
-/// it and stores it with the scalar snapshot, keys untouched, so the
-/// next update is built at 6.
 #[tokio::test]
 async fn should_take_drives_revision_from_an_update_refused_for_its_revision() {
     let identity_id = Identifier::default();
@@ -802,7 +693,7 @@ async fn should_take_drives_revision_from_an_update_refused_for_its_revision() {
             .identities
             .as_ref()
             .and_then(|cs| cs.identities.get(&identity_id))
-            .expect("the scalar snapshot");
+            .unwrap();
         assert_eq!(stored.revision, 5);
         assert_eq!(
             update_revision(&identity_id, identity.revision()).unwrap(),
@@ -811,12 +702,6 @@ async fn should_take_drives_revision_from_an_update_refused_for_its_revision() {
     }
 }
 
-/// The cache is left alone when the refusal does not show it ahead of
-/// Drive: Drive at the cache's revision or above it (raising the cache
-/// would take no keys, and a lying node could lock it ahead), a cache
-/// that moved after the refused transition was built (a later update
-/// landed, or a fetch took a newer identity), a refusal for another
-/// identity, or another error.
 #[tokio::test]
 async fn should_keep_the_cached_revision_unless_drive_holds_a_lower_one() {
     let identity_id = Identifier::default();

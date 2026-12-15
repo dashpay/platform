@@ -256,6 +256,12 @@ final class MlDsa65EcdsaP384KeyTypeTests: XCTestCase {
         override func retrieveMnemonicUTF8Bytes(for walletId: Data) throws -> Data {
             Data("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about".utf8)
         }
+
+        // The resolver reads the passphrase after the mnemonic. This wallet
+        // has none, and the base read would go to the Keychain.
+        override func retrievePassphraseUTF8Bytes(for walletId: Data) throws -> Data? {
+            nil
+        }
     }
 
     /// A stored ML-DSA-65 ECDSA P-384 row whose breadcrumb is the key's own

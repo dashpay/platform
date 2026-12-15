@@ -1,17 +1,4 @@
 //! DashPay invitation create + claim flows (DIP-13 sub-feature 3').
-//!
-//! - [`create_invitation`](IdentityWallet::create_invitation) (inviter): fund a
-//!   one-time asset-lock voucher at the invitation derivation path, export the
-//!   voucher key, and package a `dashpay://invite` link.
-//! - [`claim_invitation`](IdentityWallet::claim_invitation) (invitee): register
-//!   a new identity funded by the imported voucher — ordinary identity
-//!   registration whose asset-lock signature uses the imported raw voucher key
-//!   instead of a wallet-derived one.
-//!
-//! The contact-bootstrap ("and now we're contacts") is intentionally NOT done
-//! here: after a successful claim the UI asks the invitee whether to establish
-//! contact with the sender and, if so, calls the existing contact-request path
-//! ([`send_contact_request_with_external_signer`](IdentityWallet::send_contact_request_with_external_signer)).
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -71,17 +58,6 @@ impl std::fmt::Debug for Invitation {
     }
 }
 
-/// Extract the u32 funding index from an invitation funding path's tail.
-///
-/// The invitation funding address is drawn from the account's address pool, so
-/// the path's tail is a NORMAL (non-hardened) 32-bit index; the gate must accept
-/// it — a hardened-only requirement would drop every real invitation record,
-/// since real funding tails are never hardened. A hardened tail maps to the same
-/// index field and is accepted too. Returns `None` for a 256-bit index variant
-/// (never a u32 funding index, and never produced for an address-pool-derived
-/// path) or for an empty path; the caller then skips the local invitation record
-/// rather than failing the create — the link is already valid, and reclaim
-/// resumes by outpoint, so this index is display metadata, not the key source.
 fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
     match path.as_ref().last().copied() {
         Some(ChildNumber::Hardened(index)) | Some(ChildNumber::Normal(index)) => Some(index.get()),
@@ -142,28 +118,6 @@ impl IdentityWallet {
 
     /// Create a DashPay invitation: fund a one-time asset-lock voucher at the
     /// DIP-13 invitation path and return a shareable `dashpay://invite` link.
-    ///
-    /// `asset_lock_signer` funds + signs the asset lock (the funding-input P2PKH
-    /// signatures and the credit-output pubkey); `crypto_provider` exports the
-    /// one-time voucher **private** key at the funding path (path-gated to the
-    /// invitation sub-feature — see
-    /// [`ContactCryptoProvider::export_invitation_private_key`]). In the FFI both
-    /// are the same Keychain-resolver-backed signer.
-    ///
-    /// `expiry_unix` is an advisory bound; the caller (FFI) is responsible for
-    /// clamping it to `now + MAX_INVITATION_TTL`. `inviter` is `Some` only when
-    /// the inviter opted in to the contact-bootstrap ("send a request back").
-    ///
-    /// The proof is kept as an **InstantSend** proof (owner decision) — fast, and
-    /// the embedded tx + islock make the link self-contained; staleness is
-    /// bounded by the short advisory expiry, not a CL upgrade.
-    ///
-    /// Requires every bit in [`PersistenceCapabilities::INVITATION_CREATION`]:
-    /// atomic changesets, invitation writes, account-address-pool writes, and
-    /// wallet restore. The exported voucher key is derived from the persisted
-    /// funding index, so a backend missing any one of those contracts could
-    /// re-export the same bearer key after a restart. An incomplete backend is
-    /// refused before any funds move.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_invitation<AS, CP>(
         &self,
@@ -197,11 +151,6 @@ impl IdentityWallet {
             ));
         }
 
-        // Require the complete invitation persistence contract. A generic
-        // atomic/durable assertion is insufficient: the backend might commit
-        // other changesets while silently dropping invitation rows or funding
-        // address-pool indices, or it might be unable to restore those indices.
-        // Checked before any funds move.
         let capabilities = self.persister.persistence_capabilities();
         let required = PersistenceCapabilities::INVITATION_CREATION;
         if !capabilities.contains(required) {
@@ -215,20 +164,6 @@ impl IdentityWallet {
             )));
         }
 
-        // Build + broadcast the voucher asset lock at the invitation funding
-        // account (the builder auto-selects the next unused funding index and
-        // returns its derivation path). The DASH backing it is POOLED across
-        // `ASSET_LOCK_FUNDING_SOURCES` — the BIP44 and BIP32 accounts at
-        // `funding_account_index` plus every DashPay contact-receiving account
-        // — so an invitation can be funded from a balance spread across
-        // accounts, with no sweep-then-lock hop.
-        // `identity_index` is unused for the
-        // `IdentityInvitation` funding type. Only the broadcast half runs here —
-        // the proof wait is deferred until AFTER the invitation record below is
-        // durably persisted, so an interruption during the (potentially long)
-        // proof wait cannot orphan the funded lock from the reclaim UI.
-        // No invitation row exists yet, so a failure here names no voucher
-        // lock as held: the reclaim needs that row.
         let (path, out_point) = self
             .asset_locks
             .broadcast_funded_asset_lock(
@@ -262,9 +197,6 @@ impl IdentityWallet {
         })
     }
 
-    /// The part of [`Self::create_invitation`] that follows the voucher
-    /// lock's broadcast: record the invitation, wait for the lock's proof,
-    /// and encode the link. The lock at `out_point` is tracked from here on.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn funded_invitation_uri<CP>(
         &self,
@@ -288,22 +220,6 @@ impl IdentityWallet {
         let recorded = AtomicBool::new(false);
         self.asset_locks
             .with_funded_lock(Some(out_point), async {
-                // Persist the inviter-side invitation record NOW — immediately after the
-                // broadcast succeeds, BEFORE every later fallible or slow step (the proof
-                // wait, the InstantSend check, the voucher-key export, the URI encode).
-                // The broadcast has already spent the DASH into the OP_RETURN, so any
-                // voucher that fails a later step is still a *funded, reclaimable* lock;
-                // recording it first is what keeps it visible in the "Sent
-                // invitations"/reclaim UI. A ChainLock-confirmed voucher is rejected
-                // further below as a usable *link* (the invitee needs an InstantSend
-                // proof), but it remains a funded, reclaimable lock and is already
-                // recorded here rather than orphaned. The store + flush are REQUIRED,
-                // not best-effort: a funded voucher we cannot durably record is a hard
-                // failure to surface, not a silent success. No secret is stored — only
-                // the funding index (display metadata; reclaim resumes by outpoint). If
-                // the funding path carries no u32 index tail (a structural can't-happen
-                // for the invitation account), warn-skip: an untrackable row can't be
-                // reclaimed either way.
                 if let Some(funding_index) = funding_index_from_path(path) {
                     self.record_funded_invitation(InvitationEntry {
                         out_point,
@@ -322,21 +238,11 @@ impl IdentityWallet {
                     );
                 }
 
-                // Wait for the funding proof. The row above is already durable, so a
-                // termination or failure inside this wait leaves a reclaimable, visible
-                // invitation rather than an orphaned lock.
                 let proof = self
                     .asset_locks
                     .wait_for_funded_asset_lock_proof(&out_point, funding_account_index)
                     .await?;
 
-                // The invitee's `validate_claimable` accepts only an InstantSend proof.
-                // The proof wait falls back to a ChainLock proof if the IS lock doesn't
-                // propagate within its 300s preference window — reject emitting a link
-                // the invitee would silently reject (a dead voucher: funds locked, no
-                // signal). The funding lock was recorded before the wait, so it stays
-                // tracked and reclaimable from Sent invitations: the way on is the
-                // reclaim, not a second funded invitation.
                 if !matches!(proof, AssetLockProof::Instant(_)) {
                     return Err(PlatformWalletError::AssetLockTransaction(
                         "InstantSend lock did not confirm in time (a ChainLock proof was \
@@ -347,9 +253,6 @@ impl IdentityWallet {
                     ));
                 }
 
-                // Export the one-time voucher private key at the funding path. This is
-                // the one deliberate raw-key export (the whole point of an invitation);
-                // it is path-gated to the invitation sub-feature inside the provider.
                 let mut voucher_key = crypto_provider.export_invitation_private_key(path).await?;
 
                 // Build the (secret) URI, then scrub the exported scalar right away on
@@ -372,9 +275,6 @@ impl IdentityWallet {
     }
 
     /// The identity id this invitation WOULD create, without claiming it.
-    /// Forwards to [`dash_sdk::Sdk::invitation_prospective_identity_id`]; see
-    /// there for the one-way caveat (an identity at the id proves a claim, its
-    /// absence does not prove the voucher is unspent).
     pub async fn invitation_prospective_identity_id(
         &self,
         invitation: &ParsedInvitation,
@@ -394,15 +294,9 @@ impl IdentityWallet {
         Ok(self.sdk.invitation_claim_status(invitation).await?)
     }
 
-    /// [`Self::invitation_claim_status`], plus whether this wallet made the
-    /// claim: `Some(true)` only when this wallet records the invitation's
-    /// identity in one of its registration slots, `Some(false)` when nobody
-    /// claimed it, and `None` (unknown) for any other claimed invitation. No
-    /// key the identity holds decides it: a key it shares with this wallet
-    /// (a delegated application key, say) does not show that this wallet
-    /// controls its master. An earlier claim of this wallet whose result was
-    /// lost before it was recorded reads as unknown until the wallet records
-    /// the identity (a rescan finds it).
+    /// [`Self::invitation_claim_status`], plus whether this wallet made the claim: `Some(true)`
+    /// only when this wallet records the invitation's identity in one of its registration slots,
+    /// `Some(false)` when nobody claimed it, and `None` (unknown) for any other claimed invitation.
     pub async fn invitation_claim_status_for_identity(
         &self,
         invitation: &ParsedInvitation,
@@ -412,7 +306,6 @@ impl IdentityWallet {
         Ok((status, claimed_by_this_wallet))
     }
 
-    /// The decision behind [`Self::invitation_claim_status_for_identity`].
     async fn invitation_claimed_by_this_wallet(
         &self,
         status: &InvitationClaimStatus,
@@ -425,19 +318,9 @@ impl IdentityWallet {
             .then_some(true)
     }
 
-    /// The wallet error for a refused claim. A claimed invitation is this
-    /// wallet's only when the wallet records its identity in one of its
-    /// registration slots ([`Self::holds_identity`]); the SDK never decides
-    /// that, since no key the identity holds proves whose it is.
-    ///
-    /// "This wallet's claim" sends the host to load that identity through
-    /// this handle, so it is reported only while the handle's wallet is
-    /// still the one the manager holds: one removed, or re-created under its
-    /// id, while the claim ran is reported as not found instead.
-    ///
-    /// A claimed invitation the SDK's preflight found (nothing signed or
-    /// sent) is `NotSent` whichever of these it becomes; one found after
-    /// Platform refused the submitted claim keeps its own class.
+    /// The wallet error for a refused claim. A claimed invitation is this wallet's only when the
+    /// wallet records its identity in one of its registration slots ([`Self::holds_identity`]); the
+    /// SDK never decides that, since no key the identity holds proves whose it is.
     async fn claim_refusal(&self, error: InvitationError) -> PlatformWalletError {
         let preflight = matches!(
             error,
@@ -469,17 +352,11 @@ impl IdentityWallet {
         }
     }
 
-    /// This handle's wallet is still the one the manager holds under its id.
     async fn is_current_generation(&self) -> bool {
         let wm = self.wallet_manager.read().await;
         self.current_wallet_and_info(&wm).is_some()
     }
 
-    /// This wallet holds `identity_id` in one of its registration slots. An
-    /// identity it only observed (looked up by name, say) is not its own,
-    /// even when stored under this wallet's id. A wallet re-created under
-    /// this handle's id since it was taken is not this wallet: its
-    /// identities say nothing about this handle's claims.
     async fn holds_identity(&self, identity_id: &Identifier) -> bool {
         let wm = self.wallet_manager.read().await;
         self.current_wallet_and_info(&wm).is_some_and(|(_, info)| {
@@ -494,31 +371,9 @@ impl IdentityWallet {
     /// Claim a DashPay invitation: register a NEW identity for the invitee,
     /// funded by the imported voucher, then record it in this wallet.
     ///
-    /// The claim itself — refetching the funding transaction, rebuilding the
-    /// asset-lock proof, the lookups that keep a claim Platform would refuse
-    /// and charge for from being broadcast, the IS → ChainLock fallback (a
-    /// stale islock, a claim too large with the IS proof, or a funding
-    /// transaction over the input cap) and adopting an earlier claim that a
-    /// lagging node let through — is
-    /// [`dash_sdk::Sdk::claim_invitation`]. This adds the identity and its
-    /// keys to the wallet's identity manager at `identity_index`.
-    ///
-    /// An invitation whose identity this wallet already records (at any
-    /// index) is reported as
-    /// [`PlatformWalletError::InvitationClaimedByThisWallet`]: the host loads
-    /// that identity the way it loads any of its own (with its names). Any
-    /// other claimed invitation is
-    /// [`PlatformWalletError::InvitationAlreadyClaimed`], whoever made the
-    /// claim: no key the identity holds shows it is this wallet's.
-    ///
     /// Keys that include the classical DashPay pair are refused before
     /// anything is looked up or broadcast where the network has the key
-    /// exchange contract, as every create of the wallet refuses them there
-    /// ([`PlatformWalletError::NewIdentityClassicalDashPayKeys`]).
-    ///
-    /// The contact-bootstrap is a separate step: on success the UI asks the
-    /// invitee whether to establish contact with the sender and, if so, calls
-    /// the existing contact-request path.
+    /// exchange contract ([`PlatformWalletError::NewIdentityClassicalDashPayKeys`]).
     pub async fn claim_invitation<S>(
         &self,
         invitation: ParsedInvitation,

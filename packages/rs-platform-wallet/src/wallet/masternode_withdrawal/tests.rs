@@ -1,25 +1,30 @@
 use super::*;
-use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
-use dash_sdk::dapi_client::transport::TransportError;
-use dash_sdk::dapi_client::DapiClientError;
-use dash_sdk::dapi_grpc::tonic::{Code, Status};
-use dash_sdk::error::StateTransitionBroadcastError;
+use crate::{
+    broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses},
+    test_support::prelude::*,
+};
+use dash_sdk::{
+    dapi_client::{transport::TransportError, DapiClientError},
+    dapi_grpc::tonic::{Code, Status},
+    error::StateTransitionBroadcastError,
+};
 use dashcore::crypto::ecdsa::{EcdsaPublicKey as PublicKey, EcdsaSecretKey as SecretKey};
-use dpp::consensus::basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError;
-use dpp::consensus::basic::{BasicError, UnsupportedFeatureError};
-use dpp::consensus::ConsensusError;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{PartialIdentity, Purpose, SecurityLevel};
-use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
-use std::cell::Cell;
-use std::str::FromStr;
+use dpp::{
+    consensus::{
+        basic::{
+            identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError, BasicError,
+            UnsupportedFeatureError,
+        },
+        ConsensusError,
+    },
+    identity::PartialIdentity,
+    state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1,
+};
+use std::{cell::Cell, str::FromStr};
 
-/// The identity the withdrawal tests withdraw from, and the amount.
 const WITHDRAWN_FROM: [u8; 32] = [0x31; 32];
 const WITHDRAWN: u64 = 1_000_000;
 
-/// A node's refusal of a dispatch, as an offline or overloaded endpoint
-/// answers one.
 fn unavailable() -> dash_sdk::Error {
     dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
         Status::new(Code::Unavailable, "test"),
@@ -32,12 +37,10 @@ fn verdict() -> ConsensusError {
     ))
 }
 
-/// A consensus verdict as a broadcast returns one.
 fn broadcast_verdict() -> dash_sdk::Error {
     dash_sdk::Error::Protocol(ProtocolError::ConsensusError(Box::new(verdict())))
 }
 
-/// A consensus verdict as the result wait returns one.
 fn wait_verdict() -> dash_sdk::Error {
     dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
         code: 1,
@@ -47,7 +50,7 @@ fn wait_verdict() -> dash_sdk::Error {
 }
 
 fn wait_timeout() -> dash_sdk::Error {
-    dash_sdk::Error::TimeoutReached(std::time::Duration::from_secs(80), "waiting".to_string())
+    dash_sdk::Error::TimeoutReached(Duration::from_secs(80), "waiting".to_string())
 }
 
 fn proved_balance(balance: Option<u64>) -> StateTransitionProofResult {
@@ -60,7 +63,7 @@ fn proved_balance(balance: Option<u64>) -> StateTransitionProofResult {
     })
 }
 
-fn is_unconfirmed(settled: &Result<u64, PlatformWalletError>) -> bool {
+fn is_unconfirmed(settled: &WalletResult<u64>) -> bool {
     matches!(
         settled,
         Err(PlatformWalletError::MasternodeWithdrawalUnconfirmed {
@@ -71,11 +74,6 @@ fn is_unconfirmed(settled: &Result<u64, PlatformWalletError>) -> bool {
     )
 }
 
-/// Once a dispatch may have reached a node, a withdrawal whose result is
-/// not proved is unconfirmed, never failed: a node's refusal of the
-/// broadcast and a consensus verdict on either call included, as no proof
-/// backs an endpoint's answer and a retry signs a second withdrawal. The
-/// reason keeps what the wait and the broadcast were answered with.
 #[tokio::test]
 async fn should_report_a_masternode_withdrawal_unconfirmed_once_a_dispatch_may_have_reached_a_node()
 {
@@ -125,9 +123,6 @@ async fn should_report_a_masternode_withdrawal_unconfirmed_once_a_dispatch_may_h
     }
 }
 
-/// Only a withdrawal whose transition never left the wallet is an
-/// ordinary failure, reported `NotSent`, and nothing waits for its
-/// result.
 #[tokio::test]
 async fn should_report_a_masternode_withdrawal_failed_only_when_nothing_was_sent() {
     let waited = Cell::new(false);
@@ -143,25 +138,18 @@ async fn should_report_a_masternode_withdrawal_failed_only_when_nothing_was_sent
         },
     )
     .await;
-    let error = settled.expect_err("a withdrawal never sent must fail");
+    let error = settled.unwrap_err();
     assert_eq!(
         error.payment_delivery(),
-        crate::error::PaymentDelivery::NotSent,
-        "{error:?}"
+        crate::error::PaymentDelivery::NotSent
     );
-    assert!(
-        matches!(
-            error.dispatched_source(),
-            PlatformWalletError::InvalidIdentityData(_)
-        ),
-        "{error:?}"
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::InvalidIdentityData(_)
     );
-    assert!(!waited.get(), "nothing was sent, so nothing is waited for");
+    assert!(!waited.get());
 }
 
-/// A proved result returns the identity's remaining balance, whatever the
-/// broadcast answered; a proof that carries no balance leaves the
-/// withdrawal unconfirmed.
 #[tokio::test]
 async fn should_return_a_masternode_withdrawal_s_proved_balance() {
     for delivery in [
@@ -175,7 +163,7 @@ async fn should_return_a_masternode_withdrawal_s_proved_balance() {
             || std::future::ready(Ok(proved_balance(Some(7)))),
         )
         .await;
-        assert!(matches!(settled, Ok(7)), "{settled:?}");
+        assert_matches!(settled, Ok(7));
     }
     let settled = settle_masternode_withdrawal(
         Identifier::from(WITHDRAWN_FROM),
@@ -187,10 +175,6 @@ async fn should_return_a_masternode_withdrawal_s_proved_balance() {
     assert!(is_unconfirmed(&settled), "{settled:?}");
 }
 
-/// The broadcast of a signed withdrawal through a network SDK: a node that
-/// refuses the connection leaves it unconfirmed, as a transport failure
-/// cannot show that nothing was sent, and an SDK with no address to send
-/// to leaves it failed.
 #[tokio::test]
 async fn should_report_a_masternode_withdrawal_unconfirmed_when_its_node_refuses_the_connection() {
     let transition: StateTransition = IdentityCreditWithdrawalTransitionV1 {
@@ -218,17 +202,14 @@ async fn should_report_a_masternode_withdrawal_unconfirmed_when_its_node_refuses
         WITHDRAWN,
     )
     .await;
-    let never_sent = never_sent.expect_err("nothing was sent");
+    let never_sent = never_sent.unwrap_err();
     assert_eq!(
         never_sent.payment_delivery(),
         crate::error::PaymentDelivery::NotSent
     );
-    assert!(
-        matches!(
-            never_sent.dispatched_source(),
-            PlatformWalletError::InvalidIdentityData(_)
-        ),
-        "{never_sent:?}"
+    assert_matches!(
+        never_sent.dispatched_source(),
+        PlatformWalletError::InvalidIdentityData(_)
     );
 }
 
@@ -265,7 +246,7 @@ impl CoreSigner for FixedKeySigner {
 }
 
 fn fixture() -> (FixedKeySigner, [u8; 20], IdentityPublicKey) {
-    let secret = SecretKey::from_bytes(&[0x42u8; 32]).expect("valid scalar");
+    let secret = SecretKey::from_bytes(&[0x42u8; 32]).unwrap();
     let pubkey = secret.public_key();
     let hash: [u8; 20] = hash160::Hash::hash(&pubkey.to_compressed()).to_byte_array();
     let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
@@ -281,15 +262,11 @@ fn fixture() -> (FixedKeySigner, [u8; 20], IdentityPublicKey) {
     (FixedKeySigner { secret }, hash, key)
 }
 
-/// A withdrawal refused before its broadcast (here the masternode
-/// identity holds no key matching the wallet's) is `NotSent`, keeping its
-/// diagnostic, whatever its variant would say after a dispatch.
 #[tokio::test]
 async fn should_report_a_withdrawal_refused_before_its_broadcast_as_not_sent() {
-    use dpp::identity::v0::IdentityV0;
     let (signer, hash, _) = fixture();
     let identity_id = Identifier::from(WITHDRAWN_FROM);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
+    let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch::<Identity, Identifier>(
             identity_id,
@@ -301,7 +278,7 @@ async fn should_report_a_withdrawal_refused_before_its_broadcast_as_not_sent() {
             })),
         )
         .await
-        .expect("set the identity fetch expectation");
+        .unwrap();
 
     let error = execute_masternode_withdrawal(
         &sdk,
@@ -314,16 +291,12 @@ async fn should_report_a_withdrawal_refused_before_its_broadcast_as_not_sent() {
         &signer,
     )
     .await
-    .expect_err("no key of the identity matches");
+    .unwrap_err();
 
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
-    assert!(
-        matches!(
+    assert_matches!(
             error.dispatched_source(),
-            PlatformWalletError::InvalidIdentityData(message) if message.contains("not broadcasting")
-        ),
-        "{error:?}"
-    );
+            PlatformWalletError::InvalidIdentityData(message) if message.contains("not broadcasting"));
 }
 
 #[tokio::test]
@@ -337,13 +310,10 @@ async fn signature_verifies_against_the_identity_key_hash() {
     assert!(adapter.can_sign_with(&key));
 
     let data = b"identity credit withdrawal signable bytes";
-    let signature = adapter.sign(&key, data).await.expect("signs");
+    let signature = adapter.sign(&key, data).await.unwrap();
     assert_eq!(signature.len(), 65);
-    // Same contract as `dashcore::signer::verify_hash_signature`: recover
-    // from double-SHA256(data) and compare hash160s.
     let digest = sha256d::Hash::hash(data).to_byte_array();
-    dashcore::signer::verify_hash_signature(&digest, signature.as_slice(), &hash)
-        .expect("recoverable signature matches the identity key hash");
+    dashcore::signer::verify_hash_signature(&digest, signature.as_slice(), &hash).unwrap();
 }
 
 #[tokio::test]
@@ -371,15 +341,11 @@ async fn refuses_keys_it_does_not_hold() {
 #[tokio::test]
 async fn refuses_to_sign_when_the_derived_key_differs() {
     let (signer, _, key) = fixture();
-    // Expect a different hash than the signer's key actually derives.
     let adapter = DerivedKeyIdentitySigner {
         signer: &signer,
         path: DerivationPath::from_str("m/9'/1'/3'/2'/0").unwrap(),
         expected_key_hash160: [0x99u8; 20],
     };
-    // `key` carries the signer's real hash, so `matches` is false and
-    // nothing is signed; rebuild a key that claims the wrong hash to
-    // reach the post-derivation binding check.
     let claimed = IdentityPublicKey::V0(IdentityPublicKeyV0 {
         id: 0,
         purpose: Purpose::OWNER,
@@ -432,7 +398,7 @@ fn keys_flags() {
 #[tokio::test]
 async fn should_refuse_an_owner_key_withdrawal_to_a_chosen_address_before_any_request() {
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let (signer, hash, _) = fixture();
     let keys = MasternodeWithdrawalKeys {
         owner_key: Some((0, DerivationPath::from_str("m/9'/1'/3'/2'/0").unwrap())),
@@ -449,11 +415,8 @@ async fn should_refuse_an_owner_key_withdrawal_to_a_chosen_address_before_any_re
     };
 
     let result = wallet.masternode_withdraw(request, &keys, &signer).await;
-    assert!(
-        matches!(&result, Err(PlatformWalletError::InvalidParameter(message))
-            if message.contains("destination cannot be chosen")),
-        "{result:?}"
-    );
+    assert_matches!(&result, Err(PlatformWalletError::InvalidParameter(message))
+            if message.contains("destination cannot be chosen"));
 }
 
 #[tokio::test]
@@ -461,7 +424,6 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
     use crate::wallet::identity::network::signature_refusal_of;
     use dpp::consensus::signature::SignatureError;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-    use dpp::identity::v0::IdentityV0;
 
     let pro_tx_hash = [0x5A; 32];
     let mut id_bytes = pro_tx_hash;
@@ -476,7 +438,7 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
             revision: 0,
         }
         .into();
-        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        let mut sdk = dash_sdk::Sdk::new_mock();
         sdk.mock()
             .expect_fetch::<Identity, Identifier>(identity_id, Some(identity))
             .await
@@ -495,20 +457,13 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
     };
     // Every refusal here happens before dispatch: assert that class, then
     // judge the error it wraps.
-    fn refused(result: &Result<u64, PlatformWalletError>) -> Option<&PlatformWalletError> {
+    fn refused(result: &WalletResult<u64>) -> Option<&PlatformWalletError> {
         let error = result.as_ref().err()?;
-        assert_eq!(
-            error.payment_delivery(),
-            crate::PaymentDelivery::NotSent,
-            "{error:?}"
-        );
-        assert!(
-            matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. }),
-            "{error:?}"
-        );
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert_matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. });
         Some(error.dispatched_source())
     }
-    let refusal = |result: &Result<u64, PlatformWalletError>| match refused(result) {
+    let refusal = |result: &WalletResult<u64>| match refused(result) {
         Some(PlatformWalletError::Sdk(error)) => signature_refusal_of(error).cloned(),
         _ => None,
     };
@@ -517,12 +472,9 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
     let mut disabled = owner_key.clone();
     disabled.set_disabled_at(1);
     let result = withdraw(disabled, None).await;
-    assert!(
-        matches!(
-            refusal(&result),
-            Some(SignatureError::PublicKeyIsDisabledError(_))
-        ),
-        "{result:?}"
+    assert_matches!(
+        refusal(&result),
+        Some(SignatureError::PublicKeyIsDisabledError(_))
     );
 
     for key in [
@@ -537,23 +489,14 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
             ),
         );
         let result = withdraw(key, Some(destination)).await;
-        assert!(
-            matches!(refused(&result), Some(PlatformWalletError::Sdk(error))
-                if error.consensus_error() == Some(&expected)),
-            "an OWNER key cannot withdraw to a chosen address: {result:?}"
-        );
+        assert_matches!(refused(&result), Some(PlatformWalletError::Sdk(error))
+                if error.consensus_error() == Some(&expected));
     }
 
-    // The mock answers only the identity fetch, so a key that passes the check fails at
-    // the next request, the nonce fetch.
     let result = withdraw(owner_key, None).await;
-    assert!(
-        matches!(
+    assert_matches!(
             refused(&result),
             Some(PlatformWalletError::InvalidIdentityData(message))
                 if message.starts_with("masternode withdrawal failed")
-                    && message.contains("GetIdentityNonce")
-        ),
-        "a CRITICAL ECDSA_HASH160 OWNER key passes and the withdrawal goes on: {result:?}"
-    );
+                    && message.contains("GetIdentityNonce"));
 }

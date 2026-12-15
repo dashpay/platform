@@ -50,7 +50,7 @@ dashcore = { workspace = true, features = [
   "signer",
   "serde",
   "eddsa",
-], default-features = false }
+] }
 key-wallet = { workspace = true, optional = true }
 key-wallet-manager = { workspace = true, optional = true }
 dash-spv = { workspace = true, optional = true }
