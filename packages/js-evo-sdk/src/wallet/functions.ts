@@ -108,11 +108,14 @@ export namespace wallet {
 
   /**
    * Derives the keys a new identity registers from a wallet's BIP39 seed (or its mnemonic), at
-   * an identity index: four `ML_DSA_65` keys, AUTHENTICATION MASTER (key id 0), AUTHENTICATION
-   * HIGH (1), AUTHENTICATION CRITICAL (2) and TRANSFER CRITICAL (3), with a signer holding
-   * their private keys. Add `publicKeys` to the identity and pass `signer` to
-   * `identities.create` or `addresses.createIdentity`. Check the keys with
-   * `identities.checkCreateKeys` before funding the identity.
+   * an identity index, as the Rust wallet does: AUTHENTICATION MASTER (key id 0,
+   * `ML_DSA_65_ECDSA_P384`), AUTHENTICATION HIGH (1, `ML_DSA_44`), AUTHENTICATION CRITICAL (2,
+   * `ML_DSA_65`) and TRANSFER CRITICAL (3, `ML_DSA_65`), then, at a protocol version with the
+   * key exchange contract (`protocolVersion`, the latest the SDK knows by default), the two key
+   * exchange keys at 4 and 5. A signer holds the private keys of those that sign. Add
+   * `publicKeys` to the identity and pass `signer` to `identities.create` or
+   * `addresses.createIdentity`. Check the keys with `identities.checkCreateKeys` before funding
+   * the identity.
    */
   export async function newIdentityKeys(
     options: wasm.NewIdentityKeysOptions,

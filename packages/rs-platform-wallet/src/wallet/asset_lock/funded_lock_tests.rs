@@ -428,10 +428,11 @@ async fn network_at_the_latest_protocol_version(wallet: &PlatformWallet) {
         .expect("a mock SDK");
 }
 
-/// At the latest protocol version, the `ML_DSA_65` keys the wallet makes a new identity
-/// pass the key check and reach the identity signer, which signs the identity create with
-/// them. The classical set is refused before that, as is anything Platform would refuse at
-/// that version. Both leave the resumed lock held.
+/// At the latest protocol version, the post-quantum keys the wallet makes a new identity pass
+/// the key check and reach the identity signer, which signs the identity create with them,
+/// its composite `ML_DSA_65_ECDSA_P384` MASTER key first. The classical set is refused before
+/// that, as is anything Platform would refuse at that version. Both leave the resumed lock
+/// held.
 #[tokio::test]
 async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_signer() {
     let (_manager, wallet, signer) = wallet_building_at_the_latest_version().await;
@@ -469,7 +470,18 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
     assert_holds(&error, out_point);
     let asked = identity_signer.asked();
     assert!(!asked.is_empty(), "the create reached the identity signer");
-    assert!(asked.iter().all(|key_type| *key_type == KeyType::ML_DSA_65));
+    assert_eq!(
+        asked[0],
+        KeyType::ML_DSA_65_ECDSA_P384,
+        "the MASTER key first"
+    );
+    assert!(
+        asked.iter().all(
+            |key_type| keys.iter().any(|key| key.key.key_type() == *key_type)
+                && *key_type != KeyType::ECDSA_SECP256K1
+        ),
+        "only the new identity's post-quantum keys: {asked:?}"
+    );
 
     let classical =
         classical_new_identity_keys(&seed, network, 0, CLASSICAL_NEW_IDENTITY_KEY_COUNT)

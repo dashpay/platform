@@ -11,7 +11,9 @@
 use crate::error::WasmSdkError;
 use crate::sdk::WasmSdk;
 use crate::wallet::seed_source::{network_from_options, seed_from_options, u32_from_options};
+use dash_sdk::dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dash_sdk::dpp::identity::{IdentityPublicKey, KeyType};
+use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::identity_keys::{
     check_identity_create_keys_now, derive_identity_key, derive_identity_signing_keys,
     derive_new_identity_keys, find_identities_from_seed,
@@ -53,6 +55,12 @@ export type NewIdentityKeysOptions = WalletSeedSource & {
   network: NetworkLike;
   /** The identity's index in the wallet, an integer below 2^31. */
   identityIndex: number;
+  /**
+   * The protocol version the identity is created at. Where it has the key exchange contract (16
+   * on), the identity registers its two key exchange keys too. Defaults to the latest version
+   * this SDK knows; a version it does not know is refused.
+   */
+  protocolVersion?: number;
 };
 
 /**
@@ -126,7 +134,9 @@ pub struct DerivedIdentityKeyWasm {
 
 #[wasm_bindgen(js_class = DerivedIdentityKey)]
 impl DerivedIdentityKeyWasm {
-    /// The private key, in the form the SDK signs with: the 32 byte seed of the key pair. A
+    /// The private key, in the form the SDK keeps it: 32 bytes for `ML_DSA_65` and `ML_DSA_44`
+    /// (the seed of the key pair), 80 for `ML_DSA_65_ECDSA_P384` (the ML-DSA seed, then the
+    /// P-384 scalar), 112 for `ML_KEM_768_ECDH_P384` (the ML-KEM seed, then the P-384 scalar). A
     /// copy made straight into JavaScript memory, so no unwiped copy is left in the module's:
     /// the object wipes its own when it is freed (`free()`), the copy is the caller's to clear.
     #[wasm_bindgen(getter = "privateKey")]
@@ -160,8 +170,12 @@ pub struct NewIdentityKeysWasm {
 
 #[wasm_bindgen(js_class = NewIdentityKeys)]
 impl NewIdentityKeysWasm {
-    /// The keys, by key id: AUTHENTICATION MASTER (0), AUTHENTICATION HIGH (1), AUTHENTICATION
-    /// CRITICAL (2) and TRANSFER CRITICAL (3), all `ML_DSA_65`. Add them to the identity.
+    /// The keys, by key id: AUTHENTICATION MASTER (0, `ML_DSA_65_ECDSA_P384`), AUTHENTICATION
+    /// HIGH (1, `ML_DSA_44`), AUTHENTICATION CRITICAL (2, `ML_DSA_65`) and TRANSFER CRITICAL (3,
+    /// `ML_DSA_65`), then, where the protocol version has the key exchange contract, the key
+    /// key exchanges are written to (4, `ML_KEM_768_ECDH_P384` DECRYPTION MEDIUM) and the key
+    /// that signs them (5, `ML_DSA_65_ECDSA_P384` AUTHENTICATION HIGH), both bound to the key
+    /// exchange contract's `keyExchange` type. Add them to the identity.
     #[wasm_bindgen(getter = "publicKeys")]
     pub fn public_keys(&self) -> Vec<IdentityPublicKeyWasm> {
         self.public_keys
@@ -171,9 +185,10 @@ impl NewIdentityKeysWasm {
             .collect()
     }
 
-    /// A signer holding the keys' private keys, for the identity create (which proves
-    /// possession of each key) and the identity's later transitions. A copy: free it, and this
-    /// object, to wipe the keys.
+    /// A signer holding the private keys of the keys that sign, for the identity create (which
+    /// proves possession of each) and the identity's later transitions: every key but the key
+    /// exchange recipient key, which signs nothing (`deriveIdentityKey` derives it again when it
+    /// is needed). A copy: free it, and this object, to wipe the keys.
     #[wasm_bindgen(getter = "signer")]
     pub fn signer(&self) -> IdentitySignerWasm {
         self.signer.clone()
@@ -231,10 +246,13 @@ impl WasmSdk {
     }
 
     /// Derives the keys the identity at an identity index of a wallet registers when it is
-    /// created, and a signer holding their private keys: AUTHENTICATION MASTER (key id 0,
-    /// `ML_DSA_65_ECDSA_P384`), AUTHENTICATION HIGH (1, `ML_DSA_44`), AUTHENTICATION CRITICAL
-    /// (2, `ML_DSA_65`) and TRANSFER CRITICAL (3, `ML_DSA_65`), each derived at its key id. The
-    /// private keys never leave the signer.
+    /// created at a protocol version (`protocolVersion`, the latest this SDK knows by default),
+    /// and a signer holding the private keys of those that sign: the SDK's set
+    /// (`derive_new_identity_keys`, the set the Rust wallet registers too). AUTHENTICATION
+    /// MASTER (key id 0, `ML_DSA_65_ECDSA_P384`), AUTHENTICATION HIGH (1, `ML_DSA_44`),
+    /// AUTHENTICATION CRITICAL (2, `ML_DSA_65`) and TRANSFER CRITICAL (3, `ML_DSA_65`), then,
+    /// where the version has the key exchange contract, the two key exchange keys at 4 and 5,
+    /// each derived at its key id. The private keys never leave the signer.
     ///
     /// Check the keys at the network's protocol version (`checkIdentityCreateKeys`) before
     /// funding the identity: a network before protocol version 16 refuses post-quantum keys.
@@ -245,13 +263,30 @@ impl WasmSdk {
         let options: JsValue = options.into();
         let network = network_from_options(&options)?;
         let identity_index = u32_from_options(&options, "identityIndex")?;
+        let platform_version =
+            match try_from_options_optional_with(&options, "protocolVersion", |value| {
+                try_to_u32(value, "protocolVersion")
+            })? {
+                Some(protocol_version) => PlatformVersion::get(protocol_version).map_err(|_| {
+                    WasmSdkError::invalid_argument(format!(
+                    "protocolVersion {protocol_version} is not one this SDK knows (it knows up \
+                     to {})",
+                    PlatformVersion::latest().protocol_version
+                ))
+                })?,
+                None => PlatformVersion::latest(),
+            };
         // The secret last, so no other read runs while it is held.
         let seed = seed_from_options(&options)?;
-        let keys = derive_new_identity_keys(&seed, network, identity_index)?;
+        let keys = derive_new_identity_keys(&seed, network, identity_index, platform_version)?;
         let mut signer = IdentitySignerWasm::default();
         let mut public_keys = Vec::with_capacity(keys.len());
         for key in keys {
-            signer.add_identity_key_with_private_key(&key.public_key, key.private_key)?;
+            // The key exchange recipient key signs nothing, and the create asks for no proof
+            // of possession of it
+            if key.public_key.key_type().signs_with_private_key() {
+                signer.add_identity_key_with_private_key(&key.public_key, key.private_key)?;
+            }
             public_keys.push(key.public_key);
         }
         Ok(NewIdentityKeysWasm {

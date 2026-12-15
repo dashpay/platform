@@ -137,8 +137,9 @@ const _: [u8; 8] = [0u8; std::mem::align_of::<NewIdentityKeyFFI>()];
 /// [`platform_wallet_new_identity_keys_free`]; a zero struct (null `items`, `count == 0`) is
 /// released as a no-op.
 ///
-/// Layout on a 64-bit target (24 bytes, alignment 8): `items` at 0, `count` at 8,
-/// `funding_minimum_credits` at 16.
+/// Layout on a 64-bit target (32 bytes, alignment 8): `items` at 0, `count` at 8,
+/// `funding_minimum_credits` at 16, `takes_classical_dashpay_keys` at 24 (one byte, then 7 bytes
+/// of padding).
 #[repr(C)]
 pub struct NewIdentityKeysFFI {
     /// Pointer to `count` contiguous rows, null when `count == 0`.
@@ -155,9 +156,20 @@ pub struct NewIdentityKeysFFI {
     /// The registration refuses an amount below the estimate for the keys it is given. `0` on
     /// failure.
     pub funding_minimum_credits: u64,
+    /// Whether a new identity created with these keys may also register the classical DashPay
+    /// pair, at the protocol version they were decided at: `true` where the network has no key
+    /// exchange contract, `false` where it has (protocol version 16 on), as every registration
+    /// refuses the pair there (`ErrorNewIdentityClassicalDashPayKeys`). Rust's answer
+    /// (`platform_wallet::new_identity_takes_classical_dashpay_keys`), the one rule the refusal
+    /// applies too: a host adds the pair only when this is `true`, and never infers it from
+    /// the keys or the funding minimum. [`platform_wallet_new_identity_takes_classical_dashpay_keys`]
+    /// answers the same before any key is derived. `false` from
+    /// [`platform_wallet_key_exchange_keys`], whose keys are for an identity update, and on
+    /// failure.
+    pub takes_classical_dashpay_keys: bool,
 }
 
-const _: [u8; 24] = [0u8; std::mem::size_of::<NewIdentityKeysFFI>()];
+const _: [u8; 32] = [0u8; std::mem::size_of::<NewIdentityKeysFFI>()];
 const _: [u8; 8] = [0u8; std::mem::align_of::<NewIdentityKeysFFI>()];
 
 impl NewIdentityKeysFFI {
@@ -166,6 +178,7 @@ impl NewIdentityKeysFFI {
             items: ptr::null_mut(),
             count: 0,
             funding_minimum_credits: 0,
+            takes_classical_dashpay_keys: false,
         }
     }
 }
@@ -266,13 +279,15 @@ fn new_identity_key_row(
     })
 }
 
-/// Hands `rows` to the host through `out_keys`, with `funding_minimum_credits`.
+/// Hands `rows` to the host through `out_keys`, with `funding_minimum_credits` and
+/// `takes_classical_dashpay_keys`.
 ///
 /// # Safety
 /// `out_keys` must be valid for writes.
 unsafe fn hand_over(
     rows: Vec<NewIdentityKeyFFI>,
     funding_minimum_credits: u64,
+    takes_classical_dashpay_keys: bool,
     out_keys: *mut NewIdentityKeysFFI,
 ) {
     let rows = rows.into_boxed_slice();
@@ -281,6 +296,7 @@ unsafe fn hand_over(
         items: Box::into_raw(rows) as *mut NewIdentityKeyFFI,
         count,
         funding_minimum_credits,
+        takes_classical_dashpay_keys,
     };
 }
 
@@ -464,6 +480,10 @@ pub unsafe extern "C" fn platform_wallet_derive_and_persist_new_identity_keys(
         Ok(found) => found,
         Err(result) => return result,
     };
+    let takes_classical_dashpay_keys = match keys.takes_classical_dashpay_keys() {
+        Ok(takes) => takes,
+        Err(error) => return error.into(),
+    };
     let NewIdentityKeys {
         keys,
         funding_minimum_credits,
@@ -491,7 +511,12 @@ pub unsafe extern "C" fn platform_wallet_derive_and_persist_new_identity_keys(
             }
         }
     }
-    hand_over(rows, funding_minimum_credits, out_keys);
+    hand_over(
+        rows,
+        funding_minimum_credits,
+        takes_classical_dashpay_keys,
+        out_keys,
+    );
     PlatformWalletFFIResult::ok()
 }
 
@@ -533,6 +558,10 @@ pub unsafe extern "C" fn platform_wallet_new_identity_keys(
         Ok(found) => found,
         Err(result) => return result,
     };
+    let takes_classical_dashpay_keys = match keys.takes_classical_dashpay_keys() {
+        Ok(takes) => takes,
+        Err(error) => return error.into(),
+    };
     let mut rows = Vec::with_capacity(keys.keys.len());
     for key in keys.keys {
         let row = new_identity_key_row(&key.key, &key.derivation_path, Some(&key.private_key));
@@ -552,7 +581,12 @@ pub unsafe extern "C" fn platform_wallet_new_identity_keys(
         release_rows(rows);
         return error.into();
     }
-    hand_over(rows, keys.funding_minimum_credits, out_keys);
+    hand_over(
+        rows,
+        keys.funding_minimum_credits,
+        takes_classical_dashpay_keys,
+        out_keys,
+    );
     PlatformWalletFFIResult::ok()
 }
 
@@ -595,6 +629,53 @@ pub unsafe extern "C" fn platform_wallet_new_identity_funding_minimum(
     }) {
         Ok(credits) => {
             *out_credits = credits;
+            PlatformWalletFFIResult::ok()
+        }
+        Err(error) => error.into(),
+    }
+}
+
+/// Whether a new identity of the wallet behind `wallet_handle` may register the classical
+/// DashPay pair (an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security level bound to
+/// DashPay's `contactRequest` documents) after its keys, at the protocol version the network
+/// proves now: `true` where the network has no key exchange contract, `false` where it has
+/// (protocol version 16 on), as every registration refuses the pair there
+/// (`ErrorNewIdentityClassicalDashPayKeys`). For a screen to decide whether to offer the pair
+/// before any key is derived; it needs no seed. Rust's answer
+/// (`IdentityWallet::new_identity_takes_classical_dashpay_keys_now`), from the one rule the
+/// refusal applies too, and the same answer `NewIdentityKeysFFI::takes_classical_dashpay_keys`
+/// gives for the version the keys were derived at, which is the one to follow when they are at
+/// hand. A host never infers it from the keys or the funding minimum. Written to `out_takes` on
+/// success.
+///
+/// Errors: `ErrorNullPointer` for a null pointer; `NotFound` for an unknown wallet handle;
+/// `ErrorWalletOperation` inside a Tokio runtime; `ErrorNetworkProtocolVersionUnsupported` for a
+/// network version this build does not know; and the SDK's error when the network's version
+/// cannot be proved. All are marked as not sent.
+///
+/// # Safety
+/// `out_takes` must be valid for writes.
+#[no_mangle]
+pub unsafe extern "C" fn platform_wallet_new_identity_takes_classical_dashpay_keys(
+    wallet_handle: Handle,
+    out_takes: *mut bool,
+) -> PlatformWalletFFIResult {
+    check_ptr!(out_takes);
+    *out_takes = false;
+    if let Err(result) = ensure_not_on_runtime("new identity classical DashPay keys check") {
+        return result;
+    }
+    let (_, identity_wallet) = match identity_wallet_of(wallet_handle) {
+        Ok(found) => found,
+        Err(result) => return result,
+    };
+    match block_on_worker(async move {
+        identity_wallet
+            .new_identity_takes_classical_dashpay_keys_now()
+            .await
+    }) {
+        Ok(takes) => {
+            *out_takes = takes;
             PlatformWalletFFIResult::ok()
         }
         Err(error) => error.into(),
@@ -707,7 +788,7 @@ pub unsafe extern "C" fn platform_wallet_key_exchange_keys(
             }
         }
     }
-    hand_over(rows, 0, out_keys);
+    hand_over(rows, 0, false, out_keys);
     PlatformWalletFFIResult::ok()
 }
 
@@ -989,6 +1070,12 @@ mod tests {
             out.funding_minimum_credits,
             expected.funding_minimum_credits
         );
+        // Where the network has key exchanges, a new identity takes no classical pair
+        assert!(!out.takes_classical_dashpay_keys);
+        assert_eq!(
+            out.takes_classical_dashpay_keys,
+            expected.takes_classical_dashpay_keys().expect("known")
+        );
         let expected = expected.keys;
         let wallet_id = PLATFORM_WALLET_STORAGE
             .with_item(handle, |wallet| wallet.wallet_id())
@@ -1127,6 +1214,8 @@ mod tests {
             out.funding_minimum_credits,
             expected.funding_minimum_credits
         );
+        // Before key exchanges, a new identity may take the classical pair
+        assert!(out.takes_classical_dashpay_keys);
         let expected = expected.keys;
         let persisted = unsafe { (*captured).0.lock().unwrap().clone() };
         assert_eq!(persisted.len(), CLASSICAL_NEW_IDENTITY_KEY_COUNT as usize);
@@ -1252,6 +1341,10 @@ mod tests {
             assert_eq!(
                 out.funding_minimum_credits,
                 expected.funding_minimum_credits
+            );
+            assert_eq!(
+                out.takes_classical_dashpay_keys,
+                expected.takes_classical_dashpay_keys().expect("known")
             );
             let expected = expected.keys;
             let returned = unsafe { rows(&out) };
@@ -1469,6 +1562,41 @@ mod tests {
         };
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
     }
+
+    /// Whether a new identity takes the classical DashPay pair is the wallet's answer at the
+    /// network's version, without any key derived: `true` before the key exchange contract,
+    /// `false` where the network has it, the same answer the keys derived there carry.
+    #[test]
+    fn should_say_whether_a_new_identity_takes_the_classical_dashpay_pair() {
+        for (version, takes) in [
+            (PlatformVersion::latest().protocol_version, false),
+            (before_post_quantum_keys(), true),
+        ] {
+            let (_manager, handle) = wallet_at(Some(version));
+            let mut out_takes = !takes;
+            let result = unsafe {
+                platform_wallet_new_identity_takes_classical_dashpay_keys(handle, &mut out_takes)
+            };
+            assert_eq!(result.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(out_takes, takes, "protocol version {version}");
+            assert_eq!(
+                out_takes,
+                platform_wallet::new_identity_takes_classical_dashpay_keys(version).expect("known")
+            );
+            PLATFORM_WALLET_STORAGE.remove(handle);
+        }
+
+        let mut out_takes = true;
+        let result = unsafe {
+            platform_wallet_new_identity_takes_classical_dashpay_keys(Handle::MAX, &mut out_takes)
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::NotFound);
+        assert!(!out_takes);
+        let result = unsafe {
+            platform_wallet_new_identity_takes_classical_dashpay_keys(Handle::MAX, ptr::null_mut())
+        };
+        assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorNullPointer);
+    }
     /// The identity the test wallet holds at `IDENTITY_INDEX`, with `keys` key ids 0 to
     /// `keys - 1` of secp256k1 authentication keys and no key a key exchange can be written to.
     fn hold_identity(handle: Handle, keys: u32) -> dpp::prelude::Identifier {
@@ -1596,6 +1724,7 @@ mod tests {
                 assert_eq!(returned.len(), 2);
                 assert_eq!(persisted.len(), 2);
                 assert_eq!(out.funding_minimum_credits, 0);
+                assert!(!out.takes_classical_dashpay_keys);
                 for ((key, (row, path, public_key, private_key)), persisted) in
                     expected.iter().zip(&returned).zip(&persisted)
                 {

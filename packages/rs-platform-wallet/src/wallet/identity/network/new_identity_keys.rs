@@ -3,9 +3,10 @@
 //! registered key its derivation breadcrumb when its type alone does not.
 //!
 //! Where the network admits post-quantum identity keys, a new identity registers the SDK's set
-//! (`dash_sdk::platform::identity_keys::derive_new_identity_keys`), and where it has the key
-//! exchange contract the two keys it holds for key exchanges after them ([`key_exchange_key`],
-//! [`key_exchange_signing_key`]). Before that the network does
+//! (`dash_sdk::platform::identity_keys::derive_new_identity_keys`), which where the network has
+//! the key exchange contract ends with the two keys it holds for key exchanges
+//! ([`key_exchange_key`], [`key_exchange_signing_key`]). The SDK defines the set and each key's
+//! role once, for this wallet and the JavaScript SDK alike. Before that the network does
 //! not know the key type, so a new identity registers the classical set this module owns
 //! ([`classical_new_identity_keys`]): secp256k1 keys on DIP-9's ECDSA identity path. The SDK's
 //! admission rule (`check_identity_create_keys`) makes the choice, here alone: a host asks for
@@ -15,7 +16,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Weak};
 
 use dash_sdk::platform::identity_keys::{
-    check_identity_create_keys, derive_new_identity_keys, IdentityCreateKeysError,
+    check_identity_create_keys, derive_key_exchange_recipient_key, derive_key_exchange_signing_key,
+    derive_new_identity_keys, IdentityCreateKeysError, IdentityKeyWithPrivateKey,
 };
 use dash_sdk::platform::key_exchange::{
     key_exchange_initiator_keys, key_exchange_recipient_keys, key_exchange_recipient_public_key,
@@ -42,9 +44,8 @@ use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::crypto::{identity_key_derivation, takes_a_derivation_breadcrumb};
 
 use super::identity_handle::{
-    derive_ecdsa_identity_auth_keypair_from_master, derive_identity_key_from_seed,
-    derive_identity_key_from_seed_for_key, identity_key_derivation_path, master_key_from_seed,
-    IdentityWallet,
+    derive_ecdsa_identity_auth_keypair_from_master, derive_identity_key_from_seed_for_key,
+    identity_key_derivation_path, master_key_from_seed, IdentityWallet,
 };
 use super::key_admission::{
     identity_create_keys_refusal, network_has_key_exchanges_at, refuse_keys_the_network_refuses,
@@ -78,14 +79,9 @@ pub fn key_exchange_key(
     identity_index: u32,
     key_id: KeyID,
 ) -> Result<NewIdentityKey, PlatformWalletError> {
-    derived_key_exchange_key(
-        seed,
-        network,
-        identity_index,
-        key_id,
-        KeyType::ML_KEM_768_ECDH_P384,
-        key_exchange_recipient_public_key,
-    )
+    let derived = derive_key_exchange_recipient_key(seed, network, identity_index, key_id)
+        .map_err(|e| sdk_derivation_error(identity_index, e))?;
+    with_derivation_path(derived, network, identity_index)
 }
 
 /// The key the identity at `identity_index` of the wallet whose BIP39 seed is `seed` signs the
@@ -104,32 +100,37 @@ pub fn key_exchange_signing_key(
     identity_index: u32,
     key_id: KeyID,
 ) -> Result<NewIdentityKey, PlatformWalletError> {
-    derived_key_exchange_key(
-        seed,
-        network,
-        identity_index,
-        key_id,
-        KeyType::ML_DSA_65_ECDSA_P384,
-        key_exchange_signing_public_key,
-    )
+    let derived = derive_key_exchange_signing_key(seed, network, identity_index, key_id)
+        .map_err(|e| sdk_derivation_error(identity_index, e))?;
+    with_derivation_path(derived, network, identity_index)
 }
 
-/// The key of `key_type` the wallet derives at `(identity_index, key_id)`, in the role `role`
-/// gives it, with its private key and path.
-fn derived_key_exchange_key(
-    seed: &[u8; 64],
+/// `derived`, a key the SDK derived for the identity at `identity_index`, with the path the
+/// wallet derives it at.
+fn with_derivation_path(
+    derived: IdentityKeyWithPrivateKey,
     network: Network,
     identity_index: u32,
-    key_id: KeyID,
-    key_type: KeyType,
-    role: fn(KeyID, Vec<u8>) -> IdentityPublicKey,
 ) -> Result<NewIdentityKey, PlatformWalletError> {
-    let derived = derive_identity_key_from_seed(seed, network, key_type, identity_index, key_id)?;
+    let derivation_path = identity_key_derivation_path(
+        network,
+        derived.public_key.key_type(),
+        identity_index,
+        derived.public_key.id(),
+    )?;
     Ok(NewIdentityKey {
-        key: role(key_id, derived.public_key_data),
+        key: derived.public_key,
         private_key: derived.private_key,
-        derivation_path: identity_key_derivation_path(network, key_type, identity_index, key_id)?,
+        derivation_path,
     })
+}
+
+/// The wallet's error for an SDK derivation of a key of the identity at `identity_index` that
+/// failed.
+fn sdk_derivation_error(identity_index: u32, error: dash_sdk::Error) -> PlatformWalletError {
+    PlatformWalletError::InvalidIdentityData(format!(
+        "Failed to derive the keys of the identity at index {identity_index}: {error}"
+    ))
 }
 
 /// The key ids the wallet derives an identity key at: hardened child indices, below 2^31
@@ -251,6 +252,31 @@ pub struct NewIdentityKeys {
     pub funding_minimum_credits: Credits,
 }
 
+impl NewIdentityKeys {
+    /// Whether a new identity created with these keys may also register the classical DashPay
+    /// pair, at the protocol version they were decided at
+    /// ([`new_identity_takes_classical_dashpay_keys`]).
+    pub fn takes_classical_dashpay_keys(&self) -> Result<bool, PlatformWalletError> {
+        new_identity_takes_classical_dashpay_keys(self.network_version)
+    }
+}
+
+/// Whether a new identity, created when the network runs protocol version `network_version`,
+/// may register the classical DashPay pair (an ENCRYPTION and a DECRYPTION secp256k1 key bound
+/// to DashPay's `contactRequest` documents) after its keys: `true` where the network has no key
+/// exchange contract, `false` where it has, as every create refuses the pair there
+/// ([`PlatformWalletError::NewIdentityClassicalDashPayKeys`]). The one rule, decided here and by
+/// the refusal alike ([`network_has_key_exchanges_at`]): a host asks this, through
+/// [`IdentityWallet::new_identity_takes_classical_dashpay_keys_now`] or
+/// [`NewIdentityKeys::takes_classical_dashpay_keys`], and never infers it from the keys or the
+/// funding minimum. A version this build has no tables for is refused, marked as made before
+/// anything was dispatched.
+pub fn new_identity_takes_classical_dashpay_keys(
+    network_version: u32,
+) -> Result<bool, PlatformWalletError> {
+    Ok(!network_has_key_exchanges_at(network_version)?)
+}
+
 /// A key of a new identity the host has stored, without its private key, which was wiped once
 /// the host took it ([`IdentityWallet::persist_new_identity_keys`]).
 #[derive(Debug, Clone)]
@@ -357,32 +383,18 @@ pub fn classical_new_identity_keys(
         .collect()
 }
 
-/// The SDK's keys of a new identity (`derive_new_identity_keys`), with their paths.
+/// The SDK's keys of a new identity at `platform_version` (`derive_new_identity_keys`), with
+/// their paths.
 fn sdk_new_identity_keys(
     seed: &[u8; 64],
     network: Network,
     identity_index: u32,
+    platform_version: &PlatformVersion,
 ) -> Result<Vec<NewIdentityKey>, PlatformWalletError> {
-    let derived = derive_new_identity_keys(seed, network, identity_index).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!(
-            "Failed to derive the keys of the new identity at index {identity_index}: {e}"
-        ))
-    })?;
-    derived
+    derive_new_identity_keys(seed, network, identity_index, platform_version)
+        .map_err(|e| sdk_derivation_error(identity_index, e))?
         .into_iter()
-        .map(|derived| {
-            let derivation_path = identity_key_derivation_path(
-                network,
-                derived.public_key.key_type(),
-                identity_index,
-                derived.public_key.id(),
-            )?;
-            Ok(NewIdentityKey {
-                key: derived.public_key,
-                private_key: derived.private_key,
-                derivation_path,
-            })
-        })
+        .map(|derived| with_derivation_path(derived, network, identity_index))
         .collect()
 }
 
@@ -390,13 +402,12 @@ fn sdk_new_identity_keys(
 /// when the network runs protocol version `network_version`, each with its private key and path,
 /// and the credits an asset lock funding them must hold:
 ///
-/// - the SDK's set (`dash_sdk::platform::identity_keys::derive_new_identity_keys`) when the SDK's
-///   admission rule (`check_identity_create_keys`) takes it at `network_version`, followed,
-///   where the network has the key exchange contract ([`network_has_key_exchanges_at`]), by the
-///   two keys an identity holds for key exchanges at the next two key ids: the key an exchange
-///   is written to ([`key_exchange_key`]) and the key that signs exchanges
-///   ([`key_exchange_signing_key`]). The six keys fill an identity create
-///   (`max_public_keys_in_creation`);
+/// - the SDK's set at `network_version` (`dash_sdk::platform::identity_keys::derive_new_identity_keys`)
+///   when the SDK's admission rule (`check_identity_create_keys`) takes it there. Where the
+///   network has the key exchange contract, the SDK's set ends with the two keys an identity
+///   holds for key exchanges, at the next two key ids: the key an exchange is written to
+///   ([`key_exchange_key`]) and the key that signs exchanges ([`key_exchange_signing_key`]).
+///   The six keys fill an identity create (`max_public_keys_in_creation`);
 /// - the classical set ([`classical_new_identity_keys`], [`CLASSICAL_NEW_IDENTITY_KEY_COUNT`]
 ///   keys) when the rule finds the SDK's set not active there yet, once the rule takes the
 ///   classical set at `network_version`.
@@ -419,24 +430,17 @@ pub fn new_identity_keys(
     identity_index: u32,
     network_version: u32,
 ) -> Result<NewIdentityKeys, PlatformWalletError> {
-    let sdk_keys =
-        sdk_new_identity_keys(seed, network, identity_index).map_err(|e| e.before_dispatch())?;
+    let platform_version = PlatformVersion::get(network_version).map_err(|_| {
+        PlatformWalletError::NetworkProtocolVersionUnsupported {
+            network: network_version,
+            latest_supported: PlatformVersion::latest().protocol_version,
+        }
+        .before_dispatch()
+    })?;
+    let sdk_keys = sdk_new_identity_keys(seed, network, identity_index, platform_version)
+        .map_err(|e| e.before_dispatch())?;
     let keys =
         match check_identity_create_keys(network_version, sdk_keys.iter().map(|key| &key.key)) {
-            Ok(()) if network_has_key_exchanges_at(network_version)? => {
-                let mut keys = sdk_keys;
-                let recipient_key_id = keys.len() as KeyID;
-                keys.push(
-                    key_exchange_key(seed, network, identity_index, recipient_key_id)
-                        .map_err(|e| e.before_dispatch())?,
-                );
-                keys.push(
-                    key_exchange_signing_key(seed, network, identity_index, recipient_key_id + 1)
-                        .map_err(|e| e.before_dispatch())?,
-                );
-                refuse_keys_the_network_refuses(network_version, keys.iter().map(|key| &key.key))?;
-                keys
-            }
             Ok(()) => sdk_keys,
             Err(IdentityCreateKeysError::NotActive { .. }) => {
                 drop(sdk_keys);
@@ -836,6 +840,17 @@ impl IdentityWallet {
         identity_id: &Identifier,
     ) -> Result<bool, PlatformWalletError> {
         Ok(self.key_exchange_key_slot(identity_id).await?.is_some())
+    }
+
+    /// [`new_identity_takes_classical_dashpay_keys`] at the protocol version the network runs as
+    /// of this call (one proved query, as the funding minimum proves it): whether a new identity
+    /// of this wallet may register the classical DashPay pair, for a screen to decide before
+    /// any key is derived. Needs no seed. Refused, as made before anything was dispatched, when
+    /// the network's version cannot be proved or is one this build has no tables for.
+    pub async fn new_identity_takes_classical_dashpay_keys_now(
+        &self,
+    ) -> Result<bool, PlatformWalletError> {
+        new_identity_takes_classical_dashpay_keys(network_protocol_version_now(&self.sdk).await?)
     }
 
     /// [`new_identity_funding_minimum_now`] on this wallet's SDK and network: the credits an

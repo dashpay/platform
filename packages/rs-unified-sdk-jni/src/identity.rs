@@ -38,7 +38,7 @@ use crate::support::{
     throw_handback_failure, throw_sdk_exception, JCStringError,
 };
 use jni::objects::{JByteArray, JClass, JString, JValue};
-use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject};
+use jni::sys::{jboolean, jbyteArray, jint, jlong, jobject, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
 use platform_wallet_ffi::derive_connect_key::ConnectDerivedKeyFFI;
@@ -333,6 +333,13 @@ unsafe fn encode_preview_rows(previews: &IdentityKeyPreviewsFFI) -> Vec<u8> {
 /// u64  funding_minimum_credits   (for exactly these keys; see `newIdentityFundingMinimum`
 ///                                 for the figure with the classical DashPay pair, which
 ///                                 counts only before the key exchange contract)
+/// u8   takes_classical_dashpay_keys (1 where a new identity created with these keys may also
+///                                 register the classical DashPay pair, at the protocol
+///                                 version they were derived at: the network has no key
+///                                 exchange contract; 0 where it has, as every registration
+///                                 refuses the pair there. Rust's answer: add the pair only
+///                                 on 1, never infer it; see
+///                                 `newIdentityTakesClassicalDashPayKeys`)
 /// u32  row_count
 /// repeat row_count times, in key id order:
 ///   u32  key_id
@@ -378,6 +385,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIde
             items: ptr::null_mut(),
             count: 0,
             funding_minimum_credits: 0,
+            takes_classical_dashpay_keys: false,
         };
         let result = unsafe {
             platform_wallet_ffi::platform_wallet_new_identity_keys(
@@ -446,7 +454,7 @@ unsafe fn encode_new_identity_keys(
     let count = u32::try_from(rows.len()).map_err(|_| "too many keys".to_string())?;
     // Reserve the whole blob up front, so the private keys are never left behind in a
     // buffer a reallocation freed.
-    let capacity = rows.iter().fold(12usize, |total, row| {
+    let capacity = rows.iter().fold(13usize, |total, row| {
         total
             .saturating_add(13 + 1 + 32 + 2)
             .saturating_add(row.public_key_len)
@@ -466,6 +474,7 @@ unsafe fn encode_new_identity_keys(
     });
     out.reserve_exact(capacity);
     out.extend_from_slice(&keys.funding_minimum_credits.to_be_bytes());
+    out.push(u8::from(keys.takes_classical_dashpay_keys));
     out.extend_from_slice(&count.to_be_bytes());
     for row in rows {
         out.extend_from_slice(&row.key_id.to_be_bytes());
@@ -539,6 +548,40 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIde
                 throw_sdk_exception(env, 99, "the funding minimum does not fit a Long");
                 0
             }
+        }
+    })
+}
+
+/// Whether a new identity of the wallet may register the classical DashPay pair after its keys,
+/// at the protocol version the network proves now, for the create screen to decide whether to
+/// offer the pair before any key is derived: thin marshaler over
+/// `platform_wallet_new_identity_takes_classical_dashpay_keys`. Rust answers: `true` where the
+/// network has no key exchange contract, `false` where it has (protocol version 16 on), as
+/// every registration refuses the pair there. The `newIdentityKeys` blob carries the same answer
+/// for the version its keys were derived at, which is the one to follow once the keys are at
+/// hand. Kotlin never infers it from the keys or the funding minimum. Needs no seed. Throws
+/// `DashSDKException` with the platform-wallet code offset by 1000 on a failure.
+#[no_mangle]
+pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityTakesClassicalDashPayKeys(
+    mut env: JNIEnv,
+    _class: JClass,
+    wallet_handle: jlong,
+) -> jboolean {
+    guard(&mut env, JNI_FALSE, |env| {
+        let mut takes = false;
+        let result = unsafe {
+            platform_wallet_ffi::platform_wallet_new_identity_takes_classical_dashpay_keys(
+                wallet_handle as Handle,
+                &mut takes,
+            )
+        };
+        if take_pwffi_error(env, result) {
+            return JNI_FALSE;
+        }
+        if takes {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
         }
     })
 }
@@ -1709,7 +1752,7 @@ mod tests {
 
     /// The decoder Kotlin mirrors: strict, refusing trailing bytes. Returns the funding minimum
     /// and the rows.
-    fn decode(blob: &[u8]) -> (u64, Vec<DecodedKey>) {
+    fn decode(blob: &[u8]) -> (u64, bool, Vec<DecodedKey>) {
         fn take<'a>(blob: &mut &'a [u8], n: usize) -> &'a [u8] {
             let (head, tail) = blob.split_at(n);
             *blob = tail;
@@ -1721,6 +1764,11 @@ mod tests {
         }
         let mut blob = blob;
         let funding_minimum = u64::from_be_bytes(take(&mut blob, 8).try_into().unwrap());
+        let takes_classical_dashpay_keys = match take(&mut blob, 1)[0] {
+            0 => false,
+            1 => true,
+            other => panic!("takes_classical_dashpay_keys is {other}, not 0 or 1"),
+        };
         let count = u32::from_be_bytes(take(&mut blob, 4).try_into().unwrap());
         let rows = (0..count)
             .map(|_| {
@@ -1746,7 +1794,7 @@ mod tests {
             })
             .collect();
         assert!(blob.is_empty(), "no trailing bytes");
-        (funding_minimum, rows)
+        (funding_minimum, takes_classical_dashpay_keys, rows)
     }
 
     /// A row borrowing `public_key`, `path` and `private_key`.
@@ -1815,14 +1863,19 @@ mod tests {
             items: rows.as_mut_ptr(),
             count: rows.len(),
             funding_minimum_credits: 366_788_400,
+            takes_classical_dashpay_keys: true,
         };
 
         let blob = unsafe { encode_new_identity_keys(&keys) }.expect("a blob");
+        // The answer is one byte right after the big-endian funding minimum
+        assert_eq!(&blob[..8], &366_788_400u64.to_be_bytes());
+        assert_eq!(blob[8], 1);
 
         assert_eq!(
             decode(&blob),
             (
                 366_788_400,
+                true,
                 vec![
                     DecodedKey {
                         key_id: 0,
@@ -1859,16 +1912,17 @@ mod tests {
         );
     }
 
-    /// No rows encode as a zero minimum and a zero count.
+    /// No rows encode as a zero minimum, a zero answer and a zero count.
     #[test]
     fn should_encode_no_keys_as_a_zero_count() {
         let keys = NewIdentityKeysFFI {
             items: std::ptr::null_mut(),
             count: 0,
             funding_minimum_credits: 0,
+            takes_classical_dashpay_keys: false,
         };
         let blob = unsafe { encode_new_identity_keys(&keys) }.expect("a blob");
-        assert_eq!(blob.as_slice(), &[0u8; 12]);
+        assert_eq!(blob.as_slice(), &[0u8; 13]);
     }
 
     /// A field longer than a `u16` length is refused, never cut.
@@ -1882,6 +1936,7 @@ mod tests {
             items: rows.as_mut_ptr(),
             count: rows.len(),
             funding_minimum_credits: 366_788_400,
+            takes_classical_dashpay_keys: false,
         };
         let refused = unsafe { encode_new_identity_keys(&keys) }.expect_err("too long");
         assert!(refused.contains("public key"), "{refused}");

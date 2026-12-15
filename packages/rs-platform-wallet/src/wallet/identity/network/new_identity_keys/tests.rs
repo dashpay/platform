@@ -91,7 +91,7 @@ fn latest() -> u32 {
 /// active at, by dpp's activation rule.
 fn before_post_quantum_keys() -> u32 {
     let keys: Vec<IdentityPublicKeyInCreation> =
-        derive_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX)
+        derive_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, PlatformVersion::latest())
             .expect("the SDK's keys")
             .iter()
             .map(|key| IdentityPublicKeyInCreation::from(&key.public_key))
@@ -138,9 +138,15 @@ fn should_return_the_sdks_post_quantum_keys_where_the_network_admits_them() {
         .expect("keys")
         .keys;
     let expected =
-        derive_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX).expect("the SDK's keys");
+        derive_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, PlatformVersion::latest())
+            .expect("the SDK's keys");
 
-    assert_eq!(keys.len(), expected.len() + 2);
+    // The wallet registers the SDK's set as it is, its key exchange keys included
+    assert_eq!(keys.len(), expected.len());
+    for (key, expected) in keys.iter().zip(&expected) {
+        assert_eq!(key.key, expected.public_key);
+        assert_eq!(*key.private_key, *expected.private_key);
+    }
     assert_eq!(
         keys.len(),
         usize::from(
@@ -960,4 +966,27 @@ async fn should_stop_at_the_first_key_the_store_refuses() {
         .expect_err("the store refused");
     assert!(matches!(error, PlatformWalletError::Persistence(_)));
     assert_eq!(calls, 1);
+}
+
+/// A new identity takes the classical DashPay pair only where the network has no key exchange
+/// contract, and the keys decided at a version give the same answer as the rule itself. A
+/// version this build does not know is refused, as made before anything was dispatched.
+#[test]
+fn should_take_the_classical_dashpay_pair_only_where_the_network_has_no_key_exchanges() {
+    let before = before_post_quantum_keys();
+    assert!(new_identity_takes_classical_dashpay_keys(before).expect("known"));
+    assert!(!new_identity_takes_classical_dashpay_keys(latest()).expect("known"));
+    for network_version in [before, latest()] {
+        let keys =
+            new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, network_version).expect("keys");
+        assert_eq!(
+            keys.takes_classical_dashpay_keys().expect("known"),
+            new_identity_takes_classical_dashpay_keys(network_version).expect("known"),
+            "protocol version {network_version}"
+        );
+    }
+
+    let error = new_identity_takes_classical_dashpay_keys(latest() + 1000)
+        .expect_err("a version this build does not know");
+    assert!(matches!(error.payment_delivery(), PaymentDelivery::NotSent));
 }

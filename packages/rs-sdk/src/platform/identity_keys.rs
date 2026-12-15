@@ -48,6 +48,11 @@ pub const IDENTITY_GAP_LIMIT: u32 = 5;
 /// unique, so an identity is found again by its hash (`find_identities_from_seed`). The HIGH
 /// key signs most often, so it takes the smallest post-quantum signature, ML-DSA-44's 2,420
 /// bytes.
+///
+/// Where the network has the key exchange contract ([`has_key_exchange_contract`]), a new
+/// identity registers after these the two keys it holds for key exchanges, at
+/// [`NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID`] and [`NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID`]
+/// (`derive_new_identity_keys`): six keys, which fill an identity create.
 pub const NEW_IDENTITY_KEYS: [(Purpose, SecurityLevel, KeyType); 4] = [
     (
         Purpose::AUTHENTICATION,
@@ -79,6 +84,22 @@ pub const NEW_IDENTITY_MASTER_KEY_TYPE: KeyType = NEW_IDENTITY_KEYS[MASTER_KEY_I
 /// The key id of the key an identity is found by: the MASTER key of
 /// [`NEW_IDENTITY_KEYS`].
 pub const MASTER_KEY_ID: KeyID = 0;
+
+/// The key id of the key key exchanges are written to, in a new identity that registers its
+/// key exchange keys: the one after [`NEW_IDENTITY_KEYS`].
+pub const NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID: KeyID = NEW_IDENTITY_KEYS.len() as KeyID;
+
+/// The key id of the key that signs the key exchanges a new identity writes, in a new identity
+/// that registers its key exchange keys: the one after the recipient key.
+pub const NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID: KeyID =
+    NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID + 1;
+
+/// Whether a network at `platform_version` has the key exchange contract, read from that
+/// version's system contracts: where it does, a new identity registers its key exchange keys
+/// (`derive_new_identity_keys`), and an identity created before may add them.
+pub fn has_key_exchange_contract(platform_version: &PlatformVersion) -> bool {
+    platform_version.system_data_contracts.key_exchange != 0
+}
 
 /// Why the keys of an identity create are refused before anything is sent.
 #[derive(Debug, thiserror::Error)]
@@ -217,12 +238,23 @@ mod derivation {
     use zeroize::Zeroizing;
 
     use super::{
-        IDENTITY_GAP_LIMIT, MASTER_KEY_ID, NEW_IDENTITY_KEYS, NEW_IDENTITY_MASTER_KEY_TYPE,
+        has_key_exchange_contract, IDENTITY_GAP_LIMIT, MASTER_KEY_ID, NEW_IDENTITY_KEYS,
+        NEW_IDENTITY_MASTER_KEY_TYPE,
+    };
+    #[cfg(feature = "key-exchange-contract")]
+    use super::{
+        NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID, NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID,
+    };
+    #[cfg(feature = "key-exchange-contract")]
+    use crate::platform::key_exchange::{
+        key_exchange_recipient_public_key, key_exchange_signing_public_key,
     };
     use crate::platform::proto::ResponseMetadata;
     use crate::platform::types::identity::PublicKeyHash;
     use crate::platform::Fetch;
     use crate::{Error, Sdk};
+    #[cfg(feature = "key-exchange-contract")]
+    use dpp::identity::KeyID;
 
     /// The identities feature's sub-feature 8 (`m/9'/coin_type'/5'/8'`), which a wallet's sender
     /// recovery secrets for key exchanges are derived under, one per identity index
@@ -435,11 +467,107 @@ mod derivation {
         key_type.public_key_data_from_private_key_slice(private_key, network)
     }
 
-    /// The keys the identity at `identity_index` of a wallet registers when it is created, each
-    /// with its private key: the [`NEW_IDENTITY_KEYS`], each of its own type and derived at its
-    /// key id ([`derive_identity_key`]). Sign the identity create with the private keys, which
-    /// prove possession of each key.
+    /// The keys the identity at `identity_index` of a wallet registers when it is created at
+    /// `platform_version`, each with its private key: the [`NEW_IDENTITY_KEYS`], each of its own
+    /// type and derived at its key id ([`derive_identity_key`]), then, where the version has the
+    /// key exchange contract ([`has_key_exchange_contract`]), the key key exchanges are written
+    /// to ([`derive_key_exchange_recipient_key`]) and the key that signs them
+    /// ([`derive_key_exchange_signing_key`]), at
+    /// [`NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID`] and
+    /// [`NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID`]. Sign the identity create with the private
+    /// keys of the keys that sign, which prove possession of each.
+    ///
+    /// A build without the `key-exchange-contract` feature refuses a version that has the
+    /// contract as [`Error::InvalidRequest`], rather than give a set without the two keys.
     pub fn derive_new_identity_keys(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        platform_version: &PlatformVersion,
+    ) -> Result<Vec<IdentityKeyWithPrivateKey>, Error> {
+        let keys = derive_base_identity_keys(seed, network, identity_index)?;
+        if !has_key_exchange_contract(platform_version) {
+            return Ok(keys);
+        }
+        #[cfg(feature = "key-exchange-contract")]
+        {
+            let mut keys = keys;
+            keys.push(derive_key_exchange_recipient_key(
+                seed,
+                network,
+                identity_index,
+                NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID,
+            )?);
+            keys.push(derive_key_exchange_signing_key(
+                seed,
+                network,
+                identity_index,
+                NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID,
+            )?);
+            Ok(keys)
+        }
+        #[cfg(not(feature = "key-exchange-contract"))]
+        {
+            drop(keys);
+            Err(Error::InvalidRequest(format!(
+                "a new identity at protocol version {} registers its key exchange keys, which \
+                 this build cannot make: build the SDK with the key-exchange-contract feature",
+                platform_version.protocol_version
+            )))
+        }
+    }
+
+    /// The key `key_id` of the identity at `identity_index` of a wallet that key exchanges are
+    /// written to, with its private key: an `ML_KEM_768_ECDH_P384` key derived at that key id,
+    /// in the role `key_exchange_recipient_public_key` gives it. It signs nothing.
+    #[cfg(feature = "key-exchange-contract")]
+    pub fn derive_key_exchange_recipient_key(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        key_id: KeyID,
+    ) -> Result<IdentityKeyWithPrivateKey, Error> {
+        let derived = derive_identity_key(
+            seed,
+            network,
+            KeyType::ML_KEM_768_ECDH_P384,
+            identity_index,
+            key_id,
+        )?;
+        Ok(IdentityKeyWithPrivateKey {
+            public_key: key_exchange_recipient_public_key(key_id, derived.public_key_data),
+            private_key: derived.private_key,
+        })
+    }
+
+    /// The key `key_id` of the identity at `identity_index` of a wallet that signs the key
+    /// exchanges it writes, with its private key: an `ML_DSA_65_ECDSA_P384` key derived at
+    /// that key id, in the role `key_exchange_signing_public_key` gives it. Bound to the
+    /// `keyExchange` type, it signs no state transition, only the exchanges, and the identity
+    /// create that registers it.
+    #[cfg(feature = "key-exchange-contract")]
+    pub fn derive_key_exchange_signing_key(
+        seed: &[u8; 64],
+        network: Network,
+        identity_index: u32,
+        key_id: KeyID,
+    ) -> Result<IdentityKeyWithPrivateKey, Error> {
+        let derived = derive_identity_key(
+            seed,
+            network,
+            KeyType::ML_DSA_65_ECDSA_P384,
+            identity_index,
+            key_id,
+        )?;
+        Ok(IdentityKeyWithPrivateKey {
+            public_key: key_exchange_signing_public_key(key_id, derived.public_key_data),
+            private_key: derived.private_key,
+        })
+    }
+
+    /// The [`NEW_IDENTITY_KEYS`] of the identity at `identity_index`, each of its own type and
+    /// derived at its key id.
+    fn derive_base_identity_keys(
         seed: &[u8; 64],
         network: Network,
         identity_index: u32,
@@ -944,9 +1072,14 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "core_key_wallet")]
+    // A new identity's keys include its key exchange keys at the latest version, which a build
+    // without the key exchange contract refuses to make (`no_key_exchange_contract` below)
+    #[cfg(all(feature = "core_key_wallet", feature = "key-exchange-contract"))]
     mod derivation {
         use super::super::*;
+        use crate::platform::key_exchange::{
+            key_exchange_recipient_public_key, key_exchange_signing_public_key,
+        };
         use dpp::dashcore::Network;
         use dpp::identity::identity_public_key::accessors::v0::{
             IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
@@ -1023,16 +1156,19 @@ mod tests {
         }
 
         /// A signer rebuilt from the seed holds the signing keys it reproduces and leaves out
-        /// an encryption key, which no private key signs for, though the seed reproduces it.
+        /// the decryption keys, which no private key signs for, though the seed reproduces
+        /// them: the new identity's key exchange recipient key and an ML_KEM_768 key.
         #[test]
         fn should_leave_an_encryption_key_out_of_the_signing_keys() {
-            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 0).expect("derives");
+            let keys =
+                derive_new_identity_keys(&seed(), Network::Testnet, 0, PlatformVersion::latest())
+                    .expect("derives");
             let mut public_keys: Vec<IdentityPublicKey> =
                 keys.iter().map(|key| key.public_key.clone()).collect();
-            let ml_kem = derive_identity_key(&seed(), Network::Testnet, KeyType::ML_KEM_768, 0, 4)
+            let ml_kem = derive_identity_key(&seed(), Network::Testnet, KeyType::ML_KEM_768, 0, 6)
                 .expect("derives");
             let mut encryption = public_keys[1].clone();
-            encryption.set_id(4);
+            encryption.set_id(6);
             encryption.set_key_type(KeyType::ML_KEM_768);
             encryption.set_data(ml_kem.public_key_data.into());
             public_keys.push(encryption);
@@ -1043,8 +1179,9 @@ mod tests {
                     .iter()
                     .map(|key| key.public_key.clone())
                     .collect::<Vec<_>>(),
-                public_keys[..4].to_vec(),
-                "the four keys of a new identity, the composite MASTER key among them"
+                [&public_keys[..4], &public_keys[5..6]].concat(),
+                "the new identity's signing keys, the composite MASTER key and the key exchange \
+                 signing key among them"
             );
         }
 
@@ -1102,13 +1239,18 @@ mod tests {
             );
         }
 
-        /// A new identity registers four keys, the key id being the key's index, each of its
-        /// own type: an ML_DSA_65_ECDSA_P384 MASTER key, an ML_DSA_44 HIGH key and two ML_DSA_65
-        /// keys. Platform at the latest protocol version takes them.
+        /// At a version with the key exchange contract, a new identity registers six keys, the
+        /// key id being the key's index, each of its own type: an ML_DSA_65_ECDSA_P384 MASTER
+        /// key, an ML_DSA_44 HIGH key, two ML_DSA_65 keys, then its two key exchange keys in the
+        /// roles the key exchange module gives them. Platform at the latest protocol version
+        /// takes them.
         #[test]
         fn should_derive_new_identity_keys_platform_takes() {
-            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 1).expect("derives");
-            assert_eq!(keys.len(), 4);
+            let platform_version = PlatformVersion::latest();
+            assert!(has_key_exchange_contract(platform_version));
+            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 1, platform_version)
+                .expect("derives");
+            assert_eq!(keys.len(), 6);
             assert_eq!(
                 keys.iter()
                     .map(|key| key.public_key.key_type())
@@ -1118,8 +1260,42 @@ mod tests {
                     KeyType::ML_DSA_44,
                     KeyType::ML_DSA_65,
                     KeyType::ML_DSA_65,
+                    KeyType::ML_KEM_768_ECDH_P384,
+                    KeyType::ML_DSA_65_ECDSA_P384,
                 ]
             );
+            let recipient = derive_identity_key(
+                &seed(),
+                Network::Testnet,
+                KeyType::ML_KEM_768_ECDH_P384,
+                1,
+                NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID,
+            )
+            .expect("derives");
+            let signing = derive_identity_key(
+                &seed(),
+                Network::Testnet,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                1,
+                NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID,
+            )
+            .expect("derives");
+            assert_eq!(
+                keys[4].public_key,
+                key_exchange_recipient_public_key(
+                    NEW_IDENTITY_KEY_EXCHANGE_RECIPIENT_KEY_ID,
+                    recipient.public_key_data,
+                )
+            );
+            assert_eq!(keys[4].private_key, recipient.private_key);
+            assert_eq!(
+                keys[5].public_key,
+                key_exchange_signing_public_key(
+                    NEW_IDENTITY_KEY_EXCHANGE_SIGNING_KEY_ID,
+                    signing.public_key_data,
+                )
+            );
+            assert_eq!(keys[5].private_key, signing.private_key);
             for (key, (&(purpose, security_level, key_type), key_id)) in
                 keys.iter().zip(NEW_IDENTITY_KEYS.iter().zip(0u32..))
             {
@@ -1139,19 +1315,48 @@ mod tests {
             .expect("Platform takes the keys");
         }
 
-        /// The seed reproduces the keys it registered, and not a key of another identity index
-        /// or a key it did not derive.
+        /// At a version without the key exchange contract, a new identity's keys are the four
+        /// it registered before, with no key exchange key.
+        #[test]
+        fn should_derive_the_four_keys_where_the_network_has_no_key_exchanges() {
+            let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+            assert!(!has_key_exchange_contract(platform_version));
+            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 1, platform_version)
+                .expect("derives");
+            assert_eq!(
+                keys.iter()
+                    .map(|key| key.public_key.clone())
+                    .collect::<Vec<_>>(),
+                derive_new_identity_keys(&seed(), Network::Testnet, 1, PlatformVersion::latest())
+                    .expect("derives")
+                    .into_iter()
+                    .take(NEW_IDENTITY_KEYS.len())
+                    .map(|key| key.public_key)
+                    .collect::<Vec<_>>()
+            );
+        }
+
+        /// The seed reproduces the signing keys it registered (all but the key exchange
+        /// recipient key, which signs nothing), and not a key of another identity index or a
+        /// key it did not derive.
         #[test]
         fn should_reproduce_only_the_keys_the_seed_derived_at_the_identity_index() {
-            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 0).expect("derives");
+            let keys =
+                derive_new_identity_keys(&seed(), Network::Testnet, 0, PlatformVersion::latest())
+                    .expect("derives");
             let public_keys: Vec<IdentityPublicKey> =
                 keys.iter().map(|key| key.public_key.clone()).collect();
 
             let reproduced =
                 derive_identity_signing_keys(&seed(), Network::Testnet, 0, &public_keys)
                     .expect("derives");
-            assert_eq!(reproduced.len(), 4);
-            for (reproduced, key) in reproduced.iter().zip(&keys) {
+            let signing: Vec<&IdentityKeyWithPrivateKey> = keys
+                .iter()
+                .filter(|key| key.public_key.key_type().signs_with_private_key())
+                .collect();
+            assert_eq!(signing.len(), 5);
+            assert_eq!(reproduced.len(), signing.len());
+            for (reproduced, key) in reproduced.iter().zip(signing) {
                 assert_eq!(reproduced.public_key, key.public_key);
                 assert_eq!(reproduced.private_key, key.private_key);
             }
@@ -1184,7 +1389,9 @@ mod tests {
         /// hardened child, and a key type the tree does not derive, are invalid requests.
         #[test]
         fn should_skip_a_key_id_the_tree_cannot_reach_and_refuse_invalid_requests() {
-            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 0).expect("derives");
+            let keys =
+                derive_new_identity_keys(&seed(), Network::Testnet, 0, PlatformVersion::latest())
+                    .expect("derives");
             let mut public_keys: Vec<IdentityPublicKey> =
                 keys.iter().map(|key| key.public_key.clone()).collect();
             let mut out_of_reach = public_keys[1].clone();
@@ -1193,7 +1400,9 @@ mod tests {
             let reproduced =
                 derive_identity_signing_keys(&seed(), Network::Testnet, 0, &public_keys)
                     .expect("derives");
-            assert_eq!(reproduced.len(), 4);
+            // The six keys of a new identity but its key exchange recipient key, which signs
+            // nothing
+            assert_eq!(reproduced.len(), 5);
 
             assert!(matches!(
                 derive_identity_signing_keys(&seed(), Network::Testnet, 1 << 31, &public_keys),
@@ -1214,7 +1423,9 @@ mod tests {
         #[test]
         fn should_find_an_identity_by_its_registered_master_key_hash() {
             use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
-            let keys = derive_new_identity_keys(&seed(), Network::Testnet, 3).expect("derives");
+            let keys =
+                derive_new_identity_keys(&seed(), Network::Testnet, 3, PlatformVersion::latest())
+                    .expect("derives");
             let registered = keys[MASTER_KEY_ID as usize]
                 .public_key
                 .public_key_hash()
@@ -1332,7 +1543,39 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "core_key_wallet", feature = "mocks"))]
+    #[cfg(all(feature = "core_key_wallet", not(feature = "key-exchange-contract")))]
+    mod no_key_exchange_contract {
+        use super::super::*;
+        use crate::Error;
+        use dpp::dashcore::Network;
+        use dpp::version::PlatformVersion;
+
+        /// A build without the key exchange contract refuses a new identity's keys at a version
+        /// that has the contract, rather than give the set without its two key exchange keys,
+        /// and gives the four where the version has none.
+        #[test]
+        fn should_refuse_a_version_with_key_exchanges_without_the_feature() {
+            let seed = [7u8; 64];
+            assert!(matches!(
+                derive_new_identity_keys(&seed, Network::Testnet, 0, PlatformVersion::latest()),
+                Err(Error::InvalidRequest(_))
+            ));
+            let keys = derive_new_identity_keys(
+                &seed,
+                Network::Testnet,
+                0,
+                PlatformVersion::get(15).expect("protocol version 15"),
+            )
+            .expect("derives");
+            assert_eq!(keys.len(), NEW_IDENTITY_KEYS.len());
+        }
+    }
+
+    #[cfg(all(
+        feature = "core_key_wallet",
+        feature = "key-exchange-contract",
+        feature = "mocks"
+    ))]
     mod search {
         use super::super::*;
         use crate::platform::types::identity::PublicKeyHash;
@@ -1355,8 +1598,13 @@ mod tests {
         }
 
         fn identity_at(identity_index: u32) -> Identity {
-            let keys = derive_new_identity_keys(&seed(), Network::Testnet, identity_index)
-                .expect("derives");
+            let keys = derive_new_identity_keys(
+                &seed(),
+                Network::Testnet,
+                identity_index,
+                PlatformVersion::latest(),
+            )
+            .expect("derives");
             Identity::V0(IdentityV0 {
                 id: Identifier::new([identity_index as u8 + 1; 32]),
                 public_keys: keys
