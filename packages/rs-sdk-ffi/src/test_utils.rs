@@ -61,8 +61,8 @@ pub mod test_utils {
         }))
     }
 
-    /// Counts the signatures asked of the signer in the `AtomicUsize` its context points to,
-    /// and answers each with a 65-byte all-zero signature.
+    /// Counts the signatures asked of the signer in the `AtomicUsize` its context holds a share
+    /// of, and answers each with a 65-byte all-zero signature.
     unsafe extern "C" fn counting_sign_callback(
         signer: *const c_void,
         _pubkey_bytes: *const u8,
@@ -84,19 +84,26 @@ pub mod test_utils {
         );
     }
 
-    /// A signer that counts in `signed` every signature asked of it, so a test can tell
-    /// whether a call signed anything. `signed` must outlive the signer.
-    pub fn create_counting_signer(signed: &AtomicUsize) -> Box<VTableSigner> {
+    /// Releases the counting signer's share of its counter.
+    unsafe extern "C" fn counting_destroy_callback(signer: *mut c_void) {
+        drop(Arc::from_raw(signer as *const AtomicUsize));
+    }
+
+    /// A signer that counts every signature asked of it, and its counter, so a test can tell
+    /// whether a call signed anything. The signer holds its own share of the counter, so either
+    /// may outlive the other.
+    pub fn create_counting_signer() -> (Box<VTableSigner>, Arc<AtomicUsize>) {
+        let signed = Arc::new(AtomicUsize::new(0));
         let vtable = Box::into_raw(Box::new(SignerVTable {
             sign_async: counting_sign_callback,
             can_sign_with: mock_can_sign_callback,
-            destroy: mock_destroy_callback,
+            destroy: counting_destroy_callback,
         }));
+        let context = Arc::into_raw(Arc::clone(&signed)) as *mut c_void;
         // SAFETY: the vtable was just made with Box::into_raw and the signer owns it from here;
-        // the context is `signed`, which the caller keeps alive for the signer's life.
-        Box::new(unsafe {
-            VTableSigner::from_callback(signed as *const AtomicUsize as *mut c_void, vtable, true)
-        })
+        // the context is a share of `signed`, which the signer's destroy callback releases.
+        let signer = Box::new(unsafe { VTableSigner::from_callback(context, vtable, true) });
+        (signer, signed)
     }
 
     /// A current SPV provider that resolves local contracts without a trusted-provider cache.

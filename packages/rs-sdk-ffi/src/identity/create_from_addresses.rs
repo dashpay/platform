@@ -341,7 +341,7 @@ mod tests {
     };
     use crate::types::SignerHandle;
     use std::ffi::CStr;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
     /// Creates the identity from one P2PKH input on a network at `network_version`, and
     /// returns the error code and message, freeing the error, and how many signatures the
@@ -349,8 +349,7 @@ mod tests {
     fn create_on_network(network_version: u32) -> (DashSDKErrorCode, u32, String, usize) {
         let sdk = create_mock_sdk_handle_on_network(network_version);
         let identity = create_identity_with_classical_master_key();
-        let signed = AtomicUsize::new(0);
-        let signer = create_counting_signer(&signed);
+        let (signer, signed) = create_counting_signer();
         let address = PlatformAddress::P2pkh([7; 20]).to_bytes();
         let private_key = [1u8; 32];
         let input = DashSDKAddressTransferInput {

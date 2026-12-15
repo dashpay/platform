@@ -157,7 +157,7 @@ pub enum FFIError {
     /// A new identity stopped by `CheckedIdentityCreate::check_now` before anything was built,
     /// signed or sent: its keys refused, or the network's protocol version not proved.
     #[error("Identity create stopped before sending: {0}")]
-    IdentityCreateKeysRefused(IdentityCreateKeysError),
+    IdentityCreateKeysRefused(#[source] IdentityCreateKeysError),
 
     #[error("String contains null byte")]
     NulError(#[from] NulError),

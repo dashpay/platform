@@ -4,9 +4,11 @@
 //! A registration whose keys Platform refuses costs the payer: an asset-lock-funded one is
 //! charged to the lock, an address-funded one to its input addresses. From protocol version 16
 //! Platform refuses new classical master and transfer keys, and before it the key types that
-//! start at 16. [`CheckedIdentityCreate::check_now`] refuses such keys first, and its puts are
-//! the only way to reach [`PutIdentity`] through it, so a caller cannot send keys it did not
-//! check.
+//! start at 16.
+//! [`CheckedIdentityCreate::check_now`](crate::platform::transition::checked_identity_create::CheckedIdentityCreate::check_now)
+//! refuses such keys first, and its puts are the only way to reach
+//! [`PutIdentity`](crate::platform::transition::put_identity::PutIdentity) through it, so a
+//! caller cannot send keys it did not check.
 //!
 //! The check runs once, when the handle is made, not on each put: a caller that resubmits (a
 //! raised fee, a chain-lock proof after an instant-lock one) checks once and puts as often as it
@@ -20,6 +22,10 @@ use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
+#[cfg(feature = "core_key_wallet")]
+use dpp::key_wallet::bip32::DerivationPath;
+#[cfg(feature = "core_key_wallet")]
+use dpp::key_wallet::signer::Signer as AssetLockSigner;
 use dpp::prelude::{AddressNonce, AssetLockProof, Identity};
 use dpp::state_transition::StateTransition;
 use drive_proof_verifier::types::AddressInfos;
@@ -123,14 +129,14 @@ impl<'a> CheckedIdentityCreate<'a> {
     pub async fn put_to_platform_with_signer<IS, AS>(
         &self,
         asset_lock_proof: AssetLockProof,
-        asset_lock_proof_path: &dpp::key_wallet::bip32::DerivationPath,
+        asset_lock_proof_path: &DerivationPath,
         asset_lock_signer: &AS,
         identity_signer: &IS,
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error>
     where
         IS: Signer<IdentityPublicKey>,
-        AS: dpp::key_wallet::signer::Signer + Send + Sync,
+        AS: AssetLockSigner + Send + Sync,
     {
         self.identity
             .put_to_platform_with_signer(
@@ -151,14 +157,14 @@ impl<'a> CheckedIdentityCreate<'a> {
     pub async fn put_to_platform_and_wait_for_response_with_signer<IS, AS>(
         &self,
         asset_lock_proof: AssetLockProof,
-        asset_lock_proof_path: &dpp::key_wallet::bip32::DerivationPath,
+        asset_lock_proof_path: &DerivationPath,
         asset_lock_signer: &AS,
         identity_signer: &IS,
         settings: Option<PutSettings>,
     ) -> Result<Identity, Error>
     where
         IS: Signer<IdentityPublicKey>,
-        AS: dpp::key_wallet::signer::Signer + Send + Sync,
+        AS: AssetLockSigner + Send + Sync,
     {
         self.identity
             .put_to_platform_and_wait_for_response_with_signer(

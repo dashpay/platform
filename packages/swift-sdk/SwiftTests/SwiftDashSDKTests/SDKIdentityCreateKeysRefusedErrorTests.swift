@@ -71,4 +71,25 @@ final class SDKIdentityCreateKeysRefusedErrorTests: XCTestCase {
             }
         }
     }
+
+    func testUserFacingHelpersClassKeysRefusedAsValidationWithoutReadingItsText() {
+        // Words the text matching reads as a retryable network or timeout
+        // error must not decide the class: the same keys cannot succeed.
+        for detail in [
+            "network timeout",
+            "NotActive: key type not active on this network yet (no timeout involved)"
+        ] {
+            let error = SDKError.identityCreateKeysRefused(detail)
+            let displayed = ErrorCategorizer.toUserFacingError(error)
+            XCTAssertEqual(displayed.title, "Identity keys refused")
+            XCTAssertEqual(displayed.category, .validation)
+            XCTAssertFalse(displayed.isRetryable)
+            XCTAssertNil(displayed.recoverySuggestion)
+            XCTAssertEqual(displayed.message, error.localizedDescription)
+            XCTAssertTrue(displayed.message.contains(detail))
+            XCTAssertEqual(ErrorFormatter.userFriendlyMessage(from: error), error.localizedDescription)
+            XCTAssertEqual(ErrorCategorizer.categorize(error), .validation)
+            XCTAssertFalse(ErrorRecovery.isRetryable(category: ErrorCategorizer.categorize(error)))
+        }
+    }
 }

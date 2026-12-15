@@ -381,7 +381,7 @@ mod tests {
     use dash_sdk::dpp::tests::fixtures::instant_asset_lock_proof_fixture;
     use std::ffi::CStr;
     use std::ptr;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::Ordering;
 
     /// Calls the four asset-lock puts with `identity` and `signer`, and returns each one's
     /// error code and message, freeing the error.
@@ -463,8 +463,7 @@ mod tests {
     fn should_refuse_a_classical_master_key_before_signing_on_a_network_at_16() {
         let sdk = create_mock_sdk_handle_on_network(16);
         let identity = create_identity_with_classical_master_key();
-        let signed = AtomicUsize::new(0);
-        let signer = create_counting_signer(&signed);
+        let (signer, signed) = create_counting_signer();
         let outcomes = unsafe {
             put_with_each_proof(
                 sdk,
@@ -496,8 +495,7 @@ mod tests {
     fn should_go_on_to_the_put_while_the_network_runs_15() {
         let sdk = create_mock_sdk_handle_on_network(15);
         let identity = create_identity_with_classical_master_key();
-        let signed = AtomicUsize::new(0);
-        let signer = create_counting_signer(&signed);
+        let (signer, signed) = create_counting_signer();
         let outcomes = unsafe {
             put_with_each_proof(
                 sdk,
