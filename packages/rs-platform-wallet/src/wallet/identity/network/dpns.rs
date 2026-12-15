@@ -24,12 +24,6 @@ use super::{DPNS_USERNAMES_MAX_PAGES, DPNS_USERNAMES_PAGE_LIMIT};
 
 use super::*;
 
-/// The key that signs both DPNS registration documents, `preorder` then `domain`: an
-/// AUTHENTICATION key of one of [`WALLET_SIGNING_KEY_TYPES`] meeting `requirement` whose bounds
-/// cover both document types of the DPNS contract `dpns_contract_id`. MASTER is reserved for identity operations and refused on document
-/// writes. Both come from the
-/// [`DpnsNameRegistration`](dash_sdk::platform::dpns_usernames::DpnsNameRegistration) the key
-/// will sign, so the key is judged by the contract the documents are built against.
 fn dpns_registration_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -46,8 +40,6 @@ fn dpns_registration_signing_key<'a>(
     )
 }
 
-/// Check a key the caller chose to register a DPNS name by the rules
-/// [`dpns_registration_signing_key`] applies.
 fn check_dpns_registration_signing_key(
     key: &IdentityPublicKey,
     signer: &impl Signer<IdentityPublicKey>,
@@ -70,18 +62,7 @@ fn dpns_registration_scope(dpns_contract_id: Identifier) -> SigningScope<'static
     }
 }
 
-// ---------------------------------------------------------------------------
-// Contest vote-state public types
-// ---------------------------------------------------------------------------
-
 /// Ephemeral snapshot of a DPNS contest's vote state.
-///
-/// NOT cached on [`ManagedIdentity`](crate::wallet::identity::ManagedIdentity)
-/// — contest dynamics (votes accruing, winner resolution) change
-/// throughout the voting period, so a cached snapshot would go
-/// stale fast. Produced on-demand by
-/// [`IdentityWallet::contest_vote_state`] and consumed by the UI
-/// layer for an instantaneous read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContestVoteState {
     /// The contested label (e.g., "alice").
@@ -121,12 +102,11 @@ pub enum ContestWinner {
     Locked,
 }
 
-/// The error a DPNS registration ends with. A structured key-unavailable
-/// signer failure stays under `Sdk` so the FFI boundary can still restore code
-/// 31; other failures are stringified into `InvalidIdentityData`. A
-/// registration is two dispatches: once its preorder is placed
-/// (`preorder_placed`), a refusal of the domain (the signer had no key for
-/// it, say) is never `NotSent`; the diagnostic and code stay.
+/// The error a DPNS registration ends with. A structured key-unavailable signer failure stays under
+/// `Sdk` so the FFI boundary can still restore code 31; other failures are stringified into
+/// `InvalidIdentityData`. A registration is two dispatches: once its preorder is placed
+/// (`preorder_placed`), a refusal of the domain (the signer had no key for it, say) is never
+/// `NotSent`; the diagnostic and code stay.
 fn dpns_registration_failure(
     error: dash_sdk::Error,
     name: &str,
@@ -145,27 +125,8 @@ fn dpns_registration_failure(
     }
 }
 
-// ---------------------------------------------------------------------------
-// DPNS name operations
-// ---------------------------------------------------------------------------
-
 impl IdentityWallet {
     /// Register a DPNS name using an externally-provided identity and signer.
-    ///
-    /// Unlike
-    /// [`register_name_with_external_signer`](Self::register_name_with_external_signer),
-    /// this method does **not** look up the identity in the internal
-    /// `IdentityManager`. The caller supplies the `Identity`, the
-    /// signing key, and a `Signer` directly. The key is checked by the rules the
-    /// wallet's own choice follows, against the DPNS contract the network stores now (the
-    /// one the registration's documents are built against), before anything is signed; a
-    /// key Platform would refuse returns its typed refusal.
-    ///
-    /// `contest_fund` is the most the registration pays into the contest a contested name
-    /// joins (the fund to join doubles once a contest holds 250 contenders and again for every
-    /// 50 more); `None` states the fund to join read just before the domain is submitted.
-    ///
-    /// Returns the full domain name (e.g. "alice.dash").
     pub async fn register_name_with_signer<S: Signer<IdentityPublicKey>>(
         &self,
         identity: Identity,
@@ -211,16 +172,13 @@ impl IdentityWallet {
     ///   document state-transition signature — the architecturally
     ///   correct path per `swift-sdk/CLAUDE.md`.
     ///
-    /// The identity is looked up from the in-process `IdentityManager`
-    /// so we can locate the HIGH/CRITICAL authentication key the
-    /// document state transition requires; `signer.sign(...)` is
-    /// invoked through the caller-supplied trait object. Works for
-    /// watch-only wallets where the seed lives in iOS Keychain
-    /// rather than the in-process `WalletManager`.
+    /// The identity is looked up from the in-process `IdentityManager` so we can locate the
+    /// HIGH/CRITICAL authentication key the document state transition requires; `signer.sign(...)`
+    /// is invoked through the caller-supplied trait object. Works for watch-only wallets where the
+    /// seed lives in iOS Keychain rather than the in-process `WalletManager`.
     ///
-    /// On success the just-registered label is appended to
-    /// `ManagedIdentity.dpns_names` and an identity changeset is queued.
-    /// The identity's balance after the registration is kept when the
+    /// On success the just-registered label is appended to `ManagedIdentity.dpns_names` and an
+    /// identity changeset is queued. The identity's balance after the registration is kept when the
     /// domain's proof carries it (from protocol version 14).
     pub async fn register_name_with_external_signer<S>(
         &self,
@@ -232,8 +190,6 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // The identity is read again for each signing key below; this refuses one the wallet
-        // does not hold before anything is read from Platform.
         {
             let wm = self.wallet_manager.read().await;
             let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
@@ -246,30 +202,14 @@ impl IdentityWallet {
             }
         }
 
-        // One DPNS contract snapshot, the one the network stores now, decides both the key
-        // and the documents it signs. Preparing also registers that contract with the SDK's
-        // context provider, which the post-broadcast proof of the documents needs on a host
-        // that doesn't pre-seed known contracts.
         let registration = self
             .sdk
             .prepare_dpns_name_registration(name, *identity_id)
             .await
-            // Only reads: nothing is signed or sent before the key is chosen.
             .map_err(|e| dpns_registration_failure(e, name, false).before_dispatch())?;
         let requirement = registration.signing_security_level_requirement();
-        // A key the signer reports unavailable when asked to sign is passed over and the
-        // registration is submitted again with the next eligible key (`SigningAttempts`). A
-        // key is passed over only when it produced no signature in the operation, so a key that
-        // signed the preorder (or deleted an expiring one) is never replaced for the domain;
-        // the SDK signs each document before it broadcasts it, so nothing was sent with a key
-        // passed over. A preorder revealed from an earlier registration takes no signature,
-        // and any eligible key of the identity reveals it.
         let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
-            // The identity as the wallet holds it when the key is chosen, so a key disabled
-            // while the host refused the previous one is not chosen. Only this handle's wallet
-            // generation supplies it: a wallet removed and imported again while the host
-            // signed supplies no key. The lock is released before the signer is asked.
             let identity = {
                 let wm = self.wallet_manager.read().await;
                 self.current_wallet_info(&wm)?
@@ -308,7 +248,6 @@ impl IdentityWallet {
                             registration.clone(),
                             auth_key,
                             attempts_ref,
-                            // The SDK calls this for a newly confirmed or reused preorder.
                             Some(Box::new(move |_| {
                                 preorder_placed_by_callback.store(true, Ordering::Relaxed);
                             })),
@@ -328,12 +267,6 @@ impl IdentityWallet {
         self.persist_proven_owner_balance(identity_id, owner_balance, metadata)
             .await;
 
-        // Same book-keeping as `register_name`: append the just-
-        // registered label to `ManagedIdentity.dpns_names` and emit
-        // an `IdentityChangeSet` so the Swift persister callback
-        // refreshes `PersistentIdentity.dpnsName` automatically.
-        // Skip on duplicate to avoid emitting a redundant entry on
-        // re-runs.
         let acquired_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -378,12 +311,6 @@ impl IdentityWallet {
         })
     }
 
-    /// Every DPNS username `identity_id` owns on Platform, paged, as
-    /// [`DpnsNameInfo`]s stamped with `acquired_at`, and whether that is the
-    /// whole owned set ([`DpnsFetch::Complete`]) or only a lower bound — see
-    /// [`Sdk::get_all_dpns_usernames_by_identity`] for when paging can prove
-    /// completeness. Every username fetch that feeds
-    /// `ManagedIdentity::apply_fetched_dpns_names` goes through here.
     pub(super) async fn fetch_owned_dpns_names(
         &self,
         identity_id: Identifier,
@@ -462,27 +389,15 @@ impl IdentityWallet {
             let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
                 return Ok(0);
             };
-            // One snapshot for the whole fetch — see `apply_fetched_dpns_names`.
             added = managed.apply_fetched_dpns_names(names, fetch, &self.persister);
         }
         Ok(added)
     }
 
-    /// Fetch the list of DPNS contests `identity_id` is currently
-    /// contending for (still in the voting period, not resolved)
-    /// and replace the local
-    /// [`ManagedIdentity.contested_dpns_names`](crate::wallet::identity::ManagedIdentity)
-    /// list wholesale with the canonical set.
-    ///
-    /// Uses `set_contested_dpns_names` rather than
-    /// `add_contested_dpns_name` so resolved contests
-    /// (won / locked) automatically drop out of the local cache —
-    /// the sync result IS the authoritative set. Individual add/
-    /// remove flows (e.g. "I just contended a name") can still use
-    /// `add_contested_dpns_name` for immediate UI reflection; the
-    /// next sync round reconciles.
-    ///
-    /// Returns the canonical contested-name labels.
+    /// Fetch the list of DPNS contests `identity_id` is currently contending for (still in the
+    /// voting period, not resolved) and replace the local
+    /// [`ManagedIdentity.contested_dpns_names`](crate::wallet::identity::ManagedIdentity) list
+    /// wholesale with the canonical set.
     pub async fn sync_contested_dpns_names(
         &self,
         identity_id: &Identifier,
@@ -499,10 +414,6 @@ impl IdentityWallet {
 
         let labels: Vec<String> = contests.keys().cloned().collect();
 
-        // Drop the write lock before returning the labels. Using
-        // `set_contested_dpns_names` means the snapshot-based
-        // changeset emits a fresh list — resolved contests that the
-        // local cache still carried get dropped on merge/apply.
         {
             let mut wm = self.wallet_manager.write().await;
             if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
@@ -516,19 +427,6 @@ impl IdentityWallet {
 
     /// Fetch the current vote state for a contested DPNS label the
     /// identity is contending for.
-    ///
-    /// Goes via
-    /// `Sdk::get_non_resolved_dpns_contests_for_identity` under the
-    /// hood so the returned snapshot includes the contest's
-    /// `end_time` alongside the contender list + vote tallies +
-    /// winner (if any). Returns `None` when `identity_id` isn't a
-    /// contender for `label` — either because the contest doesn't
-    /// exist, the identity isn't contending, or the contest already
-    /// resolved and the identity filter dropped it.
-    ///
-    /// NOT cached on `ManagedIdentity` — vote state changes
-    /// throughout the voting period, so the UI queries this fresh
-    /// every time it needs it.
     pub async fn contest_vote_state(
         &self,
         identity_id: &Identifier,

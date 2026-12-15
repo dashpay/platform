@@ -1,16 +1,15 @@
 use super::super::key_selection::tests::{refused_purposes, signature_refusal_of};
 use super::*;
-use crate::PlatformWallet;
-use dpp::consensus::basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError;
-use dpp::consensus::signature::SignatureError;
-use dpp::consensus::ConsensusError;
-use dpp::identity::core_script::CoreScript;
-use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::KeyType;
-use dpp::prelude::Identifier;
-use dpp::version::PlatformVersion;
-use std::sync::Arc;
+use crate::test_support::prelude::*;
+use dpp::{
+    consensus::{
+        basic::identity::WithdrawalOutputScriptNotAllowedWhenSigningWithOwnerKeyError,
+        signature::SignatureError, ConsensusError,
+    },
+    identity::{
+        core_script::CoreScript, identity_public_key::accessors::v0::IdentityPublicKeySettersV0,
+    },
+};
 
 /// Test signer that can sign with the keys `F` accepts; selection must never sign.
 pub(crate) struct KeyFilter<F: Fn(&IdentityPublicKey) -> bool>(pub F);
@@ -38,11 +37,10 @@ impl<F: Fn(&IdentityPublicKey) -> bool + Send + Sync> Signer<IdentityPublicKey> 
     }
 }
 
-/// A host signer whose stored private key for each of the `mismatched` keys is not that
-/// key's. Like the hosts, it reports every key available, since that check does not read
-/// the private key; asked to sign with a mismatched key it answers with the signer's
-/// key-unavailable error, and it signs with any other key. It records each key it was
-/// asked to sign with, in order.
+/// A host signer whose stored private key for each of the `mismatched` keys is not that key's. Like
+/// the hosts, it reports every key available, since that check does not read the private key; asked
+/// to sign with a mismatched key it answers with the signer's key-unavailable error, and it signs
+/// with any other key. It records each key it was asked to sign with, in order.
 #[derive(Debug)]
 pub(crate) struct MismatchedStoredKeys {
     mismatched: Vec<KeyID>,
@@ -57,7 +55,6 @@ impl MismatchedStoredKeys {
         }
     }
 
-    /// The keys it was asked to sign with, in order.
     pub(crate) fn asked(&self) -> Vec<KeyID> {
         self.asked.lock().unwrap().clone()
     }
@@ -93,7 +90,7 @@ impl Signer<IdentityPublicKey> for MismatchedStoredKeys {
 /// identity update landing meanwhile leaves it.
 #[derive(Debug)]
 pub(crate) struct DisablesAKeyWhileRefusingKey1 {
-    pub(crate) wallet: std::sync::Arc<crate::PlatformWallet>,
+    pub(crate) wallet: Arc<PlatformWallet>,
     pub(crate) disables: KeyID,
     pub(crate) asked: Mutex<Vec<KeyID>>,
 }
@@ -107,8 +104,7 @@ impl Signer<IdentityPublicKey> for DisablesAKeyWhileRefusingKey1 {
         }
         let identity_wallet = self.wallet.identity();
         let mut wm = identity_wallet.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&identity_wallet.wallet_id)
-            .unwrap()
+        wm.info_mut(&identity_wallet.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap()
@@ -133,24 +129,14 @@ impl Signer<IdentityPublicKey> for DisablesAKeyWhileRefusingKey1 {
     }
 }
 
-/// [`wallet_with_signing_keys_on`] whose identity also holds key 3, a third unbound
-/// CRITICAL AUTHENTICATION key, with a signer that disables key 2 as it refuses key 1.
 pub(crate) async fn wallet_and_signer_disabling_key_2(
     sdk: dash_sdk::Sdk,
-) -> (
-    std::sync::Arc<crate::PlatformWallet>,
-    DisablesAKeyWhileRefusingKey1,
-) {
-    let wallet = wallet_with_signing_keys_on(
-        sdk,
-        std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
-    )
-    .await;
+) -> (Arc<PlatformWallet>, DisablesAKeyWhileRefusingKey1) {
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     {
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&identity_wallet.wallet_id)
-            .unwrap()
+        wm.info_mut(&identity_wallet.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap()
@@ -168,7 +154,7 @@ pub(crate) async fn wallet_and_signer_disabling_key_2(
             );
     }
     let signer = DisablesAKeyWhileRefusingKey1 {
-        wallet: std::sync::Arc::clone(&wallet),
+        wallet: Arc::clone(&wallet),
         disables: 2,
         asked: Mutex::default(),
     };
@@ -181,7 +167,7 @@ pub(crate) async fn wallet_and_signer_disabling_key_2(
 /// handle was taken on. Any other key it signs with.
 #[derive(Debug)]
 pub(crate) struct ReplacesTheWalletWhileRefusingKey1 {
-    pub(crate) wallet: std::sync::Arc<crate::PlatformWallet>,
+    pub(crate) wallet: Arc<PlatformWallet>,
     pub(crate) asked: Mutex<Vec<KeyID>>,
 }
 
@@ -196,9 +182,7 @@ impl Signer<IdentityPublicKey> for ReplacesTheWalletWhileRefusingKey1 {
         }
         let identity_wallet = self.wallet.identity();
         let mut wm = identity_wallet.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&identity_wallet.wallet_id)
-            .unwrap()
-            .generation = std::sync::Arc::new(WalletGeneration::new());
+        wm.info_mut(&identity_wallet.wallet_id).generation = Arc::new(WalletGeneration::new());
         Err(ProtocolError::Generic(format!(
             "{SIGNER_KEY_UNAVAILABLE_PREFIX}the stored private key is not key 1's"
         )))
@@ -215,34 +199,17 @@ impl Signer<IdentityPublicKey> for ReplacesTheWalletWhileRefusingKey1 {
     }
 }
 
-/// [`wallet_with_signing_keys_on`] with a signer that removes and imports the wallet again
-/// as it refuses key 1 ([`ReplacesTheWalletWhileRefusingKey1`]).
 pub(crate) async fn wallet_and_signer_replacing_the_wallet(
     sdk: dash_sdk::Sdk,
-) -> (
-    std::sync::Arc<crate::PlatformWallet>,
-    ReplacesTheWalletWhileRefusingKey1,
-) {
-    let wallet = wallet_with_signing_keys_on(
-        sdk,
-        std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
-    )
-    .await;
+) -> (Arc<PlatformWallet>, ReplacesTheWalletWhileRefusingKey1) {
+    let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let signer = ReplacesTheWalletWhileRefusingKey1 {
-        wallet: std::sync::Arc::clone(&wallet),
+        wallet: Arc::clone(&wallet),
         asked: Mutex::default(),
     };
     (wallet, signer)
 }
 
-/// Asserts that an operation run with `signer` on a mock SDK that answers no broadcast
-/// passed over `passed_over` and sent one state transition, signed with `signed_with`.
-///
-/// The mock refuses the first state transition it is sent, which ends the operation with
-/// `error`. The signer was asked for one signature per key passed over, each refused, and
-/// then for one signature of `signed_with`, so nothing was signed, and so nothing sent,
-/// before that one: a transition sent earlier would have ended the operation before
-/// `signed_with` was asked.
 pub(crate) fn assert_sent_once_with_the_next_key(
     signer: &MismatchedStoredKeys,
     passed_over: &[KeyID],
@@ -257,22 +224,17 @@ pub(crate) fn assert_sent_once_with_the_next_key(
     );
 }
 
-/// A signer available only for the listed key ids.
 pub(crate) fn available(
     ids: &[u32],
 ) -> KeyFilter<impl Fn(&IdentityPublicKey) -> bool + Send + Sync + '_> {
     KeyFilter(move |key| ids.contains(&key.id()))
 }
 
-/// A signer with no available keys that asserts the wallet manager lock is free.
 pub(crate) fn lock_checking_signer(
     wallet: &super::super::IdentityWallet,
 ) -> KeyFilter<impl Fn(&IdentityPublicKey) -> bool + Send + Sync + '_> {
     KeyFilter(move |_| {
-        assert!(
-            wallet.wallet_manager.try_write().is_ok(),
-            "signer callback holds wallet manager lock"
-        );
+        assert!(wallet.wallet_manager.try_write().is_ok());
         false
     })
 }
@@ -296,22 +258,16 @@ pub(crate) fn identity(purpose: Purpose, level: SecurityLevel, key_type: KeyType
 }
 
 fn assert_unavailable(error: dash_sdk::Error) {
-    assert!(
-        matches!(error, dash_sdk::Error::Protocol(ProtocolError::Generic(ref message))
-        if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)),
-        "{error:?}"
-    );
+    assert_matches!(error, dash_sdk::Error::Protocol(ProtocolError::Generic(ref message))
+        if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
 }
 
 fn assert_missing(result: Result<&IdentityPublicKey, dash_sdk::Error>) {
-    assert!(
-        matches!(
-            result,
-            Err(dash_sdk::Error::Protocol(
-                ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(_)
-            ))
-        ),
-        "{result:?}"
+    assert_matches!(
+        result,
+        Err(dash_sdk::Error::Protocol(
+            ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(_)
+        ))
     );
 }
 
@@ -327,9 +283,6 @@ fn two_authentication_keys() -> Identity {
     )
 }
 
-/// A key the signer reports unavailable when asked to sign, before it signed anything, is
-/// passed over once: the failed attempt may be made again, and the key is no longer
-/// offered, so the selection moves to the next one.
 #[tokio::test]
 async fn should_pass_over_a_key_reported_unavailable_before_it_signed() {
     let identity = two_authentication_keys();
@@ -352,15 +305,11 @@ async fn should_pass_over_a_key_reported_unavailable_before_it_signed() {
     );
     assert_eq!(chosen.unwrap().map(|key| key.id()), Some(2));
 
-    // The report is read once, and a key offered again by a selection that did not ask
-    // is not passed over a second time: the operation ends.
     assert!(!attempts.passes_over(key(&identity, 1), &attempt));
     let again = attempts.sign(key(&identity, 1), b"transition").await;
     assert!(!attempts.passes_over(key(&identity, 1), &again));
 }
 
-/// When every eligible key was passed over, the selection ends in the same
-/// signer-unavailable error it gives when the signer holds none of them.
 #[tokio::test]
 async fn should_end_in_the_unavailable_error_when_every_key_was_passed_over() {
     let identity = two_authentication_keys();
@@ -382,16 +331,13 @@ async fn should_end_in_the_unavailable_error_when_every_key_was_passed_over() {
     assert_unavailable(chosen.unwrap_err());
 }
 
-/// A selection that reads the identity again for the next key and finds it, or its
-/// wallet, gone reports that: the operation ends with the removal, not with the signer's
-/// report about the key passed over.
 #[tokio::test]
 async fn should_end_in_the_removal_when_the_next_selection_finds_the_identity_gone() {
     let identity = two_authentication_keys();
     let host = MismatchedStoredKeys::new(&[1]);
     let signer = SigningAttempts::new(&host);
     let selections = std::sync::atomic::AtomicUsize::new(0);
-    let result: Result<(), PlatformWalletError> = signer
+    let result: WalletResult<()> = signer
         .sign_with_a_usable_key(
             || async {
                 if selections.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
@@ -412,16 +358,10 @@ async fn should_end_in_the_removal_when_the_next_selection_finds_the_identity_go
             },
         )
         .await;
-    assert!(
-        matches!(result, Err(PlatformWalletError::IdentityNotFound(_))),
-        "{result:?}"
-    );
+    assert_matches!(result, Err(PlatformWalletError::IdentityNotFound(_)));
     assert_eq!(host.asked(), vec![1]);
 }
 
-/// A key that produced a signature in the operation is never passed over: what it signed
-/// may have been sent. A signer that signs with a key once and then reports it
-/// unavailable ends the operation with that error.
 #[tokio::test]
 async fn should_not_pass_over_a_key_that_already_signed() {
     #[derive(Debug, Default)]
@@ -467,9 +407,6 @@ async fn should_not_pass_over_a_key_that_already_signed() {
     assert!(attempts.can_sign_with(key(&identity, 1)));
 }
 
-/// Only the selected key's own report passes it over: not a failure of another kind, not
-/// a mention of the marker further into a message, not a report about another key (an
-/// identity update also signs with each key it adds), and not an attempt that succeeded.
 #[tokio::test]
 async fn should_pass_over_only_for_the_selected_keys_own_unavailable_report() {
     #[derive(Debug)]
@@ -568,11 +505,7 @@ fn should_not_relax_eligibility_for_available_keys() {
         );
         key.unwrap().map(|k| k.id())
     };
-    assert_eq!(
-        select(AUTH, CRITICAL, SECP),
-        Some(2),
-        "disabled key 1 is skipped"
-    );
+    assert_eq!(select(AUTH, CRITICAL, SECP), Some(2));
     for (purpose, level, key_type) in [
         (TRANSFER, CRITICAL, SECP),
         (AUTH, HIGH, SECP),
@@ -602,8 +535,7 @@ fn should_sign_credit_operations_only_with_a_critical_key() {
         credit_signing_key(&identity, None, &signer, true, &StoppedKeyTypes::none())
             .unwrap()
             .id(),
-        3,
-        "the HIGH TRANSFER keys 1 and 2 are skipped"
+        3
     );
     for id in [1, 4] {
         let refusal = credit_signing_key(
@@ -613,14 +545,11 @@ fn should_sign_credit_operations_only_with_a_critical_key() {
             true,
             &StoppedKeyTypes::none(),
         );
-        assert!(
-            matches!(
-                refusal.as_ref().err().and_then(signature_refusal_of),
-                Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
-                    _
-                ))
-            ),
-            "credit transitions take only a CRITICAL key: {refusal:?}"
+        assert_matches!(
+            refusal.as_ref().err().and_then(signature_refusal_of),
+            Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
+                _
+            ))
         );
     }
 }
@@ -656,8 +585,7 @@ fn should_pick_only_a_credit_key_of_a_type_platform_verifies() {
         )
         .unwrap()
         .id(),
-        3,
-        "Drive cannot verify a signature by keys 1 and 2"
+        3
     );
 }
 
@@ -687,8 +615,7 @@ fn should_prefer_a_dip11_transfer_key_over_a_hash160_one() {
         )
         .unwrap()
         .id(),
-        4,
-        "the raw public key DIP-11 defines signs before the lower-id HASH160 key"
+        4
     );
 
     let mut hash160_only = Identity::default_versioned(PlatformVersion::latest()).unwrap();
@@ -703,8 +630,7 @@ fn should_prefer_a_dip11_transfer_key_over_a_hash160_one() {
         )
         .unwrap()
         .id(),
-        3,
-        "an identity holding only HASH160 keys still signs with one"
+        3
     );
 }
 
@@ -722,20 +648,10 @@ fn should_prefer_a_hash160_transfer_key_over_a_lower_id_ml_dsa_one() {
         .unwrap()
         .id()
     };
-    assert_eq!(
-        select(&[3, 4]),
-        4,
-        "the HASH160 key's 65-byte signature goes before the lower-id ML_DSA_65 key"
-    );
-    assert_eq!(
-        select(&[3]),
-        3,
-        "a signer holding only the ML_DSA_65 key still signs with it"
-    );
+    assert_eq!(select(&[3, 4]), 4);
+    assert_eq!(select(&[3]), 3);
 }
 
-/// Credit selection ranks by [`PLATFORM_SIGNING_KEY_TYPES`], where `BLS12_381` comes before
-/// `ECDSA_HASH160`: a BLS TRANSFER key signs before a HASH160 one, whatever their ids.
 #[test]
 fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() {
     for ids in [[3, 4], [4, 3]] {
@@ -752,14 +668,10 @@ fn should_take_a_bls_transfer_key_before_a_hash160_one_for_a_credit_operation() 
         )
         .unwrap()
         .id();
-        assert_eq!(chosen, ids[0], "the BLS12_381 key signs first");
+        assert_eq!(chosen, ids[0]);
     }
 }
 
-/// While an emergency switch stops a key type, a credit operation signs with a key of
-/// another type: the other TRANSFER key, and, for a withdrawal that may take one, an
-/// OWNER key before a TRANSFER key of the stopped type. A key of the stopped type signs
-/// only when the signer holds no other.
 #[test]
 fn should_sign_a_credit_operation_with_a_key_of_a_type_no_emergency_switch_stops() {
     let hash160_stopped = StoppedKeyTypes::new([KeyType::ECDSA_HASH160]);
@@ -775,11 +687,7 @@ fn should_sign_a_credit_operation_with_a_key_of_a_type_no_emergency_switch_stops
         4
     );
     assert_eq!(select(&transfer_keys, &[3, 4], false, &hash160_stopped), 3);
-    assert_eq!(
-        select(&transfer_keys, &[4], false, &hash160_stopped),
-        4,
-        "the signer holds only the key of the stopped type, so Platform gives the refusal"
-    );
+    assert_eq!(select(&transfer_keys, &[4], false, &hash160_stopped), 4);
 
     let mut with_owner =
         transfer_keys_of_types([(3, KeyType::ECDSA_HASH160), (4, KeyType::ECDSA_HASH160)]);
@@ -796,22 +704,12 @@ fn should_sign_a_credit_operation_with_a_key_of_a_type_no_emergency_switch_stops
     );
     assert_eq!(
         select(&with_owner, &[3, 4, 5], true, &StoppedKeyTypes::none()),
-        3,
-        "TRANSFER keys come before OWNER"
+        3
     );
-    assert_eq!(
-        select(&with_owner, &[3, 4, 5], true, &hash160_stopped),
-        5,
-        "the OWNER key of a working type signs before a TRANSFER key of the stopped one"
-    );
-    assert_eq!(
-        select(&with_owner, &[3, 4, 5], false, &hash160_stopped),
-        3,
-        "a withdrawal to a chosen address takes no OWNER key"
-    );
+    assert_eq!(select(&with_owner, &[3, 4, 5], true, &hash160_stopped), 5);
+    assert_eq!(select(&with_owner, &[3, 4, 5], false, &hash160_stopped), 3);
 }
 
-/// An identity holding CRITICAL TRANSFER keys of the given ids and types.
 fn transfer_keys_of_types(keys: [(u32, KeyType); 2]) -> Identity {
     let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
     for (id, key_type) in keys {
@@ -856,16 +754,8 @@ fn should_skip_disabled_transfer_keys_before_owner_fallback() {
         )
         .map(|k| k.id())
     };
-    assert_eq!(
-        select(&[0, 1, 2], true).unwrap(),
-        2,
-        "Platform refuses a disabled signing key, so key 1 is never chosen"
-    );
-    assert_eq!(
-        select(&[0, 1], true).unwrap(),
-        0,
-        "only the disabled TRANSFER key is available, so OWNER signs"
-    );
+    assert_eq!(select(&[0, 1, 2], true).unwrap(), 2);
+    assert_eq!(select(&[0, 1], true).unwrap(), 0);
     assert_eq!(select(&[0], true).unwrap(), 0);
     assert_unavailable(select(&[1], false).unwrap_err());
 }
@@ -880,7 +770,7 @@ fn should_sign_a_contract_transition_only_with_a_key_free_of_contract_bounds() {
             1,
             SecurityLevel::CRITICAL,
             Some(ContractBounds::SingleContract {
-                id: Identifier::from([0x0C; 32]),
+                id: identifier(0x0C),
             }),
         ),
         key(2, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
@@ -893,12 +783,7 @@ fn should_sign_a_contract_transition_only_with_a_key_free_of_contract_bounds() {
         &StoppedKeyTypes::none(),
     )
     .unwrap();
-    assert_eq!(
-        chosen.map(|key| key.id()),
-        Some(3),
-        "Platform refuses a contract-bound key outside a batch, and an unlimited key is \
-             taken before a budgeted one"
-    );
+    assert_eq!(chosen.map(|key| key.id()), Some(3));
 }
 
 #[test]
@@ -922,17 +807,12 @@ fn should_create_a_contract_with_the_high_key_and_update_it_only_with_a_critical
             key(2, SecurityLevel::HIGH),
         ]
     };
-    assert_eq!(
-        pick(layout(), &CONTRACT_CREATE_SIGNING_LEVELS),
-        Some(2),
-        "consensus accepts a HIGH key for a contract create"
-    );
+    assert_eq!(pick(layout(), &CONTRACT_CREATE_SIGNING_LEVELS), Some(2));
     assert_eq!(pick(layout(), &CONTRACT_UPDATE_SIGNING_LEVELS), Some(1));
     let without_critical = || vec![key(0, SecurityLevel::MASTER), key(2, SecurityLevel::HIGH)];
     assert_eq!(
         pick(without_critical(), &CONTRACT_UPDATE_SIGNING_LEVELS),
-        None,
-        "a contract update requires a CRITICAL key"
+        None
     );
     assert_eq!(
         pick(without_critical(), &CONTRACT_CREATE_SIGNING_LEVELS),
@@ -959,11 +839,7 @@ fn should_skip_a_disabled_master_key() {
     assert_eq!(select(&identity, &[1, 2]).unwrap(), Some(2));
     assert_unavailable(select(&identity, &[1]).unwrap_err());
     identity.public_keys_mut().retain(|id, _| *id == 1);
-    assert_eq!(
-        select(&identity, &[1]).unwrap(),
-        None,
-        "a disabled key is not eligible at all"
-    );
+    assert_eq!(select(&identity, &[1]).unwrap(), None);
 }
 
 #[test]
@@ -1069,37 +945,29 @@ fn should_refuse_an_explicit_credit_key_platform_would_refuse() {
         )
         .map(|key| key.id())
     };
-    assert!(
-        matches!(
-            explicit(1, true)
-                .as_ref()
-                .err()
-                .and_then(signature_refusal_of),
-            Some(SignatureError::PublicKeyIsDisabledError(_))
-        ),
-        "Platform refuses a disabled signing key"
+    assert_matches!(
+        explicit(1, true)
+            .as_ref()
+            .err()
+            .and_then(signature_refusal_of),
+        Some(SignatureError::PublicKeyIsDisabledError(_))
     );
     assert_eq!(
         explicit(3, false).as_ref().err().and_then(refused_purposes),
-        Some(vec![Purpose::TRANSFER]),
-        "a credit transfer takes only a TRANSFER key"
+        Some(vec![Purpose::TRANSFER])
     );
     assert_eq!(
         explicit(4, true).as_ref().err().and_then(refused_purposes),
-        Some(vec![Purpose::TRANSFER, Purpose::OWNER]),
-        "a withdrawal names both purposes it takes"
+        Some(vec![Purpose::TRANSFER, Purpose::OWNER])
     );
-    assert!(
-        matches!(
-            explicit(5, false)
-                .as_ref()
-                .err()
-                .and_then(signature_refusal_of),
-            Some(SignatureError::InvalidIdentityPublicKeyTypeError(_))
-        ),
-        "Platform cannot verify an identity signature by a script hash"
+    assert_matches!(
+        explicit(5, false)
+            .as_ref()
+            .err()
+            .and_then(signature_refusal_of),
+        Some(SignatureError::InvalidIdentityPublicKeyTypeError(_))
     );
-    assert_eq!(explicit(3, true).unwrap(), 3, "a withdrawal may take OWNER");
+    assert_eq!(explicit(3, true).unwrap(), 3);
     assert_eq!(explicit(2, false).unwrap(), 2);
 }
 
@@ -1114,7 +982,7 @@ async fn should_surface_unavailable_signer_from_credit_operations() {
     for explicit in [None, identity.public_keys().get(&1)] {
         let transfer = wallet.identity().transfer_credits_with_signer(
             &identity,
-            Identifier::from([2; 32]),
+            identifier(2),
             1,
             explicit,
             available(&[]),
@@ -1133,8 +1001,6 @@ async fn should_surface_unavailable_signer_from_credit_operations() {
     }
 }
 
-/// The only TRANSFER key is disabled and the signer cannot reach it: no key can sign, the
-/// wallet sent nothing, and says which key it needs.
 #[tokio::test]
 async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
     use dashcore::{Address as DashAddress, Network};
@@ -1157,13 +1023,7 @@ async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
     let identity_wallet = wallet.identity();
     let errors = [
         identity_wallet
-            .transfer_credits_with_external_signer(
-                &holder_id,
-                &Identifier::from([2; 32]),
-                1,
-                &signer,
-                None,
-            )
+            .transfer_credits_with_external_signer(&holder_id, &identifier(2), 1, &signer, None)
             .await
             .unwrap_err(),
         identity_wallet
@@ -1187,19 +1047,11 @@ async fn should_refuse_a_credit_payment_with_no_usable_key_as_not_sent() {
             .unwrap_err(),
     ];
     for error in errors {
-        assert!(
-            matches!(
+        assert_matches!(
                 &error,
                 PlatformWalletError::NoUsableSigningKey { purposes, .. }
-                    if *purposes == [Purpose::TRANSFER]
-            ),
-            "{error:?}"
-        );
-        assert_eq!(
-            error.payment_delivery(),
-            crate::PaymentDelivery::NotSent,
-            "{error:?}"
-        );
+                    if *purposes == [Purpose::TRANSFER]);
+        assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
     }
 }
 
@@ -1225,14 +1077,11 @@ async fn should_refuse_an_owner_key_for_credit_withdrawal_to_an_address() {
             None,
         )
         .await;
-    assert!(
-        matches!(
-            automatic,
-            Err(dash_sdk::Error::Protocol(
-                ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(_)
-            ))
-        ),
-        "only an OWNER key is held, and it cannot sign this withdrawal: {automatic:?}"
+    assert_matches!(
+        automatic,
+        Err(dash_sdk::Error::Protocol(
+            ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(_)
+        ))
     );
     let owner_key = identity.public_keys().get(&1).unwrap();
     let output_script = CoreScript::new(to_address.script_pubkey());
@@ -1329,20 +1178,17 @@ async fn should_refuse_an_expired_owner_key_for_a_withdrawal_to_an_address_as_dr
     assert_eq!(error.consensus_error(), Some(&expected));
 }
 
-/// [`wallet_with_signing_keys_on`] whose identity also holds the TRANSFER keys 3 and 4,
-/// on a mock SDK that answers the read of the identity's nonce and no broadcast.
-async fn wallet_with_transfer_keys() -> std::sync::Arc<crate::PlatformWallet> {
+async fn wallet_with_transfer_keys() -> Arc<PlatformWallet> {
     let wallet = wallet_with_signing_keys_on(
         sdk_answering_the_identity_nonce().await,
-        std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        Arc::new(NoPlatformPersistence),
     )
     .await;
     {
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.wallet_manager.write().await;
         let managed = wm
-            .get_wallet_info_mut(&identity_wallet.wallet_id)
-            .unwrap()
+            .info_mut(&identity_wallet.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap();
@@ -1363,41 +1209,32 @@ async fn wallet_with_transfer_keys() -> std::sync::Arc<crate::PlatformWallet> {
     wallet
 }
 
-/// A mock SDK that answers the read of the default identity's nonce and no broadcast.
 pub(crate) async fn sdk_answering_the_identity_nonce() -> dash_sdk::Sdk {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_version(PlatformVersion::latest())
-        .build()
-        .unwrap();
+    let mut sdk = fixtures::latest_sdk();
     sdk.mock()
         .expect_fetch(
             Identifier::default(),
             Some(dash_sdk::query_types::IdentityNonceFetcher(3)),
         )
         .await
-        .expect("expects the nonce read");
+        .unwrap();
     sdk
 }
 
-/// A testnet Core address: the pay-to-key-hash address of the curve's generator point.
 fn core_address() -> dashcore::Address {
     let generator = [
         0x02, 0x79, 0xBE, 0x66, 0x7E, 0xF9, 0xDC, 0xBB, 0xAC, 0x55, 0xA0, 0x62, 0x95, 0xCE, 0x87,
         0x0B, 0x07, 0x02, 0x9B, 0xFC, 0xDB, 0x2D, 0xCE, 0x28, 0xD9, 0x59, 0xF2, 0x81, 0x5B, 0x16,
         0xF8, 0x17, 0x98,
     ];
-    let public = dashcore::PublicKey::from_slice(&generator).expect("the generator point");
-    dashcore::Address::p2pkh(&public, dashcore::Network::Testnet)
+    let public = dashcore::PublicKey::from_slice(&generator).unwrap();
+    dashcore::Address::p2pkh(&public, Network::Testnet)
 }
 
-/// Every credit operation that chooses its key passes over a TRANSFER key whose stored
-/// private key is not the key's and signs with the next one. Nothing is sent with the
-/// first key, and one state transition is sent with the second: see
-/// [`assert_sent_once_with_the_next_key`].
 #[tokio::test]
 async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     let owner = Identifier::default();
-    let other = Identifier::from([2; 32]);
+    let other = identifier(2);
 
     let wallet = wallet_with_transfer_keys().await;
     let signer = MismatchedStoredKeys::new(&[3]);
@@ -1414,11 +1251,7 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
         .identity()
         .transfer_credits_to_addresses_with_external_signer(
             &owner,
-            [(
-                dpp::address_funds::PlatformAddress::P2pqkh([8; 32]),
-                1_000_000,
-            )]
-            .into(),
+            [(PlatformAddress::P2pqkh([8; 32]), 1_000_000)].into(),
             &signer,
             None,
         )
@@ -1435,8 +1268,6 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
         .unwrap_err();
     assert_sent_once_with_the_next_key(&signer, &[3], 4, &("withdrawal", error));
 
-    // The same two operations given the identity, with no key named: TRANSFER keys 1
-    // and 2.
     let identity = identity(
         Purpose::TRANSFER,
         SecurityLevel::CRITICAL,
@@ -1444,10 +1275,10 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     );
     let wallet = wallet_with_signing_keys_on(
         sdk_answering_the_identity_nonce().await,
-        std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        Arc::new(NoPlatformPersistence),
     )
     .await;
-    let signer = std::sync::Arc::new(MismatchedStoredKeys::new(&[1]));
+    let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
     let error = wallet
         .identity()
         .transfer_credits_with_signer(&identity, other, 1_000, None, signer.clone(), None)
@@ -1457,10 +1288,10 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
 
     let wallet = wallet_with_signing_keys_on(
         sdk_answering_the_identity_nonce().await,
-        std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        Arc::new(NoPlatformPersistence),
     )
     .await;
-    let signer = std::sync::Arc::new(MismatchedStoredKeys::new(&[1]));
+    let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
     let error = wallet
         .identity()
         .withdraw_credits_with_signer(
@@ -1476,9 +1307,6 @@ async fn should_send_each_credit_operation_once_signed_with_the_next_key() {
     assert_sent_once_with_the_next_key(&signer, &[1], 2, &("withdrawal given", error));
 }
 
-/// A key the caller names is never replaced: when the signer reports it unavailable,
-/// the operation ends with the signer's own report, no other key is asked, and nothing
-/// is sent.
 #[tokio::test]
 async fn should_not_replace_a_named_credit_key_the_signer_reports_unavailable() {
     let identity = identity(
@@ -1489,64 +1317,47 @@ async fn should_not_replace_a_named_credit_key_the_signer_reports_unavailable() 
     let named = identity.public_keys().get(&1);
     let wallet = wallet_with_signing_keys_on(
         sdk_answering_the_identity_nonce().await,
-        std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
+        Arc::new(NoPlatformPersistence),
     )
     .await;
-    let signer = std::sync::Arc::new(MismatchedStoredKeys::new(&[1]));
+    let signer = Arc::new(MismatchedStoredKeys::new(&[1]));
     let error = wallet
         .identity()
-        .transfer_credits_with_signer(
-            &identity,
-            Identifier::from([2; 32]),
-            1_000,
-            named,
-            signer.clone(),
-            None,
-        )
+        .transfer_credits_with_signer(&identity, identifier(2), 1_000, named, signer.clone(), None)
         .await
         .unwrap_err();
     assert_eq!(signer.asked(), vec![1]);
-    assert!(
-        matches!(&error, dash_sdk::Error::Protocol(ProtocolError::Generic(message))
+    assert_matches!(&error, dash_sdk::Error::Protocol(ProtocolError::Generic(message))
             if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)
-                && message.contains("the stored private key is not key 1's")),
-        "{error:?}"
-    );
+                && message.contains("the stored private key is not key 1's"));
 }
 
 /// Records every changeset, so a test can read what reached the store.
 #[derive(Default)]
-pub(crate) struct CapturingStore(std::sync::Mutex<Vec<crate::changeset::PlatformWalletChangeSet>>);
+pub(crate) struct CapturingStore(std::sync::Mutex<Vec<PlatformWalletChangeSet>>);
 
-impl crate::changeset::PlatformWalletPersistence for CapturingStore {
+impl PlatformWalletPersistence for CapturingStore {
     fn store(
         &self,
-        _: crate::wallet::platform_wallet::WalletId,
-        changeset: crate::changeset::PlatformWalletChangeSet,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+        _: WalletId,
+        changeset: PlatformWalletChangeSet,
+    ) -> Result<(), PersistenceError> {
         self.0.lock().unwrap().push(changeset);
         Ok(())
     }
-    fn flush(
-        &self,
-        _: crate::wallet::platform_wallet::WalletId,
-    ) -> Result<(), crate::changeset::PersistenceError> {
+    fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
         Ok(())
     }
-    fn load(
-        &self,
-    ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError> {
+    fn load(&self) -> Result<ClientStartState, PersistenceError> {
         Ok(Default::default())
     }
 }
 
 impl CapturingStore {
-    /// Every changeset stored so far, removed from the record.
-    pub(crate) fn take(&self) -> Vec<crate::changeset::PlatformWalletChangeSet> {
+    pub(crate) fn take(&self) -> Vec<PlatformWalletChangeSet> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
 
-    /// The last key row stored for `key_id`.
     pub(crate) fn stored_key(
         &self,
         identity_id: Identifier,
@@ -1563,23 +1374,15 @@ impl CapturingStore {
 }
 
 pub(crate) async fn wallet_with_signing_keys() -> Arc<PlatformWallet> {
-    use crate::wallet::persister::NoPlatformPersistence;
-
-    wallet_with_signing_keys_on(
-        dash_sdk::SdkBuilder::new_mock().build().unwrap(),
-        Arc::new(NoPlatformPersistence),
-    )
-    .await
+    wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), Arc::new(NoPlatformPersistence)).await
 }
 
-/// [`wallet_with_signing_keys`] on a given SDK and store, for a test
-/// that sets mock expectations first or reads what was persisted.
 pub(crate) async fn wallet_with_signing_keys_on<P>(
     sdk: dash_sdk::Sdk,
     persistence: Arc<P>,
 ) -> Arc<PlatformWallet>
 where
-    P: crate::changeset::PlatformWalletPersistence + 'static,
+    P: PlatformWalletPersistence + 'static,
 {
     wallet_with_identity_in(
         sdk,
@@ -1593,24 +1396,17 @@ where
     .await
 }
 
-/// A mock-SDK wallet that owns `identity`.
 pub(crate) async fn wallet_with_identity(identity: Identity) -> Arc<PlatformWallet> {
-    wallet_with_identity_on(dash_sdk::SdkBuilder::new_mock().build().unwrap(), identity).await
+    wallet_with_identity_on(dash_sdk::Sdk::new_mock(), identity).await
 }
 
-/// A wallet on `sdk` that owns `identity`.
 pub(crate) async fn wallet_with_identity_on(
     sdk: dash_sdk::Sdk,
     identity: Identity,
 ) -> Arc<PlatformWallet> {
-    use crate::wallet::persister::NoPlatformPersistence;
-
     wallet_with_identity_in(sdk, Arc::new(NoPlatformPersistence), identity).await
 }
 
-/// A mock SDK that has read the emergency switches while the switch of `key_type` is
-/// paused, as it does after a node refused a state transition by it: it stops that key
-/// type and no other.
 pub(crate) async fn sdk_stopping(key_type: KeyType) -> dash_sdk::Sdk {
     use dash_sdk::platform::emergency_switches::{
         EmergencySwitch, EmergencySwitchStatus, EmergencySwitchStatuses,
@@ -1637,22 +1433,17 @@ pub(crate) async fn sdk_stopping(key_type: KeyType) -> dash_sdk::Sdk {
         .await
         .unwrap();
     sdk.emergency_switch_snapshot().await.unwrap();
-    assert_eq!(
-        sdk.stopped_key_types(),
-        StoppedKeyTypes::new([key_type]),
-        "the pause of {key_type} runs"
-    );
+    assert_eq!(sdk.stopped_key_types(), StoppedKeyTypes::new([key_type]));
     sdk
 }
 
-/// A wallet on `sdk` and `persistence` that owns `identity`.
 async fn wallet_with_identity_in<P>(
     sdk: dash_sdk::Sdk,
     persistence: Arc<P>,
     identity: Identity,
 ) -> Arc<PlatformWallet>
 where
-    P: crate::changeset::PlatformWalletPersistence + 'static,
+    P: PlatformWalletPersistence + 'static,
 {
     use crate::events::{EventHandler, PlatformEventHandler};
     use crate::PlatformWalletManager;
@@ -1664,7 +1455,7 @@ where
     let manager = PlatformWalletManager::new(Arc::new(sdk), persistence, Arc::new(Events));
     let wallet = manager
         .create_wallet_from_seed_bytes(
-            key_wallet::Network::Testnet,
+            Network::Testnet,
             &[7; 64],
             WalletAccountCreationOptions::Default,
             Some(0),
@@ -1672,8 +1463,7 @@ where
         .await
         .unwrap();
     let mut wm = manager.wallet_manager.write().await;
-    wm.get_wallet_info_mut(&wallet.wallet_id())
-        .unwrap()
+    wm.info_mut(&wallet.wallet_id())
         .identity_manager
         .add_identity(
             identity,
@@ -1685,8 +1475,6 @@ where
     wallet
 }
 
-/// A wallet identity holding only HIGH AUTHENTICATION keys: none can sign a contract
-/// create or an identity update.
 async fn wallet_without_critical_or_master_keys() -> (Arc<PlatformWallet>, Identifier) {
     let identity = identity(
         Purpose::AUTHENTICATION,
@@ -1702,8 +1490,7 @@ pub(crate) fn assert_no_usable_key(
     identity: Identifier,
     level: SecurityLevel,
 ) {
-    assert!(
-        matches!(
+    assert_matches!(
             &error,
             PlatformWalletError::NoUsableSigningKey {
                 identity_id,
@@ -1714,10 +1501,7 @@ pub(crate) fn assert_no_usable_key(
             } if *identity_id == identity
                 && purposes == &[Purpose::AUTHENTICATION]
                 && security_levels == &[level]
-                && key_types == &WALLET_SIGNING_KEY_TYPES
-        ),
-        "{error:?}"
-    );
+                && key_types == &WALLET_SIGNING_KEY_TYPES);
 }
 
 #[tokio::test]
@@ -1727,7 +1511,7 @@ async fn should_report_no_usable_contract_key_as_a_typed_error() {
         .identity()
         .update_data_contract_with_signer(
             &identity_id,
-            &Identifier::from([0x0C; 32]),
+            &identifier(0x0C),
             "{}",
             None,
             None,
@@ -1762,14 +1546,10 @@ async fn should_report_no_usable_contract_key_as_a_typed_error() {
         )
         .await
         .unwrap_err();
-    assert!(
-        matches!(
+    assert_matches!(
             &error,
             PlatformWalletError::NoUsableSigningKey { security_levels, .. }
-                if security_levels == &[SecurityLevel::CRITICAL, SecurityLevel::HIGH]
-        ),
-        "a contract create accepts HIGH or stronger: {error:?}"
-    );
+                if security_levels == &[SecurityLevel::CRITICAL, SecurityLevel::HIGH]);
 }
 
 #[tokio::test]
@@ -1780,8 +1560,7 @@ async fn should_report_no_usable_master_key_as_a_typed_error() {
         KeyType::ECDSA_SECP256K1,
     );
     let identity_id = identity.id();
-    // The update refreshes the identity from Platform before it selects a key.
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch::<Identity, Identifier>(identity_id, Some(identity.clone()))
         .await
@@ -1806,10 +1585,9 @@ async fn should_release_profile_wallet_lock_before_signer_callback() {
     let wallet = wallet_with_signing_keys().await;
     let signer = lock_checking_signer(wallet.identity());
     let error = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .create_profile_with_external_signer(
-            &dpp::prelude::Identifier::default(),
+            &Identifier::default(),
             crate::wallet::identity::ProfileUpdate::default(),
             &signer,
         )

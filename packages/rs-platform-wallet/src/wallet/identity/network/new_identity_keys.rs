@@ -1,13 +1,6 @@
 //! The keys a new identity of the wallet registers, as the protocol version the network runs
 //! admits them, the credits an identity create carrying them needs, and the check that gives a
 //! registered key its derivation breadcrumb when its type alone does not.
-//!
-//! Where the network admits `ML_DSA_65` identity keys, a new identity registers the SDK's set
-//! (`dash_sdk::platform::identity_keys::derive_new_identity_keys`). Before that the network does
-//! not know the key type, so a new identity registers the classical set this module owns
-//! ([`classical_new_identity_keys`]): secp256k1 keys on DIP-9's ECDSA identity path. The SDK's
-//! admission rule (`check_identity_create_keys`) makes the choice, here alone: a host asks for
-//! the keys of a new identity and registers what it gets.
 
 use std::collections::BTreeSet;
 
@@ -42,16 +35,8 @@ use super::key_admission::{
 /// How many keys the classical set of a new identity holds ([`classical_new_identity_keys`]).
 pub const CLASSICAL_NEW_IDENTITY_KEY_COUNT: u32 = 4;
 
-/// The DashPay document type the DashPay pair the hosts register with a new identity is bound
-/// to, the one the DashPay contract requires an identity encryption key bound to
-/// (`requiresIdentityEncryptionBoundedKey`): what the funding minimum's estimate of that pair
-/// prices ([`new_identity_funding_minimum`]).
 const DASHPAY_KEYS_DOCUMENT_TYPE: &str = "contactRequest";
 
-/// The seed the funding minimum of a new identity's keys is worked out with
-/// ([`new_identity_funding_minimum`]), when no wallet's seed is at hand: the keys a new identity
-/// registers have the same types, roles and sizes whatever seed derives them, and the estimate
-/// reads nothing else of them.
 const FUNDING_MINIMUM_SEED: [u8; 64] = [0; 64];
 
 /// A key a new identity registers, with its private key and the path the wallet derives it at.
@@ -59,7 +44,7 @@ pub struct NewIdentityKey {
     /// The key as the identity registers it, with its key id, purpose and security level.
     pub key: IdentityPublicKey,
     /// Its private key, in the form dpp signs with (`KeyType::private_key_size`): the 32 byte
-    /// scalar of a secp256k1 key, the 32 byte seed of an `ML_DSA_65` key. Wiped on drop.
+    /// scalar of a secp256k1 key, the 32 byte seed of an `ML_DSA_65` key.
     pub private_key: Zeroizing<Vec<u8>>,
     /// The path the wallet derives the key at, for its type ([`identity_key_derivation_path`]):
     /// DIP-9's ECDSA identity path for a secp256k1 key, the hardened tree's path for an
@@ -99,8 +84,6 @@ pub struct PersistedNewIdentityKey {
     pub derivation_path: DerivationPath,
 }
 
-/// The purpose and security level of the key of the classical set at `key_id`, as
-/// [`classical_new_identity_keys`] lists them.
 fn classical_new_identity_key_role(key_id: KeyID) -> (Purpose, SecurityLevel) {
     match key_id {
         0 => (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
@@ -195,7 +178,6 @@ pub fn classical_new_identity_keys(
         .collect()
 }
 
-/// The SDK's keys of a new identity (`derive_new_identity_keys`), with their paths.
 fn sdk_new_identity_keys(
     seed: &[u8; 64],
     network: Network,
@@ -341,12 +323,11 @@ pub async fn new_identity_keys_now(
 
 /// The credits an asset lock funding a new identity must hold when the network runs protocol
 /// version `network_version`: [`NewIdentityKeys::funding_minimum_credits`] of the keys
-/// [`new_identity_keys`] decides there, worked out without a wallet's seed (the keys have the
-/// same types, roles and sizes whatever seed derives them, and the estimate reads nothing else of
-/// them). With `include_dashpay_keys`, the estimate also counts the DashPay pair the hosts
-/// register after those keys: an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security
-/// level, bound to the DashPay contract's `contactRequest` documents. Errors as
-/// [`new_identity_keys`] does.
+/// [`new_identity_keys`] decides there, worked out without a wallet's seed (the keys have the same
+/// types, roles and sizes whatever seed derives them, and the estimate reads nothing else of them).
+/// With `include_dashpay_keys`, the estimate also counts the DashPay pair the hosts register after
+/// those keys: an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security level, bound to the
+/// DashPay contract's `contactRequest` documents. Errors as [`new_identity_keys`] does.
 pub fn new_identity_funding_minimum(
     network: Network,
     include_dashpay_keys: bool,
@@ -368,10 +349,6 @@ pub async fn new_identity_funding_minimum_now(
     funding_minimum_with_dashpay_keys(keys, network, include_dashpay_keys)
 }
 
-/// `keys`' funding minimum, or with `include_dashpay_keys` the minimum of `keys` and the DashPay
-/// pair the hosts register after them, at the key ids that follow, in the shape they register it
-/// (only its types, roles, bounds and sizes count, so it is derived from
-/// [`FUNDING_MINIMUM_SEED`]).
 fn funding_minimum_with_dashpay_keys(
     keys: NewIdentityKeys,
     network: Network,
@@ -458,13 +435,12 @@ impl IdentityWallet {
     /// key without its private key, which is wiped as soon as `persist` returns.
     ///
     /// Before each key the wallet is checked ([`Self::refuse_if_wallet_replaced`]): once it was
-    /// removed, or re-created under its id, since this handle was taken, no further key is
-    /// handed over and [`PlatformWalletError::WalletRemovedBeforeKeysStored`] is returned. The
-    /// wallet's lifecycle gate is held, shared, for the whole loop, so a removal that starts
-    /// while it runs waits for it to end; `persist` must therefore return in bounded time (a
-    /// Keychain or Keystore write). A failure `persist` returns ends the loop with it. Keys
-    /// handed over before a refusal or a failure stay where `persist` put them; the rest are
-    /// wiped.
+    /// removed, or re-created under its id, since this handle was taken, no further key is handed
+    /// over and [`PlatformWalletError::WalletRemovedBeforeKeysStored`] is returned. The wallet's
+    /// lifecycle gate is held, shared, for the whole loop, so a removal that starts while it runs
+    /// waits for it to end; `persist` must therefore return in bounded time (a Keychain or Keystore
+    /// write). A failure `persist` returns ends the loop with it. Keys handed over before a refusal
+    /// or a failure stay where `persist` put them; the rest are wiped.
     ///
     /// `persist` runs on the thread that polls this future, so a host whose store must be
     /// called on its own thread blocks on this future there.
@@ -514,21 +490,10 @@ impl IdentityWallet {
 pub type IdentityKeySeedResolver<'a> =
     &'a (dyn Fn() -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> + Send + Sync);
 
-/// Whether a key of `key_type` takes its derivation breadcrumb at registration only once the
-/// wallet derived the key of its type at the key's slot and found it equal: a type the wallet
-/// derives ([`identity_key_derivation`]) that is not stamped by type alone
-/// ([`takes_a_derivation_breadcrumb`], the secp256k1 family). `ML_DSA_65` and the other types of
-/// the hardened tree and the P-384 tree.
 fn takes_a_breadcrumb_once_checked(key_type: KeyType) -> bool {
     identity_key_derivation(key_type).is_some() && !takes_a_derivation_breadcrumb(key_type)
 }
 
-/// The ids of the keys among `keys` that take their derivation breadcrumb only once checked
-/// ([`takes_a_breadcrumb_once_checked`]) and that the wallet whose BIP39 seed is `seed` derives at
-/// `(identity_index, key_id)` (`derive_identity_key_from_seed_for_key`, the rule the hosts check
-/// a key's private key with). A key the derived one is not, and a key the check cannot decide or
-/// derive (a key id of 2^31 or more), are left out and logged under `flow`; no key material is
-/// logged.
 pub(crate) fn seed_verified_key_ids<'a>(
     seed: &[u8; 64],
     network: Network,
@@ -577,13 +542,6 @@ pub(crate) fn seed_verified_key_ids<'a>(
 }
 
 impl IdentityWallet {
-    /// [`seed_verified_key_ids`] on this wallet's network with the seed `key_seed` produces,
-    /// asked for only when one of `keys` needs the check, and used only once it is shown to be
-    /// this wallet's ([`Self::refuse_a_seed_of_another_wallet`]): a resolver mapped to the wrong
-    /// wallet gives another wallet's seed, which may well derive the keys registered, and would
-    /// stamp them with breadcrumbs this wallet cannot derive from. With no `key_seed`, one that
-    /// fails, or one not shown to be this wallet's (each logged under `flow`), no key is
-    /// checked: the keys that need the check take no breadcrumb.
     pub(crate) async fn seed_verified_key_ids_from<'a>(
         &self,
         key_seed: Option<IdentityKeySeedResolver<'_>>,

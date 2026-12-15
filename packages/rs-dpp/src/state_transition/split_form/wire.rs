@@ -20,8 +20,7 @@ pub(super) fn write_error(error: ProtocolError) -> ProtocolError {
         ProtocolError::PlatformDeserializationError(message) => {
             ProtocolError::PlatformSerializationError(message)
         }
-        ProtocolError::PlatformSerializationError(_) => error,
-        other => ProtocolError::PlatformSerializationError(other.to_string()),
+        other => other,
     }
 }
 

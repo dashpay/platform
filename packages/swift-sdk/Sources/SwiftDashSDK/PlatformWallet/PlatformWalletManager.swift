@@ -132,6 +132,13 @@ public struct PlatformWalletPersistenceCapabilities: Equatable, Sendable {
     /// Mirrors `PersistenceCapabilities::OUTPOINT_LOCKS`; Rust only honours
     /// the declaration when all three slots are wired.
     public static let outpointLocks: UInt64 = 1 << 16
+    /// The wallet's own post-quantum (`P2pqkh`) Platform addresses are
+    /// persisted and restored across restarts. Declaring it is what makes a
+    /// wallet hold such addresses at all, so it is declared only by a manager
+    /// configured with `storesP2pqkhAddresses: true`. Mirrors
+    /// `PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`; Rust only honours
+    /// the declaration when the extension carries the three address slots.
+    public static let platformP2pqkhAddresses: UInt64 = 1 << 17
 
     public let version: UInt32
     public let bits: UInt64
@@ -250,6 +257,27 @@ struct PlatformWalletCreateParams: Sendable {
     let network: Network
     let accountOptions: UInt32
     let birthHeight: UInt32?
+    /// The wallet's BIP-39 passphrase, `nil` for a wallet without one.
+    let passphrase: String?
+
+    init(
+        mnemonic: String,
+        network: Network,
+        accountOptions: UInt32,
+        birthHeight: UInt32?,
+        passphrase: String? = nil
+    ) {
+        self.mnemonic = mnemonic
+        self.network = network
+        self.accountOptions = accountOptions
+        self.birthHeight = birthHeight
+        self.passphrase = passphrase
+    }
+
+    /// What a log line about this create must not show.
+    var secrets: [String] {
+        [mnemonic] + (passphrase.map { [$0] } ?? [])
+    }
 }
 
 /// Native entry point used by the off-main create orchestration in
@@ -264,7 +292,7 @@ struct PlatformWalletCreateParams: Sendable {
 /// a process-global registry, so an arbitrary non-zero test value is not
 /// guaranteed to miss a live Rust entry owned by another test.
 struct PlatformWalletNativeCreateCalls: @unchecked Sendable {
-    /// Mirrors `platform_wallet_manager_create_wallet_from_mnemonic_with_birth_height`,
+    /// Mirrors `platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase`,
     /// folding the two out-params into the return value (the 32-byte wallet
     /// id already copied into a `Data`).
     typealias Call = @Sendable (Handle, PlatformWalletCreateParams)
@@ -278,16 +306,19 @@ struct PlatformWalletNativeCreateCalls: @unchecked Sendable {
             var walletId: FFIByteTuple32 =
                 (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0)
             let result = params.mnemonic.withCString { mnemonicPtr in
-                platform_wallet_manager_create_wallet_from_mnemonic_with_birth_height(
-                    managerHandle,
-                    mnemonicPtr,
-                    params.network.ffiValue,
-                    params.accountOptions,
-                    params.birthHeight != nil,
-                    params.birthHeight ?? 0,
-                    &walletHandle,
-                    &walletId
-                )
+                KeyDerivation.withOptionalCString(params.passphrase) { passphrasePtr in
+                    platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase(
+                        managerHandle,
+                        mnemonicPtr,
+                        passphrasePtr,
+                        params.network.ffiValue,
+                        params.accountOptions,
+                        params.birthHeight != nil,
+                        params.birthHeight ?? 0,
+                        &walletHandle,
+                        &walletId
+                    )
+                }
             }
             let idData = withUnsafeBytes(of: &walletId) { Data($0) }
             return (result, walletHandle, idData)
@@ -1324,6 +1355,45 @@ public class PlatformWalletManager: ObservableObject {
     /// Spawns a background task that polls SPV sync progress every
     /// second and publishes it to [`spvProgress`].
     public func configure(sdk: SDK, modelContainer: ModelContainer? = nil) throws {
+        try configure(sdk: sdk, modelContainer: modelContainer, p2pqkhAddressStorage: false)
+    }
+
+    /// Configure the manager as `configure(sdk:modelContainer:)` does, and
+    /// say whether it stores the wallets' own post-quantum (`P2pqkh`)
+    /// Platform addresses.
+    ///
+    /// With `storesP2pqkhAddresses: true` a wallet that `createWallet` makes
+    /// from its mnemonic with a Platform payment account derives such
+    /// addresses and stores them as `PersistentPlatformP2pqkhAddress` rows.
+    /// Each Platform address sync looks for what they hold, and
+    /// `ManagedPlatformAddressWallet.totalCredits()` counts it;
+    /// `addressesWithBalances()` still lists only P2PKH addresses. With
+    /// `false`, as with `configure(sdk:modelContainer:)`, a wallet holds none
+    /// and behaves as it did before these addresses existed.
+    ///
+    /// Turning it on derives nothing for a wallet that is already stored:
+    /// `loadFromPersistor` restores the rows there are, without a seed.
+    ///
+    /// `resetPlatformAddressSyncState()` does not reach these rows: see there
+    /// what the host has to clear.
+    ///
+    /// Turning it off again keeps the stored rows but stops reading them, so
+    /// credits held by those addresses leave the wallet's total until it is
+    /// turned back on.
+    public func configure(
+        sdk: SDK,
+        modelContainer: ModelContainer,
+        storesP2pqkhAddresses: Bool
+    ) throws {
+        try configure(
+            sdk: sdk, modelContainer: modelContainer, p2pqkhAddressStorage: storesP2pqkhAddresses)
+    }
+
+    private func configure(
+        sdk: SDK,
+        modelContainer: ModelContainer?,
+        p2pqkhAddressStorage: Bool
+    ) throws {
         try ensureConfigurationAllowed()
         guard let sdkHandle = sdk.handle else {
             throw PlatformWalletError.invalidParameter("SDK has no handle")
@@ -1342,7 +1412,8 @@ public class PlatformWalletManager: ObservableObject {
             sdkPointer: UnsafeRawPointer(innerSdkPtr),
             sdkHandle: sdkHandle,
             modelContainer: modelContainer,
-            network: sdk.network
+            network: sdk.network,
+            p2pqkhAddressStorage: p2pqkhAddressStorage
         )
     }
 
@@ -1359,7 +1430,8 @@ public class PlatformWalletManager: ObservableObject {
             sdkPointer: sdkPointer,
             sdkHandle: nil,
             modelContainer: modelContainer,
-            network: network
+            network: network,
+            p2pqkhAddressStorage: false
         )
     }
 
@@ -1367,7 +1439,8 @@ public class PlatformWalletManager: ObservableObject {
         sdkPointer: UnsafeRawPointer,
         sdkHandle: OpaquePointer?,
         modelContainer: ModelContainer?,
-        network: Network?
+        network: Network?,
+        p2pqkhAddressStorage: Bool
     ) throws {
         try ensureConfigurationAllowed()
         SDKLogger.event(
@@ -1387,7 +1460,8 @@ public class PlatformWalletManager: ObservableObject {
         if let container = modelContainer {
             let h = PlatformWalletPersistenceHandler(
                 modelContainer: container,
-                network: network
+                network: network,
+                storesP2pqkhAddresses: p2pqkhAddressStorage
             )
             persistence = h.makeCallbacks()
             declaredCapabilities = h.makePersistenceCapabilities()
@@ -1572,15 +1646,29 @@ public class PlatformWalletManager: ObservableObject {
     /// (including DashPay payments) received before this device knew the wallet;
     /// without it, history — and the coreHeight rescan backfill — is clamped to
     /// the tip. `Some(h)` pins a known funding height.
+    ///
+    /// `passphrase` is the wallet's optional BIP-39 passphrase (the "25th
+    /// word"), taken as typed. `nil` and `""` create the wallet the phrase
+    /// has without one; any other value creates a different wallet with a
+    /// different id (`Mnemonic.walletId(for:passphrase:network:)`). Rust does
+    /// not keep the passphrase: store it with
+    /// `WalletStorage.storeMnemonic(_:passphrase:for:)` under that id, or the
+    /// wallet cannot sign. Rust refuses a passphrase of 1024 UTF-8 bytes or
+    /// more; one with a NUL is refused here, because the C string would end
+    /// there.
     @discardableResult
     public func createWallet(
         mnemonic: String,
+        passphrase: String? = nil,
         network: Network,
         name: String? = nil,
         createDefaultAccounts: Bool = true,
         birthHeight: UInt32? = nil
     ) throws -> ManagedPlatformWallet {
         try ensureSyncNativeOpAllowed("createWallet")
+        if let passphrase {
+            try KeyDerivation.requireNoNUL(passphrase, "Passphrase")
+        }
         SDKLogger.event(
             "wallet_create_started",
             category: .lifecycle,
@@ -1598,16 +1686,19 @@ public class PlatformWalletManager: ObservableObject {
 
         do {
             try mnemonic.withCString { mnemonicPtr in
-                try platform_wallet_manager_create_wallet_from_mnemonic_with_birth_height(
-                    handle,
-                    mnemonicPtr,
-                    network.ffiValue,
-                    accountOptions,
-                    birthHeight != nil,
-                    birthHeight ?? 0,
-                    &walletHandle,
-                    &walletId
-                ).check()
+                try KeyDerivation.withOptionalCString(passphrase) { passphrasePtr in
+                    try platform_wallet_manager_create_wallet_from_mnemonic_with_passphrase(
+                        handle,
+                        mnemonicPtr,
+                        passphrasePtr,
+                        network.ffiValue,
+                        accountOptions,
+                        birthHeight != nil,
+                        birthHeight ?? 0,
+                        &walletHandle,
+                        &walletId
+                    ).check()
+                }
             }
         } catch {
             SDKLogger.event(
@@ -1619,7 +1710,7 @@ public class PlatformWalletManager: ObservableObject {
                     "source": .publicText("mnemonic"),
                 ],
                 error: error,
-                redacting: [mnemonic]
+                redacting: [mnemonic] + (passphrase.map { [$0] } ?? [])
             )
             throw error
         }
@@ -1658,6 +1749,7 @@ public class PlatformWalletManager: ObservableObject {
     @discardableResult
     public func createWallet(
         mnemonic: String,
+        passphrase: String? = nil,
         network: Network,
         name: String? = nil,
         createDefaultAccounts: Bool = true,
@@ -1667,6 +1759,9 @@ public class PlatformWalletManager: ObservableObject {
         // the count increment, so `shutdown()`'s drain can never miss an
         // admitted create.
         try ensureConfigured()
+        if let passphrase {
+            try KeyDerivation.requireNoNUL(passphrase, "Passphrase")
+        }
         try admitNativeOp("createWallet")
         defer { finishNativeOp() }
 
@@ -1675,7 +1770,8 @@ public class PlatformWalletManager: ObservableObject {
             mnemonic: mnemonic,
             network: network,
             accountOptions: createDefaultAccounts ? 1 : 0,
-            birthHeight: birthHeight)
+            birthHeight: birthHeight,
+            passphrase: passphrase)
         let calls = nativeCreateCalls
 
         // Deliberately a direct continuation, NOT the `Task {}` wrapper
@@ -1751,7 +1847,7 @@ public class PlatformWalletManager: ObservableObject {
                     "source": .publicText("mnemonic"),
                 ],
                 error: PlatformWalletError(result: result),
-                redacting: [params.mnemonic]
+                redacting: params.secrets
             )
             return .failure(PlatformWalletError(result: result))
         }
@@ -2395,12 +2491,14 @@ public class PlatformWalletManager: ObservableObject {
         // (loadFromPersistor's log-and-continue) is unchanged.
         do {
             let storedMarker = persistenceHandler?.seedBindingMarker(walletId: walletId)
-            // Attribute-only stamp of the mnemonic Keychain item (secret never
-            // materialized). Rust binds the marker to it, so any rewrite of
-            // the item invalidates the cached verification. `nil` (attributes
-            // unreadable) disables the cache for this launch — Rust then
-            // always runs the full check and hands back no marker.
-            let keychainStamp = walletStorage.mnemonicKeychainStamp(for: walletId)
+            // Attribute-only stamp of the Keychain items the seed is made of:
+            // the mnemonic and, for a wallet that has one, the BIP-39
+            // passphrase (secrets never materialized). Rust binds the marker
+            // to it, so any rewrite of either item invalidates the cached
+            // verification. `nil` (attributes unreadable) disables the cache
+            // for this launch — Rust then always runs the full check and
+            // hands back no marker.
+            let keychainStamp = walletStorage.seedKeychainStamp(for: walletId)
             // Set only when a full verification ran and bound — the signal to
             // persist the fresh marker. Freed unconditionally below.
             var newMarkerPtr: UnsafeMutablePointer<CChar>? = nil
@@ -2976,8 +3074,13 @@ public class PlatformWalletManager: ObservableObject {
         let remaining = try persistenceHandler.walletRowCountAcrossNetworks(walletId: walletId)
         if remaining == 0 {
             let storage = WalletStorage()
-            // Delete metadata first so the mnemonic remains available for retry.
+            // Delete metadata first so the mnemonic remains available for
+            // retry. The BIP-39 passphrase goes before the mnemonic: if the
+            // mnemonic's delete then fails, what is left is a flagged
+            // mnemonic without its passphrase, which resolves to an error
+            // rather than to the keys of the wallet without one.
             try storage.deleteMetadata(for: walletId)
+            try storage.deletePassphrase(for: walletId)
             try storage.deleteMnemonic(for: walletId)
         }
     }
