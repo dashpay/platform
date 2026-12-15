@@ -110,7 +110,7 @@ fn pick(identity: &Identity) -> Option<&IdentityPublicKey> {
 
 const LEVELS: [SecurityLevel; 2] = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
 /// The key types the wallet's own choice reads, as production passes them.
-const TYPES: [KeyType; 6] = WALLET_SIGNING_KEY_TYPES;
+const TYPES: [KeyType; 7] = WALLET_SIGNING_KEY_TYPES;
 
 fn hash160(mut key: IdentityPublicKey) -> IdentityPublicKey {
     key.set_key_type(KeyType::ECDSA_HASH160);

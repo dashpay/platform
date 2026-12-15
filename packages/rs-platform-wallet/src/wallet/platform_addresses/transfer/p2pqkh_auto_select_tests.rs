@@ -86,7 +86,7 @@ fn transfer_of(
 }
 
 /// The size of an address-funded identity create worked out before signing is the size of
-/// the create its signers then make, with the four `ML_DSA_65` keys of a new identity and
+/// the create its signers then make, with the four post-quantum keys of a new identity and
 /// their proofs of possession, three ML-DSA-65 inputs, an output and a fee increase: never
 /// below it, and above it only by the bytes a small nonce saves.
 #[tokio::test]
@@ -107,9 +107,9 @@ async fn should_work_out_the_size_of_the_identity_registration_its_signers_will_
     .keys;
     let mut identity_signer = SimpleSigner::default();
     for key in &keys {
-        identity_signer.add_identity_public_key(
+        identity_signer.add_identity_public_key_with_private_key_bytes(
             key.key.clone(),
-            <[u8; 32]>::try_from(key.private_key.as_slice()).expect("a 32 byte seed"),
+            key.private_key.to_vec(),
         );
     }
     let identity = Identity::V0(IdentityV0 {
@@ -151,8 +151,15 @@ async fn should_work_out_the_size_of_the_identity_registration_its_signers_will_
         estimated <= signed + 4 * inputs.len(),
         "{estimated} > {signed} + 12"
     );
-    // Four keys and their proofs of possession, three witnesses: each some 5,261 bytes.
-    assert!(signed > 7 * 5_261 && signed < 7 * 5_400, "{signed}");
+    // Four keys and their proofs of possession: the composite MASTER key (2,001 + 3,405
+    // bytes), the ML-DSA-44 HIGH key (1,312 + 2,420) and two ML-DSA-65 keys (1,952 + 3,309
+    // each); three ML-DSA-65 witnesses of some 5,261 bytes each.
+    let keys_and_proofs = 2_001 + 3_405 + 1_312 + 2_420 + 2 * (1_952 + 3_309);
+    let witnesses = 3 * 5_261;
+    assert!(
+        signed > keys_and_proofs + witnesses && signed < keys_and_proofs + witnesses + 1_000,
+        "{signed}"
+    );
 }
 
 /// The size worked out before signing is the size of the transition the signer then

@@ -231,12 +231,13 @@ impl WasmSdk {
     }
 
     /// Derives the keys the identity at an identity index of a wallet registers when it is
-    /// created, and a signer holding their private keys: four `ML_DSA_65` keys, AUTHENTICATION
-    /// MASTER (key id 0), AUTHENTICATION HIGH (1), AUTHENTICATION CRITICAL (2) and TRANSFER
-    /// CRITICAL (3), each derived at its key id. The private keys never leave the signer.
+    /// created, and a signer holding their private keys: AUTHENTICATION MASTER (key id 0,
+    /// `ML_DSA_65_ECDSA_P384`), AUTHENTICATION HIGH (1, `ML_DSA_44`), AUTHENTICATION CRITICAL
+    /// (2, `ML_DSA_65`) and TRANSFER CRITICAL (3, `ML_DSA_65`), each derived at its key id. The
+    /// private keys never leave the signer.
     ///
     /// Check the keys at the network's protocol version (`checkIdentityCreateKeys`) before
-    /// funding the identity: a network before protocol version 16 refuses `ML_DSA_65` keys.
+    /// funding the identity: a network before protocol version 16 refuses post-quantum keys.
     #[wasm_bindgen(js_name = "newIdentityKeys")]
     pub fn new_identity_keys(
         options: NewIdentityKeysOptionsJs,

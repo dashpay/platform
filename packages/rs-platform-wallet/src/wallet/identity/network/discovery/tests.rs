@@ -7,6 +7,7 @@ use super::super::master_key_lookup::test_support::{
 };
 use super::{breadcrumb_decisions, IdentityDiscoveryOptions, PlatformWalletError, ScanTally};
 use crate::changeset::{IdentityKeyDerivationIndices, KeyWithBreadcrumb};
+use dash_sdk::platform::identity_keys::{NEW_IDENTITY_KEYS, NEW_IDENTITY_MASTER_KEY_TYPE};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -816,7 +817,7 @@ async fn a_spent_enrichment_deadline_does_not_cut_the_scan() {
 }
 
 /// A wallet restored from its seed discovers the identity registered at protocol
-/// version 16, with the four ML_DSA_65 keys a wallet registers there, and the one
+/// version 16, with the four post-quantum keys a wallet registers there, and the one
 /// registered before it with a secp256k1 MASTER key. Every post-quantum key gets the
 /// breadcrumb the wallet signs with, and the scan is complete: it stopped on indices
 /// every lookup answered as empty. Before, an index was looked up by a secp256k1 key
@@ -833,7 +834,7 @@ async fn should_discover_identities_registered_with_post_quantum_and_secp256k1_m
         &SEED,
         network,
         0,
-        &[(KeyType::ML_DSA_65, post_quantum.clone())],
+        &[(NEW_IDENTITY_MASTER_KEY_TYPE, post_quantum.clone())],
     )
     .await;
     expect_index_lookups(
@@ -892,7 +893,10 @@ async fn should_discover_identities_registered_with_post_quantum_and_secp256k1_m
         .collect();
     for key_id in 0..4 {
         let row = upserts[&(post_quantum.id(), key_id)];
-        assert_eq!(row.public_key.key_type(), KeyType::ML_DSA_65);
+        assert_eq!(
+            row.public_key.key_type(),
+            NEW_IDENTITY_KEYS[key_id as usize].2
+        );
         assert_eq!(
             row.derivation_indices,
             Some(IdentityKeyDerivationIndices {
@@ -971,7 +975,7 @@ async fn should_keep_the_identity_held_at_an_index_on_a_rescan() {
         network,
         0,
         &[
-            (KeyType::ML_DSA_65, post_quantum.clone()),
+            (NEW_IDENTITY_MASTER_KEY_TYPE, post_quantum.clone()),
             (KeyType::ECDSA_SECP256K1, bip32.clone()),
         ],
     )
@@ -1097,7 +1101,7 @@ async fn should_not_write_a_scan_into_a_wallet_recreated_under_the_same_id() {
         &SEED,
         network,
         0,
-        &[(KeyType::ML_DSA_65, on_chain.clone())],
+        &[(NEW_IDENTITY_MASTER_KEY_TYPE, on_chain.clone())],
     )
     .await;
     expect_index_lookups(&mut sdk, &SEED, network, 1, &[]).await;

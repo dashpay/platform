@@ -63,7 +63,7 @@ pub const PLATFORM_SIGNING_KEY_TYPES: [KeyType; 9] = [
 /// [`usable_signing_key`] still prefers an `ECDSA_SECP256K1` key, the type DIP-11 defines.
 /// Listing a type does not make a signer sign it: a key the host's signer cannot sign with is
 /// passed over through `can_sign_with`.
-pub const WALLET_SIGNING_KEY_TYPES: [KeyType; 6] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
+pub const WALLET_SIGNING_KEY_TYPES: [KeyType; 7] = KeyType::PRIVATE_KEY_SIGNING_TYPES;
 
 /// What a signature authorizes, as far as a key's contract bounds go.
 #[derive(Debug, Clone, Copy, PartialEq)]

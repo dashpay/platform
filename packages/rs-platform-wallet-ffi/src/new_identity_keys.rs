@@ -3,7 +3,7 @@
 //!
 //! The exports marshal [`IdentityWallet::new_identity_keys_now`]: the wallet decides which keys
 //! a new identity registers at the protocol version the network proves now (the SDK's
-//! `ML_DSA_65` keys where the network admits them, the classical secp256k1 set before), checks
+//! post-quantum keys where the network admits them, the classical secp256k1 set before), checks
 //! that the seed the host's mnemonic resolver gives is the wallet's and that the SDK can build
 //! the set, and estimates the credits the set needs. These exports only resolve the seed and
 //! hand the keys over:
@@ -52,12 +52,6 @@ use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime, runtime};
 
-/// The size of the private key [`PersistKeyArgs::private_key_bytes`] points at: the persister
-/// callback reads exactly this many bytes. Both key sets a new identity registers have private
-/// keys of this size (a secp256k1 scalar, the seed of an `ML_DSA_65` key pair); a key of another
-/// size is refused rather than cut to fit.
-const PERSISTED_PRIVATE_KEY_LEN: usize = 32;
-
 /// One key a new identity registers.
 ///
 /// Every pointer is owned by Rust until the array it is in is released with
@@ -83,14 +77,17 @@ const PERSISTED_PRIVATE_KEY_LEN: usize = 32;
 pub struct NewIdentityKeyFFI {
     /// The key id, also the key index of its derivation path.
     pub key_id: u32,
-    /// DPP `KeyType` discriminant: `0` for `ECDSA_SECP256K1`, `5` for `ML_DSA_65`.
+    /// DPP `KeyType` discriminant: `0` for `ECDSA_SECP256K1` (the classical set), and for the
+    /// post-quantum set `11` (`ML_DSA_65_ECDSA_P384`), `12` (`ML_DSA_44`) and `5`
+    /// (`ML_DSA_65`).
     pub key_type: u8,
     /// DPP `Purpose` discriminant.
     pub purpose: u8,
     /// DPP `SecurityLevel` discriminant.
     pub security_level: u8,
     /// The key's data as the identity registers it, `public_key_len` bytes: a 33 byte compressed
-    /// secp256k1 key, a 1,952 byte `ML_DSA_65` key.
+    /// secp256k1 key, a 2,001 byte `ML_DSA_65_ECDSA_P384` key, a 1,312 byte `ML_DSA_44` key, a
+    /// 1,952 byte `ML_DSA_65` key.
     pub public_key: *mut u8,
     /// Length of `public_key`.
     pub public_key_len: usize,
@@ -99,10 +96,13 @@ pub struct NewIdentityKeyFFI {
     pub public_key_hash: [u8; 20],
     /// NUL-terminated UTF-8 derivation path the wallet derives the key at, for its type:
     /// `m/9'/coin'/5'/0'/0'/identity_index'/key_id'` for a secp256k1 key,
-    /// `m/9'/coin'/5'/0'/5'/identity_index'/key_id'` for an `ML_DSA_65` key.
+    /// `m/9'/coin'/5'/0'/5'/identity_index'/key_id'` for an `ML_DSA_65` key, and the tree of its
+    /// type for the others.
     pub derivation_path: *mut c_char,
-    /// The private key, `private_key_len` bytes, in the form dpp signs with: a 32 byte secp256k1
-    /// scalar, the 32 byte seed of an `ML_DSA_65` key pair. Null on the rows of
+    /// The private key, `private_key_len` bytes, in the form dpp signs with
+    /// (`KeyType::private_key_size`): a 32 byte secp256k1 scalar, the 32 byte seed of an
+    /// `ML_DSA_65` or `ML_DSA_44` key pair, the 80 byte seed and scalar of an
+    /// `ML_DSA_65_ECDSA_P384` key. Null on the rows of
     /// [`platform_wallet_derive_and_persist_new_identity_keys`], which gives each private key to
     /// the persister instead. Wiped by [`platform_wallet_new_identity_keys_free`].
     pub private_key: *mut u8,
@@ -297,32 +297,13 @@ unsafe fn new_identity_keys_of_wallet(
     Ok((wallet_id, identity_wallet, keys))
 }
 
-/// Refuses a key whose private key the persister cannot take: it reads exactly
-/// [`PERSISTED_PRIVATE_KEY_LEN`] bytes.
-fn refuse_unpersistable_keys(keys: &[NewIdentityKey]) -> Result<(), PlatformWalletFFIResult> {
-    match keys
-        .iter()
-        .find(|key| key.private_key.len() != PERSISTED_PRIVATE_KEY_LEN)
-    {
-        None => Ok(()),
-        Some(key) => Err(PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorWalletOperation,
-            format!(
-                "new identity key {} has a {} byte private key; the persister takes \
-                 {PERSISTED_PRIVATE_KEY_LEN} bytes",
-                key.key.id(),
-                key.private_key.len()
-            ),
-        )),
-    }
-}
-
 /// Derive the keys the identity at `identity_index` of the wallet behind `wallet_handle`
 /// registers, give each private key to the host's persister, and return the keys.
 ///
 /// The wallet decides the keys ([`platform_wallet::new_identity_keys_now`]) at the protocol
-/// version the network proves now: the SDK's `ML_DSA_65` keys where the network admits them
-/// (`dash_sdk::platform::identity_keys::NEW_IDENTITY_KEYS` gives their roles by key id), the
+/// version the network proves now: the SDK's post-quantum keys where the network admits them
+/// (`dash_sdk::platform::identity_keys::NEW_IDENTITY_KEYS` gives their roles and types by key
+/// id), the
 /// classical secp256k1 set before ([`platform_wallet::classical_new_identity_keys`] gives its
 /// roles). Each row says its key's role. The network and the wallet id come from the wallet; the
 /// seed is resolved through `mnemonic_resolver_handle` keyed by the wallet's id, must be the
@@ -331,11 +312,10 @@ fn refuse_unpersistable_keys(keys: &[NewIdentityKey]) -> Result<(), PlatformWall
 ///
 /// For each key in key id order the persister callback is called once with a
 /// [`PersistKeyArgs`]: `key_id` and `key_index` equal, the key's type, purpose and security
-/// level, its data (`public_key_len` bytes: 33 for secp256k1, 1,952 for `ML_DSA_65`), its hash,
-/// its derivation path, and its private key, always 32 bytes. A set holding a key whose private
-/// key is not 32 bytes is refused with `ErrorWalletOperation` before any key reaches the
-/// persister. Each private key is wiped as soon as its callback returns. The callbacks run on
-/// the calling thread.
+/// level, its data (`public_key_len` bytes: 33 for secp256k1, 2,001 for `ML_DSA_65_ECDSA_P384`,
+/// 1,312 for `ML_DSA_44`, 1,952 for `ML_DSA_65`), its hash, its derivation path, and its private
+/// key (`private_key_len` bytes: 32, or 80 for `ML_DSA_65_ECDSA_P384`). Each private key is
+/// wiped as soon as its callback returns. The callbacks run on the calling thread.
 ///
 /// Before each callback the wallet is checked to be the one the manager holds: once it was
 /// removed, or re-created under its id, after `wallet_handle` was taken, no further key reaches
@@ -391,9 +371,6 @@ pub unsafe extern "C" fn platform_wallet_derive_and_persist_new_identity_keys(
         funding_minimum_credits,
         ..
     } = keys;
-    if let Err(result) = refuse_unpersistable_keys(&keys) {
-        return result;
-    }
 
     let persister = &*persister_handle;
     let persister_vtable = &*persister.vtable;
@@ -422,6 +399,7 @@ pub unsafe extern "C" fn platform_wallet_derive_and_persist_new_identity_keys(
             key_type: key.key.key_type() as u8,
             purpose: key.key.purpose() as u8,
             security_level: key.key.security_level() as u8,
+            private_key_len: key.private_key.len(),
         };
         // SAFETY: the caller keeps the persister valid for the call, and every pointer in
         // `args` lives until the callback returns, which may not keep them.
@@ -878,7 +856,7 @@ mod tests {
 
     const IDENTITY_INDEX: u32 = 2;
 
-    /// The protocol version before the first one that admits the `ML_DSA_65` keys.
+    /// The protocol version before the first one that admits the post-quantum keys.
     fn before_post_quantum_keys() -> u32 {
         let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC, "").expect("the seed");
         let keys: Vec<IdentityPublicKeyInCreation> = new_identity_keys(
@@ -991,11 +969,8 @@ mod tests {
             public_key: std::slice::from_raw_parts(args.public_key_bytes, args.public_key_len)
                 .to_vec(),
             public_key_hash: std::slice::from_raw_parts(args.public_key_hash_bytes, 20).to_vec(),
-            private_key: std::slice::from_raw_parts(
-                args.private_key_bytes,
-                PERSISTED_PRIVATE_KEY_LEN,
-            )
-            .to_vec(),
+            private_key: std::slice::from_raw_parts(args.private_key_bytes, args.private_key_len)
+                .to_vec(),
             key_type: args.key_type,
             purpose: args.purpose,
             security_level: args.security_level,
@@ -1031,9 +1006,9 @@ mod tests {
             .collect()
     }
 
-    /// Where the network admits them, the iOS export gives the persister the `ML_DSA_65`
-    /// keys the wallet makes, each with its 32 byte private key, and returns their rows without
-    /// private keys.
+    /// Where the network admits them, the iOS export gives the persister the post-quantum keys
+    /// the wallet makes, each with its private key of its type's size (80 bytes for the
+    /// `ML_DSA_65_ECDSA_P384` MASTER key), and returns their rows without private keys.
     #[test]
     fn should_persist_and_return_the_post_quantum_keys_where_the_network_admits_them() {
         let latest = PlatformVersion::latest().protocol_version;
@@ -1069,35 +1044,46 @@ mod tests {
         assert_eq!(persisted.len(), NEW_IDENTITY_KEYS.len());
         let returned = unsafe { rows(&out) };
         assert_eq!(returned.len(), NEW_IDENTITY_KEYS.len());
-        for ((key, persisted), (row, path, public_key, private_key)) in
-            expected.iter().zip(&persisted).zip(&returned)
+        for (((key, persisted), (row, path, public_key, private_key)), &(_, _, key_type)) in
+            expected
+                .iter()
+                .zip(&persisted)
+                .zip(&returned)
+                .zip(&NEW_IDENTITY_KEYS)
         {
-            assert_eq!(key.key.key_type(), KeyType::ML_DSA_65);
+            assert_eq!(key.key.key_type(), key_type);
             assert_eq!(persisted.wallet_id, wallet_id);
             assert_eq!(persisted.identity_index, IDENTITY_INDEX);
             assert_eq!(persisted.key_id, key.key.id());
             assert_eq!(persisted.key_index, key.key.id());
-            assert_eq!(persisted.key_type, KeyType::ML_DSA_65 as u8);
+            assert_eq!(persisted.key_type, key_type as u8);
             assert_eq!(persisted.purpose, key.key.purpose() as u8);
             assert_eq!(persisted.security_level, key.key.security_level() as u8);
             assert_eq!(persisted.public_key, key.key.data().as_slice());
-            assert_eq!(
-                persisted.public_key.len(),
-                KeyType::ML_DSA_65.default_size()
-            );
+            assert_eq!(persisted.public_key.len(), key_type.default_size());
+            assert_eq!(persisted.private_key.len(), key_type.private_key_size());
             assert_eq!(
                 persisted.public_key_hash,
                 key.key.public_key_hash().expect("a hash")
             );
             assert_eq!(persisted.private_key, key.private_key.as_slice());
             assert_eq!(persisted.path, key.derivation_path.to_string());
-            assert_eq!(
-                persisted.path,
-                format!("m/9'/1'/5'/0'/5'/{IDENTITY_INDEX}'/{}'", key.key.id())
+            if key_type == KeyType::ML_DSA_65 {
+                assert_eq!(
+                    persisted.path,
+                    format!("m/9'/1'/5'/0'/5'/{IDENTITY_INDEX}'/{}'", key.key.id())
+                );
+            }
+            assert!(
+                persisted
+                    .path
+                    .ends_with(&format!("/{IDENTITY_INDEX}'/{}'", key.key.id())),
+                "{}",
+                persisted.path
             );
 
             assert_eq!(row.key_id, key.key.id());
-            assert_eq!(row.key_type, KeyType::ML_DSA_65 as u8);
+            assert_eq!(row.key_type, key.key.key_type() as u8);
             assert_eq!(row.purpose, key.key.purpose() as u8);
             assert_eq!(row.security_level, key.key.security_level() as u8);
             assert_eq!(public_key.as_slice(), key.key.data().as_slice());
@@ -1110,14 +1096,16 @@ mod tests {
             assert_eq!(row.private_key_len, 0);
             assert!(private_key.is_empty());
         }
-        // The roles of the SDK's set, by key id.
-        let roles: Vec<(u8, u8)> = returned
+        // The roles and types of the SDK's set, by key id.
+        let roles: Vec<(u8, u8, u8)> = returned
             .iter()
-            .map(|(row, ..)| (row.purpose, row.security_level))
+            .map(|(row, ..)| (row.purpose, row.security_level, row.key_type))
             .collect();
-        let sdk_roles: Vec<(u8, u8)> = NEW_IDENTITY_KEYS
+        let sdk_roles: Vec<(u8, u8, u8)> = NEW_IDENTITY_KEYS
             .iter()
-            .map(|(purpose, security_level)| (*purpose as u8, *security_level as u8))
+            .map(|(purpose, security_level, key_type)| {
+                (*purpose as u8, *security_level as u8, *key_type as u8)
+            })
             .collect();
         assert_eq!(roles, sdk_roles);
 
@@ -1132,7 +1120,7 @@ mod tests {
         PLATFORM_WALLET_STORAGE.remove(handle);
     }
 
-    /// Before the network admits `ML_DSA_65` keys, the iOS export persists the classical set:
+    /// Before the network admits post-quantum keys, the iOS export persists the classical set:
     /// 33 byte secp256k1 keys on DIP-9's ECDSA path, with their HASH160.
     #[test]
     fn should_persist_the_classical_set_before_the_network_admits_post_quantum_keys() {
@@ -1298,7 +1286,7 @@ mod tests {
                 assert_eq!(public_key.as_slice(), key.key.data().as_slice());
                 assert_eq!(*path, key.derivation_path.to_string());
                 assert_eq!(private_key.as_slice(), key.private_key.as_slice());
-                assert_eq!(row.private_key_len, 32);
+                assert_eq!(row.private_key_len, key.key.key_type().private_key_size());
             }
 
             unsafe {

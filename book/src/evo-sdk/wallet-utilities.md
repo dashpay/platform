@@ -103,8 +103,8 @@ const { publicKeys, signer } = await wallet.newIdentityKeys({
   network: 'testnet',
   identityIndex: 0,
 });
-// publicKeys: ML_DSA_65 keys AUTHENTICATION MASTER (id 0), AUTHENTICATION HIGH (1),
-// AUTHENTICATION CRITICAL (2), TRANSFER CRITICAL (3)
+// publicKeys: AUTHENTICATION MASTER (id 0, ML_DSA_65_ECDSA_P384), AUTHENTICATION HIGH
+// (1, ML_DSA_44), AUTHENTICATION CRITICAL (2, ML_DSA_65), TRANSFER CRITICAL (3, ML_DSA_65)
 ```
 
 Key types derived from no seed alone (the secp256k1 family, BLS, the script hash) are refused.

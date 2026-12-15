@@ -59,11 +59,17 @@ describe('Post-quantum identity keys', () => {
   });
 
   describe('newIdentityKeys()', () => {
-    it('should derive four ML_DSA_65 keys and a signer holding them', () => {
+    it('should derive the four post-quantum keys of a new identity and a signer holding them', () => {
       const keys = sdk.WasmSdk.newIdentityKeys({ seed, network: 'testnet', identityIndex: 0 });
       const { publicKeys, signer } = keys;
       expect(publicKeys).to.have.length(4);
       expect(publicKeys.map((key) => key.keyId)).to.deep.equal([0, 1, 2, 3]);
+      expect(publicKeys.map((key) => key.keyType)).to.deep.equal([
+        'ML_DSA_65_ECDSA_P384',
+        'ML_DSA_44',
+        'ML_DSA_65',
+        'ML_DSA_65',
+      ]);
       expect(signer.keyCount).to.equal(4);
 
       // The signer from the seed holds the same four keys at the identity's index.

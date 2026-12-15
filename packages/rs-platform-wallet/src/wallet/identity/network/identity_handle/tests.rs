@@ -468,8 +468,9 @@ fn should_keep_a_derived_key_only_when_it_is_the_identity_key() {
 /// Signing at a key's path gives a signature Platform accepts for the key, for every type
 /// the wallet signs for with a derived key. A path of another slot or another key type, and
 /// the data of another key, give no signature; a key type the wallet does not sign for with
-/// a derived key is refused: BLS, which it does not derive, and EdDSA, ML-KEM, ECDSA_P384
-/// and ML_DSA_65_ECDSA_P384, which it derives, each at its own path, but does not sign with.
+/// a derived key is refused: BLS, which it does not derive, and EdDSA, ML-KEM and ECDSA_P384,
+/// which it derives, each at its own path, but does not sign with. ML_DSA_65_ECDSA_P384 signs
+/// with its 80 byte seed and scalar.
 #[test]
 fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
     use dpp::serialization::PlatformMessageSignable;
@@ -486,6 +487,7 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
         KeyType::SLH_DSA_SHA2_128S,
         KeyType::ML_DSA_65_HASH256,
         KeyType::ML_DSA_44,
+        KeyType::ML_DSA_65_ECDSA_P384,
     ] {
         let derived = derive_identity_key_from_seed(&seed, network, key_type, 1, 2)
             .expect("the wallet derives the key");
@@ -583,7 +585,6 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
         KeyType::ML_KEM_768,
         KeyType::ML_KEM_1024,
         KeyType::ECDSA_P384,
-        KeyType::ML_DSA_65_ECDSA_P384,
     ] {
         let derived = derive_identity_key_from_seed(&seed, network, key_type, 1, 2)
             .expect("the wallet derives the key");

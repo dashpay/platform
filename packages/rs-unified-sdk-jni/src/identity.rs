@@ -335,15 +335,18 @@ unsafe fn encode_preview_rows(previews: &IdentityKeyPreviewsFFI) -> Vec<u8> {
 /// u32  row_count
 /// repeat row_count times, in key id order:
 ///   u32  key_id
-///   u8   key_type          (DPP KeyType discriminant: 0 ECDSA_SECP256K1, 5 ML_DSA_65)
+///   u8   key_type          (DPP KeyType discriminant: 0 ECDSA_SECP256K1; post-quantum
+///                           11 ML_DSA_65_ECDSA_P384, 12 ML_DSA_44, 5 ML_DSA_65)
 ///   u8   purpose           (DPP Purpose discriminant)
 ///   u8   security_level    (DPP SecurityLevel discriminant)
 ///   u16  public_key_len
-///   u8[public_key_len]   public key data (33 bytes secp256k1, 1,952 bytes ML_DSA_65)
+///   u8[public_key_len]   public key data (33 bytes secp256k1; 2,001 ML_DSA_65_ECDSA_P384,
+///                        1,312 ML_DSA_44, 1,952 ML_DSA_65)
 ///   u16  path_len
 ///   u8[path_len]         derivation path (UTF-8)
 ///   u16  private_key_len
-///   u8[private_key_len]  private key (32 bytes for both key sets)
+///   u8[private_key_len]  private key (32 bytes, or 80 for ML_DSA_65_ECDSA_P384: its
+///                        ML-DSA-65 seed, then its P-384 scalar)
 /// ```
 ///
 /// The blob carries the private keys: the caller zeroes the array once it has stored them.

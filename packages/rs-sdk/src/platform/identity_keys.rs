@@ -33,22 +33,48 @@ pub use derivation::*;
 /// seed registered (`find_identities_from_seed`) stops.
 pub const IDENTITY_GAP_LIMIT: u32 = 5;
 
-/// The type of every key a new identity registers (`derive_new_identity_keys`). A
-/// post-quantum signing key: from protocol version 16 Platform refuses new classical master
-/// and transfer keys, and `ML_DSA_65` keys are unique, so an identity is found again by its
-/// master key's hash (`find_identities_from_seed`).
-pub const NEW_IDENTITY_KEY_TYPE: KeyType = KeyType::ML_DSA_65;
-
 /// The keys a new identity registers, by key id (which is also the key's index in the
-/// wallet): an AUTHENTICATION MASTER key, which changes the identity's keys and which an
-/// identity is found by, AUTHENTICATION HIGH and CRITICAL keys for documents and contracts,
-/// and a TRANSFER key for credit transfers and withdrawals.
-pub const NEW_IDENTITY_KEYS: [(Purpose, SecurityLevel); 4] = [
-    (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
-    (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
-    (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
-    (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+/// wallet), each with its purpose, security level and type. All are post-quantum signing keys:
+/// from protocol version 16 Platform refuses new classical master and transfer keys.
+///
+/// | key id | purpose        | level    | type                   | signs                          |
+/// |--------|----------------|----------|------------------------|--------------------------------|
+/// | 0      | AUTHENTICATION | MASTER   | `ML_DSA_65_ECDSA_P384` | identity updates; finds it     |
+/// | 1      | AUTHENTICATION | HIGH     | `ML_DSA_44`            | documents                      |
+/// | 2      | AUTHENTICATION | CRITICAL | `ML_DSA_65`            | contracts, tokens              |
+/// | 3      | TRANSFER       | CRITICAL | `ML_DSA_65`            | credit transfers, withdrawals  |
+///
+/// The MASTER key is a composite of ML-DSA-65 and ECDSA P-384, both halves verified, and
+/// unique, so an identity is found again by its hash (`find_identities_from_seed`). The HIGH
+/// key signs most often, so it takes the smallest post-quantum signature, ML-DSA-44's 2,420
+/// bytes.
+pub const NEW_IDENTITY_KEYS: [(Purpose, SecurityLevel, KeyType); 4] = [
+    (
+        Purpose::AUTHENTICATION,
+        SecurityLevel::MASTER,
+        KeyType::ML_DSA_65_ECDSA_P384,
+    ),
+    (
+        Purpose::AUTHENTICATION,
+        SecurityLevel::HIGH,
+        KeyType::ML_DSA_44,
+    ),
+    (
+        Purpose::AUTHENTICATION,
+        SecurityLevel::CRITICAL,
+        KeyType::ML_DSA_65,
+    ),
+    (
+        Purpose::TRANSFER,
+        SecurityLevel::CRITICAL,
+        KeyType::ML_DSA_65,
+    ),
 ];
+
+/// The type of the MASTER key a new identity registers ([`NEW_IDENTITY_KEYS`] at
+/// [`MASTER_KEY_ID`]): the type an identity index is looked up by first
+/// (`master_key_types`).
+pub const NEW_IDENTITY_MASTER_KEY_TYPE: KeyType = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize].2;
 
 /// The key id of the key an identity is found by: the MASTER key of
 /// [`NEW_IDENTITY_KEYS`].
@@ -190,7 +216,9 @@ mod derivation {
     use futures::future::join_all;
     use zeroize::Zeroizing;
 
-    use super::{IDENTITY_GAP_LIMIT, MASTER_KEY_ID, NEW_IDENTITY_KEYS, NEW_IDENTITY_KEY_TYPE};
+    use super::{
+        IDENTITY_GAP_LIMIT, MASTER_KEY_ID, NEW_IDENTITY_KEYS, NEW_IDENTITY_MASTER_KEY_TYPE,
+    };
     use crate::platform::proto::ResponseMetadata;
     use crate::platform::types::identity::PublicKeyHash;
     use crate::platform::Fetch;
@@ -401,9 +429,9 @@ mod derivation {
     }
 
     /// The keys the identity at `identity_index` of a wallet registers when it is created, each
-    /// with its private key: the [`NEW_IDENTITY_KEYS`], of [`NEW_IDENTITY_KEY_TYPE`], each
-    /// derived at its key id ([`derive_identity_key`]). Sign the identity create with the
-    /// private keys, which prove possession of each key.
+    /// with its private key: the [`NEW_IDENTITY_KEYS`], each of its own type and derived at its
+    /// key id ([`derive_identity_key`]). Sign the identity create with the private keys, which
+    /// prove possession of each key.
     pub fn derive_new_identity_keys(
         seed: &[u8; 64],
         network: Network,
@@ -412,21 +440,15 @@ mod derivation {
         NEW_IDENTITY_KEYS
             .iter()
             .zip(0..)
-            .map(|(&(purpose, security_level), key_id)| {
-                let derived = derive_identity_key(
-                    seed,
-                    network,
-                    NEW_IDENTITY_KEY_TYPE,
-                    identity_index,
-                    key_id,
-                )?;
+            .map(|(&(purpose, security_level, key_type), key_id)| {
+                let derived = derive_identity_key(seed, network, key_type, identity_index, key_id)?;
                 Ok(IdentityKeyWithPrivateKey {
                     public_key: IdentityPublicKeyV0 {
                         id: key_id,
                         purpose,
                         security_level,
                         contract_bounds: None,
-                        key_type: NEW_IDENTITY_KEY_TYPE,
+                        key_type,
                         read_only: false,
                         data: derived.public_key_data.into(),
                         disabled_at: None,
@@ -453,7 +475,7 @@ mod derivation {
     ) -> Result<Vec<IdentityKeyWithPrivateKey>, Error> {
         identity_key_path(
             network,
-            NEW_IDENTITY_KEY_TYPE,
+            NEW_IDENTITY_MASTER_KEY_TYPE,
             identity_index,
             MASTER_KEY_ID,
         )?;
@@ -491,7 +513,7 @@ mod derivation {
     /// The key types of the MASTER keys an identity a wallet's seed registered is looked up
     /// by, in the order they are asked for and found in:
     ///
-    /// 1. [`NEW_IDENTITY_KEY_TYPE`], which a new identity registers.
+    /// 1. [`NEW_IDENTITY_MASTER_KEY_TYPE`], which a new identity registers.
     /// 2. `ECDSA_SECP256K1`: the key of DIP-9's BIP32 path, which every identity a wallet
     ///    registered before protocol version 16 carries. Platform takes no new one as a
     ///    lasting MASTER key from 16, so the rule below does not give it.
@@ -507,8 +529,8 @@ mod derivation {
     /// it), and `ECDSA_P384`, which Platform takes as a MASTER key only with an expiry.
     pub fn master_key_types() -> Result<Vec<KeyType>, Error> {
         let platform_version = PlatformVersion::latest();
-        let (purpose, security_level) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
-        let mut key_types = vec![NEW_IDENTITY_KEY_TYPE, KeyType::ECDSA_SECP256K1];
+        let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
+        let mut key_types = vec![NEW_IDENTITY_MASTER_KEY_TYPE, KeyType::ECDSA_SECP256K1];
         for key_type in KeyType::all_key_types() {
             if !key_types.contains(&key_type)
                 && key_type.seed_derivation_tree().is_some()
@@ -562,7 +584,7 @@ mod derivation {
     /// The MASTER key an identity registered at an identity index carries when its key is of
     /// `key_type` and has the data `public_key_data`.
     fn master_key(key_type: KeyType, public_key_data: Vec<u8>) -> IdentityPublicKey {
-        let (purpose, security_level) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
+        let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
         IdentityPublicKeyV0 {
             id: MASTER_KEY_ID,
             purpose,
@@ -601,13 +623,13 @@ mod derivation {
 
     /// The hash an identity is found by when the seed registered it at `identity_index` the
     /// way [`derive_new_identity_keys`] does: the hash of its MASTER key ([`MASTER_KEY_ID`],
-    /// of [`NEW_IDENTITY_KEY_TYPE`]).
+    /// of [`NEW_IDENTITY_MASTER_KEY_TYPE`]).
     pub fn master_key_hash(
         seed: &[u8; 64],
         network: Network,
         identity_index: u32,
     ) -> Result<[u8; 20], Error> {
-        master_key_hash_of_type(seed, network, NEW_IDENTITY_KEY_TYPE, identity_index)
+        master_key_hash_of_type(seed, network, NEW_IDENTITY_MASTER_KEY_TYPE, identity_index)
     }
 
     /// The hashes an identity the seed registered at `identity_index` is looked up by: one for
@@ -637,7 +659,7 @@ mod derivation {
     /// key. A disabled key counts: an identity that replaced its MASTER key was still
     /// registered at the index.
     fn carries_master_key(identity: &Identity, asked: &MasterKeyHash) -> bool {
-        let (purpose, security_level) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
+        let (purpose, security_level, _) = NEW_IDENTITY_KEYS[MASTER_KEY_ID as usize];
         identity.public_keys().values().any(|key| {
             key.key_type() == asked.key_type
                 && key.purpose() == purpose
@@ -1009,10 +1031,14 @@ mod tests {
             public_keys.push(encryption);
             let signing = derive_identity_signing_keys(&seed(), Network::Testnet, 0, &public_keys)
                 .expect("derives");
-            assert_eq!(signing.len(), 4);
-            assert!(signing
-                .iter()
-                .all(|key| key.public_key.key_type() == KeyType::ML_DSA_65));
+            assert_eq!(
+                signing
+                    .iter()
+                    .map(|key| key.public_key.clone())
+                    .collect::<Vec<_>>(),
+                public_keys[..4].to_vec(),
+                "the four keys of a new identity, the composite MASTER key among them"
+            );
         }
 
         #[test]
@@ -1023,22 +1049,33 @@ mod tests {
             );
         }
 
-        /// A new identity registers four ML_DSA_65 keys, the key id being the key's index, and
-        /// Platform at the latest protocol version takes them.
+        /// A new identity registers four keys, the key id being the key's index, each of its
+        /// own type: an ML_DSA_65_ECDSA_P384 MASTER key, an ML_DSA_44 HIGH key and two ML_DSA_65
+        /// keys. Platform at the latest protocol version takes them.
         #[test]
         fn should_derive_new_identity_keys_platform_takes() {
             let keys = derive_new_identity_keys(&seed(), Network::Testnet, 1).expect("derives");
             assert_eq!(keys.len(), 4);
-            for (key, (&(purpose, security_level), key_id)) in
+            assert_eq!(
+                keys.iter()
+                    .map(|key| key.public_key.key_type())
+                    .collect::<Vec<_>>(),
+                vec![
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    KeyType::ML_DSA_44,
+                    KeyType::ML_DSA_65,
+                    KeyType::ML_DSA_65,
+                ]
+            );
+            for (key, (&(purpose, security_level, key_type), key_id)) in
                 keys.iter().zip(NEW_IDENTITY_KEYS.iter().zip(0u32..))
             {
                 assert_eq!(key.public_key.id(), key_id);
                 assert_eq!(key.public_key.purpose(), purpose);
                 assert_eq!(key.public_key.security_level(), security_level);
-                assert_eq!(key.public_key.key_type(), KeyType::ML_DSA_65);
-                let derived =
-                    derive_identity_key(&seed(), Network::Testnet, KeyType::ML_DSA_65, 1, key_id)
-                        .expect("derives");
+                assert_eq!(key.public_key.key_type(), key_type);
+                let derived = derive_identity_key(&seed(), Network::Testnet, key_type, 1, key_id)
+                    .expect("derives");
                 assert_eq!(key.private_key, derived.private_key);
                 assert_eq!(key.public_key.data().as_slice(), derived.public_key_data);
             }
@@ -1136,7 +1173,7 @@ mod tests {
             assert_eq!(
                 master_key_hashes(&seed(), Network::Testnet, 3).expect("derives")[0],
                 MasterKeyHash {
-                    key_type: NEW_IDENTITY_KEY_TYPE,
+                    key_type: NEW_IDENTITY_MASTER_KEY_TYPE,
                     hash: registered
                 }
             );
@@ -1152,10 +1189,10 @@ mod tests {
             assert_eq!(
                 master_key_types().expect("the rule of the latest version"),
                 vec![
-                    KeyType::ML_DSA_65,
-                    KeyType::ECDSA_SECP256K1,
-                    KeyType::SLH_DSA_SHA2_128S,
                     KeyType::ML_DSA_65_ECDSA_P384,
+                    KeyType::ECDSA_SECP256K1,
+                    KeyType::ML_DSA_65,
+                    KeyType::SLH_DSA_SHA2_128S,
                     KeyType::ML_DSA_44,
                 ]
             );
@@ -1375,7 +1412,7 @@ mod tests {
             let mut sdk = mock_sdk();
             for identity_index in 0..=4 {
                 let at_index: Vec<(KeyType, Identity)> = matches!(identity_index, 0 | 2)
-                    .then(|| (NEW_IDENTITY_KEY_TYPE, identity_at(identity_index)))
+                    .then(|| (NEW_IDENTITY_MASTER_KEY_TYPE, identity_at(identity_index)))
                     .into_iter()
                     .collect();
                 expect_lookups(&mut sdk, identity_index, &at_index).await;
@@ -1439,7 +1476,12 @@ mod tests {
             let mut sdk = mock_sdk();
             expect_lookups(&mut sdk, 0, &[(KeyType::ECDSA_SECP256K1, first.clone())]).await;
             expect_lookups(&mut sdk, 1, &[(KeyType::ECDSA_SECP256K1, second.clone())]).await;
-            expect_lookups(&mut sdk, 2, &[(NEW_IDENTITY_KEY_TYPE, third.clone())]).await;
+            expect_lookups(
+                &mut sdk,
+                2,
+                &[(NEW_IDENTITY_MASTER_KEY_TYPE, third.clone())],
+            )
+            .await;
             expect_lookups(&mut sdk, 3, &[]).await;
 
             let found = find_identities_from_seed(&sdk, &seed(), 0, Some(1))

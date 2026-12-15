@@ -10,6 +10,7 @@ use crate::changeset::IdentityKeyDerivationIndices;
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
 use crate::{PlatformWallet, PlatformWalletManager};
+use dash_sdk::platform::identity_keys::{NEW_IDENTITY_KEYS, NEW_IDENTITY_MASTER_KEY_TYPE};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -41,7 +42,7 @@ fn bip32_identity(identity_index: u32, id: u8) -> Identity {
     lookup_support::bip32_identity(&SEED, NETWORK, identity_index, id)
 }
 
-/// An identity registered at protocol version 16, with the four ML_DSA_65 keys a wallet
+/// An identity registered at protocol version 16, with the four post-quantum keys a wallet
 /// registers there, is loaded by index into a wallet restored from the same seed, and
 /// every key gets the breadcrumb the wallet signs with. Before, the index was looked up
 /// by a secp256k1 key alone and reported empty.
@@ -54,7 +55,7 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
         &SEED,
         NETWORK,
         0,
-        &[(KeyType::ML_DSA_65, on_chain.clone())],
+        &[(NEW_IDENTITY_MASTER_KEY_TYPE, on_chain.clone())],
     )
     .await;
     let (wallet, store) = restored_wallet(sdk).await;
@@ -76,7 +77,10 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
     assert_eq!(upserts.len(), 4);
     for key_id in 0..4 {
         let row = &upserts[&(on_chain.id(), key_id)];
-        assert_eq!(row.public_key.key_type(), KeyType::ML_DSA_65);
+        assert_eq!(
+            row.public_key.key_type(),
+            NEW_IDENTITY_KEYS[key_id as usize].2
+        );
         assert_eq!(
             row.derivation_indices,
             Some(IdentityKeyDerivationIndices {
@@ -157,7 +161,7 @@ async fn should_keep_the_identity_a_wallet_holds_at_an_index() {
         NETWORK,
         0,
         &[
-            (KeyType::ML_DSA_65, post_quantum.clone()),
+            (NEW_IDENTITY_MASTER_KEY_TYPE, post_quantum.clone()),
             (KeyType::ECDSA_SECP256K1, bip32.clone()),
         ],
     )
@@ -195,7 +199,7 @@ async fn should_keep_the_identity_a_wallet_holds_at_an_index() {
         NETWORK,
         0,
         &[
-            (KeyType::ML_DSA_65, post_quantum.clone()),
+            (NEW_IDENTITY_MASTER_KEY_TYPE, post_quantum.clone()),
             (KeyType::ECDSA_SECP256K1, bip32.clone()),
         ],
     )
@@ -257,7 +261,7 @@ async fn should_not_load_another_identity_over_the_one_held_at_an_index() {
         &SEED,
         NETWORK,
         0,
-        &[(KeyType::ML_DSA_65, post_quantum.clone())],
+        &[(NEW_IDENTITY_MASTER_KEY_TYPE, post_quantum.clone())],
     )
     .await;
     let (wallet, _) = restored_wallet(sdk).await;

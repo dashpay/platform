@@ -2,7 +2,7 @@
 //! admits them, the credits an identity create carrying them needs, and the check that gives a
 //! registered key its derivation breadcrumb when its type alone does not.
 //!
-//! Where the network admits `ML_DSA_65` identity keys, a new identity registers the SDK's set
+//! Where the network admits post-quantum identity keys, a new identity registers the SDK's set
 //! (`dash_sdk::platform::identity_keys::derive_new_identity_keys`). Before that the network does
 //! not know the key type, so a new identity registers the classical set this module owns
 //! ([`classical_new_identity_keys`]): secp256k1 keys on DIP-9's ECDSA identity path. The SDK's
@@ -141,11 +141,12 @@ pub struct NewIdentityKey {
     /// The key as the identity registers it, with its key id, purpose and security level.
     pub key: IdentityPublicKey,
     /// Its private key, in the form dpp signs with (`KeyType::private_key_size`): the 32 byte
-    /// scalar of a secp256k1 key, the 32 byte seed of an `ML_DSA_65` key. Wiped on drop.
+    /// scalar of a secp256k1 key, the 32 byte seed of an `ML_DSA_65` or `ML_DSA_44` key, the 80
+    /// byte seed and scalar of an `ML_DSA_65_ECDSA_P384` key. Wiped on drop.
     pub private_key: Zeroizing<Vec<u8>>,
     /// The path the wallet derives the key at, for its type ([`identity_key_derivation_path`]):
-    /// DIP-9's ECDSA identity path for a secp256k1 key, the hardened tree's path for an
-    /// `ML_DSA_65` key.
+    /// DIP-9's ECDSA identity path for a secp256k1 key, the hardened or P-384 tree's path of its
+    /// type for a post-quantum key.
     pub derivation_path: DerivationPath,
 }
 

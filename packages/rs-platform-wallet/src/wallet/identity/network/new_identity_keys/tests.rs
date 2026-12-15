@@ -1,8 +1,6 @@
 use super::*;
 use crate::PaymentDelivery;
-use dash_sdk::platform::identity_keys::{
-    derive_identity_key, NEW_IDENTITY_KEYS, NEW_IDENTITY_KEY_TYPE,
-};
+use dash_sdk::platform::identity_keys::{derive_identity_key, NEW_IDENTITY_KEYS};
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
@@ -117,9 +115,10 @@ fn assert_refused_before_dispatch(error: &PlatformWalletError) {
     );
 }
 
-/// Where the network admits them, a new identity registers the SDK's `ML_DSA_65` keys
-/// exactly as the SDK derives them, at the paths the SDK derives them at, and they pass the
-/// SDK's admission rule there.
+/// Where the network admits them, a new identity registers the SDK's post-quantum keys (an
+/// `ML_DSA_65_ECDSA_P384` MASTER key, an `ML_DSA_44` HIGH key and two `ML_DSA_65` keys)
+/// exactly as the SDK derives them, at the paths the SDK derives them at, each private key of
+/// its type's size, and they pass the SDK's admission rule there.
 #[test]
 fn should_return_the_sdks_post_quantum_keys_where_the_network_admits_them() {
     let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, latest())
@@ -130,12 +129,11 @@ fn should_return_the_sdks_post_quantum_keys_where_the_network_admits_them() {
 
     assert_eq!(keys.len(), expected.len());
     assert_eq!(keys.len(), NEW_IDENTITY_KEYS.len());
-    for (key, expected) in keys.iter().zip(&expected) {
+    for ((key, expected), &(_, _, key_type)) in keys.iter().zip(&expected).zip(&NEW_IDENTITY_KEYS) {
         assert_eq!(key.key, expected.public_key);
-        assert_eq!(key.key.key_type(), NEW_IDENTITY_KEY_TYPE);
-        assert_eq!(key.key.key_type(), KeyType::ML_DSA_65);
+        assert_eq!(key.key.key_type(), key_type);
         assert_eq!(*key.private_key, *expected.private_key);
-        assert_eq!(key.private_key.len(), 32);
+        assert_eq!(key.private_key.len(), key_type.private_key_size());
         let sdk_path = derive_identity_key(
             &SEED,
             NETWORK,
@@ -280,7 +278,8 @@ async fn should_return_the_keys_of_the_version_the_network_proves() {
     assert_eq!(keys.len(), NEW_IDENTITY_KEYS.len());
     assert!(keys
         .iter()
-        .all(|key| key.key.key_type() == KeyType::ML_DSA_65));
+        .zip(&NEW_IDENTITY_KEYS)
+        .all(|(key, &(_, _, key_type))| key.key.key_type() == key_type));
 
     let sdk = sdk_at(latest(), before_post_quantum_keys());
     let keys = new_identity_keys_now(&sdk, &SEED, NETWORK, IDENTITY_INDEX)
