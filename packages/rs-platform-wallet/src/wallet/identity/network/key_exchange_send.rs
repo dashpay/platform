@@ -45,10 +45,11 @@
 //!   own row among them, and refuses when it keeps an exchange with the other identity that
 //!   still takes new documents. This is how a wallet that lost its saved spends (restored from
 //!   its seed, or cleared) finds an exchange that was appended.
-//! - **That reading is held to proved counts.** It is trusted only when every bucket of the
-//!   writer is read up to a count the send proves itself, at a block no older than the latest
-//!   one a payment of the wallet's was proved settled at. A node that is behind, or a page
-//!   that came back short, refuses the send instead of letting it through.
+//! - **That reading is held to proved counts.** It is trusted only when the reader was served
+//!   every entry it counted in the writer's buckets, and every one of those buckets is read
+//!   up to a count the send proves itself, at a block no older than the latest one a payment
+//!   of the wallet's was proved settled at. A node that is behind, or a page that came back
+//!   short, refuses the send instead of letting it through.
 //!
 //! The block a payment settled in comes from two places. A send keeps the block its own
 //! payment settled in, in memory. The shielded store keeps, across restarts, the block of the
@@ -65,10 +66,6 @@
 //!   read that block, has neither a saved spend nor a floor.
 //! - A payment still waiting in a mempool when the wallet is restored from its seed on another
 //!   device, or after its shielded store was cleared, shows nowhere.
-//! - The reader stops quietly on a page short of a count it has read, which the recount above
-//!   catches only when it is at least as recent as the reader's own count. The reader
-//!   reporting what it counted and was not served is the read side's change, and the send
-//!   refuses on that report once it has it.
 
 use std::collections::BTreeSet;
 
@@ -471,9 +468,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// - The reader left no entry for a later sync. One it left because the host's secure
     ///   store did not give the key an exchange's secret is wrapped under refuses the send as
     ///   [`PlatformWalletError::WalletLocked`] instead, which no retry gets past.
+    /// - The reader was served every entry it counted in the writer's 31 buckets
+    ///   (`KeyExchangeSyncReport::entries_not_served`). A node behind the one that counted
+    ///   serves a page short of the count, and only the reader knows it stopped there.
     /// - `identities` gives the count of every bucket, proved, and every one of the writer's
-    ///   31 buckets is read up to its count. A page that came back short of a count, from a
-    ///   node behind the one that counted, shows here.
+    ///   31 buckets is read up to its count. This holds the reading to counts the send takes
+    ///   itself, after the reader is done.
     /// - Those counts are proved recently ([`KEY_EXCHANGE_SEND_MAX_PROOF_AGE_MS`]) and at a
     ///   block no older than `settled_at_height`, the latest block a payment that may have
     ///   appended an exchange of the wallet's was proved settled at (0 when none is known).
@@ -527,6 +527,24 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 entries_left: report.deferred_entries,
             });
         }
+        let row = crypto
+            .key_exchange_row(identity_index, initiator_id)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let buckets = identity_buckets(row, key_exchange_column(initiator_id.as_bytes()));
+        // What the reader counted, proved, and was served no page of: only it knows it stopped
+        // below a count it had read. Only the writer's own buckets hold an exchange of its
+        let not_served: u64 = report
+            .entries_not_served
+            .iter()
+            .filter(|(bucket, _)| buckets.contains(bucket))
+            .map(|(_, entries)| entries)
+            .sum();
+        if not_served > 0 {
+            return Err(PlatformWalletError::KeyExchangeScanBehind {
+                entries_left: not_served,
+            });
+        }
         // The reading is held to counts the send proves itself, after the reader is done. A
         // node may serve them from the block before the one the last payment settled in: it
         // is asked once more, then the send is refused
@@ -544,12 +562,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         if too_far_from(now(), counted_at.time_ms) || counted_at.height < settled_at_height {
             return Err(PlatformWalletError::KeyExchangeScanBehind { entries_left: 0 });
         }
-        let row = crypto
-            .key_exchange_row(identity_index, initiator_id)
-            .await
-            .map_err(PlatformWalletError::before_dispatch)?;
-        let buckets = identity_buckets(row, key_exchange_column(initiator_id.as_bytes()));
-
         // What is left unread of the writer's buckets, the keys of the recipient the kept
         // exchanges with it were written to with the latest block of those exchanges, and the
         // latest block of the exchanges it wrote to the writer

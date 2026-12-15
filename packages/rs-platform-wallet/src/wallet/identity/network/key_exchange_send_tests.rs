@@ -1088,6 +1088,92 @@ async fn should_let_a_send_through_only_on_a_reading_held_to_proved_counts() {
     assert_eq!(crypto.signatures(), 0);
 }
 
+/// Only the reader knows it stopped below a count it had read: it counts an entry, the node it
+/// then reads the page from is a block behind and serves none, and the send's own recount,
+/// served from that same node, counts none either. The reader reports what it counted and was
+/// not served, and the send is refused on it, to try again. A bucket only another identity of
+/// the wallet reads holds no exchange of the writer's, and holds nothing back.
+#[tokio::test]
+async fn should_not_send_while_the_reader_was_not_served_what_it_counted() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let carol = Party::new(0xC0, &[(5, 0x49)]);
+    // Alice at identity index 0 and bob at 1, in one wallet
+    let (wallet, _) = wallet_of(&[&alice, &bob]).await;
+    let crypto = WriterCrypto::of(&[&alice, &bob]);
+    let mut source = TestSource::new(&[&alice, &bob, &carol]);
+    let written = alice.write_to(&carol, 5, 1);
+    source.append_exchange(&written);
+    // The node that serves the page holds none of the bucket's entries yet
+    source
+        .served_below
+        .lock()
+        .unwrap()
+        .insert(written.bucket, 0);
+    // The send's recount is served by that node too: it counts no entry anywhere
+    let behind_too = WriteSource::new(&alice, &carol, 5);
+
+    let short = may_write_with(
+        &wallet,
+        &source,
+        &behind_too,
+        &crypto,
+        &alice,
+        &carol,
+        NOW,
+        0,
+    )
+    .await
+    .expect_err("the reader counted an entry of alice's row and was not served it");
+    assert!(
+        matches!(
+            short,
+            PlatformWalletError::KeyExchangeScanBehind { entries_left: 1 }
+        ),
+        "{short:?}"
+    );
+    assert_eq!(short.payment_delivery(), PaymentDelivery::NotSent);
+    assert!(short.is_retryable());
+
+    // Served: read, kept, and the send is refused for the exchange
+    source.served_below.lock().unwrap().clear();
+    let established = may_write_with(
+        &wallet,
+        &source,
+        &behind_too,
+        &crypto,
+        &alice,
+        &carol,
+        NOW,
+        0,
+    )
+    .await
+    .expect_err("the exchange is in alice's row");
+    assert!(
+        matches!(
+            established,
+            PlatformWalletError::KeyExchangeAlreadyEstablished { .. }
+        ),
+        "{established:?}"
+    );
+
+    // A bucket bob reads and alice does not, short of its count: alice's send goes through
+    let bobs_only = key_exchange_bucket(bob.row(), (alice.column() + 1) % 16);
+    assert_ne!(
+        bob.row(),
+        alice.row(),
+        "the fixtures give the two other rows"
+    );
+    source.append_noise(bobs_only);
+    source.served_below.lock().unwrap().insert(bobs_only, 0);
+    let dave = Party::new(0xD0, &[(5, 0x4A)]);
+    let to_dave = WriteSource::new(&alice, &dave, 5);
+    may_write_with(&wallet, &source, &to_dave, &crypto, &alice, &dave, NOW, 0)
+        .await
+        .expect("no bucket of alice's is short");
+    assert_eq!(crypto.signatures(), 0);
+}
+
 /// A kept exchange is judged by its recipient's key as proved at or after the block that
 /// appended it. A node that proves the key at an earlier block may predate the key and show
 /// it absent, which would pass for "no longer usable" and let a second exchange be paid for:
