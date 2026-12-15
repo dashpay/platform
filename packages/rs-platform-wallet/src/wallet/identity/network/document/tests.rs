@@ -578,33 +578,65 @@ async fn should_send_a_delete_by_values_once_signed_with_the_next_key() {
     assert_sent_once_with_the_next_key(&signer, &[1], 2, &error);
 }
 
-/// A transfer of a document another identity owns is refused before
-/// any nonce is read or anything is signed: sent, it would only be a
-/// paid refusal.
+/// On a type without permissions a replace, transfer or price update of a
+/// document another identity owns is refused before any nonce is read or
+/// anything is signed: sent, it would only be a paid refusal. The refusal is
+/// the SDK's shared signer resolution, which the wallet asks instead of
+/// deciding the rule itself.
 #[tokio::test]
-async fn should_refuse_to_transfer_a_document_another_identity_owns() {
+async fn should_refuse_to_write_a_document_another_identity_owns_without_permissions() {
     let contract = contract_requiring(SecurityLevel::HIGH);
-    let wallet = trading_wallet(&contract, None).await;
-    let signer = RecordingSigner::default();
+    let note_id = Identifier::from(NOTE_ID);
 
-    let error = wallet
-        .identity()
+    macro_rules! assert_refused_unsigned {
+        ($name:literal, |$wallet:ident, $signer:ident| $operation:expr) => {{
+            // The mock answers no nonce read: one would fail with the mock's error
+            let wallet = trading_wallet(&contract, None).await;
+            let $wallet = wallet.identity();
+            let signer = RecordingSigner::default();
+            let $signer = &signer;
+            let error = $operation
+                .await
+                .map(drop)
+                .expect_err(concat!($name, ": refused"));
+            assert!(
+                matches!(error, PlatformWalletError::InvalidParameter(ref message)
+                    if message.contains("is owned by")
+                        && message.contains("without permissions")),
+                "{}: {error:?}",
+                $name
+            );
+            assert!(signer.0.lock().unwrap().is_empty(), $name);
+        }};
+    }
+
+    assert_refused_unsigned!("replace", |wallet, signer| wallet
+        .replace_document_with_signer(
+            &owner(),
+            &contract.id(),
+            "note",
+            &note_id,
+            r#"{"message":"hello"}"#,
+            signer
+        ));
+    assert_refused_unsigned!("transfer", |wallet, signer| wallet
         .transfer_document_with_signer(
             &owner(),
             &contract.id(),
             "note",
-            &Identifier::from(NOTE_ID),
+            &note_id,
             &Identifier::from([0x77; 32]),
-            &signer,
-        )
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error, PlatformWalletError::InvalidParameter(ref message)
-            if message.contains("is owned by")),
-        "{error:?}"
-    );
-    assert!(signer.0.lock().unwrap().is_empty());
+            signer
+        ));
+    assert_refused_unsigned!("set price", |wallet, signer| wallet
+        .set_document_price_with_signer(
+            &owner(),
+            &contract.id(),
+            "note",
+            &note_id,
+            1_000,
+            signer
+        ));
 }
 
 /// A contract whose `note` type anyone may replace, transfer and reprice (protocol
