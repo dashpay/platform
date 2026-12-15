@@ -2032,6 +2032,11 @@ async fn should_keep_nothing_for_a_book_loaded_again_at_the_same_cursor() {
         .await
         .expect("synced");
     assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(
+        report.identities_replaced,
+        vec![alice.id],
+        "the interruption is reported"
+    );
     let book = book_of(&wallet, &alice.id).await;
     assert_eq!(book.next_position(sealed.bucket), 0);
     assert!(book.exchanges().is_empty());
@@ -2042,6 +2047,10 @@ async fn should_keep_nothing_for_a_book_loaded_again_at_the_same_cursor() {
         .await
         .expect("synced");
     assert_eq!(report.exchanges_opened, 1);
+    assert!(
+        report.identities_replaced.is_empty(),
+        "the retry reads to the end"
+    );
     assert!(book_of(&wallet, &alice.id)
         .await
         .exchange(&xavier.id, &sealed.exchange_id)
