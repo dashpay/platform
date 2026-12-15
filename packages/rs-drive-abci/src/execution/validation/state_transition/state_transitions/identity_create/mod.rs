@@ -26,7 +26,7 @@ use dpp::version::PlatformVersion;
 
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::authorization::{
-    AssetLockSignatureAuthorization, StateTransitionAuthorization,
+    AssetLockSignatureAuthorization, AssetLockSigningMessage, StateTransitionAuthorization,
 };
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v0::IdentityCreateStateTransitionAdvancedStructureValidationV0;
 use crate::execution::validation::state_transition::identity_create::advanced_structure::v1::IdentityCreateStateTransitionAdvancedStructureValidationV1;
@@ -46,7 +46,7 @@ pub trait StateTransitionActionTransformerForIdentityCreateTransitionV0 {
     fn transform_into_action_for_identity_create_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
         authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
@@ -58,7 +58,7 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
     fn transform_into_action_for_identity_create_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
         authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
@@ -74,7 +74,7 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
         {
             0 => self.transform_into_action_v0(
                 platform,
-                signable_bytes,
+                signable_bytes.into().legacy_bytes()?,
                 validation_mode,
                 execution_context,
                 tx,
@@ -82,7 +82,7 @@ impl StateTransitionActionTransformerForIdentityCreateTransitionV0 for IdentityC
             ),
             1 => self.transform_into_action_v1(
                 platform,
-                signable_bytes,
+                signable_bytes.into(),
                 authorization,
                 validation_mode,
                 execution_context,

@@ -5,7 +5,7 @@ use crate::execution::types::execution_event::ExecutionEvent;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
 use crate::execution::validation::state_transition::address_funding_from_asset_lock::StateTransitionAddressFundingFromAssetLockTransitionActionTransformer;
 use crate::execution::validation::state_transition::authorization::{
-    ExecutionInput, StateTransitionAuthorization,
+    ExecutionInput, StateTransitionAuthorization, TransitionForm,
 };
 use crate::execution::validation::state_transition::common::validate_state_transition_identity_signed::ValidateStateTransitionIdentitySignature;
 use crate::execution::validation::state_transition::identity_create::StateTransitionActionTransformerForIdentityCreateTransitionV0;
@@ -54,6 +54,9 @@ use dpp::fee::Credits;
 use dpp::identity::PartialIdentity;
 use dpp::prelude::{AddressNonce, ConsensusValidationResult};
 use dpp::serialization::Signable;
+use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
+use dpp::state_transition::identity_update_transition::accessors::IdentityUpdateTransitionAccessorsV0;
+use dpp::state_transition::split_form::split_signed_part;
 use dpp::state_transition::StateTransition;
 use dpp::version::{DefaultForPlatformVersion, PlatformVersion};
 use dpp::ProtocolError;
@@ -319,7 +322,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
                 "the identity should always be known on advanced structure validation".to_string(),
             ))?;
         let consensus_result = validate_advanced_structure(
-            state_transition,
+            execution_input,
             authorization,
             identity,
             &mut state_transition_execution_context,
@@ -327,6 +330,20 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         )?;
 
         if !consensus_result.is_valid() {
+            // The legacy paid refusal precedes the possession check. In split form
+            // an invalid possession must still prevent the action from being charged.
+            if execution_input.form() == TransitionForm::Split && consensus_result.has_data() {
+                if let StateTransition::IdentityUpdate(transition) = state_transition {
+                    let proofs = authorization.authorize_proofs_of_possession(
+                        transition.public_keys_to_add(),
+                        &possession_message(execution_input, platform_version)?,
+                        platform_version,
+                    )?;
+                    if !proofs.is_valid() {
+                        return Ok(ConsensusValidationResult::new_with_errors(proofs.errors));
+                    }
+                }
+            }
             return consensus_result.map_result(|action| {
                 ExecutionEvent::create_from_state_transition_action(
                     action,
@@ -364,7 +381,7 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
         let action = state_transition_action_result.into_data()?;
 
         let result = validate_advanced_structure_from_state(
-            state_transition,
+            execution_input,
             authorization,
             block_info,
             platform.config.network,
@@ -374,6 +391,20 @@ pub(in crate::execution) fn execute_state_transition<'a, C: CoreRPCLike>(
             platform_version,
         )?;
         if !result.is_valid() {
+            // The legacy paid refusal precedes the possession check. In split form
+            // an invalid possession must still prevent the action from being charged.
+            if execution_input.form() == TransitionForm::Split && result.has_data() {
+                if let StateTransition::IdentityCreate(transition) = state_transition {
+                    let proofs = authorization.authorize_proofs_of_possession(
+                        transition.public_keys(),
+                        &possession_message(execution_input, platform_version)?,
+                        platform_version,
+                    )?;
+                    if !proofs.is_valid() {
+                        return Ok(ConsensusValidationResult::new_with_errors(proofs.errors));
+                    }
+                }
+            }
             return result.map_result(|action| {
                 ExecutionEvent::create_from_state_transition_action(
                     action,
@@ -508,20 +539,34 @@ fn validate_identity_signed_state_transition(
     Ok(result)
 }
 
+/// Ordinary proofs cover the same content as the primary signature, including its
+/// declaration. Neither an identity create nor an update carries a bundle.
+fn possession_message(
+    execution_input: &ExecutionInput,
+    platform_version: &PlatformVersion,
+) -> Result<Vec<u8>, Error> {
+    let transition = execution_input.state_transition();
+    Ok(match execution_input.form() {
+        TransitionForm::Legacy => transition.signable_bytes()?,
+        TransitionForm::Split => split_signed_part(transition, platform_version)?,
+    })
+}
+
 /// The advanced structure validation of `state_transition` without state, with the proofs of
 /// possession of the keys an identity update adds verified by `authorization`. Every other kind
 /// is validated as generation 0 validates it.
 fn validate_advanced_structure(
-    state_transition: &StateTransition,
+    execution_input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,
     identity: &PartialIdentity,
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+    let state_transition = execution_input.state_transition();
     match state_transition {
         StateTransition::IdentityUpdate(transition) => transition
             .validate_advanced_structure_for_identity_update_transition(
-                state_transition.signable_bytes()?,
+                possession_message(execution_input, platform_version)?,
                 identity,
                 authorization,
                 execution_context,
@@ -541,7 +586,7 @@ fn validate_advanced_structure(
 /// validates it.
 #[allow(clippy::too_many_arguments)]
 fn validate_advanced_structure_from_state(
-    state_transition: &StateTransition,
+    execution_input: &ExecutionInput,
     authorization: &dyn StateTransitionAuthorization,
     block_info: &BlockInfo,
     network: Network,
@@ -550,13 +595,14 @@ fn validate_advanced_structure_from_state(
     execution_context: &mut StateTransitionExecutionContext,
     platform_version: &PlatformVersion,
 ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
+    let state_transition = execution_input.state_transition();
     match (state_transition, action) {
         (
             StateTransition::IdentityCreate(transition),
             StateTransitionAction::IdentityCreateAction(identity_create_action),
         ) => transition.validate_advanced_structure_from_state_for_identity_create_transition(
             identity_create_action,
-            state_transition.signable_bytes()?,
+            possession_message(execution_input, platform_version)?,
             authorization,
             execution_context,
             platform_version,
@@ -607,7 +653,7 @@ fn transform_into_action<C: CoreRPCLike>(
         StateTransition::IdentityCreate(transition) => transition
             .transform_into_action_for_identity_create_transition(
                 platform,
-                state_transition.signable_bytes()?,
+                execution_input.asset_lock_signing_message()?,
                 authorization,
                 ValidationMode::Validator,
                 execution_context,
@@ -616,7 +662,7 @@ fn transform_into_action<C: CoreRPCLike>(
         StateTransition::IdentityTopUp(transition) => transition
             .transform_into_action_for_identity_top_up_transition(
                 platform,
-                state_transition.signable_bytes()?,
+                execution_input.asset_lock_signing_message()?,
                 authorization,
                 ValidationMode::Validator,
                 execution_context,

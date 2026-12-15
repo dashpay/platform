@@ -13,7 +13,9 @@ use drive::state_transition_action::StateTransitionAction;
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
-use crate::execution::validation::state_transition::authorization::AssetLockSignatureAuthorization;
+use crate::execution::validation::state_transition::authorization::{
+    AssetLockSignatureAuthorization, AssetLockSigningMessage,
+};
 
 use crate::platform_types::platform::PlatformRef;
 use crate::rpc::core::CoreRPCLike;
@@ -34,7 +36,7 @@ pub trait StateTransitionIdentityTopUpTransitionActionTransformer {
     fn transform_into_action_for_identity_top_up_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
         authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
@@ -46,7 +48,7 @@ impl StateTransitionIdentityTopUpTransitionActionTransformer for IdentityTopUpTr
     fn transform_into_action_for_identity_top_up_transition<C: CoreRPCLike>(
         &self,
         platform: &PlatformRef<C>,
-        signable_bytes: Vec<u8>,
+        signable_bytes: impl Into<AssetLockSigningMessage>,
         authorization: &dyn AssetLockSignatureAuthorization,
         validation_mode: ValidationMode,
         execution_context: &mut StateTransitionExecutionContext,
@@ -63,7 +65,7 @@ impl StateTransitionIdentityTopUpTransitionActionTransformer for IdentityTopUpTr
         {
             0 => self.transform_into_action_v0(
                 platform,
-                signable_bytes,
+                signable_bytes.into().legacy_bytes()?,
                 validation_mode,
                 execution_context,
                 tx,
@@ -71,7 +73,7 @@ impl StateTransitionIdentityTopUpTransitionActionTransformer for IdentityTopUpTr
             ),
             1 => self.transform_into_action_v1(
                 platform,
-                signable_bytes,
+                signable_bytes.into(),
                 authorization,
                 validation_mode,
                 execution_context,
