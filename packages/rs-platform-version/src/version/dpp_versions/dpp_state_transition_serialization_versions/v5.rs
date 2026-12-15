@@ -1,4 +1,5 @@
-//! V5 (PV16): V4 plus the private document create that names a bucket.
+//! V5 (PV16) adds private document buckets and defaults token claims into a pool to
+//! version 1, which signs the amount. Version 0 claims remain valid.
 //!
 //! `PrivateDocumentCreateFromShieldedPoolTransition` version 1 carries the bucket of the private
 //! document type its entries go to, and exists from this table, which only protocol version 16
@@ -12,6 +13,11 @@ use versioned_feature_core::FeatureVersionBounds;
 
 pub const STATE_TRANSITION_SERIALIZATION_VERSIONS_V5: DPPStateTransitionSerializationVersions =
     DPPStateTransitionSerializationVersions {
+        token_claim_to_pool_state_transition: FeatureVersionBounds {
+            min_version: 0,
+            max_version: 1,
+            default_current_version: 1,
+        },
         private_document_create_from_shielded_pool_state_transition: FeatureVersionBounds {
             min_version: 0,
             max_version: 1,

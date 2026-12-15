@@ -1027,10 +1027,12 @@ where
         platform_version: &PlatformVersion,
     ) -> Result<(), Error> {
         // DashPay contract v4 (v16 note 22): a profile publishes a post-quantum Platform
-        // address. The new property is last in position and every property v3 has keeps its
-        // name, its position and its size, so the profiles written under v1, v2 and v3 read
-        // back unchanged and none is rewritten; the upgrade replaces the contract without the
-        // contract update checks and without storage flags, as the one to v3 did. At this
+        // address, and the private type `privateContactRequestV2` is added. The new property is
+        // last in position and every property v3 has keeps its name, its position and its
+        // size, so the profiles written under v1, v2 and v3 read back unchanged and none is
+        // rewritten; the new private type gets its 256 stores, as a contract update adding a
+        // private type creates them. The upgrade replaces the contract without the contract
+        // update checks and without storage flags, as the one to v3 did. At this
         // version a contract is written as its definitions, so the rewrite below finds this
         // one in the form a chain born at this version stores it in and leaves it.
         let dashpay_contract =
@@ -2888,6 +2890,9 @@ mod tests {
         use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
         use dpp::state_transition::batch_transition::BatchTransition;
         use dpp::state_transition::StateTransition;
+        use drive::drive::document::private_document_store::{
+            private_document_store_chunk_power, PRIVATE_DOCUMENT_ENTRY_HEADER_SIZE,
+        };
         use drive::drive::document::query::QueryDocumentsOutcomeV0Methods;
         use drive::query::DriveDocumentQuery;
         use rand::rngs::StdRng;
@@ -3056,6 +3061,38 @@ mod tests {
             .contract
             .clone();
         assert_eq!(dashpay_v4.version(), 4, "the upgrade stores DashPay v4");
+
+        // v4's new private type gets its stores with the upgrade, one per bucket, as a contract
+        // update adding a private type creates them, each at the chunk power Drive's rule gives
+        // its entry size
+        let v2_entry_size = dashpay_v4
+            .document_type_for_name("privateContactRequestV2")
+            .expect("expected the privateContactRequestV2 document type")
+            .private_document()
+            .expect("expected a private type")
+            .entry_size();
+        let v2_chunk_power = private_document_store_chunk_power(
+            v2_entry_size + PRIVATE_DOCUMENT_ENTRY_HEADER_SIZE,
+            platform_version_16,
+        )
+        .expect("expected a chunk power");
+        for bucket in 0..256u16 {
+            assert_eq!(
+                platform
+                    .drive
+                    .private_document_store_chunk_power_taking_entries(
+                        SystemDataContract::Dashpay.id().as_bytes(),
+                        "privateContactRequestV2",
+                        v2_entry_size,
+                        bucket,
+                        None,
+                        platform_version_16,
+                    )
+                    .expect("expected to read the store"),
+                Some(v2_chunk_power),
+                "the upgrade creates the privateContactRequestV2 store of bucket {bucket}"
+            );
+        }
         let dashpay_v4_loaded =
             load_system_data_contract(SystemDataContract::Dashpay, platform_version_16)
                 .expect("expected to load DashPay v4");

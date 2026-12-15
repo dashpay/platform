@@ -128,10 +128,35 @@ mod test {
 
     #[test]
     fn test_unique_identifiers() {
+        use base64::prelude::BASE64_STANDARD;
+        use base64::Engine;
+
         let t = make_update_v0();
-        let ids = t.unique_identifiers();
-        assert_eq!(ids.len(), 1);
-        assert!(!ids[0].is_empty());
+        let expected = format!(
+            "{}-rev-{:x}",
+            BASE64_STANDARD.encode(t.identity_id),
+            t.revision
+        );
+        assert_eq!(t.unique_identifiers(), vec![expected]);
+    }
+
+    #[test]
+    fn should_produce_same_unique_identifier_for_same_revision_at_different_nonces() {
+        let mut first = make_update_v0();
+        first.revision = 4;
+        first.nonce = 1;
+
+        let mut second = first.clone();
+        second.nonce = 24;
+
+        assert_eq!(first.unique_identifiers(), second.unique_identifiers());
+
+        let mut next_revision = first.clone();
+        next_revision.revision = 5;
+        assert_ne!(
+            first.unique_identifiers(),
+            next_revision.unique_identifiers()
+        );
     }
 
     #[test]
