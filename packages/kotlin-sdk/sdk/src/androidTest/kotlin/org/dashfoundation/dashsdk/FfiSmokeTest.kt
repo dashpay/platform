@@ -539,11 +539,13 @@ class FfiSmokeTest {
 
     /**
      * `IdentityNative.newIdentityFundingMinimum` binds with its descriptor
-     * `(JZ)J` and `IdentityNative.registerIdentityFromAddressesAuto` with
+     * `(JZ)J`, `IdentityNative.newIdentityTakesClassicalDashPayKeys` with
+     * `(J)Z`, and `IdentityNative.registerIdentityFromAddressesAuto` with
      * `(JI[BJIJ)[B`, and their arguments arrive in order, without touching
      * the network or signing anything: an unknown wallet handle is `NotFound`
      * (98, shifted by the platform-wallet offset) for the minimum, with
-     * either value of the flag, before the network is asked; the
+     * either value of the flag, before the network is asked, and so is the
+     * classical DashPay pair query; the
      * registration refuses a negative identity index, a negative account
      * index and an amount that is not positive in the JNI layer (code 1,
      * each naming its argument), and, with every argument valid and the key
@@ -561,6 +563,10 @@ class FfiSmokeTest {
                 refusal { IdentityNative.newIdentityFundingMinimum(unknownWallet, includeDashpayKeys) }.code,
             )
         }
+        assertEquals(
+            1000 + 98,
+            refusal { IdentityNative.newIdentityTakesClassicalDashPayKeys(unknownWallet) }.code,
+        )
 
         val keys = IdentityPubkeyCodec.encode(
             listOf(

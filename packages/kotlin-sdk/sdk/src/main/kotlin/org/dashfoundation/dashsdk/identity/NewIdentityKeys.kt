@@ -96,11 +96,19 @@ class NewIdentityKey(
  *   takes only below protocol version 16):
  *   [IdentityRegistration.newIdentityFundingMinimumCredits] gives the figure
  *   with that pair.
+ * @property takesClassicalDashPayKeys Rust's answer, at the protocol version
+ *   these keys were derived at, to whether a registration of them may add the
+ *   classical DashPay pair (`platform_wallet::new_identity_takes_classical_dashpay_keys`):
+ *   true where the network has no key exchange contract, false where it has
+ *   (protocol version 16 on), where these keys already include the two keys
+ *   for key exchanges and Rust refuses a registration that carries the pair.
+ *   Read it; never infer it from the keys.
  */
 class NewIdentityKeySet(
     val identityIndex: Int,
     keys: List<NewIdentityKey>,
     val fundingMinimumCredits: Long,
+    val takesClassicalDashPayKeys: Boolean,
 ) : AutoCloseable {
 
     /** The keys in the order Rust returned them, key id order. */
@@ -127,7 +135,8 @@ class NewIdentityKeySet(
     /** Names the keys without their private keys. */
     override fun toString(): String =
         "NewIdentityKeySet(identityIndex=$identityIndex, keys=$keys, " +
-            "fundingMinimumCredits=$fundingMinimumCredits)"
+            "fundingMinimumCredits=$fundingMinimumCredits, " +
+            "takesClassicalDashPayKeys=$takesClassicalDashPayKeys)"
 
     companion object {
         private const val WHAT = "new identity keys"
@@ -135,7 +144,8 @@ class NewIdentityKeySet(
         /**
          * Decodes the blob `IdentityNative.newIdentityKeys` returns for the
          * identity at [identityIndex] (all integers big-endian):
-         * `u64 fundingMinimumCredits`, `u32 count`, then per key
+         * `u64 fundingMinimumCredits`, `u8 takesClassicalDashPayKeys` (0 or
+         * 1), `u32 count`, then per key
          * `u32 keyId, u8 keyType, u8 purpose, u8 securityLevel`, a `u16`
          * length and the public key, a `u16` length and the UTF-8 derivation
          * path, a `u16` length and the private key, then the contract bounds:
@@ -144,7 +154,7 @@ class NewIdentityKeySet(
          * is 0, and for kind 2 a `u16` length and the UTF-8 document type.
          *
          * Strict: a truncated blob, a funding minimum past [Long.MAX_VALUE], a
-         * length past what is left, bytes left over, a key id past
+         * pair byte other than 0 or 1, a length past what is left, bytes left over, a key id past
          * [Int.MAX_VALUE], a key type, purpose or security level byte that
          * names no value of [KeyType], [KeyPurpose] or [SecurityLevel], an
          * unknown bounds kind, and a path or document type that is not UTF-8
@@ -158,6 +168,13 @@ class NewIdentityKeySet(
             try {
                 val reader = BlobReader(blob, WHAT)
                 val fundingMinimumCredits = reader.u64()
+                val takesClassicalDashPayKeys = when (val takes = reader.u8()) {
+                    0 -> false
+                    1 -> true
+                    else -> throw DashSdkError.SerializationError(
+                        "$WHAT: the classical DashPay pair byte is $takes, not 0 or 1",
+                    )
+                }
                 repeat(reader.count()) {
                     val keyId = reader.u32()
                     if (keyId > Int.MAX_VALUE) {
@@ -197,7 +214,12 @@ class NewIdentityKeySet(
                     }
                 }
                 reader.finish()
-                return NewIdentityKeySet(identityIndex, decoded, fundingMinimumCredits)
+                return NewIdentityKeySet(
+                    identityIndex = identityIndex,
+                    keys = decoded,
+                    fundingMinimumCredits = fundingMinimumCredits,
+                    takesClassicalDashPayKeys = takesClassicalDashPayKeys,
+                )
             } catch (failure: Throwable) {
                 decoded.forEach { it.privateKey.fill(0) }
                 throw failure

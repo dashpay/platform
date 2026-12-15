@@ -47,9 +47,12 @@ import org.dashfoundation.example.util.toHex
  * Claim wallet selection pins the iOS rule: the active identity's wallet,
  * else the first loaded wallet (a fresh invitee has no identity yet).
  * The claim registers the new identity's own keys, the set Rust decides from
- * the network's protocol version, plus the DashPay ENCRYPTION/DECRYPTION pair
- * at the next two key ids, so the new identity can send contact requests
- * immediately. On success, a link that carried a `du` username
+ * the network's protocol version, plus, where Rust says the network takes it
+ * (no key exchange contract, below protocol version 16), the classical
+ * DashPay ENCRYPTION/DECRYPTION pair at the next two key ids, so the new
+ * identity can send contact requests immediately. From protocol version 16
+ * the own keys already include the two keys for key exchanges, and no pair
+ * is added. On success, a link that carried a `du` username
  * prompts "Add <username>?" — confirm resolves the inviter via DPNS and
  * sends a normal contact request from the new identity.
  *
@@ -150,8 +153,9 @@ fun ClaimInvitationSheet(
                     )
                     // Full fresh-registration set: the own keys Rust decides
                     // from the network's protocol version, registered as they
-                    // come, plus the DashPay enc/dec pair after them, all
-                    // pre-persisted before the broadcast.
+                    // come, plus the classical DashPay enc/dec pair after them
+                    // where Rust says the network takes it, all pre-persisted
+                    // before the broadcast.
                     val keySet = mgr.identityRegistration.newIdentityKeys(
                         walletHandle = wallet.handle,
                         mnemonicResolverHandle = mgr.mnemonicResolverHandle,

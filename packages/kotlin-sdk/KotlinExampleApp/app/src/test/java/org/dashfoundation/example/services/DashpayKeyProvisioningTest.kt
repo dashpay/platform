@@ -42,6 +42,7 @@ class DashpayKeyProvisioningTest {
             )
         },
         fundingMinimumCredits = 366_788_001L,
+        takesClassicalDashPayKeys = true,
     )
 
     /** A stored private key: its storage name, a copy of its bytes, its owner. */
@@ -108,6 +109,7 @@ class DashpayKeyProvisioningTest {
                 )
             },
             fundingMinimumCredits = 514_610_140L,
+            takesClassicalDashPayKeys = false,
         )
     }
 
@@ -119,9 +121,11 @@ class DashpayKeyProvisioningTest {
         val persister = RecordingPersister()
         val deriver = RecordingDeriver()
 
+        // The flow wants the pair (a fresh-funding create, an invitation
+        // claim), but Rust says this network takes none: none is added.
         val keySet = DashpayKeyProvisioning.provision(
             keys = keys,
-            includeDashPayKeys = false,
+            includeDashPayKeys = true,
             walletId = walletId,
             persister = persister,
             dashPayKeyDeriver = deriver,
@@ -273,7 +277,12 @@ class DashpayKeyProvisioningTest {
         val deriver = RecordingDeriver()
         val failure = runCatching {
             DashpayKeyProvisioning.provision(
-                NewIdentityKeySet(identityIndex = 5, keys = emptyList(), fundingMinimumCredits = 0L),
+                NewIdentityKeySet(
+                    identityIndex = 5,
+                    keys = emptyList(),
+                    fundingMinimumCredits = 0L,
+                    takesClassicalDashPayKeys = true,
+                ),
                 true,
                 walletId,
                 persister,

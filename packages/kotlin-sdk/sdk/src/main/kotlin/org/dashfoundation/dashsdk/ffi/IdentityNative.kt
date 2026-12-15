@@ -123,9 +123,14 @@ internal object IdentityNative {
      * [org.dashfoundation.dashsdk.identity.NewIdentityKeySet.decode]:
      * `u64 fundingMinimumCredits` (for these keys only, without the DashPay
      * pair the host adds; [newIdentityFundingMinimum] gives the figure with
-     * it), `u32 count`, then per key `u32 keyId, u8 keyType, u8 purpose,
-     * u8 securityLevel`, a `u16` length and the public key, a `u16` length and
-     * the UTF-8 derivation path, a `u16` length and the private key. The blob
+     * it), `u8 takesClassicalDashPayKeys` (Rust's answer at the version the
+     * keys were derived at, 0 or 1), `u32 count`, then per key `u32 keyId,
+     * u8 keyType, u8 purpose, u8 securityLevel`, a `u16` length and the
+     * public key, a `u16` length and the UTF-8 derivation path, a `u16` length
+     * and the private key, then the key's contract bounds: `u8 kind` (0 none,
+     * 1 a contract, 2 a document type, 3 a contract group), the 32-byte id
+     * unless the kind is 0, and for kind 2 a `u16` length and the UTF-8
+     * document type. The blob
      * carries the private keys: the caller zeroes it. The Rust copies are
      * wiped before this returns.
      *
@@ -167,6 +172,26 @@ internal object IdentityNative {
         walletHandle: Long,
         includeDashpayKeys: Boolean,
     ): Long
+
+    /**
+     * Whether a new identity of the wallet may register the classical DashPay
+     * pair after its keys, at the protocol version the network proves now,
+     * for a screen to decide before any key is derived. JNI symbol:
+     * `Java_org_dashfoundation_dashsdk_ffi_IdentityNative_newIdentityTakesClassicalDashPayKeys`;
+     * descriptor `(J)Z`. Thin marshaler over
+     * `platform_wallet_new_identity_takes_classical_dashpay_keys`: true where
+     * the network has no key exchange contract, false where it has (protocol
+     * version 16 on). The [newIdentityKeys] blob carries the same answer for
+     * the version its keys were derived at, the one to follow once the keys
+     * are at hand. Needs no seed. Blocks on the network, so it is called off
+     * the main thread.
+     *
+     * Throws [DashSDKException] with the platform-wallet code offset by 1000:
+     * 98 for a wallet handle Rust does not know, 6 for a call inside a
+     * runtime, 81 for a network protocol version this build has no tables
+     * for, and the SDK's code when the network's version could not be proved.
+     */
+    external fun newIdentityTakesClassicalDashPayKeys(walletHandle: Long): Boolean
 
     /**
      * Resolver-keyed derive of the identity key of [keyType] at

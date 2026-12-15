@@ -74,6 +74,11 @@ internal fun interface NewIdentityFundingMinimumNativeCall {
     fun call(walletHandle: Long, includeDashpayKeys: Boolean): Long
 }
 
+/** The `IdentityNative.newIdentityTakesClassicalDashPayKeys` call, a seam for the JVM tests. */
+internal fun interface NewIdentityTakesClassicalDashPayKeysNativeCall {
+    fun call(walletHandle: Long): Boolean
+}
+
 /** The `IdentityNative.registerIdentityFromAddressesAuto` call, a seam for the JVM tests. */
 internal fun interface RegisterFromAddressesAutoNativeCall {
     fun call(
@@ -118,6 +123,8 @@ class IdentityRegistration internal constructor(
         NewIdentityKeysNativeCall(IdentityNative::newIdentityKeys),
     private val newIdentityFundingMinimumNative: NewIdentityFundingMinimumNativeCall =
         NewIdentityFundingMinimumNativeCall(IdentityNative::newIdentityFundingMinimum),
+    private val newIdentityTakesClassicalDashPayKeysNative: NewIdentityTakesClassicalDashPayKeysNativeCall =
+        NewIdentityTakesClassicalDashPayKeysNativeCall(IdentityNative::newIdentityTakesClassicalDashPayKeys),
     private val registerFromAddressesAutoNative: RegisterFromAddressesAutoNativeCall =
         RegisterFromAddressesAutoNativeCall(IdentityNative::registerIdentityFromAddressesAuto),
 ) {
@@ -430,9 +437,14 @@ class IdentityRegistration internal constructor(
      * The returned set owns the private keys: the caller stores each one
      * (under [NewIdentityKey.publicKeyHex], where the signer finds it) and
      * closes the set, which zeroes them. Its rows
-     * ([NewIdentityKeySet.registrationRows]) are registered as they come; a
-     * key the caller adds after them (the DashPay pair) takes the next key
-     * id, [RegistrationKeys.dashPayFirstKeyId].
+     * ([NewIdentityKeySet.registrationRows]) are registered as they come,
+     * contract bounds included. Where
+     * [NewIdentityKeySet.takesClassicalDashPayKeys] is true, a caller may add
+     * the classical DashPay pair after them at the next key ids
+     * ([RegistrationKeys.dashPayFirstKeyId]); where it is false (protocol
+     * version 16 on, where the keys include the two for key exchanges) Rust
+     * refuses a registration carrying the pair
+     * ([DashSdkError.PlatformWallet.NewIdentityClassicalDashPayKeys]).
      *
      * Throws [DashSdkError] as [mapNativeErrors] maps the native code:
      * [DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported] for a
@@ -470,8 +482,10 @@ class IdentityRegistration internal constructor(
      * the protocol version the network proves now, for the keys a new
      * identity registers there and, with [includeDashPayKeys], for the
      * DashPay pair the caller registers after them
-     * ([RegistrationKeys.buildRegistrationRows]). Needs no seed. Blocks on
-     * the network, on [Dispatchers.IO].
+     * ([RegistrationKeys.buildRegistrationRows]) where the network takes it
+     * ([newIdentityTakesClassicalDashPayKeys]); where it does not, the flag
+     * adds nothing. Needs no seed. Blocks on the network, on
+     * [Dispatchers.IO].
      *
      * Rust's figure, unchanged: in credits (divide by 1,000, rounding up, for
      * duffs). Showing it decides nothing: the asset-lock registration
@@ -497,6 +511,33 @@ class IdentityRegistration internal constructor(
     ): Long = gate.op {
         mapNativeErrors {
             newIdentityFundingMinimumNative.call(walletHandle, includeDashPayKeys)
+        }
+    }
+
+    /**
+     * Whether a new identity of the wallet may register the classical
+     * DashPay pair after its keys, at the protocol version the network proves
+     * now, for a screen to show before any key is derived. One FFI call
+     * (`IdentityNative.newIdentityTakesClassicalDashPayKeys`, over
+     * `platform_wallet_new_identity_takes_classical_dashpay_keys`): Rust's
+     * answer, true where the network has no key exchange contract, false
+     * where it has (protocol version 16 on). Once the keys are derived, follow
+     * [NewIdentityKeySet.takesClassicalDashPayKeys] instead, the answer for
+     * the version they were derived at. Needs no seed. Blocks on the network,
+     * on [Dispatchers.IO].
+     *
+     * Throws [DashSdkError] as [mapNativeErrors] maps the native code:
+     * [DashSdkError.PlatformWallet.NotFound] for a wallet handle Rust does
+     * not know, [DashSdkError.PlatformWallet.WalletOperation] for a call
+     * inside a runtime,
+     * [DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported] for a
+     * network version this build has no tables for, and the SDK's error when
+     * the network's version could not be proved. Nothing is sent by this
+     * call.
+     */
+    suspend fun newIdentityTakesClassicalDashPayKeys(walletHandle: Long): Boolean = gate.op {
+        mapNativeErrors {
+            newIdentityTakesClassicalDashPayKeysNative.call(walletHandle)
         }
     }
 

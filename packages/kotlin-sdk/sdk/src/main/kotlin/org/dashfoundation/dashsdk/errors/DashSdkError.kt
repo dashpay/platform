@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -1153,6 +1154,54 @@ sealed class DashSdkError(
         )
 
         /**
+         * `ErrorNewIdentityClassicalDashPayKeys` (native code 105). A new
+         * identity's registration carried the classical DashPay pair
+         * (secp256k1 ENCRYPTION or DECRYPTION keys bound to DashPay's
+         * `contactRequest`, at [keyIds]) on a network with the key exchange
+         * contract (protocol version [networkVersion], 16 on), where a new
+         * identity registers the two keys for key exchanges instead. Refused
+         * before anything was funded or sent, by every identity create and by
+         * an invitation claim; Rust classes it not sent and not retryable as
+         * it is: register without the pair, as
+         * `NewIdentityKeySet.takesClassicalDashPayKeys` and
+         * `IdentityRegistration.newIdentityTakesClassicalDashPayKeys` say.
+         * Both values come from the native message, the stable JSON
+         * `{"keyIds":[<u32>,...],"networkVersion":<u32>}`; a message that
+         * does not decode maps to [Generic] with code 105.
+         */
+        class NewIdentityClassicalDashPayKeys(
+            val keyIds: List<Long>,
+            val networkVersion: Long,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "A new identity no longer registers the classical DashPay keys $keyIds on a " +
+                "network with key exchanges (protocol version $networkVersion); nothing was sent.",
+            cause,
+        )
+
+        /**
+         * `ErrorIdentityUpdateKeysAlreadyHeld` (native code 106). An identity
+         * update would add a key the identity [identityId] (base58) already
+         * holds, by key id or as the same key (its type and data, or its
+         * hash); [keyIds] are the update's key ids it holds. Refused before
+         * anything was signed; Rust classes it not sent and not retryable as
+         * it is: plan the addition again from the identity as the network
+         * holds it now (for the key exchange keys, ask Rust for them again).
+         * Both values come from the native message, the stable JSON
+         * `{"identityId":"<base58>","keyIds":[<u32>,...]}`; a message that
+         * does not decode maps to [Generic] with code 106.
+         */
+        class IdentityUpdateKeysAlreadyHeld(
+            val identityId: String,
+            val keyIds: List<Long>,
+            cause: Throwable? = null,
+        ) : PlatformWallet(
+            "The identity $identityId already holds the keys $keyIds this update would add; " +
+                "nothing was sent.",
+            cause,
+        )
+
+        /**
          * Any other `PlatformWalletFFIResultCode` without a dedicated type.
          * Carries the platform-wallet [nativeCode] (already de-offset) and
          * the Rust-supplied message.
@@ -1502,6 +1551,27 @@ sealed class DashSdkError(
                     )
                 }.getOrNull()
             } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorNewIdentityClassicalDashPayKeys: 101 to 104 are held by
+            // open branches (ERROR_CODE_REGISTRY.md).
+            105 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.NewIdentityClassicalDashPayKeys(
+                        keyIds = detail.requiredU32List("keyIds"),
+                        networkVersion = detail.requiredU32("networkVersion"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
+            // ErrorIdentityUpdateKeysAlreadyHeld.
+            106 -> parseErrorDetail(message)?.let { detail ->
+                runCatching {
+                    PlatformWallet.IdentityUpdateKeysAlreadyHeld(
+                        identityId = detail.requiredString("identityId"),
+                        keyIds = detail.requiredU32List("keyIds"),
+                        cause = cause,
+                    )
+                }.getOrNull()
+            } ?: PlatformWallet.Generic(code, message, cause)
             else ->
                 // @Deprecated fallback — see the code-6 arm; code 31 is the
                 // real discriminator.
@@ -1536,6 +1606,19 @@ sealed class DashSdkError(
 
         private fun JsonObject.requiredLong(name: String): Long =
             getValue(name).jsonPrimitive.content.toLong()
+
+        /** A `u32`: a JSON number from 0 to 4,294,967,295. */
+        private fun JsonObject.requiredU32(name: String): Long =
+            u32Of(getValue(name).jsonPrimitive, name)
+
+        /** A JSON array of `u32` values. */
+        private fun JsonObject.requiredU32List(name: String): List<Long> =
+            getValue(name).jsonArray.map { u32Of(it.jsonPrimitive, name) }
+
+        private fun u32Of(value: JsonPrimitive, name: String): Long {
+            require(!value.isString) { "$name is a string, not a number" }
+            return value.content.toUInt().toLong()
+        }
 
         /** A string, or `null` when the key is JSON `null` or absent. */
         private fun JsonObject.optionalString(name: String): String? {

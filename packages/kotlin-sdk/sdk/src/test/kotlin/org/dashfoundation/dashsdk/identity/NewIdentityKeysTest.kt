@@ -49,10 +49,12 @@ class NewIdentityKeysTest {
         count: Int = rows.size,
         trailing: ByteArray = ByteArray(0),
         fundingMinimumCredits: Long = POST_QUANTUM_MINIMUM_CREDITS,
+        takesClassicalDashPayKeys: Int = 1,
     ): ByteArray {
         val out = ByteArrayOutputStream()
         DataOutputStream(out).apply {
             writeLong(fundingMinimumCredits)
+            writeByte(takesClassicalDashPayKeys)
             writeInt(count)
             for (row in rows) {
                 writeInt(row.keyId.toInt())
@@ -105,6 +107,7 @@ class NewIdentityKeysTest {
             assertEquals(4, keys.size)
             // Rust's minimum for exactly these keys, unchanged.
             assertEquals(POST_QUANTUM_MINIMUM_CREDITS, keys.fundingMinimumCredits)
+            assertTrue(keys.takesClassicalDashPayKeys)
             for ((index, key) in keys.keys.withIndex()) {
                 val row = rows[index]
                 assertEquals(index, key.keyId)
@@ -171,8 +174,10 @@ class NewIdentityKeysTest {
     @Test
     fun `should decode version 16's six keys with their types, 80 byte keys and bounds`() {
         val rows = keyExchangeRows()
-        NewIdentityKeySet.decode(identityIndex = 7, blob = blob(rows)).use { keys ->
+        NewIdentityKeySet.decode(identityIndex = 7, blob = blob(rows, takesClassicalDashPayKeys = 0)).use { keys ->
             assertEquals(6, keys.size)
+            // Rust's answer, read as it comes: this network takes no pair.
+            assertFalse(keys.takesClassicalDashPayKeys)
             assertEquals(
                 listOf(
                     KeyType.ML_DSA_65_ECDSA_P384,
@@ -222,6 +227,18 @@ class NewIdentityKeysTest {
                 keys.keys.map { it.contractBounds },
             )
         }
+    }
+
+    @Test
+    fun `should refuse a classical DashPay pair byte other than 0 or 1`() {
+        assertRefused(blob(postQuantumRows(), takesClassicalDashPayKeys = 2))
+    }
+
+    @Test
+    fun `should refuse the blob without its classical DashPay pair byte`() {
+        // The layout before the pair byte: the count is read one byte late.
+        val withByte = blob(postQuantumRows())
+        assertRefused(withByte.copyOfRange(0, 8) + withByte.copyOfRange(9, withByte.size))
     }
 
     @Test
@@ -325,10 +342,10 @@ class NewIdentityKeysTest {
         val row = postQuantumRows().first()
         val encoded = blob(listOf(row)).also {
             // The public key's u16 length, right after the 8-byte funding
-            // minimum, the 4-byte count, the 4-byte key id and the three role
-            // bytes: 0xFFFF.
-            it[19] = 0xFF.toByte()
+            // minimum, the pair byte, the 4-byte count, the 4-byte key id and
+            // the three role bytes: 0xFFFF.
             it[20] = 0xFF.toByte()
+            it[21] = 0xFF.toByte()
         }
         assertRefused(encoded)
     }
@@ -437,6 +454,42 @@ class NewIdentityKeysTest {
             registration.newIdentityFundingMinimumCredits(walletHandle = 12, includeDashPayKeys = false),
         )
         assertEquals(listOf(11L to true, 12L to false), forwarded)
+    }
+
+    @Test
+    fun `should forward the classical DashPay pair query and return Rust's answer unchanged`() = runTest {
+        for (answer in listOf(true, false)) {
+            val forwarded = mutableListOf<Long>()
+            val registration = IdentityRegistration(
+                newIdentityTakesClassicalDashPayKeysNative = NewIdentityTakesClassicalDashPayKeysNativeCall { wallet ->
+                    forwarded += wallet
+                    answer
+                },
+            )
+            assertEquals(answer, registration.newIdentityTakesClassicalDashPayKeys(walletHandle = 11))
+            assertEquals(listOf(11L), forwarded)
+        }
+    }
+
+    @Test
+    fun `should map the classical DashPay pair query's native error codes`() = runTest {
+        val expected = mapOf(
+            1098 to DashSdkError.PlatformWallet.NotFound::class.java,
+            1006 to DashSdkError.PlatformWallet.WalletOperation::class.java,
+            1081 to DashSdkError.PlatformWallet.NetworkProtocolVersionUnsupported::class.java,
+        )
+        for ((code, type) in expected) {
+            val native = DashSDKException(code, "refused $code")
+            val registration = IdentityRegistration(
+                newIdentityTakesClassicalDashPayKeysNative = NewIdentityTakesClassicalDashPayKeysNativeCall {
+                    throw native
+                },
+            )
+            val failure = runCatching { registration.newIdentityTakesClassicalDashPayKeys(1) }.exceptionOrNull()
+            assertTrue("code $code: $failure", type.isInstance(failure))
+            failure as DashSdkError
+            assertEquals(code, failure.native?.code)
+        }
     }
 
     @Test
