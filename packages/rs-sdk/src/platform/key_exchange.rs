@@ -79,6 +79,7 @@ use crate::platform::proved_identity::{
 use crate::platform::types::identity_with_keys::IdentityWithKeysQuery;
 use crate::platform::{Fetch, FetchMany, Identifier, ProtocolRequirement};
 use crate::{Error, Sdk};
+use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::key::rand::CryptoRng;
 use dpp::data_contract::document_type::IdentityKeyReferenceRequirements;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -97,8 +98,9 @@ use drive::drive::document::private_document_store::private_document_store_key;
 use drive::drive::RootTree;
 use drive::grovedb::Element;
 use drive_proof_verifier::types::{
-    IdentityKeySelection, IdentityWithKeys, KeysInPath, SelectedIdentityKeys,
+    Elements, IdentityKeySelection, IdentityWithKeys, KeysInPath, SelectedIdentityKeys,
 };
+use futures::FutureExt;
 use platform_encryption::{
     key_exchange_entry_parts, key_exchange_id, key_exchange_recovery, key_exchange_signing_message,
     open_key_exchange_body, open_key_exchange_recovery, seal_key_exchange_entry,
@@ -176,10 +178,17 @@ impl KeyExchangeError {
     /// past it. Every other error of opening or checking an entry is final: the entry is
     /// passed over.
     pub fn is_callers_own_failure(&self) -> bool {
-        matches!(
-            self,
-            Self::Encapsulation(_) | Self::OtherParties { .. } | Self::KeyNotRead { .. }
-        )
+        match self {
+            Self::Encapsulation(_) | Self::OtherParties { .. } | Self::KeyNotRead { .. } => true,
+            Self::UnusableKey { .. }
+            | Self::SameIdentity
+            | Self::Envelope(_)
+            | Self::Signature(_)
+            | Self::NotForRecipient
+            | Self::WrongBucket { .. }
+            | Self::OtherRecipientKey { .. }
+            | Self::IdentityNotFound(_) => false,
+        }
     }
 }
 
@@ -386,6 +395,24 @@ pub struct KeyExchangePage {
     pub bucket: u8,
     /// The page's entries, in position order.
     pub entries: Vec<KeyExchangeEntry>,
+}
+
+/// The number of entries in every bucket of the `keyExchange` type, proved
+/// ([`Sdk::fetch_key_exchange_counts`]), with the height they were proved at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyExchangeCounts {
+    /// The number of entries in each bucket, by bucket.
+    pub counts: [u64; KEY_EXCHANGE_BUCKETS],
+    /// The lowest height the reads of the counts were proved at: every entry appended at or
+    /// below it is counted. A reader whose cursor reached a bucket's count has read every
+    /// exchange appended to that bucket up to this height, the height a reader of documents
+    /// keyed by exchanges is set to
+    /// (`private_document_exchange::ExchangeDocumentReader::set_exchanges_read_to`).
+    pub proved_at_height: u64,
+    /// The block time in milliseconds of the earliest of the reads' proofs, the one at
+    /// [`Self::proved_at_height`] or below: how old the counts are, for a writer that refuses
+    /// counts too old to rule out an exchange it has not read.
+    pub proved_at_time_ms: u64,
 }
 
 impl KeyExchangePage {
@@ -629,8 +656,16 @@ pub fn key_exchange_buckets_to_scan(
     recovery_secret: &[u8; 32],
     identity_id: &Identifier,
 ) -> Vec<u8> {
-    let row = platform_encryption::key_exchange_row(recovery_secret, identity_id.as_bytes());
-    let column = platform_encryption::key_exchange_column(identity_id.as_bytes());
+    key_exchange_buckets_of(
+        platform_encryption::key_exchange_row(recovery_secret, identity_id.as_bytes()),
+        platform_encryption::key_exchange_column(identity_id.as_bytes()),
+    )
+}
+
+/// [`key_exchange_buckets_to_scan`] of an identity whose private `row` and `column` are known:
+/// for a signer that computes the row from the recovery secret it keeps, and hands out only the
+/// row. The 31 buckets in ascending order.
+pub fn key_exchange_buckets_of(row: u8, column: u8) -> Vec<u8> {
     let mut buckets: Vec<u8> = (0..16u8)
         .map(|other_row| platform_encryption::key_exchange_bucket(other_row, column))
         .chain(
@@ -967,13 +1002,67 @@ pub fn recipient_keys_to_try(
     key_exchange_recipient_keys(recipient, block_time_ms)
 }
 
+/// What decapsulating an entry's ciphertext with one of the recipient's keys gives
+/// ([`open_key_exchange_as_recipient_with`]).
+pub enum RecipientDecapsulation {
+    /// The secret the key's private key gives for the ciphertext.
+    Secret(Zeroizing<[u8; KEY_EXCHANGE_SHARED_SECRET_LEN]>),
+    /// The reader does not hold the key: it is another wallet's.
+    NotHeld,
+    /// The reader holds the key but cannot use it now, while it is locked, say.
+    Unavailable,
+    /// The ciphertext is not one, which no key changes: the entry's own fault.
+    InvalidCiphertext,
+}
+
 /// Opens `entry`, written to `recipient`, trying the keys [`recipient_keys_to_try`] gives at
 /// the entry's block time with what `private_key` hands over for each
-/// ([`RecipientPrivateKey`]). A wallet whose private keys stay in a signer decapsulates itself
-/// and calls [`open_key_exchange_with_secret`] for each.
+/// ([`RecipientPrivateKey`]): [`open_key_exchange_as_recipient_with`], decapsulating here. A
+/// reader whose private keys stay in a signer decapsulates itself through that function.
 ///
-/// A key the wallet holds but cannot hand over now is skipped, and the others are tried. When
-/// none of them opens the entry, the result is [`RecipientOpening::KeyUnavailable`], never
+/// The rules and outcomes are [`open_key_exchange_as_recipient_with`]'s.
+/// [`KeyExchangeError::Encapsulation`] is this caller's own failure, a private key handed over
+/// that is not one.
+pub fn open_key_exchange_as_recipient(
+    entry: &KeyExchangeEntry,
+    recipient: &ProvedIdentity,
+    mut private_key: impl FnMut(&IdentityPublicKey) -> RecipientPrivateKey,
+) -> Result<RecipientOpening, KeyExchangeError> {
+    let opening = open_key_exchange_as_recipient_with(entry, recipient, |key, kem_ciphertext| {
+        let decapsulation = match private_key(key) {
+            RecipientPrivateKey::Held(private_key) => {
+                match ml_kem_768_ecdh_p384::decapsulate(kem_ciphertext, &private_key) {
+                    Ok(shared_secret) => Ok(RecipientDecapsulation::Secret(shared_secret)),
+                    Err(
+                        MlKem768EcdhP384Error::InvalidCiphertextPoint
+                        | MlKem768EcdhP384Error::InvalidCiphertextSize(_),
+                    ) => Ok(RecipientDecapsulation::InvalidCiphertext),
+                    Err(e) => Err(KeyExchangeError::Encapsulation(e.to_string())),
+                }
+            }
+            RecipientPrivateKey::NotHeld => Ok(RecipientDecapsulation::NotHeld),
+            RecipientPrivateKey::Unavailable => Ok(RecipientDecapsulation::Unavailable),
+        };
+        std::future::ready(decapsulation)
+    })
+    // Every decapsulation here is ready at once, so the opening completes in one poll
+    .now_or_never();
+    match opening {
+        Some(Ok(opening)) => opening,
+        Some(Err(failure)) => Err(failure),
+        None => Err(KeyExchangeError::Encapsulation(
+            "a decapsulation was not ready".to_string(),
+        )),
+    }
+}
+
+/// Opens `entry`, written to `recipient`, trying the keys [`recipient_keys_to_try`] gives at
+/// the entry's block time with what `decapsulate` gives for each ([`RecipientDecapsulation`]),
+/// for a reader whose private keys stay in a signer: the one place the recipient's opening
+/// rules live.
+///
+/// A key the reader holds but cannot use now is skipped, and the others are tried. When none
+/// of them opens the entry, the result is [`RecipientOpening::KeyUnavailable`], never
 /// [`KeyExchangeError::NotForRecipient`]: the unavailable key may be the one it was written
 /// to. Stop the pass of the bucket there ([`RecipientOpening::KeyUnavailable`]).
 ///
@@ -984,67 +1073,64 @@ pub fn recipient_keys_to_try(
 /// entry, it may lack the key the entry was written to, so no key is tried and the result is
 /// [`RecipientOpening::NotYetProvable`], never [`KeyExchangeError::NotForRecipient`].
 ///
-/// It fails only two ways. [`KeyExchangeError::NotForRecipient`] covers every entry the
+/// The outer error is `decapsulate`'s own failure, the caller's: nothing is judged. The inner
+/// result fails only one way: [`KeyExchangeError::NotForRecipient`] covers every entry the
 /// recipient cannot read, whose bytes anyone can append: one written to someone else (another
 /// identity holding the same key included), one whose ciphertext is not one, one of a format
 /// this build does not read: pass it over.
-/// [`KeyExchangeError::Encapsulation`] is this caller's own failure, a private key handed over
-/// that is not one.
-pub fn open_key_exchange_as_recipient(
+pub async fn open_key_exchange_as_recipient_with<E, F, Fut>(
     entry: &KeyExchangeEntry,
     recipient: &ProvedIdentity,
-    mut private_key: impl FnMut(&IdentityPublicKey) -> RecipientPrivateKey,
-) -> Result<RecipientOpening, KeyExchangeError> {
+    mut decapsulate: F,
+) -> Result<Result<RecipientOpening, KeyExchangeError>, E>
+where
+    F: FnMut(&IdentityPublicKey, &[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN]) -> Fut,
+    Fut: std::future::Future<Output = Result<RecipientDecapsulation, E>>,
+{
     if recipient.proved_at_height < entry.block_height {
-        return Ok(RecipientOpening::NotYetProvable {
+        return Ok(Ok(RecipientOpening::NotYetProvable {
             entry_height: entry.block_height,
             proved_at_height: recipient.proved_at_height,
-        });
+        }));
     }
     let Some(recipient) = recipient.identity.as_ref() else {
-        return Err(KeyExchangeError::NotForRecipient);
+        return Ok(Err(KeyExchangeError::NotForRecipient));
     };
     // An entry of another size or format version is not one this build reads
     let Ok(parts) = key_exchange_entry_parts(&entry.data) else {
-        return Err(KeyExchangeError::NotForRecipient);
+        return Ok(Err(KeyExchangeError::NotForRecipient));
     };
     let mut unavailable = None;
     for key in recipient_keys_to_try(recipient, entry.block_time_ms) {
-        let private_key = match private_key(key) {
-            RecipientPrivateKey::Held(private_key) => private_key,
-            RecipientPrivateKey::NotHeld => continue,
-            RecipientPrivateKey::Unavailable => {
+        let shared_secret = match decapsulate(key, parts.kem_ciphertext).await? {
+            RecipientDecapsulation::Secret(shared_secret) => shared_secret,
+            RecipientDecapsulation::NotHeld => continue,
+            RecipientDecapsulation::Unavailable => {
                 unavailable.get_or_insert(key.id());
                 continue;
             }
+            // The entry's ciphertext is not one, for every key: anyone can append such an
+            // entry, so it is passed over like any other entry that is not an exchange
+            RecipientDecapsulation::InvalidCiphertext => {
+                return Ok(Err(KeyExchangeError::NotForRecipient))
+            }
         };
-        let shared_secret =
-            match ml_kem_768_ecdh_p384::decapsulate(parts.kem_ciphertext, &private_key) {
-                Ok(shared_secret) => shared_secret,
-                // The entry's ciphertext is not one, for every key: anyone can append such an
-                // entry, so it is passed over like any other entry that is not an exchange
-                Err(
-                    MlKem768EcdhP384Error::InvalidCiphertextPoint
-                    | MlKem768EcdhP384Error::InvalidCiphertextSize(_),
-                ) => return Err(KeyExchangeError::NotForRecipient),
-                Err(e) => return Err(KeyExchangeError::Encapsulation(e.to_string())),
-            };
         match open_key_exchange_with_secret(entry, shared_secret, Some(key.id())) {
             // Another identity may hold the same key: the entry is for the one it names
             Ok(opened) if opened.recipient_id() == recipient.id() => {
-                return Ok(RecipientOpening::Opened(Box::new(opened)))
+                return Ok(Ok(RecipientOpening::Opened(Box::new(opened))))
             }
-            Ok(_) => return Err(KeyExchangeError::NotForRecipient),
+            Ok(_) => return Ok(Err(KeyExchangeError::NotForRecipient)),
             // Encapsulated to another of the recipient's keys, or to someone else
             Err(KeyExchangeError::Envelope(KeyExchangeEnvelopeError::BodyDoesNotOpen)) => {}
             // Opened, but not an exchange of this format
-            Err(_) => return Err(KeyExchangeError::NotForRecipient),
+            Err(_) => return Ok(Err(KeyExchangeError::NotForRecipient)),
         }
     }
-    match unavailable {
+    Ok(match unavailable {
         Some(key_id) => Ok(RecipientOpening::KeyUnavailable { key_id }),
         None => Err(KeyExchangeError::NotForRecipient),
-    }
+    })
 }
 
 impl UnverifiedKeyExchange {
@@ -1251,6 +1337,48 @@ pub fn key_exchange_count_queries() -> Result<Vec<KeysInPath>, Error> {
         .collect()
 }
 
+/// The counts the reads of [`key_exchange_count_queries`] give, each read the elements of its
+/// buckets with its response's metadata: proved as of the lowest height and the earliest block
+/// time among the reads, whichever read they come from.
+fn key_exchange_counts_of(
+    reads: impl IntoIterator<Item = (Elements, ResponseMetadata)>,
+) -> Result<KeyExchangeCounts, Error> {
+    let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
+    let mut proved_at_height = u64::MAX;
+    let mut proved_at_time_ms = u64::MAX;
+    for (elements, metadata) in reads {
+        proved_at_height = proved_at_height.min(metadata.height);
+        proved_at_time_ms = proved_at_time_ms.min(metadata.time_ms);
+        for (key, element) in elements {
+            let [bucket] = key.as_slice() else {
+                return Err(Error::Generic(format!(
+                    "a key exchange bucket count under the key {}, which is not one byte",
+                    hex::encode(&key)
+                )));
+            };
+            match element {
+                Some(Element::PrivateDocumentStore(count, ..)) => counts[*bucket as usize] = count,
+                Some(other) => {
+                    return Err(Error::Generic(format!(
+                        "bucket {bucket} of the key exchanges is not a private document \
+                             store: {other:?}"
+                    )))
+                }
+                None => {
+                    return Err(Error::Generic(format!(
+                        "bucket {bucket} of the key exchanges does not exist"
+                    )))
+                }
+            }
+        }
+    }
+    Ok(KeyExchangeCounts {
+        counts,
+        proved_at_height,
+        proved_at_time_ms,
+    })
+}
+
 /// Where a reader is in each bucket: the position of the next entry to read. A bucket's cursor
 /// moves only once a verified page of it has been processed ([`Self::advance`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1405,46 +1533,24 @@ impl Sdk {
     /// The number of entries in every bucket of the `keyExchange` type, proved: four reads of
     /// 64 bucket counts each, so the node is asked for every bucket and learns none a wallet
     /// reads. A wallet then reads pages only of the buckets whose count passed its cursor
-    /// ([`KeyExchangeCursors::buckets_to_read`]).
+    /// ([`KeyExchangeCursors::buckets_to_read`]). The counts carry the lowest height and the
+    /// earliest block time the four reads were proved at
+    /// ([`KeyExchangeCounts::proved_at_height`], [`KeyExchangeCounts::proved_at_time_ms`]).
     ///
     /// Below protocol version 16, where the contract and its stores do not exist yet, the call
     /// is refused with [`Error::ProtocolVersionNotActive`] before any store is read: the SDK
     /// may first ask the network which version it runs.
-    pub async fn fetch_key_exchange_counts(&self) -> Result<[u64; KEY_EXCHANGE_BUCKETS], Error> {
+    pub async fn fetch_key_exchange_counts(&self) -> Result<KeyExchangeCounts, Error> {
         self.establish_protocol_requirement(
             key_exchange_requirement(GET_PATH_ELEMENTS_METHOD),
             None,
         )
         .await?;
-        let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
+        let mut reads = Vec::new();
         for query in key_exchange_count_queries()? {
-            let elements = Element::fetch_many(self, query).await?;
-            for (key, element) in elements {
-                let [bucket] = key.as_slice() else {
-                    return Err(Error::Generic(format!(
-                        "a key exchange bucket count under the key {}, which is not one byte",
-                        hex::encode(&key)
-                    )));
-                };
-                match element {
-                    Some(Element::PrivateDocumentStore(count, ..)) => {
-                        counts[*bucket as usize] = count
-                    }
-                    Some(other) => {
-                        return Err(Error::Generic(format!(
-                            "bucket {bucket} of the key exchanges is not a private document \
-                             store: {other:?}"
-                        )))
-                    }
-                    None => {
-                        return Err(Error::Generic(format!(
-                            "bucket {bucket} of the key exchanges does not exist"
-                        )))
-                    }
-                }
-            }
+            reads.push(Element::fetch_many_with_metadata(self, query, None).await?);
         }
-        Ok(counts)
+        key_exchange_counts_of(reads)
     }
 
     /// The identities `needed` lists, each with only the keys it names of it, proved at or
@@ -1579,6 +1685,48 @@ mod tests {
             identity.public_keys().clone(),
             height,
         )
+    }
+
+    /// The counts are each read's buckets, proved as of the lowest height and the earliest block
+    /// time among the four reads, whichever read they come from: here the second read has the
+    /// lowest height and the third the earliest time, and the last has neither.
+    #[test]
+    fn should_give_the_counts_as_of_the_lowest_height_and_earliest_time_of_the_reads() {
+        let read = |first: u16, height: u64, time_ms: u64| {
+            let elements: Elements = (first..first + 64)
+                .map(|bucket| {
+                    (
+                        vec![bucket as u8],
+                        Some(Element::PrivateDocumentStore(
+                            u64::from(bucket) * 3,
+                            1,
+                            4,
+                            None,
+                        )),
+                    )
+                })
+                .collect();
+            let metadata = ResponseMetadata {
+                height,
+                time_ms,
+                ..Default::default()
+            };
+            (elements, metadata)
+        };
+
+        let counts = key_exchange_counts_of([
+            read(0, 900, 9_000),
+            read(64, 700, 8_000),
+            read(128, 800, 6_000),
+            read(192, 1_000, 10_000),
+        ])
+        .expect("counts");
+        assert_eq!(counts.proved_at_height, 700);
+        assert_eq!(counts.proved_at_time_ms, 6_000);
+        assert_eq!(
+            counts.counts,
+            std::array::from_fn(|bucket| bucket as u64 * 3)
+        );
     }
 
     /// `identity` as proved at `height`.
@@ -3090,6 +3238,72 @@ mod tests {
         let key_ids = BTreeSet::new();
         spawnable(sdk.fetch_key_exchange_identity_keys(Identifier::new(INITIATOR_ID), &key_ids));
         spawnable(sdk.fetch_key_exchange_own_identity(Identifier::new(RECIPIENT_ID)));
+    }
+
+    /// A reader whose keys stay in a signer opens through a decapsulation callback, by the same
+    /// rules: a secret opens the entry, a key not held passes it over, an unavailable one
+    /// defers it, a ciphertext that is not one passes it over, and the callback's own failure
+    /// is returned as it is, judging nothing.
+    #[tokio::test]
+    async fn should_open_through_a_decapsulation_callback() {
+        let entry = read(&guide_entry());
+        let me = proved_at(&recipient(), APPENDED_AT_HEIGHT);
+        let decapsulating =
+            |_: &IdentityPublicKey, kem_ciphertext: &[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN]| {
+                let secret =
+                    ml_kem_768_ecdh_p384::decapsulate(kem_ciphertext, &RECIPIENT_PRIVATE_KEY)
+                        .expect("it decapsulates");
+                std::future::ready(Ok::<_, String>(RecipientDecapsulation::Secret(secret)))
+            };
+        assert!(matches!(
+            open_key_exchange_as_recipient_with(&entry, &me, decapsulating).await,
+            Ok(Ok(RecipientOpening::Opened(_)))
+        ));
+        let answering = |answer: fn() -> RecipientDecapsulation| {
+            move |_: &IdentityPublicKey, _: &[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN]| {
+                std::future::ready(Ok::<_, String>(answer()))
+            }
+        };
+        assert!(matches!(
+            open_key_exchange_as_recipient_with(
+                &entry,
+                &me,
+                answering(|| RecipientDecapsulation::NotHeld)
+            )
+            .await,
+            Ok(Err(KeyExchangeError::NotForRecipient))
+        ));
+        assert!(matches!(
+            open_key_exchange_as_recipient_with(
+                &entry,
+                &me,
+                answering(|| RecipientDecapsulation::Unavailable)
+            )
+            .await,
+            Ok(Ok(RecipientOpening::KeyUnavailable {
+                key_id: RECIPIENT_KEY_ID
+            }))
+        ));
+        assert!(matches!(
+            open_key_exchange_as_recipient_with(
+                &entry,
+                &me,
+                answering(|| RecipientDecapsulation::InvalidCiphertext)
+            )
+            .await,
+            Ok(Err(KeyExchangeError::NotForRecipient))
+        ));
+        let failing = |_: &IdentityPublicKey, _: &[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN]| {
+            std::future::ready(Err::<RecipientDecapsulation, _>(
+                "the signer is gone".to_string(),
+            ))
+        };
+        assert_eq!(
+            open_key_exchange_as_recipient_with(&entry, &me, failing)
+                .await
+                .map(|_| ()),
+            Err("the signer is gone".to_string())
+        );
     }
 
     /// Two identities can hold the same key: an entry the key opens is opened only as the
