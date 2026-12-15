@@ -79,6 +79,7 @@ use crate::platform::proved_identity::{
 use crate::platform::types::identity_with_keys::IdentityWithKeysQuery;
 use crate::platform::{Fetch, FetchMany, Identifier, ProtocolRequirement};
 use crate::{Error, Sdk};
+use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::key::rand::CryptoRng;
 use dpp::data_contract::document_type::IdentityKeyReferenceRequirements;
 use dpp::identity::accessors::IdentityGettersV0;
@@ -97,7 +98,7 @@ use drive::drive::document::private_document_store::private_document_store_key;
 use drive::drive::RootTree;
 use drive::grovedb::Element;
 use drive_proof_verifier::types::{
-    IdentityKeySelection, IdentityWithKeys, KeysInPath, SelectedIdentityKeys,
+    Elements, IdentityKeySelection, IdentityWithKeys, KeysInPath, SelectedIdentityKeys,
 };
 use futures::FutureExt;
 use platform_encryption::{
@@ -1329,6 +1330,48 @@ pub fn key_exchange_count_queries() -> Result<Vec<KeysInPath>, Error> {
         .collect()
 }
 
+/// The counts the reads of [`key_exchange_count_queries`] give, each read the elements of its
+/// buckets with its response's metadata: proved as of the lowest height and the earliest block
+/// time among the reads, whichever read they come from.
+fn key_exchange_counts_of(
+    reads: impl IntoIterator<Item = (Elements, ResponseMetadata)>,
+) -> Result<KeyExchangeCounts, Error> {
+    let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
+    let mut proved_at_height = u64::MAX;
+    let mut proved_at_time_ms = u64::MAX;
+    for (elements, metadata) in reads {
+        proved_at_height = proved_at_height.min(metadata.height);
+        proved_at_time_ms = proved_at_time_ms.min(metadata.time_ms);
+        for (key, element) in elements {
+            let [bucket] = key.as_slice() else {
+                return Err(Error::Generic(format!(
+                    "a key exchange bucket count under the key {}, which is not one byte",
+                    hex::encode(&key)
+                )));
+            };
+            match element {
+                Some(Element::PrivateDocumentStore(count, ..)) => counts[*bucket as usize] = count,
+                Some(other) => {
+                    return Err(Error::Generic(format!(
+                        "bucket {bucket} of the key exchanges is not a private document \
+                             store: {other:?}"
+                    )))
+                }
+                None => {
+                    return Err(Error::Generic(format!(
+                        "bucket {bucket} of the key exchanges does not exist"
+                    )))
+                }
+            }
+        }
+    }
+    Ok(KeyExchangeCounts {
+        counts,
+        proved_at_height,
+        proved_at_time_ms,
+    })
+}
+
 /// Where a reader is in each bucket: the position of the next entry to read. A bucket's cursor
 /// moves only once a verified page of it has been processed ([`Self::advance`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1496,43 +1539,11 @@ impl Sdk {
             None,
         )
         .await?;
-        let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
-        let mut proved_at_height = u64::MAX;
-        let mut proved_at_time_ms = u64::MAX;
+        let mut reads = Vec::new();
         for query in key_exchange_count_queries()? {
-            let (elements, metadata) = Element::fetch_many_with_metadata(self, query, None).await?;
-            proved_at_height = proved_at_height.min(metadata.height);
-            proved_at_time_ms = proved_at_time_ms.min(metadata.time_ms);
-            for (key, element) in elements {
-                let [bucket] = key.as_slice() else {
-                    return Err(Error::Generic(format!(
-                        "a key exchange bucket count under the key {}, which is not one byte",
-                        hex::encode(&key)
-                    )));
-                };
-                match element {
-                    Some(Element::PrivateDocumentStore(count, ..)) => {
-                        counts[*bucket as usize] = count
-                    }
-                    Some(other) => {
-                        return Err(Error::Generic(format!(
-                            "bucket {bucket} of the key exchanges is not a private document \
-                             store: {other:?}"
-                        )))
-                    }
-                    None => {
-                        return Err(Error::Generic(format!(
-                            "bucket {bucket} of the key exchanges does not exist"
-                        )))
-                    }
-                }
-            }
+            reads.push(Element::fetch_many_with_metadata(self, query, None).await?);
         }
-        Ok(KeyExchangeCounts {
-            counts,
-            proved_at_height,
-            proved_at_time_ms,
-        })
+        key_exchange_counts_of(reads)
     }
 
     /// The identities `needed` lists, each with only the keys it names of it, proved at or
@@ -1667,6 +1678,48 @@ mod tests {
             identity.public_keys().clone(),
             height,
         )
+    }
+
+    /// The counts are each read's buckets, proved as of the lowest height and the earliest block
+    /// time among the four reads, whichever read they come from: here the second read has the
+    /// lowest height and the third the earliest time, and the last has neither.
+    #[test]
+    fn should_give_the_counts_as_of_the_lowest_height_and_earliest_time_of_the_reads() {
+        let read = |first: u16, height: u64, time_ms: u64| {
+            let elements: Elements = (first..first + 64)
+                .map(|bucket| {
+                    (
+                        vec![bucket as u8],
+                        Some(Element::PrivateDocumentStore(
+                            u64::from(bucket) * 3,
+                            1,
+                            4,
+                            None,
+                        )),
+                    )
+                })
+                .collect();
+            let metadata = ResponseMetadata {
+                height,
+                time_ms,
+                ..Default::default()
+            };
+            (elements, metadata)
+        };
+
+        let counts = key_exchange_counts_of([
+            read(0, 900, 9_000),
+            read(64, 700, 8_000),
+            read(128, 800, 6_000),
+            read(192, 1_000, 10_000),
+        ])
+        .expect("counts");
+        assert_eq!(counts.proved_at_height, 700);
+        assert_eq!(counts.proved_at_time_ms, 6_000);
+        assert_eq!(
+            counts.counts,
+            std::array::from_fn(|bucket| bucket as u64 * 3)
+        );
     }
 
     /// `identity` as proved at `height`.
