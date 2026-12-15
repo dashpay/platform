@@ -1,45 +1,39 @@
 use super::*;
-use key_wallet::account::{AccountType, StandardAccountType};
-use key_wallet::bip32::{ChildNumber, DerivationPath};
-use key_wallet::managed_account::address_pool::{AddressState, PublicKeyType};
-use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-use key_wallet::wallet::ManagedWalletInfo;
-use key_wallet::{Network, Wallet};
-
-const BIP44_0: AccountType = AccountType::Standard {
-    index: ChildIndex::ZERO,
-    standard_account_type: StandardAccountType::BIP44Account,
+use crate::test_support::prelude::*;
+use key_wallet::{
+    bip32::{ChildNumber, DerivationPath},
+    managed_account::address_pool::{AddressState, PublicKeyType},
+    wallet::ManagedWalletInfo,
+    Wallet,
 };
 
-/// The BIP44 account 0 external pool `ManagedWalletInfo::from_wallet`
-/// pre-derives, with the key source that derives it.
+const BIP44_0: AccountType = fixtures::BIP44;
+
 fn external_pool() -> (AddressPool, KeySource) {
     let wallet = Wallet::from_seed_bytes(
         [7u8; 64],
         Network::Testnet,
         WalletAccountCreationOptions::Default,
     )
-    .expect("wallet from seed");
+    .unwrap();
     let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
     let pool = info
         .accounts
         .standard_bip44_accounts
         .get_mut(&ChildIndex::ZERO)
-        .expect("BIP44 account 0")
+        .unwrap()
         .managed_account_type_mut()
         .address_pools_mut()
         .into_iter()
         .find(|pool| pool.pool_type() == AddressPoolType::External)
-        .expect("external pool")
+        .unwrap()
         .clone();
     (pool, wallet.key_source_for_account(BIP44_0))
 }
 
-/// The row a host persisted for `index` of `pool`, marked used.
 fn used_row(pool: &AddressPool, key_source: &KeySource, index: u32) -> AddressInfo {
     let mut probe = pool.clone();
-    derive_through(&mut probe, key_source, index).expect("derive the row's address");
+    derive_through(&mut probe, key_source, index).unwrap();
     let mut row = probe.addresses()[&index].clone();
     row.state = AddressState::Used;
     row
@@ -57,10 +51,9 @@ fn should_reject_a_hardened_target_before_deriving_addresses() {
 
     for key_source in [KeySource::NoKeySource, key_source] {
         for index in [1 << 31, u32::MAX] {
-            let error = derive_through(&mut pool, &key_source, index)
-                .expect_err("hardened targets cannot be derived from an xpub");
+            let error = derive_through(&mut pool, &key_source, index).unwrap_err();
 
-            assert!(matches!(error, KeyWalletError::Bip32(_)));
+            assert_matches!(error, KeyWalletError::Bip32(_));
             assert_eq!(pool.highest_generated(), generated);
             assert_eq!(pool.addresses().len(), addresses);
         }
@@ -187,9 +180,6 @@ fn should_restore_rows_given_out_of_index_order() {
     assert_eq!(pool.highest_used(), Some(first + 1));
 }
 
-/// A row persisted before rows carried a key keeps the typed key the pool
-/// pre-derived at its index; at an index with nothing pre-derived it stays
-/// key-less rather than inventing one.
 #[test]
 fn should_keep_the_pre_derived_key_for_a_keyless_legacy_row() {
     let base: DerivationPath = vec![
@@ -211,8 +201,7 @@ fn should_keep_the_pre_derived_key_for_a_keyless_legacy_row() {
         info
     };
     let bls = PublicKeyType::BLS(vec![0xE7; 48]);
-    pool.insert(entry(7, Some(bls.clone())))
-        .expect("store the pre-derived entry");
+    pool.insert(entry(7, Some(bls.clone()))).unwrap();
 
     let outcome = restore_address_rows(
         &mut pool,
@@ -226,9 +215,6 @@ fn should_keep_the_pre_derived_key_for_a_keyless_legacy_row() {
     assert_eq!(pool.addresses()[&9].public_key, None);
 }
 
-/// A gap fill stops at an address a corrupt row already holds at another
-/// index, after deriving the addresses before it. In a pool whose usage
-/// the chain cannot show those may hold keys already handed out.
 #[test]
 fn should_mark_used_the_addresses_a_failed_gap_fill_derived() {
     let (mut pool, key_source) = external_pool();

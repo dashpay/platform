@@ -1,7 +1,6 @@
 use super::*;
-use crate::changeset::PersistenceError;
+use crate::test_support::prelude::*;
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
-use std::collections::BTreeSet;
 
 fn out_point() -> dashcore::OutPoint {
     dashcore::OutPoint::new(dashcore::Txid::from_byte_array([3; 32]), 1)
@@ -19,13 +18,8 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-/// Variants of [`PlatformWalletError`]: one past the highest ordinal.
 const VARIANT_COUNT: usize = 143;
 
-/// The ordinal of `error`'s variant. No wildcard arm: a new variant does
-/// not compile until it gets the next ordinal here (and
-/// [`VARIANT_COUNT`] its bump), and then [`should_classify_every_variant`]
-/// fails until the table has a row for it.
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
     match error {
@@ -175,9 +169,6 @@ fn ordinal(error: &PlatformWalletError) -> usize {
     }
 }
 
-/// Every variant with the class hosts branch on, at least one row each
-/// (the SDK-carrying variants have a row per SDK class). A wrong class in
-/// any arm of [`PlatformWalletError::payment_delivery`] fails here.
 fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
     use PaymentDelivery::{LockHeld, MaybeSent, NotSent};
     use PlatformWalletError as E;
@@ -563,8 +554,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         ),
         (E::FinalityTimeout(out_point()), LockHeld(out_point())),
         (E::AssetLockExpired(s()), MaybeSent),
-        // Before the claim was sent: the funding transaction not found, a
-        // ChainLock invitation not chain-locked, an islock proof too large.
         (
             E::AssetLockNotChainLocked {
                 message: s(),
@@ -572,7 +561,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
-        // Platform refused the claim sent with the islock proof.
         (
             E::AssetLockNotChainLocked {
                 message: s(),
@@ -773,7 +761,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             MaybeSent,
         ),
         (E::InvitationAlreadyClaimed { identity_id: id() }, MaybeSent),
-        // Found by the claim's own lookup: nothing was broadcast.
         (
             E::InvitationKeysAlreadyRegistered {
                 identity_id: Some(id()),
@@ -781,7 +768,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
-        // Platform's refusal of the broadcast claim.
         (
             E::InvitationKeysAlreadyRegistered {
                 identity_id: None,
@@ -793,7 +779,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::InvitationNotReady(dash_sdk::Error::Generic(s())),
             NotSent,
         ),
-        // No voting key of the wallet matches: nothing was signed or sent.
         (
             E::MasternodeVotingKeyNotInWallet {
                 voting_key_hash: [1; 20],
@@ -811,12 +796,9 @@ fn should_classify_every_variant() {
         .filter(|ordinal| !covered.contains(ordinal))
         .collect();
     assert!(missing.is_empty(), "variants without a row: {missing:?}");
-    assert!(
-        covered.iter().all(|ordinal| *ordinal < VARIANT_COUNT),
-        "an ordinal at or past VARIANT_COUNT: bump it"
-    );
+    assert!(covered.iter().all(|ordinal| *ordinal < VARIANT_COUNT));
     for (error, expected) in rows {
-        assert_eq!(error.payment_delivery(), expected, "{error:?}");
+        assert_eq!(error.payment_delivery(), expected);
     }
 }
 
@@ -827,13 +809,10 @@ fn should_name_the_held_asset_lock_exactly_where_the_class_holds_one() {
             PaymentDelivery::LockHeld(out_point) => Some(out_point),
             PaymentDelivery::NotSent | PaymentDelivery::MaybeSent => None,
         };
-        assert_eq!(error.held_asset_lock(), expected, "{error:?}");
+        assert_eq!(error.held_asset_lock(), expected);
     }
 }
 
-/// The failures nothing left the wallet for that the same call can get
-/// past by running again. A refusal proven before dispatch keeps its
-/// source's decision.
 fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
     if let PlatformWalletError::RefusedBeforeDispatch { source } = error {
         return source.is_retryable();
@@ -858,9 +837,6 @@ fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
     )
 }
 
-/// Every variant's retry follows its class: never `MaybeSent`, never
-/// `LockHeld` (it goes on by resuming the held lock), and for `NotSent`
-/// only the transient kinds.
 #[test]
 fn should_allow_a_retry_only_where_nothing_left() {
     for (error, delivery) in table() {
@@ -868,33 +844,23 @@ fn should_allow_a_retry_only_where_nothing_left() {
             PaymentDelivery::MaybeSent | PaymentDelivery::LockHeld(_) => false,
             PaymentDelivery::NotSent => retryable_when_not_sent(&error),
         };
-        assert_eq!(error.is_retryable(), expected, "{error:?}");
+        assert_eq!(error.is_retryable(), expected);
     }
 }
 
-/// A held asset lock is not a retry: running the failed operation again
-/// would fund a second payment while the first lock stays resumable. The
-/// payment goes on only by resuming the lock the error names.
 #[test]
 fn should_not_allow_a_retry_for_a_held_asset_lock() {
     let held: Vec<_> = table()
         .into_iter()
         .filter(|(_, delivery)| matches!(delivery, PaymentDelivery::LockHeld(_)))
         .collect();
-    assert_eq!(
-        held.len(),
-        4,
-        "FinalityTimeout, contested, recipient mismatch, a refusal after dispatch"
-    );
+    assert_eq!(held.len(), 4);
     for (error, _) in held {
         assert!(!error.is_retryable(), "{error:?}");
-        assert_eq!(error.held_asset_lock(), Some(out_point()), "{error:?}");
+        assert_eq!(error.held_asset_lock(), Some(out_point()));
     }
 }
 
-/// A request another payment blocks dispatched nothing (`NotSent`), and
-/// running it again only meets the same refusal until that payment
-/// settles, so it is not retryable: the host waits for the earlier one.
 #[test]
 fn should_class_a_request_blocked_by_another_payment_as_not_sent_and_not_retryable() {
     use PlatformWalletError as E;
@@ -916,19 +882,12 @@ fn should_class_a_request_blocked_by_another_payment_as_not_sent_and_not_retryab
         },
     ];
     for error in blocked {
-        assert_eq!(
-            error.payment_delivery(),
-            PaymentDelivery::NotSent,
-            "{error:?}"
-        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
         assert!(!error.is_retryable(), "{error:?}");
-        assert_eq!(error.held_asset_lock(), None, "{error:?}");
+        assert_eq!(error.held_asset_lock(), None);
     }
 }
 
-/// A refusal that follows a dispatch is never `NotSent`: it keeps its
-/// diagnostic under the `MaybeSent` wrapper, and the wrapper names it as
-/// its source. Other classes stay as they are.
 #[test]
 fn should_never_leave_a_refusal_after_a_dispatch_not_sent() {
     let refusal = || PlatformWalletError::AssetLockNotTracked(out_point());
@@ -937,22 +896,20 @@ fn should_never_leave_a_refusal_after_a_dispatch_not_sent() {
     assert_eq!(after.held_asset_lock(), None);
     assert!(!after.is_retryable());
     assert_eq!(after.to_string(), refusal().to_string());
-    assert!(matches!(
+    assert_matches!(
         after.dispatched_source(),
         PlatformWalletError::AssetLockNotTracked(_)
-    ));
+    );
 
     let held = PlatformWalletError::FinalityTimeout(out_point()).after_dispatch();
-    assert!(matches!(held, PlatformWalletError::FinalityTimeout(_)));
+    assert_matches!(held, PlatformWalletError::FinalityTimeout(_));
     let maybe = PlatformWalletError::TransactionBroadcastUnconfirmed("x".into()).after_dispatch();
-    assert!(matches!(
+    assert_matches!(
         maybe,
         PlatformWalletError::TransactionBroadcastUnconfirmed(_)
-    ));
+    );
 }
 
-/// A finality timeout reads as one through either payment-class wrapper,
-/// for the wallet's fallback and the public predicate alike.
 #[test]
 fn should_find_a_finality_timeout_through_the_class_wrappers() {
     let timeout = || PlatformWalletError::FinalityTimeout(out_point());
@@ -963,24 +920,18 @@ fn should_find_a_finality_timeout_through_the_class_wrappers() {
             source: Box::new(timeout()),
         },
     ] {
-        assert_eq!(error.instant_lock_timeout(), Some(out_point()), "{error:?}");
+        assert_eq!(error.instant_lock_timeout(), Some(out_point()));
         assert!(is_instant_lock_timeout(&error), "{error:?}");
     }
-    assert!(matches!(
+    assert_matches!(
         timeout().without_held_lock(),
         PlatformWalletError::PaymentAlreadyDispatched { .. }
-    ));
+    );
     let other = PlatformWalletError::AssetLockNotTracked(out_point()).after_dispatch();
     assert_eq!(other.instant_lock_timeout(), None);
     assert!(!is_instant_lock_timeout(&other));
 }
 
-/// A refusal its emitter proved came before the payment's first dispatch
-/// is `NotSent`, whatever its variant would say after a dispatch, and
-/// keeps its diagnostic, its source (the FFI code) and its source's
-/// retry decision. An error that already records a dispatch or holds a
-/// lock is kept, and a refusal proven before dispatch that is then
-/// carried past a dispatch is `MaybeSent` again.
 #[test]
 fn should_report_a_refusal_proven_before_dispatch_as_not_sent() {
     use PlatformWalletError as E;
@@ -1003,33 +954,23 @@ fn should_report_a_refusal_proven_before_dispatch_as_not_sent() {
     for verdict in verdicts {
         let text = verdict.to_string();
         let refused = verdict.before_dispatch();
-        assert_eq!(
-            refused.payment_delivery(),
-            PaymentDelivery::NotSent,
-            "{refused:?}"
-        );
-        // Never an automatic retry: the source also ends dispatched
-        // payments.
+        assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
         assert!(!refused.is_retryable(), "{refused:?}");
-        assert_eq!(refused.held_asset_lock(), None, "{refused:?}");
+        assert_eq!(refused.held_asset_lock(), None);
         assert_eq!(refused.to_string(), text);
         assert!(
             !matches!(refused.dispatched_source(), E::RefusedBeforeDispatch { .. }),
             "{refused:?}"
         );
         let carried = refused.after_dispatch();
-        assert_eq!(
-            carried.payment_delivery(),
-            PaymentDelivery::MaybeSent,
-            "{carried:?}"
-        );
+        assert_eq!(carried.payment_delivery(), PaymentDelivery::MaybeSent);
     }
 
-    assert!(matches!(E::WalletLocked.before_dispatch(), E::WalletLocked));
-    assert!(matches!(
+    assert_matches!(E::WalletLocked.before_dispatch(), E::WalletLocked);
+    assert_matches!(
         E::FinalityTimeout(out_point()).before_dispatch(),
         E::FinalityTimeout(_)
-    ));
+    );
     let dispatched = E::AssetLockNotTracked(out_point()).after_dispatch();
     assert_eq!(
         dispatched.before_dispatch().payment_delivery(),
@@ -1037,8 +978,6 @@ fn should_report_a_refusal_proven_before_dispatch_as_not_sent() {
     );
 }
 
-/// A persister failure is retryable exactly when the store called it
-/// transient.
 #[test]
 fn should_retry_a_persister_failure_only_when_the_store_calls_it_transient() {
     use crate::changeset::PersistenceErrorKind as Kind;
@@ -1051,21 +990,16 @@ fn should_retry_a_persister_failure_only_when_the_store_calls_it_transient() {
     ] {
         assert_eq!(
             PlatformWalletError::PersisterLoad(backend(kind)).is_retryable(),
-            expected,
-            "load {kind:?}"
+            expected
         );
         assert_eq!(
             PlatformWalletError::PersisterStore(backend(kind)).is_retryable(),
-            expected,
-            "store {kind:?}"
+            expected
         );
     }
     assert!(!PlatformWalletError::PersisterLoad(persistence()).is_retryable());
 }
 
-/// A failed flush never allows running the operation again, transient or
-/// not: its record may still be buffered and commit later, so a retry
-/// could write a second one.
 #[test]
 fn should_not_retry_an_operation_whose_flush_failed() {
     use crate::changeset::PersistenceErrorKind as Kind;
@@ -1079,9 +1013,6 @@ fn should_not_retry_an_operation_whose_flush_failed() {
     }
 }
 
-/// A payment call that panicked is classed as one whose dispatch may
-/// have happened: maybe sent and never retryable, the class a returned
-/// unconfirmed broadcast gets.
 #[test]
 fn should_class_a_panicked_payment_as_maybe_sent_and_not_retryable() {
     let unconfirmed = PlatformWalletError::TransactionBroadcastUnconfirmed("panic".into());
