@@ -814,3 +814,110 @@ async fn should_mark_an_identity_read_whatever_another_left_in_a_shared_bucket()
     );
     assert_eq!(book_of(&wallet, &bob.id).await.exchanges_read_to(), None);
 }
+
+/// Another read, running alongside, that kept a writer's requests at counters 0 to 31 while this
+/// one read them does not leave this one's counters behind: every match is opened, so counter 32,
+/// past the counters a reader with no counter kept expects, opens too and is kept, and each
+/// request is kept once.
+#[tokio::test]
+async fn should_keep_a_request_past_the_lookahead_when_another_read_kept_the_ones_before_it() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let bucket = fixture.bucket();
+    let xavier = fixture.xavier.id;
+    let mut requests = TestRequestSource::new();
+    let entries: Vec<Vec<u8>> = (0..=PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD)
+        .map(|counter| seal(&fixture.exchange, &xavier, counter, &request(counter as u8)))
+        .collect();
+    for entry in &entries {
+        requests.append_at(bucket, REQUESTED_AT, entry.clone());
+    }
+    // The other read keeps counters 0 to 31 while this one's page is read
+    let kept_alongside = {
+        let wallet = Arc::clone(&fixture.wallet);
+        let alice = fixture.alice.id;
+        let exchange_id = fixture.exchange.exchange_id;
+        let entries = entries.clone();
+        Box::new(move || {
+            let handle = wallet.identity();
+            let mut wm = handle
+                .wallet_manager
+                .try_write()
+                .expect("not held while a page is read");
+            let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+            let book = info
+                .identity_manager
+                .wallet_identity_mut(&handle.wallet_id, &alice)
+                .expect("held")
+                .key_exchanges_mut();
+            for (counter, entry) in entries
+                .iter()
+                .enumerate()
+                .take(PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD as usize)
+            {
+                book.record_private_contact_request_v2(StoredPrivateContactRequestV2 {
+                    bucket,
+                    position: counter as u64,
+                    initiator_id: xavier,
+                    exchange_id,
+                    writer_id: xavier,
+                    counter: counter as u64,
+                    block_height: REQUESTED_AT,
+                    block_time_ms: APPENDED_AT,
+                    contents: PrivateContactRequestV2Contents::Request(request(counter as u8)),
+                    entry_hash: sha256::Hash::hash(entry).to_byte_array(),
+                });
+            }
+        }) as Box<dyn FnOnce() + Send>
+    };
+    *requests.on_page.lock().unwrap() = Some(((bucket, 0), kept_alongside));
+
+    let report = fixture.read(&requests).await.expect("read");
+    assert_eq!(
+        report.requests_opened, 1,
+        "only the request the other read did not keep"
+    );
+    let book = fixture.book().await;
+    let past = PRIVATE_DOCUMENT_EXCHANGE_LOOKAHEAD;
+    assert_eq!(book.private_contact_requests_v2().len(), past as usize + 1);
+    assert_eq!(
+        book.private_contact_requests_v2()[&(bucket, past)].counter,
+        past
+    );
+    assert_eq!(fixture.next_position().await, past + 1);
+}
+
+/// An identity removed while a page of its requests is read, even an empty one, is read no
+/// further: no later bucket of its is asked for.
+#[tokio::test]
+async fn should_read_no_further_bucket_for_an_identity_removed_while_it_was_read() {
+    let fixture = Fixture::new(COUNTS_PROVED_AT).await;
+    let contract = dashpay_contract().unwrap();
+    let first = *private_contact_request_v2_buckets_to_read(
+        &contract,
+        identity_buckets(fixture.alice.row(), fixture.alice.column()),
+    )
+    .unwrap()
+    .iter()
+    .next()
+    .unwrap();
+    let requests = TestRequestSource::new();
+    let remove = {
+        let wallet = Arc::clone(&fixture.wallet);
+        let alice = fixture.alice.id;
+        Box::new(move || {
+            let handle = wallet.identity();
+            let mut wm = handle
+                .wallet_manager
+                .try_write()
+                .expect("not held while a page is read");
+            let info = handle.current_wallet_info_mut(&mut wm).unwrap();
+            info.identity_manager
+                .remove_identity(&alice, &handle.persister)
+                .expect("removed");
+        }) as Box<dyn FnOnce() + Send>
+    };
+    *requests.on_page.lock().unwrap() = Some(((first, 0), remove));
+
+    fixture.read(&requests).await.expect("read");
+    assert_eq!(requests.pages_read(), vec![(first, 0)]);
+}

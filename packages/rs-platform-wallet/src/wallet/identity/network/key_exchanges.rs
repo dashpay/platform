@@ -252,9 +252,9 @@ pub struct KeyExchangeSyncReport {
     /// `deferred_entries`, not here, so a sync saw every entry it counted when this is empty,
     /// `deferred_entries` is 0 and `identities_replaced` is empty.
     pub entries_not_served: BTreeMap<u8, u64>,
-    /// The identities removed and loaded again while the sync read for them: nothing read for
-    /// them after that was kept, and the sync stopped reading for them. The next sync reads
-    /// their new books from where they stand.
+    /// The identities removed, or removed and loaded again, while the sync read for them:
+    /// nothing read for them after that was kept, and the sync stopped reading for them. The
+    /// next sync reads a book loaded again from where it stands.
     pub identities_replaced: Vec<Identifier>,
 }
 
@@ -371,8 +371,8 @@ impl std::fmt::Debug for KeyExchangeSent {
 
 /// What keeping a page did (`IdentityWallet::keep_key_exchange_page`).
 pub(crate) struct KeptPage {
-    /// Identities whose book is not the one their reader started from: nothing was kept for
-    /// them.
+    /// Identities no longer held with the book their reader started from (removed, or loaded
+    /// again): nothing was kept for them.
     pub(crate) replaced: BTreeSet<Identifier>,
     /// Exchanges the page added to a book: none already kept there.
     pub(crate) exchanges_added: u64,
@@ -856,11 +856,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// exchanges kept behind it, after a restart included. When it is not, the error is
     /// returned and nothing moves: the next sync reads the page again.
     ///
-    /// `read_by` names, per identity, the book its reader started from. An identity whose book
-    /// is now another (`BookIncarnation`) was removed and loaded again while the page was read:
-    /// its new book has not read what the reader read, or skipped, on the old book's word.
-    /// Nothing of the page is kept for it, and it is returned, for the caller to stop reading
-    /// for it.
+    /// `read_by` names, per identity, the book its reader started from. An identity the wallet
+    /// no longer holds, or holds with another book (`BookIncarnation`), was removed, or removed
+    /// and loaded again, while the page was read: a new book has not read what the reader read,
+    /// or skipped, on the old book's word. Nothing of the page is kept for it, and it is
+    /// returned, for the caller to stop reading for it.
     pub(crate) async fn keep_key_exchange_page(
         &self,
         changeset: KeyExchangeChangeSet,
@@ -874,7 +874,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .filter(|(id, book)| {
                 identities
                     .wallet_identity(&self.wallet_id, id)
-                    .is_some_and(|managed| !managed.key_exchanges().incarnation().is(book))
+                    .is_none_or(|managed| !managed.key_exchanges().incarnation().is(book))
             })
             .map(|(id, _)| *id)
             .collect();

@@ -20,8 +20,9 @@
 //!   exchanges no key exchange sync has read to the end yet reads nothing.
 //! - **Keeping.** An entry that opens is kept, by its bucket and position: as the request it
 //!   holds, or, when its bytes are not a request the type takes, as rejected, with why. A
-//!   byte-identical copy of one kept, appended later at another position, is passed over by its
-//!   entry hash before any secret is taken. Its
+//!   byte-identical copy of one kept, appended later at another position, opens as any match
+//!   does, so the channel's counters follow it, and is not kept again: a request is kept once
+//!   per entry hash. Its
 //!   channel's highest counter opened is kept too, which gives the identity's next counter there
 //!   and the counters expected next. A cursor per bucket moves only once a page has been
 //!   processed and kept.
@@ -38,7 +39,8 @@
 //! A node behind the one that served a bucket's first page, which serves no further entries, ends
 //! that bucket's walk early: its cursor stays where the walk got to, and the entries left are
 //! reported ([`PrivateContactRequestV2SyncReport::entries_not_served`]). An identity removed
-//! while it is read stops being read; the others go on.
+//! while it is read, or loaded again, stops being read at the next page or bucket; the others go
+//! on.
 //!
 //! Not done here: sending a request, establishing a contact from one, paying it, and checking
 //! an auto-accept proof.
@@ -288,6 +290,18 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .flat_map(|reader| reader.buckets.iter().copied())
             .collect();
         for bucket in buckets {
+            // An identity removed since, or loaded again, is read no further
+            let read_by: Vec<(Identifier, BookIncarnation)> = readers
+                .iter()
+                .filter(|reader| reader.reads(bucket))
+                .map(|reader| (reader.owner_id, reader.book.clone()))
+                .collect();
+            let gone = self.books_gone(&read_by).await?;
+            for reader in readers.iter_mut() {
+                if gone.contains(&reader.owner_id) {
+                    reader.replaced = true;
+                }
+            }
             let reading: Vec<usize> = (0..readers.len())
                 .filter(|index| readers[*index].reads(bucket))
                 .collect();
@@ -354,16 +368,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                                 }
                             };
                         let owner_id = reader.owner_id;
-                        // A copy of a request kept since an earlier read, appended again at
-                        // another position: passed over before any secret is taken
+                        // Every match is opened, so the reader's counters follow every entry it
+                        // opens: a copy of a request kept already, by an earlier read or one
+                        // running alongside, opens too and is not kept again (the book and the
+                        // store keep one request per entry hash)
                         let entry_hash = sha256::Hash::hash(&entry.data).to_byte_array();
-                        if self
-                            .keeps_private_contact_request_v2_entry(&owner_id, &entry_hash)
-                            .await?
-                        {
-                            continue;
-                        }
-                        let reader = &mut readers[index];
                         let channel = reader
                             .channels
                             .get(&matched.channel())
@@ -601,23 +610,23 @@ fn request_reader(
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Whether `owner_id` keeps a contact request through a key exchange whose entry has
-    /// `entry_hash`: one read on the book as it is now, not a copy of it.
-    async fn keeps_private_contact_request_v2_entry(
+    /// Of the identities `read_by` names with the book each reader started from, those this
+    /// wallet no longer holds with that book: removed, or removed and loaded again.
+    async fn books_gone(
         &self,
-        owner_id: &Identifier,
-        entry_hash: &[u8; 32],
-    ) -> Result<bool, PlatformWalletError> {
+        read_by: &[(Identifier, BookIncarnation)],
+    ) -> Result<BTreeSet<Identifier>, PlatformWalletError> {
         let wm = self.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
-        Ok(info
-            .identity_manager
-            .wallet_identity(&self.wallet_id, owner_id)
-            .is_some_and(|managed| {
-                managed
-                    .key_exchanges()
-                    .keeps_private_contact_request_v2_entry(entry_hash)
-            }))
+        Ok(read_by
+            .iter()
+            .filter(|(id, book)| {
+                info.identity_manager
+                    .wallet_identity(&self.wallet_id, id)
+                    .is_none_or(|managed| !managed.key_exchanges().incarnation().is(book))
+            })
+            .map(|(id, _)| *id)
+            .collect())
     }
 }
 
